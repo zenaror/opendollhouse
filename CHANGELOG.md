@@ -7,8 +7,8 @@ Notable changes for players and contributors, following
 
 ### Changed
 
-- Sims on the ground floor now respond to daylight, room lighting and nearby
-  lamps at medium and high Character Detail on PC.
+- Sims respond to daylight, room lighting and nearby lamps on both floors at
+  medium and high Character Detail on PC. Seated Sims use room light too.
 - A lamp being moved no longer lights its old spot while held in Buy or Build
   mode. The room updates again when the move is cancelled or confirmed.
 - The PC Interface Effects option now controls fades between graphics, sound

@@ -73,6 +73,13 @@ int main() {try {
     Check(close(AvatarOriginalTerrainHeight(heights,0,16),60));
     Check(close(AvatarOriginalTerrainHeight(heights,16,16),80));
     Check(close(AvatarOriginalTerrainHeight(heights,8,8),50));
+    const auto ground = AvatarOriginalGroundPosition(408,456,heights);
+    Check(AvatarOriginalStoryOffset(1,0)==Vector3());
+    Check(AvatarOriginalStoryOffset(2,0)==Vector3(.5f,9.300511360168457f,.5f));
+    Check(AvatarOriginalStoryOffset(2,1)==Vector3(-.5f,9.300511360168457f,.5f));
+    Check(AvatarOriginalStoryOffset(2,2)==Vector3(-.5f,9.300511360168457f,-.5f));
+    Check(AvatarOriginalStoryOffset(2,3)==Vector3(.5f,9.300511360168457f,-.5f));
+    Check(AvatarOriginalLampPosition(408,456,heights)==ground+Vector3(0,5,0));
     AvatarSourceFrame frame;
     AvatarLightingSnapshot snapshot;
     std::vector<AvatarAuthoredLight> lights;

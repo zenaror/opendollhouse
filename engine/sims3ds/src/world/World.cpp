@@ -247,34 +247,47 @@ static void BindAvatarSourceView(WorldState& state, int width, int height) {
 }
 
 static bool BuildActorRig(const Blueprint& blueprint, const WorldState& state,
-                          Components::AvatarComponent& actor,
+                          Components::AvatarComponent& actor, const st::Vector3& visual,
                           Common::TS1::AvatarLightingSnapshot& rig) {
     using namespace Common::TS1;
     const auto& input = blueprint.AvatarLight;
     const auto pos = actor.LogicalPosition;
     const int x = pos.TileX(), y = pos.TileY();
-    if (!state.AvatarSourceFrame.Bound || actor.MaterialFlags.Any() || actor.IsPet || actor.Container ||
-        actor.DisplayFlags != Components::AvatarDisplayFlags::Normal || pos.Level != 1 ||
+    if (!state.AvatarSourceFrame.Bound || actor.MaterialFlags.Any() || actor.IsPet ||
+        actor.DisplayFlags != Components::AvatarDisplayFlags::Normal || pos.Level < 1 || pos.Level > 2 ||
         !input.Terrain || x < 1 || y < 1 || x >= blueprint.Width - 1 || y >= blueprint.Height - 1) return false;
     const int fixedX = pos.x, fixedY = pos.y;
-    const auto key = blueprint.VisualLight.Sample(x, y, fixedX & 15, fixedY & 15, actor.Level,
-        blueprint.LightingSegments(x, y, actor.Level));
-    const int slot = key - VisualLighting::FirstKey;
+    const auto lightSlot = [&](int sampleX, int sampleY) {
+        const int tileX = sampleX / 16, tileY = sampleY / 16;
+        return blueprint.VisualLight.Sample(tileX, tileY, sampleX & 15, sampleY & 15, pos.Level,
+            blueprint.LightingSegments(tileX, tileY, pos.Level)) - VisualLighting::FirstKey;
+    };
+    const int slot = lightSlot(fixedX, fixedY);
     if (slot < 0 || size_t(slot) >= input.Factors.size()) return false;
     std::array<int, 4> quad;
-    if (!input.Terrain->GetTS1HeightQuad(x, y, quad)) return false;
     auto frame = state.AvatarSourceFrame;
-    frame.ActorPosition = AvatarOriginalLampPosition(fixedY, fixedX, quad);
-    frame.ActorPosition.Y -= 5; // The actor origin is at ground height; lamps have their separate +5 offset.
+    if (!std::isfinite(visual.X) || !std::isfinite(visual.Y) || visual.X < 0 || visual.Y < 0 ||
+        visual.X >= blueprint.Width || visual.Y >= blueprint.Height) return false;
+    const int visualX = int(std::lrint(visual.X * 16)), visualY = int(std::lrint(visual.Y * 16));
+    if (!input.Terrain->GetTS1HeightQuad(visualX / 16, visualY / 16, quad)) return false;
+    // Terrain samples use fixed coordinates. Keep the animated model's horizontal
+    // origin continuous for point-light range and use the source story offset.
+    frame.ActorPosition = AvatarOriginalGroundPosition(visualY, visualX, quad);
+    frame.ActorPosition.X = visual.Y * 3.f;
+    frame.ActorPosition.Z = visual.X * 3.f;
+    frame.ActorPosition += AvatarOriginalStoryOffset(pos.Level, frame.Quarter);
     auto& transition = actor.LightingTransition;
     transition.Apply(input.Factors[size_t(slot)], state.AvatarLightClockMs);
     const auto intensity = transition.Value(state.AvatarLightClockMs);
     frame.AmbientRGBA = AvatarOriginalAmbientRGBA(intensity, 0.f, 1.f);
     std::array<st::Vector3, 6> lamps;
     size_t lampCount = 0;
-    // Split tiles can resolve a scalar light factor above, but the original lamp lookup rejects their raw room word.
-    if ((slot & 1) == 0 && size_t(slot / 2) < input.Rooms.size()) {
-        const auto& anchors = input.Rooms[size_t(slot / 2)].Lamps;
+    // The original locates nearby lamps from the model origin on this story.
+    // Its raw room lookup rejects split tiles even when the scalar lookup succeeds.
+    const int lampSlot = lightSlot(int(std::lrint(frame.ActorPosition.Z / .1875f)),
+                                  int(std::lrint(frame.ActorPosition.X / .1875f)));
+    if (lampSlot >= 0 && (lampSlot & 1) == 0 && size_t(lampSlot / 2) < input.Rooms.size()) {
+        const auto& anchors = input.Rooms[size_t(lampSlot / 2)].Lamps;
         for (const auto& a : anchors) {
             if (lampCount == lamps.size()) break;
             if (input.Terrain->GetTS1HeightQuad(a.FixedX / 16, a.FixedY / 16, quad))
@@ -337,7 +350,7 @@ void World::DrawAvatarComponents(Framebuffer& target) {
         if (State._2D->AmbientLight != nullptr) opt.Tint = State._2D->AmbientLight[ava->Room];
         if (opt.Tint.A == 0) opt.Tint = st::Color::White();
         Common::TS1::AvatarLightingSnapshot rig;
-        if (State.AvatarSourceFrame.Bound && BuildActorRig(*Blueprint, State, *ava, rig))
+        if (State.AvatarSourceFrame.Bound && BuildActorRig(*Blueprint, State, *ava, pos, rig))
             opt.OriginalLighting = &rig;
         auto r = FSO::Vitaboy::DrawAvatar(fb, zb, cam, *ava->Avatar, pos, ava->RadianDirection, opt);
         if (r.Pixels > 0) _2DWorld.MarkDynamic(r.MinX, r.MinY, r.MaxX + 1, r.MaxY + 1);

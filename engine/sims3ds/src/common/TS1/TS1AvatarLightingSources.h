@@ -51,12 +51,26 @@ inline float AvatarOriginalTerrainHeight(const std::array<int,4>& quad,int x,int
     return float(northwest+first+
         ((double(quad[3]-quad[1])*double(y)*.0625-first)*double(x))/double(y));
 }
-inline st::Vector3 AvatarOriginalLampPosition(int sourceFixedX,int sourceFixedY,
-                                             const std::array<int,4>& quad) {
+inline st::Vector3 AvatarOriginalGroundPosition(int sourceFixedX,int sourceFixedY,
+                                               const std::array<int,4>& quad) {
     const float height=AvatarOriginalTerrainHeight(quad,sourceFixedX&15,sourceFixedY&15);
     const float scale=float(1.0/(std::sqrt(6.0)+std::sqrt(6.0)));
     return st::Vector3(float(sourceFixedX)*.1875f,
-        float(double(height)*double(scale)*3.0)+5.f,float(sourceFixedY)*.1875f);
+        float(double(height)*double(scale)*3.0),float(sourceFixedY)*.1875f);
+}
+inline st::Vector3 AvatarOriginalLampPosition(int sourceFixedX,int sourceFixedY,
+                                             const std::array<int,4>& quad) {
+    auto position = AvatarOriginalGroundPosition(sourceFixedX, sourceFixedY, quad);
+    position.Y += 5.f;
+    return position;
+}
+
+inline st::Vector3 AvatarOriginalStoryOffset(int story, int quarter) {
+    // cXPerson graphics adds the renderer's story vector rotated with the view.
+    constexpr float x[] = {.5f, -.5f, -.5f, .5f};
+    constexpr float z[] = {.5f, .5f, -.5f, -.5f};
+    const float aboveGround = float(story - 1);
+    return st::Vector3(x[quarter & 3], 9.300511360168457f, z[quarter & 3]) * aboveGround;
 }
 inline uint32_t AvatarOriginalAmbientRGBA(float intensity,float minimum,float maximum) {
     //4b4ea4..ec5; pack is independent of shared-light intensity.
