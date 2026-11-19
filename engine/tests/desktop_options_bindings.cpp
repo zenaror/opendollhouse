@@ -111,10 +111,10 @@ int main(){try{
     const auto graphicsSnapshot=CaptureDesktopOptions(graphics,false,{},&world);
     need(graphicsSnapshot.capabilities[size_t(Id::shadows)]&&
         graphicsSnapshot.capabilities[size_t(Id::lighting)]&&
-        !graphicsSnapshot.capabilities[size_t(Id::interface_effects)]&&
+        graphicsSnapshot.capabilities[size_t(Id::interface_effects)]&&
         !graphicsSnapshot.capabilities[size_t(Id::terrain_detail)]&&
         !graphicsSnapshot.capabilities[size_t(Id::character_detail)],
-        "shadow/object-light offered; unbound terrain and missing character consumer remain unavailable");
+        "shadow, object-light and interface effects offered; unbound terrain and character detail remain unavailable");
     world.State.OriginalRoofLighting=true;
     const auto roofSnapshot=CaptureDesktopOptions(graphics,false,{},&world);
     need(roofSnapshot.capabilities[size_t(Id::character_detail)],"source-bound roof exposes original material detail command");
@@ -131,10 +131,13 @@ int main(){try{
     const auto unbound=CaptureDesktopOptions(graphics,false,{});
     need(!ApplyDesktopOption(graphics,{Id::shadows,1},unbound.capabilities),"no World means no editable shadow capability");
     need(ApplyDesktopOption(graphics,{Id::shadows,1},graphicsSnapshot.capabilities),"shadow checkbox accepts a valid command");
+    need(ApplyDesktopOption(graphics,{Id::interface_effects,1},graphicsSnapshot.capabilities)&&
+        graphics.InterfaceEffects&&!ApplyDesktopOption(graphics,{Id::interface_effects,2},graphicsSnapshot.capabilities),
+        "interface effects accepts a boolean desktop command");
     app._Front->SaveSettings();
     need(world.DrawAvatarShadows,"actual save-settings callback updates the current World");
     front::FrontSettings graphicsReopened;graphicsReopened.Load((dir/"sims_options.txt").string());
-    need(graphicsReopened.Shadows&&!graphicsReopened.Lighting&&!graphicsReopened.InterfaceEffects&&
+    need(graphicsReopened.Shadows&&!graphicsReopened.Lighting&&graphicsReopened.InterfaceEffects&&
         graphicsReopened.TerrainDetail==1&&graphicsReopened.CharacterDetail==0,
         "reopen retains the shadow command and untouched unavailable graphics preferences");
     // Existing rasterizer, geometry-free avatar: only its floor shadow can alter
@@ -204,8 +207,7 @@ int main(){try{
     terrain.SetOriginalSource(sourceHeights,sourceGrass,32);
     auto terrainOptions=CaptureDesktopOptions(graphics,false,{},&world);
     need(terrainOptions.capabilities[size_t(Id::terrain_detail)],"source-bound terrain detail is editable before first draw");
-    need(!terrainOptions.capabilities[size_t(Id::interface_effects)]&&
-         !terrainOptions.capabilities[size_t(Id::auto_snapshot)]&&
+    need(!terrainOptions.capabilities[size_t(Id::auto_snapshot)]&&
          !terrainOptions.capabilities[size_t(Id::live_pip)]&&
          !terrainOptions.capabilities[size_t(Id::export_html)],"terrain wiring exposed unsupported services");
     terrain.LightType=TerrainType::SAND;
@@ -311,13 +313,13 @@ int main(){try{
     struct Restore{front::GameOptions& o;front::FrontEnd* fe;front::GameOptions::Action a;~Restore(){o.FE=fe;o.Pending=a;}}restore{options,previous,pending};
     options.FE=&fe;DesktopOptionsPanel controller;
     need(!controller.Page(),"first native Options page starts empty");
-    need(controller.Tap("pcopt_4")&&controller.Page()==odh_host::OriginalSettingsPage::sound,"Sound opens observed original page");
-    need(controller.Tap("pcopt_4")&&!controller.Page(),"clicking the selected category closes its contents");
-    need(controller.Tap("pcopt_3")&&controller.Page()==odh_host::OriginalSettingsPage::graphics&&controller.Tap("pcopt_5")&&controller.Page()==odh_host::OriginalSettingsPage::play,"switching categories selects the new page");
+    need(controller.Tap("pcopt_4",0)&&controller.Page()==odh_host::OriginalSettingsPage::sound,"Sound opens observed original page");
+    need(controller.Tap("pcopt_4",0)&&!controller.Page(),"clicking the selected category closes its contents");
+    need(controller.Tap("pcopt_3",0)&&controller.Page()==odh_host::OriginalSettingsPage::graphics&&controller.Tap("pcopt_5",0)&&controller.Page()==odh_host::OriginalSettingsPage::play,"switching categories selects the new page");
     controller.Reset();need(!controller.Page(),"mode exit/reentry clears page as observed in original");
-    for(unsigned i=0;i<3;++i){need(controller.Tap("pcopt_"+std::to_string(i)),"original action dispatch");
+    for(unsigned i=0;i<3;++i){need(controller.Tap("pcopt_"+std::to_string(i),0),"original action dispatch");
         const auto expected=i==0?front::GameOptions::Action::Save:i==1?front::GameOptions::Action::Neighbourhood:front::GameOptions::Action::Quit;
         need(options.TakeAction()==expected,"actual existing AppFlow pending-action contract preserved");}
-    need(!controller.Tap("pcopt_99")&&!controller.Tap("gopt_lighting"),"stale/unknown controls cannot bypass capabilities");
+    need(!controller.Tap("pcopt_99",0)&&!controller.Tap("gopt_lighting",0),"stale/unknown controls cannot bypass capabilities");
     std::cout<<"PASS native Options producer/persistence/capabilities/action lifecycle\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

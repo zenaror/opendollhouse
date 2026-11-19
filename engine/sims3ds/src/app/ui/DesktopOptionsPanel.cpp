@@ -41,6 +41,7 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     out.capabilities[index(Id::edge_scrolling)]=true;
     out.capabilities[index(Id::shadows)]=graphics_world!=nullptr;
     out.capabilities[index(Id::lighting)]=graphics_world!=nullptr;
+    out.capabilities[index(Id::interface_effects)]=!st.HandheldGraphics;
     out.capabilities[index(Id::auto_center)]=graphics_world!=nullptr;
     out.capabilities[index(Id::quick_tips)]=graphics_world!=nullptr;
     out.capabilities[index(Id::background_simulation)]=host_focus_events;
@@ -77,7 +78,8 @@ bool ApplyDesktopOption(front::FrontSettings& st,const odh_host::OriginalSetting
         if(event.value<0 || event.value>1)return false;
         st.FreeWill=event.value!=0;return true;
     }
-    bool* toggle=event.id==Id::lighting?&st.Lighting:event.id==Id::auto_center?&st.AutoCentering:event.id==Id::quick_tips?&st.QuickTips:
+    bool* toggle=event.id==Id::lighting?&st.Lighting:event.id==Id::interface_effects?&st.InterfaceEffects:
+        event.id==Id::auto_center?&st.AutoCentering:event.id==Id::quick_tips?&st.QuickTips:
         event.id==Id::background_simulation?&st.BackgroundSimulation:nullptr;
     if(toggle){if(event.value<0||event.value>1)return false;*toggle=event.value!=0;return true;}
     if(event.value<0 || event.value>10)return false;
@@ -91,11 +93,38 @@ struct DesktopOptionsPanel::Impl {
     std::unique_ptr<odh_host::OriginalOptionsView> actions;
     std::unique_ptr<odh_host::OriginalSettingsView> settings;
     std::optional<odh_host::OriginalSettingsPage> page;
+    std::optional<odh_host::OriginalSettingsPage> visible_page;
+    double opacity=0;
+    double last_update=0;
+    // The DVD fades the outgoing settings before showing the incoming page.
+    // Only the controls and labels fade. The buttons and the lot stay visible.
+    void update(double now,bool animate){
+        constexpr double fade_ms=1000.0/3;
+        double step=std::max(0.0,now-last_update)/fade_ms;
+        last_update=now;
+        if(!animate){
+            visible_page=page;
+            opacity=page?1:0;
+            return;
+        }
+        if(visible_page!=page){
+            if(step<opacity){
+                opacity-=step;
+                return;
+            }
+            step-=opacity;
+            opacity=0;
+            visible_page=page;
+        }
+        if(visible_page)opacity=std::min(1.0,opacity+step);
+    }
     std::optional<unsigned> help_press;
     bool clear_help=true;
     odh_host::OriginalSettingsInteraction pointer;
     odh::RasterFrame frame;
     odh_host::OriginalSettingsText text;
+    int alpha()const {return int(opacity*255+0.5);}
+    bool pageAcceptsInput()const {return page && visible_page==page && alpha()>0;}
     void resources(){
         auto content=FSO::Content::Content::Get();if(!content)return;
         const auto current=TextLanguage();
@@ -122,6 +151,7 @@ DesktopOptionsPanel::~DesktopOptionsPanel()=default;
 std::optional<odh_host::OriginalSettingsPage> DesktopOptionsPanel::Page()const{return p_->page;}
 void DesktopOptionsPanel::Reset(){
     p_->page.reset();p_->pointer.reset();
+    p_->visible_page.reset();p_->opacity=0;
     p_->help_press.reset();p_->clear_help=true;
     auto& options=front::GameOptions::Get();options.Help.clear();options.HelpTime=0;
 }
@@ -131,6 +161,7 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
     if(!lot.S || !lot.S->Dialogs.empty() || lot.Pie.IsOpen)p_->pointer.reset();
     auto fe=front::GameOptions::Get().FE;
     DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S&&lot.S->VM()?std::optional<bool>{lot.S->VM()->FreeWillEnabled}:std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
+    p_->update(lot.Time,fe && fe->Settings().InterfaceEffects);
     auto& frame=p_->frame;frame.width=unsigned(canvas.Width);frame.height=unsigned(canvas.Height);frame.pixels.resize(canvas.Px.size());
     const int top=std::max(0,canvas.Height-100);
     for(int y=top;y<canvas.Height;++y)for(int x=0;x<canvas.Width;++x){const auto v=canvas.Px[size_t(y)*canvas.Width+x];
@@ -148,8 +179,21 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
         lot.OfferDesktopHover(p_->text[names[i]],"options-action:"+std::to_string(i),
             "options",p_->page?uint64_t(*p_->page)+1:0,Rect(r.x,r.y,r.width,r.height));
     }
-    if(p_->page)p_->settings->draw(frame,*p_->page,snapshot.state,snapshot.capabilities,mouse,p_->pointer.captured());
-    if(p_->page){
+    const int alpha=p_->alpha();
+    const bool blending=alpha>0 && alpha<255;
+    const auto copyBacking=[&](){
+        for(size_t at=size_t(top)*canvas.Width;at<canvas.Px.size();++at){
+            const auto& v=frame.pixels[at];
+            canvas.Px[at]=RGBA(v[0],v[1],v[2],v[3]);
+        }
+    };
+    if(blending)copyBacking();
+    const bool page_accepts_input=p_->pageAcceptsInput();
+    if(p_->visible_page && alpha>0){
+        p_->settings->draw(frame,*p_->visible_page,snapshot.state,snapshot.capabilities,
+            page_accepts_input?mouse:std::nullopt,page_accepts_input?p_->pointer.captured():std::nullopt);
+    }
+    if(page_accepts_input){
         const auto settings=p_->settings->layout(frame.width,frame.height,*p_->page);
         const auto offer=[&](unsigned id,const odh_host::BuyUiRect& r){
             if(id>=sizeof(captions)/sizeof(*captions))return;
@@ -163,13 +207,22 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
         for(const auto& label:settings.labels)for(unsigned i=0;i<sizeof(captions)/sizeof(*captions);++i)
             if(captions[i]==label.string_index)offer(i,label.rect);
     }
-    for(int y=top;y<canvas.Height;++y)for(int x=0;x<canvas.Width;++x){const auto& v=frame.pixels[size_t(y)*canvas.Width+x];
-        canvas.Px[size_t(y)*canvas.Width+x]=RGBA(v[0],v[1],v[2],v[3]);}
+    if(!blending){copyBacking();return;}
+    for(size_t at=size_t(top)*canvas.Width;at<canvas.Px.size();++at){
+        const auto& v=frame.pixels[at];
+        auto& dest=canvas.Px[at];
+        // Blend page pixels over this frame's backing, including long labels
+        // that reach past the divider. Category art is already on the backing.
+        const auto color=RGBA(v[0],v[1],v[2],alpha);
+        if((color&0x00ffffffu)!=(dest&0x00ffffffu))Canvas::BlendPx(dest,color);
+    }
 }
 void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
     if(in.PointerCancelled || in.MouseRightDown || (in.Down&BTN_B)){p_->pointer.reset();p_->help_press.reset();return;}
     if(!p_->page)return;
     p_->resources();auto fe=front::GameOptions::Get().FE;if(!p_->settings || !fe || !lot.Top){p_->pointer.reset();return;}
+    p_->update(lot.Time,fe->Settings().InterfaceEffects);
+    if(!p_->pageAcceptsInput())return;
     const auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S&&lot.S->VM()?std::optional<bool>{lot.S->VM()->FreeWillEnabled}:std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
     const auto layout=p_->settings->layout(lot.Top->Width,lot.Top->Height,*p_->page);
     const auto captionAt=[&]()->std::optional<unsigned>{
@@ -192,13 +245,18 @@ void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
         fe->SaveSettings(); // Existing SafeFile persistence + actual current-VM FreeWill callback.
     }
 }
-bool DesktopOptionsPanel::Tap(const std::string& id){
+bool DesktopOptionsPanel::Tap(const std::string& id,double timeMs){
     if(id.size()!=7 || id.compare(0,6,"pcopt_") || id[6]<'0' || id[6]>'5')return false;
     const unsigned choice=unsigned(id[6]-'0');auto& options=front::GameOptions::Get();p_->pointer.reset();p_->help_press.reset();p_->clear_help=true;
     if(choice<3){if(!options.FE)return true;
         options.Pending=choice==0?front::GameOptions::Action::Save:choice==1?front::GameOptions::Action::Neighbourhood:front::GameOptions::Action::Quit;
-    }else {const auto page=static_cast<odh_host::OriginalSettingsPage>(choice-3);
-        if(p_->page==page)p_->page.reset();else p_->page=page;}
+    }else {
+        const bool animate=options.FE && options.FE->Settings().InterfaceEffects;
+        p_->update(timeMs,animate);
+        const auto page=static_cast<odh_host::OriginalSettingsPage>(choice-3);
+        if(p_->page==page)p_->page.reset();else p_->page=page;
+        p_->update(timeMs,animate);
+    }
     return true;
 }
 }}

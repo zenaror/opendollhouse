@@ -7,6 +7,8 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- The PC Interface Effects option now controls fades between graphics, sound
+  and gameplay settings pages.
 - Newly arriving neighbors use the original initialization order, profile
   fields and starting needs. This also removes an online-game state change
   that does not belong in The Sims 1. Broader autonomy differences remain

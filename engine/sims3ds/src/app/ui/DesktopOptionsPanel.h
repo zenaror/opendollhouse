@@ -24,7 +24,7 @@ public:
     std::optional<odh_host::OriginalSettingsPage> Page()const;
     void Draw(Canvas&,LotScreen&);
     void Input(const AppInput&,LotScreen&);
-    bool Tap(const std::string&);
+    bool Tap(const std::string&, double timeMs);
 private:
     struct Impl;std::unique_ptr<Impl> p_;
 };

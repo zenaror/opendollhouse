@@ -87,7 +87,7 @@ void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
 
 bool UIOptionsPanel::Tap(const std::string& id) {
 #ifndef __3DS__
-    if(L->Desktop)return _Desktop->Tap(id);
+    if(L->Desktop)return _Desktop->Tap(id,L->Time);
 #endif
     if (front::GameOptions::Get().Tap(id)) return true; // "gopt_*"
     auto& s = *L->S;
