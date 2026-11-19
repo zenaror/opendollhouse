@@ -7,6 +7,8 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- A lamp being moved no longer lights its old spot while held in Buy or Build
+  mode. The room updates again when the move is cancelled or confirmed.
 - The PC Interface Effects option now controls fades between graphics, sound
   and gameplay settings pages.
 - Newly arriving neighbors use the original initialization order, profile

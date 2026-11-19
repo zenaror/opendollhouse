@@ -57,7 +57,10 @@ using FSO::SimAntics::Model::VMMotive;
 
 
 App::App() : Top(TOP_W, TOP_H), Bottom(BOT_W, BOT_H) {}
-App::~App() { _Session.reset(); }
+App::~App() {
+    _Lot.reset(); // The holder can still restore a selected object's preview.
+    _Session.reset();
+}
 
 bool App::WantsTextInput() const {
     return Cheats.Open || (_Mode == Mode::Front && _Front && _Front->WantsTextInput());

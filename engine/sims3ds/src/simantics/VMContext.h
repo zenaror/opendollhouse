@@ -75,6 +75,9 @@ public:
     uint64_t RoofAdmissionGeometryVersion = 0, RoofAdmissionHeightVersion = 0;
     std::vector<uint8_t> RoofGroundStairs;
     uint64_t VisualScoreVersion = 0;
+    // Preview grips hide these sources from the renderer until the placement
+    // is committed or cancelled. They remain present in the simulation.
+    std::vector<VMEntity*> HeldLightSources;
     std::array<uint8_t, 2048> VisualOverhead{}; // original records survive ID reuse
     std::array<uint8_t, 2048> VisualRoomFlags{}; // last record outside/pool flags, including inactive IDs
     struct VisualActorRoom { int Room = -5; bool Human = false; };
@@ -140,6 +143,7 @@ public:
     void RebuildEnvironmentGeometry(); // original logical map, independent of routing/graphics
     void RefreshEnvironmentScores();
     void PrepareVisualLighting(); // coalesced render preparation; never advances the VM
+    void SetLightSourceHeld(VMEntity* entity, bool held);
     Common::TS1::VisualLighting BuildPictureVisualLighting(int period);
     void PrepareRoofGeometry();
     void InvalidateRoofObject(VMEntity* entity);

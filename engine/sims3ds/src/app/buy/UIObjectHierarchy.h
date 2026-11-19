@@ -112,10 +112,16 @@ public:
     }
     void HideSources(VM* vm){
         if(!SourcesCurrent(vm))return;
-        for(const auto& p:parts_)if(p.world)p.world->Visible=false;
+        for(const auto& p:parts_)if(p.world){
+            p.world->Visible=false;
+            vm->Context->SetLightSourceHeld(p.source,true);
+        }
     }
     void RestoreVisibility(VM* vm){
-        for(const auto& p:parts_)if(vm->GetObjectById(p.id)==p.source&&!p.source->Dead&&p.source->WorldUI.get()==p.world&&p.world)p.world->Visible=p.visible;
+        for(const auto& p:parts_)if(vm->GetObjectById(p.id)==p.source&&!p.source->Dead){
+            if(p.world&&p.source->WorldUI.get()==p.world)p.world->Visible=p.visible;
+            vm->Context->SetLightSourceHeld(p.source,false);
+        }
     }
     Group* CreateRootPreview(Context* ctx){return root_?CopyCompleteGroup(root_,ctx):nullptr;}
     bool CreatePreviews(Group* rootPreview,Context* ctx){

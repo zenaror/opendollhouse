@@ -92,6 +92,20 @@ static void Producer(){
     lamp.SetValue(VMStackObjectVariable::FlagField2,0x400);lamp.SetValue(VMStackObjectVariable::LightingContribution,0);
     vm.Entities.push_back(&lamp);ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
     Check(bp.VisualLight.Tones[inside*2]==16,"admitted zero-contribution lamp counts");
+    const auto beforeHold=bp.VisualLight.Grid;
+    const auto logicalFactor=ctx.EnvironmentRooms[inside].LightFactor;
+    const auto baseSpatial=ctx.SpatialLights.Maps;
+    ctx.SetLightSourceHeld(&lamp,true);ctx.PrepareVisualLighting();
+    Check(bp.VisualLight.Tones[inside*2]==25 && bp.VisualLight.Grid!=beforeHold,
+        "holding the last lamp exposes the occupied room's overhead light");
+    Check(ctx.EnvironmentRooms[inside].LightFactor==logicalFactor && ctx.SpatialLights.Maps==baseSpatial &&
+        lamp.GetValue(VMStackObjectVariable::Hidden)==0,"preview preserves committed lighting and object state");
+    Check(ctx.BuildPictureVisualLighting(2).Grid==beforeHold,"picture excludes held preview state");
+    const auto heldRefresh=ctx.VisualLightingRefreshes;
+    ctx.PrepareVisualLighting();
+    Check(ctx.VisualLightingRefreshes==heldRefresh,"stable held preview does not recollect the room");
+    ctx.SetLightSourceHeld(&lamp,false);ctx.PrepareVisualLighting();
+    Check(bp.VisualLight.Grid==beforeHold,"cancel restores the committed renderer snapshot");
     pet.Position(LotTilePos(24,24,1));ctx.ObserveVisualActor(&pet);ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
     Check(ctx.VisualOverhead[1],"pet departure does not execute human overhead transition");
     const auto previousMaps=bp.VisualLight.Maps;

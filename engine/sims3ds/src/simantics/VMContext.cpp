@@ -423,6 +423,21 @@ static Common::TS1::SpatialEmitter SpatialSource(VMContext& ctx, VMEntity* entit
     return result;
 }
 
+void VMContext::SetLightSourceHeld(VMEntity* entity, bool held) {
+    if (!VM || !VM->TS1 || !entity) return;
+    const auto existing = std::find(HeldLightSources.begin(), HeldLightSources.end(), entity);
+    if (held) {
+        if (existing != HeldLightSources.end() || entity->GhostImage) return;
+        const auto source = SpatialSource(*this, entity);
+        if (source.SourceMode != 1 && !(source.Flags2 & 0x400)) return;
+        HeldLightSources.push_back(entity);
+    } else {
+        if (existing == HeldLightSources.end()) return;
+        HeldLightSources.erase(existing);
+    }
+    VisualLightingDirty = true;
+}
+
 void VMContext::RefreshSpatialRoom(VMEntity* entity) {
     if (!VM || !VM->TS1 || !entity || entity->GetValue(VMStackObjectVariable::Room) < 0) return;
     const auto env = GetEnvironmentRoomAt(entity->Position());
@@ -443,6 +458,29 @@ void VMContext::ObserveSpatialPeriod() {
     // 00416050 DD is followed immediately by 0046716c. Do not lose A->B->A
     // phase transitions when multiple simulation ticks precede a single draw.
     FlushSpatialLighting();
+}
+
+template<typename Visit>
+static void VisitRoomObjects(VMContext& ctx, const Model::VMEnvironmentRoom& room,
+                            std::vector<VMEntity*>& pending, Visit visit) {
+    const auto& heads = ctx.SpatialTileHeads[room.Story - 1];
+    for (const auto tile : room.SpatialTileOrder) {
+        if (tile < 0 || size_t(tile) >= heads.size()) continue;
+        auto* root = ctx.VM->GetObjectById(heads[size_t(tile)]);
+        if (!root) continue;
+        pending.clear();
+        pending.push_back(root);
+        size_t remaining = ctx.VM->Entities.size() + 1;
+        while (!pending.empty() && remaining--) {
+            auto* entity = pending.back();
+            pending.pop_back();
+            if (!entity || entity->Dead) continue;
+            visit(entity);
+            // 0043f371/0043f3b9: root followed by ascending-slot preorder DFS.
+            for (int slot = int(ctx.TS1SourceVectorExtent(entity)) - 1; slot >= 0; --slot)
+                if (auto* child = ctx.TS1SourceSlot(entity,slot)) pending.push_back(child);
+        }
+    }
 }
 
 void VMContext::FlushSpatialLighting() {
@@ -471,30 +509,17 @@ void VMContext::FlushSpatialLighting() {
         const float previousFactor = Common::TS1::DirectVisualFactor(room.SpatialLightFactor,
             room.SpatialPool, VisualOverhead[id], room.SpatialLamps, room.SpatialPeople);
         int people = 0, lamps = 0, objects = 0;
-        for (const auto tile : room.SpatialTileOrder) {
-            if (tile < 0 || size_t(tile) >= SpatialTileHeads[room.Story - 1].size()) continue;
-            auto* root = VM->GetObjectById(SpatialTileHeads[room.Story - 1][size_t(tile)]);
-            if (!root) continue;
-            // 0043f371/0043f3b9: root followed by ascending-slot preorder DFS.
-            // Never use the sorted TileToObjects cache or current entity order.
-            pending.clear(); pending.push_back(root);
-            size_t remaining = VM->Entities.size() + 1;
-            while (!pending.empty() && remaining--) {
-                auto* entity = pending.back(); pending.pop_back();
-                if (!entity || entity->Dead) continue;
-                const auto source = SpatialSource(*this, entity);
-                ++SpatialObjectVisits;
-                if (!source.Hidden && source.ObjectRoom >= 0 && entity->Object && entity->Object->OBJ) {
-                    ++objects;
-                    const auto type = entity->Object->OBJ->ObjectType;
-                    if (type == OBJDType::Person) ++people;
-                    if ((source.Flags2 & 0x400) && SpatialLights.Interior(source.Position) && type != OBJDType::Portal) ++lamps;
-                }
-                SpatialLights.CollectVisit(source, map);
-                for (int slot = int(TS1SourceVectorExtent(entity)) - 1; slot >= 0; --slot)
-                    if (auto* child = TS1SourceSlot(entity,slot)) pending.push_back(child);
+        VisitRoomObjects(*this, room, pending, [&](VMEntity* entity) {
+            const auto source = SpatialSource(*this, entity);
+            ++SpatialObjectVisits;
+            if (!source.Hidden && source.ObjectRoom >= 0 && entity->Object && entity->Object->OBJ) {
+                ++objects;
+                const auto type = entity->Object->OBJ->ObjectType;
+                if (type == OBJDType::Person) ++people;
+                if ((source.Flags2 & 0x400) && SpatialLights.Interior(source.Position) && type != OBJDType::Portal) ++lamps;
             }
-        }
+            SpatialLights.CollectVisit(source, map);
+        });
         const float factor = Common::TS1::DirectVisualFactor(room.LightFactor, room.Pool,
             VisualOverhead[id], lamps, people);
         room.SpatialLightFactor = room.LightFactor; room.SpatialPool = room.Pool;
@@ -506,6 +531,7 @@ void VMContext::FlushSpatialLighting() {
 }
 
 void VMContext::RemoveSpatialEntity(VMEntity* entity) {
+    SetLightSourceHeld(entity, false);
     // Normal removal already ran PrePositionChange. The fallback is for direct
     // RemoveEntity users, without inventing a second duplicate-pair erasure.
     const auto found = SpatialPlacements.find(entity);
@@ -545,6 +571,10 @@ Common::TS1::VisualLighting VMContext::BuildPictureVisualLighting(int period) {
     // detached snapshot. Picture capture never changes the simulation's clock,
     // room scores, event bytes, occupancy history or refresh counters.
     auto visual = Blueprint->VisualLight;
+    if (!HeldLightSources.empty() && visual.SpatialMaps != SpatialLights.Maps) {
+        visual.SpatialMaps = SpatialLights.Maps;
+        ++visual.SpatialGeneration;
+    }
     visual.Period=period;
     if (!visual.Enabled || !VM || !VM->TS1) return visual;
     const Common::TS1::EnvironmentTunings defaults;
@@ -622,14 +652,85 @@ void VMContext::PrepareVisualLighting() {
     std::vector<uint8_t> tones(EnvironmentRooms.size() * 2);
     std::vector<uint8_t> intensities(EnvironmentRooms.size() * 2);
     std::vector<uint8_t> grid(size_t(2) * arch->Width * arch->Height, 0);
-    const bool spatialChanged = !wasEnabled || visual.Width != arch->Width || visual.Height != arch->Height || visual.SpatialMaps != SpatialLights.Maps;
+    struct HeldRoomLight {
+        int Artificial = 0, Windows = 0, Lamps = 0;
+        bool AdjustPalette = false;
+        bool Recollect = false;
+    };
+    std::unordered_map<uint16_t, HeldRoomLight> heldRooms;
+    std::unique_ptr<Common::TS1::SpatialPublisher> preview;
+    for (auto* entity : HeldLightSources) {
+        if (entity->Dead || !entity->Object || !entity->Object->OBJ) continue;
+        const auto source = SpatialSource(*this, entity);
+        const auto pos = source.Position;
+        if (!SpatialLights.Interior(pos) || size_t(pos.Story) > EnvironmentTileRooms.size()) continue;
+        const bool active = !source.Hidden && source.ObjectRoom >= 0 && (source.Flags2 & 0x400);
+        const bool mapped = source.SourceMode == 1;
+        if (!active && !mapped) continue;
+        // A zero contribution can erase a colocated light even in another source mode.
+        const bool recollect = mapped || (active && source.Contribution == 0);
+        if (recollect) {
+            if (!preview) preview = std::make_unique<Common::TS1::SpatialPublisher>(SpatialLights);
+            preview->Unregister(source);
+        }
+        const auto& rooms = EnvironmentTileRooms[pos.Story - 1];
+        const auto at = rooms.find(pos.Y * arch->Width + pos.X);
+        if (at == rooms.end()) continue;
+        const bool portal = entity->Object->OBJ->ObjectType == OBJDType::Portal;
+        for (const auto& [room, count] : at->second) {
+            auto& held = heldRooms[room];
+            held.Recollect |= recollect;
+            if (!active) continue;
+            held.AdjustPalette = true;
+            if (portal) held.Windows += source.Contribution * int(count);
+            else {
+                held.Artificial += source.Contribution * int(count);
+                held.Lamps += int(count);
+            }
+        }
+    }
+    if (preview) {
+        // Recollect the affected rooms in source order. A remaining lamp at
+        // the same coordinates can still contribute, including on split tiles.
+        Common::TS1::SpatialRoomMapView map{arch->Width, arch->Height, &EnvironmentMaps, &SpatialCanonicalIds};
+        std::vector<VMEntity*> pending;
+        pending.reserve(VM->Entities.size() + 1);
+        std::vector<uint16_t> affected;
+        for (const auto& [id, held] : heldRooms)
+            if (held.Recollect && id > 0 && id < EnvironmentRooms.size()) affected.push_back(id);
+        std::sort(affected.begin(), affected.end(), [&](uint16_t a, uint16_t b) {
+            return EnvironmentRooms[a].CanonicalID < EnvironmentRooms[b].CanonicalID;
+        });
+        for (const auto id : affected) VisitRoomObjects(*this, EnvironmentRooms[id], pending, [&](VMEntity* entity) {
+            if (std::find(HeldLightSources.begin(), HeldLightSources.end(), entity) == HeldLightSources.end())
+                preview->CollectVisit(SpatialSource(*this, entity), map);
+        });
+    }
+    const auto& mapsToRender = preview ? preview->Maps : SpatialLights.Maps;
+    const bool spatialChanged = !wasEnabled || visual.Width != arch->Width || visual.Height != arch->Height || visual.SpatialMaps != mapsToRender;
     std::vector<std::vector<Common::TS1::SpatialCell>> spatialMaps;
-    if (spatialChanged) spatialMaps = SpatialLights.Maps;
+    if (spatialChanged) spatialMaps = preview ? std::move(preview->Maps) : SpatialLights.Maps;
+    const Common::TS1::EnvironmentTunings defaults;
+    const auto content = Content::Content::Get();
+    const auto provider = content ? content->WorldObjectGlobals.get() : nullptr;
+    const auto& tuning = provider ? provider->Environment : defaults;
     for (size_t i = 1; i < EnvironmentRooms.size(); ++i) {
         const auto& room = EnvironmentRooms[i];
-        const float direct = Common::TS1::DirectVisualFactor(room.LightFactor, room.Pool,
-            VisualOverhead[room.CanonicalID], lamps[room.CanonicalID], people[room.CanonicalID]);
-        const uint8_t byte = room.VisualMapByte;
+        float factor = room.LightFactor;
+        const auto held = heldRooms.find(uint16_t(i));
+        const bool adjustPalette = held != heldRooms.end() && held->second.AdjustPalette;
+        const int removedLamps = adjustPalette ? held->second.Lamps : 0;
+        if (adjustPalette) {
+            auto input = room.Environment;
+            input.WindowLight -= held->second.Windows;
+            input.ArtificialLight -= held->second.Artificial;
+            factor = Common::TS1::EvaluateEnvironment(input, tuning, room.Outside,
+                Common::TS1::EnvironmentDaylight(period)).LightFactor;
+        }
+        const float direct = Common::TS1::DirectVisualFactor(factor, room.Pool,
+            VisualOverhead[room.CanonicalID], lamps[room.CanonicalID] - removedLamps, people[room.CanonicalID]);
+        const uint8_t byte = adjustPalette ? Common::TS1::VisualByte(room.Outside ? factor : direct)
+            : room.VisualMapByte;
         constexpr float inv255 = 1.0f / 255.0f;
         tones[i * 2] = Common::TS1::VisualTone(float(byte * inv255), period);
         tones[i * 2 + 1] = Common::TS1::VisualTone(direct, period);

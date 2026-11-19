@@ -38,6 +38,7 @@
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "app/ui/UIGraphics.h"
 #include "app/buy/UICatalog.h"
+#include "app/buy/UIObjectHolder.h"
 #include "app/live/UIHeadlineRenderer.h"
 #include <algorithm>
 #include <cstdio>
@@ -622,6 +623,7 @@ void App::FinishLeave(bool save, bool quit) {
         auto fam = c && c->Neighborhood ? c->Neighborhood->GetFamilyForHouse((int16_t)_Session->HouseNumber) : nullptr;
         if (fam) family = (int16_t)fam->ChunkID;
         if (save) {
+            if (_Lot && _Lot->Holder->Holding) _Lot->Holder->ClearSelected();
             // TS1(sims): the house file and the lot's Sims (front/LotSave); ReturnFromLot then writes the neighbourhood
             BeginSaveOverlay(); // ADDED(sims) save progress (closed once the neighbourhood is written)
             std::string err;
