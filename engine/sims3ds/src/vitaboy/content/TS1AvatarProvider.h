@@ -119,6 +119,7 @@ private:
 class TS1BMFProvider {
 public:
     explicit TS1BMFProvider(TS1Provider* provider) : BaseProvider(provider) {}
+    bool KeepBlendNormals = false;
     FSO::Vitaboy::Mesh* Get(const std::string& name);
     void Clear() { Cache.clear(); } // FIX(sims): see TS1AvatarContent::ReleaseCaches
 private:

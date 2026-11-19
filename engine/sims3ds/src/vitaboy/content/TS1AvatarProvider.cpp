@@ -614,11 +614,11 @@ Mesh* TS1BMFProvider::Get(const std::string& name) {
     try {
         if (BaseProvider->GetBytes(key + ".bmf", data)) {
             mesh.reset(new Mesh());
-            mesh->Read(data, true);
+            mesh->Read(data, true, KeepBlendNormals);
         } else if (BaseProvider->GetBytes(key + ".skn", data)) {
             CMXReadProxy io(data, false);
             mesh.reset(new Mesh());
-            mesh->Read(io, true);
+            mesh->Read(io, true, KeepBlendNormals);
         }
     } catch (...) {
         fprintf(stderr, "[vitaboy] failed to read mesh %s\n", key.c_str());

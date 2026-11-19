@@ -5,6 +5,7 @@
  */
 // AvatarRenderer - software rasterizer for Vitaboy avatars (see AvatarRenderer.h)
 #include "vitaboy/AvatarRenderer.h"
+#include "vitaboy/AvatarPoseNormals.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -132,8 +133,12 @@ struct RasterTarget {
     float zLo = 0.0f, zHi = 1.0f; // clip range of the stored depth
 };
 
+template<bool Gouraud>
 void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0, const ScreenVert& c0,
-                    const Vector2& ta0, const Vector2& tb0, const Vector2& tc0) {
+                    const Vector2& ta0, const Vector2& tb0, const Vector2& tc0,
+                    const FSO::Common::TS1::AvatarRGB* ca=nullptr,
+                    const FSO::Common::TS1::AvatarRGB* cb=nullptr,
+                    const FSO::Common::TS1::AvatarRGB* cc=nullptr) {
     // signed area in screen space (y down). Positive = clockwise on screen.
     float area = (b0.x - a0.x) * (c0.y - a0.y) - (b0.y - a0.y) * (c0.x - a0.x);
     if (area == 0) return;
@@ -141,7 +146,7 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
     if (t.cull == AvatarCullMode::Front && area > 0) return;
     const ScreenVert *a = &a0, *b = &b0, *c = &c0;
     const Vector2 *ta = &ta0, *tb = &tb0, *tc = &tc0;
-    if (area < 0) { std::swap(b, c); std::swap(tb, tc); area = -area; }
+    if (area < 0) { std::swap(b, c); std::swap(tb, tc); if constexpr(Gouraud) std::swap(cb,cc); area = -area; }
 
     // FSO_CPP (3DS): tight pixel-centre bounds (x + 0.5 inside [min, max]) with a cheap floor; most avatar triangles
     // are a few pixels, so triangles that cover no pixel centre are rejected before any setup.
@@ -184,6 +189,13 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
     grad(ta->X * tw, tb->X * tw, tc->X * tw, udx, udy, urow);
     grad(ta->Y * th, tb->Y * th, tc->Y * th, vdx, vdy, vrow);
 
+    float rdx=0,rdy=0,rrow=1,gdx=0,gdy=0,grow=1,bdx=0,bdy=0,brow=1;
+    if constexpr(Gouraud) {
+        grad((*ca)[0],(*cb)[0],(*cc)[0],rdx,rdy,rrow);
+        grad((*ca)[1],(*cb)[1],(*cc)[1],gdx,gdy,grow);
+        grad((*ca)[2],(*cb)[2],(*cc)[2],bdx,bdy,brow);
+    }
+
     float* zbase = (t.zb && t.zb->Depth) ? t.zb->Depth : nullptr;
     const int32_t zstride = zbase ? t.zb->Stride : 0;
     const bool depthTest = zbase && t.depthTest, depthWrite = zbase && t.depthWrite;
@@ -195,6 +207,7 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
     for (int32_t y = miny; y <= maxy; y++) {
         float e0 = e0row, e1 = e1row, e2 = e2row;
         float z = zrow, u = urow, v = vrow;
+        float red=rrow,green=grow,blue=brow;
         float* zp = zbase ? zbase + y * zstride : nullptr;
         uint8_t* prow = pbase + y * pstride;
         for (int32_t x = minx; x <= maxx; x++) {
@@ -207,18 +220,26 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
                 } else if (tex) col = t.bilinear ? tex->SampleBilinear(u / tw, v / th) : tex->SampleNearest(u / tw, v / th);
                 else col = 0xFF808080u;
                 uint8_t* p = prow + x * 4;
+                if constexpr(Gouraud) {
+                    p[0]=uint8_t((col&255)*std::clamp(red,0.f,1.f));
+                    p[1]=uint8_t(((col>>8)&255)*std::clamp(green,0.f,1.f));
+                    p[2]=uint8_t(((col>>16)&255)*std::clamp(blue,0.f,1.f));
+                } else {
                 p[0] = (uint8_t)(((col & 255) * tr) >> 8);
                 p[1] = (uint8_t)((((col >> 8) & 255) * tg) >> 8);
                 p[2] = (uint8_t)((((col >> 16) & 255) * tb2) >> 8);
+                }
                 p[3] = (uint8_t)((((col >> 24) & 255) * ta2) >> 8);
                 if (depthWrite) zp[x] = z;
                 drawn++;
             }
             e0 += e0dx; e1 += e1dx; e2 += e2dx;
             z += zdx; u += udx; v += vdx;
+            if constexpr(Gouraud) {red+=rdx;green+=gdx;blue+=bdx;}
         }
         e0row += e0dy; e1row += e1dy; e2row += e2dy;
         zrow += zdy; urow += udy; vrow += vdy;
+        if constexpr(Gouraud) {rrow+=rdy;grow+=gdy;brow+=bdy;}
     }
     t.stats->Pixels += drawn;
 }
@@ -265,6 +286,10 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
 
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
     std::vector<ScreenVert> sv;
+    std::vector<Vector3> normals;
+    std::vector<FSO::Common::TS1::AvatarRGB> factors;
+    std::vector<Matrix> boneToWorld;
+    const bool haveRig=options.OriginalMaterials && options.OriginalLighting && options.OriginalLighting->Enabled;
     int32_t nbones = (int32_t)boneToScreen.size();
     for (auto& binding : avatar.Bindings) {
         Mesh* mesh = binding->Mesh;
@@ -304,13 +329,28 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
         // cover a pixel. Keep counting valid faces for the renderer's diagnostics.
         const bool visible = meshMaxX >= t.cx0 && meshMinX < t.cx1 &&
                              meshMaxY >= t.cy0 && meshMinY < t.cy1;
+        const bool gouraud=visible && haveRig && binding->OriginalMaterial.Mode>0;
+        if(gouraud) {
+            if(boneToWorld.empty()) {
+                boneToWorld.resize(skelBones.size());
+                for(size_t i=0;i<skelBones.size();++i) boneToWorld[i]=skelBones[i]*world;
+            }
+            PoseAvatarNormals(*mesh,boneToWorld,normals);
+            factors.resize(vb.size());
+            for (size_t i = 0; i < vb.size(); ++i)
+                factors[i] = FSO::Common::TS1::AvatarVertexFactors(normals[i], binding->OriginalMaterial,
+                    *options.OriginalLighting);
+        }
         auto& ib = mesh->IndexBuffer;
         int32_t nv = (int32_t)vb.size();
         for (size_t f = 0; f + 2 < ib.size(); f += 3) {
             int32_t i0 = ib[f], i1 = ib[f + 1], i2 = ib[f + 2];
             if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nv || i1 >= nv || i2 >= nv) continue;
             result.Triangles++;
-            if (visible) RasterTriangle(t, sv[i0], sv[i1], sv[i2], vb[i0].TextureCoordinate, vb[i1].TextureCoordinate, vb[i2].TextureCoordinate);
+            if(visible) {
+                if(gouraud) RasterTriangle<true>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate,&factors[i0],&factors[i1],&factors[i2]);
+                else RasterTriangle<false>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate);
+            }
         }
     }
     if (maxX >= minX) {

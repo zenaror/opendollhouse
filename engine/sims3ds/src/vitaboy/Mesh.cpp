@@ -25,6 +25,7 @@ Mesh* Mesh::Clone() const {
     result->IndexBuffer = IndexBuffer;
     result->VertexBuffer = VertexBuffer;
     result->BlendVerts = BlendVerts;
+    result->BlendNormals = BlendNormals;
     result->BlendVertBoneIndices = BlendVertBoneIndices;
     result->SkinName = SkinName;
     result->TextureName = TextureName;
@@ -72,9 +73,9 @@ void Mesh::Prepare(Bone* bone) {
     }
 }
 
-void Mesh::Read(const std::vector<uint8_t>& data, bool bmf) {
+void Mesh::Read(const std::vector<uint8_t>& data, bool bmf, bool keepBlendNormals) {
     BinaryReadProxy io(data, bmf ? st::Endian::Little : st::Endian::Big);
-    Read(io, bmf);
+    Read(io, bmf, keepBlendNormals);
 }
 
 /// Layout (identical for TSO .mesh, TS1 .bmf and TS1 .skn text, apart from the header):
@@ -88,7 +89,7 @@ void Mesh::Read(const std::vector<uint8_t>& data, bool bmf) {
 ///        shipped skins: the first column indexes real vertices, the second is 0..0x8000).
 ///   int32 realVertexCount+blendVertexCount, then real vertices then blend vertices,
 ///        each (float px,py,pz, nx,ny,nz) with x negated for XNA handedness.
-void Mesh::Read(IOProxy& io, bool bmf) {
+void Mesh::Read(IOProxy& io, bool bmf, bool keepBlendNormals) {
     if (bmf) {
         SkinName = io.ReadPascalString();
         TextureName = io.ReadPascalString();
@@ -158,13 +159,14 @@ void Mesh::Read(IOProxy& io, bool bmf) {
     }
 
     BlendVerts.resize(blendVertexCount);
+    BlendNormals.resize(keepBlendNormals ? blendVertexCount : 0);
 
     for (int32_t i = 0; i < blendVertexCount; i++) {
         float px = -io.ReadFloat(), py = io.ReadFloat(), pz = io.ReadFloat();
         BlendVerts[i] = Vector3(px, py, pz);
 
         float nx = -io.ReadFloat(), ny = io.ReadFloat(), nz = io.ReadFloat();
-        (void)nx; (void)ny; (void)nz; //todo: read this in somewhere and use it for lighting.
+        if (keepBlendNormals) BlendNormals[i] = Vector3(nx, ny, nz);
     }
 
     BlendVertBoneIndices.assign(blendVertexCount, 0);

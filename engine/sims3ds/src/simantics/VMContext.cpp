@@ -23,6 +23,7 @@
 #include <random>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 
 namespace FSO { namespace SimAntics {
@@ -483,6 +484,16 @@ static void VisitRoomObjects(VMContext& ctx, const Model::VMEnvironmentRoom& roo
     }
 }
 
+static void AppendAvatarLampAnchor(VMContext& ctx, const Common::TS1::SpatialEmitter& source,
+                                  LotTilePos position, std::vector<Common::TS1::AvatarLampAnchor>& lamps) {
+    if (lamps.size() >= 6 || source.Hidden || source.ObjectRoom < 0 || !(source.Flags2 & 0x400) ||
+        !source.Contribution || source.SourceMode != 1 || !ctx.SpatialLights.Interior(source.Position)) return;
+    Common::TS1::AvatarLampAnchor light;
+    light.FixedX = position.x;
+    light.FixedY = position.y;
+    lamps.push_back(light);
+}
+
 void VMContext::FlushSpatialLighting() {
     if (!VM || !VM->TS1 || !Architecture() || !SpatialSchedule.StoryMask) return;
     RefreshEnvironmentScores(); // independent existing logical-score cache
@@ -508,6 +519,8 @@ void VMContext::FlushSpatialLighting() {
         // result would introduce an extra F1 and alter future source order.
         const float previousFactor = Common::TS1::DirectVisualFactor(room.SpatialLightFactor,
             room.SpatialPool, VisualOverhead[id], room.SpatialLamps, room.SpatialPeople);
+        const bool collectActorLamps = Blueprint && Blueprint->AvatarLight.Active;
+        if (collectActorLamps) room.AvatarLampAnchors.clear();
         int people = 0, lamps = 0, objects = 0;
         VisitRoomObjects(*this, room, pending, [&](VMEntity* entity) {
             const auto source = SpatialSource(*this, entity);
@@ -518,6 +531,7 @@ void VMContext::FlushSpatialLighting() {
                 if (type == OBJDType::Person) ++people;
                 if ((source.Flags2 & 0x400) && SpatialLights.Interior(source.Position) && type != OBJDType::Portal) ++lamps;
             }
+            if (collectActorLamps) AppendAvatarLampAnchor(*this, source, entity->Position(), room.AvatarLampAnchors);
             SpatialLights.CollectVisit(source, map);
         });
         const float factor = Common::TS1::DirectVisualFactor(room.LightFactor, room.Pool,
@@ -644,6 +658,37 @@ void VMContext::PrepareVisualLighting() {
     const bool wasEnabled = visual.Enabled;
     const bool periodChanged = visual.Period != period;
     const bool geometryChanged = visual.GeometryGeneration != VisualGeometryVersion;
+    auto& avatarLight = Blueprint->AvatarLight;
+    if (avatarLight.Active && !avatarLight.ResourceAttempted) {
+        avatarLight.ResourceAttempted = true;
+        if (auto* content = Content::Content::Get()) {
+            const auto path = content->SimsCompleteDir + "/GameData/Lights/stdlight.lgt";
+            if (auto* file = std::fopen(path.c_str(), "rb")) {
+                std::array<uint8_t, 8 + 5 * 76> bytes{};
+                const auto count = std::fread(bytes.data(), 1, bytes.size(), file);
+                std::fclose(file);
+                avatarLight.ResourceReady = Common::TS1::ReadAvatarLightResource(
+                    {bytes.begin(), bytes.begin() + count}, avatarLight.SharedLights);
+            }
+        }
+    }
+    if (avatarLight.ResourceReady) {
+        if (avatarLight.Generation == 0 || geometryChanged) {
+            std::vector<VMEntity*> pending;
+            pending.reserve(VM->Entities.size() + 1);
+            for (size_t i = 1; i < EnvironmentRooms.size(); ++i) {
+                auto& room = EnvironmentRooms[i];
+                room.AvatarLampAnchors.clear();
+                VisitRoomObjects(*this, room, pending, [&](VMEntity* entity) {
+                    AppendAvatarLampAnchor(*this, SpatialSource(*this, entity), entity->Position(), room.AvatarLampAnchors);
+                });
+            }
+        }
+        avatarLight.Terrain = arch->Terrain.get();
+        avatarLight.Rooms.resize(EnvironmentRooms.size());
+        avatarLight.Factors.resize(EnvironmentRooms.size() * 2);
+        ++avatarLight.Generation;
+    }
     std::vector<std::vector<uint32_t>> maps;
     if (geometryChanged) maps.assign(EnvironmentMaps.begin(), EnvironmentMaps.begin() + std::min<size_t>(2, EnvironmentMaps.size()));
     if (EnvironmentRooms.size() * 2 >= Common::TS1::VisualLighting::BaseKey - Common::TS1::VisualLighting::FirstKey ||
@@ -731,6 +776,21 @@ void VMContext::PrepareVisualLighting() {
             VisualOverhead[room.CanonicalID], lamps[room.CanonicalID] - removedLamps, people[room.CanonicalID]);
         const uint8_t byte = adjustPalette ? Common::TS1::VisualByte(room.Outside ? factor : direct)
             : room.VisualMapByte;
+        if (avatarLight.ResourceReady) {
+            auto& drawLamps = avatarLight.Rooms[i].Lamps;
+            drawLamps = room.AvatarLampAnchors;
+            if (held != heldRooms.end() && held->second.Recollect) {
+                std::vector<VMEntity*> pending;
+                drawLamps.clear();
+                VisitRoomObjects(*this, room, pending, [&](VMEntity* entity) {
+                    if (std::find(HeldLightSources.begin(), HeldLightSources.end(), entity) == HeldLightSources.end())
+                        AppendAvatarLampAnchor(*this, SpatialSource(*this, entity), entity->Position(), drawLamps);
+                });
+            }
+            const float maximum = period == 0 ? 1.f : .8f;
+            avatarLight.Factors[i * 2] = std::clamp(float(byte) / 255.f, .5f, maximum);
+            avatarLight.Factors[i * 2 + 1] = std::clamp(direct, .5f, maximum);
+        }
         constexpr float inv255 = 1.0f / 255.0f;
         tones[i * 2] = Common::TS1::VisualTone(float(byte * inv255), period);
         tones[i * 2 + 1] = Common::TS1::VisualTone(direct, period);

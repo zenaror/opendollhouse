@@ -9,6 +9,8 @@
 #include "vitaboy/SimAvatar.h"
 #include "world/components/AvatarComponent.h"
 #include "world/utils/TriangleRaster.h"
+#include "common/TS1/TS1AvatarSourceView.h"
+#include "simantics/model/VMArchitectureTerrain.h"
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -222,8 +224,72 @@ namespace FSO { namespace LotView {
 // The 2D batch stores depth as -viewZ in world units (utils/WorldCamera.h); the avatar renderer uses the
 // XNA NDC depth of WorldCamera View*Projection. Both are affine in view z, so the buffer is converted
 // at the boundary (2 sample points give the affine map), then avatars test/write NDC depth.
+static void BindAvatarSourceView(WorldState& state, int width, int height) {
+    using namespace Common::TS1;
+    auto& frame = state.AvatarSourceFrame;
+    frame.Bound = false;
+    const int zoom = int(state.Zoom()), quarter = int(state.Rotation());
+    if (zoom < 1 || zoom > 3 || quarter < 0 || quarter > 3) return;
+    const auto origin = Utils::TileProjectionOrigin(state);
+    constexpr int cornerX[] = {0, 64, 0, -64};
+    constexpr int cornerY[] = {0, 64, 128, 64};
+    AvatarSourceViewInput input{width, height, zoom,
+        int(std::lround(origin.X)) - cornerX[quarter] * (8 << zoom),
+        int(std::lround(origin.Y)) - cornerY[quarter] * (4 << zoom), quarter};
+    if (!OriginalAvatarView(input, frame.View)) return;
+    // Source world swaps the native ground-plane axes before its VIEW.
+    for (int row = 0; row < 3; ++row) {
+        const int sourceRow = 2 - row;
+        for (int col = 0; col < 3; ++col) frame.NativeNormalToView[3 * row + col] = frame.View[4 * sourceRow + col];
+    }
+    frame.Quarter = quarter;
+    frame.Bound = true;
+}
+
+static bool BuildActorRig(const Blueprint& blueprint, const WorldState& state,
+                          Components::AvatarComponent& actor,
+                          Common::TS1::AvatarLightingSnapshot& rig) {
+    using namespace Common::TS1;
+    const auto& input = blueprint.AvatarLight;
+    const auto pos = actor.LogicalPosition;
+    const int x = pos.TileX(), y = pos.TileY();
+    if (!state.AvatarSourceFrame.Bound || actor.MaterialFlags.Any() || actor.IsPet || actor.Container ||
+        actor.DisplayFlags != Components::AvatarDisplayFlags::Normal || pos.Level != 1 ||
+        !input.Terrain || x < 1 || y < 1 || x >= blueprint.Width - 1 || y >= blueprint.Height - 1) return false;
+    const int fixedX = pos.x, fixedY = pos.y;
+    const auto key = blueprint.VisualLight.Sample(x, y, fixedX & 15, fixedY & 15, actor.Level,
+        blueprint.LightingSegments(x, y, actor.Level));
+    const int slot = key - VisualLighting::FirstKey;
+    if (slot < 0 || size_t(slot) >= input.Factors.size()) return false;
+    std::array<int, 4> quad;
+    if (!input.Terrain->GetTS1HeightQuad(x, y, quad)) return false;
+    auto frame = state.AvatarSourceFrame;
+    frame.ActorPosition = AvatarOriginalLampPosition(fixedY, fixedX, quad);
+    frame.ActorPosition.Y -= 5; // The actor origin is at ground height; lamps have their separate +5 offset.
+    auto& transition = actor.LightingTransition;
+    transition.Apply(input.Factors[size_t(slot)], state.AvatarLightClockMs);
+    const auto intensity = transition.Value(state.AvatarLightClockMs);
+    frame.AmbientRGBA = AvatarOriginalAmbientRGBA(intensity, 0.f, 1.f);
+    std::array<st::Vector3, 6> lamps;
+    size_t lampCount = 0;
+    // Split tiles can resolve a scalar light factor above, but the original lamp lookup rejects their raw room word.
+    if ((slot & 1) == 0 && size_t(slot / 2) < input.Rooms.size()) {
+        const auto& anchors = input.Rooms[size_t(slot / 2)].Lamps;
+        for (const auto& a : anchors) {
+            if (lampCount == lamps.size()) break;
+            if (input.Terrain->GetTS1HeightQuad(a.FixedX / 16, a.FixedY / 16, quad))
+                lamps[lampCount++] = AvatarOriginalLampPosition(a.FixedY, a.FixedX, quad);
+        }
+    }
+    return BuildAvatarLightingSnapshot(input.SharedLights, lamps.data(), lampCount, frame, intensity, rig);
+}
+
 void World::DrawAvatarComponents(Framebuffer& target) {
     if (Blueprint == nullptr || Blueprint->Avatars.empty()) return;
+    State.AvatarSourceFrame.Bound = false;
+    if (State.OriginalAvatarLighting && State.CharacterDetail >= 0 &&
+        !State.RenderingThumbnail && Blueprint->AvatarLight.ResourceReady)
+        BindAvatarSourceView(State, target.Width, target.Height);
     auto& ws = State.WorldSpace;
     FSO::Vitaboy::WorldCamera cam;
     cam.Zoom = (FSO::Vitaboy::WorldZoom)(int)State.Zoom();
@@ -270,6 +336,9 @@ void World::DrawAvatarComponents(Framebuffer& target) {
         opt.DepthOffset = -b / a;
         if (State._2D->AmbientLight != nullptr) opt.Tint = State._2D->AmbientLight[ava->Room];
         if (opt.Tint.A == 0) opt.Tint = st::Color::White();
+        Common::TS1::AvatarLightingSnapshot rig;
+        if (State.AvatarSourceFrame.Bound && BuildActorRig(*Blueprint, State, *ava, rig))
+            opt.OriginalLighting = &rig;
         auto r = FSO::Vitaboy::DrawAvatar(fb, zb, cam, *ava->Avatar, pos, ava->RadianDirection, opt);
         if (r.Pixels > 0) _2DWorld.MarkDynamic(r.MinX, r.MinY, r.MaxX + 1, r.MaxY + 1);
         if (ava->CensorFlags != 0 && r.Pixels > 0) DrawCensor(target, ava, cam, r.MinX, r.MinY, r.MaxX, r.MaxY);

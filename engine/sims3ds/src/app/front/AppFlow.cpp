@@ -22,6 +22,7 @@
 #include "app/front/SimDialogView.h"
 #include "app/front/SaveOverlay.h"
 #include "simantics/VM.h"
+#include "simantics/VMContext.h"
 #include "simantics/entities/VMAvatar.h"
 #include "vitaboy/SimAvatar.h"
 #include "world/World.h"
@@ -172,6 +173,11 @@ void App::ApplyPlaySettings() {
             // dusk and night. The roof owns a separate white directional light;
             // room lighting and the sprite outside palette are not its inputs.
             roof.SetLightingAmbient({{0,0,0}});
+            if (!state.OriginalAvatarLighting) {
+                state.OriginalAvatarLighting = true;
+                blueprint->AvatarLight.Active = true;
+                _Session->Context()->VisualLightingDirty = true;
+            }
             state.CharacterDetail = st.CharacterDetail;
             state.CharacterDetailRevision = st.CharacterDetailRevision;
             state.OriginalRoofLighting = roof.GetLighting().Available();
@@ -317,6 +323,7 @@ bool App::FrontBoot() {
     _Front->IntroSound = front::FrontIntroSound; // ADDED(sims)
     _Front->BootContent = [this](std::string& error) -> bool {
         try {
+            FSO::Content::TS1::TS1AvatarContent::Get()->AvatarMeshes.KeepBlendNormals = _Cfg.Desktop;
             FSO::Content::Content::Init(_Cfg.DataRoot, _Cfg.CacheDir, _Cfg.ResourcePatchRoot);
         } catch (std::bad_alloc&) {
             error = "Out of memory while loading the game data (step: " + _LoadStep + "). Start sims as the CIA "

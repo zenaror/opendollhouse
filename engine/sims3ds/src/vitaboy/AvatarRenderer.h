@@ -46,6 +46,7 @@
 // point edge stepping, 16-bit depth, per-avatar LOD (skip hands at Far zoom), caching the
 // skinned screen vertices when the pose did not change.
 #pragma once
+#include "common/TS1/TS1AvatarLighting.h"
 #include <cstdint>
 #include "vitaboy/VitaboyMath.h"
 #include "vitaboy/Avatar.h"
@@ -116,6 +117,7 @@ struct AvatarDrawOptions {
     // World-only source material selection; previews retain their own tint.
     // This does not select texture filtering or certify the original light rig.
     bool OriginalMaterials = false;
+    const FSO::Common::TS1::AvatarLightingSnapshot* OriginalLighting = nullptr;
     bool DepthTest = true;
     bool DepthWrite = true;
     AvatarCullMode Cull = AvatarCullMode::Back;

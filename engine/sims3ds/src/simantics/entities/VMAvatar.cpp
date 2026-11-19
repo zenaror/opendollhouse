@@ -572,7 +572,10 @@ void VMAvatar::SkinTone(AppearanceType value) {
 st::Vector3 VMAvatar::VisualPosition() const { return (UseWorld && WorldUI) ? WorldUI->Position : st::Vector3(); }
 void VMAvatar::VisualPosition(const st::Vector3& value) {
     TS1VisualPassBaseValid = false;
-    if (UseWorld && WorldUI) WorldUI->Position = value;
+    if (UseWorld && WorldUI) {
+        WorldUI->Position = value;
+        AvaUI()->LogicalPosition = Position();
+    }
 }
 
 void VMAvatar::RadianDirection(float value) {

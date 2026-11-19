@@ -25,6 +25,9 @@ public:
 
     std::vector<int32_t> BlendVertBoneIndices;
     std::vector<Vector3> BlendVerts;
+    // Authored blend normals mirror BlendVerts/BlendData. Do not allocate a
+    // second normal for every unblended vertex or discard the source stream.
+    std::vector<Vector3> BlendNormals;
 
     std::vector<int16_t> IndexBuffer;
     int32_t NumPrimitives = 0;
@@ -56,8 +59,8 @@ public:
     ///   bmf=false: TSO .mesh (big endian)
     ///   bmf=true : TS1 .bmf (binary, little endian) or, through CMXReadProxy, TS1 .skn (text)
     /// </summary>
-    void Read(const std::vector<uint8_t>& data, bool bmf);
-    void Read(IOProxy& io, bool bmf);
+    void Read(const std::vector<uint8_t>& data, bool bmf, bool keepBlendNormals = false);
+    void Read(IOProxy& io, bool bmf, bool keepBlendNormals = false);
 
     bool Prepared() const { return m_Prepared; }
 private:

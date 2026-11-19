@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cmath>
 #include "core/math.h"
+#include "common/TS1/TS1AvatarLightingSources.h"
 #include "world/WorldZoom.h"
 #include "world/model/WorldRotation.h"
 #include "world/utils/WorldCamera.h"
@@ -107,6 +108,9 @@ public:
     // The source global is copied when a new world is bound; later explicit
     // commands update existing materials without replaying unrelated options.
     bool OriginalRoofLighting = false;
+    bool OriginalAvatarLighting = false;
+    FSO::Common::TS1::AvatarSourceFrame AvatarSourceFrame;
+    uint32_t AvatarLightClockMs = 0;
     int CharacterDetail = -1;
     uint64_t CharacterDetailRevision = 0;
     st::Rectangle ThumbnailGroundBounds;

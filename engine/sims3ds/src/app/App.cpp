@@ -327,6 +327,8 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     // FreeSims: walls cut around the mouse. ADDED(sims): around the pointer or the stylus, whichever is in use;
     // with the pointer hidden and no touch the last cut stays.
     if (lot.CutFollow) s.UpdateMouseCut(true, lot.CutX, lot.CutY);
+    if (s.World()->State.OriginalAvatarLighting)
+        s.World()->State.AvatarLightClockMs = uint32_t(uint64_t(std::max(0.0, _Time)));
     s.Draw();
     Stats.World = Now() - t1;
     entryMark("world");

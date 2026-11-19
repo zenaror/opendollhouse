@@ -16,6 +16,7 @@
 #include "world/model/Room.h"
 #include "world/model/RoomLighting.h"
 #include "common/TS1/TS1VisualLighting.h"
+#include "common/TS1/TS1AvatarLightingSources.h"
 #include "world/model/LotTilePos.h"
 #include "world/components/WorldComponents.h"
 
@@ -73,6 +74,7 @@ public:
 
     std::vector<st::Color> RoomColors;
     FSO::Common::TS1::VisualLighting VisualLight;
+    FSO::Common::TS1::AvatarWorldLightSources AvatarLight;
     // Original cPoolLayer cells 0..16 suppress decorative grass. Keep the
     // dry rim (16) distinct from the simulation's strict water test (<16).
     std::vector<uint8_t> TerrainPoolBlocked;

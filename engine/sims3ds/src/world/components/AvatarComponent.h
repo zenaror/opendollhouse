@@ -10,6 +10,8 @@
 #include <cstdint>
 #include "world/components/EntityComponent.h"
 #include "vitaboy/Appearance.h"
+#include "common/TS1/TS1AvatarLighting.h"
+#include "world/model/LotTilePos.h"
 #include "vitaboy/SimAvatar.h"
 
 namespace FSO { namespace LotView { namespace Components {
@@ -23,6 +25,8 @@ public:
     AvatarDisplayFlags DisplayFlags = AvatarDisplayFlags::Normal;
     FSO::Common::TS1::AvatarMaterialFlags MaterialFlags;
     bool IsPet = false;
+    Model::LotTilePos LogicalPosition = Model::LotTilePos::OUT_OF_WORLD;
+    FSO::Common::TS1::AvatarLightTransition LightingTransition;
     /// TS1(sims): person data CensorshipFlags (FreeSO VMCensorshipFlags: 1 pelvis, 2 spine if female, 4 head,
     /// 8/16 left/right hand, 32/64 left/right foot, 128 full body), set by the VM; World draws the TS1 mosaic.
     /// The VM clears bit 2 for male Sims.

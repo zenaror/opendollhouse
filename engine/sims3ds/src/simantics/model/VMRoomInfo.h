@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include "core/math.h"
 #include "common/TS1/TS1Environment.h"
+#include "common/TS1/TS1AvatarLightingSources.h"
 #include "world/model/RoomLighting.h"
 #include "simantics/model/Routing/VMObstacle.h"
 namespace FSO { namespace SimAntics {
@@ -48,6 +49,7 @@ struct VMEnvironmentRoom {
     // Original collector order, including duplicate coordinates. The score's
     // unordered multiplicity cache cannot drive the stateful two-source grid.
     std::vector<int32_t> SpatialTileOrder;
+    std::vector<FSO::Common::TS1::AvatarLampAnchor> AvatarLampAnchors;
     // Last room-manager collection, distinct from lazy score/render counts.
     // The next comparison evaluates these with the CURRENT Overhead flag.
     float SpatialLightFactor = 0;
