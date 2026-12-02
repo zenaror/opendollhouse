@@ -67,6 +67,7 @@ public:
     st::Point SpatialFrameScreen;
     int32_t SpatialReferenceScreenY = 0;
     bool PlacementRejected = false; // render-only feedback; tile cursors keep their authored colors
+    bool OriginalFractionalObject = false;
 
     st::Rectangle SrcRect;
     st::Rectangle DestRect;
@@ -94,6 +95,7 @@ public:
         SpatialFrameExact = false;
         SpatialX = SpatialY = SpatialStory = 0;
         PlacementRejected = false;
+        OriginalFractionalObject = false;
 
         //rects are written always by sprite drawer
         FlipHorizontally = false;

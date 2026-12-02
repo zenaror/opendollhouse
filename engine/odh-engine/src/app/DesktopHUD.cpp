@@ -44,8 +44,8 @@ void LotScreen::DrawDesktop() {
     state.live_enabled=S->CanEnterLive();
     state.build_buy_enabled=S->CanEditLot();
     state.pointer=DesktopPointerPosition();state.press_origin=DesktopPressOrigin();
-    state.paused=Speed==0;
-    const int preset=state.paused?LastSpeed:Speed;
+    state.paused=Speed==0 || DesktopHostPaused;
+    const int preset=Speed==0?LastSpeed:Speed;
     if(state.live_enabled)state.simulation_speed=preset==2?3:preset==3?10:1;
     state.walls_down=S->WallsMode==1;state.cutaway=S->WallsMode==0;
     state.roof=S->RoofView();
@@ -150,7 +150,7 @@ void LotScreen::DrawDesktop() {
     else if(CurrentMode==Mode::Build) Build->Draw(c,Rect(220,500+dy,c.Width-220,100));
     DrawDesktopModeFade(c);
     const bool showPaused = S->CanEnterLive()
-        ? Speed == 0 || CurrentMode != Mode::Live
+        ? state.paused || CurrentMode != Mode::Live
         : CurrentMode == Mode::Options || Time < _EditorPauseLabelUntil;
     if (showPaused)
         original.DrawPauseLabel(c,Str?Str->Get(148,0,"Paused"):"Paused");

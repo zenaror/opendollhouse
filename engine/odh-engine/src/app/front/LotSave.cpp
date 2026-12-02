@@ -18,6 +18,7 @@
 #include "simantics/utils/VMTS1InteractionCheckpoint.h"
 #include "simantics/utils/VMWorldActivator.h"
 #include "content/ContentManager.h"
+#include "content/TS1FamilyImport.h"
 #include "content/TS1NeighbourProvider.h"
 #include "app/front/UserDataSetup.h"
 #include "files/SafeFile.h"
@@ -242,6 +243,25 @@ void RenderPictures(LotSession& s,const std::string&,VMTS1LotSaver& saver) {
     }
 }
 
+using LotTransaction = FSO::Files::LotRezoneTransaction;
+
+static bool CommitLotFiles(const std::string& root, int house,
+        const std::vector<LotTransaction::Change>& changes, std::string& error) {
+    try {
+        return LotTransaction::Commit(root, house, changes, error);
+    } catch (const std::exception& failure) {
+        // An I/O hook can throw after publication starts. Honor a durable commit marker.
+        bool committed = false;
+        std::string recovery;
+        try { LotTransaction::Recover(root, recovery, &committed); }
+        catch (const std::exception& e) { recovery = e.what(); }
+        if (committed) return true;
+        error = failure.what();
+        if (!recovery.empty()) error += "; recovery: " + recovery;
+        return false;
+    }
+}
+
 bool PersistTutorialCompletion(const LotSession& session, std::string& error) try {
     using FSO::Files::Formats::IFF::IffRawFile;
     using FSO::SimAntics::Engine::Utils::VMTS1InteractionCheckpoint;
@@ -251,10 +271,19 @@ bool PersistTutorialCompletion(const LotSession& session, std::string& error) tr
         error = "no private neighborhood";
         return false;
     }
-    const auto housePath = VMTS1LotSaver::UserHousePath(int16_t(session.HouseNumber));
-    const auto neighborhoodPath = hood->UserPath + "/Neighborhood.iff";
+    const int houseNumber = session.HouseNumber;
+    std::vector<LotTransaction::Change> changes(2);
+    auto& houseChange = changes[0];
+    auto& neighborhoodChange = changes[1];
+    if (!LotTransaction::Recover(hood->UserPath, error) ||
+        !LotTransaction::Capture(hood->UserPath, houseNumber, 2, {}, houseChange, error) ||
+        !LotTransaction::Capture(hood->UserPath, houseNumber, 1, {}, neighborhoodChange, error)) return false;
+    if (!houseChange.Existed || !neighborhoodChange.Existed) {
+        error = "the tutorial house or neighborhood save is missing";
+        return false;
+    }
     IffRawFile house, neighborhood;
-    if (!house.Load(housePath, &error) || !neighborhood.Load(neighborhoodPath, &error)) return false;
+    if (!house.Parse(houseChange.Before, &error) || !neighborhood.Parse(neighborhoodChange.Before, &error)) return false;
     auto* info = neighborhood.Find("NGBH", 1);
     constexpr size_t tutorialFinished = 12 + 2;
     constexpr size_t activeLot = 12 + 2 * 2;
@@ -266,14 +295,22 @@ bool PersistTutorialCompletion(const LotSession& session, std::string& error) tr
     }
     // DVD tutorial completion clears the house flag and retires the active tutorial lot.
     // Neither file is rebuilt from the household's live actions or objects.
-    if (VMTS1InteractionCheckpoint::ClearSavedTutorial(house) && !house.Save(housePath, &error))
-        return false;
-    if (info->Data[tutorialFinished] != 1 || info->Data[tutorialFinished + 1] != 0 ||
-        info->Data[activeLot] != 0 || info->Data[activeLot + 1] != 0) {
+    const bool houseChanged = VMTS1InteractionCheckpoint::ClearSavedTutorial(house);
+    const bool neighborhoodChanged = info->Data[tutorialFinished] != 1 || info->Data[tutorialFinished + 1] != 0 ||
+        info->Data[activeLot] != 0 || info->Data[activeLot + 1] != 0;
+    if (houseChanged || neighborhoodChanged) {
+        for (const auto& change : changes) {
+            if (FSO::Files::SafeFile::HasLeftover(hood->UserPath + "/" + LotTransaction::Relative(change.Slot, houseNumber))) {
+                error = "the tutorial save has unresolved recovery files";
+                return false;
+            }
+        }
         info->Data[tutorialFinished] = 1;
         info->Data[tutorialFinished + 1] = 0;
         info->Data[activeLot] = info->Data[activeLot + 1] = 0;
-        if (!neighborhood.Save(neighborhoodPath, &error)) return false;
+        houseChange.After = houseChanged ? house.Write() : houseChange.Before;
+        neighborhoodChange.After = neighborhoodChanged ? neighborhood.Write() : neighborhoodChange.Before;
+        if (!CommitLotFiles(hood->UserPath, houseNumber, changes, error)) return false;
     }
     if (hood->Neighborhood) {
         hood->Neighborhood->NeighborhoodData[1] = 1;
@@ -334,12 +371,13 @@ static bool ReadSavedHomeValue(const SavedLotChunks& chunks, int32_t& value, std
     return true;
 }
 
-static void PrepareLotSaver(LotSession& session, const std::string& source, bool departing, VMTS1LotSaver& saver) {
+static void PrepareLotSaver(LotSession& session, const std::string& source, bool departing,
+                            VMTS1LotSaver& saver, bool renderPictures = true) {
     saver.Departing = departing;
     if (auto* world = session.World()) saver.CameraQuadrant = int(world->State.Rotation());
     if (const auto scroll = session.EditorCameraScroll())
         saver.EditorCamera = VMTS1LotSaver::EditorCameraView{session.DisplayZoom(), scroll->X, scroll->Y};
-    RenderPictures(session, source, saver);
+    if (renderPictures) RenderPictures(session, source, saver);
     saver.ArchitectureDelta = session.ArchitectureSpent;
     saver.ObjectsDelta = session.ObjectsSpent;
     FSO::Files::LoadProgress::Step("save: house file");
@@ -347,7 +385,7 @@ static void PrepareLotSaver(LotSession& session, const std::string& source, bool
 
 static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
                               FSO::Content::TS1::TS1NeighborhoodProvider& hood,
-                              const std::string& source, std::string dest, bool departing,
+                              const std::string& source, std::string dest, LotSaveIntent intent,
                               std::string& error, std::string& log) try {
     using Transaction = FSO::Files::LotRezoneTransaction;
     const int house = session.HouseNumber;
@@ -369,7 +407,7 @@ static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
     FSO::Files::LoadProgress::Step("save: house " + std::to_string(house));
     VMTS1LotSaver saver(session.VM());
     saver.ReappraiseProperty = hood.GetZoning(int16_t(house)) == 0;
-    PrepareLotSaver(session, source, departing, saver);
+    PrepareLotSaver(session, source, intent == LotSaveIntent::Departure, saver);
     const bool built = saver.BuildHouse(source, changes[1].After);
     for (const auto& entry : saver.Log) log += "[save] " + entry + "\n";
     if (!built) { error = saver.Error; return false; }
@@ -402,26 +440,45 @@ static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
     family->NetWorth = homeValue;
     FSO::Files::LoadProgress::Step("save: neighbourhood");
     if (!model.PrepareSave(changes[0].After, error)) return false;
+    if (intent == LotSaveIntent::Player) {
+        using FamilyImport = FSO::Content::TS1::TS1FamilyImport;
+        FamilyImport::PreparedExport exported;
+        Transaction::Change change{};
+        if (!FamilyImport::PrepareHomeExport(hood.UserPath, int16_t(family->ChunkID),
+                chunks, changes[0].After, exported, error) ||
+            !Transaction::CaptureHomeExport(hood.UserPath, house, exported.Filename, change, error)) {
+            return false;
+        }
+        if (change.Existed != exported.Before.has_value() ||
+            (exported.Before && change.Before != *exported.Before)) {
+            error = "The family export changed during this save";
+            return false;
+        }
+        const auto exportDir = hood.UserPath + "/Export";
+        UserDataSetup::MakeDirs(exportDir);
+        if (!UserDataSetup::DirExists(exportDir)) {
+            error = "Cannot create the household export directory";
+            return false;
+        }
+        change.After = std::move(exported.Bytes);
+        changes.push_back(std::move(change));
+        if (exported.RetiredBefore) {
+            Transaction::Change retirement{};
+            if (!Transaction::CaptureHomeExportRetirement(hood.UserPath, house, exported.RetiredFilename,
+                    retirement, error)) return false;
+            if (retirement.Before != *exported.RetiredBefore) {
+                error = "The old family export changed during this save";
+                return false;
+            }
+            changes.push_back(std::move(retirement));
+        }
+    }
     const auto resultLog = "[save] home property cache " + std::to_string(house) + " = " + std::to_string(homeValue) + "\n";
     constexpr auto terrainWarning = "[save] saved home terrain will refresh on reload\n";
     constexpr auto previewWarning = "[save] saved family preview will refresh on reload\n";
     log.reserve(log.size() + resultLog.size() + std::char_traits<char>::length(terrainWarning) +
                 std::char_traits<char>::length(previewWarning));
-    bool committed = false;
-    try {
-        committed = Transaction::Commit(hood.UserPath, house, changes, error);
-    } catch (const std::exception& failure) {
-        // An I/O hook can throw even after the journal starts publishing.
-        // Recover the pair and honor a commit marker already on disk.
-        std::string recovery;
-        try { Transaction::Recover(hood.UserPath, recovery, &committed); }
-        catch (const std::exception& e) { recovery = e.what(); }
-        if (!committed) {
-            error = failure.what();
-            if (!recovery.empty()) error += "; recovery: " + recovery;
-        }
-    }
-    if (!committed) return false;
+    if (!CommitLotFiles(hood.UserPath, house, changes, error)) return false;
     restore.Committed = true;
 
     // Rebase path/edit counters first. Cache and preview refreshes after the
@@ -486,19 +543,7 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
     FSO::Files::LoadProgress::Step("save: neighbourhood");
     if (!model.PrepareSave(changes[0].After, error)) return false;
 
-    bool committed = false;
-    try {
-        committed = Transaction::Commit(model.UserDir, house, changes, error);
-    } catch (const std::exception& failure) {
-        std::string recovery;
-        try { Transaction::Recover(model.UserDir, recovery, &committed); }
-        catch (const std::exception& e) { recovery = e.what(); }
-        if (!committed) {
-            error = failure.what();
-            if (!recovery.empty()) error += "; recovery: " + recovery;
-        }
-    }
-    if (!committed) return false;
+    if (!CommitLotFiles(model.UserDir, house, changes, error)) return false;
 
     // Post-commit refreshes must never turn a durable save into an error.
     try { RebaseSavedLot(session, destination, heights); }
@@ -512,7 +557,8 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
 
 #endif
 
-bool SaveLot(LotSession& session, std::string& error, std::string& log, bool departing, NhoodModel* model) {
+bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveIntent intent,
+             NhoodModel* model) {
     if (session.VM() && !session.VM()->CanCaptureTS1RemovalState()) {
         error = "Cannot save until the current object-removal dispatch has finished";
         return false;
@@ -526,7 +572,7 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, bool dep
     auto family=gs.ActiveFamily;
     const bool ownHome = session.CanEnterLive() && family && family->HouseNumber == session.HouseNumber;
     if (model && (ownHome || model->HasPendingHomePurchase(session.HouseNumber)))
-        return SaveFamilyHome(session, *model, *hood, source, std::move(dest), departing, error, log);
+        return SaveFamilyHome(session, *model, *hood, source, std::move(dest), intent, error, log);
     FSO::Files::LoadProgress::Step("save: house " + std::to_string(session.HouseNumber)); // TS1(sims) hardware pass
     const bool visiting=family && gs.VisitingHouse==session.HouseNumber && family->HouseNumber!=session.HouseNumber;
     FSO::Content::TS1::TS1SavedVisit visit;
@@ -551,19 +597,25 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, bool dep
         }
         auto old=gs.SavedVisits.find((int16_t)family->ChunkID);
         visit.Generation=old==gs.SavedVisits.end()?1:old->second.Generation+1;
-        while(visit.Generation && FSO::Files::SafeFile::Exists(visit.SnapshotPath(hood->UserPath,(int16_t)family->ChunkID))) ++visit.Generation;
+        for (; visit.Generation; ++visit.Generation) {
+            const auto candidate = visit.SnapshotPath(hood->UserPath, int16_t(family->ChunkID));
+            if (!FSO::Files::SafeFile::Exists(candidate) && !FSO::Files::SafeFile::HasLeftover(candidate)) break;
+        }
         if(!visit.Generation) {error="Visit snapshot generation exhausted";return false;}
         dest=visit.SnapshotPath(hood->UserPath,(int16_t)family->ChunkID);
         UserDataSetup::MakeDirs(dest.substr(0,dest.find_last_of('/')));
     }
     VMTS1LotSaver saver(session.VM());
     saver.ReappraiseProperty = !visiting && hood->GetZoning(int16_t(session.HouseNumber)) == 0;
-    PrepareLotSaver(session, source, departing, saver);
+    // The map reads the public lot, while a private visit inherits that
+    // picture from its source file and only updates the playable state.
+    PrepareLotSaver(session, source, intent == LotSaveIntent::Departure, saver, !visiting);
     bool ok = saver.SaveHouse(source, dest);
+    std::vector<uint8_t> heights;
     if (ok) {
-        // The house is committed even if a later neighbourhood update fails.
-        // Rebase from the actual destination, never from BuildHouse's buffer.
-        std::vector<uint8_t> bytes, heights;
+        // Verify the actual destination, never BuildHouse's buffer. A visit
+        // image is private until the neighbourhood points at its generation.
+        std::vector<uint8_t> bytes;
         SavedLotChunks chunks;
         bool decoded = false;
         try {
@@ -571,7 +623,7 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, bool dep
                 FSO::Content::TS1::RawIff::Parse(bytes, chunks) && ReadSavedTerrain(chunks, heights);
         } catch (const std::exception&) { decoded = false; }
         if (!decoded) heights.clear();
-        RebaseSavedLot(session, dest, heights);
+        if (!visiting) RebaseSavedLot(session, dest, heights);
         if (!decoded) {
             error = "House was saved, but its terrain source could not be read back";
             return false;
@@ -592,12 +644,35 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, bool dep
         family->NetWorth=value; // Legacy C++ member name; raw FAMI offset24 excludes cash.
         log+="[save] home property cache "+std::to_string(session.HouseNumber)+" = "+std::to_string(value)+"\n";
     }
-    if(ok && family) {
-        if(visiting) {gs.SavedVisits[(int16_t)family->ChunkID]=visit;session.LoadedHousePath=dest;}
-        else if(family->HouseNumber==session.HouseNumber) gs.SavedVisits.erase((int16_t)family->ChunkID);
-    }
     for (auto& l : saver.Log) log += "[save] " + l + "\n";
     if (!ok) { error = saver.Error; return false; }
+    if (visiting) {
+        auto& visits = gs.SavedVisits;
+        const auto id = int16_t(family->ChunkID);
+        // Stage the new reference for the writer. Until the neighbourhood
+        // commit, keep the prior generation and terrain baseline recoverable.
+        struct VisitPublication {
+            decltype(gs.SavedVisits)& Visits;
+            decltype(gs.SavedVisits)::node_type Previous;
+            int16_t Id;
+            bool Committed = false;
+            ~VisitPublication() {
+                if (Committed) return;
+                Visits.erase(Id);
+                if (Previous) Visits.insert(std::move(Previous));
+            }
+        } publication{visits, visits.extract(id), id};
+        visits.emplace(id, std::move(visit));
+        if (model) {
+            FSO::Files::LoadProgress::Step("save: neighbourhood");
+            if (!model->Save(&error)) return false;
+        }
+        publication.Committed = true;
+        try { RebaseSavedLot(session, std::move(dest), heights); }
+        catch (const std::exception&) { /* The committed visit can be reopened even if refreshing the terrain fails. */ }
+        return true;
+    }
+    if (family && family->HouseNumber == session.HouseNumber) gs.SavedVisits.erase(int16_t(family->ChunkID));
     if (!model) return true;
     FSO::Files::LoadProgress::Step("save: neighbourhood");
     return model->Save(&error);

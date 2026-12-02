@@ -21,10 +21,12 @@ class NhoodModel;
 /// Does not write a save or advance the simulation.
 void RenderPictures(LotSession& session, const std::string& source, VMTS1LotSaver& saver);
 
+enum class LotSaveIntent { Internal, Player, Departure };
+
 /// Writes the private lot. With a model, also persists the neighbourhood, in the same transaction for an occupied home.
 /// Returns false with `error` set; `log` gets the saver's notes.
-bool SaveLot(LotSession& session, std::string& error, std::string& log, bool departing = false,
-             NhoodModel* model = nullptr);
+bool SaveLot(LotSession& session, std::string& error, std::string& log,
+             LotSaveIntent intent = LotSaveIntent::Internal, NhoodModel* model = nullptr);
 bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> details,
                               std::string& error, std::string& log);
 bool PersistTutorialCompletion(const LotSession& session, std::string& error);

@@ -36,14 +36,22 @@ inline st::Point Rotate(st::Point tile, int turn, int last = SourceStride - 1) {
     }
 }
 
-inline st::Point CameraOrigin(LotView::WorldState& world, int scale) {
-    const auto scroll = world.WorldSpace.GetScreenOffset();
-    const auto ground = LotView::Utils::TileProjectionOrigin(world, {-scroll.X, -scroll.Y});
+inline st::Point CameraGridOffset(const LotView::WorldState& world) {
     constexpr std::array<std::array<int, 2>, 4> offsets{{{0, 0}, {64, 64}, {0, 128}, {-64, 64}}};
     const auto offset = offsets[int(world.Rotation())];
     const int zoom = int(world.Zoom());
-    return {(int(ground.X) - offset[0] * (8 << zoom)) * scale,
-            (int(ground.Y) - offset[1] * (4 << zoom)) * scale};
+    return {offset[0] * (8 << zoom), offset[1] * (4 << zoom)};
+}
+
+inline st::Vector2 CameraGroundOrigin(LotView::WorldState& world) {
+    const auto scroll = world.WorldSpace.GetScreenOffset();
+    return LotView::Utils::TileProjectionOrigin(world, {-scroll.X, -scroll.Y});
+}
+
+inline st::Point CameraOrigin(LotView::WorldState& world, int scale) {
+    const auto ground = CameraGroundOrigin(world);
+    const auto offset = CameraGridOffset(world);
+    return {(int(ground.X) - offset.X) * scale, (int(ground.Y) - offset.Y) * scale};
 }
 
 inline std::array<int, 4> CameraTerrainHeights(const LotView::Model::Blueprint& blueprint,

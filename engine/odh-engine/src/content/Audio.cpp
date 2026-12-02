@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <iterator>
 #include <utility>
 #include "audio/WavFile.h"
 #include "files/HIT/FSC.h"
@@ -100,6 +101,7 @@ constexpr AmbienceResource kAmbienceResources[] = {
     { "SoundData/SoundData.far", "outdoors/", "sim_amb.fsc" },
     { "ExpansionShared/Sound/Sound.far", "beach/", "beach.fsc" },
     { "ExpansionShared/Sound/Sound.far", "park/", "hotdatepark_amb.fsc" },
+    { "SoundData/SoundData.far", "mtoutdoors/", "magic_amb.fsc" },
 };
 
 /// finds "name" in dir ignoring case (host file systems are case sensitive; the game's names are not)
@@ -269,6 +271,8 @@ void Audio::IndexFar(const std::string& path, std::vector<int>* localList) {
     if (localList) localList->push_back(farIdx);
 
     const auto normalizedPath = MemberPath(path);
+    static_assert(std::size(kAmbienceResources) == std::tuple_size<decltype(_Ambience)>::value,
+                  "Every ambience mode needs an archive entry");
     std::vector<uint32_t> ambienceModes;
     for (uint32_t mode = 0; mode < _Ambience.size(); ++mode) {
         if (normalizedPath == MemberPath(BasePath + "/" + kAmbienceResources[mode].Far))

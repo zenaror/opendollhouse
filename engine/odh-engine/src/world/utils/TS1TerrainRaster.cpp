@@ -53,7 +53,8 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
                              const std::array<int,4>& h, int baseYAtZero, int zoom,
                              const Common::TS1::TerrainPalette& palette, float depthBias,
                              RasterStats* stats, const st::Rectangle* sourceClip,
-                             const Common::TS1::TerrainBladeSelection* blades) {
+                             const Common::TS1::TerrainBladeSelection* blades,
+                             Common::TS1::TerrainSelectionColor selection, uint16_t shadowReceiver) {
     if (zoom < 1 || zoom > 3 || int64_t(h[3])-h[1] > 5) return;
     const auto extremes = std::minmax_element(h.begin(), h.end());
     if (int64_t(*extremes.second)-*extremes.first > 255) return; // Four source bytes share a baseline.
@@ -71,6 +72,7 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
     const int leftX = int(left);
     const int growth = h[1]-h[3]+4;
     const int bladeReach = blades && blades->Pool && blades->Count > 0 ? (zoom == 3 ? 4 : 1) : 0;
+    auto* receivers = fb.TerrainShadowReceivers.empty() ? nullptr : fb.TerrainShadowReceivers.data();
     int drawn = 0;
     for (int side : {0,2}) {
         const int topStep = h[side]-h[1]-2;
@@ -87,6 +89,7 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
             if (!(depth <= fb.Depth[pixel])) return;
             fb.Color[pixel] = color;
             fb.Depth[pixel] = depth;
+            if (receivers) receivers[pixel] = shadowReceiver;
             if (!fb.Room.empty()) {
                 fb.ClearPrelit(pixel);
                 fb.Room[pixel] = 65535;
@@ -116,7 +119,7 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
                 const int g = grass.At(row), s = shade.At(row);
                 const int firstLane = ((end-view.Y + y-start)&1)*4;
                 for (int px=std::max(x,x0); px<std::min(x+4,x1); ++px)
-                    store(px,y,palette.DitherColor(g,s,firstLane+px-x));
+                    store(px,y,palette.DitherColor(g,s,firstLane+px-x,selection));
             }
             if (!bladeReach) continue;
             const auto range = blades->BandSpan(band);

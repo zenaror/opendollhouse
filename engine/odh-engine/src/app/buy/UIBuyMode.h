@@ -12,6 +12,7 @@
 // description, motive ratings) goes to the top screen next to the ghost; the hand tool picks objects up from the
 // touch view or with the cursor + A.
 #pragma once
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,7 +36,7 @@ public:
 
     bool RoomCategories = false;
     int Category = -1;   // 0..7 (UI order), -1 = none open
-    int Subsort = -1;    // Native public PC catalog: function index 0..7. Other layouts: -1 all, 0..3, 4 other.
+    int Subsort = -1;    // Desktop filter index 0..7. Portable: -1 all, 0..3, 4 other.
     int Page = 0;
     bool HandView = false;
 
@@ -69,12 +70,15 @@ private:
     bool _TapPlaceArmed = false;
     bool _DesktopPressStarted = false;
     uint16_t _PublicFunctions = 0;
+    uint8_t _ResidentialSubfilters = 0;
+    std::array<int, 8> _ResidentialPages{};
     struct DesktopPickupPress {
         int X, Y;
         bool Rotating = false;
     };
     std::optional<DesktopPickupPress> _DesktopPickupPress;
-    void Refresh();
+    bool SelectItem(const UICatalogElement* item, int index, bool describe);
+    void Refresh(bool keepPreview = false);
 };
 
 }

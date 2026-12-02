@@ -98,7 +98,10 @@ void VMGameObject::RefreshLight() {
 }
 
 void VMGameObject::PrepareForRestore(VMContext* context) {
-    if (UseWorld && WorldUI) WorldUI->ObjectID = ObjectID;
+    if (UseWorld && WorldUI) {
+        WorldUI->ObjectID = ObjectID;
+        ObjUI()->AuthoredTS1Object = context->VM->TS1 && !GhostImage;
+    }
     PersistID = (uint32_t)ObjectID; //temporary til theres a system to manage these
     if (Slots != nullptr && Slots->Slots.find(0) != Slots->Slots.end()) {
         auto& s0 = Slots->Slots[0];

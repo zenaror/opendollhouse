@@ -26,6 +26,7 @@ public:
     std::string Live(int table, int index, const char* fallback) const;
     /// TS1 placement error text for a FreeSims VMPlacementError (TSO cst 137 order differs from TS1 STR# 137).
     std::string PlacementError(int vmPlacementError) const;
+    std::string LevelTerrainError(int reason) const;
     bool Loaded() const { return !_UI.empty(); }
 
 private:

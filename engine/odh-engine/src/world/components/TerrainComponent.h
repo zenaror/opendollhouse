@@ -14,6 +14,7 @@
 // Depth: the terrain is written slightly behind the floor plane so floor sprites always win on equal depth.
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <vector>
 #include "core/math.h"
 #include "world/components/WorldComponent.h"
@@ -65,8 +66,15 @@ public:
         const FSO::LotView::Model::Blueprint* sourceBlueprint = nullptr) const;
     std::array<int,4> OriginalHeightQuad(int worldX,int worldY,
         const FSO::LotView::Model::Blueprint* sourceBlueprint = nullptr) const;
+    std::optional<int> OriginalCenterHeightAt(int x, int y,
+        const FSO::LotView::Model::Blueprint& blueprint) const;
+    std::optional<int> OriginalFloorHeightAt(int x, int y, int rotation,
+        const FSO::LotView::Model::Blueprint& blueprint) const;
     uint64_t OriginalHeightGeneration() const { return HeightGeneration; }
     float GetElevationPoint(int x, int y) const;
+
+    void SetBuildSelection(st::Rectangle area, bool rejected = false);
+    uint64_t BuildSelectionRevision() const { return SelectionRevision; }
 
     void RegenTerrain(WorldState& world, FSO::LotView::Model::Blueprint* blueprint);
     /// Draws the terrain mesh into target (the floor layer; scroll = world._2D->GetScroll()).
@@ -86,7 +94,18 @@ private:
     std::vector<float> Heights;
     int32_t HeightWidth = 0;
     uint64_t HeightGeneration = 1;
+    struct GroundHeights {
+        int16_t Center;
+        std::array<int16_t,4> Corners;
+    };
+    const GroundHeights* OriginalGroundHeightsAt(int x, int y,
+        const FSO::LotView::Model::Blueprint& blueprint) const;
+    mutable uint64_t GroundHeightGeneration = 0;
+    mutable std::vector<GroundHeights> GroundHeightCache;
     FSO::LotView::Model::Blueprint* Blueprint = nullptr;
+    st::Rectangle SelectionArea;
+    bool SelectionRejected = false;
+    uint64_t SelectionRevision = 0;
     Utils::RasterTexture Blades; // 128x128 tileable luminance (x200 = 1.0)
 
     // Original terrain caches indices, never RGB from a room/outside tint.

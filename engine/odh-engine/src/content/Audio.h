@@ -94,7 +94,7 @@ public:
     simaudio::SoundBufferPtr GetSampleByName(const std::string& fileName, FSO::HIT::HITResourceGroup* prefer = nullptr);
     /// Raw bytes of a sample by name (null result = not found).
     bool ReadSample(const std::string& fileName, std::vector<uint8_t>& data, FSO::HIT::HITResourceGroup* prefer = nullptr);
-    /// DVD ambience modes: 0 Backyard, 1 Beach, 2 Park. Parse only when first requested.
+    /// DVD ambience modes: 0 Backyard, 1 Beach, 2 Park, 3 Magic Town. Parse only when first requested.
     std::shared_ptr<const FSO::Files::HIT::FSC> GetAmbienceScore(uint32_t mode);
     /// Resolve a cell's sample in the score's own FAR and directory, using the regular decode cache.
     simaudio::SoundBufferPtr GetAmbienceSample(uint32_t mode, const std::string& filename);
@@ -146,7 +146,7 @@ private:
         std::shared_ptr<const FSO::Files::HIT::FSC> Score;
         bool ScoreRead = false;
     };
-    std::array<AmbienceBank, 3> _Ambience;
+    std::array<AmbienceBank, 4> _Ambience;
     std::map<std::string, TVStation> _TV;
     std::map<uint32_t, StationInfo> _StationPaths;
     std::map<int, std::string> _MusicModes;

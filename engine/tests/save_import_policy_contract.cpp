@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/front/UserDataSetup.h"
+#include "app/LotSession.h"
+#include "app/front/LotSave.h"
+#include "content/ContentManager.h"
+#include "content/TS1NeighbourProvider.h"
+#include "files/SafeFile.h"
+#include "files/formats/iff/IffRawFile.h"
+#include "files/formats/iff/chunks/NGBH.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,6 +23,131 @@ static std::map<std::string,std::string> Snapshot(const fs::path& root) {
     return r;
 }
 static void Run(UserDataSetup& setup) { while(setup.Busy()) setup.Step(1u << 20); }
+
+static void CheckHouseRecovery(const fs::path& install, const fs::path& saves) {
+    using FSO::Files::SafeFile;
+    using FSO::Files::Formats::IFF::IffRawFile;
+    using FSO::Content::Content;
+    using FSO::Content::TS1::TS1NeighborhoodProvider;
+    const auto houses = saves/"UserData/Houses";
+    fs::create_directories(houses);
+    fs::create_directories(install);
+    IffRawFile house, other;
+    house.Set("SIMI", 1, {1});
+    house.Set("HOUS", 0, {2});
+    house.Set("ObjM", 1, {3});
+    house.Set("objt", 0, {4});
+    other.Set("TEST", 1, {5});
+    std::string error;
+    const auto put = [&](const fs::path& path, const IffRawFile& data) {
+        Require(data.Save(path.string(), &error), "failed to prepare an IFF recovery candidate");
+    };
+    const auto demo = houses/"House07.iff";
+    put(demo.string()+".new", other);
+    put(demo.string()+".bak", house);
+    const auto expected = Read(demo.string()+".bak");
+    Require(SafeFile::RecoverDir(houses.string())==1 && Read(demo)==expected,
+            "directory recovery replaced a usable house with a different IFF type");
+
+    const auto wrongId = houses/"House08.iff";
+    auto wrong = house;
+    wrong.Remove("HOUS", 0);
+    wrong.Set("HOUS", 1, {2});
+    put(wrongId.string()+".new", wrong);
+    const auto description = houses/"NeighborhoodDesc.iff";
+    put(description.string()+".new", other);
+    const auto goodDescription = Read(description.string()+".new");
+    Require(SafeFile::RecoverDir(houses.string())==1 && Read(description)==goodDescription,
+            "house recovery changed metadata recovery");
+    Require(!fs::exists(wrongId) && fs::exists(wrongId.string()+".new"),
+            "recovery promoted an unusable house with the wrong chunk number");
+
+    const auto templateHouse = install/"House08.iff";
+    put(templateHouse, house);
+    auto* content = Content::Get();
+    content->SimsCompleteDir = install.string();
+    content->Neighborhood = std::make_unique<TS1NeighborhoodProvider>(content, false);
+    content->Neighborhood->UserDataRoot = saves.string();
+    content->Neighborhood->UserPath = houses.parent_path().string();
+    content->Neighborhood->TemplateDirs = {install.string()};
+    const auto savedCandidates = Snapshot(houses);
+    simapp::LotSession session;
+    Require(!session.OpenHouse(8, false, error) && error.find("recover the saved lot")!=std::string::npos,
+            "unusable private recovery was hidden by the installed template");
+    Require(Snapshot(houses)==savedCandidates, "failed lot opening changed its recovery files");
+    put(wrongId.string()+".bak", house);
+    Require(session.OpenHouse(8, false, error) && session.LoadedHousePath==wrongId.string() && Read(wrongId)==expected,
+            "opening the lot did not recover the correct private file");
+    Require(Read(templateHouse)==expected, "recovery modified the installed template");
+    std::cout << "PASS house recovery checks the lot's required chunk headers\n";
+}
+
+static void CheckTutorialCompletion(const fs::path& install, const fs::path& saves) {
+    using FSO::Content::Content;
+    using FSO::Content::TS1::TS1NeighborhoodProvider;
+    using namespace FSO::Files::Formats::IFF;
+    const auto directory = saves/"UserData";
+    const auto housePath = directory/"Houses/House07.iff";
+    const auto neighborhoodPath = directory/"Neighborhood.iff";
+    const auto obstacle = directory/"Neighborhood.iff.new";
+    fs::create_directories(housePath.parent_path());
+
+    const size_t tutorialFlag = 12 + 26 * 2;
+    std::vector<uint8_t> simi(12 + 64 * 2), ngbh(12 + 16 * 2);
+    simi[4] = 0x41;
+    std::copy_n("IMIS", 4, simi.begin() + 8);
+    simi[tutorialFlag] = 1;
+    simi.back() = 123;
+    std::copy_n("HBGN", 4, ngbh.begin() + 8);
+    ngbh[16] = 7;
+    ngbh.back() = 42;
+    IffRawFile house, neighborhood;
+    house.Set("SIMI", 1, simi);
+    house.Set("TEST", 3, {1, 2, 3});
+    neighborhood.Set("NGBH", 1, ngbh);
+    neighborhood.Set("TEST", 3, {4, 5, 6});
+    std::string error;
+    Require(house.Save(housePath.string(), &error), "could not prepare the tutorial house");
+    Require(neighborhood.Save(neighborhoodPath.string(), &error), "could not prepare the tutorial neighborhood");
+
+    auto* content = Content::Get();
+    content->SimsCompleteDir = install.string();
+    content->Neighborhood = std::make_unique<TS1NeighborhoodProvider>(content, false);
+    auto& provider = *content->Neighborhood;
+    provider.UserDataRoot = saves.string();
+    provider.UserPath = directory.string();
+    Chunks::NGBH live;
+    live.NeighborhoodData[1] = 0;
+    live.NeighborhoodData[2] = 7;
+    provider.Neighborhood = &live;
+    simapp::LotSession session;
+    session.HouseNumber = 7;
+
+    Put(obstacle/"keep.txt", "force the second file write to fail");
+    const auto before = Snapshot(directory);
+    Require(!simapp::front::PersistTutorialCompletion(session, error), "interrupted tutorial save reported success");
+    Require(Snapshot(directory)==before, "failed tutorial save left the house and neighborhood out of sync");
+    Require(live.NeighborhoodData[1]==0 && live.NeighborhoodData[2]==7, "failed tutorial save changed the live neighborhood");
+    fs::remove(obstacle/"keep.txt");
+    fs::remove(obstacle);
+    error.clear();
+    Require(simapp::front::PersistTutorialCompletion(session, error), "tutorial save did not retry successfully");
+    Require(live.NeighborhoodData[1]==1 && live.NeighborhoodData[2]==0, "tutorial save did not publish the live neighborhood");
+    Require(house.Load(housePath.string(), &error) && neighborhood.Load(neighborhoodPath.string(), &error), "could not reopen the tutorial save");
+    simi[tutorialFlag] = 0;
+    ngbh[14] = 1;
+    ngbh[16] = 0;
+    Require(house.Find("SIMI",1) && house.Find("SIMI",1)->Data==simi, "tutorial house flags did not survive reopening");
+    Require(neighborhood.Find("NGBH",1) && neighborhood.Find("NGBH",1)->Data==ngbh, "tutorial neighborhood flags did not survive reopening");
+    using Bytes = std::vector<uint8_t>;
+    Require(house.Find("TEST",3) && house.Find("TEST",3)->Data==Bytes{1,2,3}, "tutorial save changed other house data");
+    Require(neighborhood.Find("TEST",3) && neighborhood.Find("TEST",3)->Data==Bytes{4,5,6}, "tutorial save changed other neighborhood data");
+    Require(!fs::exists(directory/".odh-rezone-journal"), "tutorial save left a pending transaction");
+    const auto writes = FSO::Files::SafeFile::Writes;
+    Require(simapp::front::PersistTutorialCompletion(session, error) && FSO::Files::SafeFile::Writes==writes, "tutorial completion was written again");
+    provider.Neighborhood = nullptr;
+    std::cout << "PASS tutorial completion writes the house and neighborhood together\n";
+}
 int main() {
     auto root = fs::temp_directory_path() / ("odh-save-import-policy-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     struct Cleanup { fs::path Root; ~Cleanup() { std::error_code ec; fs::remove_all(Root,ec); } } cleanup{root};
@@ -142,6 +274,40 @@ int main() {
         Require(Read(fallback/"UserData/Houses/House05.iff")=="keep the house", "index-only restore replaced a house");
         std::cout << "PASS index-only restore preserves previous backups\n";
 #endif
+        // Automatic recovery must retain prior manual rescue material.
+        using FSO::Files::SafeFile;
+        const auto save = root/"automatic/Neighborhood.iff";
+        const auto valid = [](const std::vector<uint8_t>& bytes) {
+            return std::string(bytes.begin(), bytes.end()) == "complete save";
+        };
+        Put(save, "first interrupted save");
+        Put(save.string()+".damaged", "older rescue");
+        Put(save.string()+".bak", "complete save");
+        Require(SafeFile::Recover(save.string(), valid)==SafeFile::Result::Restored, "automatic recovery failed");
+        Require(Read(save)=="complete save", "automatic recovery did not install the good backup");
+        Require(Read(save.string()+".damaged")=="older rescue", "automatic recovery replaced an earlier rescue");
+        Require(Read(save.string()+".damaged2")=="first interrupted save", "automatic recovery discarded the displaced save");
+        Put(save, "second interrupted save");
+        Put(save.string()+".new", "complete save");
+        for (int slot = 3; slot <= 100; ++slot)
+            fs::create_directory(save.string()+".damaged"+std::to_string(slot));
+        const auto beforeAutomaticFailure = Snapshot(save.parent_path());
+        Require(SafeFile::Recover(save.string(), valid)==SafeFile::Result::Damaged, "automatic recovery proceeded without a rescue slot");
+        Require(Snapshot(save.parent_path())==beforeAutomaticFailure, "failed automatic recovery changed the saved bytes");
+        fs::remove(save.string()+".damaged3");
+        Require(SafeFile::Recover(save.string(), valid)==SafeFile::Result::Restored, "automatic recovery did not retry");
+        Require(Read(save.string()+".damaged3")=="second interrupted save", "retry did not retain the displaced save");
+        const auto obstructed = root/"obstructed/Neighborhood.iff";
+        Put(obstructed/"keep.txt", "obstruction");
+        Put(obstructed.string()+".new", "complete save");
+        const auto beforePromotion = Snapshot(obstructed.parent_path());
+        const auto writesBeforePromotion = SafeFile::Writes;
+        Require(SafeFile::Recover(obstructed.string(), valid)==SafeFile::Result::Missing, "obstructed recovery reported success");
+        Require(Snapshot(obstructed.parent_path())==beforePromotion, "obstructed recovery lost the only good candidate");
+        Require(SafeFile::Writes==writesBeforePromotion, "obstructed recovery rewrote the only good candidate");
+        std::cout << "PASS automatic recovery preserves all prior rescue copies\n";
+        CheckTutorialCompletion(install, root/"tutorial");
+        CheckHouseRecovery(root/"lot-recovery-install", root/"lot-recovery-saves");
         return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<"\n"; return 1; }
 }

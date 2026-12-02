@@ -13,6 +13,7 @@
 // are toolbar toggles (Erase = Ctrl, Rectangle / Fill = Shift). Terrain, water (pools) and roof tools are not
 // ported. The game is paused in build mode (TS1), so the architecture preview is ticked here.
 #pragma once
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -20,6 +21,7 @@
 #include "app/ui/UIModePanel.h"
 #include "app/buy/UICatalog.h"
 #include "app/build/UICustomLotControl.h"
+#include "core/math.h"
 
 namespace simapp {
 
@@ -37,6 +39,7 @@ public:
     void DrawTop(Canvas& top) override;
     bool Buttons(const AppInput& in) override;
     bool ViewDragScrolls() const override;
+    bool CapturesDesktopLevelPointer() const;
     std::string CursorArt() const override;
 
     Tool CurrentTool = Tool::None;
@@ -47,7 +50,7 @@ public:
     LotControlState ControlState;
     bool Erase = false, Shift = false;
 
-    bool Select(int index);
+    bool Select(int index, bool automatic = false);
     void SetTool(Tool t);
     // TS1(sims): the sub-tools of the Terrain / Water / Roof tools (cpanel\Build art, Build.iff STR# 128 / 133)
     struct SubTool { std::string Art, Popup, Cursor, Name, Desc; int Price = 0; int Id = 0; };
@@ -60,14 +63,26 @@ public:
 private:
     int _Pages = 1;
     bool _WasHeld = false;
+    bool _ArmCatalogSelection = false;
+    bool _RevealCatalogSelection = false;
+    std::array<const UICatalogElement*, size_t(Tool::Count)> _DesktopCatalogSelections{};
+    int _DesktopPoolSelection = 0;
     int _LastTileX = -9999, _LastTileY = -9999;
     bool _TapPlaceArmed = false;
     const UICatalogElement* _ActiveElement = nullptr;
     void ReleaseControl();
     void Refresh();
+    bool DesktopCatalogTool() const;
+    void RestoreDesktopSelection(bool armPreview);
     void DrawSubTools(Canvas& c, const Rect& grid);
     void DrawRoofPanel(Canvas& c, const Rect& grid);
     void DrawTerrainMarkers(Canvas& top);
+    void DrawTerrainCursor(Canvas& top, st::Point position, bool vertex, int graphic);
+    struct TerrainCursorArt {
+        Canvas Image;
+        st::Point Offset;
+    };
+    std::map<int, TerrainCursorArt> _TerrainCursorArt;
     const Canvas* RoofIcon(int style);
     std::map<int, std::unique_ptr<Canvas>> _RoofIcons;
     int _RoofPage = 0;

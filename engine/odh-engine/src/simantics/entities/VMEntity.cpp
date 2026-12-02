@@ -13,6 +13,7 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMTS1WaterSupport.h"
 #include "simantics/model/TSOPlatform/VMTSOEntityState.h"
 #include "simantics/model/VMSetToNextCache.h"
 #include "simantics/VM.h"
@@ -928,6 +929,18 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
 
     auto floor = arch->GetFloor(pos.TileX(), pos.TileY(), pos.Level);
     VMPlacementError floorValid = FloorChangeValid(floor, pos.Level);
+    if (floorValid == VMPlacementError::CantPlaceOnWater && floor.Pattern == 65534 &&
+        pos.Level == 1 && context->VM && context->VM->TS1 && dynamic_cast<VMAvatar*>(this)) {
+        const auto cell = arch->GetOffset(pos.TileX(), pos.TileY());
+        if (cell < arch->TS1WaterTiles.size() && arch->TS1WaterTiles[cell] != -1 &&
+            cell < arch->TS1PoolTiles.size() && !arch->TS1PoolTiles[cell] &&
+            cell < arch->TS1FloorPresent[0].size() && TS1TileHasWalkableWaterSupport(*context, cell)) {
+            // The drawing sentinel hides the underlying floor. Check its
+            // original coverage, then continue with normal avatar collision.
+            floor.Pattern = arch->TS1FloorPresent[0][cell] ? 1 : 0;
+            floorValid = FloorChangeValid(floor, pos.Level);
+        }
+    }
     if (floorValid != VMPlacementError::Success) return VMPlacementResult(floorValid);
 
     // TS1(sims): FreeSO — objects on floors need level ground

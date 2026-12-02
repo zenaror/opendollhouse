@@ -88,7 +88,7 @@ void Run(bool palette, bool deferred, uint16_t room, bool rejected = false) {
         renderer.PlacementRejected = invalid;
         target.Clear(0);
         batch.Begin(state.Camera());
-        renderer.Draw(state);
+        renderer.Draw(state, false);
         batch.End();
     };
     draw(false);

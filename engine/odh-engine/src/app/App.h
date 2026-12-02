@@ -131,6 +131,7 @@ private:
     // front end (src/app/front) + the lot's save / leave flow (front/AppFlow.cpp)
     std::unique_ptr<front::FrontEnd> _Front;
     std::unique_ptr<front::FrontDialog> _LotDialog;
+    bool _LotQuitDialog = false;
     int _LoadHouse = -1, _LoadFrames = 0;
     int _PendingLeave = 0; // 1 save+leave, 2 leave, 3 save+quit, 4 quit (set by the dialogs)
     std::optional<std::pair<std::string, std::string>> _PendingLotDetails;
@@ -149,11 +150,15 @@ private:
     std::unique_ptr<front::SimDialogView> _SimDialog;
     bool _LoadTravel = false;
     bool _LoadReturningHome = false;
+    bool _InitialVacationSavePending = false;
     int _TravelFrom = 0;
     bool _TravelPending = false;
+    enum class TravelSavePrompt { None, Retry, Quit };
+    TravelSavePrompt _TravelSavePrompt = TravelSavePrompt::None;
     std::optional<simaudio::MusicMode> _RetryPickerScore;
     int16_t _TravelRequest = 0; // VM::OnRequestLotSwitch (-1 = home: GameState.PendingLotSwitch cannot tell -1 from 'none')
     bool TravelFlow(const AppInput& in, double dtMs, bool inputBlocked);
+    void SaveInitialVacationVisit();
     void ApplyPlaySettings();
     void CheckCacheVersion();
     // TS1(sims): loading step log + progress redraws during blocking loads (files/LoadProgress.h)

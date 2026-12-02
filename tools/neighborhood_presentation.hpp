@@ -124,6 +124,7 @@ struct NeighborhoodMapPresentation {
     bool show_tutorial_guide=false;
     bool picking_destination=false;
     std::vector<std::array<int,2>> destination_markers;
+    int import_destination=-1;
     ScreenPointer activation;
     struct RoofTransition {float value=0,start=0,target=0;double elapsed_ms=500;};
     std::map<std::uint16_t,RoofTransition> roofs;

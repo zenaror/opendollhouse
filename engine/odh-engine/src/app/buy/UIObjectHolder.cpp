@@ -39,6 +39,23 @@ using FSO::LotView::Model::Direction;
 static const uint32_t TILE_CURSOR_GUID = 0x00000437;
 
 namespace {
+int ClassicBuildType(const VM& vm, const VMEntity& base) {
+    const auto* definition = base.MasterDefinition ? base.MasterDefinition : base.Object->OBJ;
+    return vm.TS1 ? definition->BuildModeType : 0;
+}
+
+bool IsClassicStaircase(const VM& vm, const VMEntity& base) {
+    return ClassicBuildType(vm, base) == 3;
+}
+
+std::optional<std::vector<int16_t>> CaptureBuildPendingRemovals(const VM& vm) {
+    try {
+        return vm.GetTS1PendingRemovalIDs();
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
+    }
+}
+
 int EffectiveSaleValue(Entities::VMMultitileGroup& group) {
     const int value = std::max(0, int(group.BaseObject()->GetValue(VMStackObjectVariable::CurrentValue)));
     const bool broken = std::any_of(group.Objects.begin(), group.Objects.end(), [](auto* part) {
@@ -47,9 +64,9 @@ int EffectiveSaleValue(Entities::VMMultitileGroup& group) {
     return broken ? value / 2 : value;
 }
 
-// A reversible sale keeps the same object and its authored state outside the
+// A reversible edit keeps the same object and its authored state outside the
 // lot until the editing history is discarded.
-class RetainedBuildSale {
+class RetainedBuildObject {
     struct Part {
         VMEntity* Entity;
         int16_t Id;
@@ -87,7 +104,7 @@ class RetainedBuildSale {
     }
 
 public:
-    RetainedBuildSale(VM& vm, Entities::VMMultitileGroup& group) : _Vm(vm), _Group(&group) {}
+    RetainedBuildObject(VM& vm, Entities::VMMultitileGroup& group) : _Vm(vm), _Group(&group) {}
 
     void Finalize() {
         if (!_Removed) return;
@@ -140,7 +157,7 @@ public:
         return EffectiveSaleValue(*_Group);
     }
 
-    bool Move(bool remove) {
+    bool Move(bool remove, bool replayPlacement = false) {
         if (_Removed == remove || !Matches(_Removed)) return false;
         std::vector<Entities::VMMultitileGroup::BuildPlacement> placements;
         if (remove) {
@@ -160,7 +177,7 @@ public:
             if (remove) {
                 _Group->ChangePositionForUser(LotTilePos::OUT_OF_WORLD, Base()->Direction(), _Vm.Context, settle);
             } else {
-                _Group->RestoreBuildPlacement(placements, _Vm.Context, settle);
+                _Group->RestoreBuildPlacement(placements, _Vm.Context, settle, replayPlacement);
             }
         } catch (const std::exception& ex) {
             // The ordinary placement code calls authored notifications
@@ -209,11 +226,22 @@ void UIObjectHolder::SetSelected(Entities::VMMultitileGroup* Group, int price, u
     Holding->Price = price;
 }
 
+void UIObjectHolder::SetCatalogPreviewOverPanel(bool overPanel) {
+    if (!Holding || !Holding->Group || Holding->IsBought()) return;
+    const auto hide = [overPanel](VMEntity* part) {
+        if (auto* component = dynamic_cast<FSO::LotView::Components::ObjectComponent*>(part->WorldUI.get()))
+            component->SetPlacementPreviewHidden(overPanel);
+    };
+    for (auto* part : Holding->Group->Objects) hide(part);
+    for (auto* cursor : Holding->CursorTiles) hide(cursor);
+}
+
 void UIObjectHolder::MoveSelected(st::Vector2 pos, int8_t level) {
     Holding->TilePos = pos;
     Holding->Level = level;
+    const auto baseLevel = std::max(1, Session->World()->State.Level() - Holding->GrabbedAboveBase);
     PlaceSelectedPreview(LotTilePos::FromBigTile(int16_t(std::floor(pos.X)), int16_t(std::floor(pos.Y)),
-        Session->World()->State.Level()), true);
+        int8_t(baseLevel)), true);
 }
 
 void UIObjectHolder::PlaceSelectedPreview(const LotTilePos& target, bool tryOtherFacings) {
@@ -253,9 +281,12 @@ void UIObjectHolder::PlaceSelectedPreview(const LotTilePos& target, bool tryOthe
             Holding->Dir, vm->Context);
     }
 
+    const bool stair = IsClassicStaircase(*vm, *Holding->Group->BaseObject());
     for (size_t i = 0; i < Holding->Group->Objects.size() && i < Holding->CursorTiles.size(); i++) {
-        auto tpos = Holding->Group->Objects[i]->VisualPosition();
-        tpos.Z = (target.Level - 1) * 2.95f;
+        auto* part = Holding->Group->Objects[i];
+        auto tpos = part->VisualPosition();
+        const int floorOffset = stair ? part->Object->OBJ->LevelOffset : 0;
+        tpos.Z = (target.Level - 1 + floorOffset) * 2.95f;
         if (Holding->CursorTiles[i]->MultitileGroup != nullptr)
             Holding->CursorTiles[i]->MultitileGroup->SetVisualPosition(tpos, Holding->Dir, vm->Context);
     }
@@ -490,10 +521,17 @@ bool UIObjectHolder::PickUpAt(int x, int y) {
     if (av != nullptr && cheat) return PickUpSim(av, x, y);
     if (ent == nullptr || dynamic_cast<VMGameObject*>(ent) == nullptr || ent->MultitileGroup == nullptr) return false;
     auto objGroup = ent->MultitileGroup;
+    auto base = objGroup->BaseObject();
     auto hierarchy = std::make_unique<UIObjectHierarchy>();
     if (!hierarchy->Capture(objGroup, vm)) { LastError = VMPlacementError::CantBePickedup; ShowTooltip = true; return false; }
-    auto objBasePos = objGroup->BaseObject()->Position();
-    if (objBasePos.Level != World->State.Level()) {
+    const auto objBasePos = base->Position();
+    const auto viewedLevel = World->State.Level();
+    // The visible rail can be drawn by a lower part of the staircase.
+    const bool fromLanding = viewedLevel > objBasePos.Level && IsClassicStaircase(*vm, *base) &&
+        std::any_of(objGroup->Objects.begin(), objGroup->Objects.end(), [&](const auto* part) {
+            return part->Position().Level == viewedLevel && part->Object->OBJ->LevelOffset > 0;
+        });
+    if (objBasePos.Level != viewedLevel && !fromLanding) {
         LastError = VMPlacementError::CantEffectFirstLevelFromSecondLevel;
         ShowTooltip = true;
         PlayUISound(UISounds::Error); // FIX(sims) SND: C# Update
@@ -507,9 +545,9 @@ bool UIObjectHolder::PickUpAt(int x, int y) {
     }
     auto ghostGroup = hierarchy->CreateRootPreview(vm->Context);
     if (ghostGroup == nullptr) return false;
-    auto base = objGroup->BaseObject();
     uint32_t guid = (objGroup->MultiTile && base->MasterDefinition) ? base->MasterDefinition->GUID : base->Object->OBJ->GUID;
     SetSelected(ghostGroup, 0, guid);
+    Holding->GrabbedAboveBase = viewedLevel - objBasePos.Level;
     if (!hierarchy->CreatePreviews(ghostGroup, vm->Context)) { ClearSelected(); return false; }
     _Hierarchy = std::move(hierarchy);
     _Hierarchy->HideSources(vm);
@@ -564,11 +602,11 @@ int UIObjectHolder::SaleValue(VMEntity* obj) {
     const auto* def = base->MasterDefinition ? base->MasterDefinition : (base->Object ? base->Object->OBJ : nullptr);
     if (Session->VM()->TS1) {
         const int value = EffectiveSaleValue(*group);
-        // The DVD generic furniture branch uses the effective value. Its
-        // architectural branches apply the 80% multiplier separately.
+        // The DVD pays the effective value for furniture and 80% for
+        // architectural items, even when they were just placed.
         const bool furniture = def && def->FunctionFlags &&
             (def->BuildModeType == 0 || def->BuildModeType == 0xffff);
-        return furniture || BoughtThisSession.count(base->ObjectID) ? value : (4 * value + 2) / 5;
+        return furniture ? value : (4 * value + 2) / 5;
     }
     int price = (def != nullptr) ? def->Price : 0;
     // TS1(sims): full refund for what was bought in this session
@@ -589,9 +627,21 @@ int UIObjectHolder::SaleValue(VMEntity* obj) {
 bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level, Direction dir, int price) {
     auto vm = Session->VM();
     if (!Session->CanAfford(price)) return false;
+    const auto type = ClassicBuildType(*vm, *Holding->Group->BaseObject());
+    const bool opening = type == 1 || type == 2;
+    const bool staircase = type == 3;
+    const auto history = (opening || staircase) ? Session->BeginBuildObjectEdit() : LotSession::BuildObjectHistory::Unavailable;
+    if (history == LotSession::BuildObjectHistory::Blocked) return false;
+    const bool openingHistory = opening && history == LotSession::BuildObjectHistory::Ready;
+    const auto oldFloor = staircase ? Session->CaptureStairFloor() : std::vector<LotSession::StairFloorCell>{};
+    const auto beforeBudget = openingHistory ? Session->Budget() : 0;
+    const auto beforeSpent = Session->ArchitectureSpent;
+    const auto objects = openingHistory ? vm->Entities : std::vector<VMEntity*>{};
+    const auto pending = openingHistory ? CaptureBuildPendingRemovals(*vm) : std::nullopt;
     // TryPlace
     auto group = vm->Context->CreateObjectInstance(GUID, LotTilePos(x, y, level), dir, false, true);
     if (group == nullptr) return false;
+    const auto placementRevision = openingHistory ? vm->Context->Architecture()->CommittedRevision() : 0;
     group->ExecuteEntryPoint(11, vm->Context); //User Placement
     if (group->Objects.empty()) return false;
     if (group->BaseObject()->Position() == LotTilePos::OUT_OF_WORLD) {
@@ -609,12 +659,53 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     }
     group->Price = currentValue;
     // TS1(sims): pay from the family budget
-    Session->SetBudget(Session->Budget() - price);
     Session->ObjectsSpent += currentValue; // TS1(sims): SIMI ObjectsValue
-    BoughtThisSession.insert(group->BaseObject()->ObjectID);
-    Session->ClearBuildHistory();
-    Session->MarkEditorEdited();
-    if (OnFunds && Session->HasFamilyBudget()) OnFunds(-price, group->BaseObject());
+    const auto id = base->ObjectID;
+    BoughtThisSession.insert(id);
+    int delta = -price;
+    std::function<bool(bool)> replay;
+    std::function<void()> finalize;
+    // Replaying an opening must only remove objects created by this purchase.
+    // Custom objects can combine with neighbors or edit the lot in their scripts.
+    const bool fixedOpening = pending && CaptureBuildPendingRemovals(*vm) == pending &&
+        Session->Budget() == beforeBudget && Session->ArchitectureSpent == beforeSpent &&
+        vm->Context->Architecture()->CommittedRevision() == placementRevision &&
+        vm->Entities.size() == objects.size() + group->Objects.size() &&
+        std::all_of(objects.begin(), objects.end(), [&](const auto* object) {
+            return !object->Dead && vm->GetObjectById(object->ObjectID) == object;
+        }) &&
+        std::all_of(group->Objects.begin(), group->Objects.end(), [&](const auto* part) {
+            return part->MultitileGroup == group && vm->GetObjectById(part->ObjectID) == part &&
+                std::find(objects.begin(), objects.end(), part) == objects.end();
+        });
+    if (fixedOpening || (staircase && history == LotSession::BuildObjectHistory::Ready)) {
+        auto purchase = std::make_shared<RetainedBuildObject>(*vm, *group);
+        if (purchase->Capture()) {
+            replay = [this, purchase, id, currentValue, opening, price](bool redo) {
+                const int budget = Session->Budget();
+                if (opening && Session->HasFamilyBudget() &&
+                    (redo ? !Session->CanAfford(price) : budget > std::numeric_limits<int>::max() - price))
+                    return false;
+                if (!purchase->Move(!redo, true)) return false;
+                if (opening && Session->HasFamilyBudget()) Session->SetBudget(budget + (redo ? -price : price));
+                Session->ObjectsSpent += redo ? currentValue : -currentValue;
+                if (redo) BoughtThisSession.insert(id);
+                else BoughtThisSession.erase(id);
+                Session->MarkLotEdited();
+                return true;
+            };
+            finalize = [purchase] { purchase->Finalize(); };
+        }
+    }
+    if (staircase) {
+        delta = Session->FinishStairEdit(oldFloor, price, std::move(replay), std::move(finalize));
+    } else {
+        Session->SetBudget(Session->Budget() - price);
+        if (replay) Session->RecordBuildObjectEdit(beforeBudget, std::move(replay), std::move(finalize));
+        else Session->ClearBuildHistory();
+    }
+    Session->MarkLotEdited();
+    if (OnFunds && delta && Session->HasFamilyBudget()) OnFunds(delta, base);
     return true;
 }
 
@@ -630,7 +721,7 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
         if (r.Status != VMPlacementError::Success) return false;
         av->Reset(vm->Context);
         Session->ClearBuildHistory();
-        Session->MarkEditorEdited();
+        Session->MarkLotEdited();
         return true;
     }
     UIObjectHierarchy current;
@@ -666,24 +757,33 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
 void UIObjectHolder::FinalizeObjectMove(Entities::VMMultitileGroup* group, bool changed,
                                         BuildMoveBefore before) {
     auto* vm = Session->VM();
-    if (changed) Session->MarkEditorEdited();
+    if (changed) Session->MarkLotEdited();
+    const bool stairMove = changed && IsClassicStaircase(*vm, *group->BaseObject());
+    const auto oldFloor = stairMove ? Session->CaptureStairFloor() : std::vector<LotSession::StairFloorCell>{};
     group->ExecuteEntryPoint(11, vm->Context);
+    std::function<bool(bool)> replay;
     if (before.Pose && before.Budget == Session->Budget() &&
         before.ArchitectureSpent == Session->ArchitectureSpent && before.ObjectsSpent == Session->ObjectsSpent &&
         before.Pose->SourcesCurrent(vm, false)) {
         if (!changed && before.Pose->SourcesCurrent(vm)) return;
         if (auto after = UIObjectHierarchy::CaptureBuildMove(group, vm)) {
-            Session->RecordBuildObjectEdit(before.Budget, [this, prior = std::move(before.Pose), after, vm](bool redo) {
+            replay = [this, prior = std::move(before.Pose), after, vm](bool redo) {
                 const auto& source = redo ? *prior : *after;
                 const auto& target = redo ? *after : *prior;
                 if (!source.SourcesCurrent(vm) || !target.ReplayBuildMove(vm)) return false;
-                Session->MarkEditorEdited();
+                Session->MarkLotEdited();
                 return true;
-            }, {});
-            return;
+            };
         }
     }
-    Session->ClearBuildHistory();
+    if (stairMove) {
+        const auto refund = Session->FinishStairEdit(oldFloor, 0, std::move(replay));
+        if (OnFunds && refund != 0) OnFunds(refund, group->BaseObject());
+    } else if (replay) {
+        Session->RecordBuildObjectEdit(before.Budget, std::move(replay), {});
+    } else {
+        Session->ClearBuildHistory();
+    }
 }
 
 bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
@@ -700,7 +800,7 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
         }
         av->Delete(true, vm->Context);
         Session->ClearBuildHistory();
-        Session->MarkEditorEdited();
+        Session->MarkLotEdited();
         return true;
     }
     int refund = SaleValue(obj);
@@ -708,7 +808,7 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
     const auto history = Session->BeginBuildObjectEdit();
     if (history == LotSession::BuildObjectHistory::Blocked) return false;
     if (obj->MultitileGroup && history == LotSession::BuildObjectHistory::Ready) {
-        auto sale = std::make_shared<RetainedBuildSale>(*vm, *obj->MultitileGroup);
+        auto sale = std::make_shared<RetainedBuildObject>(*vm, *obj->MultitileGroup);
         if (sale->Capture()) {
             const int beforeBudget = Session->Budget();
             if (beforeBudget > std::numeric_limits<int>::max() - refund || !sale->Move(true)) return false;
@@ -716,7 +816,7 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
             BoughtThisSession.erase(id);
             Session->SetBudget(beforeBudget + refund);
             Session->ObjectsSpent -= refund;
-            Session->MarkEditorEdited();
+            Session->MarkLotEdited();
             Session->RecordBuildObjectEdit(beforeBudget, [this, sale, id](bool redo) {
                 const auto price = sale->Value();
                 const int budget = Session->Budget();
@@ -727,7 +827,7 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
                 Session->ObjectsSpent -= delta;
                 if (redo) BoughtThisSession.erase(id);
                 else BoughtThisSession.insert(id);
-                Session->MarkEditorEdited();
+                Session->MarkLotEdited();
                 if (OnFunds && Session->HasFamilyBudget()) OnFunds(delta, redo ? nullptr : sale->Base());
                 return true;
             }, [sale] { sale->Finalize(); });
@@ -742,7 +842,7 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
     Session->SetBudget(Session->Budget() + refund);
     Session->ObjectsSpent -= refund; // TS1(sims): SIMI ObjectsValue
     Session->ClearBuildHistory();
-    Session->MarkEditorEdited();
+    Session->MarkLotEdited();
     if (OnFunds && Session->HasFamilyBudget()) OnFunds(refund, nullptr);
     (void)pos;
     return true;

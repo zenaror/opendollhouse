@@ -39,6 +39,7 @@ public:
     /// ADDED(sims): no scroll bounds at all while set (front/LotSave draws the house pictures in passes whose view
     /// centres lie off the lot)
     bool FreeCenter = false;
+    bool DesktopCameraConstrained = false;
     uint32_t FrameCounter = 0;
     float Opacity = 1.0f;
 

@@ -16,6 +16,9 @@
 #include "app/WorldPicking.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
+#include "files/formats/iff/chunks/DGRP.h"
+#include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/SPR2.h"
 #include "app/buy/UIBuyMode.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/UISounds.h"
@@ -30,6 +33,7 @@
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
+#include "simantics/utils/VMOriginalRoomCut.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "world/World.h"
@@ -43,6 +47,12 @@ namespace simapp {
 using FSO::SimAntics::Model::VMPlacementError;
 using FSO::LotView::Model::LotTilePos;
 using FSO::LotView::Model::Direction;
+
+#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+static constexpr bool DesktopBuildControls = false;
+#else
+static constexpr bool DesktopBuildControls = true;
+#endif
 
 static std::string DesktopBuildLabel(const std::string& raw){
 #ifndef __3DS__
@@ -97,10 +107,12 @@ void UIBuildMode::Activate() {
     auto content = FSO::Content::Content::Get();
     if (!UICatalog::Get().Ready() && content) UICatalog::Get().Init(content->CacheDir.empty() ? content->SimsCompleteDir : content->CacheDir);
     Refresh();
+    RestoreDesktopSelection(false);
 }
 
 void UIBuildMode::Deactivate() {
     L->S->EnableBuildHistory(false);
+    _ArmCatalogSelection = false;
     ReleaseControl();
     if (L->Holder->Holding) L->Holder->ClearSelected();
     Selection = -1;
@@ -110,6 +122,8 @@ void UIBuildMode::ReleaseControl() {
     _WasHeld=false;
     L->Buy->DesktopQueryVisible=false;
     if (Control) { Control->Release(); Control.reset(); }
+    ControlState.Tooltip.clear();
+    ControlState.TooltipError = false;
     _ActiveElement = nullptr;
     Erase = Shift = false;
     // the architecture preview has to be dropped (paused game: tick the architecture once)
@@ -122,6 +136,32 @@ void UIBuildMode::SetTool(Tool t) {
     CurrentTool = t;
     L->S->World()->State.ShowWallOpenings(t == Tool::Door || t == Tool::Window);
     Refresh();
+    RestoreDesktopSelection(true);
+}
+
+bool UIBuildMode::DesktopCatalogTool() const {
+    return DesktopBuildControls && L->Desktop &&
+        (CurrentTool == Tool::Door || CurrentTool == Tool::Window || CurrentTool == Tool::Stairs ||
+         CurrentTool == Tool::Fireplace || CurrentTool == Tool::Plant || CurrentTool == Tool::Wall ||
+         CurrentTool == Tool::Wallpaper || CurrentTool == Tool::Floor);
+}
+
+void UIBuildMode::RestoreDesktopSelection(bool armPreview) {
+    _ArmCatalogSelection = false;
+    _RevealCatalogSelection = false;
+    if (DesktopBuildControls && L->Desktop && CurrentTool == Tool::Pool && !SubTools.empty()) {
+        SubSelection = std::min(_DesktopPoolSelection, int(SubTools.size()) - 1);
+        _ArmCatalogSelection = armPreview;
+        return;
+    }
+    if (!DesktopCatalogTool() || Current.empty()) return;
+    auto& remembered = _DesktopCatalogSelections[size_t(CurrentTool)];
+    if (!remembered && !armPreview) return;
+    const auto found = std::find(Current.begin(), Current.end(), remembered);
+    Selection = found == Current.end() ? 0 : int(found - Current.begin());
+    remembered = Current[size_t(Selection)];
+    _ArmCatalogSelection = armPreview;
+    _RevealCatalogSelection = true;
 }
 
 void UIBuildMode::Refresh() {
@@ -130,16 +170,17 @@ void UIBuildMode::Refresh() {
     const auto zoning = content && content->Neighborhood ? content->Neighborhood->GetZoning((int16_t)L->S->HouseNumber) : 0;
     const auto vm = L->S->VM();
     cat.Type = CatalogTypeForLot(L->S->HouseNumber, zoning, vm ? vm->GetGlobalValue(32) : 0);
+    const bool originalOrder = DesktopBuildControls && L->Desktop;
     Current.clear();
     switch (CurrentTool) {
         case Tool::Wall: Current = cat.WallStyles(); { auto cols = cat.ByBuildType(6); Current.insert(Current.end(), cols.begin(), cols.end()); } break;
-        case Tool::Wallpaper: Current = cat.Wallpapers(); break;
-        case Tool::Floor: Current = cat.Floors(); break;
-        case Tool::Door: Current = cat.ByBuildType(1); break;
-        case Tool::Window: Current = cat.ByBuildType(2); break;
-        case Tool::Stairs: Current = cat.ByBuildType(3); break;
-        case Tool::Fireplace: Current = cat.ByBuildType(5); break;
-        case Tool::Plant: Current = cat.ByBuildType(4); break;
+        case Tool::Wallpaper: Current = cat.Wallpapers(originalOrder); break;
+        case Tool::Floor: Current = cat.Floors(originalOrder); break;
+        case Tool::Door: Current = cat.ByBuildType(1, originalOrder); break;
+        case Tool::Window: Current = cat.ByBuildType(2, originalOrder); break;
+        case Tool::Stairs: Current = cat.ByBuildType(3, originalOrder); break;
+        case Tool::Fireplace: Current = cat.ByBuildType(5, originalOrder); break;
+        case Tool::Plant: Current = cat.ByBuildType(4, originalOrder); break;
         default: break;
     }
     // TS1(sims): sub-tools of the terrain / water / roof tools
@@ -197,11 +238,12 @@ std::string UIBuildMode::CursorArt() const {
     return "Shared/cursors/hand.cur";
 }
 
-bool UIBuildMode::Select(int index) {
+bool UIBuildMode::Select(int index, bool automatic) {
+    _ArmCatalogSelection = false;
     if (index < 0 || index >= (int)Current.size()) return false;
     auto e = Current[(size_t)index];
     // FIX(sims) SND: C# Catalog_OnSelectionChange: anything (walls, floors, objects) dearer than the budget -> Error
-    if (!L->S->CanAfford((int)e->Price)) {
+    if (!automatic && !L->S->CanAfford((int)e->Price)) {
         PlayUISound(UISounds::Error);
         L->ShowTopTip(GameText::Get().PlacementError((int)VMPlacementError::InsufficientFunds), 200, 100, RGBA(170, 0, 0));
         return false;
@@ -210,7 +252,7 @@ bool UIBuildMode::Select(int index) {
     if (L->Holder->Holding) L->Holder->ClearSelected();
     Selection = index;
     _ActiveElement = e;
-    L->Buy->DesktopQueryVisible=L->Desktop;
+    L->Buy->DesktopQueryVisible = L->Desktop && !automatic;
     switch (e->Special) {
         case UICatalogElement::SpecialType::WallStyle:
             Control.reset(new UIWallPlacer(L->S, { (int)e->Pattern, (int)e->ResID }));
@@ -226,18 +268,20 @@ bool UIBuildMode::Select(int index) {
             if (group == nullptr || group->Objects.empty()) { Selection = -1; return false; }
             L->Holder->SetSelected(group, (int)e->Price, e->GUID);
 #ifndef __3DS__
-            if(L->Desktop){const auto diagnostic=OriginalPCUI::Get().PrepareCatalogThumbnail(e->GUID);if(L->Log&&!diagnostic.empty())*L->Log+="catalog thumbnail: "+diagnostic+"\n";}
+            if(L->Buy->DesktopQueryVisible){const auto diagnostic=OriginalPCUI::Get().PrepareCatalogThumbnail(e->GUID);if(L->Log&&!diagnostic.empty())*L->Log+="catalog thumbnail: "+diagnostic+"\n";}
 #endif
             L->Holder->Update(L->CursorX, L->CursorY, false);
             break;
         }
     }
     _ActiveElement = e;
+    if (DesktopCatalogTool()) _DesktopCatalogSelections[size_t(CurrentTool)] = e;
     if (L->Log) *L->Log += "build: selected " + UICatalog::Get().GetDetails(*e).Name + "\n";
     return true;
 }
 
 bool UIBuildMode::SelectSub(int index) {
+    _ArmCatalogSelection = false;
     if (index < 0 || index >= (int)SubTools.size()) return false;
     if (CurrentTool == Tool::Roof) {
         static const float pitches[4] = { 0.4f, 0.6f, 1.0f, 0.0f };
@@ -247,8 +291,15 @@ bool UIBuildMode::SelectSub(int index) {
     ReleaseControl();
     if (L->Holder->Holding) L->Holder->ClearSelected();
     SubSelection = index;
+    if (DesktopBuildControls && L->Desktop && CurrentTool == Tool::Pool) _DesktopPoolSelection = index;
     auto& t = SubTools[(size_t)index];
-    if (CurrentTool == Tool::Terrain) Control.reset(new UITerrainTool(L->S, (UITerrainTool::Mode)t.Id));
+    if (CurrentTool == Tool::Terrain) {
+        const double* desktopClock = nullptr;
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+        if (L->Desktop) desktopClock = &L->Time;
+#endif
+        Control = std::make_unique<UITerrainTool>(L->S, UITerrainTool::Mode(t.Id), desktopClock);
+    }
     else if (CurrentTool == Tool::Pool) Control.reset(new UIFloorPainter(L->S, { t.Id }));
     if (L->Log) *L->Log += "build: selected " + t.Name + "\n";
     return true;
@@ -261,7 +312,7 @@ void UIBuildMode::SetRoof(float pitch, int style) {
     uint32_t st = style < 0 ? arch->RoofStyle : (uint32_t)style;
     const bool roofChanged = pitch != arch->RoofPitch || st != arch->RoofStyle;
     if (roofChanged || !arch->RoofUserSet) L->S->ClearBuildHistory();
-    if (roofChanged) L->S->MarkEditorEdited();
+    if (roofChanged) L->S->MarkLotEdited();
     arch->SetRoof(pitch, st);
     arch->RoofUserSet = true;
     L->S->ShowRoof();
@@ -270,7 +321,8 @@ void UIBuildMode::SetRoof(float pitch, int style) {
 
 bool UIBuildMode::Tap(const std::string& id) {
     if (id == "build_undo" || id == "build_redo") {
-        if (!L->Desktop || L->Holder->Holding || _WasHeld) return false;
+        const auto& held = L->Holder->Holding;
+        if (!L->Desktop || _WasHeld || (held && held->IsBought())) return false;
         if (!L->S->ChangeBuildHistory(id == "build_redo")) return false;
         if (auto* painter = dynamic_cast<UIWallPainter*>(Control.get())) painter->ClearPreview();
         else if (Control) Control->Release();
@@ -286,7 +338,12 @@ bool UIBuildMode::Tap(const std::string& id) {
     if (id == "roofnext") { _RoofPage++; return true; }
     if (id.rfind("tool", 0) == 0) {
         Tool t = (Tool)atoi(id.c_str() + 4);
-        SetTool(t == CurrentTool && t != Tool::Hand ? Tool::None : t);
+        if (t == CurrentTool && (DesktopCatalogTool() ||
+            (DesktopBuildControls && L->Desktop && t == Tool::Pool))) {
+            if (!L->Holder->Holding && !Control && !_ArmCatalogSelection) RestoreDesktopSelection(true);
+        } else {
+            SetTool(t == CurrentTool && t != Tool::Hand ? Tool::None : t);
+        }
         return true;
     }
     if (id == "prev") { if (Page > 0) Page--; UICatalog::Get().TrimDetails(); return true; }
@@ -308,8 +365,14 @@ bool UIBuildMode::Buttons(const AppInput& in) {
     auto& H = *L->Holder;
     if (L->Desktop) {
         Erase=in.DesktopCtrl; Shift=in.DesktopShift;
+        if (auto terrain = dynamic_cast<UITerrainTool*>(Control.get())) terrain->ObserveDesktopCtrl(Erase);
         if(H.Holding) { const bool result=L->Buy->Buttons(in); if(!H.Holding)Selection=-1; return result; }
         if(in.MouseRightDown || (in.Down & BTN_B)) {
+            if (_ArmCatalogSelection) {
+                _ArmCatalogSelection = false;
+                Selection = SubSelection = -1;
+                return true;
+            }
             if(Control) { ReleaseControl(); Selection=-1;SubSelection=-1;return true; }
             if(CurrentTool!=Tool::None) { SetTool(Tool::None); return true; }
         }
@@ -333,10 +396,19 @@ bool UIBuildMode::Buttons(const AppInput& in) {
     return false;
 }
 
+bool UIBuildMode::CapturesDesktopLevelPointer() const {
+    const auto* terrain = dynamic_cast<const UITerrainTool*>(Control.get());
+    return terrain && terrain->CapturesDesktopLevelPointer();
+}
+
 void UIBuildMode::PointerUpdate() {
     auto& P = L->P;
     auto& H = *L->Holder;
     auto arch = L->S->Context()->Architecture();
+    if (_ArmCatalogSelection && P.Active) {
+        if (CurrentTool == Tool::Pool) SelectSub(SubSelection);
+        else Select(Selection, true);
+    }
     if (H.Holding) {
         // objects (doors, windows, stairs, ...) are held exactly like buy mode objects
         L->Buy->PointerUpdate();
@@ -344,17 +416,38 @@ void UIBuildMode::PointerUpdate() {
         return;
     }
     if (Control) {
+        auto* terrain = dynamic_cast<UITerrainTool*>(Control.get());
+        const bool desktopLevel = terrain && terrain->DesktopLevel();
         if (L->Desktop && !P.Active) {
-            // Crossing onto the HUD cancels an unfinished stroke; it must never paint behind a catalog.
-            if (_WasHeld) { Control->Release(); arch->Tick(); _WasHeld=false; }
-            return;
+            const bool levelCapture = desktopLevel && terrain->CapturesDesktopLevelPointer();
+            // Level keeps the last preview while the pointer crosses the HUD.
+            if (levelCapture && P.Held && !P.Up) return;
+            if (!levelCapture || !P.Up) {
+                if (_WasHeld || (desktopLevel && terrain->MarkerX0 >= 0)) {
+                    Control->Release();
+                    arch->Tick();
+                    _WasHeld = false;
+                    if (desktopLevel) terrain->RefreshDesktopLevelFeedback(ControlState);
+                }
+                return;
+            }
+        }
+        if (L->Desktop && _WasHeld && !P.Down && !P.Held && !P.Up) {
+            Control->Release();
+            _WasHeld = false;
         }
         if (P.Down) { _WasHeld=true; L->Buy->DesktopQueryVisible=false; }
         if (P.Up) _WasHeld=false;
         ControlState.MouseX = P.X / L->S->SceneScale(); ControlState.MouseY = P.Y / L->S->SceneScale();
         ControlState.CtrlDown = Erase; ControlState.ShiftDown = Shift;
+        ControlState.PointerHeld = P.Active && !P.Up && (P.Down || P.Held);
         // TS1(sims): the terrain tool keeps raising while the stylus is held: it needs Update every frame
-        if (P.Down) Control->MouseDown(ControlState);
+        if (P.Down) {
+            Control->MouseDown(ControlState);
+            if (desktopLevel && terrain->LastFailReason == int(FSO::SimAntics::Model::VMDesktopLevelError::GroundFloorOnly))
+                L->ShowTopTip(GameText::Get().LevelTerrainError(terrain->LastFailReason), P.X + 17, P.Y - 5,
+                              RGBA(0, 0, 0), 500);
+        }
         Control->Update(ControlState, false);
         if (P.Up) {
             Control->MouseUp(ControlState);
@@ -362,21 +455,27 @@ void UIBuildMode::PointerUpdate() {
             if (auto w = dynamic_cast<UIWallPlacer*>(Control.get())) { placed = w->LastPlaced; cost = w->LastCost; }
             else if (auto w2 = dynamic_cast<UIWallPainter*>(Control.get())) { placed = w2->LastPlaced; cost = w2->LastCost; }
             else if (auto f = dynamic_cast<UIFloorPainter*>(Control.get())) { placed = f->LastPlaced; cost = f->LastCost; }
-            else if (auto t = dynamic_cast<UITerrainTool*>(Control.get())) {
-                placed = t->LastPlaced && t->LastFailReason == 0; cost = t->LastCost;
+            else if (terrain) {
+                placed = terrain->LastPlaced && terrain->LastFailReason == 0; cost = terrain->LastCost;
                 // TS1(sims): the terrain under walls, floors or objects cannot move
-                if (t->LastFailReason != 0 && !t->MarkerError) PlayUISound(UISounds::Error); // FIX(sims) SND: FreeSO UITerrainRaiser ShowErrorAtMouse (unless the preview already did)
-                if (t->LastFailReason != 0) L->ShowTopTip(t->LastFailReason == 1 ? "Something is in the way" : GameText::Get().PlacementError((int)VMPlacementError::LocationOutOfBounds), P.X, P.Y - 30, RGBA(170, 0, 0));
+                if (!desktopLevel && terrain->LastFailReason != 0) {
+                    if (!terrain->MarkerError) PlayUISound(UISounds::Error);
+                    L->ShowTopTip(terrain->LastFailReason == 1 ? "Something is in the way" :
+                        GameText::Get().PlacementError((int)VMPlacementError::LocationOutOfBounds),
+                        P.X, P.Y - 30, RGBA(170, 0, 0));
+                }
             }
             if (placed) {
                 if (cost != 0) L->MoneyPopupAt(-cost, P.X, P.Y - 20); // FIX(sims) QA2
                 if (L->Log) { char b[64]; snprintf(b, sizeof b, "build: placed, cost %d\n", cost); *L->Log += b; }
-            } else if (!ControlState.Tooltip.empty() && ControlState.TooltipError) {
+            } else if (!desktopLevel && !ControlState.Tooltip.empty() && ControlState.TooltipError) {
                 L->ShowTopTip(GameText::Get().PlacementError((int)VMPlacementError::InsufficientFunds), P.X, P.Y - 30, RGBA(170, 0, 0));
             }
         }
+        if (desktopLevel && P.Up && P.Active) terrain->Update(ControlState, false);
         // ADDED(sims): TS1 pauses the game in build mode; the architecture still has to simulate the preview
         arch->Tick();
+        if (desktopLevel) terrain->RefreshDesktopLevelFeedback(ControlState);
         if (P.Up) L->S->UpdateCutaway();
         return;
     }
@@ -403,7 +502,8 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         for (bool redo : {false, true}) {
             const char* id = redo ? "build_redo" : "build_undo";
             const Rect r(a.X + 7, a.Y + (redo ? 54 : 16), 32, 24);
-            const bool enabled = !L->Holder->Holding && !_WasHeld && L->S->CanChangeBuildHistory(redo);
+            const auto& held = L->Holder->Holding;
+            const bool enabled = !_WasHeld && (!held || !held->IsBought()) && L->S->CanChangeBuildHistory(redo);
             const uint32_t ink = enabled ? theme::TextBright : theme::TextDim;
             const uint32_t background = enabled && L->DesktopButtonHovered(r)
                 ? theme::ButtonHi : theme::ButtonBg;
@@ -437,6 +537,10 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         if(CurrentTool==Tool::Terrain || CurrentTool==Tool::Pool) DrawSubTools(c,grid);
         else if(CurrentTool==Tool::Roof)DrawRoofPanel(c,grid);
         else {
+            if (_RevealCatalogSelection) {
+                if (Selection >= 0) Page = Selection / (std::max(1, grid.W / 45) * 2);
+                _RevealCatalogSelection = false;
+            }
             _Pages=UIBuyMode::DrawCatalogPage(L,c,grid,Current,Page,Selection,"bitem",L->S->HasFamilyBudget()?L->S->Budget():-1);
             UIBuyMode::DrawDesktopPages(L,c,grid,Page,_Pages);
         }
@@ -631,17 +735,87 @@ void UIBuildMode::DrawRoofPanel(Canvas& c, const Rect& grid) {
     }
 }
 
-// TS1(sims): the terrain vertex markers (TSO used a cursor object TS1 does not have)
+// Load the installed PC terrain cursor graphics without creating a VM object.
+void UIBuildMode::DrawTerrainCursor(Canvas& top, st::Point position, bool vertex, int graphic) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    using namespace FSO::SimAntics::Utils::OriginalRoomCutDetail;
+
+    auto& world = L->S->World()->State;
+    auto& space = world.WorldSpace;
+    const int zoom = int(world.Zoom()), rotation = int(world.Rotation());
+    const auto [found, load] = _TerrainCursorArt.try_emplace((graphic * 4 + rotation) * 3 + zoom);
+    auto& art = found->second;
+    if (load) {
+        try {
+            auto* content = FSO::Content::Content::Get();
+            auto* cursor = content && content->WorldObjects ? content->WorldObjects->Get(uint32_t{0x2f39b7a6}, true) : nullptr;
+            auto* group = cursor && cursor->OBJ && cursor->Resource && cursor->OBJ->BaseGraphicID <= UINT16_MAX - graphic
+                ? cursor->Resource->Get<DGRP>(cursor->OBJ->BaseGraphicID + graphic) : nullptr;
+            auto* image = group ? group->GetImage(1, zoom, rotation) : nullptr;
+            if (!image || image->Sprites.size() != 1 || !group->ChunkParent) return;
+            const auto& layer = image->Sprites.front();
+            if (layer.SpriteID > UINT16_MAX ||
+                !(std::abs(layer.SpriteOffset.X) <= 512 && std::abs(layer.SpriteOffset.Y) <= 512)) return;
+            auto* sprite = group->ChunkParent->Get<SPR2>(uint16_t(layer.SpriteID));
+            if (!sprite || layer.SpriteFrameIndex >= sprite->Frames.size()) return;
+            auto* frame = sprite->Frames[layer.SpriteFrameIndex].get();
+            if (!frame) return;
+            frame->DecodeIfRequiredBounded(256, 256 * 256, 512 * 1024);
+            if (frame->Width <= 0 || frame->Height <= 0 || !frame->HasColor()) return;
+
+            art.Image.Resize(frame->Width, frame->Height);
+            art.Offset = {int(layer.SpriteOffset.X), int(layer.SpriteOffset.Y)};
+            for (int y = 0; y < frame->Height; ++y) for (int x = 0; x < frame->Width; ++x) {
+                const int sourceX = layer.Flip() ? frame->Width - 1 - x : x;
+                const auto color = frame->ColorAt(size_t(y) * frame->Width + sourceX);
+                art.Image.Px[size_t(y) * frame->Width + x] = RGBA(color.R, color.G, color.B, color.A);
+            }
+        } catch (const std::exception&) {
+            // A missing or unreadable visual must not interrupt construction.
+            return;
+        }
+    }
+    if (art.Image.Px.empty()) return;
+    const auto camera = Rotate(position, rotation, vertex ? SourceStride : SourceStride - 1);
+    const auto packed = Rotate({camera.X * 16, camera.Y * 16}, (4 - rotation) & 3, SourceStride * 16 - 1);
+    const float x = packed.X / 16.f, y = packed.Y / 16.f;
+    const auto altitude = L->S->World()->GetBlueprint()->InterpAltitude(st::Vector3(x, y, 0));
+    // Packed positions use tile corners; the world sprite origin is at tile centers.
+    auto point = space.GetScreenFromTile(st::Vector3(x - .5f, y - .5f, altitude)) + space.GetScreenOffset();
+    point.X += space.CadgeWidth / 2 + art.Offset.X;
+    point.Y += space.CadgeBaseLine + art.Offset.Y - art.Image.Height;
+    const int scale = L->S->SceneScale();
+    const int left = int(point.X * scale), topY = int(point.Y * scale);
+    if (scale == 1) {
+        top.Blit(art.Image.Px.data(), art.Image.Width, art.Image.Height, left, topY);
+        return;
+    }
+    for (int y = 0; y < art.Image.Height; ++y) for (int x = 0; x < art.Image.Width; ++x) {
+        const auto pixel = art.Image.Px[size_t(y) * art.Image.Width + x];
+        if (pixel >> 24) top.FillRect(left + x * scale, topY + y * scale, scale, scale, pixel);
+    }
+}
+
 void UIBuildMode::DrawTerrainMarkers(Canvas& top) {
     auto t = dynamic_cast<UITerrainTool*>(Control.get());
     if (t == nullptr || t->MarkerX0 < 0) return;
+    if (t->DesktopLevel()) {
+        if (const auto corners = t->DesktopLevelCorners()) {
+            DrawTerrainCursor(top, (*corners)[0], true, 3);
+            DrawTerrainCursor(top, (*corners)[1], true, 4);
+            const auto& blocker = L->S->Context()->Architecture()->LastDesktopLevelBlocker;
+            if (t->MarkerError && blocker && L->S->World()->State.Level() == 1)
+                DrawTerrainCursor(top, blocker->Position, blocker->Vertex, 2);
+        }
+        return;
+    }
     auto world = L->S->World();
     auto bp = world->GetBlueprint();
     int lvl = world->State.Level();
     uint32_t col = t->MarkerError ? RGBA(230, 40, 40) : RGBA(255, 255, 255);
     int n = 0;
-    for (int y = t->MarkerY0; y <= t->MarkerY1; y++) for (int x = t->MarkerX0; x <= t->MarkerX1; x++) {
-        if (++n > 400) return;
+    for (int y = t->MarkerY0; y <= t->MarkerY1 && n < 400; ++y)
+    for (int x = t->MarkerX0; x <= t->MarkerX1 && n < 400; ++x, ++n) {
         bool edge = (x == t->MarkerX0 || x == t->MarkerX1 || y == t->MarkerY0 || y == t->MarkerY1);
         if (!edge) continue;
         float alt = bp ? bp->InterpAltitude(st::Vector3((float)x, (float)y, 0)) : 0.0f;
@@ -663,7 +837,9 @@ void UIBuildMode::DrawTop(Canvas& top) {
             int x = std::max(2, std::min(top.Width - w - 2, L->CursorX + 8)), y = std::max(2, L->CursorY - 26);
             top.FillRoundRect(x, y, w, 17, 4, RGBA(255, 255, 210, 235));
             top.StrokeRoundRect(x, y, w, 17, 4, RGBA(0, 0, 0, 180));
-            DrawText(top, FontId::Bold, x + 5, y + 2, ControlState.Tooltip, ControlState.TooltipError ? RGBA(170, 0, 0) : RGBA(0, 0, 0));
+            const auto* terrain = dynamic_cast<const UITerrainTool*>(Control.get());
+            const bool redText = ControlState.TooltipError && (!terrain || !terrain->DesktopLevel());
+            DrawText(top, FontId::Bold, x + 5, y + 2, ControlState.Tooltip, redText ? RGBA(170, 0, 0) : RGBA(0, 0, 0));
         }
         if (_ActiveElement && (!L->Desktop || L->Buy->DesktopQueryVisible)) UIBuyMode::DrawQueryPanel(L, top, _ActiveElement, (int)_ActiveElement->Price, false);
         DrawTerrainMarkers(top);

@@ -52,7 +52,7 @@ public:
     void InvalidateTextures() { _TextureDirty = true; _Dirty = true; }
 
     void ValidateSprite(WorldState& world);
-    void Draw(WorldState& world);
+    void Draw(WorldState& world, bool originalFractionalObject);
     bool HasPartialAlpha() const;
 
 private:

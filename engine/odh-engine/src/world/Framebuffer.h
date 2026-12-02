@@ -24,6 +24,9 @@ public:
     int32_t Height = 0;
     std::vector<uint32_t> Color;
     std::vector<float> Depth;
+    // Optional original ground receiver coordinates in the cached floor
+    // layer. Sprite ordering and picking continue to use Depth.
+    std::vector<uint16_t> TerrainShadowReceivers;
     /// FSO_CPP (deferred room light): when non-empty (same size as Color), the rasterizers write unlit colour and the
     /// room id of each pixel here; the light is applied when the layer is composited (World2D), so a lighting change
     /// (time of day, a lamp switched) only re-composites instead of re-rendering every sprite.
@@ -119,10 +122,13 @@ public:
     /// Clears colour and depth inside [x0,x1) x [y0,y1).
     void ClearRect(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t rgba) {
         x0 = std::max<int32_t>(0, x0); y0 = std::max<int32_t>(0, y0); x1 = std::min<int32_t>(Width, x1); y1 = std::min<int32_t>(Height, y1);
+        if (x0 >= x1 || y0 >= y1) return;
         for (int32_t y = y0; y < y1; y++) {
             std::fill(Color.begin() + (size_t)y * Width + x0, Color.begin() + (size_t)y * Width + x1, rgba);
             std::fill(Depth.begin() + (size_t)y * Width + x0, Depth.begin() + (size_t)y * Width + x1, std::numeric_limits<float>::infinity());
             if (!Room.empty()) std::fill(Room.begin() + (size_t)y * Width + x0, Room.begin() + (size_t)y * Width + x1, (uint16_t)65535);
+            if (!TerrainShadowReceivers.empty())
+                std::fill_n(TerrainShadowReceivers.begin() + (size_t)y * Width + x0, x1 - x0, uint16_t(0));
             if (!Prelit.empty() && !ResolvePrelit && !PrelitAll)
                 for (int32_t x = x0; x < x1; ++x) ClearPrelit((size_t)y * Width + x);
         }
@@ -137,6 +143,7 @@ public:
         Color.assign((size_t)w * h, 0);
         Depth.assign((size_t)w * h, std::numeric_limits<float>::infinity());
         if (!Room.empty()) Room.assign((size_t)w * h, 65535);
+        if (!TerrainShadowReceivers.empty()) TerrainShadowReceivers.assign((size_t)w * h, 0);
         ResolvePrelit = false;
         ResetPrelit();
     }
@@ -147,6 +154,7 @@ public:
         ResetPrelit();
         std::fill(Color.begin(), Color.end(), rgba);
         if (!Room.empty()) std::fill(Room.begin(), Room.end(), (uint16_t)65535);
+        std::fill(TerrainShadowReceivers.begin(), TerrainShadowReceivers.end(), uint16_t(0));
         std::fill(Depth.begin(), Depth.end(), std::numeric_limits<float>::infinity());
     }
 

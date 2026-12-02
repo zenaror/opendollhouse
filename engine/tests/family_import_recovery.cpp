@@ -2,7 +2,10 @@
 // Real IFF/FAM readers and filesystem writes; no commercial fixtures or IO stubs.
 #include "content/ContentManager.h"
 #include "content/TS1FamilyImport.h"
+#include "files/LotRezoneTransaction.h"
 #include "files/formats/iff/chunks/NBRS.h"
+#include "files/formats/iff/chunks/NGBH.h"
+#include "files/formats/iff/chunks/OBJD.h"
 #include "files/formats/iff/chunks/OBJT.h"
 #include <chrono>
 #include <filesystem>
@@ -17,6 +20,7 @@ using namespace FSO::Content::TS1;
 using namespace FSO::Files::Formats::IFF::Chunks;
 namespace {
 constexpr std::uint32_t person=0xd3a79911;
+constexpr std::uint32_t secondPerson=0xd3a79912;
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 void word(std::vector<std::uint8_t>& bytes,std::size_t pos,std::uint32_t value){
     for(unsigned i=0;i<4;++i)bytes.at(pos+i)=std::uint8_t(value>>(i*8));
@@ -27,13 +31,23 @@ std::vector<std::uint8_t> read(const fs::path& path){
 void write(const fs::path& path,const std::vector<RawIffChunk>& chunks){
     require(RawIff::WriteFileAtomic(path.string(),RawIff::Build(chunks)),"cannot write fixture");
 }
-RawIffChunk neighbors(bool populated){
+RawIffChunk neighbors(bool populated, bool addSecond=false){
     NBRS records;
+    auto add = [&](std::uint32_t guid, int16_t id, const char* filename) {
+        auto resident = std::make_unique<Neighbour>();
+        resident->Version = 4;
+        resident->Name = filename;
+        resident->NeighbourID = id;
+        resident->GUID = guid;
+        resident->PersonMode = 5;
+        resident->PersonData.assign(88, 0);
+        records.NeighbourByID[id] = resident.get();
+        records.DefaultNeighbourByGUID[guid] = id;
+        records.Entries.push_back(std::move(resident));
+    };
     if(populated){
-        auto n=std::make_unique<Neighbour>();n->Version=4;n->Name="user00003";n->NeighbourID=3;
-        n->GUID=person;n->PersonMode=5;n->PersonData.assign(88,0);
-        records.NeighbourByID[3]=n.get();records.DefaultNeighbourByGUID[person]=3;
-        records.Entries.push_back(std::move(n));
+        add(person, 3, "user00003");
+        if (addSecond) add(secondPerson, 8, "user00008");
     }
     st::Writer out(st::Endian::Little);records.Write(nullptr,out);
     RawIffChunk result;result.Type="NBRS";result.ID=1;result.Data=out.ToArray();return result;
@@ -67,8 +81,13 @@ void verifyImportedLotTable() {
     auto original = decoded({table});
     require(original.at(0).GUID == person, "plain lot changed a resident GUID");
     auto moved = decoded({table,mapping});
-    require(moved.size() == 2 && moved[0].GUID == guest && moved[0].TypeID == 1 &&
+    require(moved.size() == 2 && moved[0].GUID == 0xc0ffee02 && moved[0].TypeID == 1 &&
             moved[1].GUID == unrelated && moved[1].TypeID == 2, "imported lot lost resident or object identity");
+    auto cycle = mapping;
+    word(cycle.Data,28,person);
+    bool cycleRejected = false;
+    try { decoded({table,cycle}); } catch (const std::exception&) { cycleRejected = true; }
+    require(cycleRejected, "cyclic Gtab accepted");
     mapping.Data.pop_back();
     bool rejected = false;
     try { decoded({table,mapping}); } catch (const std::exception&) { rejected = true; }
@@ -125,6 +144,387 @@ struct Fixture {
         require(fs::is_regular_file(root/"Houses/House56.iff"),"completed family has no house");
     }
 };
+
+void inventoryRow(st::Writer& out, int16_t owner, std::vector<InventoryItem> items) {
+    out.WriteInt32(1);
+    out.WriteInt16(owner);
+    out.WriteInt32(static_cast<int32_t>(items.size()));
+    for (auto& item : items) item.SerializeInto(out);
+}
+
+InventoryItem token(uint32_t guid, uint16_t count) {
+    InventoryItem item;
+    item.Type = 7;
+    item.GUID = guid;
+    item.Count = count;
+    return item;
+}
+
+const auto coins = token(0x99e81bec, 4);
+const auto supplies = token(0xf1345678, 17);
+const auto unrelated = token(0xa1345678, 29);
+
+RawIffChunk neighborhoodInventory(std::vector<InventoryItem> first,
+                                  std::vector<InventoryItem> second = {}) {
+    st::Writer out(st::Endian::Little);
+    out.WriteInt32(0);
+    out.WriteInt32(0x49);
+    out.WriteCString("HBGN", 4);
+    for (int i = 0; i < 16; ++i) out.WriteInt16(int16_t(i * 17));
+    out.WriteInt32(second.empty() ? 2 : 3);
+    inventoryRow(out, 9, {unrelated});
+    inventoryRow(out, 1, std::move(first));
+    if (!second.empty()) inventoryRow(out, 2, std::move(second));
+    for (uint8_t byte : {0xa3, 0, 0x7a, 4, 0x77}) out.WriteByte(byte);
+    return {"NGBH", 1, 0x10, "", out.ToArray()};
+}
+
+fs::path inventoryFamily(const Fixture& fixture, bool truncate = false, uint32_t version = 0x49) {
+    std::vector<RawIffChunk> chunks;
+    require(RawIff::Parse(read(fixture.root / "synthetic.FAM"), chunks), "cannot parse family fixture");
+    auto* family = RawIff::Find(chunks, "FAMI", 10);
+    family->Data.resize(48);
+    word(family->Data, 36, 2);
+    word(family->Data, 44, secondPerson);
+    *RawIff::Find(chunks, "NBRS", 1) = neighbors(true, true);
+    chunks.push_back(strings("uChr", 8, {"adult", "second-body", "second-head"}));
+    chunks.push_back(strings("CTSS", 8, {"Second resident", ""}));
+
+    RawIffChunk info{"EXPi", 0, 0x10, "", std::vector<uint8_t>(31, 0)};
+    word(info.Data, 4, 0x3f);
+    word(info.Data, 8, 0x45585069);
+    info.Data[12] = 10;
+    // Neither FAMI roster order nor the obsolete IDs inside FINV pick the owner.
+    info.Data[14] = 8;
+    info.Data[16] = 3;
+    info.Data[30] = 14;
+    chunks.push_back(std::move(info));
+
+    st::Writer out(st::Endian::Little);
+    out.WriteInt32(0);
+    out.WriteUInt32(version);
+    out.WriteCString("VNIF", 4);
+    out.WriteInt32(2);
+    inventoryRow(out, 3, {supplies});
+    inventoryRow(out, 8, {coins});
+    auto bytes = out.ToArray();
+    if (truncate) bytes.pop_back();
+    chunks.push_back({"FINV", 2, 0x10, "", std::move(bytes)});
+
+    const auto path = fixture.root / "with-inventory.FAM";
+    write(path, chunks);
+    return path;
+}
+
+void verifyInventoryImport(const fs::path& root) {
+    Fixture fixture(root);
+    require(!fixture.family.Members[0].Inventory, "old family unexpectedly acquired an inventory section");
+    const auto path = inventoryFamily(fixture);
+    require(TS1FamilyImport::Read(path.string(), fixture.family), "valid FINV family was rejected");
+    const auto neighborhood = root / "Neighborhood.iff";
+    write(neighborhood, {neighbors(false), neighborhoodInventory({})});
+
+    TS1FamilyImport::Options options;
+    options.MoveIntoHouse = false;
+    options.WriteHouse = false;
+    const auto result = TS1FamilyImport::Import(root.string(), fixture.family, options);
+    require(result.Ok && result.NeighbourIDs == std::vector<int16_t>{1, 2} &&
+            result.GUIDs == std::vector<uint32_t>{person, secondPerson} &&
+            result.HouseNumber == 0 && fs::is_empty(root / "Houses"),
+            "inventory import did not publish the expected residents in the family bin");
+
+    std::vector<RawIffChunk> saved;
+    require(RawIff::Parse(read(neighborhood), saved), "cannot reopen imported neighborhood");
+    auto* payload = RawIff::Find(saved, "NGBH", 1);
+    require(payload && payload->Data == neighborhoodInventory({coins}, {supplies}).Data,
+            "inventory import misplaced a row or changed unrelated inventory, header or suffix");
+    NGBH reopened;
+    st::Reader input(payload->Data, st::Endian::Little);
+    reopened.Read(nullptr, input);
+    require(reopened.InventoryByID.at(1).at(0).Count == 4 &&
+            reopened.InventoryByID.at(2).at(0).GUID == supplies.GUID &&
+            reopened.InventoryByID.at(9).at(0).Count == 29, "cold NGBH reader lost imported items");
+
+    payload->Data = neighborhoodInventory({token(coins.GUID, 2)}, {supplies}).Data;
+    write(neighborhood, saved);
+    const auto beforeRetry = read(neighborhood);
+    const auto retry = TS1FamilyImport::Import(root.string(), fixture.family, options);
+    require(retry.Ok && retry.Skipped && fixture.characters() == 2 &&
+            read(neighborhood) == beforeRetry, "duplicate family import reset spent coins or added a resident");
+}
+
+void verifyLegacyInventoryImport(const fs::path& root) {
+    Fixture fixture(root);
+    const auto path = inventoryFamily(fixture, false, 0x40);
+    require(TS1FamilyImport::Read(path.string(), fixture.family), "Hot Date FINV was rejected");
+    TS1FamilyImport::Options options;
+    options.MoveIntoHouse = false;
+    options.WriteHouse = false;
+    const auto imported = TS1FamilyImport::Import(root.string(), fixture.family, options);
+    require(imported.Ok && imported.NeighbourIDs == std::vector<int16_t>{1, 2},
+            "could not import family in an older neighborhood without NGBH");
+    std::vector<RawIffChunk> chunks;
+    require(RawIff::Parse(read(root / "Neighborhood.iff"), chunks), "cannot read older save");
+    const auto* inventory = RawIff::Find(chunks, "NGBH", 1);
+    require(inventory, "imported inventory section missing from older save");
+    NGBH reopened;
+    st::Reader input(inventory->Data, st::Endian::Little);
+    reopened.Read(nullptr, input);
+    require(reopened.Version == 0x40 && reopened.InventoryByID.at(1).at(0).Count == 4 &&
+            reopened.InventoryByID.at(2).at(0).GUID == supplies.GUID,
+            "legacy import did not persist both inventories");
+}
+
+void verifyRejectedInventories(const fs::path& root) {
+    for (bool badExport : {true, false}) {
+        Fixture fixture(root / (badExport ? "truncated-finv" : "truncated-ngbh"));
+        const auto path = inventoryFamily(fixture, badExport);
+        const auto neighborhood = fixture.root / "Neighborhood.iff";
+        if (!badExport) {
+            auto inventory = neighborhoodInventory({});
+            inventory.Data.resize(52); // first owner record is incomplete
+            write(neighborhood, {neighbors(false), std::move(inventory)});
+        }
+        const auto before = read(neighborhood);
+        TS1FamFile family;
+        const bool readOk = TS1FamilyImport::Read(path.string(), family);
+        if (badExport) {
+            require(!readOk, "truncated FINV accepted");
+        } else {
+            require(readOk, "control FINV rejected");
+            const auto result = TS1FamilyImport::Import(fixture.root.string(), family, {});
+            require(!result.Ok, "import into truncated NGBH reported success");
+        }
+        require(read(neighborhood) == before && fixture.characters() == 0 &&
+                fs::is_empty(fixture.root / "Houses"), "invalid inventory partially imported the household");
+    }
+}
+
+void truncateLastChunk(const fs::path& path, const char* type) {
+    auto bytes = read(path);
+    st::Reader input(bytes, st::Endian::Big);
+    input.seek(60);
+    const auto resourceMap = input.ReadUInt32();
+    std::string lastType;
+    while (input.pos() < resourceMap) {
+        const auto start = input.pos();
+        lastType = input.ReadCString(4);
+        const auto size = input.ReadUInt32();
+        require(size >= 76 && size <= resourceMap - start, "invalid test fixture chunk size");
+        input.seek(start + size);
+    }
+    require(lastType == type, "test inventory chunk must follow all other data chunks");
+    // Omit the optional map so rejection depends on the incomplete declared payload.
+    for (size_t i = 60; i < 64; ++i) bytes[i] = 0;
+    bytes.resize(resourceMap - 1);
+    require(RawIff::WriteFileAtomic(path.string(), bytes), "cannot write physically truncated fixture");
+}
+
+void verifyPhysicallyTruncatedInventories(const fs::path& root) {
+    for (bool badExport : {true, false}) {
+        Fixture fixture(root / (badExport ? "short-family-file" : "short-neighborhood-file"));
+        const auto path = inventoryFamily(fixture);
+        const auto neighborhood = fixture.root / "Neighborhood.iff";
+        write(neighborhood, {neighbors(false), neighborhoodInventory({})});
+        if (badExport)
+            truncateLastChunk(path, "FINV");
+        else
+            truncateLastChunk(neighborhood, "NGBH");
+
+        const auto before = read(neighborhood);
+        TS1FamFile family;
+        const bool readOk = TS1FamilyImport::Read(path.string(), family);
+        if (badExport) {
+            require(!readOk, "family file split inside FINV was accepted as complete");
+        } else {
+            require(readOk, "complete control family file rejected");
+            const auto result = TS1FamilyImport::Import(fixture.root.string(), family, {});
+            require(!result.Ok, "neighborhood split inside NGBH was accepted as complete");
+        }
+        require(read(neighborhood) == before && fixture.characters() == 0 &&
+                fs::is_empty(fixture.root / "Houses"), "physically truncated file partially imported the household");
+    }
+}
+
+void verifyHomeExportRecovery(const fs::path& root) {
+    using Bytes = std::vector<uint8_t>;
+    const auto exports = root / "Export";
+    const auto housePath = root / "Houses/House56.iff";
+    const auto rosterPath = root / "Neighborhood.iff";
+    fs::create_directories(exports);
+    fs::create_directories(root / "Houses");
+    fs::create_directories(root / "Characters");
+
+    RawIffChunk family{"FAMI", 10, 0x10, "", Bytes(44, 0)};
+    word(family.Data, 8, 0x46414d49);
+    word(family.Data, 4, 7);
+    word(family.Data, 12, 56);
+    word(family.Data, 16, 42);
+    word(family.Data, 20, 750);
+    word(family.Data, 36, 1);
+    word(family.Data, 40, person);
+    write(rosterPath, {family, neighbors(true), strings("FAMs", 10, {"Resident household"})});
+    RawIffChunk simulation{"SIMI", 1, 0x10, "", Bytes(34, 0)};
+    simulation.Data[32] = 56;
+    const std::vector<RawIffChunk> house{simulation};
+    write(housePath, house);
+    OBJD character;
+    character.ObjectType = OBJDType::Person;
+    character.GUID = person;
+    character.BodyStringID = 201;
+    character.CatalogStringsID = 2001;
+    st::Writer definition(st::Endian::Little);
+    require(character.Write(nullptr, definition), "cannot encode export character definition");
+    write(root / "Characters/User00003.iff", {
+        {"OBJD", 1, 0x10, "", definition.ToArray()},
+        strings("STR#", 201, {"adult", "authored-body", "authored-head"}),
+        strings("CTSS", 2001, {"Test resident", "Authored biography"}),
+    });
+
+    const auto neighborhood = read(rosterPath);
+    const auto previousHouse = read(housePath);
+    std::string error;
+    const auto prepare = [&](TS1FamilyImport::PreparedExport& output) {
+        error.clear();
+        const bool ready = TS1FamilyImport::PrepareHomeExport(root.string(), 10, house, neighborhood, output, error);
+        require(read(rosterPath) == neighborhood && read(housePath) == previousHouse,
+            "preparing a household export wrote the home or neighborhood");
+        return ready;
+    };
+    const auto writeImage = [&](const std::string& name, const Bytes& image) {
+        require(RawIff::WriteFileAtomic((exports / name).string(), image), "cannot write export recovery image");
+    };
+    const auto images = [&] {
+        std::map<std::string, Bytes> files;
+        for (const auto& entry : fs::directory_iterator(exports))
+            files.emplace(entry.path().filename().string(), read(entry.path()));
+        return files;
+    };
+    const auto reset = [&] {
+        for (const auto& entry : fs::directory_iterator(exports)) fs::remove(entry.path());
+    };
+
+    TS1FamilyImport::PreparedExport output;
+    if (!prepare(output)) throw std::runtime_error("cannot prepare control household export: " + error);
+    const auto canonicalName = output.Filename;
+    const auto owned = output.Bytes;
+    require(canonicalName == "Resident household_10.FAM" && !output.Before && images().empty(),
+        "empty export directory changed during preparation");
+    TS1FamFile reopened;
+    require(TS1FamilyImport::ReadBytes(canonicalName, owned, reopened) &&
+            reopened.Members.size() == 1 && reopened.Members.front().FirstName == "Test resident",
+        "control export omitted the resident catalog text");
+    std::vector<RawIffChunk> archive;
+    require(RawIff::Parse(owned, archive, true), "cannot parse control export");
+    auto* record = RawIff::Find(archive, "FAMI", 10);
+    require(record != nullptr, "control export omitted the family");
+    word(record->Data, 20, 850);
+    const auto updated = RawIff::Build(archive);
+    word(record->Data, 40, secondPerson);
+    auto* neighbourChunk = RawIff::Find(archive, "NBRS", 1);
+    require(neighbourChunk != nullptr, "control export omitted the roster");
+    NBRS neighbourRecords;
+    st::Reader source(neighbourChunk->Data, st::Endian::Little);
+    neighbourRecords.Read(nullptr, source);
+    neighbourRecords.NeighbourByID.at(3)->GUID = secondPerson;
+    st::Writer changedRoster(st::Endian::Little);
+    require(neighbourRecords.Write(nullptr, changedRoster), "cannot encode foreign roster");
+    neighbourChunk->Data = changedRoster.ToArray();
+    const auto foreign = RawIff::Build(archive);
+    require(TS1FamilyImport::ReadBytes("Foreign.FAM", foreign, reopened) &&
+            reopened.GUIDs == std::vector<uint32_t>{secondPerson}, "foreign control archive is malformed");
+
+    const std::string alternate = "Former household name_10.fam";
+    const std::string secondAlias = "Another household name_10.FAM";
+    const auto expectRecovered = [&](const Bytes& before) {
+        if (!prepare(output)) throw std::runtime_error("cannot recover owned household export: " + error);
+        require(output.Filename == alternate && output.Before && *output.Before == before &&
+                images() == std::map<std::string, Bytes>{{alternate, before}},
+            "recovery changed the export name or its logical preimage");
+        reset();
+    };
+    writeImage(alternate, owned);
+    writeImage(alternate + ".new", updated);
+    writeImage(alternate + ".bak", owned);
+    expectRecovered(owned);
+    writeImage(alternate + ".bak", owned);
+    expectRecovered(owned);
+    writeImage(alternate, owned);
+    writeImage(alternate + ".new", Bytes(owned.begin(), owned.begin() + 80));
+    expectRecovered(owned);
+
+    const Bytes unknown{0xa1, 0xe2, 0xf3};
+    writeImage(alternate, unknown);
+    require(prepare(output) && output.Filename == canonicalName && !output.Before &&
+            images() == std::map<std::string, Bytes>{{alternate, unknown}},
+        "unrelated damaged export blocked Save or was modified");
+    reset();
+
+    const std::string generatedAlias = "Resident household (2)_10.FAM";
+    const auto commitPreparedHome = [&](bool fail) {
+        using Transaction = FSO::Files::LotRezoneTransaction;
+        std::vector<Transaction::Change> changes(3);
+        require(Transaction::Capture(root.string(), 56, 1, neighborhood, changes[0], error) &&
+                Transaction::Capture(root.string(), 56, 2, previousHouse, changes[1], error) &&
+                Transaction::CaptureHomeExport(root.string(), 56, output.Filename, changes[2], error),
+            "cannot capture prepared export save");
+        require(!changes[2].Existed && !output.Before, "new alias collides with an existing file");
+        changes[2].After = output.Bytes;
+        return Transaction::Commit(root.string(), 56, changes, error, [fail](unsigned step) {
+            return fail && step == 4;
+        });
+    };
+    std::vector<RawIffChunk> previousNumber;
+    require(RawIff::Parse(owned,previousNumber,true),"cannot parse previous-family fixture");
+    word(RawIff::Find(previousNumber,"FAMI",10)->Data,16,41);
+    const auto historicalRoster=RawIff::Build(previousNumber);
+    for (const auto* historical : {&foreign, &unknown, &historicalRoster}) {
+        // The foreign control shares the current FAMI ID and FamilyNumber.
+        // Its residents differ, as after deleting and recreating a CAS family.
+        writeImage(canonicalName, *historical);
+        const auto original = images();
+        require(prepare(output) && output.Filename == generatedAlias && !output.Before && images() == original,
+            "historical conventional export prevented selecting a free alias");
+        require(!commitPreparedHome(true) && images() == original && !fs::exists(root / ".odh-rezone-journal"),
+            "failed first Save left a new alias or damaged the historical archive");
+        require(commitPreparedHome(false) && images() == std::map<std::string, Bytes>{
+                    {canonicalName, *historical}, {generatedAlias, owned}},
+            "first Save did not preserve the historical archive and publish its own export");
+        const auto committed = images();
+        require(prepare(output) && output.Filename == generatedAlias && output.Before &&
+                *output.Before == owned && images() == committed,
+            "later Save abandoned its owned alias while the historical name remained");
+        reset();
+    }
+    for (const std::string suffix : {".new", ".bak", ".tmp"}) {
+        writeImage("Resident Household_10.fam", foreign);
+        writeImage("Resident Household (2)_10.fAm" + suffix, unknown);
+        const auto before = images();
+        require(prepare(output) && output.Filename == "Resident household (3)_10.FAM" &&
+                !output.Before && images() == before,
+            "case variant or recovery companion did not reserve an export basename");
+        reset();
+    }
+
+    const auto expectConflict = [&](const char* message) {
+        const auto before = images();
+        require(!prepare(output) && !error.empty() && images() == before, message);
+        reset();
+    };
+    writeImage(alternate, owned);
+    writeImage(alternate + ".new", foreign);
+    expectConflict("a foreign companion was overwritten or ignored");
+    writeImage(alternate, owned);
+    writeImage(alternate + ".new", unknown);
+    expectConflict("an unexplained companion was overwritten or ignored");
+    writeImage(alternate + ".bak", owned);
+    writeImage(secondAlias, updated);
+    expectConflict("duplicate owned aliases caused recovery or created a third export");
+    writeImage(canonicalName, foreign);
+    writeImage(generatedAlias, owned);
+    writeImage(generatedAlias + ".new", unknown);
+    expectConflict("an alias with conflicting companions was bypassed on a later Save");
+}
 }
 int main(){
     const auto root=fs::temp_directory_path()/("odh-family-import-recovery-"+
@@ -132,6 +532,11 @@ int main(){
     struct Cleanup{fs::path path;~Cleanup(){Content::Get()->WorldObjects.reset();std::error_code ec;fs::remove_all(path,ec);}}cleanup{root};
     try{
         verifyImportedLotTable();
+        verifyInventoryImport(root / "inventory");
+        verifyLegacyInventoryImport(root / "legacy-inventory");
+        verifyRejectedInventories(root);
+        verifyPhysicallyTruncatedInventories(root);
+        verifyHomeExportRecovery(root / "home-export");
         {
             Fixture f(root/"normal");require(f.import().Ok,"normal real family import failed");f.verify();
             const auto old=read(f.root/"Neighborhood.iff");fs::remove(f.root/"Houses/House56.iff");
@@ -243,7 +648,7 @@ int main(){
                     "rejected external queue changed files");
         }
 #endif
-        std::cout<<"real FAM: import, house failure/retry, committed-family recovery and existing-house preservation passed\n";
+        std::cout<<"real FAM: inventory transfer, import, house failure/retry, household export recovery and house preservation passed\n";
         return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

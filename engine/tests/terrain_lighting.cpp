@@ -51,6 +51,9 @@ static void CheckCameraBinding() {
     const TerrainCorners edge{{20,20,99,100}},edgeEdited{{20,21,99,100}};
     Check(BindTerrainHeightQuad(edge,edge,edge,true)==edge);
     Check(BindTerrainHeightQuad(edge,edge,edgeEdited,true)==edgeEdited);
+    Check(TerrainCenterHeight({{20,30,20,20}})==25);
+    Check(TerrainCenterHeight({{30,20,20,20}})==20);
+    Check(TerrainCenterHeight({{6,-3,6,0}})==-1);
 }
 
 static void CheckCameraShadeFixture() {

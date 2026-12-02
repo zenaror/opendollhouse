@@ -122,6 +122,33 @@ static SLOTItem authored(int flags=1,int minimum=16,int maximum=32) {
     return slot;
 }
 
+static void waterSupport() {
+    Fixture f;
+    auto& arch = *f.Context.Architecture();
+    const auto target = f.Target->Position();
+    const auto cell = arch.GetOffset(target.TileX(), target.TileY());
+    arch.TS1WaterTiles.assign(Fixture::Width * Fixture::Width, -1);
+    arch.TS1PoolTiles.assign(arch.TS1WaterTiles.size(), 0);
+    arch.TS1FloorPresent[0].assign(arch.TS1WaterTiles.size(), 0);
+    arch.TS1WaterTiles[cell] = 15;
+    arch.Floors[0][cell].Pattern = 65534;
+
+    auto point = authored(0);
+    check(f.find(point).empty(), "ordinary pond water rejects the walking goal");
+    // The marker is below another entity in the source chain on this tile.
+    f.Target->SetValue(VMStackObjectVariable::Flags, 0x1010);
+    check(f.find(point).size() == 1, "authored pond support admits the exact walking goal");
+    check(arch.Floors[0][cell].Pattern == 65534, "placement leaves the drawing layer intact");
+
+    arch.TS1WaterTiles[cell] = -1;
+    check(f.find(point).empty(), "a drawing sentinel by itself grants no walking support");
+    arch.TS1WaterTiles[cell] = 15;
+    arch.TS1PoolTiles[cell] = 1;
+    check(f.find(point).empty(), "underlying pool restrictions also apply below the pond drawing");
+    arch.Floors[0][cell].Pattern = 65535;
+    check(f.find(point).empty(), "pond support does not bypass pool restrictions");
+}
+
 static void pointAndMetadata() {
     Fixture f;auto slot=authored(0);slot.Offset=st::Vector3(.75f,1.25f,99.f);
     slot.MinProximity=slot.MaxProximity=slot.OptimalProximity=0;slot.Resolution=0;
@@ -340,7 +367,7 @@ static void scoresAndReduction() {
 }
 
 int main() {
-    try { pointAndMetadata();admissionRows();chairs();groupAndPreferred();sourceHierarchyConsumers();scoresAndReduction();
+    try { waterSupport();pointAndMetadata();admissionRows();chairs();groupAndPreferred();sourceHierarchyConsumers();scoresAndReduction();
         std::cout << "TS1 authored SLOT consumer: " << checks << " checks passed\n";return 0;
     } catch (const std::exception& error) {
         std::cerr << "TS1 authored SLOT consumer failed: " << error.what() << "\n";return 1;

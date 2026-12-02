@@ -124,7 +124,7 @@ void App::StatusScreen(const std::string& title, const std::string& msg) {
     Top.GradientV(0, 0, Top.Width, Top.Height, theme::PanelTop, theme::ScreenBg);
     int titleY = _Cfg.Desktop ? Top.Height / 3 : 70;
     DrawTextCentered(Top, FontId::Title, Rect(0, titleY, Top.Width, 30), title, theme::TextYellow);
-    auto lines = WrapText(FontId::Small, msg, Top.Width - 40);
+    auto lines = WrapText(FontId::Small, _Cfg.Desktop ? msg : ToLatin1(msg), Top.Width - 40);
     int y = titleY + 42;
     for (auto& l : lines) { DrawTextCentered(Top, FontId::Small, Rect(0, y, Top.Width, 14), l, theme::Text); y += 14; }
     if (!_Cfg.Desktop) {
@@ -204,6 +204,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     }
     entryMark("construct");
     auto& lot = *_Lot;
+    lot.DesktopHostPaused = _Cfg.Desktop && HostPausesSimulation();
     lot.ObserveDesktopPointer(in);
     // the options panel's Neighborhood / Save / Quit and their dialogs (front/AppFlow.cpp)
     if (_PendingLeave) { int p = _PendingLeave; _PendingLeave = 0; FinishLeave(p == 1 || p == 3, p >= 3); return; }
@@ -226,8 +227,15 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     // TS1(sims): cheats that act on the running lot (app/ui/CheatState.h)
     auto& cheat = CheatState::Get();
     if (auto ctx = s.Context()) if (auto arch = ctx->Architecture()) arch->MapEdit = cheat.MapEdit;
-    if (cheat.Autonomy > 0)
-        for (auto sim : s.Family) if (sim && !sim->Dead) sim->SetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::AutonomyLevel, (int16_t)cheat.Autonomy);
+    if (cheat.Autonomy > 0) {
+        using FSO::SimAntics::Model::VMPersonDataVariable;
+        constexpr auto autonomy = VMPersonDataVariable::AutonomyLevel;
+        for (auto* sim : s.Family) {
+            if (!sim || sim->Dead || sim->GetPersonData(autonomy) == cheat.Autonomy) continue;
+            sim->SetPersonData(autonomy, int16_t(cheat.Autonomy));
+            s.MarkLotEdited();
+        }
+    }
     // ---------------- input (LotScreen: pie menu, dialogs, panels, cursor, touch view)
     AppInput passive;
     if(_Cfg.Desktop){
@@ -337,18 +345,25 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     Stats.Vm = Now() - t0;
     entryMark("vm");
 
-    FlushTutorialCompletion();
+    SaveInitialVacationVisit();
+
+    // A newly accepted departure owns the next save. Defer the automatic
+    // tutorial write so the player can still close without changing the save.
+    if (!s.VM()->Departure.caller) FlushTutorialCompletion();
 
     // ---------------- render
     double t1 = Now();
+    lot.ConstrainDesktopCamera();
     // FreeSims: walls cut around the mouse. ADDED(sims): around the pointer or the stylus, whichever is in use;
     // with the pointer hidden and no touch the last cut stays.
     if (in.PointerCancelled)
         s.UpdateMouseCut(false, -1, -1);
     else if (in.DesktopPointer) {
         // A PC mouse gesture keeps the last sampled room until release.
-        if (!in.Touching || in.TouchUp)
-            s.UpdateMouseCut(lot.CutFollow && !flowConsumed, in.TouchX, in.TouchY);
+        const bool reproject = lot.CutReproject && !flowConsumed && !Cheats.Open &&
+            !in.MouseRightHeld && !in.MouseRightDown;
+        if (reproject || !in.Touching || in.TouchUp)
+            s.UpdateMouseCut(lot.CutFollow && !flowConsumed, in.TouchX, in.TouchY, reproject);
     } else if (lot.CutFollow) {
         s.UpdateMouseCut(true, lot.CutX, lot.CutY);
     }
@@ -526,9 +541,17 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             }
             if (_LoadFrames++ == 0) break; // show it before the blocking load
             const bool travel = _LoadTravel || _LoadReturningHome;
+            using Engine::Utils::VMTS1Travel;
+            const auto* content = FSO::Content::Content::Get();
+            const auto* neighbourhood = content ? content->Neighborhood.get() : nullptr;
+            const auto* state = neighbourhood ? &neighbourhood->GameState : nullptr;
+            // A resumed visit consumes the resume flag inside Load().
+            const bool firstVacationEntry = _LoadTravel && VMTS1Travel::IsVacationLot(_LoadHouse) &&
+                state && !state->ResumeVisit && state->ActiveFamily &&
+                state->ActiveFamily->HouseNumber == _TravelFrom;
             auto s = std::move(_Front->PurchasedSession);
-            const bool purchased = s && s->HouseNumber == _LoadHouse && !travel;
-            if (!purchased) s = std::make_unique<LotSession>();
+            const bool openedPurchase = s && s->HouseNumber == _LoadHouse && !travel;
+            if (!openedPurchase) s = std::make_unique<LotSession>();
             s->ApplyFreeWillPreference(_Front->Settings().FreeWill &&
                 (_Front->IsDesktop() || _Front->Settings().AutonomyLevel > 0));
             s->SetHalfResolutionLot(_Cfg.HalfResolutionLot);
@@ -541,9 +564,11 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             // TS1(sims): any exception (std::bad_alloc on the 3DS) ends on the error screen + log.txt instead of
             // retrying the load every frame
             try {
-                loaded = purchased ? s->ActivateOpenedHouse(Top.Width, Top.Height, _Cfg.ScrollBuffer, err)
+                loaded = openedPurchase ? s->ActivateOpenedHouse(Top.Width, Top.Height, _Cfg.ScrollBuffer, err,
+                                                                 false, firstHomeEntry)
                                    : s->Load(_LoadHouse, Top.Width, Top.Height, _Cfg.ScrollBuffer, err,
                                              travel, firstHomeEntry);
+                if (loaded && firstHomeEntry) loaded = _Front->Model().CompleteHomeEntry(_LoadHouse, err);
             }
             catch (std::bad_alloc&) { err = "Out of memory while loading house " + std::to_string(_LoadHouse) + " (step: " + _LoadStep + ")"; }
             catch (std::exception& e) { err = std::string("Lot load failed: ") + e.what() + " (step: " + _LoadStep + ")"; }
@@ -551,7 +576,6 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             _LoadReturningHome = false;
             if (!loaded) {
                 s.reset(); // Release all VM references before the normal neighbourhood reload.
-                if (purchased) err = "House " + std::to_string(_LoadHouse) + " was purchased. " + err;
                 FSO::Files::LoadProgress::Step("FATAL: " + err);
                 _Error = err;
                 Log += "lot load failed: " + err + " [lot " + std::to_string(_LoadHouse) +
@@ -565,7 +589,6 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
                 }
                 break;
             }
-            using Engine::Utils::VMTS1Travel;
             if (travel && VMTS1Travel::IsVacationLot(_TravelFrom) && !s->Family.empty()) {
                 auto content = FSO::Content::Content::Get();
                 auto* hood = content ? content->Neighborhood.get() : nullptr;
@@ -601,6 +624,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             char lb[128]; snprintf(lb, sizeof lb, "loaded house %d in %.0f ms, %zu Sims\n", _LoadHouse, Now() - tl, s->Family.size());
             Log += lb;
             _Session = std::move(s);
+            _InitialVacationSavePending = firstVacationEntry;
             if (_Session->HasMissingPublicEditorObjects() &&
                 _Front->CurrentState() == front::FrontEnd::State::Neighbourhood) {
                 auto& strings = front::FrontStrings::Get();
@@ -716,8 +740,12 @@ static int ViewOutsidePercent(LotSession& lot) {
 // the pie menu's pop. Edge-triggered, so screens that call GameAudio themselves are not overridden every frame.
 void App::AudioFrame(double dtMs) {
     auto& ga = simaudio::GameAudio::Get();
-    ga.SetAmbienceInhibited(_Mode == Mode::Live && _Lot && _Lot->CurrentMode == LotScreen::Mode::Live &&
-                           Speed == 0 && (!_Front || !_Front->Picking()));
+    const bool hostUnfocused = _Cfg.HostFocusEvents && !_HostFocused;
+    const bool pickingDestination = _Front && _Front->Picking();
+    const bool manuallyPaused = _Mode == Mode::Live && _Lot && _Lot->CurrentMode == LotScreen::Mode::Live &&
+                                Speed == 0 && !pickingDestination;
+    // Regional ambience stops dispatching events while the desktop window is unfocused.
+    ga.SetAmbienceInhibited(hostUnfocused || manuallyPaused);
     ga.Update(dtMs);
     if (!ga.Ready()) return;
     if (_Mode != _AudioMode) {
@@ -738,7 +766,11 @@ void App::AudioFrame(double dtMs) {
                 (origin == front::Area::StudioTown && destination == front::Area::Neighbourhood));
             const bool vacationTrip = liveTravel && (destination == front::Area::Vacation ||
                 (origin == front::Area::Vacation && destination == front::Area::Neighbourhood));
-            if (!_LoadTravel && _Front && !_Front->CommunityLotLoading(_LoadHouse))
+            // Clicking a home on the map to resume a saved vacation still
+            // fades the map score. No destination picker was opened.
+            const bool resumeVacationFromMap = _LoadTravel && _AudioMode == Mode::Front &&
+                destination == front::Area::Vacation;
+            if (resumeVacationFromMap || (!_LoadTravel && _Front && !_Front->CommunityLotLoading(_LoadHouse)))
                 ga.BeginResidentialLoad();
             else if (!_LoadTravel && _Front && _Front->Model().CurrentArea == front::Area::StudioTown)
                 ga.SetMusicMode(simaudio::MusicMode::Buy);
@@ -748,7 +780,9 @@ void App::AudioFrame(double dtMs) {
             else if (!downtownTrip && !oldTownTrip && !studioTrip && !vacationTrip &&
                      !(liveTravel && magicReturn))
                 ga.SetMusicMode(simaudio::MusicMode::Load);
-        } else if (_Mode == Mode::Live) RefreshLotAmbience();
+        } else if (_Mode == Mode::Live && (!pickingDestination || !_Front->PickerHasAmbience())) {
+            RefreshLotAmbience();
+        }
         _AudioMode = _Mode;
         _AudioLotMode = -1;
         _AudioSpeed = -1;
@@ -756,7 +790,8 @@ void App::AudioFrame(double dtMs) {
     }
     if (_Mode == Mode::Live && _Lot) {
         int lm = (int)_Lot->CurrentMode;
-        if (lm != _AudioLotMode) {
+        // The destination picker owns the score, including when restored during lot entry.
+        if (!pickingDestination && lm != _AudioLotMode) {
             if (_Lot->CurrentMode == LotScreen::Mode::Live) {
                 ga.SetMusicMode(simaudio::MusicMode::Live);
                 if (_AudioLotMode == int(LotScreen::Mode::Options)) ga.SetAmbiencePlaying(true);
@@ -768,7 +803,7 @@ void App::AudioFrame(double dtMs) {
             _AudioLotMode = lm;
         }
         if (_Lot->CurrentMode == LotScreen::Mode::Live && _Session && _Session->VM() &&
-            (!_Front || !_Front->Picking()) && Now() - _LastAmbienceUpdate >= 250.0) {
+            !pickingDestination && Now() - _LastAmbienceUpdate >= 250.0) {
             _LastAmbienceUpdate = Now();
             ga.SetAmbiencePosition(ViewOutsidePercent(*_Session), _Session->VM()->Context->Clock->Hours);
         }
@@ -776,10 +811,10 @@ void App::AudioFrame(double dtMs) {
         _AudioSpeed = Speed;
         if (_Lot->Pie.IsOpen && !_AudioPie) ga.PlayUI("ui_piemenu_appear");
         _AudioPie = _Lot->Pie.IsOpen;
-        // Pause lot-owned sounds while editing or changing options. A blocking
-        // dialog stays separate so its cue can continue.
+        // Lot-owned sounds follow the simulation pause. A blocking dialog stays
+        // separate so its cue can continue.
         // (VM::Update pauses on SpeedMultiplier, but the app stops calling it while paused.)
-        const bool paused = Speed == 0 || _Lot->CurrentMode != LotScreen::Mode::Live;
+        const bool paused = Speed == 0 || _Lot->CurrentMode != LotScreen::Mode::Live || HostPausesSimulation();
         if (paused != _AudioLotPaused && _Session && _Session->VM()) {
             for (auto ent : _Session->VM()->Entities)
                 for (auto& snd : ent->SoundThreads)

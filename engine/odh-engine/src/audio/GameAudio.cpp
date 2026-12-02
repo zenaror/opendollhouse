@@ -23,6 +23,11 @@ GameAudio& GameAudio::Get() {
     return instance;
 }
 
+GameAudio::~GameAudio() {
+    // The HIT players still hold voices in our mixer at process exit.
+    StopPlayback();
+}
+
 bool GameAudio::Init(const Config& cfg) {
     return Init(cfg, nullptr, false);
 }
@@ -83,9 +88,13 @@ void GameAudio::SetBackend(std::unique_ptr<AudioBackend> backend) {
     if (_Backend && _Mixer) _Backend->Start(*_Mixer);
 }
 
-void GameAudio::Shutdown() {
+void GameAudio::StopPlayback() {
     if (_Backend) { _Backend->Stop(); _Backend.reset(); }
     HITVM::Shutdown();
+}
+
+void GameAudio::Shutdown() {
+    StopPlayback();
     _Mixer.reset();
     FSO::Content::Audio::Shutdown();
     _Ready = false;

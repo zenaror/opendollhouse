@@ -6,6 +6,7 @@
 // sims app — see GameText.h
 #include "app/ui/GameText.h"
 #include "app/Font.h"
+#include "simantics/model/VMArchitectureCommand.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
 #include <algorithm>
@@ -32,7 +33,7 @@ static void LoadTables(const std::string& path, const int* tables, int n, std::m
 
 void GameText::Load(const std::string& gameDataDir) {
     if (!_UI.empty()) return;
-    static const int ui[] = { 133, 136, 137, 138, 139, 140, 145, 147, 148, 150, 152, 159, 160, 200, 201, 202, 203, 204, 205, 206, 207, 210 };
+    static const int ui[] = { 133, 136, 137, 138, 139, 140, 145, 147, 148, 149, 150, 152, 159, 160, 200, 201, 202, 203, 204, 205, 206, 207, 210 };
     static const int live[] = { 130, 131, 132, 133, 134, 136, 137, 143, 145, 146, 147 };
     LoadTables(gameDataDir + "/UIText.iff", ui, (int)(sizeof ui / sizeof ui[0]), _UI);
     LoadTables(gameDataDir + "/Live.iff", live, (int)(sizeof live / sizeof live[0]), _Live);
@@ -55,6 +56,16 @@ std::string GameText::Live(int table, int index, const char* fallback) const {
     auto it = _Live.find(table * 10000 + index);
     if (it == _Live.end() || it->second.empty() || it->second == "[F]") return fallback;
     return it->second;
+}
+
+std::string GameText::LevelTerrainError(int reason) const {
+    using Error = FSO::SimAntics::Model::VMDesktopLevelError;
+    switch (static_cast<Error>(reason)) {
+        case Error::SplitObject: return UI(149, 4, "The entire object must fit inside the selected area.", false);
+        case Error::InsufficientFunds: return UI(149, 5, "Insufficient funds.", false);
+        case Error::GroundFloorOnly: return UI(149, 6, "Use this tool on the ground floor.", false);
+        default: return UI(149, 0, "This area cannot be changed.", false);
+    }
 }
 
 std::string GameText::PlacementError(int e) const {

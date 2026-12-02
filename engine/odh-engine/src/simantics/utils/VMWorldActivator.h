@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <unordered_map>
 #include <memory>
+#include <stdexcept>
 #include "simantics/_files_contract.h"
 #include "world/World.h"
 #include "world/model/Blueprint.h"
@@ -19,6 +20,10 @@ namespace FSO { namespace SimAntics { class VM; class VMAvatar; class XmlCharact
 
 class VMWorldActivator {
 public:
+    struct MissingResidentFiles : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
     using Blueprint = FSO::LotView::Model::Blueprint;
     using FloorTile = FSO::LotView::Model::FloorTile;
     using WallTile = FSO::LotView::Model::WallTile;
@@ -41,7 +46,8 @@ public:
     /// DVD post-load pass over the live manager chain. Call after the complete
     /// saved execution graph is restored, before ordinary simulation dispatch.
     static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit = false,
-                                    bool restoredNativeCheckpoint = false);
+                                    bool restoredNativeCheckpoint = false,
+                                    FSO::Files::Formats::IFF::IffFile* sourceHouse = nullptr);
     static void RunTS1EditorTransientUnplacement(FSO::SimAntics::VM* vm);
 
     std::vector<FloorTile> DecodeFloors(const std::vector<uint8_t>& data);

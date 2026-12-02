@@ -5,6 +5,8 @@
  */
 // sims — Create-A-Family save (see CASFamilyWriter.h). TS1(sims).
 #include "app/cas/CASFamilyWriter.h"
+#include "app/front/UserDataSetup.h"
+#include "content/TS1FamilyImport.h"
 #include "content/TS1NeighbourhoodWriter.h"
 #include "files/LotRezoneTransaction.h"
 #include "content/TS1CharacterFiles.h"
@@ -17,12 +19,14 @@
 #include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
 #include <memory>
+#include <random>
 
 namespace simapp { namespace cas {
 
@@ -31,6 +35,18 @@ using FSO::Files::Formats::IFF::Chunks::NBRS;
 using FSO::Files::Formats::IFF::Chunks::Neighbour;
 
 static const uint32_t TEMPLATE_PERSON_GUID = 0x7FD96B54; // People\TemplatePerson.iff OBJD GUID
+
+static uint32_t NextCharacterGuid() {
+    // The editor's reproducible appearance RNG starts over each session.
+    // Keep persistent character identity independent of that sequence.
+    static std::mt19937 stream=[] {
+        const auto wall=uint64_t(std::chrono::system_clock::now().time_since_epoch().count());
+        const auto tick=uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+        std::seed_seq seed{uint32_t(wall),uint32_t(wall>>32),uint32_t(tick),uint32_t(tick>>32)};
+        return std::mt19937(seed);
+    }();
+    return uint32_t(stream());
+}
 
 static void PutLE32(std::vector<uint8_t>& o, uint32_t v) { o.push_back((uint8_t)v); o.push_back((uint8_t)(v >> 8)); o.push_back((uint8_t)(v >> 16)); o.push_back((uint8_t)(v >> 24)); }
 static void PutLE16(std::vector<uint8_t>& o, uint16_t v) { o.push_back((uint8_t)v); o.push_back((uint8_t)(v >> 8)); }
@@ -95,7 +111,7 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
         res.Error="UTF-8 family saving requires the platform text codec.";return res;
 #endif
     }
-    auto rnd = Random32 ? Random32 : []() { return ((uint32_t)rand() << 16) ^ (uint32_t)rand(); };
+    auto rnd = Random32 ? Random32 : NextCharacterGuid;
     if (family.Members.empty() || family.Members.size() > CASFamilyDesc::MaxMembers) {
         res.Error = "Invalid number of family members.";
         return res;
@@ -118,6 +134,7 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
 
     // ---- the neighbourhood
     using Transaction = FSO::Files::LotRezoneTransaction;
+    using FamilyArchive = FSO::Content::TS1::TS1FamilyImport;
     Transaction::Change neighbourhood;
     if (!Transaction::Recover(_UserData, res.Error) ||
         !Transaction::Capture(_UserData, 0, 1, {}, neighbourhood, res.Error)) return res;
@@ -143,8 +160,13 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
         }
     }
     if (!nbrsChunk) { res.Error = "Neighborhood.iff has no NBRS"; return res; }
-    int16_t famID = 1;
-    while (famIDs.count(famID)) famID++;
+    int nextFamilyId=1;
+    while (nextFamilyId<32768 && famIDs.count(nextFamilyId)) ++nextFamilyId;
+    if (nextFamilyId==32768 || maxFamilyNumber==INT32_MAX) {
+        res.Error="No free family identity.";
+        return res;
+    }
+    const auto famID=int16_t(nextFamilyId);
     res.FamilyID = famID;
     res.FamilyNumber = maxFamilyNumber + 1;
 
@@ -152,6 +174,7 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
     std::set<std::string> usedNames;
     std::set<uint32_t> usedGUIDs;
     for (auto& n : nbrs.Entries) if (n->Unknown1 == 1) { std::string l = n->Name; for (auto& ch : l) ch = (char)tolower((unsigned char)ch); usedNames.insert(l); usedGUIDs.insert(n->GUID); }
+    FamilyArchive::ReserveArchivedMemberGuids(_UserData,usedGUIDs);
     int nextUser = 0;
     auto chars = _UserData + "/Characters/";
     std::vector<std::string> names;
@@ -166,7 +189,7 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
             break;
         }
         Transaction::Change character;
-        if (!Transaction::CaptureCharacter(_UserData, 0, unsigned(5 + i), unsigned(nextUser),
+        if (!Transaction::CaptureCharacter(_UserData, 0, Transaction::FirstImportedCharacter+unsigned(i), unsigned(nextUser),
                                            character, res.Error)) return res;
         changes.push_back(std::move(character));
         names.push_back(nm);
@@ -179,6 +202,7 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
     }
 
     // ---- character files
+    std::map<uint32_t,std::vector<CASRawChunk>> stagedCharacters;
     for (size_t i = 0; i < family.Members.size(); i++) {
         auto& sim = family.Members[i];
         std::vector<CASRawChunk> out;
@@ -230,6 +254,7 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
             out.push_back(std::move(k));
         }
         changes[i].After = WriteIff(out);
+        stagedCharacters.emplace(res.GUIDs[i],std::move(out));
     }
 
     // ---- neighbours
@@ -288,6 +313,17 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
     };
     insertAfterLast(std::move(fc));
     insertAfterLast(std::move(sc));
+    FamilyArchive::PreparedExport exported;
+    Transaction::Change archive{};
+    if (!FamilyArchive::PrepareNewFamilyExport(_UserData,uint16_t(famID),nbh,stagedCharacters,exported,res.Error) ||
+        !Transaction::CaptureExport(_UserData,0,Transaction::ImportExport,exported.Filename,archive,res.Error))
+        return res;
+    if (archive.Existed) { res.Error="The new family's export name is already in use."; return res; }
+    const auto exportDir=_UserData+"/Export";
+    front::UserDataSetup::MakeDirs(exportDir);
+    if (!front::UserDataSetup::DirExists(exportDir)) { res.Error="Cannot create the family export directory."; return res; }
+    archive.After=std::move(exported.Bytes);
+    changes.push_back(std::move(archive));
     neighbourhood.After = WriteIff(nbh);
     changes.push_back(std::move(neighbourhood));
     if (!Transaction::Commit(_UserData, 0, changes, res.Error)) return res;

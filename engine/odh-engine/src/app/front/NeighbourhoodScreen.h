@@ -53,6 +53,7 @@ public:
     /// a community lot tapped twice (or A) calls done(house), Return / B calls done(-1).
     void BeginPick(Area a, const std::string& title, std::function<void(int)> done);
     bool Picking() const { return (bool)_PickDone; }
+    bool PickerHasAmbience() const { return Picking() && (_Area == Area::Downtown || _Area == Area::Vacation); }
     /// The touch screen without overlays (the lot loading screen dims it).
     void RedrawBottom(Canvas& bottom) { DrawBottom(bottom); }
     /// TS1(sims): frees the map art (~8 MB) while a lot is played; Enter() rebuilds it.
@@ -127,6 +128,10 @@ private:
     void Composite();
     int LotAtBottom(int x, int y) const;
     void Activate(int lotIndex);
+#ifndef __3DS__
+    void ConfirmQueuedFamilyImport(const std::string& path);
+    int _ImportPreviewHouse = -1;
+#endif
     void TryMoveIn(int16_t family, int house);
     void TryEvict(int house);
     void TryRezone(int house);

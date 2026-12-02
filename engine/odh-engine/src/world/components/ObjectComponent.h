@@ -73,7 +73,10 @@ public:
 
     // Buy-mode ghost feedback only; never saved or applied to the real object.
     void SetPlacementRejected(bool rejected);
+    void SetPlacementPreviewHidden(bool hidden);
+    bool VisibleForRendering() const { return Visible && !_PlacementPreviewHidden; }
     bool PlacementRejected() const { return dgrp.PlacementRejected; }
+    bool AuthoredTS1Object = false;
     bool HasPartialAlpha(WorldState& world);
 
     void ValidateSprite(WorldState& world);
@@ -87,6 +90,7 @@ public:
 private:
     Utils::DGRPRenderer dgrp;
     bool _CutawayHidden = false;
+    bool _PlacementPreviewHidden = false;
 
     // what the DGRPRenderer was last built from (stands in for the C# property setters)
     FSO::Files::Formats::IFF::Chunks::DGRP* LastDGRP = nullptr;

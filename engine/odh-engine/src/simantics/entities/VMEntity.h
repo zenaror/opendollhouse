@@ -39,7 +39,7 @@ class VMContext;
 class VMArchitecture;
 namespace Engine { class VMThread; }
 namespace Entities { class VMMultitileGroup; }
-namespace Model { namespace TSOPlatform { class VMTSOEntityState; } }
+namespace Model { struct VMDialogText; namespace TSOPlatform { class VMTSOEntityState; } }
 
 enum class VMEntityFlags : int32_t {
     ShowGhost = 1,
@@ -133,6 +133,7 @@ public:
     bool Global = false;
     float Score = 0;
     VMEntity* Callee = nullptr;
+    std::shared_ptr<const Model::VMDialogText> NameText;
     std::shared_ptr<std::unordered_map<int32_t, int16_t>> MotiveAdChanges; // tree ad changes made by the check tree (null = none)
 };
 

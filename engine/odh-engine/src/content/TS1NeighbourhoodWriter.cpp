@@ -844,31 +844,25 @@ bool TS1NeighbourhoodWriter::Save(TS1NeighborhoodProvider* prov, const std::stri
         const std::vector<int16_t>& deletedFamilies, std::string* error, std::vector<std::string>* log) {
     if(prov&&prov->PreparingPersonTemplate){if(error)*error="Template preparation cannot save a neighbourhood";return false;}
     if (!WriteNeighbourhood(prov, path, deletedFamilies, false, error, log)) return false;
-    for (const auto& entry : prov->GameState.SavedVisits)
-        if (auto* family = prov->GetFamily(entry.first)) family->ClearClassicVisitHouse();
-    FSO::Files::LoadProgress::Progress("save: neighbourhood", 7, 7);
+    // Compatibility state and presentation are refreshed after publication.
+    try {
+        for (const auto& entry : prov->GameState.SavedVisits)
+            if (auto* family = prov->GetFamily(entry.first)) family->ClearClassicVisitHouse();
+        FSO::Files::LoadProgress::Progress("save: neighbourhood", 7, 7);
+    } catch (const std::exception&) { /* The file is already committed. */ }
     return true;
 }
 
 bool TS1NeighbourhoodWriter::PrepareSave(TS1NeighborhoodProvider* prov, const std::string& path,
-        const std::vector<int16_t>& deletedFamilies, std::vector<uint8_t>& bytes, std::string* error) {
+        const std::vector<int16_t>& deletedFamilies, std::vector<uint8_t>& bytes, std::string* error,
+        bool requireInventory) {
     bytes.clear();
     if (!prov || prov->PreparingPersonTemplate ||
         path != prov->UserPath + "/Neighborhood.iff" || !prov->HasPrivateNeighbourhood()) {
         if (error) *error = "The prepared save destination is outside the writable neighbourhood";
         return false;
     }
-    return WriteNeighbourhood(prov, path, deletedFamilies, false, error, nullptr, &bytes);
-}
-
-bool TS1NeighbourhoodWriter::SavePurchase(TS1NeighborhoodProvider* prov, const std::string& path,
-        const std::vector<int16_t>& deletedFamilies, bool requireInventory, std::string* error) {
-    if(prov&&prov->PreparingPersonTemplate){if(error)*error="Template preparation cannot save a neighbourhood";return false;}
-    if (!prov || path != prov->UserPath + "/Neighborhood.iff" || !prov->HasPrivateNeighbourhood()) {
-        if (error) *error = "The purchase destination is outside the writable neighbourhood.";
-        return false;
-    }
-    return WriteNeighbourhood(prov, path, deletedFamilies, requireInventory, error, nullptr);
+    return WriteNeighbourhood(prov, path, deletedFamilies, requireInventory, error, nullptr, &bytes);
 }
 
 }}}

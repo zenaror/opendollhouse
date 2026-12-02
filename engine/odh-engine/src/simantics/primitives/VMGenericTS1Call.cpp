@@ -16,6 +16,7 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMTS1Travel.h"
+#include "simantics/engine/VMTS1MotiveEffects.h"
 #include "simantics/engine/VMTS1Outfits.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -201,7 +202,10 @@ VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS
                 context->Routine && context->Routine->ID == 4128 && context->InstructionPointer == 52 &&
                 std::find(family->RuntimeSubset.begin(), family->RuntimeSubset.end(), eperson->Object->OBJ->GUID) !=
                     family->RuntimeSubset.end();
-            VMTS1Travel::RestoreArrivalEffects(*eperson, fromVacationFamilyArrival);
+            using Arrival = Engine::Utils::TS1ArrivalEffectsContext;
+            const auto arrival = fromVacationFamilyArrival ? Arrival::VacationFamily :
+                (VMTS1Travel::IsStudioFameArrival(*context, *eperson) ? Arrival::StudioCaller : Arrival::Other);
+            VMTS1Travel::RestoreArrivalEffects(*eperson, arrival);
             return VMPrimitiveExitCode::GOTO_TRUE;
         }
         case VMGenericTS1CallMode::SelectDowntownLot: //22

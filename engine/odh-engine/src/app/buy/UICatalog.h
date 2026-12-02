@@ -13,7 +13,7 @@
 // 1 Bedroom, 2 Bathroom, 3 Living Room, 4 Outside, 5 Dining Room, 6 Miscellaneous, 7 Study); FunctionSubsort picks
 // the sub-category buttons (UIText.iff STR# 200-207); build mode objects use BuildModeType (1 door, 2 window,
 // 3 stairs, 4 plant, 5 fireplace, 6 column, 7 pool item). An object can be in several categories (all its bits),
-// lists are sorted by price (CatalogSorter).
+// lists are sorted by price and authored catalogue name.
 // The scan of every object file is slow on the SD card, so the result is cached in <cacheDir>/catalog.cache
 // (like objects.cache). Names, descriptions (CTSS 0/1) and thumbnails (BMP_ CatalogStringsID) are loaded lazily
 // for the visible page from a throw-away copy of the object file (the 3DS cannot keep every object in memory).
@@ -69,11 +69,12 @@ public:
     }
     std::vector<const UICatalogElement*> ByFunction(int index, int subsort) const;
     std::vector<const UICatalogElement*> ByRoom(int index) const;
+    std::vector<const UICatalogElement*> ByResidentialCategory(int index, bool byRoom, uint8_t& subfilters) const;
     std::vector<const UICatalogElement*> ByPublicCategory(int index) const;
     // Build mode
-    std::vector<const UICatalogElement*> ByBuildType(int buildModeType) const;
-    std::vector<const UICatalogElement*> Wallpapers() const;
-    std::vector<const UICatalogElement*> Floors() const;
+    std::vector<const UICatalogElement*> ByBuildType(int buildModeType, bool originalOrder = false) const;
+    std::vector<const UICatalogElement*> Wallpapers(bool originalOrder = false) const;
+    std::vector<const UICatalogElement*> Floors(bool originalOrder = false) const;
     std::vector<const UICatalogElement*> WallStyles() const;
     const UICatalogElement* ByGUID(uint32_t guid) const;
 
@@ -94,11 +95,15 @@ private:
     std::vector<UICatalogElement> _Specials;
     std::map<uint64_t, Details> _Details; // key: GUID or (special << 32 | id)
     std::vector<uint64_t> _DetailOrder;
+    mutable std::map<uint32_t, std::string> _SortNames;
+    mutable uint8_t _SortLanguage = 0;
+    void SortBuildByPrice(std::vector<const UICatalogElement*>& items) const;
     void Scan(bool standalone);
     bool LoadCache(const std::string& path);
     void SaveCache(const std::string& path);
     void AddSpecials();
-    static void Sort(std::vector<const UICatalogElement*>& v);
+    const std::string& SortName(const UICatalogElement& item) const;
+    void Sort(std::vector<const UICatalogElement*>& v) const;
 };
 
 }

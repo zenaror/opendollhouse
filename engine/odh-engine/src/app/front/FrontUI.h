@@ -72,7 +72,8 @@ public:
     std::vector<TextButton> Choices;
     int SelectedChoice = 0;
 
-    void Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons, std::function<void(int)> onResult);
+    void Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons,
+        std::function<void(int)> onResult, int cancelButton = -1);
     void ShowChoice(const std::string& title,const std::string& message,
         const std::vector<std::string>& choices,const std::vector<std::string>& buttons,
         std::function<void(int,int)> onResult);
@@ -102,6 +103,7 @@ private:
     std::optional<LotDetails> _LotDetails;
     std::optional<std::array<int,2>> _Pointer;
     int _FirstLine = 0, _MaxFirstLine = 0;
+    int _CancelButton = -1;
     bool _Desktop = false;
 };
 

@@ -47,6 +47,7 @@ class VM;
 class VMEntity;
 class VMAvatar;
 namespace Engine { class VMStackFrame; namespace Utils {
+enum class TS1ArrivalEffectsContext;
 
 // Identity of the request produced by Call 17 in this VM. The switch callback
 // runs inside the primitive; saving happens after its true edge is committed.
@@ -112,7 +113,9 @@ public:
     static bool SetCompanion(int16_t traveller, int16_t companion, CompanionTrip trip);
     static VMAvatar* SpawnCompanion(VM* vm, int16_t traveller, CompanionTrip trip);
     static void BindClassicVacationOutfits(VM& vm, const std::vector<uint32_t>& travellers);
-    static bool RestoreArrivalEffects(VMAvatar& traveller, bool fromVacationFamilyArrival = false);
+    static void RestoreClassicStudioArrivalFame(const std::vector<VMAvatar*>& residents);
+    static bool IsStudioFameArrival(const VMStackFrame& frame, const VMAvatar& traveller);
+    static bool RestoreArrivalEffects(VMAvatar& traveller, TS1ArrivalEffectsContext arrival);
     /// FreeSO VMTS1LotState.ActivateFamily: global 9 + GameState.ActiveFamily.
     static void ActivateFamily(VM* vm, FSO::Files::Formats::IFF::Chunks::FAMI* family);
     /// FreeSO VMTS1LotState.VerifyFamily: spawns every RuntimeSubset member missing from the lot next to the mailbox.

@@ -23,7 +23,10 @@
 #include <cstdio>
 #include <cstdlib>
 #ifndef __3DS__
+#include <filesystem>
 #include "content/ContentManager.h"
+#include "content/TS1NeighbourProvider.h"
+#include "files/SafeFile.h"
 #include "content/TS1LotLocationFiles.h"
 #include "neighborhood_presentation.hpp"
 #include "app/ui/OriginalNeighborhoodResources.h"
@@ -50,17 +53,66 @@ std::string InterfaceLabel(const std::string& raw) {
     return raw;
 #endif
 }
+#ifndef __3DS__
+namespace fs = std::filesystem;
+namespace WCF = FSO::Content::WorldContentFiles;
+
+bool IsPrivateImportDirectory(const std::string& queue, const std::string& saveRoot, const std::string& dataRoot) {
+    if (queue.empty() || !FSO::Content::TS1::IsPrivateNeighbourhood(dataRoot, saveRoot, queue))
+        return false;
+    std::error_code error;
+    return fs::symlink_status(queue, error).type() == fs::file_type::directory && !error &&
+        fs::symlink_status(fs::path(queue).parent_path(), error).type() == fs::file_type::directory && !error;
+}
+
+bool IsPrivateImportFile(const std::string& path, const std::string& saveRoot, const std::string& dataRoot,
+                         const char* extension) {
+    const auto queue = WCF::Find(saveRoot, "UserData/Import");
+    if (fs::path(path).parent_path() != fs::path(queue) ||
+        WCF::Lower(fs::path(path).extension().string()) != extension ||
+        !IsPrivateImportDirectory(queue, saveRoot, dataRoot)) return false;
+    std::error_code error;
+    return fs::symlink_status(path, error).type() == fs::file_type::regular && !error;
+}
+#endif
+
 }
 
 
 // Import previews contain explicit user exports only. Installer templates are
 // consumed separately from the neighbourhood's Patch queue, never offered as
 // user exports simply because their GUIDs are absent from a saved family.
-static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std::string& saveRoot,const std::string& dataRoot) {
+static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std::string& userDir,
+        const std::string& saveRoot, const std::string& dataRoot, bool classicInbox, Area area) {
     namespace WCF = FSO::Content::WorldContentFiles;
+    if (area != Area::Neighbourhood && area != Area::MagicTown) return {};
+    const bool magic = area == Area::MagicTown;
+    const auto* extension = magic ? ".mtf" : ".fam";
+    const auto queue = WCF::Find(saveRoot, "UserData/Import");
     std::vector<std::string> files;
-    for (auto& dir : { saveRoot + "/Export", WCF::Find(dataRoot, "Export") })
-        for (auto& f : WCF::FilesWithExt(dir, ".fam", false)) files.push_back(f);
+#ifndef __3DS__
+    if (IsPrivateImportDirectory(queue, saveRoot, dataRoot)) {
+        for (auto& path : WCF::FilesWithExt(queue, extension, false)) {
+            std::error_code error;
+            if (fs::symlink_status(path, error).type() == fs::file_type::regular && !error)
+                files.push_back(std::move(path));
+        }
+    }
+#else
+    files = WCF::FilesWithExt(queue, extension, false);
+#endif
+    if (!magic && (!classicInbox || queue.empty())) {
+        for (const auto& dir : {WCF::Find(userDir, "Export"), WCF::Find(saveRoot, "Export"),
+                               WCF::Find(dataRoot, "Export")}) {
+            for (auto& f : WCF::FilesWithExt(dir, ".fam", false)) {
+#ifndef __3DS__
+                std::error_code error;
+                if (!fs::is_regular_file(f, error) || error) continue;
+#endif
+                if (std::find(files.begin(), files.end(), f) == files.end()) files.push_back(std::move(f));
+            }
+        }
+    }
     std::vector<FamilyPicker::ImportEntry> entries;
     for (auto& f : files) {
         FSO::Content::TS1::TS1FamFile fam;
@@ -81,6 +133,87 @@ static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std:
     }
     return entries;
 }
+
+#ifndef __3DS__
+namespace {
+using FSO::Content::TS1::TS1FamFile;
+using FSO::Content::TS1::TS1FamilyImport;
+namespace RawIff = FSO::Content::TS1::RawIff;
+
+bool MissingImportPath(const fs::path& path) {
+    std::error_code ec;
+    const auto type = fs::symlink_status(path, ec).type();
+    return type == fs::file_type::not_found && (!ec || ec == std::errc::no_such_file_or_directory);
+}
+
+// Transfer the staged name into a private, exclusively created claim first.
+// The claim survives an interruption without putting the import back in the queue.
+class FamilyImportClaim {
+public:
+    explicit FamilyImportClaim(const std::string& source)
+        : _Source(source), _Directory(source + ".importing"), _Archive(_Directory / _Source.filename()) {}
+
+    bool Take() {
+        std::error_code error;
+        if (!fs::create_directory(_Directory, error)) return false;
+        FSO::Files::SafeFile::ReleaseHandles(_Source.string());
+        fs::rename(_Source, _Archive, error);
+        if (!error) return true;
+        fs::remove(_Directory, error);
+        return false;
+    }
+
+    bool Matches(const std::vector<uint8_t>& expected) const {
+        std::error_code error;
+        if (fs::symlink_status(_Archive, error).type() != fs::file_type::regular || error)
+            return false;
+        std::vector<uint8_t> bytes;
+        return RawIff::ReadFile(_Archive.string(), bytes) && bytes == expected;
+    }
+
+    bool Restore() const {
+        std::error_code error;
+        // A hard link fails if a producer has staged another file at the old
+        // name. Where links aren't available, keep the original claim intact.
+        fs::create_hard_link(_Archive, _Source, error);
+        if (error) return false;
+        Discard();
+        return true;
+    }
+
+    bool Discard() const {
+        FSO::Files::SafeFile::ReleaseHandles(_Archive.string());
+        std::error_code error;
+        if (!fs::remove(_Archive, error) || error) return false;
+        return fs::remove(_Directory, error) && !error;
+    }
+
+private:
+    fs::path _Source, _Directory, _Archive;
+};
+
+std::string FormatImportText(const std::string& format, const std::string& family, int house) {
+    std::string result;
+    for (size_t offset = 0; offset < format.size();) {
+        if (format.compare(offset, 7, "$family") == 0) {
+            result += family;
+            offset += 7;
+        } else if (format.compare(offset, 4, "$lot") == 0) {
+            result += std::to_string(house);
+            offset += 4;
+        } else {
+            result += format[offset++];
+        }
+    }
+    return result;
+}
+
+struct QueuedFamilyImport {
+    TS1FamFile Family;
+    std::vector<uint8_t> Source;
+};
+}
+#endif
 
 static const int MAP_W = 800, MAP_H = 600;
 static const float BS = 0.4f;   // touch screen scale of the 800x600 screens
@@ -160,7 +293,7 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
     _Original=std::make_shared<DesktopPresentation>();auto& p=*_Original;auto& map=p.Map;
     p.SelectedFilter = DestinationFilters(_Area).Initial;
     auto& M=_FE->Model();
-    p.Imports=ReadFamilyImportExports(_FE->SaveRoot(),_FE->_Cfg.DataRoot);
+    p.Imports = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, true, _Area);
     const unsigned mode=_Area==Area::Neighbourhood?1:_Area==Area::Downtown?2:_Area==Area::Vacation?3:_Area==Area::StudioTown?5:7;
     auto* provider=FSO::Content::Content::Get()->Neighborhood.get();
     if(!provider)throw odh::FormatError("no neighborhood provider for PC map");
@@ -201,7 +334,7 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     view.picking_destination = _PickDone && filters.Count > 0;
 #endif
     view.can_manage=!_PickDone&&std::any_of(M.Lots.begin(),M.Lots.end(),[](const auto& lot){return lot.Exists;});
-    view.allow_create_family=!_PickDone;view.allow_import=!_PickDone&&_Area==Area::Neighbourhood&&!p.Imports.empty();
+    view.allow_create_family=!_PickDone;view.allow_import=!_PickDone&&!p.Imports.empty();
     view.previous_available=!_PickDone&&_Area==Area::Neighbourhood;
     view.next_available=!_PickDone&&_Area==Area::Neighbourhood;
 
@@ -277,6 +410,8 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     // after its budget changes must not reuse the former price explanation.
     auto context=std::make_tuple(int(_Mode),int(_MovingFamily),moving_family?moving_family->Budget:0,
                                  moving_family?moving_family->MagiCoins:0);if(p.Context!=context){view.hover_cache.clear();p.Context=context;}
+    view.import_destination = Dialog.Open ? _ImportPreviewHouse : -1;
+    if (view.import_destination >= 0) view.pointer.reset();
     view.advance(map,dtMs);
     view.destination_markers.clear();
     if (view.picking_destination && p.SelectedFilter >= 0) {
@@ -744,10 +879,16 @@ void NeighbourhoodScreen::OpenPicker(int target) {
     };
 }
 
-// Explicit .FAM exports, distinct from installer defaults and the local family bin.
+// Player archives in the map's import inbox are distinct from installer defaults.
 void NeighbourhoodScreen::OpenImport() {
     auto& M = _FE->Model();
-    auto entries=ReadFamilyImportExports(_FE->SaveRoot(),_FE->_Cfg.DataRoot);
+    auto entries = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, _FE->IsDesktop(), _Area);
+#ifndef __3DS__
+    if (_FE->IsDesktop() && !WCF::Find(_FE->SaveRoot(), "UserData/Import").empty()) {
+        if (!entries.empty()) ConfirmQueuedFamilyImport(entries.front().Path);
+        return;
+    }
+#endif
     Picker.Desktop=_FE->IsDesktop();
     Picker.ShowImport(&M, std::move(entries));
     Picker.OnCancel = [this]() { Picker.Close(); SetToolMode(Mode::Normal); };
@@ -758,7 +899,7 @@ void NeighbourhoodScreen::OpenImport() {
         Picker.Close();
         if (!FSO::Content::TS1::TS1FamilyImport::Read(path, fam, &err)) { Dialog.Show(T.Get(131, 10, "Error"), err, { T.Get(152, 0, "OK") }, nullptr); return; }
         FSO::Content::TS1::TS1FamilyImport::Options opts;
-        opts.MoveIntoHouse = false; // TS1: an imported family arrives in the family bin
+        opts.MoveIntoHouse = false; // The manual export browser stages families for move-in.
         opts.WriteHouse = false;
         auto r = FSO::Content::TS1::TS1FamilyImport::Import(_FE->Model().UserDir, fam, opts);
         if (!r.Ok) { Dialog.Show(T.Get(131, 10, "Error"), r.Error, { T.Get(152, 0, "OK") }, nullptr); return; }
@@ -770,6 +911,144 @@ void NeighbourhoodScreen::OpenImport() {
         OpenPicker(-1); // the family bin, with the imported family
     };
 }
+
+#ifndef __3DS__
+void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
+    auto& model = _FE->Model();
+    auto& strings = FrontStrings::Get();
+    const auto showError = [this](const std::string& message) {
+        auto& text = FrontStrings::Get();
+        _FE->Log += "family import: " + message + "\n";
+        Dialog.Show(text.Get(154, 19, "Family import failed"), message,
+            {text.Get(152, 0, "OK")}, nullptr);
+    };
+    auto incoming = std::make_shared<QueuedFamilyImport>();
+    const auto area = _Area;
+    const auto* extension = area == Area::MagicTown ? ".mtf" : ".fam";
+    std::string error;
+    if (!IsPrivateImportFile(path, _FE->SaveRoot(), _FE->_Cfg.DataRoot, extension) ||
+        !RawIff::ReadFile(path, incoming->Source) ||
+        !TS1FamilyImport::ReadBytes(path, incoming->Source, incoming->Family, &error)) {
+        showError(error.empty() ? "Could not read the staged family." : error);
+        return;
+    }
+
+    const auto* lot = model.Lot(incoming->Family.HouseNumber);
+    const bool canPlace = lot && lot->House > 0 && !lot->Community && !incoming->Family.HouseChunks.empty();
+    const int house = canPlace ? lot->House : 0;
+    const int occupant = canPlace ? lot->Family : -1;
+    const auto* resident = occupant >= 0 ? model.Family(int16_t(occupant)) : nullptr;
+    if (occupant >= 0 && (!resident || model.FamilyAway(int16_t(occupant)))) {
+        showError(InterfaceLabel(strings.Get(131, 16, "The household is currently away.")));
+        return;
+    }
+
+    const auto sourceLocal = [this, path, area, extension] {
+        return _Area == area && IsPrivateImportFile(path, _FE->SaveRoot(), _FE->_Cfg.DataRoot, extension);
+    };
+    const auto recoveryError = [this](const std::string& message) {
+        _FE->Log += "family import needs recovery: " + message + "\n";
+        _FE->Error = "Quit and reopen this neighborhood to recover the family save. " + message;
+        _FE->_State = FrontEnd::State::Error;
+    };
+    const auto name = incoming->Family.Name.empty() ? WCF::BaseNameNoExt(path) : incoming->Family.Name;
+    const auto intro = FormatImportText(InterfaceLabel(strings.Get(143, 0, "Import the $family household?")),
+        InterfaceLabel(name), house);
+    std::string destination = InterfaceLabel(strings.Get(143, 1, "The household will appear in the family list."));
+    if (resident)
+        destination = FormatImportText(InterfaceLabel(strings.Get(143, 2,
+            "Replace the $family household in lot $lot? Its members will move to the family list.")),
+            PersonalFamilyLabel(*resident), house);
+    else if (canPlace)
+        destination = FormatImportText(InterfaceLabel(strings.Get(143, lot->Exists && !lot->EmptyLot ? 4 : 3,
+            "The household will move to lot $lot.")), {}, house);
+    _ImportPreviewHouse = canPlace ? house : -1;
+    Dialog.Show(strings.Get(143, 8, "Import Family"), intro + "\n\n" + destination,
+        {strings.Get(143, 6, "Yes"), strings.Get(143, 7, "No"), strings.Get(144, 4, "Delete")},
+        [this, path, incoming, sourceLocal, showError, recoveryError, house, occupant, neighborhood = model.Current,
+            userDir = model.UserDir](int answer) {
+        _ImportPreviewHouse = -1;
+        if (answer == 1) return;
+        auto& text = FrontStrings::Get();
+        if (answer == 2) {
+            Dialog.Show(text.Get(154, 17, "Delete this archive?"),
+                text.Get(154, 18, "Remove the selected family file from the import folder?"),
+                {text.Get(152, 2, "Yes"), text.Get(152, 3, "No")},
+                [this, path, incoming, sourceLocal, showError](int confirm) {
+                    if (confirm != 0) return;
+                    if (!sourceLocal()) {
+                        showError("The staged archive changed. Open Import Family again.");
+                        return;
+                    }
+                    FamilyImportClaim claim(path);
+                    if (!claim.Take()) {
+                        showError("Could not claim the staged family archive for deletion.");
+                        return;
+                    }
+                    if (!claim.Matches(incoming->Source)) {
+                        showError(claim.Restore() ? "The archive changed before deletion." :
+                            "The archive changed before deletion and remains in its claim folder.");
+                    } else if (!claim.Discard()) {
+                        showError("Could not finish removing the staged archive.");
+                    }
+                    RefreshLots();
+                });
+            return;
+        }
+
+        auto& current = _FE->Model();
+        const auto* target = house ? current.Lot(house) : nullptr;
+        if (!sourceLocal() || current.UserDir != userDir || current.Current != neighborhood ||
+            (house && (!target || target->Community || target->Family != occupant))) {
+            showError("The archive or destination changed. Open Import Family again.");
+            return;
+        }
+
+        FamilyImportClaim claim(path);
+        if (!claim.Take()) {
+            showError("Could not claim the archive for import. Check for an interrupted import.");
+            return;
+        }
+        if (!claim.Matches(incoming->Source)) {
+            showError(claim.Restore() ? "The archive changed before import." :
+                "The archive changed before import and remains in its claim folder.");
+            RefreshLots();
+            return;
+        }
+
+        TS1FamilyImport::Result result;
+        try {
+            result = TS1FamilyImport::ImportToHouse(userDir, incoming->Family, house, occupant);
+        } catch (const std::exception& exception) {
+            recoveryError(std::string("The archive remains in its claim folder. ") + exception.what());
+            return;
+        }
+        if (!result.Ok) {
+            const auto journal = userDir + "/.odh-rezone-journal";
+            if (!MissingImportPath(journal) || FSO::Files::SafeFile::HasLeftover(journal)) {
+                recoveryError(result.Error + " The archive remains in its claim folder.");
+                return;
+            }
+            const bool restored = claim.Restore();
+            showError(result.Error + (restored ? "" : " The archive remains in its claim folder."));
+            RefreshLots();
+            return;
+        }
+
+        const bool removed = claim.Discard();
+        _FE->Log += "imported family " + incoming->Family.Name + "\n";
+        Sound("ui_nhood_click");
+        std::string reloadError;
+        if (!current.Switch(neighborhood, _FE->_Setup, reloadError)) {
+            recoveryError(reloadError.empty() ? "The family was saved, but reloading it failed." : reloadError);
+            return;
+        }
+        if (!removed)
+            showError("The family was saved. The import claim still needs cleanup.");
+        RefreshLots();
+    }, 1);
+}
+#endif
 
 void NeighbourhoodScreen::TryMoveIn(int16_t fam, int house) {
     auto& M = _FE->Model();
@@ -811,7 +1090,7 @@ void NeighbourhoodScreen::TryMoveIn(int16_t fam, int house) {
         _FE->RequestedLot = house; // The live lot receives the new owner and balance.
         Sound("ui_buy_place");
         SetToolMode(Mode::Normal); _MovingFamily = -1;
-        if (!_FE->PurchasedSession) { RefreshLots(); SelectHouse(house); }
+        if (M.HasPendingHomePurchase(house)) SelectHouse(house);
         _FE->Log += "moved in to " + std::to_string(house) + "\n";
         EnterLot(house); // the game goes straight into the new home
     });
@@ -1043,7 +1322,9 @@ void NeighbourhoodScreen::OnButton(const std::string& id) {
     Sound("ui_click");
     if (id == "credits") { _FE->ShowSubScreen(MakeCreditsScreen()); return; }
     if (id == "movein") { SetToolMode(Mode::Normal); OpenPicker(-1); return; }
-    if (id == "import" && _Area == Area::Neighbourhood) { SetToolMode(Mode::Normal); OpenImport(); return; }
+    if (id == "import" && (_Area == Area::Neighbourhood || (_Area == Area::MagicTown && _FE->IsDesktop()))) {
+        SetToolMode(Mode::Normal); OpenImport(); return;
+    }
     if (id == "downtown") { Enter(Area::Downtown); return; }
     if (id == "vacation") { Enter(Area::Vacation); return; }
     if (id == "studiotown") { Enter(Area::StudioTown); return; }

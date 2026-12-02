@@ -10,6 +10,7 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMChangeActionString.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMQueuedAction.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMFindBestAction.h"
@@ -456,6 +457,34 @@ int main(){try{
         Require(f.order==std::vector<int>({4200}),"threshold above the Sim autonomy level is rejected before checks");
         f.actor->SetPersonData(VMPersonDataVariable::AutonomyLevel,0);
         Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),"zero autonomy level cannot admit a positive threshold");
+    });
+    Scenario("free will off follows the household on vacation",[]{
+        using Engine::Utils::VMTS1Neighbourhood;
+        const auto family = static_cast<VMPersonDataVariable>(VMTS1Neighbourhood::PD_FAMILY_NUMBER);
+        Fixture f;
+        f.Add(0);
+        f.table.Interactions[0]->AllowVisitors(true);
+        f.vm.SetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_FAMILY, 1);
+        f.vm.SetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE, 43);
+        f.vm.ApplyTS1FreeWillPreference(false);
+        f.actor->SetPersonData(family, 1);
+        f.actor->SetPersonData(VMPersonDataVariable::PersonType, 1);
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE && f.order.empty(),
+                "a traveller in the active household does not start an autonomous action");
+        f.actor->SetPersonData(family, 2);
+        for (int personType : {1, 2}) {
+            f.actor->SetPersonData(VMPersonDataVariable::PersonType, personType);
+            Require(f.Choose()==VMPrimitiveExitCode::GOTO_TRUE,
+                    "a visitor in another family may choose an autonomous action");
+        }
+        f.actor->SetPersonData(VMPersonDataVariable::PersonType, 0);
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE && f.order.empty(),
+                "a resident human remains blocked with Free Will disabled");
+        f.actor->SetPersonData(family, 1);
+        f.actor->SetPersonData(VMPersonDataVariable::PersonType, 1);
+        f.vm.ApplyTS1FreeWillPreference(true);
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_TRUE,
+                "Free Will on allows the travelling household to choose actions again");
     });
     Scenario("person-and-species",[]{
         Fixture f;f.Add(0);f.table.Interactions[0]->AllowVisitors(true);

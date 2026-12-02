@@ -83,6 +83,8 @@ public:
     std::vector<TS1ObjectUse> TS1ObjectUses;
     VMEntity* TS1FlaggedUseTarget = nullptr;
     FSO::Files::Formats::IFF::Chunks::OBJMInteraction TS1LastInteraction;
+    // The source can retain its current descriptor after the action frame returns.
+    FSO::Files::Formats::IFF::Chunks::OBJMInteraction TS1RetainedCurrentInteraction;
     void RememberTS1CurrentInteraction();
     void AcquireTS1ObjectUse(VMEntity* target, uint8_t flag = 0);
     void RetireTS1ObjectUse();

@@ -243,7 +243,7 @@ void VMTS1Travel::BindClassicVacationOutfits(VM& vm, const std::vector<uint32_t>
     }
 }
 
-bool VMTS1Travel::RestoreArrivalEffects(VMAvatar& traveller, bool fromVacationFamilyArrival)
+bool VMTS1Travel::RestoreArrivalEffects(VMAvatar& traveller, TS1ArrivalEffectsContext arrival)
 {
     auto* provider = VMTS1Neighbourhood::Provider();
     const auto nid = traveller.GetPersonData(VMPersonDataVariable::NeighborId);
@@ -261,10 +261,9 @@ bool VMTS1Travel::RestoreArrivalEffects(VMAvatar& traveller, bool fromVacationFa
             // family marker has no separate body-change instruction.
             if (slot == TS1ClassicVacationOutfitKey) WearCurrentOutfit(&traveller);
         } else {
-            static constexpr int fameFields[] = {80, 82, 81};
-            traveller.SetPersonData(VMPersonDataVariable(fameFields[slot - 10]), value);
+            traveller.SetPersonData(VMPersonDataVariable(TS1ArrivalFameFields[slot - 10]), value);
         }
-    }, fromVacationFamilyArrival);
+    }, arrival);
     return hasMotives;
 }
 
@@ -540,6 +539,8 @@ bool VMTS1Travel::RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMSt
         const auto guid = CompanionGUID(*prov, nid, trip, false);
         if (auto* companion = guid ? FindLivePerson(vm, guid) : nullptr; companion && companion != caller) {
             const auto companionNID = companion->GetPersonData(VMPersonDataVariable::NeighborId);
+            RemoveSimData(companionNID, TS1ClassicStudioFameFirstKey);
+            RemoveSimData(companionNID, TS1ClassicStudioFameFirstKey + 1);
             for (uint32_t m = 0; m < 7; ++m)
                 SaveSimData(companionNID, m, companion->GetMotiveData(SimDataMotives[m]));
             VMTS1Neighbourhood::SavePersistentData(companion);
@@ -549,6 +550,8 @@ bool VMTS1Travel::RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMSt
     for (auto person : people) {
         auto nid = person->GetPersonData(VMPersonDataVariable::NeighborId);
         RemoveSimData(nid, TS1ClassicVacationOutfitKey);
+        RemoveSimData(nid, TS1ClassicStudioFameFirstKey);
+        RemoveSimData(nid, TS1ClassicStudioFameFirstKey + 1);
         for (int m = 0; m < 7; m++) SaveSimData(nid, (uint32_t)m, person->GetMotiveData(SimDataMotives[m]));
         if (crossData.LotTransitInfo > 1 && family != nullptr) SaveSimData(nid, SLOT_FAMILY_SIZE, (int16_t)family->FamilyGUIDs.size());
         if (pi++ == 0) {
@@ -653,6 +656,51 @@ static bool HasPendingDowntownCompanionArrival(const VMAvatar& traveller)
         return frame && frame->Caller == &traveller && frame->Routine == action->ActionRoutine &&
             frame->CodeOwner == action->CodeOwner && frame->InstructionPointer == 3;
     });
+}
+
+static bool IsStudioArrivalRoutine(const VMStackFrame& frame, const VMAvatar& traveller)
+{
+    // PhonePluginStudioLots: Generic 17 returns to PC 2, then the home
+    // sequence loads the caller's travel effects with Generic 21 at PC 14.
+    return frame.Caller == &traveller && frame.CodeOwner && frame.CodeOwner->GUID == 0xC61F8102u &&
+        frame.Routine && frame.Routine->ID == 4100;
+}
+
+bool VMTS1Travel::IsStudioFameArrival(const VMStackFrame& frame, const VMAvatar& traveller)
+{
+    return IsStudioArrivalRoutine(frame, traveller) && frame.InstructionPointer == 14;
+}
+
+void VMTS1Travel::RestoreClassicStudioArrivalFame(const std::vector<VMAvatar*>& residents)
+{
+    auto* provider = VMTS1Neighbourhood::Provider();
+    const auto* family = provider ? provider->GameState.ActiveFamily : nullptr;
+    if (!family || family->ClassicVisitHouse() || provider->GameState.SavedVisits.count(family->ChunkID)) return;
+
+    for (auto* resident : residents) {
+        if (!resident || resident->Dead || !resident->Thread) continue;
+        const auto action = resident->Thread->ActiveAction();
+        if (!action || action->Cancelled || !action->ActionRoutine || !action->CodeOwner) continue;
+        const auto& stack = resident->Thread->Stack;
+        const bool returningFromStudio = std::any_of(stack.begin(), stack.end(), [&](const auto& frame) {
+            return frame && IsStudioArrivalRoutine(*frame, *resident) &&
+                frame->Routine == action->ActionRoutine && frame->CodeOwner == action->CodeOwner &&
+                (frame->InstructionPointer == 2 || frame->InstructionPointer == 13 ||
+                 frame->InstructionPointer == 14);
+        });
+        if (!returningFromStudio) continue;
+        const auto nid = resident->GetPersonData(VMPersonDataVariable::NeighborId);
+        const auto* saved = provider->GetNeighborByID(nid);
+        if (!saved || saved->GUID != resident->Object->OBJ->GUID || saved->PersonData.size() <= 82) continue;
+        if (auto* inventory = provider->GetInventoryByNID(nid)) {
+            const auto& data = saved->PersonData;
+            RestoreTS1ClassicStudioFame(*inventory,
+                {data[TS1ArrivalFameFields[0]], data[TS1ArrivalFameFields[1]], data[TS1ArrivalFameFields[2]]},
+                [resident](size_t slot, int16_t value) {
+                    resident->SetPersonData(VMPersonDataVariable(TS1ArrivalFameFields[slot]), value);
+                });
+        }
+    }
 }
 
 static bool RefreshReturningPerson(VM* vm, VMAvatar* avatar, const std::vector<uint32_t>& party) {
@@ -815,7 +863,7 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
                 // Older snapshots may have no authored Call 20 to bring the date home.
                 const auto nid = returning->GetPersonData(VMPersonDataVariable::NeighborId);
                 if (auto* date = SpawnCompanion(vm, nid, CompanionTrip::Home)) {
-                    if (RestoreArrivalEffects(*date)) date->SnapshotMotiveData();
+                    if (RestoreArrivalEffects(*date, TS1ArrivalEffectsContext::Other)) date->SnapshotMotiveData();
                     if (date->Position() == LotTilePos::OUT_OF_WORLD)
                         Primitives::VMFindLocationFor::FindLocationFor(date, returning, vm->Context);
                     if (log) { snprintf(buf, sizeof buf, "  date %s came home with %s", date->Name().c_str(), returning->Name().c_str()); log->push_back(buf); }

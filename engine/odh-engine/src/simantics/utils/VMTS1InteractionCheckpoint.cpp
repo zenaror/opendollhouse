@@ -38,6 +38,7 @@
 #include "simantics/engine/VMActionCallback.h"
 #include "simantics/engine/VMTS1MotiveDecay.h"
 #include "simantics/primitives/VMDialogPrivateStrings.h"
+#include "simantics/primitives/VMRunTreeByName.h"
 #include "simantics/engine/VMDialogHandler.h"
 #include <cmath>
 #include <cstring>
@@ -58,6 +59,48 @@ using Model::VMAnimationState;
 namespace {
 void Require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error("Interaction checkpoint: " + why);
+}
+
+// The DVD retires its Current record only after its object-use list empties.
+// An earlier trade may already have returned while its caller still owns the
+// same object through a named call. Admit this shape only with the authored
+// call and action identities intact, and never put it on the executable queue.
+bool IsRetainedClassicInteraction(const VMThread& thread, const OBJMInteraction& current) {
+    if (!current.IsValid() || current.CallerID != thread.GetEntity()->ObjectID ||
+        current.UID < 0 || current.UID > 65535 || current.Priority < -32768 ||
+        current.Priority > 32767 || current.ActionTreeID <= 0) return false;
+    for (const auto& frame : thread.Stack) {
+        if (frame && (frame->SpecialResult == VMSpecialResult::Interaction ||
+                      (frame->Routine && frame->Routine->ID == uint16_t(current.ActionTreeID)))) return false;
+    }
+    for (const auto& use : thread.TS1ObjectUses) {
+        auto* target = use.Target;
+        if (!target || target->ObjectID != current.TargetID || use.StackDepth < 2 ||
+            size_t(use.StackDepth) > thread.Stack.size()) continue;
+        const auto& parent = *thread.Stack[size_t(use.StackDepth - 2)];
+        const auto& child = *thread.Stack[size_t(use.StackDepth - 1)];
+        if (!parent.Routine || parent.InstructionPointer >= parent.Routine->Instructions.size()) continue;
+        const auto& instruction = parent.Routine->Instructions[parent.InstructionPointer];
+        if (instruction.Opcode != 28 || parent.StackObject != target || child.CodeOwner != target->Object ||
+            !child.Routine || !target->TreeByName || !target->TreeTable) continue;
+        const auto* operand = static_cast<const Primitives::VMRunTreeByNameOperand*>(instruction.Operand.get());
+        if (!operand || operand->Destination != 2 || !operand->StringID) continue;
+        auto* global = parent.Global();
+        auto* resource = operand->StringScope == 1
+            ? (global ? global->Resource : nullptr) : parent.ScopeResource();
+        if (!resource) continue;
+        auto* strings = operand->StringScope != 1 && parent.Routine->ID >= 8192 && resource->SemiGlobal
+            ? resource->SemiGlobal->Get<STR>(operand->StringTable) : nullptr;
+        if (!strings) strings = resource->Get<STR>(operand->StringTable);
+        std::string name;
+        if (!strings || !strings->TryGetString(operand->StringID - 1, STRLangCode::Default, name)) continue;
+        const auto named = target->TreeByName->find(name);
+        const auto action = target->TreeTable->InteractionByIndex.find(uint32_t(current.TTAIndex));
+        if (named != target->TreeByName->end() && named->second.bhav == child.Routine->Chunk &&
+            action != target->TreeTable->InteractionByIndex.end() &&
+            action->second->ActionFunction == uint16_t(current.ActionTreeID)) return true;
+    }
+    return false;
 }
 
 constexpr uint32_t socialProxyGuid = 0x9f4b8924;
@@ -780,26 +823,6 @@ public:
                         }
                         return result;
                     };
-                    const bool active = person.ActiveInteraction.IsValid();
-                    if (active && cannotQueue(person.ActiveInteraction)) {
-                        const auto target = person.ActiveInteraction.TargetID;
-                        candidate.unavailableUse = entity(target);
-                        if (cancelledSocialObjects.count(target)) activeSocialObjects.insert(target);
-                    }
-                    thread.TS1LastInteraction=person.LastInteraction;
-                    thread.ActiveQueueBlock = active ? 0 : -1;
-                    if (active) thread.Queue.push_back(action(person.ActiveInteraction));
-                    if (person.ActiveInteraction.Icon) thread.TS1FlaggedUseTarget=entity(person.ActiveInteraction.Icon);
-                    std::set<uint16_t> uids;
-                    for (const auto& item : person.InteractionQueue)
-                        if (!cannotQueue(item)) thread.Queue.push_back(action(item));
-                    for (const auto& item : thread.Queue) {
-                        Require(uids.insert(item->UID).second, "duplicate classic action UID");
-                        thread.ActionUID = std::max(thread.ActionUID, item->UID);
-                    }
-                    if (!thread.Queue.empty()) {
-                        do { ++thread.ActionUID; } while (uids.count(thread.ActionUID));
-                    }
                     int boundaries = 0;
                     int32_t previousUseDepth=0;
                     for (const auto& use : person.ObjectUses) {
@@ -827,10 +850,37 @@ public:
                             thread.Stack[i]->ActionTree |= inAction;
                         }
                     }
+                    const auto& current = person.ActiveInteraction;
+                    const bool retained = !candidate.reset && !boundaries &&
+                        IsRetainedClassicInteraction(thread, current);
+                    const bool active = current.IsValid() && !retained;
+                    if (retained) {
+                        thread.TS1RetainedCurrentInteraction = current;
+                        thread.ActionUID = uint16_t(current.UID + 1);
+                    }
+                    if (active && cannotQueue(person.ActiveInteraction)) {
+                        const auto target = person.ActiveInteraction.TargetID;
+                        candidate.unavailableUse = entity(target);
+                        if (cancelledSocialObjects.count(target)) activeSocialObjects.insert(target);
+                    }
+                    thread.TS1LastInteraction=person.LastInteraction;
+                    thread.ActiveQueueBlock = active ? 0 : -1;
+                    if (active) thread.Queue.push_back(action(person.ActiveInteraction));
+                    if (person.ActiveInteraction.Icon) thread.TS1FlaggedUseTarget=entity(person.ActiveInteraction.Icon);
+                    std::set<uint16_t> uids;
+                    for (const auto& item : person.InteractionQueue)
+                        if (!cannotQueue(item)) thread.Queue.push_back(action(item));
+                    for (const auto& item : thread.Queue) {
+                        Require(uids.insert(item->UID).second, "duplicate classic action UID");
+                        thread.ActionUID = std::max(thread.ActionUID, item->UID);
+                    }
+                    if (!thread.Queue.empty()) {
+                        do { ++thread.ActionUID; } while (uids.count(thread.ActionUID));
+                    }
                     Require(candidate.reset || boundaries == (active ? 1 : 0), "classic active action has no matching stack boundary");
                     const auto timestamp = candidate.avatar->TS1AnimationTimestamp();
-                    auto current = animation(person.Animation, person.AnimEventCount, timestamp);
-                    if (current) candidate.animations.push_back(current);
+                    auto currentAnimation = animation(person.Animation, person.AnimEventCount, timestamp);
+                    if (currentAnimation) candidate.animations.push_back(currentAnimation);
                     candidate.background = animation(person.BaseAnimation, 0, timestamp);
                     candidate.carry = animation(person.CarryAnimation, 0, timestamp);
                     // The original actor constructor clears its decay stamp;
@@ -3045,6 +3095,12 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
         entry.second.schedulerState = TS1SavedSchedulerState(
             *saved->second.Instance, objm->Version, version);
         if (version >= 12) RestoreLegacyAtWorkIcon(entry.second, *saved->second.Instance);
+        if (version >= 12 && entry.second.avatar && saved->second.Instance->HasPersonData) {
+            auto& thread = *entry.second.preparedThread;
+            const auto& current = saved->second.Instance->PersonData.ActiveInteraction;
+            if (thread.ActiveQueueBlock < 0 && IsRetainedClassicInteraction(thread, current))
+                thread.TS1RetainedCurrentInteraction = current;
+        }
         // Pre-v12 bound snapshots can recover the authoritative classic list.
         // Unbound older overlays have no trustworthy use list: do not infer it
         // from queue targets or callee changes.

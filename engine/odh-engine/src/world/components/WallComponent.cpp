@@ -4,6 +4,7 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // FSO.LotView.Components.WallComponent (World/components/WallComponent.cs)
+#include "world/utils/ArchitectureProjection.h"
 #include "world/components/WallComponent.h"
 #include "world/model/Blueprint.h"
 #include "world/WorldState.h"
@@ -29,28 +30,31 @@ static const int NEAR_YOFF = 1;
 static const int MED_YOFF = 1;
 static const int FAR_YOFF = 1;
 
-//first is top left, second is top right, third is diag horiz, fourth is diag vert
+// The DVD places the left, right and horizontal diagonal faces one pixel
+// left of the tile-relative edge. The right and horizontal diagonal
+// faces also start a row higher than their previous shared origin.
 const st::Rectangle WallComponent::DESTINATION_NEAR[4] = {
-    st::Rectangle(4, 76 + NEAR_YOFF, 64, 271),
-    st::Rectangle(68, 76 + NEAR_YOFF, 64, 271),
-    st::Rectangle(4, 108 + NEAR_YOFF, 128, 240),
+    st::Rectangle(3, 76 + NEAR_YOFF, 64, 271),
+    st::Rectangle(67, 75 + NEAR_YOFF, 64, 271),
+    st::Rectangle(3, 107 + NEAR_YOFF, 128, 240),
     st::Rectangle(60, 144 + NEAR_YOFF, 16, 232)
 };
 const st::Rectangle WallComponent::DESTINATION_MED[4] = {
-    st::Rectangle(2, 38 + MED_YOFF, 32, 135),
-    st::Rectangle(34, 38 + MED_YOFF, 32, 135),
-    st::Rectangle(2, 54 + MED_YOFF, 64, 120),
+    st::Rectangle(1, 38 + MED_YOFF, 32, 135),
+    st::Rectangle(33, 37 + MED_YOFF, 32, 135),
+    st::Rectangle(1, 53 + MED_YOFF, 64, 120),
     st::Rectangle(30, 72 + MED_YOFF, 8, 116)
 };
 const st::Rectangle WallComponent::DESTINATION_FAR[4] = {
-    st::Rectangle(1, 19 + FAR_YOFF, 16, 67),
-    st::Rectangle(17, 19 + FAR_YOFF, 16, 67),
-    st::Rectangle(1, 27 + FAR_YOFF, 32, 60),
+    st::Rectangle(0, 19 + FAR_YOFF, 16, 67),
+    st::Rectangle(16, 18 + FAR_YOFF, 16, 67),
+    st::Rectangle(0, 26 + FAR_YOFF, 32, 60),
     st::Rectangle(15, 36 + FAR_YOFF, 4, 58)
 };
 
 const st::Rectangle WallComponent::JUNCDEST_NEAR(4, 316 + NEAR_YOFF, 128, 64);
-const st::Rectangle WallComponent::JUNCDEST_MED(2, 158 + MED_YOFF, 64, 32);
+// The medium junction frame starts one row above the corresponding face offset.
+const st::Rectangle WallComponent::JUNCDEST_MED(2, 158, 64, 32);
 const st::Rectangle WallComponent::JUNCDEST_FAR(1, 79 + FAR_YOFF, 32, 16);
 
 const st::Rectangle WallComponent::FLRDEST_NEAR(5, 316, 127, 64);
@@ -133,7 +137,7 @@ void WallComponent::Draw(WorldState& world) {
         if ((size_t)(level - 1) >= blueprint->Walls->size()) break;
         int off = 0;
         bool canCut = !(level < world.Level());
-        GenerateWallData((*blueprint->Walls)[(size_t)(level - 1)], (*blueprint->WallsAt)[(size_t)(level - 1)], canCut);
+        GenerateWallData((*blueprint->Walls)[(size_t)(level - 1)], (*blueprint->WallsAt)[(size_t)(level - 1)], canCut, world);
         auto rMap = blueprint->RoomMap[(size_t)(level - 1)];
         for (int16_t y = 0; y < blueprint->Height; y++) { //ill decide on a reasonable system for components when it's finished ok pls :(
             for (int16_t x = 0; x < blueprint->Height; x++) {
@@ -240,7 +244,10 @@ void WallComponent::Draw(WorldState& world) {
                                     auto comp2 = RotateWall(rotation, blueprint->GetWall((int16_t)(contOff.X), (int16_t)(contOff.Y), level), (int16_t)(contOff.X), (int16_t)(contOff.Y), level);
                                     if (!comp2.TopLeftThick() && !comp2.TopRightThick()) {
                                         auto comp3 = RotateWall(rotation, blueprint->GetWall((int16_t)(contOff2.X), (int16_t)(contOff2.Y), level), (int16_t)(contOff2.X), (int16_t)(contOff2.Y), level);
-                                        if (!comp3.TopRightThick()) {
+                                        // Do not extend the straight face over a diagonal at this vertex.
+                                        if (!comp3.TopRightThick() &&
+                                            !HasSeg(comp2.Segments, WallSegments::VerticalDiag) &&
+                                            !HasSeg(comp3.Segments, WallSegments::HorizontalDiag)) {
                                             _Sprite = GetWallSprite(tlPattern, tlStyle, 1, down, world);
                                             auto tilePosition2 = tilePosition + RotateOffset(rotation, st::Vector3(-1, 1, 0));
                                             bool downAtCont = canCut && WallsDownAt((int)tilePosition.X, (int)tilePosition.Y) && styleID != 8;
@@ -364,7 +371,10 @@ void WallComponent::Draw(WorldState& world) {
                                     auto comp2 = RotateWall(rotation, blueprint->GetWall((int16_t)(contOff.X), (int16_t)(contOff.Y), level), (int16_t)(contOff.X), (int16_t)(contOff.Y), level);
                                     if (!comp2.TopLeftThick() && !comp2.TopRightThick()) {
                                         auto comp3 = RotateWall(rotation, blueprint->GetWall((int16_t)(contOff2.X), (int16_t)(contOff2.Y), level), (int16_t)(contOff2.X), (int16_t)(contOff2.Y), level);
-                                        if (!comp3.TopLeftThick()) {
+                                        // Do not extend the straight face over a diagonal at this vertex.
+                                        if (!comp3.TopLeftThick() &&
+                                            !HasSeg(comp2.Segments, WallSegments::VerticalDiag) &&
+                                            !HasSeg(comp3.Segments, WallSegments::HorizontalDiag)) {
                                             _Sprite = GetWallSprite(trPattern, trStyle, 0, down, world);
                                             auto tilePosition2 = tilePosition + RotateOffset(rotation, st::Vector3(1, -1, 0));
                                             bool downAtCont = canCut && WallsDownAt((int)tilePosition.X, (int)tilePosition.Y) && styleID != 8;
@@ -543,7 +553,7 @@ void WallComponent::Draw(WorldState& world) {
                 if (flags > 0 && JunctionMap[flags] >= 0) { //there is a junction here! if the junction map contains the unrotated junction, it will contain the rotated junction.
                     flags = (uint8_t)RotateJunction(rotation, (JunctionFlags)flags);
                     st::Vector3 tilePosition(x - 0.5f, y - 0.5f, yOff); //2.95 for walls up, 0.3 for walls down
-                    world._2D->OffsetPixel(world.WorldSpace.GetScreenFromTile(tilePosition));
+                    world._2D->OffsetPixel(Utils::ArchitecturePixelOrigin(world, tilePosition));
                     world._2D->OffsetTile(tilePosition);
 
                     auto _Sprite = world._2D->NewSprite(_2DBatchRenderMode::Z_BUFFER);
@@ -573,7 +583,7 @@ void WallComponent::Draw(WorldState& world) {
                         _Sprite->Pixel = world._2D->GetTexture(sprite->Frames[(size_t)frame].get());
                         _Sprite->SrcRect = st::Rectangle(0, 0, _Sprite->Pixel->Width, _Sprite->Pixel->Height);
                         _Sprite->Room = 1;
-                        world._2D->Draw(_Sprite);
+                        world._2D->Draw(_Sprite, true);
                     }
                 }
 
@@ -599,7 +609,8 @@ st::Vector3 WallComponent::RotateOffset(WorldRotation rot, const st::Vector3& of
 
 #define CE(x) ((int)CutawayEdges::x)
 
-void WallComponent::GenerateWallData(const std::vector<WallTile>& walls, const std::vector<int32_t>& wallsAt, bool notTop) {
+void WallComponent::GenerateWallData(const std::vector<WallTile>& walls, const std::vector<int32_t>& wallsAt,
+                                     bool canCut, const WorldState& world) {
     auto width = blueprint->Width;
     auto height = blueprint->Height;
     Cuts.assign((size_t)(width * height), WallCuts());
@@ -612,7 +623,9 @@ void WallComponent::GenerateWallData(const std::vector<WallTile>& walls, const s
         auto x = off % width;
         auto y = off / width;
         WallCuts result;
-        if (notTop && WallsDownAt(x, y)) {
+        const bool diagonal = wall.Segments == WallSegments::HorizontalDiag || wall.Segments == WallSegments::VerticalDiag;
+        if (canCut && (diagonal && world.DynamicCutaway
+            ? DiagonalSelected(x, y, wall.Segments, world.Rotation()) : WallsDownAt(x, y))) {
             int cuts = GetCutEdges(off % width, off / width);
 
             if (wall.TopLeftThick() && wall.TopLeftStyle != 255) {
@@ -731,6 +744,19 @@ bool WallComponent::WallsDownAt(int x, int y) const {
     return cuts[(size_t)idx];
 }
 
+bool WallComponent::DiagonalSelected(int x, int y, WallSegments segments, WorldRotation rotation) const {
+    const auto selected = [&](int viewX, int viewY) {
+        const auto offset = RotateOffset(rotation, st::Vector3(viewX, viewY, 0));
+        const int u = x + int(offset.X), v = y + int(offset.Y);
+        return u >= 0 && u < blueprint->Width && v >= 0 && v < blueprint->Height && WallsDownAt(u, v);
+    };
+    const bool horizontal = (segments == WallSegments::HorizontalDiag) != (int(rotation) % 2 != 0);
+    // The view's horizontal run starts one corner south of its tile.
+    // A vertical run starts at its tile and checks both farther neighbors.
+    if (horizontal) return selected(0, 1) && (selected(-1, 0) || selected(0, -1));
+    return selected(0, 0) && selected(-2, 0) && selected(0, -2);
+}
+
 uint8_t WallComponent::GetCutEdges(int x, int y) const { //todo, rotate result for rotations
     int result = 0;
     if (!WallsDownAt(x + 1, y)) result |= CE(PositiveX);
@@ -842,10 +868,11 @@ _2DSprite* WallComponent::GetFloorSprite(Floor* pattern, int rotation, WorldStat
     if (sprite != nullptr && (size_t)rotation < sprite->Frames.size()) {
         auto* frame = sprite->Frames[(size_t)rotation].get();
         _Sprite->Pixel = world._2D->GetTexture(frame);
+        _Sprite->DestRect.X = Utils::FloorFrameX(world.WorldSpace, frame->Position.X);
         _Sprite->SrcRect = st::Rectangle(0, 0, _Sprite->Pixel->Width, _Sprite->Pixel->Height);
         _Sprite->SpatialSurface = 1;
         _Sprite->SpatialFrame = _Sprite->DestRect;
-        _Sprite->SpatialFrameExact = frame->Position.X == 0 && frame->Position.Y == 0 &&
+        _Sprite->SpatialFrameExact = frame->Position.Y == 0 &&
             _Sprite->DestRect.Width == _Sprite->Pixel->Width && _Sprite->DestRect.Height == _Sprite->Pixel->Height;
     }
 

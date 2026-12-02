@@ -61,6 +61,7 @@ public:
     void Draw();
 
     bool Desktop = false;
+    bool DesktopHostPaused = false;
     // Only a closed nonblocking type4 help notification leaves PC controls live.
     bool DesktopPendingHelpOnly = false;
     bool HasModalSimDialog() const { return !S->Dialogs.empty() && !(Desktop && DesktopPendingHelpOnly); }
@@ -155,6 +156,7 @@ public:
     // ADDED(sims): where the walls are cut around the "mouse" (LotSession::UpdateMouseCut): the pointer while it is
     // shown, the stylus position while it touches the lot in the touch view; CutFollow false = keep the last cut.
     bool CutFollow = true; int CutX = TOP_W / 2, CutY = TOP_H / 2;
+    bool CutReproject = false;
     struct Pointer { bool Active = false, Down = false, Held = false, Up = false, Click = false, FromTouch = false; int X = 0, Y = 0; };
     Pointer P;
 
@@ -192,6 +194,7 @@ public:
     bool ScriptButtonPos(const std::string& id, int& x, int& y) const;
     bool ScriptObjectPos(const std::string& name, int& x, int& y, std::string* found);
     std::string DescribeQueue();
+    void ConstrainDesktopCamera();
     bool ShowStats = false;
     std::string StatsLine;
 
@@ -210,6 +213,7 @@ private:
     bool DesktopDetailsVisible() const {
         return !DesktopBuyCollapsed && (CurrentMode != Mode::Live || TutorialLivePanelOpen);
     }
+    std::optional<st::Point> DesktopCameraViewport() const;
     std::string TutorialHighlight;
     struct Popup { int Amount; float X, Y; double Start; float Lift = 1.6f; bool Head = false; float Z = 0; int SX = -1, SY = -1; };
     std::vector<Popup> _Popups;

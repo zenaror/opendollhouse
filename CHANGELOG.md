@@ -7,6 +7,34 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- Quitting from a saved home asks for confirmation. Playing or making further
+  changes brings back the prompt to save before quitting.
+- Magic Town can import households from `.MTF` archives, including their
+  home and Magic Coins. Saving an occupied Magic Town home writes this format.
+- Replacing a household in Magic Town updates the displaced household's
+  automatic export to a family-bin archive.
+- Moving into Magic Town starts at 7:00. Returning to the map without
+  saving restores both the household funds and its Magic Coins.
+- Saving a new household preserves a previous household's export when
+  its filename is already in use.
+- An ordinary home purchase asks for a new confirmation if the lot price
+  changes while the purchase dialog is open.
+- Saving an occupied home also updates the resident household's family export,
+  including the current lot and each Sim's inventory.
+- Saving a visit reuses the lot pictures, reducing the wait before the
+  game returns control or closes.
+
+- Raising and lowering terrain uses the original height step and price. In
+  desktop Build mode, Undo and Redo restore the terrain, lawn and household funds.
+  Terrain updates while the button is held, and the whole stroke takes one Undo.
+- The desktop camera follows the original lot boundaries. Rotating when the
+  view points beyond the playable lot brings the camera back over the terrain.
+- The desktop lot shows its paused indicator when switching away from the
+  game with background simulation disabled.
+- Lot radios pause when switching away pauses the simulation. The desktop game
+  waits for focus before starting new outdoor ambience sounds.
+- Vacation Island rentals choose the first vacant shelter in the original
+  game's search order.
 - Changing a lot between residential and community clears its name and
   description in the active language and preserves the other translations.
 - Sims round their positions as the original does when following a route,
@@ -135,6 +163,69 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- In an occupied home, you can place another copy of a catalog item after
+  buying it.
+- The desktop Buy catalog hides the placement preview while the pointer is
+  over the controls and restores it when you return to the lot.
+- Buy catalog items at the same price are ordered by their original names
+  in the selected language.
+- Residential Buy mode offers subcategories when browsing by function or
+  room, including the full list for each function. The Back button returns
+  to the category list.
+
+- Object shadows line up with the floor tiles beneath them.
+
+- Wall tops use outdoor lighting even where an indoor room is brighter.
+
+- Wall tops at medium zoom cover the floor correctly along the top edge.
+
+- Wall cutaways can update when the mouse moves over the Buy and Build panels.
+
+- Resuming a saved vacation from the neighborhood fades out the map music.
+
+- Magic Town residences play their regional ambient sounds during simulation.
+
+- Saved neighborhood previews respect the shape of the lot’s terrain boundary.
+- Straight walls no longer protrude over some diagonal joins as you rotate the camera.
+
+- Importing a family from the import folder asks before replacing the lot or
+  moving out its current residents. A family without a house goes to the
+  family list. Deleting a staged archive requires a separate confirmation.
+
+- Imported families keep each Sim’s inventory, including magic coins and
+  ingredients. The Import Family menu also reads the save profile’s
+  `UserData/Import` folder.
+
+- If saving a visit fails, the game keeps the last recorded stay and lets
+  you try saving again from the open lot.
+
+- The desktop grass brush repeats according to how long the button is held,
+  so slower rendering does not make the brush weaker.
+
+- Canceling a lot's exit prompt keeps the game open when the window sends
+  repeated close requests.
+- Reopening a household after quitting without saving on Vacation Island
+  resumes the saved arrival on the island.
+- Recovering an interrupted save preserves earlier rescue copies and keeps the
+  current files intact if it cannot set the damaged save aside.
+- Finishing the tutorial saves the house and neighborhood together so an
+  interruption cannot leave them with conflicting tutorial progress.
+- Recovering a saved lot checks that the backup is a lot before replacing the
+  active file. If no usable copy is available, the game keeps the recovery files.
+- Closing the desktop window after a travel request is accepted offers to quit
+  before saving the departure. If a travel save was blocked, Cancel returns to
+  the same Retry prompt.
+
+- Object shadows on original grass terrain follow the ground height without
+  changing how the terrain and nearby objects overlap.
+- Ordinary floor tiles, including sidewalks, stay at the correct height on
+  slopes when the camera rotates.
+- Centered objects follow the original ground height on slopes, keeping their
+  sprites and ground shadows aligned.
+
+- Avoid a crash when the engine exits with ambient sounds still playing.
+- Vacation hotels warn the household one hour before checkout and charge for
+  another night at checkout time if the household stays.
 - Objects that require an empty square check it before creation. A failed
   placement no longer runs the new object's scripts.
 - Sims check their pending actions after passing through doors and turn
@@ -218,8 +309,8 @@ Notable changes for players and contributors, following
   and their links to other Sims. A failed save keeps the family available.
 - Creating a family preserves the saved data of existing Sims. An interrupted
   save can recover without leaving extra character files behind.
-- The Shadows option draws authored furniture and scenery shadows on flat
-  ground and floors. Sims' shadows follow the height of the terrain.
+- The PC Shadows option draws furniture and scenery shadows on slopes as well
+  as flat ground and floors. Sims' shadows follow the height of the terrain.
 
 - Turning off spatial lighting in the in-lot graphics settings keeps the
   ambient room lighting used by fallback materials.
@@ -254,8 +345,11 @@ Notable changes for players and contributors, following
   and reopen them with their edits intact.
 - Public-lot catalogs let you narrow a category by object type and return to
   the category list.
-- Undo and redo ordinary floor, straight wall, and wallpaper edits in order
-  on PC. In occupied homes this also restores the associated cost or refund.
+- Undo and redo floor, straight wall, wallpaper, and standard door and window
+  placements in order on PC. In occupied homes this also restores the associated
+  cost or refund. A door or window also stays selected for another placement
+  while there are sufficient funds and its preview hides over the controls.
+  You can undo and redo without releasing a new catalog item from the cursor.
   Empty homes and public lots keep their own build history.
 - Cutaway walls repaint consistently as the pointer moves. The renderer
   refreshes the affected area, including wall ends and corners.

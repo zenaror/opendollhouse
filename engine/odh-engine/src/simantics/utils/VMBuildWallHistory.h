@@ -79,7 +79,8 @@ struct BuildWallEdit {
 };
 
 inline std::optional<BuildWallEdit> DiffBuildWallStory(const BuildWallSnapshot& before,
-                                                      const BuildWallSnapshot& after) {
+                                                      const BuildWallSnapshot& after,
+                                                      bool floorPaintOnly) {
     using FSO::LotView::Model::WallSegments;
     if (before.Story != after.Story || before.Cells.size() != after.Cells.size()) return {};
     BuildWallEdit edit{before.Story, {}, {}, {}, before.HasLogicalLeft,
@@ -92,8 +93,24 @@ inline std::optional<BuildWallEdit> DiffBuildWallStory(const BuildWallSnapshot& 
         const auto& a = before.Cells[i];
         const auto& b = after.Cells[i];
         if (SameBuildWall(a, b)) continue;
-        if (((a.Tile.Segments | b.Tile.Segments) & WallSegments::AnyDiag) != 0) return {};
-        const bool topology = WallBuildTopology(a) != WallBuildTopology(b);
+        bool topology = WallBuildTopology(a) != WallBuildTopology(b);
+        if (((a.Tile.Segments | b.Tile.Segments) & WallSegments::AnyDiag) != 0) {
+            const auto segments = a.Tile.Segments;
+            if (!floorPaintOnly || segments != b.Tile.Segments ||
+                (segments != WallSegments::HorizontalDiag && segments != WallSegments::VerticalDiag) ||
+                a.Tile.TopLeftStyle >= 65534 || b.Tile.TopLeftStyle >= 65534 ||
+                a.Tile.TopLeftPattern >= 65534 || b.Tile.TopLeftPattern >= 65534 ||
+                a.Tile.TopRightPattern != b.Tile.TopRightPattern ||
+                a.Tile.BottomLeftPattern != b.Tile.BottomLeftPattern ||
+                a.Tile.BottomRightPattern != b.Tile.BottomRightPattern) return {};
+            // On a diagonal, TopLeftStyle and TopLeftPattern are the two
+            // floors. SetWall can also mirror the first into LogicalLeft.
+            auto comparison = b;
+            comparison.Tile.TopLeftStyle = a.Tile.TopLeftStyle;
+            comparison.LogicalLeft = a.LogicalLeft;
+            if (WallBuildTopology(a) != WallBuildTopology(comparison)) return {};
+            topology = false;
+        }
         // Geometry through an object-bearing tile can require object/support
         // history. Ordinary wallpaper on the same wall remains supported.
         if (topology && (attached(a.Tile) || attached(b.Tile))) return {};

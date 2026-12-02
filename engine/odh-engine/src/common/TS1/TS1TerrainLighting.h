@@ -19,12 +19,14 @@ inline TerrainRGB TerrainLerp(TerrainRGB a, TerrainRGB b, float t) {
         std::clamp(int(double(a.G) + double(b.G-a.G)*t),0,255),
         std::clamp(int(double(a.B) + double(b.B-a.B)*t),0,255)};
 }
+inline uint16_t TerrainRGB565(TerrainRGB c) {
+    return uint16_t(((c.R>>3)<<11)|((c.G>>2)<<5)|(c.B>>3));
+}
 inline uint16_t TerrainRamp565(int grass, int shade) {
     const float g = std::clamp(grass,0,31) / 31.0f;
     const auto lit = TerrainLerp({157,117,65},{80,116,59},g);
     const auto dark = TerrainLerp({81,60,18},{14,53,8},g);
-    const auto c = TerrainLerp(lit,dark,shade/128.0f);
-    return uint16_t(((c.R>>3)<<11)|((c.G>>2)<<5)|(c.B>>3));
+    return TerrainRGB565(TerrainLerp(lit,dark,shade/128.0f));
 }
 inline uint32_t TerrainPresent565(uint16_t c) {
     const unsigned r=(c>>11)&31,g=(c>>5)&63,b=c&31;
@@ -33,16 +35,30 @@ inline uint32_t TerrainPresent565(uint16_t c) {
 }
 // The source subtracts dither offsets after clamping the interpolated shade.
 // Negative ramp positions extrapolate; RGB is clamped only after interpolation.
+enum class TerrainSelectionColor { None, Accepted, Rejected };
+
 struct TerrainPalette {
     static constexpr int MinShade=-8, Shades=136;
     std::array<uint32_t,32*Shades> Colors{};
+    std::array<uint32_t,Shades> Selected{}, Rejected{};
     TerrainPalette() {
         for(int g=0;g<32;++g) for(int s=MinShade;s<128;++s)
             Colors[std::size_t(g*Shades+s-MinShade)]=TerrainPresent565(TerrainRamp565(g,s));
+        // The PC grass terrain's build-selection ramps use the same shade
+        // interpolation and 565 conversion as the normal grass ramp.
+        for(int s=MinShade;s<128;++s) {
+            const float shade=s/128.0f;
+            Selected[s-MinShade]=TerrainPresent565(TerrainRGB565(TerrainLerp({20,213,37},{0,20,0},shade)));
+            Rejected[s-MinShade]=TerrainPresent565(TerrainRGB565(TerrainLerp({254,36,46},{20,0,0},shade)));
+        }
     }
-    uint32_t DitherColor(int grass,int sourceShade,int lane) const {
+    uint32_t DitherColor(int grass,int sourceShade,int lane,
+                         TerrainSelectionColor selection=TerrainSelectionColor::None) const {
         constexpr int offsets[8]={0,8,0,6,6,0,8,0};
-        return Color(grass,std::clamp(sourceShade,0,127)-offsets[unsigned(lane)&7]);
+        const int shade=std::clamp(sourceShade,0,127)-offsets[unsigned(lane)&7];
+        if (selection==TerrainSelectionColor::Accepted) return Selected[shade-MinShade];
+        if (selection==TerrainSelectionColor::Rejected) return Rejected[shade-MinShade];
+        return Color(grass,shade);
     }
     uint32_t Color(int grass,int shade) const {
         return Colors[std::size_t(std::clamp(grass,0,31)*Shades+
@@ -124,6 +140,10 @@ inline TerrainCorners TerrainRotateCorners(const TerrainCorners& canonical,int r
     TerrainCorners result{};
     for(int i=0;i<4;++i) result[std::size_t(i)]=canonical[std::size_t((i-rotation)&3)];
     return result;
+}
+// The center lies on the original, unrotated top-to-bottom diagonal.
+inline int TerrainCenterHeight(const TerrainCorners& corners) {
+    return int(std::floor((corners[1] + corners[3]) * 0.5f + 0.5f));
 }
 struct TerrainNormals {
     std::array<float,121> Values{};

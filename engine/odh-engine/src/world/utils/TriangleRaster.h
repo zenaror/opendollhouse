@@ -15,6 +15,7 @@
 
 namespace FSO { namespace Common { namespace TS1 {
 struct TerrainPalette;
+enum class TerrainSelectionColor;
 struct TerrainBladeSelection;
 }}}
 namespace FSO { namespace LotView { class WorldState; } }
@@ -73,6 +74,8 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
                              const std::array<int,4>& sourceHeights, int baseYAtZero, int zoom,
                              const FSO::Common::TS1::TerrainPalette& palette, float depthBias,
                              RasterStats* stats, const st::Rectangle* sourceClip = nullptr,
-                             const FSO::Common::TS1::TerrainBladeSelection* blades = nullptr);
+                             const FSO::Common::TS1::TerrainBladeSelection* blades = nullptr,
+                             FSO::Common::TS1::TerrainSelectionColor selection = FSO::Common::TS1::TerrainSelectionColor{},
+                             uint16_t shadowReceiver = 0);
 
 }}}

@@ -411,8 +411,9 @@ std::vector<MapControl> map_controls(const PreparedNeighborhoodMap& map,const Ne
         const char* import=map.mode==2?"Downtown/Import.bmp":map.mode==3?"VIsland/Import.bmp":map.mode==5?"Studiotown/import.bmp":"Magicland/Import.bmp";
         controls.push_back({1,{325,0,50,52},home,language==14?"Voltar":"Back",normal});
         controls.push_back({10,{375,0,50,52},bulldoze,language==14?"Demolir":"Bulldoze",view.can_manage&&!view.rezoning,view.managing});
-        // This is lot import, distinct from the residential family-import action.
-        controls.push_back({0,{425,0,50,52},import,language==14?"Importar lote":"Import lot",false});
+        // The Magic Town inbox accepts its own household archives.
+        const bool can_import = map.mode==7 && normal && view.allow_import;
+        controls.push_back({13,{425,0,50,52},import,language==14?"Importar lote":"Import lot",can_import});
     }
     return controls;
 }
@@ -487,13 +488,15 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
             }
         }
         const bool show_community_bounds = picking_destination && (map.mode == 1 || map.mode == 4);
-        if(rezoning || show_community_bounds)for(const auto& house:map.houses){
+        if (rezoning || show_community_bounds || import_destination >= 0) for (const auto& house : map.houses) {
+            if (import_destination >= 0 && house.house != import_destination) continue;
             const auto marker=std::find_if(map.markers.begin(),map.markers.end(),[&](const auto& m){return m.location.house==house.house;});
             if(marker==map.markers.end()||!marker->file_exists)continue;
             const auto zone=community.find(house.house);
             const bool public_lot = zone != community.end() && zone->second;
             if (show_community_bounds && !public_lot) continue;
-            const std::array<uint8_t,4> color=show_community_bounds ? std::array<uint8_t,4>{75,120,205,255} :
+            const std::array<uint8_t,4> color=import_destination >= 0 ? std::array<uint8_t,4>{255,226,72,255} :
+                show_community_bounds ? std::array<uint8_t,4>{75,120,205,255} :
                 marker->occupied?std::array<uint8_t,4>{255,0,0,255}:
                 public_lot?std::array<uint8_t,4>{0,0,255,255}:std::array<uint8_t,4>{0,255,0,255};
             // The saved thumbnail contains the isometric terrain diamond below

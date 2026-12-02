@@ -52,14 +52,10 @@ public:
     /// Serialize the current neighbourhood without modifying the saved file.
     static bool PrepareSave(TS1NeighborhoodProvider* prov, const std::string& path,
                             const std::vector<int16_t>& deletedFamilies, std::vector<uint8_t>& bytes,
-                            std::string* error);
+                            std::string* error, bool requireInventory = false);
     /// Writes `path` (normally <prov->UserPath>/Neighborhood.iff). Returns false with *error set.
     static bool Save(TS1NeighborhoodProvider* prov, const std::string& path, const std::vector<int16_t>& deletedFamilies,
                      std::string* error = nullptr, std::vector<std::string>* log = nullptr);
-    // Publishes FAMI and NGBH in the same write. No render/progress callbacks
-    // execute after this commit point.
-    static bool SavePurchase(TS1NeighborhoodProvider* prov, const std::string& path,
-                             const std::vector<int16_t>& deletedFamilies, bool requireInventory, std::string* error);
     /// Publish only NBRS on neighbourhood entry; all other chunk payloads stay exact.
     static bool SaveRoster(TS1NeighborhoodProvider* prov,const std::string& path,std::string* error);
     /// Finish a loaded vacation return using the already persisted trip effects.

@@ -10,9 +10,11 @@
 #include <cstdio>
 #include <cmath>
 #include "simantics/VMArchitecture.h"
-#include "simantics/VMArchitecture.h"
 #include "simantics/VMContext.h"
 #include "simantics/VM.h"
+#include "simantics/entities/VMEntity.h"
+#include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/utils/VMOriginalRoomCut.h"
 #include "content/ContentManager.h"
 #include <algorithm>
 namespace FSO { namespace SimAntics { namespace Utils {
@@ -379,6 +381,10 @@ PatternReplaceCount VMArchitectureTools::SpreadOnto(std::vector<WallTile>& walls
 PatternReplaceCount VMArchitectureTools::FloorPatternFill(VMArchitecture* target, Point pos, uint16_t pattern, int8_t level) {
     if (pattern > 65533 || target->OutsideClip((int16_t)pos.X, (int16_t)pos.Y, level)) return PatternReplaceCount(true); // TS1(sims): FreeSO
     if (pattern > 65533 || pos.X < 0 || pos.X >= target->Width || pos.Y < 0 || pos.Y >= target->Height) return PatternReplaceCount();
+    // The PC floor brush fills from a whole tile. A diagonal may receive a
+    // half-tile through a neighboring tile, but cannot start a room fill.
+    if (target->Context->VM->TS1 && (target->GetWall(pos.X, pos.Y, level).Segments & AnyDiag) != 0)
+        return PatternReplaceCount(true);
 
     pos.X = std::max<int32_t>(std::min<int32_t>(pos.X, target->Width - 1), 0);
     pos.Y = std::max<int32_t>(std::min<int32_t>(pos.Y, target->Height - 1), 0);
@@ -515,6 +521,8 @@ PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target
                 floor.Pattern = pattern;
                 if (target->SetFloor((int16_t)rect.X, (int16_t)rect.Y, level, floor, false))
                     floorsCovered.DAdd(pattern == UINT16_MAX && old < 65534 ? 0 : old);
+            } else if (pattern == 0 && level == 1 && target->Context->VM->TS1) {
+                target->ClearTS1PoolRim((int16_t)rect.X, (int16_t)rect.Y);
             }
         }
         return floorsCovered;
@@ -547,6 +555,8 @@ PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target
                     floor.Pattern = pattern;
                     if (target->SetFloor((int16_t)x, (int16_t)y, level, floor, false))
                         floorsCovered.DAdd(pattern == UINT16_MAX && old < 65534 ? 0 : old);
+                } else if (pattern == 0 && level == 1 && target->Context->VM->TS1) {
+                    target->ClearTS1PoolRim((int16_t)x, (int16_t)y);
                 }
             }
         }
@@ -573,32 +583,219 @@ int32_t VMArchitectureTools::DotTerrain(VMArchitecture* target, Point pos, int16
     return (std::abs(current - n) + 63) / 64;
 }
 
-int32_t VMArchitectureTools::RaiseTerrain(VMArchitecture* target, st::Rectangle pos, int16_t height, bool smoothMode) {
+namespace {
+
+bool AllowsSlope(VMEntity* object) {
+    return (uint16_t(object->GetValue(Model::VMStackObjectVariable::PlacementFlags)) &
+            uint16_t(VMPlacementFlags::OnSlope)) != 0;
+}
+
+// The DVD's tile iterator visits the source slot chain, including objects
+// contained by other objects on the tile.
+template<class Allow>
+bool AllTerrainObjects(const VMArchitecture& arch, Point tile, size_t story, Allow allow) {
+    auto& context = *arch.Context;
+    const auto& heads = context.SpatialTileHeads[story - 1];
+    const auto index = size_t(tile.Y) * arch.Width + tile.X;
+    if (index >= heads.size() || heads[index] == 0) return true;
+    auto* first = context.VM->GetObjectById(heads[index]);
+    if (!first) return false;
+    std::vector<VMEntity*> pending{first};
+    size_t remaining = context.VM->Entities.size();
+    while (!pending.empty()) {
+        if (remaining-- == 0) return false;
+        auto* member = pending.back();
+        pending.pop_back();
+        if (!allow(member)) return false;
+        for (size_t n = context.TS1SourceVectorExtent(member); n > 0; --n) {
+            if (auto* child = context.TS1SourceSlot(member, int(n - 1))) pending.push_back(child);
+        }
+    }
+    return true;
+}
+
+st::Rectangle LevelCameraBounds(const st::Rectangle& vertices, int rotation) {
+    using namespace OriginalRoomCutDetail;
+    const auto a = Rotate({vertices.Left(), vertices.Top()}, rotation, SourceStride);
+    const auto b = Rotate({vertices.Right(), vertices.Bottom()}, rotation, SourceStride);
+    return {std::min(a.X, b.X), std::min(a.Y, b.Y), std::abs(a.X - b.X), std::abs(a.Y - b.Y)};
+}
+
+std::optional<Point> LevelObstructingTile(const VMArchitecture& arch, Point cameraVertex, int inverse,
+                                          bool propagated) {
+    using namespace OriginalRoomCutDetail;
+    // The vertex lattice has one more point per side than the tile lattice.
+    // The PC tests the four adjacent tiles in this camera-relative order.
+    const Point adjacent[]{{0, 0}, {-1, 0}, {-1, -1}, {0, -1}};
+    for (const auto offset : adjacent) {
+        const auto tile = Rotate(cameraVertex + offset, inverse);
+        if (tile.X < 0 || tile.Y < 0 || tile.X >= arch.Width || tile.Y >= arch.Height) return tile;
+        const auto index = size_t(tile.Y) * arch.Width + tile.X;
+        if ((index < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[index] != -1) ||
+            arch.TS1PoolLayerValue(tile.X, tile.Y) <= 16) return tile;
+        for (size_t story = 0; story < std::min(size_t(2), arch.Floors.size()); ++story) {
+            if (arch.Floors[story][index].Pattern != 0 || int(arch.Walls[story][index].Segments) != 0)
+                return tile;
+            if (propagated && !AllTerrainObjects(arch, tile, story + 1, AllowsSlope)) return tile;
+        }
+    }
+    return std::nullopt;
+}
+
+bool LevelObjectCost(const VMArchitecture& arch, Point oriented, const st::Rectangle& cameraBounds,
+                     const st::Rectangle& bounds, int inverse, int& cost,
+                     std::optional<Point>& obstruction, std::optional<Point>& splitPart) {
+    using namespace OriginalRoomCutDetail;
+    const bool firstX = oriented.X == cameraBounds.Left();
+    const bool firstY = oriented.Y == cameraBounds.Top();
+    const bool outer = oriented.X == cameraBounds.Right() || oriented.Y == cameraBounds.Bottom();
+    const auto borderClear = [&](Point cell) {
+        const auto tile = Rotate(cell, inverse);
+        if (tile.X <= 0 || tile.Y <= 0 || tile.X >= arch.Width - 1 || tile.Y >= arch.Height - 1) return true;
+        if (AllTerrainObjects(arch, tile, 1, AllowsSlope)) return true;
+        obstruction = tile;
+        return false;
+    };
+    if ((firstX && !borderClear(oriented + Point(-1, 0))) ||
+        (firstY && !borderClear(oriented + Point(0, -1))) ||
+        (firstX && firstY && !borderClear(oriented + Point(-1, -1)))) return false;
+    if (outer) return borderClear(oriented);
+
+    const auto tile = Rotate(oriented, inverse);
+    const bool clear = AllTerrainObjects(arch, tile, 1, [&](VMEntity* part) {
+        if (part->Object->OBJ->MasterID == 0 || AllowsSlope(part)) return true;
+        const auto* group = part->MultitileGroup;
+        if (!group) return false;
+        for (const auto* member : group->Objects) {
+            const auto position = member->Position();
+            if (position == LotTilePos::OUT_OF_WORLD) continue;
+            if (!bounds.Contains(position.TileX(), position.TileY())) {
+                splitPart = Point(position.TileX(), position.TileY());
+                return false;
+            }
+        }
+        cost += 5;
+        return true;
+    });
+    if (!clear && !splitPart) obstruction = tile;
+    return clear;
+}
+
+std::optional<Point> OutsideTerrainTile(VMArchitecture& arch, Point vertex) {
+    for (int dy = -1; dy <= 0; ++dy) for (int dx = -1; dx <= 0; ++dx) {
+        const auto tile = vertex + Point(dx, dy);
+        if (arch.OutsideClip(int16_t(tile.X), int16_t(tile.Y), 1)) return tile;
+    }
+    return std::nullopt;
+}
+
+using TerrainHeights = std::map<std::pair<int, int>, int16_t>;
+
+std::optional<Point> PropagateDesktopLevel(VMArchitecture& arch, const st::Rectangle& selection,
+                                           int rotation, TerrainHeights& heights) {
+    using namespace OriginalRoomCutDetail;
+    enum class Visit : uint8_t { Unseen, Pending, Processed };
+    const auto& initial = arch.Terrain->Heights;
+    const auto offset = [&](Point point) { return size_t(point.Y) * arch.Width + point.X; };
+    const auto heightAt = [&](Point point) {
+        const auto found = heights.find({point.X, point.Y});
+        return found == heights.end() ? initial[offset(point)] : found->second;
+    };
+    const int inverse = (4 - rotation) & 3;
+    const auto canonical = [&](Point point) { return Rotate(point, inverse, SourceStride); };
+    const auto bounds = LevelCameraBounds(selection, rotation);
+    const int x0 = bounds.Left(), x1 = bounds.Right();
+    const int y0 = bounds.Top(), y1 = bounds.Bottom();
+
+    std::vector<Visit> status(initial.size(), Visit::Unseen);
+    std::vector<Point> pending;
+    for (int x = x0; x <= x1; ++x) for (int y = y0; y <= y1; ++y) {
+        const Point here{x, y};
+        auto& visit = status[offset(canonical(here))];
+        if (x == x0 || x == x1 || y == y0 || y == y1) {
+            pending.push_back(here);
+            visit = Visit::Pending;
+        } else {
+            visit = Visit::Processed;
+        }
+    }
+
+    // Work in camera order. A queued vertex can still resolve an edge when its
+    // turn comes, but an incompatible edge to a processed vertex aborts the edit.
+    const Point neighbors[]{{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+    for (size_t next = 0; next < pending.size(); ++next) {
+        const auto here = pending[next];
+        const auto world = canonical(here);
+        status[offset(world)] = Visit::Processed;
+        const int current = heightAt(world);
+        for (const auto step : neighbors) {
+            const auto neighbor = here + step;
+            const auto tile = canonical(neighbor);
+            if (!arch.TerrainLimit.Contains(tile.X, tile.Y)) continue;
+            auto& visit = status[offset(tile)];
+            constexpr int maxSlope = 5 * 10;
+            const int other = heightAt(tile);
+            if (std::abs(current - other) <= maxSlope || visit == Visit::Pending) continue;
+            if (visit == Visit::Processed || OutsideTerrainTile(arch, tile) ||
+                LevelObstructingTile(arch, neighbor, inverse, true)) return tile;
+
+            heights[{tile.X, tile.Y}] = int16_t(std::clamp(other, current - maxSlope, current + maxSlope));
+            pending.push_back(neighbor);
+            visit = Visit::Pending;
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+int32_t VMArchitectureTools::RaiseTerrain(VMArchitecture* target, st::Rectangle pos, int16_t height, Model::VMTerrainSlope slope, bool quoteOnly) {
     //does a sort of flood fill from the start point to ensure the raise is valid
     // TS1(sims): the shipped lots have up to 20 altitude units between neighbouring vertices (FreeSO: 5)
-    int constrain = 20 * 10;
-    if (smoothMode) constrain = 1 * 10;
-    // TS1(sims): a vertex is editable when the four tiles around it are user buildable and nothing that needs
-    // level ground touches it (FreeSO skips both checks in TS1 mode: DisableClip)
-    auto editable = [&](int x, int y) {
-        for (int dy = -1; dy <= 0; dy++) for (int dx = -1; dx <= 0; dx++)
-            if (target->OutsideClip((int16_t)(x + dx), (int16_t)(y + dy), 1)) return false;
-        return true;
-    };
+    const bool smoothMode = slope == Model::VMTerrainSlope::PortableSmooth;
+    const bool desktopLevel = slope == Model::VMTerrainSlope::DesktopLevel;
+    if (desktopLevel) target->LastDesktopLevelBlocker.reset();
+    const int rotation = desktopLevel && target->Context->World
+        ? int(target->Context->World->State.Rotation()) : 0;
+    int cost = 0;
     auto& tl = target->TerrainLimit;
     if (pos.X < tl.X || pos.Y < tl.Y || pos.X + pos.Width >= tl.Right() || pos.Y + pos.Height >= tl.Bottom()) return 0;
-    std::map<std::pair<int, int>, int16_t> considered;
+    TerrainHeights considered;
     std::stack<Point> stack;
     auto& tr = *target->Terrain;
-    for (int x = 0; x <= pos.Width; x++) for (int y = 0; y <= pos.Height; y++) {
-        Point p(pos.X + x, pos.Y + y);
-        stack.push(p);
+    using namespace OriginalRoomCutDetail;
+    const auto scan = desktopLevel ? LevelCameraBounds(pos, rotation) : pos;
+    const int inverse = (4 - rotation) & 3;
+    for (int x = 0; x <= scan.Width; ++x) for (int y = 0; y <= scan.Height; ++y) {
+        const Point oriented(scan.X + x, scan.Y + y);
+        const auto p = Rotate(oriented, inverse, SourceStride);
+        if (!desktopLevel) stack.push(p);
         considered[{p.X, p.Y}] = height;
         auto ht0 = tr.Heights[(size_t)(p.Y * tr.Width + p.X)];
-        bool ignoreSlope = !(x == 0 || x == pos.Width || y == 0 || y == pos.Height);
-        if (getenv("ST_DEBUG_TERRAIN")) printf("[terrain] vertex %d,%d h %d -> %d editable %d slopeok %d\n", p.X, p.Y, ht0, height, (int)editable(p.X, p.Y), (int)target->Context->SlopeVertexCheck(p.X, p.Y));
-        if (ht0 != height && (!editable(p.X, p.Y) || !(ignoreSlope || target->Context->SlopeVertexCheck(p.X, p.Y)))) {
-            target->LastFailReason = editable(p.X, p.Y) ? 1 : 2;
+        if (ht0 == height) continue;
+        const auto outside = OutsideTerrainTile(*target, p);
+        const bool canEdit = !outside;
+        const bool interior = x > 0 && x < pos.Width && y > 0 && y < pos.Height;
+        std::optional<Point> splitPart;
+        auto obstruction = desktopLevel ? LevelObstructingTile(*target, oriented, inverse, false) : std::nullopt;
+        const bool clear = desktopLevel ?
+            (!obstruction && LevelObjectCost(*target, oriented, scan, pos, inverse, cost, obstruction, splitPart)) :
+            (interior || target->Context->SlopeVertexCheck(p.X, p.Y));
+        if (getenv("ST_DEBUG_TERRAIN"))
+            printf("[terrain] vertex %d,%d h %d -> %d editable %d clear %d\n", p.X, p.Y, ht0, height, int(canEdit), int(clear));
+        if (!canEdit || !clear) {
+            if (desktopLevel) target->LastDesktopLevelBlocker = VMArchitecture::DesktopLevelBlocker{
+                splitPart.value_or(obstruction.value_or(outside.value_or(p))), false
+            };
+            target->LastFailReason = desktopLevel ? int(splitPart ? Model::VMDesktopLevelError::SplitObject :
+                Model::VMDesktopLevelError::Obstructed) : (canEdit ? 1 : 2);
+            return 0;
+        }
+    }
+    if (desktopLevel) {
+        if (auto blocker = PropagateDesktopLevel(*target, pos, rotation, considered)) {
+            target->LastDesktopLevelBlocker = VMArchitecture::DesktopLevelBlocker{*blocker, true};
+            target->LastFailReason = int(Model::VMDesktopLevelError::Obstructed);
             return 0;
         }
     }
@@ -618,27 +815,43 @@ int32_t VMArchitectureTools::RaiseTerrain(VMArchitecture* target, st::Rectangle 
                 continue;
             }
             if (diff * first <= 0) continue;
-            if (smoothMode) constrain = std::min(5, std::max(1, (int)std::round(DistanceToRect(a, pos)))) * 10;
+            const int constrain = smoothMode
+                ? std::clamp(int(std::round(DistanceToRect(a, pos))), 1, 5) * 10 : 20 * 10;
             int16_t oht = ht;
             if (diff > constrain) ht = (int16_t)(myHeight - constrain);
             else if (diff < -constrain) ht = (int16_t)(myHeight + constrain);
             else continue;
-            if (ht != oht && (!editable(a.X, a.Y) || !target->Context->SlopeVertexCheck(a.X, a.Y))) {
-                target->LastFailReason = editable(a.X, a.Y) ? 1 : 2;
-                return 0;
+            if (ht != oht) {
+                const bool editable = !OutsideTerrainTile(*target, a);
+                if (!editable || !target->Context->SlopeVertexCheck(a.X, a.Y)) {
+                    target->LastFailReason = editable ? 1 : 2;
+                    return 0;
+                }
             }
             considered[{a.X, a.Y}] = ht;
             stack.push(a);
         }
     }
-    int cost = 0;
+    const bool classic = target->Context->VM->TS1;
+    const int unitsPerSimoleon = classic ? 10 : 20;
     for (auto& change : considered) {
         int changedBy = std::abs(target->GetTerrainHeight((int16_t)change.first.first, (int16_t)change.first.second) - change.second);
-        cost += (changedBy + 19) / 20;
+        cost += (changedBy + unitsPerSimoleon - 1) / unitsPerSimoleon;
+        if (quoteOnly) continue;
         target->SetTerrainHeight((int16_t)change.first.first, (int16_t)change.first.second, change.second);
-        // FreeSO: disturbed lawn turns brown (grows back in TS1)
+        if (changedBy == 0) continue;
+        if (classic) {
+            // A moved vertex exposes dirt on each of its four adjacent tiles.
+            for (int dy = -1; dy <= 0; ++dy) for (int dx = -1; dx <= 0; ++dx) {
+                const int x = change.first.first + dx, y = change.first.second + dy;
+                if (x >= 0 && y >= 0 && x < tr.Width && y < tr.Height)
+                    target->SetTerrainGrass(int16_t(x), int16_t(y), 255);
+            }
+            continue;
+        }
+        // FreeSO: darken the lawn when moving a vertex.
         int gx = change.first.first - 1, gy = change.first.second - 1;
-        if (gx >= 0 && gy >= 0 && changedBy > 0)
+        if (gx >= 0 && gy >= 0)
             target->SetTerrainGrass((int16_t)gx, (int16_t)gy, (uint8_t)std::min(255, target->GetTerrainGrass((int16_t)gx, (int16_t)gy) + changedBy * 6));
     }
     return cost;
@@ -716,12 +929,19 @@ void PatternReplaceCount::Add(uint16_t id) {
     int value = (FloorMode) ? GetFloorPrice(id) : GetPatternPrice(id);
     Cost += value;
     Total++;
+    // Split flooring can be erased, but only whole floor tiles have a
+    // sell-back value in TS1. Water keeps its separate valuation.
+    if (FloorMode && id >= 65534) WaterCost += value;
 }
 
 void PatternReplaceCount::DAdd(uint16_t id) {
     int value = (FloorMode) ? GetFloorPrice(id) : GetPatternPrice(id);
     Cost += value * 2;
     Total += 2;
+    if (FloorMode) {
+        if (id < 65534) DryFloorRefund += int32_t(int64_t(value) * 4 / 5);
+        else WaterCost += value * 2;
+    }
 }
 
 int32_t PatternReplaceCount::GetPatternPrice(uint16_t id) {

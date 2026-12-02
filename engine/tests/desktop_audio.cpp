@@ -50,14 +50,15 @@ static void checkAmbience(const std::filesystem::path& root) {
         "[EventMapping]\n"
         "bkground_live=36,0\nbkground_buy1=36,1\n"
         "setambience_backyard=52,0\nsetambience_beach=52,1\n"
-        "setambience_park=52,2\nsetambience_downtown=52,2\n";
+        "setambience_park=52,2\nsetambience_downtown=52,2\nsetambience_magictown=52,3\n";
     using Bytes = std::vector<uint8_t>;
-    const auto makeScore = [](int beats) {
+    const auto makeScore = [](int beats, bool padded = false) {
+        const std::string padding = padded ? "\t\t" : "";
         std::string text = "version 7\nheader\t1024\t0\t1\t1\t2\t2\t240\t" +
-            std::to_string(beats) + "\t0\t0\t0\t0\t0\t0\ncells\n";
+            std::to_string(beats) + "\t0\t0\t0\t0\t0\t0" + padding + "\ncells\n";
         for (const char* name : {"voice.wav", "NONE", "NONE", "other.wav"}) {
             text += "cell\t1024\t0\t512\t512\t0\t0\t0\t0\t0\t8\t0\t0\t20\t0\t0\t0\t0\t0\t";
-            text += std::string(name) + "\n";
+            text += std::string(name) + padding + "\n";
         }
         return Bytes(text.begin(), text.end());
     };
@@ -94,7 +95,9 @@ static void checkAmbience(const std::filesystem::path& root) {
     const auto negative = wave(-2400);
     writeFar(root / "SoundData/SoundData.far", {
         {"Outdoors/sim_amb.fsc", makeScore(2)}, {"Outdoors/voice.wav", positive},
-        {"Outdoors/other.wav", negative}
+        {"Outdoors/other.wav", negative},
+        {"MTOutdoors/magic_amb.fsc", makeScore(2, true)}, {"MTOutdoors/voice.wav", negative},
+        {"MTOutdoors/other.wav", positive}
     });
     writeFar(root / "ExpansionShared/Sound/Sound.far", {
         {"Park/hotdatepark_amb.fsc", makeScore(2)}, {"Park/voice.wav", negative},
@@ -148,6 +151,11 @@ static void checkAmbience(const std::filesystem::path& root) {
     audio.SetAmbienceInhibited(false);
     ticks(1);
     require(audio.ActiveVoices() == 1 && mixed() == 2400, "Beach starts in its four-beat schedule");
+    audio.PlayUI("setambience_magictown");
+    mixed();
+    ticks(46);
+    require(audio.ActiveVoices() == 1 && mixed() == -2400,
+            "Magic Town plays its own bank and accepts empty FSC padding");
     audio.Shutdown();
 }
 

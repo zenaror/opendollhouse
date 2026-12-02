@@ -17,6 +17,7 @@ struct LotControlState {
     int MouseX = 0, MouseY = 0;
     bool ShiftDown = false;   // C# Keys.LeftShift
     bool CtrlDown = false;    // C# Keys.LeftControl
+    bool PointerHeld = false;
     // output for the UI (C# set UIState.Tooltip)
     std::string Tooltip;
     bool TooltipError = false;

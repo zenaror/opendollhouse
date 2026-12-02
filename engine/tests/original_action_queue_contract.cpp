@@ -118,6 +118,58 @@ int main(){try{VM::UseWorld(false);
  scenario("direct Gosub honors child result even for an immediate-marked row",[]{Fixture f;auto p=f.parent();p->StackObject=f.target.get();f.actor->SetValue(VMStackObjectVariable::TreeTableEntry,0);f.table.Interactions[0]->Flags|=TTABFlags::RunImmediately;
   require(VMGosubFoundAction().Execute(p.get(),nullptr)==VMPrimitiveExitCode::CONTINUE,"direct selected invocation starts");f.actor->Thread->Pop(VMPrimitiveExitCode::RETURN_FALSE);require(p->InstructionPointer==2,"TTAB scheduling flag does not replace direct Gosub return policy");
  });
+ scenario("script-pushed immediate action executes before the caller continues",[]{
+  Fixture f;
+  auto parked=f.parent(17);
+  f.actor->SetPersonData(VMPersonDataVariable::Priority,50);
+  auto pending=f.action();
+  auto& recipient=*f.actor->Thread;
+  require(recipient.EnqueueAction(pending),"ordinary command remains pending");
+  auto& entry=*f.table.Interactions[0];
+  entry.Flags|=TTABFlags::RunImmediately;
+  auto denied=expression(2,1,VMExpressionOperator::PlusEquals,255,255);
+  f.tree(4201,{denied});
+  entry.TestFunction=4201;
+  VMStackFrame caller;
+  caller.Caller=caller.Callee=f.target.get();caller.CodeOwner=&f.object;
+  caller.Thread=f.target->Thread.get();caller.StackObject=f.actor.get();caller.Locals={f.target->ObjectID};
+  VMPushInteractionOperand push;
+  push.Flags=2;push.Priority=VMPushPriority::Maximum;
+  require(VMPushInteraction().Execute(&caller,&push)==VMPrimitiveExitCode::GOTO_FALSE,
+      "immediate admission runs the authored test and rejects its false result");
+  require(f.actor->GetAttribute(1)==0,"rejected immediate action does not run");
+  entry.TestFunction=4200;
+  auto body=expression(1,7,VMExpressionOperator::Assign,255,255);
+  f.tree(4097,{body});
+  entry.ActionFunction=4097;
+  int16_t executingPriority=0;
+  f.vm.OnTraceInstruction=[&](auto* frame,uint16_t,int){
+   if(frame->Routine->ID==4097)executingPriority=f.actor->GetPersonData(VMPersonDataVariable::Priority);
+  };
+  require(VMPushInteraction().Execute(&caller,&push)==VMPrimitiveExitCode::GOTO_TRUE,
+      "admitted immediate action accepts the push even if its body returns false");
+  require(f.actor->GetAttribute(1)==7&&executingPriority==100,"immediate body runs on the recipient at the supplied priority");
+  require(recipient.Queue.size()==1&&recipient.Queue.front()==pending&&recipient.Stack.back()==parked&&
+      parked->InstructionPointer==0&&f.actor->GetPersonData(VMPersonDataVariable::Priority)==50,
+      "immediate execution preserves the recipient's pending command, suspended script and priority");
+
+  auto immediate=f.action(100);
+  auto nested=f.action(100);
+  auto followup=std::make_shared<VMQueuedAction>(*pending);
+  immediate->Name="Immediate name";
+  followup->Flags|=TTABFlags::TS1InheritActionName;
+  f.vm.OnTraceInstruction=[&](auto* frame,uint16_t,int){
+   if(frame->Routine->ID!=4097)return;
+   require(!recipient.EnqueueAction(nested),"the admitted immediate action rejects a nested immediate push");
+   require(recipient.EnqueueAction(followup),"an ordinary follow-up remains queued");
+  };
+  require(recipient.EnqueueAction(immediate),"the outer immediate action succeeds");
+  require(followup->Name=="Immediate name"&&immediate->UID==followup->UID,
+      "the same recipient's queued follow-up inherits the immediate name and provides its ID");
+  auto next=std::make_shared<VMQueuedAction>(*pending);
+  require(recipient.EnqueueAction(next)&&next->UID==followup->UID+1,
+      "the immediate call consumes no extra ID after replacing its temporary record");
+ });
  scenario("Idle counter and notification are separate",[]{Fixture f;auto p=f.parent(17);p->Args[0]=1;
   require(f.idle(p.get())==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&p->Args[0]==0,"one decrements to zero and still waits this tick");
   require(f.idle(p.get())==VMPrimitiveExitCode::GOTO_TRUE&&!f.actor->GetFlag(VMEntityFlags::NotifiedByIdleForInput),"next zero counter exits without notification");
@@ -215,6 +267,34 @@ int main(){try{VM::UseWorld(false);
   require(VMPushInteraction().Execute(p.get(),&op)==VMPrimitiveExitCode::GOTO_TRUE&&t.Queue.size()==3,"name inheritance flag is not duplicate suppression");
   op.Flags=12;require(VMPushInteraction().Execute(p.get(),&op)==VMPrimitiveExitCode::GOTO_TRUE&&t.Queue[1]->Name=="Parent Action","forced continuation inherits the active name independently of selection");
   op.Priority=VMPushPriority::ParentIdle;bool threw=false;try{VMPushInteraction().Execute(p.get(),&op);}catch(const VMSimanticsException&){threw=true;}require(threw,"original opcode rejects non-original priority selectors");
+ });
+ scenario("hidden service action is admitted through the authored queue", []{
+  Fixture f;
+  f.table.InteractionByIndex.at(0)->Flags = TTABFlags::Debug;
+  auto& thread = *f.actor->Thread;
+  require(!thread.CheckAction(f.action()) && !thread.CheckAction(f.action(), true),
+          "hidden row is unavailable to player menus and autonomy");
+  auto parent = f.parent(17);
+  parent->StackObject = f.actor.get();
+  parent->Args[0] = f.target->ObjectID;
+  VMPushInteractionOperand push;
+  push.Priority = VMPushPriority::UserDriven;
+  require(VMPushInteraction().Execute(parent.get(), &push) == VMPrimitiveExitCode::GOTO_TRUE,
+          "authored script queues hidden row");
+  require(f.idle(parent.get(), 1) == VMPrimitiveExitCode::CONTINUE,
+          "queued hidden row starts through Idle for Input");
+  require(f.actor->GetAttribute(2) == 1, "queued hidden row still runs its authored test");
+  (thread.*field(NextField{}))();
+  require(f.actor->GetAttribute(1) == 7, "queued hidden row runs its authored action");
+  f.table.InteractionByIndex.at(0)->Flags = TTABFlags::Debug | TTABFlags::TS1NoAdult;
+  parent->PrimitiveState = 0;
+  parent->StackObject = f.actor.get();
+  parent->Args[0] = f.target->ObjectID;
+  require(VMPushInteraction().Execute(parent.get(), &push) == VMPrimitiveExitCode::GOTO_TRUE,
+          "ineligible hidden row can still be queued before its eligibility check");
+  require(f.idle(parent.get(), 1) == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+          thread.Queue.empty() && f.actor->GetAttribute(2) == 1,
+          "queued hidden row retains age restrictions");
  });
  scenario("pending cancellation and active cleanup request",[]{Fixture f;f.start();auto& t=*f.actor->Thread;auto active=t.ActiveAction();auto b=f.action(),c=f.action();t.EnqueueAction(b);t.EnqueueAction(c);
   require(!active->Cancelled,"higher pending command does not mark active record with red X");

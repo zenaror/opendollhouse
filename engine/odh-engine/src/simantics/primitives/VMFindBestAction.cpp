@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -128,8 +129,22 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
     // by Idle For Input, not substituted for an autonomous selection here.
     const auto personType = callerAvatar->GetPersonData(VMPersonDataVariable::PersonType);
     const bool visitor = personType != 0;
-    if (!context->VM()->FreeWillEnabled && personType != 1 && !callerAvatar->IsPet())
-        return VMPrimitiveExitCode::GOTO_FALSE;
+    if (!context->VM()->FreeWillEnabled) {
+        using Engine::Utils::VMTS1Neighbourhood;
+        // Household members are visitors on trips, but Free Will still applies
+        // to them. Other visiting families can continue to act on their own.
+        if (visitor) {
+            const auto actorFamily = callerAvatar->GetPersonData(
+                static_cast<VMPersonDataVariable>(VMTS1Neighbourhood::PD_FAMILY_NUMBER));
+            const auto activeFamily = context->VM()->GetGlobalValue(
+                VMTS1Neighbourhood::GLOBAL_CURRENT_FAMILY);
+            if (actorFamily == activeFamily &&
+                callerAvatar->GetPersonData(VMPersonDataVariable::Gender) <= 1)
+                return VMPrimitiveExitCode::GOTO_FALSE;
+        } else if (!callerAvatar->IsPet()) {
+            return VMPrimitiveExitCode::GOTO_FALSE;
+        }
+    }
 
     auto ents = std::vector<VMEntity*>(context->VM()->Entities); // C#: ObjectQueries.WithAutonomy (objects with auto interactions)
     std::unordered_set<int16_t> processed;

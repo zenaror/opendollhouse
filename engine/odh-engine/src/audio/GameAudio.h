@@ -118,6 +118,8 @@ public:
 
 private:
     GameAudio() {}
+    ~GameAudio();
+    void StopPlayback();
     bool _Ready = false;
     Config _Cfg;
     std::unique_ptr<AudioMixer> _Mixer;

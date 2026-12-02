@@ -133,6 +133,7 @@ public:
     /// show the destination map (LotMapForDialog id: 2 Downtown, 3 Vacation, 4/1/8 the neighbourhood (Old Town),
     /// 5 Studio Town, 7 Magic Town) in pick mode; done(house) or done(-1) when cancelled.
     void BeginLotPick(int mapId, const std::string& title, std::function<void(int)> done);
+    bool PickerHasAmbience() const;
     bool Picking() const;
     void PickFrame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom);
     /// The trip screen: the expansion pack's loading picture (taxi, boat, bus, limo, Magic Town) for the

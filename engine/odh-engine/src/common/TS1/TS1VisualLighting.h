@@ -49,11 +49,13 @@ inline uint16_t CanonicalRoomID(int story, unsigned local) {
 // No per-pixel plane is added. Legacy outside/preview keys remain outside this range.
 struct VisualLighting {
     static constexpr uint16_t FirstKey = 32768;
+    static constexpr uint16_t JunctionKey = 65530;
     static constexpr uint16_t BaseKey = 65531;
     bool Enabled = false;
     int Period = -1; // original discrete period, independent of legacy RGB tint
     int Width = 0, Height = 0;
     uint64_t Generation = 0, GeometryGeneration = 0;
+    uint8_t JunctionAmbientTone = 32;
     std::vector<std::vector<uint32_t>> Maps; // renderer snapshot; copied only with geometry
     std::vector<uint8_t> Grid;
     std::vector<uint8_t> Tones; // even: byte path; odd: direct room path
@@ -73,9 +75,11 @@ struct VisualLighting {
     }
 
     bool IsKey(uint16_t key) const {
-        return Enabled && (key == BaseKey || (key >= FirstKey && size_t(key - FirstKey) < Tones.size()));
+        return Enabled && (key == BaseKey || key == JunctionKey ||
+            (key >= FirstKey && size_t(key - FirstKey) < Tones.size()));
     }
     st::Color Transform(st::Color color, uint16_t key) const {
+        if (key == JunctionKey) return PresentVisual565(color, JunctionAmbientTone);
         return PresentVisual565(color, key == BaseKey ? 32 : Tones[key - FirstKey]);
     }
     // Half is in the logical map's canonical orientation. -1 uses the position

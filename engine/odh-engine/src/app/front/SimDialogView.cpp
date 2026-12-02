@@ -653,7 +653,8 @@ bool SimDialogView::DrawPetChoice(LotSession& session, Canvas& canvas) {
         _DesktopType = 9;
         _PetAvatar = avatarID;
         _PetWait = dialog.ChoiceCallerState;
-        _PetIndex = 0;
+        const auto coatIndex = FSO::SimAntics::Engine::Utils::VMTS1Outfits::GetSuitIndex(pet, 0);
+        _PetIndex = coatIndex >= 0 && size_t(coatIndex) < dialog.Choices.size() ? coatIndex : 0;
         _PetRendered = -1;
         _DesktopPressed = -1;
         _Btns.clear();
@@ -822,15 +823,16 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
         illustration = UIGraphics::Get().CareerPopupIcon(unsigned(dialog.CareerIconRow));
     } else if(dialog.IconMode==0 && dialog.IconID) {
         if(auto entity=s.VM()->GetObjectById(dialog.IconID)) {
-            const Canvas* icon=nullptr;
-            if(auto avatar=dynamic_cast<FSO::SimAntics::VMAvatar*>(entity))icon=lot.FaceFor(avatar,0);
-            else icon=lot.IconFor(entity);
+            auto avatar=dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
+            const auto* icon=avatar ? lot.FaceFor(avatar,0) : lot.IconFor(entity);
             if(icon && icon->Width && icon->Height) {
                 if(const auto* halo=UIGraphics::Get().Image("cpanel/SimStub.bmp")) {
                     portrait=*halo;
                     const Rect frame(portrait.Width/2-22,portrait.Height/2-22,45,45);
                     UIGraphics::Get().DrawButton(portrait,"cpanel/People/PeopleTemplate.bmp",ButtonState::Normal,frame);
-                    const float scale=std::min({1.f,41.f/icon->Width,41.f/icon->Height});
+                    // Opaque catalog thumbnails need clearance at the rounded corners.
+                    const float extent=avatar ? 41.f : 37.f;
+                    const float scale=std::min({1.f,extent/icon->Width,extent/icon->Height});
                     const int w=std::max(1,int(icon->Width*scale)),h=std::max(1,int(icon->Height*scale));
                     portrait.BlitScaled(icon->Px.data(),icon->Width,icon->Height,Rect(frame.X+(45-w)/2,frame.Y+(45-h)/2,w,h),true);
                     illustration=&portrait;

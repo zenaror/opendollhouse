@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include "simantics/engine/VMRoutingFrame.h"
+#include "simantics/engine/VMTS1WaterSupport.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/engine/Routing/VMRectRouter.h"
@@ -70,9 +71,7 @@ int VMRoutingFrame::TS1GaitModelState() {
 }
 
 bool VMRoutingFrame::InPool() {
-    auto& ri = VM()->Context->RoomInfo;
-    auto room = VM()->Context->GetRoomAt(Caller->Position());
-    return room < ri.size() && ri[room].Room.IsPool;
+    return IsPoolForLocomotion(*VM()->Context, Caller->Position());
 }
 
 void VMRoutingFrame::Init() {
@@ -1744,6 +1743,20 @@ bool VMRoutingFrame::RequestTS1Passage(VMAvatar& blocker, int heading) {
 }
 
 namespace {
+bool IsNearbyTS1PassageObstacle(VMAvatar& candidate, const VMAvatar& requester) {
+    if (&candidate == &requester || candidate.Dead || candidate.Container ||
+        !candidate.TS1NumericFootprintKnown) return false;
+    const auto origin = requester.Position();
+    const auto position = candidate.Position();
+    const int dx = int(position.x) - origin.x, dy = int(position.y) - origin.y;
+    if (position.Level != origin.Level || std::abs(dx) > 48 || std::abs(dy) > 48 ||
+        dx * dx + dy * dy > 48 * 48) return false;
+    // The DVD applies the person-obstacle predicate across room boundaries.
+    const auto flags = uint16_t(candidate.GetValue(VMStackObjectVariable::Flags));
+    const bool walkable = (flags & 4) ? !(flags & 2) : bool(flags & 16);
+    return !walkable || candidate.GetValue(VMStackObjectVariable::RoutePenalty) != 0;
+}
+
 VMAvatar* FirstTS1PassageBlocker(const std::vector<st::Point>& path,
                                 const std::vector<VMAvatar*>& candidates) {
     // DVD 45bd9a walks the path first, using candidate order for ties.
@@ -1768,19 +1781,10 @@ VMAvatar* FirstTS1PassageBlocker(const std::vector<st::Point>& path,
 
 bool VMRoutingFrame::TryTS1InitialPassage() {
     auto& avatar = *static_cast<VMAvatar*>(Caller);
-    const auto origin = avatar.Position();
     std::vector<VMAvatar*> candidates;
     for (auto* entity : VM()->TS1ObjectManagerOrder) {
         auto* candidate = dynamic_cast<VMAvatar*>(entity);
-        if (!candidate || candidate == &avatar || candidate->Dead || candidate->Container ||
-            !candidate->TS1NumericFootprintKnown) continue;
-        const auto position = candidate->Position();
-        const int dx = int(position.x) - origin.x, dy = int(position.y) - origin.y;
-        if (position.Level != origin.Level || std::abs(dx) > 48 || std::abs(dy) > 48 ||
-            dx * dx + dy * dy > 48 * 48) continue;
-        const auto flags = uint16_t(candidate->GetValue(VMStackObjectVariable::Flags));
-        const bool walkable = (flags & 4) ? !(flags & 2) : bool(flags & 16);
-        if (!walkable || candidate->GetValue(VMStackObjectVariable::RoutePenalty))
+        if (candidate && IsNearbyTS1PassageObstacle(*candidate, avatar))
             candidates.push_back(candidate);
     }
     if (candidates.empty()) return false;
@@ -1811,20 +1815,12 @@ bool VMRoutingFrame::TryTS1Passage() {
     auto* avatar = static_cast<VMAvatar*>(Caller);
     if (!avatar->GetFlag(VMEntityFlags::CanWalk) ||
         avatar->GetPersonData(VMPersonDataVariable::Posture) != 0) return false;
-    auto* context = VM()->Context;
-    const auto origin = avatar->Position();
-    const auto room = context->GetEnvironmentRoomAt(origin);
     // DVD45bb94 looks for a person blocking an initial or stalled route.
     // Ask only when omitting that person makes a path possible.
     const auto people = VM()->TS1ObjectManagerOrder;
     for (auto* entity : people) {
         auto* blocker = dynamic_cast<VMAvatar*>(entity);
-        if (!blocker || blocker == avatar || blocker->Dead || blocker->Container) continue;
-        const auto position = blocker->Position();
-        const int dx = int(position.x) - origin.x, dy = int(position.y) - origin.y;
-        if (position.Level != origin.Level || std::abs(dx) > 48 || std::abs(dy) > 48 ||
-            dx*dx + dy*dy > 48*48 || context->GetEnvironmentRoomAt(position) != room ||
-            !CanShooAvatar(blocker)) continue;
+        if (!blocker || !IsNearbyTS1PassageObstacle(*blocker, *avatar) || !CanShooAvatar(blocker)) continue;
         const int heading = PlanTS1MoveAside(*blocker);
         if (heading >= 0 && RequestTS1Passage(*blocker, heading))
             return true;
@@ -2022,9 +2018,15 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
             // A fresh route to an object's slot can start after the pickup
             // clip has finished. The item stays in the physical hand;
             // adoption still requires idle foreground and carry channels.
-            const bool carryingRoute = standingRoute && hardStart && ActionTree && Slot && Target
-                && Thread->ActiveQueueBlock >= 0 && carrying;
-            if (avatar->IsPet() || idleRoute || carryingRoute) {
+            const bool actionRoute = standingRoute && hardStart && ActionTree && Slot && Target
+                && Thread->ActiveQueueBlock >= 0;
+            const bool carryingRoute = actionRoute && carrying;
+            // A restored action can finish its classic animation before
+            // requesting a fresh relative route. Its drained controller can
+            // then use the same start and turn transitions as a new action.
+            const bool relativeRoute = actionRoute && IsOutermostRoute()
+                && Slot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition;
+            if (avatar->IsPet() || idleRoute || carryingRoute || relativeRoute) {
                 avatar->AdoptTS1AnimationControllerWhenIdle(true);
             }
         }

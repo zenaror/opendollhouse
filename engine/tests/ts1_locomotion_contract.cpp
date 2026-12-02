@@ -90,6 +90,32 @@ struct Fixture {
     void step() { Route.Tick(); ++Context.Clock->Ticks; }
 };
 int main() { try {
+    Fixture water;
+    auto& waterArch = *water.Context.Architecture();
+    const auto cell = waterArch.GetOffset(1,1);
+    water.Context.RoomInfo[0].Room.IsPool = true;
+    waterArch.Floors[0][cell].Pattern = 65534;
+    check(!water.Route.InPool(),"pond rendering does not choose swimming");
+    waterArch.TS1PoolTiles.assign(64,0);
+    check(!water.Route.InPool(),"pond tile with no logical pool uses dry locomotion");
+    waterArch.TS1PoolTiles[cell] = 1;
+    check(water.Route.InPool(),"logical pool still chooses swimming under a water overlay");
+    water.Actor->Position(LotTilePos(24,24,2));
+    check(!water.Route.InPool(),"floor above pool uses dry locomotion");
+    water.Actor->Position(LotTilePos(-16,24,1));
+    check(!water.Route.InPool(),"no pool outside the lot");
+    water.Actor->Position(LotTilePos(24,24,1));
+    waterArch.TS1PoolTiles.clear();
+    waterArch.Floors[0][cell].Pattern = UINT16_MAX;
+    check(water.Route.InPool(),"legacy floor-only swimming pool chooses swimming");
+    FSO::LotView::Model::FloorTile edited;
+    edited.Pattern = 0;
+    check(waterArch.SetFloor(1,1,1,edited,true,true) && !water.Route.InPool(),
+        "clearing a pool tile restores dry locomotion");
+    edited.Pattern = UINT16_MAX;
+    check(waterArch.SetFloor(1,1,1,edited,true) && water.Route.InPool(),
+        "new pool construction enables swimming");
+
     check(near(TS1TargetMotionRate(0,9,0),1.4f),"ordinary walking rate comes from model factor");
     check(near(TS1TargetMotionRate(1,9,0),2.8f),"human running state selects source hurry factor");
     check(near(TS1TargetMotionRate(1,10,0),1.4f),"state10 does not use state9 hurry factor");
@@ -279,5 +305,33 @@ int main() { try {
     Fixture legacyTurn;legacyTurn.Route.TS1SourceModelRouting=false;
     check(!legacyTurn.Route.Turn(0.75*(M_PI/4.0)),
         "pre16 source-clock route retains its inherited turn selection");
+
+    enum class RestoredRoute { Ready, Foreground, PendingEvent, Resuming };
+    for (auto state : {RestoredRoute::Ready, RestoredRoute::Foreground, RestoredRoute::PendingEvent, RestoredRoute::Resuming}) {
+        Fixture restored;
+        auto& actor = *restored.Actor;
+        auto& route = restored.Route;
+        VMGameObject target(&restored.Object, nullptr);
+        actor.TS1AnimationController.OriginalLifecycle = false;
+        actor.TS1AnimationController.OriginalLocomotion = false;
+        if (state != RestoredRoute::Foreground) actor.Animations.clear();
+        if (state == RestoredRoute::PendingEvent) actor.TS1AnimationController.Events.push_back(128);
+        actor.Thread->TS1RouteDefaultsKnown = true;
+        actor.Thread->TS1RouteDefaultsCount = state == RestoredRoute::Resuming ? 1 : 0;
+        actor.Thread->ActiveQueueBlock = 0;
+        route.TS1SharedModelRouting = true;
+        route.ActionTree = true;
+        route.Target = &target;
+        route.TargetDirection = actor.RadianDirection();
+        route.OwnedSlot = std::make_unique<SLOTItem>();
+        route.Slot = route.OwnedSlot.get();
+        route.Slot->RoutingPolicy = SLOTRoutingPolicy::TS1RelativePosition;
+        route.BeginWalk();
+        check(actor.UsesTS1OriginalLocomotion() == (state == RestoredRoute::Ready),
+            "new relative routes promote only restored actors with drained animation and route state");
+        if (state == RestoredRoute::PendingEvent)
+            check(actor.TS1AnimationController.Events == std::vector<int32_t>{128},
+                "routing must preserve a pending classic animation event");
+    }
     std::cout << "TS1 locomotion contract: " << checks << " PASS\n"; return 0;
 } catch(const std::exception& e) { std::cerr << e.what() << '\n';return 1; } }

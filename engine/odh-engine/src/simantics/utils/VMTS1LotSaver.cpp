@@ -16,6 +16,7 @@
 #include "simantics/utils/VMTS1HierarchyPersistence.h"
 #include "simantics/utils/VMTS1BudgetPersistence.h"
 #include "simantics/utils/VMTS1ActionIcon.h"
+#include "simantics/utils/VMTS1BehaviorVersion.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
@@ -80,34 +81,6 @@ uint32_t LE32(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) 
 uint16_t LE16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 
 std::string Pad2(int v) { char b[8]; snprintf(b, sizeof b, "%02d", v); return b; }
-
-// DVD 402741: the entry point's flags occupy the upper word before
-// adding the flags of every distinct reachable tree, including the root.
-uint32_t ClassicBehaviorVersion(const FSO::Content::GameObject& object,
-                                const FSO::Content::GameGlobal* globals, uint16_t root) {
-    const auto findTree = [&](uint16_t id) -> const BHAV* {
-        if (id < 4096) return globals && globals->Resource ? globals->Resource->Get<BHAV>(id) : nullptr;
-        if (id < 8192) return object.Resource->Get<BHAV>(id);
-        return object.Resource->SemiGlobal ? object.Resource->SemiGlobal->Get<BHAV>(id) : nullptr;
-    };
-    if (root < 256) return 0;
-    const auto* rootTree = findTree(root);
-    if (!rootTree) return 0;
-    uint32_t version = uint32_t(rootTree->Flags) << 16;
-    std::set<uint16_t> visited{root};
-    std::vector<const BHAV*> pending{rootTree};
-    while (!pending.empty()) {
-        const auto* tree = pending.back();
-        pending.pop_back();
-        version += tree->Flags;
-        for (const auto& instruction : tree->Instructions) {
-            const uint16_t id = instruction.Opcode & 0x7fff;
-            if (id < 256 || !visited.insert(id).second) continue;
-            if (const auto* child = findTree(id)) pending.push_back(child);
-        }
-    }
-    return version;
-}
 
 // DVD 591e31 writes a null instance as an empty string. An unsupported
 // native clip instead leaves the previous classic snapshot available.
@@ -174,13 +147,8 @@ struct OBJTRaw {
 
         void UpdateBehaviorVersion(const FSO::Content::GameObject& object,
                                    const FSO::Content::GameGlobal* globals) {
-            uint16_t init = object.OBJ->BHAV_Init, main = object.OBJ->BHAV_MainID;
-            if (const auto* functions = object.Resource->Get<OBJf>(object.OBJ->ChunkID)) {
-                init = !functions->functions.empty() ? functions->functions[0].ActionFunction : 0;
-                main = functions->functions.size() > 1 ? functions->functions[1].ActionFunction : 0;
-            }
-            const auto initVersion = ClassicBehaviorVersion(object, globals, init);
-            const auto mainVersion = ClassicBehaviorVersion(object, globals, main);
+            const auto [initVersion, mainVersion] =
+                FSO::SimAntics::Utils::ClassicEntryVersions(object, globals);
             Unknown1a = uint16_t(initVersion);
             InitTreeVersion = uint16_t(initVersion >> 16);
             Unknown2a = uint16_t(mainVersion);
@@ -836,8 +804,10 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         const auto* objd = object->OBJ;
         const auto guid = objd->GUID;
         if (auto* e = objt.ByGUID(guid)) {
-            // Older native rows wrote the root flags but left both sums zero.
-            if (VM->TS1 && object->Resource && !e->Unknown1a && !e->Unknown2a &&
+            // Report the installed actor definitions to the DVD after resaving.
+            // Older native rows also left both version sums zero.
+            if (VM->TS1 && object->Resource &&
+                (objd->ObjectType == OBJDType::Person || (!e->Unknown1a && !e->Unknown2a)) &&
                 checkedBehaviorVersions.insert(guid).second)
                 e->UpdateBehaviorVersion(*object, VM->Context->Globals);
             return e->TypeID;
@@ -858,7 +828,8 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                 if (auto* tree = object->Resource->Get<BHAV>(objd->BHAV_MainID)) en.MainTreeVersion = tree->Flags;
             }
         }
-        if (VM->TS1 && object->Resource && (!found || (!en.Unknown1a && !en.Unknown2a))) {
+        if (VM->TS1 && object->Resource &&
+            (objd->ObjectType == OBJDType::Person || !found || (!en.Unknown1a && !en.Unknown2a))) {
             en.Raw.clear();
             en.UpdateBehaviorVersion(*object, VM->Context->Globals);
             checkedBehaviorVersions.insert(guid);
@@ -1294,6 +1265,8 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                     if (i <= active && i == active) p.ActiveInteraction = conv(q[(size_t)i]);
                     else if (i > active) p.InteractionQueue.push_back(conv(q[(size_t)i]));
                 }
+                if (!p.ActiveInteraction.IsValid())
+                    p.ActiveInteraction = e->Thread->TS1RetainedCurrentInteraction;
                 if (p.ActiveInteraction.IsValid())
                     p.ActiveInteraction.Icon=e->Thread->TS1FlaggedUseTarget ? e->Thread->TS1FlaggedUseTarget->ObjectID : 0;
             }

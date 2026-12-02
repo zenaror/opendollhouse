@@ -4,8 +4,10 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // FSO.LotView.World2D (World/World2D.cs)
+#include "world/utils/ArchitectureProjection.h"
 #include "world/World2D.h"
 #include "world/WorldState.h"
+#include "common/TS1/TS1TerrainLighting.h"
 #include "world/model/Blueprint.h"
 #include "world/utils/_2DWorldBatch.h"
 #include "content/ContentManager.h"
@@ -78,7 +80,8 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
     const auto& bounds = state.ThumbnailGroundBounds;
     FrameView = {{uint64_t(state.DrawOOB) | (uint64_t(state.RenderingThumbnail) << 1) |
         (uint64_t(state.SimpleTerrain) << 2) | (uint64_t(state.DrawRoofs) << 3) |
-        (uint64_t(state.DynamicCutaway) << 4), uint64_t(bounds.X), uint64_t(bounds.Y),
+        (uint64_t(state.DynamicCutaway) << 4) | (uint64_t(state.OriginalSpriteAntialiasing) << 5),
+        uint64_t(bounds.X), uint64_t(bounds.Y),
         uint64_t(bounds.Width), uint64_t(bounds.Height), uint64_t(state.Zoom()), uint64_t(state.Rotation()),
         uint64_t(state.Level()), uint64_t(state.BuildMode()), bits(state.PreciseZoom()),
         bits(state.WorldSpace.WorldPxWidth), bits(state.WorldSpace.WorldPxHeight),
@@ -97,7 +100,7 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
             view.Object = obj; view.ObjectID = obj->ObjectID; view.Identity = obj->ID;
             view.Resolved = obj->renderInfo.Composited;
             const auto position = obj->DrawPosition();
-            bool eligible = obj->Visible && !obj->CutawayHidden() && obj->Level <= state.Level() &&
+            bool eligible = obj->VisibleForRendering() && !obj->CutawayHidden() && obj->Level <= state.Level() &&
                 (state.DrawOOB || !(position.X < -2043 && position.Y < -2043));
             if (state.RenderingThumbnail && bounds.Width > 0)
                 eligible &= position.X >= bounds.Left() && position.X < bounds.Right() &&
@@ -270,7 +273,10 @@ void World2D::PreDraw(WorldState& state) {
      */
 
     auto redrawStaticObjects = false;
-    auto redrawFloor = false;
+    const auto terrainSelection = Blueprint->Terrain && !state.RenderingThumbnail
+        ? Blueprint->Terrain->BuildSelectionRevision() : 0;
+    auto redrawFloor = terrainSelection != LastTerrainSelectionRevision;
+    LastTerrainSelectionRevision = terrainSelection;
     auto redrawWall = false;
 
     auto recacheWalls = false;
@@ -385,7 +391,11 @@ void World2D::PreDraw(WorldState& state) {
         if (!CutDirtyRect(state, cutRect)) redrawWall = true;
         if (getenv("WORLD_DAMAGE")) printf("cut change: rect %d,%d %dx%d full %d\n", cutRect.X, cutRect.Y, cutRect.Width, cutRect.Height, (int)redrawWall);
     }
-    if (redrawWall || cutChanged) { LastCut = Blueprint->Cutaway; LastCutLevel = state.Level(); }
+    if (redrawWall || cutChanged) {
+        LastCut = Blueprint->Cutaway;
+        LastCutLevel = state.Level();
+        LastDynamicCutaway = state.DynamicCutaway;
+    }
     // FSO_CPP: World3D drew the roof every frame when State.DrawRoofs; here it lives in the cached wall layer.
     if (state.DrawRoofs != LastDrawRoofs) { LastDrawRoofs = state.DrawRoofs; redrawWall = true; }
 
@@ -466,6 +476,12 @@ void World2D::PreDraw(WorldState& state) {
     RenderShadows = renderShadows;
     ShadowRevision = Blueprint->ObjectShadowRevision;
     const int terrainPeriod = Blueprint->Terrain ? state.TerrainPeriod : -1;
+    const bool trackReceivers = renderShadows && terrainPeriod >= 0 &&
+        Blueprint->Terrain->HasOriginalDetailSource(Blueprint->Width);
+    if (trackReceivers && !TrackTerrainShadowReceivers) redrawFloor = true;
+    if (!trackReceivers && !StaticFloor.Buffer.TerrainShadowReceivers.empty())
+        std::vector<uint16_t>().swap(StaticFloor.Buffer.TerrainShadowReceivers);
+    TrackTerrainShadowReceivers = trackReceivers;
     const int terrainDetail = terrainPeriod >= 0 ? (state.SimpleTerrain ? 0 : state.TerrainDetail) : -1;
     redrawFloor |= terrainPeriod != RenderTerrainPeriod || terrainDetail != RenderTerrainDetail;
     RenderTerrainPeriod = terrainPeriod;
@@ -646,7 +662,8 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
     auto& cut = Blueprint->Cutaway;
     const int width = Blueprint->Width, height = Blueprint->Height;
     const int level = state.Level();
-    if (LastCut.size() != cut.size() || LastCutLevel != level || width <= 0 || height <= 0 ||
+    if (LastCut.size() != cut.size() || LastCutLevel != level || LastDynamicCutaway != state.DynamicCutaway ||
+        width <= 0 || height <= 0 ||
         cut.size() != size_t(width) * height || level < 1 || Blueprint->Walls == nullptr ||
         Blueprint->WallsAt == nullptr || size_t(level) > Blueprint->Walls->size() ||
         size_t(level) > Blueprint->WallsAt->size()) return false;
@@ -661,10 +678,10 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
     }
     if (maxTileX < 0) return true;
 
-    const auto changedNear = [&](int x, int y) {
-        if (x < minTileX - 1 || x > maxTileX + 1 || y < minTileY - 1 || y > maxTileY + 1) return false;
-        for (int dy = std::max(0, y - 1); dy <= std::min(height - 1, y + 1); dy++)
-            for (int dx = std::max(0, x - 1); dx <= std::min(width - 1, x + 1); dx++) {
+    const auto changedNear = [&](int x, int y, int radius = 1) {
+        if (x < minTileX - radius || x > maxTileX + radius || y < minTileY - radius || y > maxTileY + radius) return false;
+        for (int dy = std::max(0, y - radius); dy <= std::min(height - 1, y + radius); dy++)
+            for (int dx = std::max(0, x - radius); dx <= std::min(width - 1, x + radius); dx++) {
                 const size_t offset = size_t(dy) * width + dx;
                 if (cut[offset] != LastCut[offset]) return true;
             }
@@ -685,16 +702,21 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
     const auto includeJunction = [&](int x, int y) {
         if (x >= width || y >= height) return;
         const float floor = story + Blueprint->GetAltitude(x, y);
-        const auto upper = projection.GetScreenFromTile(st::Vector3(x - 0.5f, y - 0.5f, floor + 2.95f));
-        const auto lower = projection.GetScreenFromTile(st::Vector3(x - 0.5f, y - 0.5f, floor + 0.3f));
-        const float spriteTop = projection.CadgeBaseLine - projection.TilePxHeightHalf + 1;
+        const auto upper = Utils::ArchitecturePixelOrigin(state, st::Vector3(x - 0.5f, y - 0.5f, floor + 2.95f));
+        const auto lower = Utils::ArchitecturePixelOrigin(state, st::Vector3(x - 0.5f, y - 0.5f, floor + 0.3f));
+        // Medium junctions start one row above the shared wall offset.
+        const float spriteTop = projection.CadgeBaseLine - projection.TilePxHeightHalf +
+            (state.Zoom() == WorldZoom::Medium ? 0 : 1);
         include(upper.X, upper.Y + spriteTop, lower.X + projection.CadgeWidth,
                 lower.Y + spriteTop + projection.TilePxHeight);
     };
     for (const int offset : (*Blueprint->WallsAt)[size_t(level - 1)]) {
         if (offset < 0 || size_t(offset) >= cut.size()) continue;
         const int x = offset % width, y = offset / width;
-        const bool changesCut = changedNear(x, y);
+        const auto segments = Blueprint->GetWall(x, y, level).Segments;
+        const bool diagonal = segments == WallSegments::VerticalDiag || segments == WallSegments::HorizontalDiag;
+        // Vertical faces can read selection two tiles from the wall's tile.
+        const bool changesCut = changedNear(x, y, diagonal && state.DynamicCutaway ? 2 : 1);
         // WallComponent::RotateCuts can read the east/south tile instead of its own.
         if (changesCut || (readsEast && changedNear(x + 1, y)) || (readsSouth && changedNear(x, y + 1))) {
             const float floor = story + Blueprint->GetAltitude(x, y);
@@ -702,11 +724,10 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
             // The body's sprite stays inside the cadge vertically. The end
             // cap can extend slightly past the horizontal cadge boundaries.
             const float capMargin = projection.TilePxWidth / 8;
-            include(anchor.X - capMargin, anchor.Y,
+            include(anchor.X - capMargin - 1.f, anchor.Y,
                     anchor.X + projection.CadgeWidth + capMargin, anchor.Y + projection.CadgeHeight);
         }
         if (changesCut) {
-            const auto segments = Blueprint->GetWall(x, y, level).Segments;
             if (segments == WallSegments::VerticalDiag) {
                 includeJunction(x, y);
                 includeJunction(x + 1, y + 1);
@@ -788,6 +809,9 @@ void World2D::RenderLayer(int layer, WorldState& state, const st::Rectangle* cli
         if (layer == OBJECTS) StaticBounds.clear();
         fb.Resize(bw, bh);
         if (fb.Room.size() != fb.Color.size()) fb.EnableRoom(true);
+        if (layer == FLOOR && TrackTerrainShadowReceivers &&
+            fb.TerrainShadowReceivers.size() != fb.Color.size())
+            fb.TerrainShadowReceivers.assign(fb.Color.size(), 0);
         fb.Clear(0);
         fb.ResetClip();
         buf.Valid = true;
@@ -871,6 +895,9 @@ void World2D::ShiftBuffer(Framebuffer& fb, int32_t sx, int32_t sy) {
         std::memmove(&fb.Color[(size_t)dy * W + dstX], &fb.Color[(size_t)syRow * W + srcX], (size_t)n * sizeof(uint32_t));
         std::memmove(&fb.Depth[(size_t)dy * W + dstX], &fb.Depth[(size_t)syRow * W + srcX], (size_t)n * sizeof(float));
         if (!fb.Room.empty()) std::memmove(&fb.Room[(size_t)dy * W + dstX], &fb.Room[(size_t)syRow * W + srcX], (size_t)n * sizeof(uint16_t));
+        if (!fb.TerrainShadowReceivers.empty())
+            std::memmove(&fb.TerrainShadowReceivers[(size_t)dy * W + dstX],
+                         &fb.TerrainShadowReceivers[(size_t)syRow * W + srcX], (size_t)n * sizeof(uint16_t));
         if (!fb.Prelit.empty() && !fb.PrelitAll) {
             // Traverse like memmove when rows also overlap horizontally.
             for (int j = 0; j < n; ++j) {
@@ -972,10 +999,14 @@ bool World2D::PrepareObjectShadowMasks(int zoom) {
 void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
     if (!RenderShadows || !ShadowMasks || !VisualLight) return;
     using FSO::Common::TS1::PresentVisual565;
+    using FSO::Common::TS1::GroundShadowCoordinate;
+    using FSO::Common::TS1::GroundShadowReceiverLimit;
     using FSO::Common::TS1::RotateObjectShadowPattern;
     using FSO::Common::TS1::VisualLighting;
     const auto& tile = state.Zoom() == WorldZoom::Near ? FloorComponent::FLOORDEST_NEAR :
         state.Zoom() == WorldZoom::Medium ? FloorComponent::FLOORDEST_MED : FloorComponent::FLOORDEST_FAR;
+    // The shadow mask starts half a tile left of the projected tile center.
+    const int shadowOffsetX = Utils::FloorFrameX(state.WorldSpace, 0);
     // DVD receivers use a row table in 16-bit depth space. Convert its
     // ordinary floor offset to the camera's world-depth units. The offset
     // keeps rasterized floor samples on the receiver side of the comparison.
@@ -987,22 +1018,38 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
     const auto rotation = state.Rotation();
     const bool backX = rotation == WorldRotation::BottomLeft || rotation == WorldRotation::BottomRight;
     const bool backY = rotation == WorldRotation::TopRight || rotation == WorldRotation::BottomRight;
+    // Partial replay draws the same terrain and floor geometry as the
+    // retained layer, so it can read the same receiver coordinates.
+    const auto& terrainReceivers = StaticFloor.Buffer.TerrainShadowReceivers;
 
     for (const auto& caster : Blueprint->ObjectShadows) {
         if (caster.Story != state.Level() || caster.X < 0 || caster.X + 1 >= Blueprint->Width ||
             caster.Y < 0 || caster.Y + 1 >= Blueprint->Height) continue;
-        const float corner = Blueprint->GetAltPoint(caster.X, caster.Y);
-        // The floor-sized masks assume a level receiver.
-        if (corner != Blueprint->GetAltPoint(caster.X + 1, caster.Y) ||
-            corner != Blueprint->GetAltPoint(caster.X, caster.Y + 1) ||
-            corner != Blueprint->GetAltPoint(caster.X + 1, caster.Y + 1)) continue;
         const int sample = VisualLight->Sample(caster.X, caster.Y, 8, 8, caster.Story,
             Blueprint->LightingSegments(caster.X, caster.Y, caster.Story)) - VisualLighting::FirstKey;
         if (sample < 0 || size_t(sample) >= VisualLight->Intensities.size()) continue;
         const int bias = 255 + caster.Brightness - VisualLight->Intensities[size_t(sample)];
-        const float height = (caster.Story - 1) * 2.95f + Blueprint->GetAltitude(caster.X, caster.Y);
-        const auto projected = state.WorldSpace.GetScreenFromTile(st::Vector3(caster.X, caster.Y, height));
-        const int left = int(projected.X + tile.X) - int(Origin.X);
+        const float storyHeight = (caster.Story - 1) * 2.95f;
+        float screenHeight = storyHeight + Blueprint->GetAltitude(caster.X, caster.Y);
+        float depthHeight = screenHeight;
+        uint16_t casterGround = 0;
+        if (Blueprint->Terrain && Blueprint->TerrainFactor > 0) {
+            const auto corners = Blueprint->Terrain->OriginalHeightQuad(caster.X, caster.Y);
+            const float heightUnit = 10.0f * Blueprint->TerrainFactor;
+            // The DVD projects the tile center on its unrotated terrain diagonal
+            // and takes the receiver depth baseline from the camera-back corner.
+            const int center = FSO::Common::TS1::TerrainCenterHeight(corners);
+            const auto rotated = FSO::Common::TS1::TerrainRotateCorners(corners, int(rotation));
+            screenHeight = storyHeight + center * heightUnit;
+            depthHeight = storyHeight + rotated[1] * heightUnit;
+            if (!terrainReceivers.empty() && caster.Story == 1) {
+                const auto cell = FSO::Common::TS1::TerrainCameraTileForWorld(
+                    {caster.X, caster.Y}, Blueprint->Width, int(rotation));
+                casterGround = GroundShadowCoordinate(cell[0] + cell[1], rotated[1]);
+            }
+        }
+        const auto projected = state.WorldSpace.GetScreenFromTile(st::Vector3(caster.X, caster.Y, screenHeight));
+        const int left = int(projected.X + shadowOffsetX) - int(Origin.X);
         const int top = int(projected.Y + tile.Y) - int(Origin.Y);
         const int x0 = std::max(left, rect.X), y0 = std::max(top, rect.Y);
         const int x1 = std::min(left + tile.Width, rect.Right()), y1 = std::min(top + tile.Height, rect.Bottom());
@@ -1010,17 +1057,20 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
         const auto* mask = ShadowMasks->Get(RotateObjectShadowPattern(caster.Pattern, unsigned(state.Rotation())));
         if (!mask || mask->size() != size_t(tile.Width) * tile.Height) continue;
         const auto backCorner = WorldSpace::GetWorldFromTile(
-            st::Vector3(caster.X + backX, caster.Y + backY, height));
+            st::Vector3(caster.X + backX, caster.Y + backY, depthHeight));
         const float depthStart = state.Camera()->Depth(backCorner) - receiverMargin;
         for (int y = y0; y < y1; ++y) {
             const float receiverDepth = depthStart + (y - top + 0.5f) * rowStep;
+            const int terrainLimit = casterGround ? GroundShadowReceiverLimit(casterGround, tile.Height, y - top) : 0;
             for (int x = x0; x < x1; ++x) {
                 const uint8_t shade = (*mask)[size_t(y - top) * tile.Width + x - left];
                 const int light = shade + bias;
                 const size_t pos = size_t(y) * Composite.Width + x;
                 if (shade == 255 || light >= 248) continue;
                 const float surfaceDepth = Composite.Depth[pos];
-                if (!std::isfinite(surfaceDepth) || surfaceDepth < receiverDepth) continue;
+                if (!std::isfinite(surfaceDepth)) continue;
+                const uint16_t terrain = casterGround ? terrainReceivers[pos] : 0;
+                if (terrain ? terrain > terrainLimit : surfaceDepth < receiverDepth) continue;
                 const uint32_t rgb = Composite.Color[pos];
                 Composite.Color[pos] = PresentVisual565(st::Color(rgb & 255, (rgb >> 8) & 255,
                     (rgb >> 16) & 255, rgb >> 24), uint8_t(std::max(0, light) >> 3)).PackedValue();

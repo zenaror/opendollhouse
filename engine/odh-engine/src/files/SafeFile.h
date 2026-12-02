@@ -54,12 +54,16 @@ public:
     static bool IffComplete(const std::vector<uint8_t>& data, const char* requiredType = nullptr);
     using Validator = std::function<bool(const std::vector<uint8_t>&)>;
     static Validator IffValidator(const char* requiredType = nullptr);
+    /// Requires a complete IFF and the core house chunk headers used by the lot loader.
+    static Validator HouseIffValidator();
 
     enum class Result { Ok, Restored, Missing, Damaged };
     /// Makes sure `path` is a complete file: kept when it validates (leftover .new/.tmp/.bak removed); otherwise the
     /// newest complete <path>.new / <path>.tmp / <path>.bak is put in its place (a damaged <path> is kept as
-    /// <path>.damaged). Missing / Damaged: nothing usable (nothing is deleted then). log gets one line per action.
+    /// an unused .damaged name). Missing / Damaged: recovery did not succeed. log gets one line per action.
     static Result Recover(const std::string& path, const Validator& valid, std::string* log = nullptr);
+    /// Finds a free name for a file or directory being set aside, or returns empty on failure.
+    static std::string UnusedDamageBackup(const std::string& path);
     /// Recover() for every IFF in `dir` that has a .new / .tmp / .bak leftover (one directory listing). Returns the
     /// number of files restored.
     static int RecoverDir(const std::string& dir, std::string* log = nullptr);

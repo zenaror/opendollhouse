@@ -443,6 +443,7 @@ void FrontEnd::BeginLotPick(int mapId, const std::string& title, std::function<v
 }
 
 bool FrontEnd::Picking() const { return _Nhood && _Nhood->Picking(); }
+bool FrontEnd::PickerHasAmbience() const { return _Nhood && _Nhood->PickerHasAmbience(); }
 
 void FrontEnd::PickFrame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom) {
     _DrawnFrame = {};

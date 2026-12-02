@@ -461,6 +461,7 @@ public:
 
 class OBJT : public IffChunk {
 public:
+    int32_t Version = 0;
     std::vector<OBJTEntry> Entries;
 };
 

@@ -2,8 +2,12 @@
 #include "world/utils/TriangleRaster.h"
 #include "world/model/Blueprint.h"
 #include "world/WorldState.h"
+#include "world/utils/_2DWorldBatch.h"
+#include "world/components/ObjectComponent.h"
 #include "common/TS1/TS1TerrainLighting.h"
+#include "common/TS1/TS1ObjectShadowMask.h"
 #include "common/TS1/TS1TerrainBlades.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -117,10 +121,24 @@ static void OcclusionAndLight() {
     const auto hit=Pixel(fb,8,100), blocked=Pixel(fb,9,100);
     fb.Room[hit]=Framebuffer::OUTSIDE_LIGHT_ROOM; fb.MarkPrelit(hit);
     fb.Color[blocked]=0x44332211; fb.Depth[blocked]=-5; fb.Room[blocked]=42;
-    DrawOriginalTerrainQuad(fb,corners,flat,100,1,p,0.25f,nullptr);
+    fb.TerrainShadowReceivers.assign(fb.Color.size(), 0);
+    const auto receiver = GroundShadowCoordinate(58,20);
+    DrawOriginalTerrainQuad(fb,corners,flat,100,1,p,0.25f,nullptr,nullptr,nullptr,{},receiver);
     Check(fb.Color[hit]==0xff396d6bu && fb.Room[hit]==65535 && !fb.IsPrelit(hit),"opaque source RGB565 passes through deferred light");
     Check(fb.Depth[hit]==2.25f+8.5f*0.125f+100.5f*0.0625f,"native depth plane with pixel-center bias");
     Check(fb.Color[blocked]==0x44332211 && fb.Room[blocked]==42 && fb.Depth[blocked]==-5,"nearer existing scene surface survives");
+    Check(fb.TerrainShadowReceivers[hit]==receiver && fb.TerrainShadowReceivers[blocked]==0,
+          "only visible terrain writes its shadow receiver coordinate");
+    const auto nextTile = GroundShadowCoordinate(59,20);
+    Check(GroundShadowReceiverLimit(receiver,32,0)>=receiver,
+          "the first row compares against the caster's tile depth");
+    Check(GroundShadowReceiverLimit(receiver,32,12)<nextTile &&
+          GroundShadowReceiverLimit(receiver,32,13)>=nextTile,
+          "adjacent ground first receives at medium zoom row thirteen as in DVD");
+    Check(GroundShadowReceiverLimit(receiver,32,20)<GroundShadowCoordinate(60,30),
+          "a higher surface two tiles forward keeps cutting off shadow");
+    fb.ClearRect(8,100,9,101,0);
+    Check(fb.TerrainShadowReceivers[hit]==0,"clearing cached terrain removes stale receiver coordinates");
     fb.MarkPrelit(hit); fb.ResolvePrelit=true; fb.Color[hit]=0;
     DrawOriginalTerrainQuad(fb,corners,flat,100,1,p,0.25f,nullptr);
     Check(fb.Color[hit]==0xff396d6bu && fb.IsPrelit(hit),"replay mask stays intact and RGB remains fully lit");
@@ -175,7 +193,88 @@ static void FloorAltitudeMatchesSourceStrips() {
     }
 }
 
+static void ObjectAltitudeFollowsTerrainEdits() {
+    Model::Blueprint blueprint(4,4);
+    blueprint.Terrain = std::make_unique<Components::TerrainComponent>(st::Rectangle(0,0,4,4));
+    auto& terrain = *blueprint.Terrain;
+    std::vector<uint8_t> source(16*4,20);
+    const std::vector<uint8_t> grass(16,0);
+    std::vector<int16_t> heights(16,200);
+    std::vector<float> live(16,200*blueprint.TerrainFactor);
+    blueprint.Altitude = &heights;
+    terrain.SetOriginalSource(source,grass,4);
+    Components::ObjectComponent object(nullptr);
+    object.AltitudeSource = &blueprint;
+    object.Position = st::Vector3(2,2,0);
+    const auto checkHeight = [&](float units, const char* description) {
+        Check(std::abs(object.DrawPosition().Z - units*blueprint.TerrainFactor) < 0.001f, description);
+    };
+    checkHeight(200,"fall back to the live interpolation before original terrain is bound");
+    Check(!terrain.OriginalFloorHeightAt(2,2,0,blueprint), "floor falls back before original terrain is bound");
+    terrain.SetHeights(live,4);
+    checkHeight(200,"centered object on flat authored ground");
+    for (int rotation = 0; rotation < 4; ++rotation)
+        Check(terrain.OriginalFloorHeightAt(2,2,rotation,blueprint) == 20, "flat floor height is camera invariant");
+    heights[10] = 300;
+    live[10] = 300*blueprint.TerrainFactor;
+    terrain.SetHeights(live,4);
+    checkHeight(250,"lifting one corner updates the cached diagonal height");
+    checkHeight(250,"repeat uses the same edited height");
+    for (int rotation = 0; rotation < 4; ++rotation) {
+        Check(terrain.OriginalFloorHeightAt(2,2,rotation,blueprint) == (rotation == 0 ? 30 : 20),
+              "ordinary floor follows the raised vertex only when it faces the back of the camera");
+        Check(terrain.OriginalFloorHeightAt(2,1,rotation,blueprint) == (rotation == 1 ? 30 : 20),
+              "a neighboring tile sees the same vertex in a different rotation");
+    }
+    object.Position.X = 2.25f;
+    Check(std::abs(object.DrawPosition().Z - blueprint.InterpAltitude(st::Vector3(2.75f,2.5f,0))) < 0.001f,
+          "objects between tile centers retain interpolated placement");
+    object.Position.X = 2;
+    terrain.SetOriginalSource({}, {}, 0);
+    checkHeight(225,"missing original data falls back to live interpolation");
+    Check(!terrain.OriginalFloorHeightAt(2,2,0,blueprint), "floor falls back when original terrain is removed");
+}
+
+static void LotPictureTerrainFollowsBuildableShape() {
+    constexpr int side = 4;
+    Model::Blueprint blueprint(side, side);
+    Components::TerrainComponent terrain({0, 0, side, side});
+    WorldState view(256, 256, nullptr);
+    _2DWorldBatch batch;
+    view._2D = &batch;
+    view.Zoom(WorldZoom::Far);
+    view.WorldSpace.CadgeWidth = 256;
+    view.WorldSpace.CadgeBaseLine = 96;
+    view.ThumbnailGroundBounds = {0, 0, side, side};
+    terrain.RegenTerrain(view, &blueprint);
+    terrain.SetOriginalSource(std::vector<uint8_t>(side * side * 4, 0),
+                              std::vector<uint8_t>(side * side, 0), side);
+    terrain.SetHeights(std::vector<float>(side * side, 0.0f), side);
+    terrain.SetGrassState(std::vector<uint8_t>(side * side, 64), side);
+    const auto drawn = [&] {
+        Framebuffer canvas(256, 256);
+        terrain.DrawInto(view, canvas);
+        return std::count_if(canvas.Depth.begin(), canvas.Depth.end(),
+                             [](float depth) { return std::isfinite(depth); });
+    };
+    std::vector<bool> fine(side * side, true);
+    blueprint.FineArea = &fine;
+    view.RenderingThumbnail = true;
+    const auto rectangle = drawn();
+    Check(rectangle > 0, "lot-picture terrain fixture must draw");
+    fine.back() = false;
+    const auto notched = drawn();
+    Check(notched > 0 && notched < rectangle, "lot picture omits a non-buildable corner");
+    view.RenderingThumbnail = false;
+    Check(drawn() == rectangle, "lot-picture mask does not limit live terrain");
+    view.RenderingThumbnail = true;
+    fine.assign(fine.size(), false);
+    Check(drawn() == rectangle, "lot pictures retain fallback for a lot without buildable cells");
+}
+
 int main() {
     const auto p=IndexedPalette();
     ScanConformance(p); ClipConformance(p); OcclusionAndLight(); BladeStrokes(p); FloorAltitudeMatchesSourceStrips();
+    ObjectAltitudeFollowsTerrainEdits();
+    LotPictureTerrainFollowsBuildableShape();
 }

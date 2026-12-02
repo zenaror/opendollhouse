@@ -40,6 +40,12 @@ const int32_t VMThread::MAX_LOOP_COUNT = 500000;
 namespace {
 constexpr size_t TS1CallHeaderWords = 8;
 
+enum class TS1ActionCheck { Choice, Queue };
+
+std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
+    VMThread& thread, const std::shared_ptr<VMQueuedAction>& action, TS1ActionCheck check,
+    bool autonomous = false, bool joining = false);
+
 size_t TS1FrameWords(const VMStackFrame& frame) {
     if (frame.IsRoutingFrame()) return 0;
     if (!frame.Routine) return TS1CallHeaderWords;
@@ -431,7 +437,8 @@ VMPrimitiveExitCode VMThread::AttemptTS1Push(VMStackFrame* context) {
         }
     }
     if (!available || !action->Callee || action->Callee->Dead || !action->ActionRoutine ||
-        action->ActionRoutine->Instructions.empty() || CheckAction(action) == nullptr || !ExecuteAction(action)) {
+        action->ActionRoutine->Instructions.empty() ||
+        !CheckTS1ActionFor(*this, action, TS1ActionCheck::Queue) || !ExecuteAction(action)) {
         if (action->Callee && !action->Callee->Dead)
             action->Callee->ExecuteEntryPoint(4, Context, true, Entity);
         return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
@@ -440,6 +447,7 @@ VMPrimitiveExitCode VMThread::AttemptTS1Push(VMStackFrame* context) {
         AcquireTS1ObjectUse(action->Callee); RememberTS1CurrentInteraction(); avatar->ClearTS1InteractionFootprint();
         TS1FlaggedUseTarget=action->IconOwner();
     }
+    TS1RetainedCurrentInteraction = {};
     Queue.insert(Queue.begin() + next, action);
     ++ActiveQueueBlock;
     Entity->SetFlag(VMEntityFlags::InteractionCanceled, false);
@@ -484,6 +492,7 @@ VMPrimitiveExitCode VMThread::ExecuteTS1SelectedAction(VMStackFrame* context) {
         AcquireTS1ObjectUse(action->Callee); RememberTS1CurrentInteraction(); avatar->ClearTS1InteractionFootprint();
         TS1FlaggedUseTarget=action->Callee;
     }
+    TS1RetainedCurrentInteraction = {};
     action->UID = ActionUID++;
     Queue.insert(Queue.begin() + (ActiveQueueBlock + 1), action);
     ++ActiveQueueBlock;
@@ -493,7 +502,7 @@ VMPrimitiveExitCode VMThread::ExecuteTS1SelectedAction(VMStackFrame* context) {
 
 // TS1(sims): FreeSO VMThread.TryRunImmediately.
 void VMThread::TryRunImmediately() {
-    //check if we have a run immediately interaction, and inject it if we do.
+    // TSO and existing saved pending records still enter through the queue.
     while (true) {
         int ind = -1;
         for (size_t i = 0; i < Queue.size(); i++) if ((Queue[i]->Flags & TTABFlags::RunImmediately) > 0) { ind = (int)i; break; }
@@ -569,7 +578,12 @@ void VMThread::RetireTS1ObjectUse() {
         }
         TS1ObjectUses.pop_back();
         if (TS1ObjectUses.empty()) {
-            RememberTS1CurrentInteraction();
+            if (TS1RetainedCurrentInteraction.IsValid()) {
+                TS1LastInteraction = TS1RetainedCurrentInteraction;
+                TS1RetainedCurrentInteraction = {};
+            } else {
+                RememberTS1CurrentInteraction();
+            }
             TS1FlaggedUseTarget=nullptr;
             if (auto avatar = dynamic_cast<VMAvatar*>(Entity)) {
                 // DVD 0045e769 installs the empty interaction as the outermost
@@ -610,6 +624,7 @@ void VMThread::DiscardTS1ObjectUses() {
     }
     TS1ObjectUses.clear();
     TS1FlaggedUseTarget=nullptr;
+    TS1RetainedCurrentInteraction = {};
 }
 
 int32_t VMThread::TS1ClassicUseDepth(int32_t nativeDepth) const {
@@ -1314,6 +1329,34 @@ bool VMThread::EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPrior
 /// Add an item to the action queue
 // TS1(sims): FreeSO VMThread.EnqueueAction (TS1: no leapfrog, queue skip of lower priority items).
 bool VMThread::EnqueueAction(std::shared_ptr<VMQueuedAction> invocation) {
+    auto& immediate = Context->VM->TS1ImmediateInteraction;
+    if (Context->VM->TS1 && !IsCheck && (invocation->Flags & TTABFlags::RunImmediately) > 0) {
+        auto* avatar = dynamic_cast<VMAvatar*>(Entity);
+        if (!avatar || !CheckTS1ActionFor(*this, invocation, TS1ActionCheck::Queue)) return false;
+        if (immediate.Recipient) return false;
+
+        // DVD 45d377 executes the admitted immediate tree on the recipient's
+        // stack before the pushing script continues. It leaves the pending
+        // queue and the interrupted action's priority in place on return.
+        struct ImmediateScope {
+            VM::ImmediateInteraction& Context;
+            VMAvatar& Avatar;
+            int16_t Priority;
+            ImmediateScope(VM::ImmediateInteraction& context, VMThread& thread, VMAvatar& avatar, VMQueuedAction& record)
+                : Context(context), Avatar(avatar), Priority(avatar.GetPersonData(VMPersonDataVariable::Priority)) {
+                Context = {&thread, &record, false};
+                Avatar.SetPersonData(VMPersonDataVariable::Priority, record.Priority);
+            }
+            ~ImmediateScope() {
+                Avatar.SetPersonData(VMPersonDataVariable::Priority, Priority);
+                Context = {};
+            }
+        } scope(immediate, *this, *avatar, *invocation);
+        VM::TS1InterpreterScope interpreter(*Context->VM);
+        RunTS1SynchronousCall(invocation->ToStackFrame(Entity));
+        if (!immediate.Replaced) invocation->UID = ActionUID++;
+        return true;
+    }
     invocation->UID = ActionUID++;
     QueueDirty = true;
     if (!IsCheck && (invocation->Flags & TTABFlags::RunImmediately) > 0) {
@@ -1366,6 +1409,15 @@ bool VMThread::EnqueueAction(std::shared_ptr<VMQueuedAction> invocation) {
             for (size_t i = 0; i < prefix.size(); ++i) {
                 *prefix[i] = saved[i];
                 Queue.push_back(prefix[i]);
+            }
+            // An ordinary push to the same Sim replaces the temporary record
+            // used by the immediate call, including its assigned action ID.
+            if (immediate.Recipient == this) {
+                if ((invocation->Flags & TTABFlags::TS1InheritActionName) != 0)
+                    invocation->Name = immediate.Record->Name;
+                immediate.Record->Name = invocation->Name;
+                immediate.Record->UID = invocation->UID;
+                immediate.Replaced = true;
             }
             if (Queue.size() - size_t(ActiveQueueBlock + 1) >= 8) return false;
             Queue.push_back(invocation);
@@ -1518,13 +1570,17 @@ bool VMThread::ExecuteAction(std::shared_ptr<VMQueuedAction> action) {
     return true;
 }
 
-// TS1(sims): FreeSO VMThread.CheckTS1Action.
-std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std::shared_ptr<VMQueuedAction> action, bool autonomous, bool joining) {
+namespace {
+std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
+    VMThread& thread, const std::shared_ptr<VMQueuedAction>& action, TS1ActionCheck check,
+    bool autonomous, bool joining) {
     if (!action) return nullptr;
     std::unique_ptr<std::vector<VMPieMenuInteraction>> result(new std::vector<VMPieMenuInteraction>());
     if (!action->Callee || action->Callee->Dead || action->Callee->GetFlag(VMEntityFlags::Burning)) return nullptr;
 
-    auto avatar = dynamic_cast<VMAvatar*>(Entity);
+    auto* entity = thread.GetEntity();
+    auto* context = thread.Context;
+    auto avatar = dynamic_cast<VMAvatar*>(entity);
     if (avatar != nullptr && (action->Flags & TTABFlags::FSOSkipPermissions) == 0) //just let everyone use the CSR interactions
     {
         if ((action->Flags & (TTABFlags::TS1AllowCats | TTABFlags::TS1AllowDogs)) > 0) {
@@ -1535,7 +1591,9 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std:
             if (avatar->IsDog() && (action->Flags & TTABFlags::TS1AllowDogs) == 0) return nullptr;
         } else if (avatar->IsPet()) return nullptr; //not allowed
 
-        if ((action->Flags & TTABFlags::Debug) != 0) return nullptr;
+        // The original pending-action check can execute hidden rows queued
+        // by scripts, such as the attendant handing over rental equipment.
+        if (check != TS1ActionCheck::Queue && (action->Flags & TTABFlags::Debug) != 0) return nullptr;
 
         const auto age = avatar->GetPersonData(VMPersonDataVariable::PersonsAge);
         const bool child = age > 0 && age < 18;
@@ -1546,7 +1604,7 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std:
         // DVD 458485: the same admission rule applies to menu and autonomy checks.
         if (avatar->GetPersonData(VMPersonDataVariable::PersonType) != 0 &&
             (action->Flags & TTABFlags::AllowVisitors) == 0) {
-            const auto lot = Context->VM->GetGlobalValue(Utils::VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE);
+            const auto lot = context->VM->GetGlobalValue(Utils::VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE);
             const auto content = FSO::Content::Content::Get();
             auto* neighbourhood = content ? content->Neighborhood.get() : nullptr;
             constexpr auto communityVisitor = static_cast<TTABFlags>(1 << 5);
@@ -1568,7 +1626,7 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std:
     }
     if (action->CheckRoutine != nullptr) {
         auto frame = std::make_shared<VMStackFrame>();
-        frame->Caller = Entity;
+        frame->Caller = entity;
         frame->Callee = action->Callee;
         frame->CodeOwner = action->CodeOwner;
         frame->StackObject = action->StackObject;
@@ -1582,9 +1640,14 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std:
             const auto row = table->InteractionByIndex.find(uint32_t(action->InteractionNumber));
             if (row != table->InteractionByIndex.end()) checkedInteraction = row->second;
         }
-        if (EvaluateCheck(Context, Entity, frame, nullptr, result.get(), checkedInteraction) != VMPrimitiveExitCode::RETURN_TRUE) return nullptr;
+        if (VMThread::EvaluateCheck(context, entity, frame, nullptr, result.get(), checkedInteraction) != VMPrimitiveExitCode::RETURN_TRUE) return nullptr;
     }
     return result;
+}
+}
+
+std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std::shared_ptr<VMQueuedAction> action, bool autonomous, bool joining) {
+    return CheckTS1ActionFor(*this, action, TS1ActionCheck::Choice, autonomous, joining);
 }
 
 std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckAction(std::shared_ptr<VMQueuedAction> action, bool autonomous) {

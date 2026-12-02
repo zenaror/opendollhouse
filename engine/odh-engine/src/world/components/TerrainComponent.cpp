@@ -10,6 +10,7 @@
 #include "world/WorldState.h"
 #include "world/Framebuffer.h"
 #include "common/TS1/TS1TerrainLighting.h"
+#include "common/TS1/TS1ObjectShadowMask.h"
 #include "world/utils/_2DWorldBatch.h"
 #include <cmath>
 #include <algorithm>
@@ -257,6 +258,41 @@ std::array<int,4> TerrainComponent::OriginalHeightQuad(int x,int y,
     return result;
 }
 
+const TerrainComponent::GroundHeights* TerrainComponent::OriginalGroundHeightsAt(int x, int y,
+        const FSO::LotView::Model::Blueprint& blueprint) const {
+    if (x < 0 || y < 0 || x >= OriginalStorageWidth || y >= OriginalStorageWidth ||
+        x + 1 >= HeightWidth || y + 1 >= HeightWidth) return nullptr;
+    constexpr auto unknown = std::numeric_limits<int16_t>::min();
+    // Both authored and live edits advance HeightGeneration. Floor and
+    // object placement reuse the same source quad without resampling it.
+    if (GroundHeightGeneration != HeightGeneration) {
+        GroundHeightCache.assign(size_t(HeightWidth) * HeightWidth, {unknown, {}});
+        GroundHeightGeneration = HeightGeneration;
+    }
+    auto& heights = GroundHeightCache[size_t(y) * HeightWidth + x];
+    if (heights.Center == unknown) {
+        const auto quad = OriginalHeightQuad(x, y, &blueprint);
+        heights.Center = int16_t(FSO::Common::TS1::TerrainCenterHeight(quad));
+        for (size_t i = 0; i < quad.size(); ++i) heights.Corners[i] = int16_t(quad[i]);
+    }
+    return &heights;
+}
+
+std::optional<int> TerrainComponent::OriginalCenterHeightAt(int x, int y,
+        const FSO::LotView::Model::Blueprint& blueprint) const {
+    const auto* heights = OriginalGroundHeightsAt(x, y, blueprint);
+    if (!heights) return std::nullopt;
+    return heights->Center;
+}
+
+std::optional<int> TerrainComponent::OriginalFloorHeightAt(int x, int y, int rotation,
+        const FSO::LotView::Model::Blueprint& blueprint) const {
+    const auto* heights = OriginalGroundHeightsAt(x, y, blueprint);
+    if (!heights) return std::nullopt;
+    // The original floor renderer places a rigid sprite at the back corner.
+    return heights->Corners[(1u - unsigned(rotation)) & 3u];
+}
+
 std::vector<uint8_t> TerrainComponent::CopyOriginalHeightQuads(int storageWidth,
         const FSO::LotView::Model::Blueprint* sourceBlueprint) const {
     if (storageWidth <= 0 || storageWidth > 64)
@@ -344,6 +380,18 @@ bool TerrainComponent::BuildOriginalShades(int period,int rotation,int sourceWid
     return true;
 }
 
+void TerrainComponent::SetBuildSelection(st::Rectangle area, bool rejected) {
+    if (area.Width <= 0 || area.Height <= 0) {
+        area = {};
+        rejected = false;
+    }
+    if (area.X == SelectionArea.X && area.Y == SelectionArea.Y &&
+        area.Width == SelectionArea.Width && area.Height == SelectionArea.Height && rejected == SelectionRejected) return;
+    SelectionArea = area;
+    SelectionRejected = rejected;
+    ++SelectionRevision;
+}
+
 void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
     LastStats = RasterStats();
     LastOriginalStripHeight = 0;
@@ -389,6 +437,11 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
         y1 = std::min<int32_t>(y1, world.ThumbnailGroundBounds.Bottom());
     }
     if (x1 <= x0 || y1 <= y0) return;
+    const auto* pictureTiles = world.RenderingThumbnail ? Blueprint->FineArea : nullptr;
+    if (pictureTiles && (pictureTiles->size() != size_t(Blueprint->Width) * Blueprint->Height ||
+                        std::find(pictureTiles->begin(), pictureTiles->end(), true) == pictureTiles->end()))
+        pictureTiles = nullptr;
+
     int vw = x1 - x0 + 1;
     std::vector<RasterVertex> verts((size_t)(vw * (y1 - y0 + 1)));
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
@@ -437,6 +490,10 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
     // The vertex colors are normalized for the grass texture's neutral value (200).
     constexpr uint32_t flatGrass = 0xffc8c8c8u;
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+        const size_t tile = size_t(y) * Blueprint->Width + x;
+        // Lot pictures omit terrain outside the authored boundary, including
+        // notches inside its enclosing rectangle.
+        if (pictureTiles && !(*pictureTiles)[tile]) continue;
         auto& a = verts[(size_t)((y - y0) * vw + (x - x0))];
         auto& b = verts[(size_t)((y - y0) * vw + (x + 1 - x0))];
         auto& c = verts[(size_t)((y + 1 - y0) * vw + (x + 1 - x0))];
@@ -475,7 +532,6 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
             if(maxX<cx0 || sourceBottom<cy0 || minX>=cx1 || sourceTop-bladeMargin>=cy1) continue;
             const auto* sourceClip=world.TerrainSourceClip.Width>0 ? &world.TerrainSourceClip : nullptr;
             FSO::Common::TS1::TerrainBladeSelection blades;
-            const size_t tile=size_t(y)*Blueprint->Width+x;
             // Ordinary no-floor grass is the bounded source admission here.
             // Split floors and alternate environment selectors stay separate.
             const bool noFloor=Blueprint->Floors && !Blueprint->Floors->empty() &&
@@ -484,12 +540,18 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
             const bool poolClear = !rim || tile >= rim->size() || (*rim)[tile] == 0;
             const auto q=FSO::Common::TS1::TerrainCameraTileForWorld({{x,y}},Blueprint->Width,rotation);
             const size_t seed=size_t(q[1])*OriginalBladeSeedWidth+q[0];
-            if(originalBlades && noFloor && poolClear && q[0]>=0 && q[1]>=0 &&
+            using Common::TS1::TerrainSelectionColor;
+            auto selection=TerrainSelectionColor::None;
+            if (!world.RenderingThumbnail && SelectionArea.Contains(x,y))
+                selection=SelectionRejected ? TerrainSelectionColor::Rejected : TerrainSelectionColor::Accepted;
+            if(selection==TerrainSelectionColor::None && originalBlades && noFloor && poolClear && q[0]>=0 && q[1]>=0 &&
                 q[0]<OriginalBladeSeedWidth && q[1]<OriginalBladeSeedWidth && seed<OriginalBladeSeeds.size())
                 blades=FSO::Common::TS1::SelectTerrainBlades(OriginalBladePool,
                     OriginalBladeSeeds[seed],OriginalGrassSample(x,y));
             DrawOriginalTerrainQuad(target,corners,heights,baseY,zoom,*originalPalette,bias,&LastStats,
-                sourceClip,blades.Pool ? &blades : nullptr);
+                sourceClip,blades.Pool ? &blades : nullptr,selection,
+                target.TerrainShadowReceivers.empty() ? 0 :
+                    Common::TS1::GroundShadowCoordinate(q[0] + q[1], heights[1]));
         } else {
             if (maxX < cx0 || maxY < cy0 || minX >= cx1 || minY >= cy1) continue;
             DrawTriangle(target, a, b, c, grassTexture, flatGrass, bias, &LastStats);

@@ -58,9 +58,10 @@ lots can run differently, and these readings can hide brief stalls.
   smoothness and input response still need checking during longer sessions.
 - Switch controllers have a limitation when physically disconnected. Release
   buttons before disconnecting; restart the game if an input remains active.
-- Player reports include gaps in cutaway walls and startup music playing
-  when opening a Studio Town lot for editing. Both await comparison with
-  the original Complete Collection.
+- The milestone 1 release has known issues with cutaway walls and music in
+  the Studio Town editor. In the milestone 2 development branch, the reported
+  Pet Paradise wall gap was fixed and retested at all three PC zoom levels,
+  and the Studio Town editor music was verified against the original DVD.
 
 See [installation](installation.md) and [controls](controls.md) for usage steps.
 This page describes the current version; it does not promise dates or complete

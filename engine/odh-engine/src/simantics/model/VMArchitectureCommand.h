@@ -12,6 +12,9 @@ enum class VMArchitectureCommandType : uint8_t {
     TERRAIN_RAISE, TERRAIN_FLATTEN, // TS1(sims): FreeSO
     GRASS_DOT, POOL_DELETE
 };
+enum class VMTerrainSlope : uint16_t { Standard, PortableSmooth, DesktopLevel };
+enum class VMDesktopLevelError : int { Obstructed = 1, SplitObject = 5, InsufficientFunds = 6, GroundFloorOnly = 8 };
+
 struct VMArchitectureCommand {
     VMArchitectureCommandType Type = VMArchitectureCommandType::WALL_LINE;
     uint32_t CallerUID = 0;

@@ -43,7 +43,8 @@ namespace RawIff {
     bool ReadFile(const std::string& path, std::vector<uint8_t>& out);
     /// Writes to path.tmp and renames over path.
     bool WriteFileAtomic(const std::string& path, const std::vector<uint8_t>& data);
-    bool Parse(const std::vector<uint8_t>& file, std::vector<RawIffChunk>& out);
+    // Saving through a partial read can discard the last chunk.
+    bool Parse(const std::vector<uint8_t>& file, std::vector<RawIffChunk>& out, bool requireComplete = false);
     /// Serialises chunks, dropping 'XXXX' and any old 'rsmp', and appends a rebuilt rsmp.
     std::vector<uint8_t> Build(const std::vector<RawIffChunk>& chunks);
     /// STR#/CTSS/FAMs/uChr body in TS1 format -3. Values are already legacy-encoded;

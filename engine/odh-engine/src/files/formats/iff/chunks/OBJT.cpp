@@ -24,7 +24,28 @@ void GTAB::Read(IffFile*, st::Reader& stream) {
         if (!from || !to || !decoded.emplace(from,to).second)
             throw std::runtime_error("invalid or duplicate Gtab character mapping");
     }
-    replacements.swap(decoded);
+    // Re-importing an unopened exported lot appends old -> intermediate ->
+    // current resident mappings while leaving the saved objt intact.
+    std::map<uint32_t,uint32_t> resolved;
+    for (const auto& entry : decoded) {
+        std::vector<uint32_t> path;
+        auto guid = entry.first;
+        for (;;) {
+            const auto known = resolved.find(guid);
+            if (known != resolved.end()) {
+                if (!known->second) throw std::runtime_error("cyclic Gtab character mapping");
+                guid = known->second;
+                break;
+            }
+            const auto next = decoded.find(guid);
+            if (next == decoded.end()) break;
+            resolved.emplace(guid,0); // currently on this path
+            path.push_back(guid);
+            guid = next->second;
+        }
+        for (auto source : path) resolved.at(source) = guid;
+    }
+    replacements.swap(resolved);
 }
 
 uint32_t GTAB::Resolve(uint32_t savedGUID) const {
@@ -45,7 +66,7 @@ void OBJT::Read(IffFile* iff, st::Reader& stream)
     {
         auto zero = io.ReadInt32();
         (void)zero;
-        auto version = io.ReadInt32(); //should be 2/3
+        Version = io.ReadInt32();
         auto objt = io.ReadInt32(); //tjbo
         (void)objt;
 
@@ -54,7 +75,7 @@ void OBJT::Read(IffFile* iff, st::Reader& stream)
 
         while (io.HasMore())
         {
-            auto& entry = Entries.emplace_back(io, version);
+            auto& entry = Entries.emplace_back(io, Version);
             if (guids) entry.GUID = guids->Resolve(entry.GUID);
         }
     }

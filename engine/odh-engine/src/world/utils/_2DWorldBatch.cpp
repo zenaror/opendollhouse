@@ -5,6 +5,7 @@
  */
 // FSO.LotView.Utils._2DWorldBatch — software translation, see _2DWorldBatch.h
 #include "world/utils/_2DWorldBatch.h"
+#include "world/utils/TS1SpriteBlend.h"
 #include "world/WorldState.h"
 #include "files/formats/iff/chunks/SPR.h"
 #include "files/formats/iff/chunks/SPR2.h"
@@ -40,9 +41,12 @@ _2DSprite* _2DWorldBatch::NewSprite(_2DBatchRenderMode mode) {
     }
 }
 
-void _2DWorldBatch::Draw(_2DSprite* sprite) {
+void _2DWorldBatch::Draw(_2DSprite* sprite, bool useJunctionAmbient) {
     sprite->VisualSample = -1;
-    if (VisualLight && HaveLightPosition && sprite->Room != 65533 && sprite->Room != 65534 &&
+    if (VisualLight && useJunctionAmbient) {
+        // Junction sprites use the exterior room's direct ambient palette.
+        sprite->VisualSample = Common::TS1::VisualLighting::JunctionKey;
+    } else if (VisualLight && HaveLightPosition && sprite->Room != 65533 && sprite->Room != 65534 &&
         !sprite->PlacementRejected && sprite->RenderMode != _2DBatchRenderMode::NO_DEPTH) {
         if (sprite->Room == 65535) {
             if (LightObject) sprite->VisualSample = Common::TS1::VisualLighting::BaseKey;
@@ -242,7 +246,11 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
     }
     // FSO_CPP: deferred room light (see Framebuffer::Room): write unlit colour + room id
     uint16_t* roomBuf = !fb.Room.empty() ? fb.Room.data() : nullptr;
+    auto* terrainReceivers = fb.TerrainShadowReceivers.empty() ? nullptr : fb.TerrainShadowReceivers.data();
     const bool visual = VisualLight && sprite->VisualSample >= 0;
+    const bool originalFractional = visual && !roomBuf && !grayscale && !OBJIDMode &&
+        sprite->OriginalFractionalObject && !sprite->PlacementRejected &&
+        mode == _2DBatchRenderMode::Z_BUFFER && zt && px->Palette;
     if (visual && sprite->SpatialSurface) fb.HasSpatialSurface = true;
     // At most two immutable authored views per sprite. Pixel coordinates stay
     // in the unflipped full raster through source crops and viewport clipping.
@@ -329,7 +337,9 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
             else if (marow) a = marow[DIRECT ? ci : ColM[(size_t)ix]];
             float d = 0;
             if (useDepth) {
-                if (a <= 2) continue; // pixel.a <= 0.01: discard
+                // Direct TS1 AA replay discards authored coverage 0..7 before
+                // touching depth. The SPR2 decoder expands coverage to 8 bits.
+                if (a <= 2 || (originalFractional && (a >> 3) < 8)) continue;
                 uint32_t z = zrow ? zrow[DIRECT ? ci : ColZ[(size_t)ix]] : 0;
                 d = backDepth + (float)(255 - (int32_t)z) * frontStep;
                 if (d > drow[x]) continue; // LessEqual depth test
@@ -338,6 +348,7 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
                 if (a == 0) continue;
             }
             const size_t pixel = (size_t)y * fb.Width + x;
+            if (terrainReceivers) terrainReceivers[pixel] = 0;
             if (rrow) {
                 // Discover domains before overwriting the previous room, and
                 // only for fragments which passed coverage and depth tests.
@@ -401,6 +412,11 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
                 crow[x] = Framebuffer::Pack((uint8_t)r, (uint8_t)g, (uint8_t)b, 255);
             } else {
                 uint32_t dc = crow[x];
+                if (originalFractional && (dc >> 24) == 255) {
+                    const auto source = Framebuffer::Pack(uint8_t(r), uint8_t(g), uint8_t(b), 255);
+                    crow[x] = BlendTS1Sprite(source, dc, uint8_t(a));
+                    continue;
+                }
                 uint32_t ia = 255 - a;
                 uint32_t nr = (r * a + (dc & 0xFF) * ia) / 255;
                 uint32_t ng = (g * a + ((dc >> 8) & 0xFF) * ia) / 255;

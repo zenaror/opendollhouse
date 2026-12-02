@@ -7,6 +7,7 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/primitives/VMSetToNext.h"
 #include "simantics/entities/VMGameObject.h"
+#include "simantics/model/VMStackObjectVariable.h"
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include <algorithm>
 #include <cstdio>
@@ -134,6 +135,47 @@ void GeneralSearch() {
     frame.Locals[0]=9;
     advance(last->ObjectID,true);
 }
+void CategorySearch() {
+    using namespace Engine;
+    using Model::VMStackObjectVariable;
+    Fixture f;
+    auto* first=f.Birth(20);
+    auto* second=f.Birth(4);
+    auto* other=f.Birth(15);
+    auto* ghost=f.Birth(9,true);
+    auto saved=f.Classic({20,15,4});
+    Check(f.Machine.EstablishTS1ObjectManagerOrderFromClassic(saved), "could not bind category search order");
+    constexpr int16_t tentCategory = 47;
+    for (auto* entity : {first,second,ghost}) entity->SetValue(VMStackObjectVariable::Category,tentCategory);
+    other->SetValue(VMStackObjectVariable::Category,1);
+    VMThread thread(&f.Context,first,16);
+    VMStackFrame frame;
+    frame.Thread=&thread;
+    frame.Caller=frame.Callee=first;
+    frame.Args={tentCategory};
+    Primitives::VMSetToNext primitive;
+    Primitives::VMSetToNextOperand operand;
+    const uint8_t rentOperand[]{0x99,0x66,0x59,0x97,0x86,0x0a,0,0};
+    operand.Read(rentOperand);
+    const auto advance=[&](int16_t expected, Engine::VMPrimitiveExitCode result) {
+        Check(primitive.Execute(&frame,&operand)==result && frame.StackObjectID()==expected,
+            "category search changed manager order or failure cursor");
+    };
+    const auto setCursor=[&](int16_t id) {
+        frame.StackObject=f.Machine.GetObjectById(id);
+        frame.StackObjectRawID=id;
+    };
+    advance(20,VMPrimitiveExitCode::GOTO_TRUE);
+    advance(4,VMPrimitiveExitCode::GOTO_TRUE);
+    advance(4,VMPrimitiveExitCode::GOTO_FALSE);
+    setCursor(15);
+    advance(4,VMPrimitiveExitCode::GOTO_TRUE);
+    setCursor(9);
+    advance(9,VMPrimitiveExitCode::GOTO_FALSE);
+    other->SetValue(VMStackObjectVariable::Category,tentCategory);
+    setCursor(20);
+    advance(15,VMPrimitiveExitCode::GOTO_TRUE);
+}
 void Unknown(){
     Fixture f;f.Birth(20);f.Birth(4);auto saved=f.Classic({20});
     Check(!f.Machine.EstablishTS1ObjectManagerOrderFromClassic(saved)&&!f.Machine.TS1ObjectManagerOrderKnown&&f.Machine.TS1ObjectManagerOrder.empty(),"unknown extra births gained provenance from ID order");
@@ -156,4 +198,4 @@ void RecordOrder(){
     Check(decode(objects,{})&&objects.RecordOrder.empty()&&objects.ObjectData.empty(),"empty snapshot retained stale manager order");
 }
 }
-int main(){try{VM::UseWorld(false);Lifecycle();GeneralSearch();Unknown();RecordOrder();std::printf("PASS TS1 object manager order: %d checks\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}
+int main(){try{VM::UseWorld(false);Lifecycle();GeneralSearch();CategorySearch();Unknown();RecordOrder();std::printf("PASS TS1 object manager order: %d checks\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

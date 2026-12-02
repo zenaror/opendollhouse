@@ -279,7 +279,7 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
     Current = index;
     UserDir = prov->UserPath;
     _TutorialTemplate = FSO::Content::WorldContentFiles::Find(UserDir, "Tutorial.FAM");
-    _PendingHomeHouse = -1;
+    _PendingHomePurchase = {};
     Dirty = false;
     RefreshFamilies();
     LoadDescriptions();
@@ -841,9 +841,9 @@ NhoodModel::MoveResult NhoodModel::CanMoveIn(int16_t family, int house) const {
     if (FamilyInHouse(house) != nullptr) return MoveResult::Occupied;
     if (prov->GetZoning((int16_t)house) == 1 || (house >= 21 && house <= 49) || (house >= 81 && house <= 89)) return MoveResult::Community;
     const auto lot = std::find_if(Lots.begin(), Lots.end(), [house](const LotInfo& l) { return l.House == house; });
+    if (lot == Lots.end() || !lot->Exists || lot->Value < 0) return MoveResult::Missing;
     if (!IsMagicResidence(house))
-        return f->Budget < (lot == Lots.end() ? 0 : lot->Value) ? MoveResult::CantAfford : MoveResult::Ok;
-    if (lot == Lots.end() || !lot->Exists) return MoveResult::Missing;
+        return f->Budget < lot->Value ? MoveResult::CantAfford : MoveResult::Ok;
     auto* candidate = prov->GetFamily(family);
     if (!candidate || candidate->HouseNumber != 0) return MoveResult::Missing;
     if (prov->GetFamilyForHouse(int16_t(house))) return MoveResult::Occupied;
@@ -860,121 +860,122 @@ NhoodModel::MoveResult NhoodModel::CanMoveIn(int16_t family, int house) const {
 NhoodModel::MoveResult NhoodModel::PurchaseForEntry(int16_t family, int house, bool confirmed,
         std::unique_ptr<LotSession>& opened, std::string& error) {
     if (!confirmed) return MoveResult::Cancelled;
-    if (_PendingHomeHouse >= 0) return MoveResult::Missing;
+    if (_PendingHomePurchase.House >= 0) return MoveResult::Missing;
     auto* lot = Lot(house);
     auto* prov = Prov();
     if (!lot || !prov) return MoveResult::Missing;
-    std::unique_ptr<LotSession> session;
     const bool magic = IsMagicResidence(house);
-    if (magic) {
-        // The 2003 purchase checks an opened HouseNN.iff before charging.
-        // Reuse its parsed chunks when the live VM starts.
-        try {
-            session = std::make_unique<LotSession>();
-            if (!session->OpenHouse(house, false, error)) return MoveResult::Missing;
-            auto* simi = session->LoadedHouseResource()->Get<SIMI>(1);
-            if (!simi || simi->GlobalData.size() <= 22) return MoveResult::Missing;
-            const int flag = simi->GlobalData[22] != 0;
-            const int value = simi->PurchaseValue();
-            if (lot->MagicHouseFlag != flag || lot->Value != value) {
-                // Let the map quote the new price/confirmation before retrying.
-                lot->MagicHouseFlag = flag;
-                lot->Value = value;
-                error = "House data changed since the purchase was offered";
-                return MoveResult::Missing;
-            }
-        } catch (const std::exception& e) { error = e.what(); return MoveResult::Missing; }
+    if (!magic) {
+        const auto result = CanMoveIn(family, house);
+        if (result != MoveResult::Ok) return result;
     }
-    const auto result = CanMoveIn(family, house);
-    if (result != MoveResult::Ok) return result;
+    // Confirm against the lot that will actually open, including any recovery
+    // that happened after the map was drawn. Keep it for activation.
+    std::unique_ptr<LotSession> session;
+    try {
+        session = std::make_unique<LotSession>();
+        if (!session->OpenHouse(house, false, error)) return MoveResult::Missing;
+        const auto* simi = session->LoadedHouseResource()->Get<SIMI>(1);
+        if (!simi || simi->GlobalData.size() <= 22) return MoveResult::Missing;
+        const int flag = simi->GlobalData[22] != 0;
+        const int value = simi->PurchaseValue();
+        const bool empty = simi->ArchitectureValue == 0;
+        if (value < 0) return MoveResult::Missing;
+        if (lot->Value != value || (magic ? lot->MagicHouseFlag != flag : lot->EmptyLot != empty)) {
+            lot->MagicHouseFlag = flag;
+            lot->Value = value;
+            lot->EmptyLot = empty;
+            error = "House data changed since the purchase was offered";
+            return MoveResult::Missing;
+        }
+    } catch (const std::exception& e) { error = e.what(); return MoveResult::Missing; }
+    if (magic) {
+        const auto result = CanMoveIn(family, house);
+        if (result != MoveResult::Ok) return result;
+    }
     auto* fami = prov->GetFamily(family);
     if (!fami || fami->HouseNumber != 0) return MoveResult::Missing;
     if (prov->GetFamilyForHouse(int16_t(house))) return MoveResult::Occupied;
     if (fami->Budget < lot->Value) return MoveResult::CantAfford;
-    if (!magic) {
-        // Display the new home and charge the live household immediately.
-        // Leaving without saving reloads the previous neighbourhood from disk.
-        prov->FamilyForHouse.insert_or_assign(int16_t(house), fami);
-        fami->HouseNumber = house;
-        fami->Budget -= lot->Value;
-        fami->NetWorth = lot->Value;
-        lot->Family = family;
-        for (auto& preview : Families) if (preview.ChunkID == family) {
-            preview.House = house;
-            preview.Budget = fami->Budget;
-            preview.NetWorth = fami->NetWorth;
-        }
-        _PendingHomeHouse = house;
-        Dirty = true;
-        return MoveResult::Ok;
+    if (prov->UserPath != UserDir || !prov->HasPrivateNeighbourhood()) {
+        error = "The purchase destination is outside the writable neighbourhood.";
+        return MoveResult::SaveFailed;
     }
-    const int price = lot->MagicHouseFlag ? MagicPrice(house) : 0;
-    // Prepare copies before mutating the neighbourhood. Only paying residents
-    // and the three existing FAMI purchase fields change.
-    struct Wallet { std::vector<InventoryItem>* Live; std::vector<InventoryItem> Paid; };
-    std::vector<Wallet> wallets;
-    int remaining = price;
-    if (remaining) for (const auto& stack : prov->FamilyMagiCoinStacks(*fami)) {
-        auto* inv = prov->GetInventoryByNID(stack.first);
-        wallets.push_back({inv, *inv});
-        auto& paid = wallets.back().Paid;
-        auto it = paid.begin() + stack.second;
-        const int take = std::min(remaining, int(it->Count));
-        it->Count -= uint16_t(take);
-        remaining -= take;
-        if (!it->Count) paid.erase(it);
-        if (!remaining) break;
-    }
-    if (remaining) return MoveResult::NotEnoughMagiCoins;
-    const auto oldHouse = fami->HouseNumber;
-    const auto oldBudget = fami->Budget;
-    const auto oldWorth = fami->NetWorth;
-    auto owner = prov->FamilyForHouse.emplace(int16_t(house), nullptr);
+    const int price = magic && lot->MagicHouseFlag ? MagicPrice(house) : 0;
+    if (price < 0) return MoveResult::Missing;
+    // The vacant lot becomes the family's live home. Its cash, ownership and
+    // coin charge are only published by the first save of the occupied lot.
+    prov->FamilyForHouse.insert_or_assign(int16_t(house), fami);
     fami->HouseNumber = house;
     fami->Budget -= lot->Value;
     fami->NetWorth = lot->Value;
-    for (auto& w : wallets) w.Live->swap(w.Paid);
-    bool published = false;
-    int balance = 0;
-    try {
-        balance = prov->GetMagicoinsForFamily(*fami);
-        published = FSO::Content::TS1::TS1NeighbourhoodWriter::SavePurchase(
-            prov, UserDir + "/Neighborhood.iff", {}, price > 0, &error);
-    } catch (const std::exception& e) { error = e.what(); }
-    if (!published) {
-        fami->HouseNumber = oldHouse;
-        fami->Budget = oldBudget;
-        fami->NetWorth = oldWorth;
-        for (auto& w : wallets) w.Live->swap(w.Paid);
-        if (owner.second) prov->FamilyForHouse.erase(owner.first);
-        return MoveResult::SaveFailed;
-    }
-    // The writer has committed. Finalize only existing scalar/cache fields;
-    // rebuilding portraits or refreshing UI cannot undo the saved purchase.
-    owner.first->second = fami;
     lot->Family = family;
-    for (auto& f : Families) if (f.ChunkID == family) {
-        f.House = house;
-        f.Budget = fami->Budget;
-        f.NetWorth = fami->NetWorth;
-        f.MagiCoins = balance;
+    for (auto& preview : Families) if (preview.ChunkID == family) {
+        preview.House = house;
+        preview.Budget = fami->Budget;
+        preview.NetWorth = fami->NetWorth;
     }
-    Dirty = false;
+    _PendingHomePurchase = {house, family, price, false};
+    Dirty = true;
     opened = std::move(session);
     return MoveResult::Ok;
 }
 
 bool NhoodModel::HasPendingHomePurchase(int house) const {
-    return house > 0 && _PendingHomeHouse == house;
+    return house > 0 && _PendingHomePurchase.House == house;
+}
+
+bool NhoodModel::CompleteHomeEntry(int house, std::string& error) {
+    auto& purchase = _PendingHomePurchase;
+    if (!HasPendingHomePurchase(house) || purchase.Entered) return true;
+    auto* prov = Prov();
+    auto* family = prov ? prov->GetFamilyForHouse(int16_t(house)) : nullptr;
+    if (!family || family->ChunkID != uint16_t(purchase.Family) || family->HouseNumber != house) {
+        error = "The new home no longer matches the incoming family.";
+        return false;
+    }
+    if (purchase.MagiCoins > 0) {
+        // House setup can run scripts. Charge the first eligible stack of each
+        // resident, in family order, after successful arrival.
+        struct Wallet { std::vector<InventoryItem>* Live; std::vector<InventoryItem> Paid; };
+        std::vector<Wallet> wallets;
+        const int balance = prov->GetMagicoinsForFamily(*family);
+        int remaining = purchase.MagiCoins;
+        for (const auto& stack : prov->FamilyMagiCoinStacks(*family)) {
+            auto* inventory = prov->GetInventoryByNID(stack.first);
+            wallets.push_back({inventory, *inventory});
+            auto& paid = wallets.back().Paid;
+            auto item = paid.begin() + stack.second;
+            const int amount = std::min(remaining, int(item->Count));
+            item->Count -= uint16_t(amount);
+            remaining -= amount;
+            if (!item->Count) paid.erase(item);
+            if (!remaining) break;
+        }
+        if (remaining) {
+            error = "The family no longer has enough Magic Coins to buy this home.";
+            return false;
+        }
+        for (auto& wallet : wallets) wallet.Live->swap(wallet.Paid);
+        for (auto& preview : Families) if (preview.ChunkID == purchase.Family)
+            preview.MagiCoins = balance - purchase.MagiCoins;
+    }
+    purchase.Entered = true;
+    return true;
 }
 
 bool NhoodModel::PrepareSave(std::vector<uint8_t>& bytes, std::string& error) {
+    const bool requireInventory = _PendingHomePurchase.MagiCoins > 0;
+    if (requireInventory && !_PendingHomePurchase.Entered) {
+        error = "The family has not finished moving into its Magic Town home.";
+        return false;
+    }
     return FSO::Content::TS1::TS1NeighbourhoodWriter::PrepareSave(
-        Prov(), UserDir + "/Neighborhood.iff", {}, bytes, &error);
+        Prov(), UserDir + "/Neighborhood.iff", {}, bytes, &error, requireInventory);
 }
 
 void NhoodModel::CompleteHomeSave(int house) {
-    if (HasPendingHomePurchase(house)) _PendingHomeHouse = -1;
+    if (HasPendingHomePurchase(house)) _PendingHomePurchase = {};
     if (auto* provider = Prov()) {
         for (const auto& entry : provider->GameState.SavedVisits)
             if (auto* family = provider->GetFamily(entry.first)) family->ClearClassicVisitHouse();
@@ -997,7 +998,7 @@ bool NhoodModel::CanResetTutorial() const {
     auto* provider = Prov();
     if (Current < 0 || !provider || !provider->MainResource || provider->UserPath != UserDir ||
         provider->PreparingPersonTemplate || provider->GameState.VisitingHouse != 0 ||
-        provider->GetZoning(7) != 0 || _TutorialTemplate.empty() || _PendingHomeHouse >= 0 ||
+        provider->GetZoning(7) != 0 || _TutorialTemplate.empty() || _PendingHomePurchase.House >= 0 ||
         Dirty)
         return false;
     const auto* occupant = provider->GetFamilyForHouse(7);
@@ -1157,7 +1158,7 @@ bool NhoodModel::DeleteFamily(int16_t family, std::string& error) {
     auto* prov = Prov();
     auto* content = FSO::Content::Content::Get();
     if (!prov || prov->UserPath != UserDir || !prov->HasPrivateNeighbourhood() ||
-        !content || !content->WorldObjects || Dirty || _PendingHomeHouse >= 0) {
+        !content || !content->WorldObjects || Dirty || _PendingHomePurchase.House >= 0) {
         error = "The neighbourhood is not ready to delete a family.";
         return false;
     }
@@ -1295,6 +1296,19 @@ bool NhoodModel::DeleteFamily(int16_t family, std::string& error) {
         paths.push_back(path);
     }
 
+    using FamilyArchive = FSO::Content::TS1::TS1FamilyImport;
+    FamilyArchive::PreparedExport exported;
+    if (!FamilyArchive::PrepareFamilyExportRemoval(UserDir,family,neighbourhood.Before,exported,error))
+        return false;
+    if (exported.Before) {
+        Transaction::Change removal{};
+        if (!Transaction::CaptureFamilyExportRemoval(UserDir,exported.Filename,removal,error)) return false;
+        if (removal.Before!=*exported.Before) {
+            error="The family export changed during deletion.";
+            return false;
+        }
+        changes.push_back(std::move(removal));
+    }
     changes.push_back(std::move(neighbourhood));
     if (!Transaction::Commit(UserDir, 0, changes, error)) return false;
 
@@ -1353,7 +1367,7 @@ void NhoodModel::SetBudget(int16_t family, int budget) {
 }
 
 bool NhoodModel::Save(std::string* error) {
-    if (_PendingHomeHouse >= 0) {
+    if (_PendingHomePurchase.House >= 0) {
         if (error) *error = "The purchased home must be saved with its neighbourhood";
         return false;
     }
@@ -1368,7 +1382,9 @@ bool NhoodModel::Save(std::string* error) {
     if (!FSO::Content::TS1::TS1NeighbourhoodWriter::Save(prov, path, {}, error, &log)) return false;
     for (auto& l : log) printf("[nhood] %s\n", l.c_str());
     Dirty = false;
-    RefreshFamilies(); // Include property-cache updates made by the successful home save.
+    // A card refresh is presentation work after the save has committed.
+    try { RefreshFamilies(); }
+    catch (const std::exception&) {}
     return true;
 }
 

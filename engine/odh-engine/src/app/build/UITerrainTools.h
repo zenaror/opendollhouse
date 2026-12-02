@@ -9,13 +9,16 @@
 // TS1(sims): The Sims has separate Raise / Lower / Level tools (Build.iff STR# 128: "Click or click and drag to
 // raise the terrain level. Shift-click to lower terrain again."): click raises the vertex (or the dragged rectangle of
 // vertices) by one step, holding the stylus keeps raising (TS1 behaviour); "Shift" (the toolbar toggle) inverts.
-// FreeSO's raiser instead drags the height with the mouse. The TSO terrain cursor object (0x2F39B7A6) does not exist
-// in TS1: the vertex markers are drawn by UIBuildMode on the top screen (Marker*), the cursor is SimsRaise/Lower/Level.cur.
+// FreeSO's raiser instead drags the height with the mouse. UIBuildMode draws terrain feedback;
+// the platform pointer uses SimsRaise/Lower/Level.cur.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <vector>
 #include "app/build/UICustomLotControl.h"
+#include "core/math.h"
 #include "simantics/model/VMArchitectureCommand.h"
 
 namespace simapp {
@@ -25,11 +28,16 @@ class LotSession;
 class UITerrainTool : public UICustomLotControl {
 public:
     enum class Mode { Raise = 0, Lower = 1, Level = 2, Grass = 3 };
-    UITerrainTool(LotSession* session, Mode mode);
+    UITerrainTool(LotSession* session, Mode mode, const double* desktopClock);
     void MouseDown(LotControlState& state) override;
     void MouseUp(LotControlState& state) override;
     void Update(LotControlState& state, bool scrolled) override;
     void Release() override;
+    void ObserveDesktopCtrl(bool held);
+    bool DesktopLevel() const;
+    void RefreshDesktopLevelFeedback(LotControlState& state);
+    bool CapturesDesktopLevelPointer() const { return Drawing && DesktopLevel(); }
+    std::optional<std::array<st::Point, 2>> DesktopLevelCorners() const;
 
     Mode ToolMode;
     int LastCost = 0;
@@ -39,12 +47,27 @@ public:
     int MarkerX0 = -1, MarkerY0 = -1, MarkerX1 = -1, MarkerY1 = -1;
     bool MarkerError = false;
 
-    /// TS1 raise / lower step in altitude units (x10 in the engine), and frames of holding per extra step.
-    static const int StepUnits = 2;
+    /// Portable hold cadence.
     static const int HoldFrames = 10;
 
 private:
     LotSession* Session;
+    const double* DesktopClock;
+    double NextElevationStep = 0;
+    std::optional<uint64_t> ElevationRevision;
+    bool LiveElevation() const;
+    bool DesktopGrass() const;
+    void PlayTerrainError();
+    double LastTerrainErrorSound = -1000;
+    std::optional<st::Point> LevelStart;
+    std::optional<st::Point> LevelEnd;
+    std::optional<st::Point> PickLevelPoint(const LotControlState& state) const;
+    bool UpdateDesktopLevel(const LotControlState& state);
+    bool GrassCtrlUsed = false;
+    bool GrassInitialPulse = false;
+    int GrassHeldX = -1, GrassHeldY = -1, GrassHeldDelta = 0;
+    double NextGrassRepeat = 0;
+    void ApplyElevation(LotControlState& state, int x, int y);
     bool Drawing = false;
     int StartX = 0, StartY = 0;
     int16_t StartTerrainHeight = 0;

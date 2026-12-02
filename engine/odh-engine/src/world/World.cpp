@@ -176,7 +176,7 @@ void World::PreDraw() {
         st::Vector2 clamped(std::min(w - m, std::max(m, shown.X)), std::min(h - m, std::max(m, shown.Y)));
         tile = tile + (clamped - shown);
     }
-    if (FreeCenter) tile = State.CenterTile(); // ADDED(sims): the caller places the view (front/LotSave pictures)
+    if (FreeCenter || DesktopCameraConstrained) tile = State.CenterTile();
     if (tile != State.CenterTile()) State.CenterTile(tile);
 
     if (HasInit == false || Blueprint == nullptr) { return; }

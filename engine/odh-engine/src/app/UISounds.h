@@ -42,6 +42,7 @@ namespace UISounds {
     constexpr const char* PieMenuSelect = "ui_piemenu_select";
 
     // Terrain (TS1 events; FreeSims/FreeSO's terrain tools use the drag tool sounds instead)
+    constexpr const char* TerrainLevel = "ui_terrain_level";
     constexpr const char* TerrainLevelMouseUp = "ui_terrain_level_mouseup";
     constexpr const char* TerrainLevelMouseDown = "ui_terrain_level_mousedown";
     constexpr const char* TerrainLower = "ui_terrain_lower";

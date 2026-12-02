@@ -6,6 +6,7 @@
 // FSO.SimAntics.Primitives.VMSetToNext (primitives/VMSetToNext.cs)
 #include "simantics/primitives/VMSetToNext.h"
 #include <cstring>
+#include <optional>
 #include <vector>
 #include "core/io.h"
 #include "simantics/engine/VMStackFrame.h"
@@ -16,6 +17,7 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMSetToNextCache.h"
+#include "simantics/model/VMStackObjectVariable.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
@@ -46,7 +48,8 @@ int16_t NextRegisteredObject(const std::vector<VMEntity*>& order, int16_t target
     return next == order.end() ? 0 : (*next)->ObjectID;
 }
 
-VMEntity* NextManagerObject(const std::vector<VMEntity*>& order, VMEntity* cursor) {
+VMEntity* NextManagerObject(const std::vector<VMEntity*>& order, VMEntity* cursor,
+                            std::optional<int16_t> category) {
     // This hint stores no object identity. Check it against the live order so
     // insertion, deletion, sandboxing, or an interleaved traversal are safe.
     thread_local size_t hint = 0;
@@ -57,7 +60,10 @@ VMEntity* NextManagerObject(const std::vector<VMEntity*>& order, VMEntity* curso
         if (current == order.end()) return nullptr;
         next = current + 1;
     }
-    next = std::find_if(next, order.end(), [](const VMEntity* entity) { return !entity->Dead; });
+    next = std::find_if(next, order.end(), [category](VMEntity* entity) {
+        return !entity->Dead &&
+            (!category || entity->GetValue(Model::VMStackObjectVariable::Category) == *category);
+    });
     if (next == order.end()) return nullptr;
     hint = size_t(next - order.begin());
     return *next;
@@ -118,6 +124,8 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
     }
 
     const auto search = operand->SearchType();
+    const bool categorySearch = search == VMSetToNextSearchType::ObjectWithCategoryEqualToSP0;
+    if (categorySearch && context->Args.empty()) return VMPrimitiveExitCode::GOTO_FALSE;
     // The Complete Collection DVD leaves the simulation's closest-house
     // list empty. The display coordinates belong to a separate map table.
     if (vm.TS1 && search == VMSetToNextSearchType::ClosestHouse)
@@ -145,11 +153,13 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
     }
 
     if (vm.TS1 && vm.TS1ObjectManagerOrderKnown &&
-        operand->SearchType() == VMSetToNextSearchType::Object) {
-        // DVD 44f1da follows the live manager order and keeps the cursor on
-        // failure. A nonzero vanished cursor must not restart the traversal.
+        (search == VMSetToNextSearchType::Object || categorySearch)) {
+        // The DVD walks the manager list for both modes and filters by the
+        // live category in mode 6. Failure leaves the destination intact.
         if (targetValue != 0 && !Pointer) return VMPrimitiveExitCode::GOTO_FALSE;
-        const auto* next = NextManagerObject(vm.TS1ObjectManagerOrder, Pointer);
+        std::optional<int16_t> category;
+        if (categorySearch) category = context->Args[0];
+        const auto* next = NextManagerObject(vm.TS1ObjectManagerOrder, Pointer, category);
         if (!next) return VMPrimitiveExitCode::GOTO_FALSE;
         VMMemory::SetVariable(context, operand->TargetOwner, operand->TargetData, next->ObjectID);
         return VMPrimitiveExitCode::GOTO_TRUE;

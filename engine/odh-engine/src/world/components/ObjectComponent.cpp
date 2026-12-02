@@ -5,6 +5,7 @@
  */
 // FSO.LotView.Components.ObjectComponent (World/components/ObjectComponent.cs)
 #include "world/components/ObjectComponent.h"
+#include "world/components/TerrainComponent.h"
 #include "world/utils/_2DWorldBatch.h"
 #include "world/model/Blueprint.h"
 #include "world/WorldState.h"
@@ -29,6 +30,13 @@ const st::Vector2 ObjectComponent::PosCenterOffsets[3] = {
 // TS1(sims): EntityComponent::AltitudeAt (FreeSO EntityComponent / AvatarComponent position + InterpAltitude)
 float EntityComponent::AltitudeAt(const st::Vector3& p, float centre) const {
     if (AltitudeSource == nullptr || p.X < 0 || p.Y < 0) return 0.0f;
+    // Centered object sprites and the shadows below them share the
+    // authored ground diagonal. Sims and moving objects sample their
+    // actual sub-tile positions.
+    if (centre == 0.5f && AltitudeSource->Terrain && p.X == std::floor(p.X) && p.Y == std::floor(p.Y)) {
+        const auto height = AltitudeSource->Terrain->OriginalCenterHeightAt(int(p.X), int(p.Y), *AltitudeSource);
+        if (height) return *height * (10.0f * AltitudeSource->TerrainFactor);
+    }
     return AltitudeSource->InterpAltitude(st::Vector3(p.X + centre, p.Y + centre, 0));
 }
 
@@ -149,6 +157,12 @@ void ObjectComponent::SyncRenderer() {
     HasLast = true;
 }
 
+void ObjectComponent::SetPlacementPreviewHidden(bool hidden) {
+    if (_PlacementPreviewHidden == hidden) return;
+    _PlacementPreviewHidden = hidden;
+    SignalGraphicChange();
+}
+
 void ObjectComponent::SetPlacementRejected(bool rejected) {
     if (dgrp.PlacementRejected == rejected) return;
     dgrp.PlacementRejected = rejected;
@@ -231,7 +245,7 @@ void ObjectComponent::Update(WorldState& world) {
 
 void ObjectComponent::Draw(WorldState& world) {
     auto pos = DrawPosition();
-    if (!Visible || (!world.DrawOOB && (pos.X < -2043 && pos.Y < -2043))) return;
+    if (!VisibleForRendering() || (!world.DrawOOB && (pos.X < -2043 && pos.Y < -2043))) return;
     // Save thumbnails include objects anchored on the lot, not roadside
     // services. Test the effective position (including container slots), not
     // projected pixels: an on-lot tree keeps its entire overhanging crown.
@@ -248,7 +262,8 @@ void ObjectComponent::Draw(WorldState& world) {
         const float lightX = Position.X + .5f, lightY = Position.Y + .5f;
         world._2D->LightingPosition(lightX, lightY, Level,
             blueprint ? blueprint->LightingSegments(int(std::floor(lightX)), int(std::floor(lightY)), Level) : 0, true);
-        dgrp.Draw(world);
+        dgrp.Draw(world, AuthoredTS1Object && world.OriginalSpriteAntialiasing &&
+                         !world.RenderingThumbnail && Room != 65534);
     }
     // STUB(3ds): headline balloons (Texture2D rendered by VMRuntimeHeadline) are not drawn.
 }

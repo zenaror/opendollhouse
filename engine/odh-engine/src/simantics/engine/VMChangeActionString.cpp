@@ -10,6 +10,7 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/VMContext.h"
+#include "simantics/VM.h"
 namespace FSO { namespace SimAntics { namespace Primitives {
 using namespace FSO::SimAntics::Engine;
 using FSO::Files::Formats::IFF::Chunks::STR;
@@ -32,14 +33,16 @@ VMPrimitiveExitCode VMChangeActionString::Execute(VMStackFrame* context, VMPrimi
     if (table != nullptr) {
         std::string s;
         bool ok = table->TryGetString(operand->StringID - 1, STR::DefaultLangCode, s);
-        auto newName = VMDialogHandler::ParseDialogString(context, s, table, ok);
+        auto parsed = VMDialogHandler::ParseDialogText(context, s, table, ok);
         if (context->Thread->IsCheck && context->Thread->ActionStrings != nullptr) {
             VMPieMenuInteraction item;
-            item.Name = newName;
+            item.Name = parsed.LegacyBytes();
+            if (context->VM()->TS1 && !item.Name.empty() && !parsed.LegacyOnly)
+                item.NameText = std::make_shared<Model::VMDialogText>(std::move(parsed));
             item.Param0 = context->StackObjectID(); // TS1(sims): FreeSO StackObjectID (may be a neighbour id)
             context->Thread->ActionStrings->push_back(item);
         } else if (context->Thread->ActiveAction() != nullptr)
-            context->Thread->ActiveAction()->Name = newName; // TS1(sims): FreeSO ActiveAction (FreeSims: Queue[0])
+            context->Thread->ActiveAction()->Name = parsed.LegacyBytes(); // TS1(sims): FreeSO ActiveAction (FreeSims: Queue[0])
     }
     return VMPrimitiveExitCode::GOTO_TRUE;
 }

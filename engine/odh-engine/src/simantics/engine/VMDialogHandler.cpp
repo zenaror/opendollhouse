@@ -27,11 +27,16 @@
 #include "files/formats/iff/IffFile.h"
 #include <stdexcept>
 #include <algorithm>
+#include <charconv>
 namespace FSO { namespace SimAntics { namespace Engine {
 using namespace FSO::Files::Formats::IFF::Chunks;
 using namespace FSO::SimAntics::Primitives;
 using Scopes::VMVariableScope;
 using Utils::VMMemory;
+
+namespace {
+Model::VMDialogText CallerDefinitionTitle(const VMStackFrame* context);
+}
 
 // FIX(sims): FreeSO's token set (TS1 strings use $Job:/$JobDesc:/$JobOffer:/$TimeLocal:/$Neighbor/... ; FreeSims only knew 13,
 // so e.g. the promotion letter read "You have been promoted! (to Job:4:5) JobDesc:4:5 You now work from TimeLoc...").
@@ -41,6 +46,7 @@ const char* const VMDialogHandler::valid[] = {
     "CatalogLocal:", "DateLocal:", "ObjectLocal:", "\\n",
     "TokenNameLocal:", // FIX(sims): TS1 expansion token menus (not in FreeSO)
     "NeighborLocal:",  // Superstar promotion and news
+    "NameAttrib:",
     "FameTitleLocal:"
 };
 
@@ -75,7 +81,16 @@ void VMDialogHandler::ShowDialog(VMStackFrame* context, VMDialogOperand* operand
         return info.TextParts[field].LegacyBytes();
     };
     info.Message = text(std::max(0, operand->MessageStringID - 1), Model::VMDialogInfo::MessageText);
-    if (operand->TitleStringID) info.Title = text(operand->TitleStringID - 1, Model::VMDialogInfo::TitleText);
+    if (operand->TitleStringID) {
+        const int index = operand->TitleStringID - 1;
+        if (context->VM()->TS1 && (!StrGet(source, index, s) || s.empty())) {
+            auto& title = info.TextParts[Model::VMDialogInfo::TitleText];
+            title = CallerDefinitionTitle(context);
+            info.Title = title.LegacyBytes();
+        } else {
+            info.Title = text(index, Model::VMDialogInfo::TitleText);
+        }
+    }
     if (operand->IconNameStringID) info.IconName = text(operand->IconNameStringID - 1, Model::VMDialogInfo::IconText);
     if (operand->YesStringID) { info.Yes = text(operand->YesStringID - 1, Model::VMDialogInfo::YesText); info.HasYes = true; }
     if (operand->NoStringID) { info.No = text(operand->NoStringID - 1, Model::VMDialogInfo::NoText); info.HasNo = true; }
@@ -128,6 +143,17 @@ uint8_t ResourceLanguage(const STR* source) {
     return 1;
 }
 bool ResourceUTF8(const STR* source) { return source && (source->SourceFormat == -1 || source->SourceFormat == -4); }
+Model::VMDialogText CallerDefinitionTitle(const VMStackFrame* context) {
+    Model::VMDialogText title;
+    const auto* object = context->Caller ? context->Caller->Object : nullptr;
+    if (!object || !object->OBJ || !object->Resource) return title;
+    // A missing explicit title uses the caller's definition name in TS1.
+    // The runtime Sim name and the object pictured by the dialog can differ.
+    auto* table = object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID);
+    std::string name;
+    if (StrGet(table, 0, name)) title.Append(name, ResourceLanguage(table), ResourceUTF8(table));
+    return title;
+}
 void AppendResource(Model::VMDialogText& output, const std::string& bytes, const STR* resource) {
     output.Append(bytes, ResourceLanguage(resource), ResourceUTF8(resource));
 }
@@ -174,6 +200,24 @@ Model::VMDialogText VMDialogHandler::ParseDialogText(VMStackFrame* context, cons
                 }
 
                 auto cmdString = command;
+                if (cmdString == "NameAttrib:" && context->VM()->TS1) {
+                    const auto first = size_t(i) + 1;
+                    auto end = first;
+                    while (end < input.size() && std::isdigit(static_cast<unsigned char>(input[end]))) ++end;
+                    unsigned index = 0;
+                    const auto result = std::from_chars(input.data() + first, input.data() + end, index);
+                    const auto* object = context->StackObject;
+                    VMEntity* named = nullptr;
+                    if (result.ec == std::errc{} && object && index < object->AttributeData().size()) {
+                        const auto id = object->AttributeData()[index];
+                        if (id > 0) named = context->VM()->GetObjectById(id);
+                    }
+                    if (named) AppendEntity(output, named);
+                    else output += "$" + cmdString + input.substr(first, end - first);
+                    i = int(end) - 1;
+                    state = 0;
+                    continue;
+                }
                 int16_t values[3] = { 0, 0, 0 };
                 const bool originalCareer = context->VM()->TS1 &&
                     (cmdString == "Job:" || cmdString == "JobDesc:" ||

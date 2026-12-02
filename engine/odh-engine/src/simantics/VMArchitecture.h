@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vector>
 #include <functional>
+#include <optional>
 #include "core/math.h"
 #include "world/model/WallTile.h"
 #include "world/model/FloorTile.h"
@@ -48,6 +49,7 @@ public:
     std::vector<uint8_t> TS1PoolRim;
     std::vector<uint16_t> TS1PoolUnderlay;
     uint8_t TS1PoolLayerValue(int x, int y) const;
+    void ClearTS1PoolRim(int16_t tileX, int16_t tileY);
     void RestoreTS1PoolRim(const std::vector<uint8_t>& rim);
     // Original routing consumes the signed ARRY10 channel independently of
     // pool masks and the per-story ARRY8/108 flags without renderer sentinels.
@@ -80,6 +82,11 @@ public:
     bool DisableClip = false;
     bool MapEdit = false; // TS1(sims): the map_edit cheat: build/buy outside the buildable area (whole lot, street too)
     int32_t LastFailReason = 0;
+    struct DesktopLevelBlocker {
+        st::Point Position;
+        bool Vertex = false;
+    };
+    std::optional<DesktopLevelBlocker> LastDesktopLevelBlocker;
     bool TerrainDirty = false;
     bool TerrainPreviewShown = false; // ADDED(sims): the mesh shows VisHeights
     bool GetTerrainSloped(int16_t tileX, int16_t tileY);

@@ -45,7 +45,10 @@ FSC FSC::ParseGridV7(const std::vector<uint8_t>& bytes) {
             const auto& line = lines[cursor++];
             const auto text = Text::Trim(line);
             if (text.empty() || text.front() == '#' || text == "cells") continue;
-            return Text::Split(line, '\t');
+            auto fields = Text::Split(line, '\t');
+            // The Magic Town grid pads some rows with empty trailing columns.
+            while (!fields.empty() && fields.back().empty()) fields.pop_back();
+            return fields;
         }
         return {};
     };

@@ -156,6 +156,7 @@ bool UICheatConsole::ExecuteOne(const std::string& cheat, std::vector<std::strin
         if (!IntArg(a, 1, 24, h)) return true;
         if (vm && vm->Context && vm->Context->Clock) {
             auto clock = vm->Context->Clock.get();
+            if (clock->Hours != h % 24 || clock->Minutes || clock->Seconds()) S->MarkLotEdited();
             clock->Hours = h % 24;
             clock->Minutes = 0;
             clock->SetSeconds(0, vm->TS1);

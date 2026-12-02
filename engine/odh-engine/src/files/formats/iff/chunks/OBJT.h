@@ -43,6 +43,7 @@ public:
     IFF_CHUNK_TYPE("objt")
 
     //another sims 1 masterpiece. A list of object info.
+    int32_t Version = 0;
     std::vector<OBJTEntry> Entries;
 
     void Read(IffFile* iff, st::Reader& stream) override;

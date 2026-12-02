@@ -13,8 +13,18 @@
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/NGBH.h"
+#include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/OBJM.h"
+#include "files/formats/iff/chunks/HOUS.h"
+#include "files/formats/iff/chunks/SIMI.h"
+#include "files/formats/iff/chunks/STR.h"
 #include "core/io.h"
+#include "linux_text_codec.hpp"
+#ifndef __3DS__
+#include "odh/host_filesystem.hpp"
+#endif
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -22,12 +32,23 @@
 #include <limits>
 #include <map>
 #include <set>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace FSO { namespace Content { namespace TS1 {
 
+using FSO::Files::Formats::IFF::Chunks::GTAB;
+using FSO::Files::Formats::IFF::Chunks::InventoryItem;
 using FSO::Files::Formats::IFF::Chunks::NBRS;
 using FSO::Files::Formats::IFF::Chunks::NGBH;
 using FSO::Files::Formats::IFF::Chunks::Neighbour;
+using FSO::Files::Formats::IFF::Chunks::OBJD;
+using FSO::Files::Formats::IFF::Chunks::OBJDType;
+using FSO::Files::Formats::IFF::Chunks::STR;
+using FSO::Files::Formats::IFF::Chunks::STRLangCode;
 
 static std::string Lower(std::string s) { for (auto& c : s) c = (char)tolower((unsigned char)c); return s; }
 static int32_t LE32(const std::vector<uint8_t>& d, size_t at) { return at + 4 <= d.size() ? (int32_t)(d[at] | (d[at + 1] << 8) | (d[at + 2] << 16) | ((uint32_t)d[at + 3] << 24)) : 0; }
@@ -156,13 +177,101 @@ static TS1FamilyImport::Result RepairAppliedHouse(const std::string& userDir,
     result.Skipped = result.Files.empty(); return result;
 }
 
-static bool ParseFamily(const std::string& path, const std::vector<RawIffChunk>& chunks,
+// A rebound family export embeds the original house records first. The
+// later FAMI belongs to the exported Sims when Gtab maps the embedded
+// roster to it. Single-family exports and installer files keep their
+// existing interpretation.
+static const RawIffChunk* SelectFamilyRecord(std::vector<RawIffChunk>& chunks) {
+    std::vector<const RawIffChunk*> records;
+    for (const auto& chunk : chunks)
+        if (chunk.Type == "FAMI") records.push_back(&chunk);
+    if (records.empty()) return nullptr;
+    const auto* embedded = records.front();
+    const auto* mapping = RawIff::Find(chunks, "Gtab", 1);
+    if (records.size() == 1 || !mapping) return embedded;
+
+    GTAB aliases;
+    st::Reader input(mapping->Data, st::Endian::Little);
+    try { aliases.Read(nullptr, input); } catch (...) { return nullptr; }
+
+    const auto roster = [](const RawIffChunk& record) {
+        std::set<uint32_t> guids;
+        const auto count = LE32(record.Data, 36);
+        if (record.Data.size() < 40 || count <= 0 ||
+            size_t(count) > (record.Data.size() - 40) / 4) return guids;
+        for (int32_t i = 0; i < count; ++i)
+            guids.insert(uint32_t(LE32(record.Data, 40 + 4 * size_t(i))));
+        if (guids.size() != size_t(count) || guids.count(0)) guids.clear();
+        return guids;
+    };
+    const int32_t house = LE32(embedded->Data, 12);
+    const auto original = roster(*embedded);
+    if (house <= 0 || original.empty()) return nullptr;
+    std::set<uint32_t> rebound;
+    for (const auto guid : original) {
+        const auto replacement = aliases.Resolve(guid);
+        if (original.count(replacement) || !rebound.insert(replacement).second) return nullptr;
+    }
+
+    const RawIffChunk* selected = nullptr;
+    for (const auto* record : records) {
+        if (record == embedded || LE32(record->Data, 12) != house || roster(*record) != rebound) continue;
+        if (selected) return nullptr;
+        selected = record;
+    }
+    return selected;
+}
+
+// The DVD pairs each FINV row position with EXPi's member IDs. The short
+// inside the row is a source-neighborhood ID, not a destination identity.
+static bool ReadFamilyInventory(std::vector<RawIffChunk>& chunks, TS1FamFile& family) {
+    const auto* inventory = RawIff::Find(chunks, "FINV", 2);
+    if (!inventory) return true;
+    const auto& data = inventory->Data;
+    if (data.size() < 16 || LE32(data, 4) < 0x40 ||
+        std::memcmp(data.data() + 8, "VNIF", 4) != 0) return false;
+    const int32_t count = LE32(data, 12);
+    if (count < 0 || count > 8 || size_t(count) > family.Members.size()) return false;
+    if (!count) return data.size() == 16;
+    const auto* expansion = RawIff::Find(chunks, "EXPi", 0);
+    if (!expansion || expansion->Data.size() < 14 + 2 * size_t(count)) return false;
+    const auto& ids = expansion->Data;
+    if (uint16_t(ids[12] | (ids[13] << 8)) != uint16_t(family.FamilyID)) return false;
+
+    st::Reader reader(data, st::Endian::Little);
+    reader.Skip(16);
+    try {
+        for (int32_t i = 0; i < count; ++i) {
+            if (reader.ReadUInt32() != 1) return false;
+            reader.ReadInt16();
+            const int32_t itemCount = reader.ReadInt32();
+            if (itemCount < 0 || size_t(itemCount) > size_t(reader.Length() - reader.Position()) / 10)
+                return false;
+            const size_t idOffset = 14 + 2 * size_t(i);
+            const auto source = int16_t(ids[idOffset] | (ids[idOffset + 1] << 8));
+            auto member = std::find_if(family.Members.begin(), family.Members.end(),
+                [source](const auto& candidate) { return candidate.OldNeighbourID == source; });
+            if (member == family.Members.end() || member->Inventory) return false;
+            auto& items = member->Inventory.emplace();
+            items.reserve(size_t(itemCount));
+            for (int32_t item = 0; item < itemCount; ++item)
+                items.emplace_back(reader);
+        }
+    } catch (...) {
+        return false;
+    }
+    return reader.Position() == reader.Length();
+}
+
+static bool ParseFamily(const std::string& path, std::vector<RawIffChunk>& chunks,
         TS1FamFile& fam, std::string* err) {
     fam = TS1FamFile();
     fam.Path = path;
-    const RawIffChunk* fami = nullptr;
-    for (auto& c : chunks) if (c.Type == "FAMI") { fami = &c; break; }
-    if (fami == nullptr || fami->Data.size() < 40) { if (err) *err = "no FAMI in " + path; return false; }
+    const auto* fami = SelectFamilyRecord(chunks);
+    if (!fami || fami->Data.size() < 40) {
+        if (err) *err = "cannot identify the exported family in " + path;
+        return false;
+    }
     fam.FamilyID = (int16_t)fami->ID;
     fam.FAMIData = fami->Data;
     fam.HouseNumber = LE32(fami->Data, 12);
@@ -171,10 +280,33 @@ static bool ParseFamily(const std::string& path, const std::vector<RawIffChunk>&
     for (int32_t i = 0; i < n && 40 + 4 * (size_t)i + 4 <= fami->Data.size(); i++) fam.GUIDs.push_back((uint32_t)LE32(fami->Data, 40 + 4 * (size_t)i));
     NBRS nbrs;
     bool haveNbrs = false;
+    const auto firstFamily = std::find_if(chunks.begin(), chunks.end(), [](const RawIffChunk& c) {
+        return c.Type == "FAMI";
+    });
+    const bool rebound = &*firstFamily != fami;
+    bool haveFamilyName = false;
     for (auto& c : chunks) {
-        if (c.Type == "FAMs" && c.ID == fami->ID) { auto v = RawIff::ReadSTRValues(c.Data); if (!v.empty()) fam.Name = v[0]; }
-        if ((c.Type == "FAMs" || c.Type == "FAMh") && c.ID == fami->ID) fam.FamilyChunks.push_back(c);
+        if ((!rebound || &c > fami) && c.ID == fami->ID) {
+            if (c.Type == "FAMs" && !haveFamilyName) {
+                const auto strings = RawIff::ReadSTRValues(c.Data);
+                if (!strings.empty()) fam.Name = strings[0];
+                haveFamilyName = true;
+                fam.FamilyChunks.push_back(c);
+            } else if (c.Type == "FAMh") fam.FamilyChunks.push_back(c);
+        }
         if (c.Type == "NBRS" && !haveNbrs) haveNbrs = ParseNBRS(c.Data, nbrs);
+    }
+    if (!haveFamilyName) {
+        if (const auto* name = RawIff::Find(chunks, "CTSS", 1000)) {
+            const auto strings = RawIff::ReadSTRValues(name->Data);
+            if (!strings.empty()) {
+                fam.Name = strings[0];
+                auto storedName = *name;
+                storedName.Type = "FAMs";
+                storedName.ID = fami->ID;
+                fam.FamilyChunks.push_back(std::move(storedName));
+            }
+        }
     }
     if (!haveNbrs) { if (err) *err = "no NBRS in " + path; return false; }
     for (auto& e : nbrs.Entries) if (e->Unknown1 == 1) fam.OldNeighbourGUIDs.push_back({ e->NeighbourID, e->GUID });
@@ -211,25 +343,114 @@ static bool ParseFamily(const std::string& path, const std::vector<RawIffChunk>&
         fam.Members.push_back(std::move(m));
     }
     if (fam.HouseNumber > 0) {
-        static const std::set<std::string> family = { "FAMI", "FAMs", "FAMh", "EXPi", "NBRS", "uChr", "XXXX", "rsmp" };
+        static const std::set<std::string> family = { "FAMI", "FAMs", "FAMh", "EXPi", "NBRS", "FINV", "uChr", "XXXX", "rsmp" };
         for (auto& c : chunks) {
-            if (family.count(c.Type)) continue;
-            if (c.Type == "CTSS" && c.ID != 0) continue;       // the members' names (the house has none of its own)
-            if (c.Type == "BMP_" && c.ID < 512) continue;      // the members' thumbnails
-            fam.HouseChunks.push_back(c);
+            if (c.Type == "XXXX" || c.Type == "rsmp") continue;
+            if (family.count(c.Type) || (c.Type == "CTSS" && c.ID != 0) ||
+                (c.Type == "BMP_" && c.ID < 512))
+                fam.EmbeddedFamilyChunks.push_back(c);
+            else fam.HouseChunks.push_back(c);
         }
     }
-    return !fam.Members.empty();
+    if (fam.Members.empty() || (rebound && fam.Members.size() != fam.GUIDs.size())) {
+        if (err) *err = "incomplete or ambiguous export in " + path;
+        return false;
+    }
+    if (const auto* expansion = RawIff::Find(chunks, "EXPi", 0)) fam.ExpansionInfo = *expansion;
+    if (!ReadFamilyInventory(chunks, fam)) {
+        if (err) *err = "invalid family inventory in " + path;
+        return false;
+    }
+    return true;
 }
 
 bool TS1FamilyImport::Read(const std::string& path, TS1FamFile& fam, std::string* err) {
     std::vector<uint8_t> bytes;
+    if (!RawIff::ReadFile(path, bytes)) {
+        if (err) *err = "cannot read " + path;
+        return false;
+    }
+    return ReadBytes(path, bytes, fam, err);
+}
+
+bool TS1FamilyImport::ReadBytes(const std::string& path, const std::vector<uint8_t>& bytes,
+        TS1FamFile& fam, std::string* err) {
     std::vector<RawIffChunk> chunks;
-    if (!RawIff::ReadFile(path, bytes) || !RawIff::Parse(bytes, chunks)) {
+    if (!RawIff::Parse(bytes, chunks, /*requireComplete=*/true)) {
         if (err) *err = "cannot read " + path;
         return false;
     }
     return ParseFamily(path, chunks, fam, err);
+}
+
+static bool StoreImportedInventory(std::vector<RawIffChunk>& neighbourhood,
+        const TS1FamFile& family, const std::map<int32_t, int16_t>& destinationIds) {
+    std::map<int16_t, const std::vector<InventoryItem>*> pending;
+    for (const auto& member : family.Members)
+        if (member.Inventory) pending.emplace(destinationIds.at(member.OldNeighbourID), &*member.Inventory);
+    if (pending.empty()) return true;
+
+    auto* chunk = RawIff::Find(neighbourhood, "NGBH", 1);
+    constexpr size_t headerSize = 44;
+    // Some older neighborhoods have no NGBH. Importing items creates it.
+    std::vector<uint8_t> emptyHeader;
+    if (!chunk) {
+        emptyHeader.resize(headerSize);
+        SetLE32(emptyHeader, 4, 0x3e);
+        std::memcpy(emptyHeader.data() + 8, "HBGN", 4);
+    }
+    const auto& original = chunk ? chunk->Data : emptyHeader;
+    if (original.size() < headerSize ||
+        std::memcmp(original.data() + 8, "HBGN", 4) != 0) return false;
+    const int32_t version = LE32(original, 4);
+    std::vector<uint8_t> rebuilt(original.begin(), original.begin() + headerSize);
+    rebuilt.resize(headerSize + 4);
+    if (version < 0x40) SetLE32(rebuilt, 4, 0x40);
+    int32_t owners = 0;
+    const auto appendOwner = [&](int16_t id, const std::vector<InventoryItem>& items) {
+        st::Writer row(st::Endian::Little);
+        row.WriteUInt32(1);
+        row.WriteInt16(id);
+        row.WriteInt32(int32_t(items.size()));
+        for (auto item : items) item.SerializeInto(row);
+        const auto bytes = row.ToArray();
+        rebuilt.insert(rebuilt.end(), bytes.begin(), bytes.end());
+        ++owners;
+    };
+
+    size_t cursor = headerSize;
+    std::set<int16_t> replaced;
+    if (version >= 0x40 || original.size() > headerSize) {
+        if (original.size() - cursor < 4) return false;
+        const int32_t savedOwners = LE32(original, cursor);
+        cursor += 4;
+        if (savedOwners < 0 || size_t(savedOwners) > (original.size() - cursor) / 10) return false;
+        for (int32_t row = 0; row < savedOwners; ++row) {
+            if (original.size() - cursor < 10) return false;
+            const size_t begin = cursor;
+            const auto id = int16_t(original[cursor + 4] | (original[cursor + 5] << 8));
+            const auto itemCount = LE32(original, cursor + 6);
+            cursor += 10;
+            if (itemCount < 0 || size_t(itemCount) > (original.size() - cursor) / 10) return false;
+            cursor += 10 * size_t(itemCount);
+            const auto imported = pending.find(id);
+            if (imported != pending.end()) {
+                // This ID was free in NBRS. Replace its old inventory row.
+                appendOwner(id, *imported->second);
+                pending.erase(imported);
+                replaced.insert(id);
+            } else if (!replaced.count(id)) {
+                rebuilt.insert(rebuilt.end(), original.begin() + begin, original.begin() + cursor);
+                ++owners;
+            }
+        }
+    }
+    for (const auto& entry : pending) appendOwner(entry.first, *entry.second);
+    SetLE32(rebuilt, headerSize, owners);
+    rebuilt.insert(rebuilt.end(), original.begin() + cursor, original.end());
+    if (chunk) chunk->Data = std::move(rebuilt);
+    else neighbourhood.push_back({"NGBH", 1, 0x10, "", std::move(rebuilt)});
+    return true;
 }
 
 TS1FamilyImport::Result TS1FamilyImport::Import(const std::string& userDir, const TS1FamFile& fam, const Options& opts) {
@@ -239,7 +460,7 @@ TS1FamilyImport::Result TS1FamilyImport::Import(const std::string& userDir, cons
     std::string nbhPath = userDir + "/Neighborhood.iff";
     std::vector<uint8_t> nbhBytes;
     std::vector<RawIffChunk> nbh;
-    if (!RawIff::ReadFile(nbhPath, nbhBytes) || !RawIff::Parse(nbhBytes, nbh)) { res.Error = "cannot read " + nbhPath; return res; }
+    if (!RawIff::ReadFile(nbhPath, nbhBytes) || !RawIff::Parse(nbhBytes, nbh, /*requireComplete=*/true)) { res.Error = "cannot read " + nbhPath; return res; }
     RawIffChunk* nbrsChunk = nullptr;
     NBRS nbrs;
     std::set<int> famIDs;
@@ -302,6 +523,12 @@ TS1FamilyImport::Result TS1FamilyImport::Import(const std::string& userDir, cons
     for (auto& m : fam.Members) { int16_t id = 1; while (used.count(id)) id++; used.insert(id); idMap[m.OldNeighbourID] = id; }
     for (auto& og : fam.OldNeighbourGUIDs) // others: the same Sim (by GUID) in this neighbourhood
         if (!idMap.count(og.first)) { auto it = nbrs.DefaultNeighbourByGUID.find(og.second); if (it != nbrs.DefaultNeighbourByGUID.end()) idMap[og.first] = it->second; }
+
+    const auto nbrsIndex = size_t(nbrsChunk - nbh.data());
+    if (!StoreImportedInventory(nbh, fam, idMap)) {
+        res.Error = "cannot merge family inventory into Neighborhood.iff";
+        return res;
+    }
 
     // ---- character files
     std::set<std::string> names;
@@ -379,7 +606,7 @@ TS1FamilyImport::Result TS1FamilyImport::Import(const std::string& userDir, cons
         nbrs.DefaultNeighbourByGUID[n->GUID] = n->NeighbourID;
         res.NeighbourIDs.push_back(n->NeighbourID);
     }
-    { st::Writer w(st::Endian::Little); nbrs.Write(nullptr, w); nbrsChunk->Data = w.ToArray(); }
+    { st::Writer w(st::Endian::Little); nbrs.Write(nullptr, w); nbh[nbrsIndex].Data = w.ToArray(); }
 
     // ---- FAMI (the .FAM's own record, patched), FAMs, FAMh
     RawIffChunk fc; fc.Type = "FAMI"; fc.ID = (uint16_t)famID; fc.Data = fam.FAMIData;
@@ -403,47 +630,712 @@ TS1FamilyImport::Result TS1FamilyImport::Import(const std::string& userDir, cons
     return res;
 }
 
-bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::string& tutorialPath, std::string& error) {
-    using Transaction = FSO::Files::LotRezoneTransaction;
-    constexpr int tutorialHouse = 7;
-    const auto reject = [&](const char* message) {
-        error = message;
+// Loose character files can use any private basename the neighbourhood loads.
+// Match the actual person definition before using its catalog or body strings.
+static bool ReadHomeExportCharacter(const std::string& userDir, const Neighbour& neighbour,
+        uint32_t guid, std::vector<RawIffChunk>& chunks, OBJD& person) {
+    const auto& name = neighbour.Name;
+    if (name.empty() || name=="." || name==".." ||
+        name.find_first_of("/\\:*?\"<>|")!=std::string::npos ||
+        std::any_of(name.begin(),name.end(),[](unsigned char ch){return ch<32||ch==127;}))
+        return false;
+    const auto directory = userDir+"/Characters";
+    const auto path = WorldContentFiles::Find(directory,name+".iff");
+    if (path.empty()) return false;
+#ifndef __3DS__
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (odh::hostfs::symlink_status(directory,ec).type()!=fs::file_type::directory || ec ||
+        odh::hostfs::symlink_status(path,ec).type()!=fs::file_type::regular || ec) return false;
+#endif
+    std::vector<uint8_t> bytes;
+    if (!RawIff::ReadFile(path,bytes) || !RawIff::Parse(bytes,chunks,true)) return false;
+    const RawIffChunk* definition = nullptr;
+    for (const auto& chunk : chunks) {
+        if (chunk.Type!="OBJD" || uint32_t(LE32(chunk.Data,28))!=guid) continue;
+        if (definition) return false;
+        definition=&chunk;
+    }
+    if (!definition) return false;
+    st::Reader input(definition->Data,st::Endian::Little);
+    person.Read(nullptr,input);
+    return person.ObjectType==OBJDType::Person;
+}
+
+static constexpr size_t ExportStemLimit = 220;
+static void FitExportStem(std::string& name, size_t limit) {
+    if (name.size()<=limit) return;
+    while (limit && (static_cast<unsigned char>(name[limit]) & 0xc0)==0x80) --limit;
+    name.resize(limit);
+}
+
+static std::string LocalizedExportStem(const STR& strings) {
+    const auto text = ResolvePersonalText(&strings);
+    return text.UTF8 ? text.Value(0) : odh_host::legacy_text_to_utf8(text.Value(0),text.SourceLanguage);
+}
+
+static std::string ExportFilename(std::string basename, uint16_t familyId, bool localized) {
+    if (basename.empty()) basename="Family";
+    FitExportStem(basename,ExportStemLimit);
+    for (char& c : basename) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte<32 || byte==127 || (!localized && byte>=128) || c=='.' || std::strchr("/\\:*?\"<>|",c))
+            c='_';
+    }
+    return basename+"_"+std::to_string(familyId)+".FAM";
+}
+
+static RawIffChunk StandardExportExpansionInfo() {
+    RawIffChunk pack{"EXPi",0,0x10,"",std::vector<uint8_t>(31)};
+    SetLE32(pack.Data,4,0x3f);
+    std::memcpy(pack.Data.data()+8,"iPXE",4);
+    return pack;
+}
+
+// The house (when present) precedes the exported roster. Its Gtab remains
+// attached to the embedded original family and resolves its object GUIDs.
+static bool BuildFamilyExport(const std::string& userDir, uint16_t familyId,
+        std::vector<RawIffChunk>& saved, std::vector<RawIffChunk>& property,
+        const RawIffChunk& packInfo, const NBRS& neighbours, const NGBH& inventory,
+        std::map<uint32_t, std::vector<RawIffChunk>>& stagedCharacters, bool includeHouse,
+        std::string& filename, std::vector<uint8_t>& bytes, std::string& error, bool homeSave = false) {
+    const auto fail = [&](const char* why) {
+        error = why;
         return false;
     };
+    const auto* family = RawIff::Find(saved, "FAMI", familyId);
+    const auto* roster = RawIff::Find(saved, "NBRS", 1);
+    const int count = family ? LE32(family->Data, 36) : 0;
+    if (!family || !roster || packInfo.Type != "EXPi" || count < 1 || count > 8 ||
+        family->Data.size() < 40 + size_t(count) * 4 || packInfo.Data.size() != 31)
+        return fail("Invalid family export data");
+
+    const auto language = STR::DefaultLangCode == STRLangCode::Default
+        ? STRLangCode::EnglishUS : STR::DefaultLangCode;
+    std::string name;
+    const auto* familyName = RawIff::Find(saved, "FAMs", familyId);
+    std::string localizedFilename;
+    if (familyName) {
+        STR strings;
+        st::Reader source(familyName->Data, st::Endian::Little);
+        try {
+            strings.Read(nullptr, source);
+            name = strings.GetString(0, language);
+            if (homeSave) localizedFilename=LocalizedExportStem(strings);
+        }
+        catch (...) { return fail("Cannot read the exported family name"); }
+    }
+    if (name.empty()) name = "Family";
+
+    filename=ExportFilename(homeSave ? localizedFilename : name.substr(0,80),familyId,homeSave);
+    const auto house = LE32(family->Data,12);
+    if (includeHouse && house>=90 && house<=92)
+        filename.replace(filename.size()-4,4,".MTF");
+
+    std::vector<RawIffChunk> chunks;
+    if (includeHouse)
+        for (const auto& chunk : property) if (chunk.Type != "EXPi" && chunk.Type != "NBRS" && chunk.Type != "FINV" &&
+            !(chunk.Type == "CTSS" && chunk.ID == 1000))
+            chunks.push_back(chunk);
+    auto familyRecord = *family;
+    SetLE32(familyRecord.Data, 4, 9);
+    familyRecord.Data.resize(56 + size_t(count) * 4, 0);
+    chunks.push_back(std::move(familyRecord));
+    if (homeSave && familyName) chunks.push_back(*familyName);
+    else chunks.push_back({"FAMs", familyId, 0x10, "", RawIff::MakeSTRFormat3({name}, uint8_t(language))});
+    if (homeSave) {
+        if (const auto* history = RawIff::Find(saved, "FAMh", familyId)) chunks.push_back(*history);
+    }
+    const auto memberUsesNameSlot = [&] {
+        for (int i = 0; i < count; ++i) {
+            const auto guid = uint32_t(LE32(family->Data, 40 + 4 * size_t(i)));
+            const auto member = neighbours.DefaultNeighbourByGUID.find(guid);
+            if (member != neighbours.DefaultNeighbourByGUID.end() && member->second == 1000)
+                return true;
+        }
+        return false;
+    };
+    if (!memberUsesNameSlot()) {
+        if (homeSave && familyName) {
+            auto catalogName = *familyName;
+            catalogName.Type = "CTSS";
+            catalogName.ID = 1000;
+            chunks.push_back(std::move(catalogName));
+        } else chunks.push_back({"CTSS", 1000, 0x10, "", RawIff::MakeSTRFormat3({name})});
+    }
+
+    auto exportedPackInfo = packInfo;
+    exportedPackInfo.Data[12] = uint8_t(familyId);
+    exportedPackInfo.Data[13] = uint8_t(familyId >> 8);
+    std::fill(exportedPackInfo.Data.begin() + 14, exportedPackInfo.Data.end() - 1, 0);
+    exportedPackInfo.Data.back() = uint8_t(language);
+    st::Writer inventoryBytes(st::Endian::Little);
+    inventoryBytes.WriteInt32(0);
+    inventoryBytes.WriteInt32(0x49);
+    inventoryBytes.WriteCString("VNIF", 4);
+    inventoryBytes.WriteInt32(count);
+    for (int i = 0; i < count; ++i) {
+        const auto guid = uint32_t(LE32(family->Data, 40 + 4 * size_t(i)));
+        const auto owner = neighbours.DefaultNeighbourByGUID.find(guid);
+        if (owner == neighbours.DefaultNeighbourByGUID.end() || owner->second <= 0)
+            return fail("Cannot find the members of the exported family");
+        const int16_t id = owner->second;
+        const auto* neighbour = neighbours.NeighbourByID.at(id);
+        auto staged = stagedCharacters.find(guid);
+        std::vector<RawIffChunk> current;
+        OBJD person;
+        const bool useLivePerson = homeSave && staged==stagedCharacters.end();
+        if (useLivePerson) {
+            if (!ReadHomeExportCharacter(userDir,*neighbour,guid,current,person))
+                return fail("Cannot read a private resident for the family export");
+        } else if (staged == stagedCharacters.end()) {
+            const auto userName = Lower(neighbour->Name);
+            if (userName.size() != 9 || userName.compare(0, 4, "user") ||
+                userName.find_first_not_of("0123456789", 4) != std::string::npos)
+                return fail("Invalid exported character filename");
+            const auto file = TS1CharacterFiles::FileNameFor(userName);
+            const auto local = WorldContentFiles::Find(userDir + "/Characters", file);
+            std::vector<uint8_t> source;
+            if (local.empty() || !RawIff::ReadFile(local, source) || !RawIff::Parse(source, current, true))
+                return fail("Cannot read an exported character");
+        }
+        auto& character = staged == stagedCharacters.end() ? current : staged->second;
+        const auto* body = RawIff::Find(character, "STR#", useLivePerson ? person.BodyStringID : 200);
+        const auto* text = RawIff::Find(character, "CTSS", useLivePerson ? person.CatalogStringsID : 2000);
+        if (!body || (!text && !useLivePerson)) return fail("Cannot export the character's appearance or name");
+        auto exportedBody = *body;
+        exportedBody.Type = "uChr";
+        exportedBody.ID = uint16_t(id);
+        chunks.push_back(std::move(exportedBody));
+        auto exportedText = text ? *text :
+            RawIffChunk{"CTSS",0,0x10,"",RawIff::MakeSTRFormat3({neighbour->Name})};
+        exportedText.ID = uint16_t(id);
+        chunks.push_back(exportedText);
+        exportedText.ID = uint16_t(2000 + id);
+        chunks.push_back(std::move(exportedText));
+        if (const auto* thumbnail = RawIff::Find(character, "BMP_", 2004)) {
+            auto image = *thumbnail;
+            image.ID = uint16_t(id);
+            chunks.push_back(std::move(image));
+        }
+        exportedPackInfo.Data[14 + 2 * i] = uint8_t(id);
+        exportedPackInfo.Data[15 + 2 * i] = uint8_t(id >> 8);
+        const auto items = inventory.InventoryByID.find(id);
+        inventoryBytes.WriteInt32(1);
+        inventoryBytes.WriteInt16(id);
+        inventoryBytes.WriteInt32(items == inventory.InventoryByID.end() ? 0 : int32_t(items->second.size()));
+        if (items != inventory.InventoryByID.end())
+            for (auto item : items->second) item.SerializeInto(inventoryBytes);
+    }
+    chunks.push_back(std::move(exportedPackInfo));
+    chunks.push_back(*roster);
+    chunks.push_back({"FINV", 2, 0x10, "", inventoryBytes.ToArray()});
+    bytes = RawIff::Build(chunks);
+    return true;
+}
+
+// Family exports travel to other neighbourhoods. Include the classic house
+// resources and its lot pictures, leaving native continuation state in the save.
+static bool PrepareExportProperty(const std::vector<RawIffChunk>& house, int houseNumber,
+        std::vector<RawIffChunk>& property, std::string& error) {
+    using FSO::Files::Formats::IFF::Chunks::OBJTEntry;
+    static const std::set<std::string> resources = {
+        "Arry", "SIMI", "HOUS", "ObjM", "objt", "THMB", "FLRm", "WALm", "STR#"
+    };
+    const RawIffChunk* map = nullptr;
+    const RawIffChunk* simulation = nullptr;
+    for (const auto& chunk : house) {
+        if (chunk.Type == "Gtab" && chunk.ID == 1) {
+            if (map) { error = "Ambiguous saved house GUID mapping"; return false; }
+            map = &chunk;
+        }
+        if (chunk.Type == "SIMI" && chunk.ID == 1) simulation = &chunk;
+        const bool lotPicture = chunk.Type == "BMP_" &&
+            (chunk.ID == 512 || chunk.ID == 513 || chunk.ID == 1024 || chunk.ID == 1025);
+        if (resources.count(chunk.Type) || lotPicture) property.push_back(chunk);
+    }
+    if (!simulation || simulation->Data.size()<34 ||
+        int16_t(simulation->Data[32] | (simulation->Data[33]<<8)) != houseNumber) {
+        error = "Exported house does not match the resident family";
+        return false;
+    }
+    if (!map) return true;
+    auto* types = RawIff::Find(property, "objt", 0);
+    if (!types) { error = "The mapped house has no object types"; return false; }
+    GTAB aliases;
+    st::Reader mapInput(map->Data, st::Endian::Little);
+    aliases.Read(nullptr,mapInput);
+    // Preserve the type indices, names, padding, and behavior versions. The
+    // classic object stream refers to these same types after the map is removed.
+    st::Reader input(types->Data,st::Endian::Little);
+    input.Skip(4);
+    const auto version = input.ReadInt32();
+    if (input.ReadCString(4)!="tjbo") { error = "Invalid saved house object table"; return false; }
+    while (input.pos()<input.size()) {
+        const size_t position=input.pos();
+        OBJTEntry entry(input,version);
+        if (!entry.GUID) break;
+        SetLE32(types->Data,position,int32_t(aliases.Resolve(entry.GUID)));
+    }
+    return true;
+}
+
+static bool MatchesSavedFamily(std::vector<RawIffChunk>& chunks, const RawIffChunk& family) {
+    const auto* previous = SelectFamilyRecord(chunks);
+    if (!previous || previous->ID != family.ID || previous->Data.size() < 40) return false;
+    const auto count = LE32(family.Data,36);
+    const auto oldCount = LE32(previous->Data,36);
+    if (count < 1 || count > 8 || oldCount < 1 || oldCount > 8 ||
+        previous->Data.size()<40+4*size_t(oldCount) || family.Data.size()<40+4*size_t(count)) return false;
+    std::set<uint32_t> old, current;
+    for (int i=0;i<oldCount;++i) old.insert(uint32_t(LE32(previous->Data,40+4*i)));
+    for (int i=0;i<count;++i) current.insert(uint32_t(LE32(family.Data,40+4*i)));
+    if (old.size()!=size_t(oldCount) || current.size()!=size_t(count) ||
+        old.count(0) || current.count(0)) return false;
+    const auto number = LE32(family.Data,16);
+    const auto previousNumber = LE32(previous->Data,16);
+    if (old==current) return number<=0 || previousNumber<=0 || number==previousNumber;
+    // Households can gain or lose members. The second family number plus a
+    // continuing resident distinguishes this from two recycled numeric IDs.
+    return number > 0 && number==previousNumber &&
+        std::any_of(current.begin(),current.end(),[&](uint32_t guid){return old.count(guid)!=0;});
+}
+
+using FamilyTransaction = Files::LotRezoneTransaction;
+using FamilyExportCopies = std::array<std::optional<std::vector<uint8_t>>, 4>;
+static constexpr std::array<const char*, 4> ExportSuffixes = {"", ".new", ".tmp", ".bak"};
+
+static std::set<std::string> ListFamilyExports(const std::string& userDir) {
+    std::set<std::string> names;
+    for (auto name : WorldContentFiles::List(userDir+"/Export")) {
+        if (name.size()>4) {
+            const auto suffix = Lower(name.substr(name.size()-4));
+            if (std::find(ExportSuffixes.begin()+1, ExportSuffixes.end(), suffix)!=ExportSuffixes.end())
+                name.resize(name.size()-4);
+        }
+        if (name.size()>4) {
+            const auto extension=Lower(name.substr(name.size()-4));
+            if (extension==".fam" || extension==".mtf") names.insert(std::move(name));
+        }
+    }
+    return names;
+}
+
+static std::string ExportAlias(const std::string& filename, size_t suffixLength, const std::string& label) {
+    const auto suffixStart=filename.size()-suffixLength;
+    auto stem=filename.substr(0,suffixStart);
+    FitExportStem(stem,ExportStemLimit-label.size());
+    return stem+label+filename.substr(suffixStart);
+}
+
+static bool ChooseExportName(const std::set<std::string>& occupiedNames, size_t suffixLength,
+        std::string& filename,std::string& error) {
+    if (!occupiedNames.count(Lower(filename))) return true;
+    // Retain historical archives and keep the numeric suffix searchable.
+    for (size_t copy=2; copy<=occupiedNames.size()+2; ++copy) {
+        auto alias=ExportAlias(filename,suffixLength," ("+std::to_string(copy)+")");
+        if (!occupiedNames.count(Lower(alias))) {
+            filename=std::move(alias);
+            return true;
+        }
+    }
+    error="Cannot find a free household export name";
+    return false;
+}
+
+static bool IsAutomaticExportName(const std::string& folded, const std::string& original, size_t suffixLength) {
+    if (folded==Lower(original)) return true;
+    const auto prefix=folded.substr(0,folded.size()-suffixLength);
+    const auto bracket=prefix.rfind(" (");
+    if (bracket==std::string::npos || prefix.back()!=')' || bracket+3>=prefix.size()) return false;
+    const auto number=prefix.substr(bracket+2,prefix.size()-bracket-3);
+    if (number.front()=='0' || number.find_first_not_of("0123456789")!=std::string::npos ||
+        number=="1" || number.size()>20) return false;
+    return folded==Lower(ExportAlias(original,suffixLength,prefix.substr(bracket)));
+}
+
+static bool InspectHomeExport(const std::string& userDir, int house, const std::string& name,
+        FamilyExportCopies& copies) {
+    bool allReadable = true;
+    for (size_t i=0; i<copies.size(); ++i) {
+        std::string path, problem;
+        std::vector<uint8_t> data;
+        bool exists = false;
+        if (!FamilyTransaction::HomeExportPath(userDir,house,name,path,problem,ExportSuffixes[i]) ||
+            !FamilyTransaction::Read(path,data,exists,problem)) {
+            allReadable = false;
+            continue;
+        }
+        if (exists) copies[i]=std::move(data);
+    }
+    return allReadable;
+}
+
+static bool SelectHomeExport(const std::string& userDir, int house, const RawIffChunk& family,
+        TS1FamilyImport::PreparedExport& prepared, std::string& error, bool automaticOnly = false) {
+    const auto familySuffix = "_"+std::to_string(family.ID)+Lower(prepared.Filename.substr(prepared.Filename.size()-4));
+    const auto conventionalName = prepared.Filename;
+    const bool removing = house==0;
+    FamilyExportCopies selected;
+    size_t winner = selected.size();
+    std::set<std::string> occupiedNames;
+    for (const auto& name : ListFamilyExports(userDir)) {
+        const auto folded=Lower(name);
+        if (folded.size()<=familySuffix.size() ||
+            folded.compare(folded.size()-familySuffix.size(),familySuffix.size(),familySuffix)!=0) continue;
+        if ((removing || automaticOnly) &&
+            !IsAutomaticExportName(folded,conventionalName,familySuffix.size())) continue;
+        occupiedNames.insert(folded);
+        FamilyExportCopies copies;
+        const bool readable = InspectHomeExport(userDir,house,name,copies);
+        std::array<bool, ExportSuffixes.size()> owned{};
+        std::array<bool, ExportSuffixes.size()> complete{};
+        for (size_t i=0; i<copies.size(); ++i) {
+            if (!copies[i]) continue;
+            complete[i]=Files::SafeFile::IffComplete(*copies[i]);
+            std::vector<RawIffChunk> chunks;
+            owned[i]=complete[i] && RawIff::Parse(*copies[i],chunks,true) && MatchesSavedFamily(chunks,family);
+        }
+        const auto firstOwned=std::find(owned.begin(),owned.end(),true);
+        if (firstOwned==owned.end()) continue;
+        if (!readable || (complete[0] && !owned[0])) {
+            error="The household export has conflicting or unreadable files";
+            return false;
+        }
+        for (size_t i=1; i<copies.size(); ++i) {
+            if (!copies[i] || owned[i]) continue;
+            // A failed write can leave the start of a known export behind.
+            // Retain unexplained bytes and any complete foreign export.
+            bool knownPrefix = false;
+            if (!complete[i]) {
+                for (size_t j=0; j<copies.size(); ++j) {
+                    if (owned[j] && copies[i]->size()<=copies[j]->size() &&
+                        std::equal(copies[i]->begin(),copies[i]->end(),copies[j]->begin())) {
+                        knownPrefix=true;
+                        break;
+                    }
+                }
+            }
+            if (!knownPrefix) {
+                error="The household export has conflicting or unreadable files";
+                return false;
+            }
+        }
+        if (winner!=selected.size()) {
+            error="Ambiguous existing household export";
+            return false;
+        }
+        winner=size_t(firstOwned-owned.begin());
+        selected=std::move(copies);
+        prepared.Filename=name;
+    }
+    if (winner==selected.size())
+        return removing || ChooseExportName(occupiedNames,familySuffix.size(),prepared.Filename,error);
+    if (std::any_of(selected.begin()+1,selected.end(),[](const auto& copy){return copy.has_value();})) {
+        FamilyExportCopies current;
+        std::string path;
+        if (!InspectHomeExport(userDir,house,prepared.Filename,current) || current!=selected ||
+            !FamilyTransaction::HomeExportPath(userDir,house,prepared.Filename,path,error)) {
+            error="The household export changed while checking its recovery files";
+            return false;
+        }
+        // Restore the previous logical export before preparing the new save.
+        // SafeFile prefers the canonical file, then .new, .tmp and .bak.
+        const auto recovered=Files::SafeFile::Recover(path,[&](const auto& bytes){return bytes==*selected[winner];});
+        if (recovered!=Files::SafeFile::Result::Ok && recovered!=Files::SafeFile::Result::Restored) {
+            error="Cannot restore the previous household export";
+            return false;
+        }
+    }
+    FamilyTransaction::Change captured{};
+    const auto capturedFile=removing ?
+        FamilyTransaction::CaptureFamilyExportRemoval(userDir,prepared.Filename,captured,error) :
+        FamilyTransaction::CaptureHomeExport(userDir,house,prepared.Filename,captured,error);
+    if (!capturedFile) return false;
+    if (!captured.Existed || captured.Before!=*selected[winner]) {
+        error="The household export changed while preparing this save";
+        return false;
+    }
+    prepared.Before=std::move(captured.Before);
+    return true;
+}
+
+void TS1FamilyImport::ReserveArchivedMemberGuids(const std::string& userDir, std::set<uint32_t>& guids) {
+    for (const auto& name : ListFamilyExports(userDir)) {
+        for (const auto* suffix : ExportSuffixes) {
+            std::string path, error;
+            std::vector<uint8_t> bytes;
+            bool exists=false;
+            if (!FamilyTransaction::HomeExportPath(userDir,0,name,path,error,suffix) ||
+                !FamilyTransaction::Read(path,bytes,exists,error) || !exists ||
+                !Files::SafeFile::IffComplete(bytes)) continue;
+            std::vector<RawIffChunk> archive;
+            if (!RawIff::Parse(bytes,archive,true)) continue;
+            const auto* family=SelectFamilyRecord(archive);
+            if (!family || family->Data.size()<40) continue;
+            const auto count=LE32(family->Data,36);
+            if (count<1 || count>8 || family->Data.size()<40+4*size_t(count)) continue;
+            for (int i=0; i<count; ++i) guids.insert(uint32_t(LE32(family->Data,40+4*size_t(i))));
+        }
+    }
+}
+
+bool TS1FamilyImport::PrepareNewFamilyExport(const std::string& userDir, uint16_t familyId,
+        std::vector<RawIffChunk>& neighborhood, std::map<uint32_t,std::vector<RawIffChunk>>& characters,
+        PreparedExport& out, std::string& error) try {
+    const auto* family=RawIff::Find(neighborhood,"FAMI",familyId);
+    const auto* roster=RawIff::Find(neighborhood,"NBRS",1);
+    NBRS neighbours;
+    if (!family || family->Data.size()<40 || LE32(family->Data,12)!=0 ||
+        !roster || !ParseNBRS(roster->Data,neighbours)) {
+        error="Cannot prepare the new family's export";
+        return false;
+    }
+    PreparedExport prepared;
+    std::vector<RawIffChunk> noHouse;
+    if (!BuildFamilyExport(userDir,familyId,neighborhood,noHouse,StandardExportExpansionInfo(),
+            neighbours,NGBH{},characters,false,prepared.Filename,prepared.Bytes,error,true)) return false;
+    std::set<std::string> occupiedNames;
+    for (const auto& name : ListFamilyExports(userDir)) occupiedNames.insert(Lower(name));
+    if (!ChooseExportName(occupiedNames,std::to_string(familyId).size()+5,prepared.Filename,error))
+        return false;
+    out=std::move(prepared);
+    return true;
+} catch (const std::exception& e) {
+    error=std::string("Cannot prepare the new family's export: ")+e.what();
+    return false;
+}
+
+bool TS1FamilyImport::PrepareFamilyExportRemoval(const std::string& userDir, int16_t familyId,
+        const std::vector<uint8_t>& neighbourhood, PreparedExport& out, std::string& error) try {
+    std::vector<RawIffChunk> saved;
+    if (familyId<=0 || !RawIff::Parse(neighbourhood,saved,true)) {
+        error="Cannot read the household selected for deletion";
+        return false;
+    }
+    const auto* family=RawIff::Find(saved,"FAMI",uint16_t(familyId));
+    if (!family || family->Data.size()<40 || LE32(family->Data,12)!=0) {
+        error="Only a household in the family bin can be deleted";
+        return false;
+    }
+    std::string name;
+    if (const auto* record=RawIff::Find(saved,"FAMs",uint16_t(familyId))) {
+        STR strings;
+        st::Reader reader(record->Data,st::Endian::Little);
+        strings.Read(nullptr,reader);
+        name=LocalizedExportStem(strings);
+    }
+    PreparedExport prepared;
+    prepared.Filename=ExportFilename(std::move(name),uint16_t(familyId),true);
+    if (!SelectHomeExport(userDir,0,*family,prepared,error)) return false;
+    out=std::move(prepared);
+    return true;
+} catch (const std::exception& e) {
+    error=std::string("Cannot verify the family's export for deletion: ")+e.what();
+    return false;
+}
+
+bool TS1FamilyImport::PrepareHomeExport(const std::string& userDir, int16_t familyId,
+        const std::vector<RawIffChunk>& house, const std::vector<uint8_t>& neighbourhood,
+        PreparedExport& out, std::string& error) try {
+    PreparedExport prepared;
+    std::vector<RawIffChunk> saved;
+    if (familyId<=0 || !RawIff::Parse(neighbourhood,saved,true)) {
+        error = "Invalid neighbourhood for household export";
+        return false;
+    }
+    const auto* family = RawIff::Find(saved,"FAMI",uint16_t(familyId));
+    const int houseNumber=family?LE32(family->Data,12):0;
+    auto* roster = RawIff::Find(saved,"NBRS",1);
+    NBRS neighbours;
+    if (houseNumber<1 || houseNumber>99 || !roster || !ParseNBRS(roster->Data,neighbours)) {
+        error = "Cannot read household export identities";
+        return false;
+    }
+    std::vector<RawIffChunk> property;
+    if (!PrepareExportProperty(house,houseNumber,property,error)) return false;
+    NGBH inventory;
+    if (const auto* data = RawIff::Find(saved,"NGBH",1)) {
+        st::Reader input(data->Data,st::Endian::Little);
+        inventory.Read(nullptr,input);
+    }
+    // Complete Collection's EXPi record. The writer installs the current
+    // family ID, member IDs and language below.
+    std::map<uint32_t,std::vector<RawIffChunk>> noStagedCharacters;
+    if (!BuildFamilyExport(userDir,uint16_t(familyId),saved,property,StandardExportExpansionInfo(),neighbours,inventory,
+                           noStagedCharacters,true,prepared.Filename,prepared.Bytes,error,true)) return false;
+
+    const auto conventionalName = prepared.Filename;
+    if (!SelectHomeExport(userDir,houseNumber,*family,prepared,error)) return false;
+    if (houseNumber>=90 && houseNumber<=92) {
+        PreparedExport previous;
+        previous.Filename=conventionalName.substr(0,conventionalName.size()-4)+".FAM";
+        if (!SelectHomeExport(userDir,houseNumber,*family,previous,error,true)) return false;
+        if (previous.Before) {
+            prepared.RetiredFilename=std::move(previous.Filename);
+            prepared.RetiredBefore=std::move(previous.Before);
+        }
+    }
+    out=std::move(prepared);
+    return true;
+} catch (const std::exception& e) {
+    error=std::string("Cannot prepare household export: ")+e.what();
+    return false;
+}
+
+// World activation transposes 64x64 Arry grids. Check their encoded extent before
+// trusting dimensions or allocating the expanded layers of a replacement house.
+static bool ValidHouseGrid(const RawIffChunk& grid) {
+    const auto& bytes = grid.Data;
+    if (bytes.size() < 20 || LE32(bytes,4) != 64 || LE32(bytes,8) != 64) return false;
+    const auto stride = LE32(bytes,12);
+    if (stride != 1 && stride != 2 && stride != 4 && stride != 8 && stride != 14) return false;
+    size_t remaining = 64 * 64 * size_t(stride);
+    size_t offset = 20;
+    while (offset < bytes.size()) {
+        if (bytes.size() - offset < 2) return false;
+        const unsigned run = bytes[offset] | (unsigned(bytes[offset+1]) << 8);
+        offset += 2;
+        const unsigned length = run & 0x7fff;
+        const unsigned stored = (run & 0x8000) ? 2u : (length+1u) & ~1u;
+        if (stored > bytes.size()-offset || length > remaining) return false;
+        remaining -= length;
+        offset += stored;
+    }
+    return remaining == 0;
+}
+
+static bool ValidateHouse(const std::vector<RawIffChunk>& property, int destination, std::string& error) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    try {
+        std::map<std::pair<std::string,uint16_t>, const RawIffChunk*> resources;
+        for (const auto& chunk : property) {
+            if (chunk.Type!="SIMI" && chunk.Type!="HOUS" && chunk.Type!="objt" &&
+                chunk.Type!="ObjM" && chunk.Type!="Arry") continue;
+            if (!resources.emplace(std::make_pair(chunk.Type,chunk.ID), &chunk).second)
+                throw std::runtime_error("duplicate house resource");
+            if (chunk.Type=="Arry" && !ValidHouseGrid(chunk))
+                throw std::runtime_error("invalid lot grid");
+        }
+        const auto data = [&](const char* type, uint16_t id) -> const std::vector<uint8_t>& {
+            const auto found = resources.find({type,id});
+            if (found==resources.end()) throw std::runtime_error(std::string("missing ")+type);
+            return found->second->Data;
+        };
+        const auto parse = [&](auto& decoded, uint16_t id, const char* magic) {
+            const auto& bytes = data(decoded.TYPE,id);
+            if (bytes.size()<12 || std::memcmp(bytes.data()+8,magic,4))
+                throw std::runtime_error(std::string("invalid ")+decoded.TYPE);
+            st::Reader reader(bytes,st::Endian::Little);
+            decoded.Read(nullptr,reader);
+        };
+        SIMI simulation;
+        parse(simulation,1,"IMIS");
+        if (simulation.GlobalData.at(10)!=destination || simulation.GlobalData.at(23)<3 ||
+            simulation.GlobalData.at(23)>64) throw std::runtime_error("invalid saved lot number or size");
+        const auto seconds = simulation.GlobalData.at(6);
+        if (seconds < 0 || seconds >= 60) throw std::runtime_error("invalid saved lot seconds");
+        HOUS camera;
+        parse(camera,0,"SUOH");
+        // Both storeys must have floors and walls in the format selected by the loader.
+        const bool advanced=resources.count({"Arry",11})!=0;
+        const auto grid = [&](uint16_t id, int width) {
+            if (LE32(data("Arry",id),12)!=width) throw std::runtime_error("incorrect lot layer type");
+        };
+        for (int level : {0,100}) {
+            grid(uint16_t(level+(advanced?11:1)), advanced?2:1);
+            grid(uint16_t(level+(advanced?12:2)), advanced?14:8);
+        }
+        for (auto id : {8,9,10}) grid(uint16_t(id),1);
+
+        OBJT types;
+        parse(types,0,"tjbo");
+        std::map<uint16_t,OBJTEntry*> byId;
+        for (auto& entry : types.Entries)
+            if (entry.GUID && (!entry.TypeID || !byId.emplace(entry.TypeID,&entry).second))
+                throw std::runtime_error("ambiguous saved object type");
+        OBJM objects;
+        parse(objects,1,"MjbO");
+        auto* content=Content::Get();
+        if (types.Version<=0 || byId.empty() || !objects.DecodeError.empty() ||
+            !objects.Prepare([&](uint16_t id) {
+                OBJMResource result;
+                const auto type=byId.find(id);
+                if (type!=byId.end()) {
+                    result.OBJT=type->second;
+                    if (content && content->WorldObjects) {
+                        auto definition=content->WorldObjects->Get(result.OBJT->GUID,false);
+                        if (definition) result.OBJD=definition->OBJ;
+                    }
+                }
+                return result;
+            })) throw std::runtime_error("invalid saved object records: "+objects.DecodeError);
+    } catch (const std::exception& e) {
+        error=std::string("Cannot import the saved house: ")+e.what();
+        return false;
+    }
+    return true;
+}
+
+// A confirmed import and a tutorial reset both publish new character identities,
+// their saved object aliases, and the previous resident's refund together.
+static bool PublishFamily(const std::string& userDir, const TS1FamFile& family,
+        int destination, int expectedResident, bool tutorial, std::vector<RawIffChunk> property,
+        TS1FamilyImport::Result& result, std::string& error) {
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    const auto reject = [&](const char* message) { error = message; return false; };
     auto* content = Content::Get();
     auto* provider = content ? content->Neighborhood.get() : nullptr;
     if (!provider || provider->UserPath != userDir || !provider->HasPrivateNeighbourhood() ||
-        provider->PreparingPersonTemplate || provider->GameState.VisitingHouse != 0 ||
-        provider->GetZoning(tutorialHouse) != 0 || tutorialPath.empty() ||
-        tutorialPath != WorldContentFiles::Find(userDir, "Tutorial.FAM"))
-        return reject("Tutorial reset needs the current private neighbourhood");
-
+        provider->PreparingPersonTemplate || provider->GameState.VisitingHouse != 0)
+        return reject("Family import needs the current private neighbourhood");
+    if (destination < 0 || destination > 99 || (destination &&
+        (destination != family.HouseNumber || provider->GetZoning(int16_t(destination)) != 0)))
+        return reject("The destination is not the exported residential lot");
+    const auto count = family.Members.size();
+    if (count < 1 || count > 8 || family.GUIDs.size() != count ||
+        family.FAMIData.size() < 40 + 4 * count || LE32(family.FAMIData, 36) != int(count))
+        return reject("Invalid exported family roster");
+    std::set<uint32_t> usedGuids(family.GUIDs.begin(), family.GUIDs.end());
+    if (usedGuids.size() != count || usedGuids.count(0)) return reject("Invalid family GUIDs");
+    std::map<uint32_t,uint32_t> aliases;
+    if (destination) {
+        if (!tutorial) property.insert(property.end(), family.EmbeddedFamilyChunks.begin(),
+                                      family.EmbeddedFamilyChunks.end());
+        if (!ValidateHouse(property, destination, error)) return false;
+        for (const auto& chunk : property) {
+            if (chunk.Type != "Gtab") continue;
+            if (tutorial || chunk.ID != 1 ||
+                std::count_if(property.begin(),property.end(),[](const auto& c){ return c.Type=="Gtab"; })!=1)
+                return reject("Ambiguous house character aliases");
+            GTAB checked;
+            st::Reader input(chunk.Data,st::Endian::Little);
+            try { checked.Read(nullptr,input); } catch (...) { return reject("Invalid house character aliases"); }
+            for (size_t pos=16;pos<chunk.Data.size();pos+=8) {
+                const auto from=uint32_t(LE32(chunk.Data,pos)), to=uint32_t(LE32(chunk.Data,pos+4));
+                aliases.emplace(from,checked.Resolve(from));
+                usedGuids.insert(from);
+                usedGuids.insert(to);
+            }
+        }
+    }
     if (!Transaction::Recover(userDir, error)) return false;
     Transaction::Change neighbourhood, house;
-    if (!Transaction::Capture(userDir, tutorialHouse, 1, {}, neighbourhood, error) ||
-        !Transaction::Capture(userDir, tutorialHouse, 2, {}, house, error)) return false;
-    std::vector<uint8_t> source;
-    std::vector<RawIffChunk> property, saved;
-    if (!RawIff::ReadFile(tutorialPath, source) || !RawIff::Parse(source, property))
-        return reject("Cannot read the tutorial template");
-    TS1FamFile family;
-    if (!ParseFamily(tutorialPath, property, family, &error) || family.HouseNumber != tutorialHouse ||
-        family.Members.size() != 2 || family.GUIDs.size() != 2 || LE32(family.FAMIData, 36) != 2 ||
-        family.GUIDs[0] == family.GUIDs[1] || RawIff::Find(property, "Gtab", 1) ||
-        !RawIff::Find(property, "SIMI", 1) || !RawIff::Find(property, "HOUS", 0) ||
-        !RawIff::Find(property, "objt", 0) || !RawIff::Find(property, "ObjM", 1))
-        return reject("Tutorial template is incomplete or already rebound");
-    if (!neighbourhood.Existed || !RawIff::Parse(neighbourhood.Before, saved))
+    if (!Transaction::Capture(userDir, destination, 1, {}, neighbourhood, error) ||
+        (destination && !Transaction::Capture(userDir, destination, 2, {}, house, error))) return false;
+    std::vector<RawIffChunk> saved;
+    if (!neighbourhood.Existed || !RawIff::Parse(neighbourhood.Before, saved, true))
         return reject("Cannot read the current neighbourhood");
-
-    auto* info = RawIff::Find(saved, "NGBH", 1);
-    if (!info || info->Data.size() < 12 + 16 * 2 || LE32(info->Data, 8) != 0x4e474248)
-        return reject("Cannot read the tutorial guide state");
-    // The reset transaction publishes the tutorial lot and clears the
-    // next 16-bit word, which hides the guide after a regular save.
-    constexpr size_t activeLotAndGuide = 12 + 2 * (NGBH::TutorialGuideDismissed - 1);
-    SetLE32(info->Data, activeLotAndGuide, tutorialHouse);
-
+    NGBH exportedInventory;
+    if (tutorial) {
+        auto* info = RawIff::Find(saved, "NGBH", 1);
+        if (!info || info->Data.size() < 12 + 16 * 2 || LE32(info->Data, 8) != 0x4e474248)
+            return reject("Cannot read the tutorial guide state");
+        // The reset transaction publishes the tutorial lot and clears the
+        // next 16-bit word, which hides the guide after a regular save.
+        constexpr size_t activeLotAndGuide = 12 + 2 * (NGBH::TutorialGuideDismissed - 1);
+        SetLE32(info->Data, activeLotAndGuide, destination);
+    }
     auto* roster = RawIff::Find(saved, "NBRS", 1);
     NBRS neighbours;
     if (!roster || !ParseNBRS(roster->Data, neighbours))
@@ -457,35 +1349,56 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
             !familyIds.insert(chunk.ID).second)
             return reject("Invalid saved family record");
         latestFamilyNumber = std::max(latestFamilyNumber, LE32(chunk.Data, 16));
-        if (LE32(chunk.Data, 12) != tutorialHouse) continue;
+        if (!destination || LE32(chunk.Data, 12) != destination) continue;
         if (occupant || !LE32(chunk.Data, 36))
-            return reject("Invalid ownership of the tutorial house");
+            return reject("Invalid ownership of the destination house");
         occupant = &chunk;
     }
-    const auto* liveOccupant = provider->GetFamilyForHouse(tutorialHouse);
+    const auto* liveOccupant = destination ? provider->GetFamilyForHouse(int16_t(destination)) : nullptr;
     const auto priorFamily = occupant ? int16_t(occupant->ID) : int16_t(-1);
-    if ((liveOccupant == nullptr) != (occupant == nullptr) ||
+    if ((!tutorial && priorFamily != expectedResident) || (liveOccupant == nullptr) != (occupant == nullptr) ||
         (liveOccupant && (liveOccupant->ChunkID != occupant->ID ||
             provider->FamilyAway(int16_t(occupant->ID)))))
-        return reject("The tutorial house ownership changed or its family is away");
+        return reject("The house ownership changed or its family is away");
     if (occupant) {
+        if (liveOccupant->Budget != LE32(occupant->Data,20) ||
+            liveOccupant->NetWorth != LE32(occupant->Data,24) ||
+            liveOccupant->FamilyGUIDs.size() != size_t(LE32(occupant->Data,36)))
+            return reject("The resident household changed before import");
+        for (size_t i=0;i<liveOccupant->FamilyGUIDs.size();++i)
+            if (liveOccupant->FamilyGUIDs[i] != uint32_t(LE32(occupant->Data,40+i*4)))
+                return reject("The resident household members changed before import");
         const auto propertyValue = LE32(occupant->Data, 24);
         const int64_t refund = int64_t(LE32(occupant->Data, 20)) + propertyValue;
         if (propertyValue < 0 || refund < std::numeric_limits<int32_t>::min() ||
             refund > std::numeric_limits<int32_t>::max())
-            return reject("Cannot refund the old tutorial house");
+            return reject("Cannot refund the previous house");
         SetLE32(occupant->Data, 12, 0);
         SetLE32(occupant->Data, 20, int32_t(refund));
         SetLE32(occupant->Data, 24, 0);
     }
     if (latestFamilyNumber == std::numeric_limits<int32_t>::max())
-        return reject("No tutorial family number is available");
+        return reject("No family number is available");
     unsigned familyId = 1;
+    // The exported house also carries the tutorial template's original FAMI.
+    familyIds.insert(uint16_t(family.FamilyID));
+    const bool writeExport = tutorial || family.ExpansionInfo.Data.size()==31;
+    if (writeExport && !tutorial) {
+        // An export can outlive the resident that created it. Reserve its ID
+        // before allocating the incoming family, including recoverable files.
+        for (const auto& name : ListFamilyExports(userDir)) {
+            const auto separator = name.rfind('_');
+            if (separator==std::string::npos || separator+5>=name.size()) continue;
+            const auto id = name.substr(separator+1, name.size()-separator-5);
+            if (id.size()>5 || id.find_first_not_of("0123456789")!=std::string::npos) continue;
+            const auto value = std::stoi(id);
+            if (value>0 && value<=32767) familyIds.insert(uint16_t(value));
+        }
+    }
     while (familyId <= 32767 && familyIds.count(uint16_t(familyId))) ++familyId;
-    if (familyId > 32767) return reject("No tutorial family identity is available");
+    if (familyId > 32767) return reject("No family identity is available");
 
     std::map<int32_t, int16_t> neighbourMap;
-    std::set<uint32_t> usedGuids(family.GUIDs.begin(), family.GUIDs.end());
     std::set<std::string> usedNames;
     size_t nextNeighbour = neighbours.Entries.size() + 1;
     for (const auto& existing : neighbours.Entries) {
@@ -497,7 +1410,7 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
     }
     for (const auto& member : family.Members) {
         if (nextNeighbour > 32767 || !neighbourMap.emplace(member.OldNeighbourID, int16_t(nextNeighbour++)).second)
-            return reject("No tutorial neighbour identity is available");
+            return reject("No neighbour identity is available");
     }
     for (const auto& entry : family.OldNeighbourGUIDs) {
         const auto existing = neighbours.DefaultNeighbourByGUID.find(entry.second);
@@ -506,24 +1419,28 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
     }
 
     std::vector<Transaction::Change> changes;
-    RawIffChunk guidMap;
-    guidMap.Type = "Gtab";
-    guidMap.ID = 1;
-    guidMap.Data.resize(16 + 8 * family.Members.size(), 0);
-    SetLE32(guidMap.Data, 8, 0x47746162);
-    SetLE32(guidMap.Data, 12, int32_t(family.Members.size()));
-    auto familyRecord = *RawIff::Find(property, "FAMI", uint16_t(family.FamilyID));
-    familyRecord.ID = uint16_t(familyId);
+    std::map<uint32_t, std::vector<RawIffChunk>> stagedCharacters;
+    std::map<uint32_t,uint32_t> fresh;
+    RawIffChunk familyRecord{"FAMI",uint16_t(familyId),0x10,"",family.FAMIData};
+    SetLE32(familyRecord.Data, 12, destination);
     SetLE32(familyRecord.Data, 16, latestFamilyNumber + 1);
-    std::vector<RawIffChunk> templatePerson;
-    if (!TS1CharacterFiles::LoadObjectIff(TS1CharacterFiles::TEMPLATE_PERSON_GUID, source) ||
-        !RawIff::Parse(source, templatePerson)) return reject("Cannot read the tutorial person template");
+    std::map<uint32_t,std::vector<RawIffChunk>> templates;
     for (size_t i = 0; i < family.Members.size(); ++i) {
         const auto& member = family.Members[i];
-        if (member.Pet() || member.GUID != family.GUIDs[i]) return reject("Invalid tutorial member");
+        if (member.BodyStrings.empty() || member.GUID != family.GUIDs[i] ||
+            member.OldNeighbourID <= 0 || (tutorial && member.Pet()))
+            return reject("Invalid exported family member");
         TS1CharacterFiles::NewCharacter character;
+        if (member.Pet()) character.TemplateGUID = member.BodyStrings.front()=="dog" ?
+            TS1CharacterFiles::TEMPLATE_DOG_GUID : TS1CharacterFiles::TEMPLATE_CAT_GUID;
+        auto [tpl, newTemplate] = templates.try_emplace(character.TemplateGUID);
+        if (newTemplate) {
+            std::vector<uint8_t> bytes;
+            if (!TS1CharacterFiles::LoadObjectIff(character.TemplateGUID,bytes) ||
+                !RawIff::Parse(bytes,tpl->second)) return reject("Cannot read a character template");
+        }
         character.GUID = TS1CharacterFiles::NewGUID(nullptr, usedGuids);
-        if (!character.GUID) return reject("No tutorial character GUID is available");
+        if (!character.GUID) return reject("No character GUID is available");
         usedGuids.insert(character.GUID);
         character.FirstName = member.FirstName;
         character.Bio = member.Bio;
@@ -534,7 +1451,7 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
             attributes.Label.clear();
             character.Extra.push_back(std::move(attributes));
         }
-        // Tutorial.FAM stores a thumbnail. Reuse the installed resident's other
+        // The archive stores a thumbnail. Reuse the installed resident's other
         // portraits when the template describes the same appearance.
         std::vector<uint8_t> residentBytes;
         std::vector<RawIffChunk> resident;
@@ -557,12 +1474,17 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
         }
         int fileNumber = -1;
         const auto userName = TS1CharacterFiles::NextUserName(userDir + "/Characters", usedNames, -1, &fileNumber);
-        if (fileNumber < 0 || userName.empty()) return reject("No tutorial character filename is available");
+        if (fileNumber < 0 || userName.empty()) return reject("No character filename is available");
         usedNames.insert(userName);
         Transaction::Change characterFile;
-        if (!Transaction::CaptureTutorialCharacter(userDir, unsigned(5 + i), unsigned(fileNumber), characterFile, error))
+        const auto firstSlot = tutorial ? 5u : Transaction::FirstImportedCharacter;
+        if (!Transaction::CaptureCharacter(userDir, destination, firstSlot + unsigned(i),
+                unsigned(fileNumber), characterFile, error))
             return false;
-        characterFile.After = RawIff::Build(TS1CharacterFiles::Clone(templatePerson, character, userName));
+        auto [staged, inserted] = stagedCharacters.emplace(character.GUID,
+            TS1CharacterFiles::Clone(tpl->second, character, userName));
+        if (!inserted) return reject("Duplicate imported character");
+        characterFile.After = RawIff::Build(staged->second);
         changes.push_back(std::move(characterFile));
 
         auto neighbour = std::make_unique<Neighbour>();
@@ -578,10 +1500,13 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
             if (target != neighbourMap.end()) neighbour->Relationships.emplace(target->second, relation.second);
         }
         neighbours.NeighbourByID[neighbour->NeighbourID] = neighbour.get();
+        neighbours.DefaultNeighbourByGUID[neighbour->GUID] = neighbour->NeighbourID;
         neighbours.Entries.push_back(std::move(neighbour));
         SetLE32(familyRecord.Data, 40 + i * 4, int32_t(character.GUID));
-        SetLE32(guidMap.Data, 16 + i * 8, int32_t(member.GUID));
-        SetLE32(guidMap.Data, 20 + i * 8, int32_t(character.GUID));
+        fresh.emplace(member.GUID,character.GUID);
+        result.GUIDs.push_back(character.GUID);
+        result.NeighbourIDs.push_back(neighbourMap.at(member.OldNeighbourID));
+        result.Files.push_back(userDir+"/Characters/"+TS1CharacterFiles::FileNameFor(userName));
     }
     st::Writer rosterOutput(st::Endian::Little);
     neighbours.Write(nullptr, rosterOutput);
@@ -591,8 +1516,31 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
         chunk.ID = uint16_t(familyId);
         saved.push_back(std::move(chunk));
     }
-    property.push_back(std::move(guidMap));
-    house.After = RawIff::Build(property);
+    if (!StoreImportedInventory(saved, family, neighbourMap))
+        return reject("Cannot merge the imported household inventories");
+    if (destination) {
+        // The OBJT table can still contain the GUIDs of an earlier generation.
+        // Compose the old lookup with this import in one step for the lot loader.
+        for (auto& alias : aliases) {
+            auto replacement = fresh.find(alias.second);
+            if (replacement != fresh.end()) alias.second = replacement->second;
+        }
+        for (const auto& member : fresh) aliases.emplace(member);
+        if (aliases.size() > 65535) return reject("Too many house character aliases");
+        RawIffChunk mapping{"Gtab",1,0x10,"",std::vector<uint8_t>(16 + 8*aliases.size())};
+        SetLE32(mapping.Data,8,0x47746162);
+        SetLE32(mapping.Data,12,int32_t(aliases.size()));
+        size_t pos=16;
+        for (const auto& alias : aliases) {
+            SetLE32(mapping.Data,pos,int32_t(alias.first));
+            SetLE32(mapping.Data,pos+4,int32_t(alias.second));
+            pos+=8;
+        }
+        auto* existing = RawIff::Find(property,"Gtab",1);
+        if (existing) *existing=std::move(mapping);
+        else property.push_back(std::move(mapping));
+        house.After = RawIff::Build(property);
+    }
     neighbourhood.After = RawIff::Build(saved);
     if (priorFamily >= 0 && (provider->GameState.SavedVisits.count(priorFamily) ||
         RawIff::Find(saved, "ODHV", uint16_t(priorFamily)))) {
@@ -601,11 +1549,95 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
             !TS1NeighbourhoodWriter::RetireSavedHomeReturn(*provider, priorFamily, withReturn, &error)) return false;
         neighbourhood.After = withReturn.Write();
     }
-    changes.push_back(std::move(house));
+    // Older archives may predate the expansion roster needed for a new export.
+    if (writeExport) {
+        if (const auto* info = RawIff::Find(saved, "NGBH", 1)) {
+            st::Reader inventoryInput(info->Data, st::Endian::Little);
+            try { exportedInventory.Read(nullptr, inventoryInput); }
+            catch (...) { return reject("Cannot read household inventories for export"); }
+        }
+        const auto exportDir = userDir + "/Export";
+#ifdef _WIN32
+        const int created = ::_mkdir(exportDir.c_str());
+#else
+        const int created = ::mkdir(exportDir.c_str(), 0777);
+#endif
+        if (created != 0 && errno != EEXIST) return reject("Cannot create the household export directory");
+        const bool magicResidence = destination>=90 && destination<=92;
+        const auto addExport = [&](unsigned slot, uint16_t id, bool includeHouse, bool displaced) {
+            Transaction::Change change;
+            TS1FamilyImport::PreparedExport file;
+            const bool existingResident = !tutorial && displaced;
+            if (!BuildFamilyExport(userDir, id, saved, property, family.ExpansionInfo, neighbours, exportedInventory,
+                                           stagedCharacters, includeHouse, file.Filename, file.Bytes, error,
+                                           existingResident))
+                return false;
+            const auto conventionalName = file.Filename;
+            const auto* record = RawIff::Find(saved, "FAMI", id);
+            if (existingResident && (!record || !SelectHomeExport(userDir, destination, *record, file, error,
+                    magicResidence)))
+                return false;
+            if (!Transaction::CaptureExport(userDir, destination, slot, file.Filename, change, error))
+                return false;
+            if (!tutorial && !displaced && change.Existed)
+                return reject("An existing export occupies the new family's filename");
+            if (existingResident && (change.Existed != file.Before.has_value() ||
+                (file.Before && change.Before != *file.Before)))
+                return reject("The displaced family's export changed during import");
+            change.After = std::move(file.Bytes);
+            changes.push_back(std::move(change));
+            if (existingResident && magicResidence) {
+                // Only retire the displaced family's own automatic archive.
+                // Its new bin export and the incoming house publish together.
+                TS1FamilyImport::PreparedExport previous;
+                previous.Filename=conventionalName.substr(0,conventionalName.size()-4)+".MTF";
+                if (!SelectHomeExport(userDir, destination, *record, previous, error, true)) return false;
+                if (previous.Before) {
+                    Transaction::Change retirement;
+                    if (!Transaction::CaptureMagicImportRetirement(userDir, destination, previous.Filename,
+                            retirement, error)) return false;
+                    if (retirement.Before != *previous.Before)
+                        return reject("The displaced family's old export changed during import");
+                    changes.push_back(std::move(retirement));
+                }
+            }
+            return true;
+        };
+        const unsigned exportSlot=tutorial?7:Transaction::ImportExport;
+        if (!addExport(exportSlot, uint16_t(familyId), destination!=0, false) ||
+            (priorFamily >= 0 && !addExport(exportSlot+1, uint16_t(priorFamily), false, true))) return false;
+    }
+    if (destination) changes.push_back(std::move(house));
     changes.push_back(std::move(neighbourhood));
-    if (!Transaction::Commit(userDir, tutorialHouse, changes, error)) return false;
+    if (!Transaction::Commit(userDir, destination, changes, error)) return false;
+    result.FamilyID = int16_t(familyId);
+    result.HouseNumber = destination;
     if (priorFamily >= 0) provider->GameState.SavedVisits.erase(priorFamily);
     return true;
+}
+
+bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::string& tutorialPath,
+        std::string& error) {
+    std::vector<uint8_t> source;
+    std::vector<RawIffChunk> property;
+    TS1FamFile family;
+    if (tutorialPath.empty() || tutorialPath != WorldContentFiles::Find(userDir, "Tutorial.FAM") ||
+        !RawIff::ReadFile(tutorialPath, source) || !RawIff::Parse(source, property, true) ||
+        !ParseFamily(tutorialPath, property, family, &error) || family.HouseNumber != 7 ||
+        family.Members.size() != 2) {
+        error = "Cannot read the tutorial template";
+        return false;
+    }
+    Result result;
+    return PublishFamily(userDir, family, 7, -1, true, std::move(property), result, error);
+}
+
+TS1FamilyImport::Result TS1FamilyImport::ImportToHouse(const std::string& userDir,
+        const TS1FamFile& family, int destinationHouse, int expectedResidentFamily) {
+    Result result;
+    result.Ok = PublishFamily(userDir, family, destinationHouse, expectedResidentFamily, false,
+        destinationHouse ? family.HouseChunks : std::vector<RawIffChunk>(), result, result.Error);
+    return result;
 }
 
 std::vector<TS1FamilyImport::Result> TS1FamilyImport::ApplyPendingPatches(const std::string& userDir, const std::string& installRoot) {

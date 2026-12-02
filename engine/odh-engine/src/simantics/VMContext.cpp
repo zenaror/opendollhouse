@@ -601,6 +601,7 @@ Common::TS1::VisualLighting VMContext::BuildPictureVisualLighting(int period) {
     visual.Tones.assign(EnvironmentRooms.size()*2,0);
     visual.Intensities.assign(EnvironmentRooms.size()*2,0);
     visual.Grid.assign(size_t(2)*visual.Width*visual.Height,0);
+    visual.JunctionAmbientTone=32;
     for (size_t i=1;i<EnvironmentRooms.size();++i) {
         const auto& room=EnvironmentRooms[i];
         const auto light=Common::TS1::EvaluateEnvironment(room.Environment,tuning,room.Outside,
@@ -612,6 +613,7 @@ Common::TS1::VisualLighting VMContext::BuildPictureVisualLighting(int period) {
         constexpr float inv255=1.0f/255.0f;
         visual.Tones[i*2]=Common::TS1::VisualTone(float(byte*inv255),period);
         visual.Tones[i*2+1]=Common::TS1::VisualTone(direct,period);
+        if (room.Story == 1 && id == 0) visual.JunctionAmbientTone = visual.Tones[i*2+1];
         visual.Intensities[i*2]=Common::TS1::VisualIntensity(float(byte*inv255),period);
         visual.Intensities[i*2+1]=Common::TS1::VisualIntensity(direct,period);
         for (const auto& tile:room.EnvironmentTileVisits)
@@ -753,7 +755,7 @@ void VMContext::PrepareVisualLighting() {
     }
     std::vector<std::vector<uint32_t>> maps;
     if (geometryChanged) maps.assign(EnvironmentMaps.begin(), EnvironmentMaps.begin() + std::min<size_t>(2, EnvironmentMaps.size()));
-    if (EnvironmentRooms.size() * 2 >= Common::TS1::VisualLighting::BaseKey - Common::TS1::VisualLighting::FirstKey ||
+    if (EnvironmentRooms.size() * 2 > Common::TS1::VisualLighting::JunctionKey - Common::TS1::VisualLighting::FirstKey ||
         Blueprint->Light.size() >= Common::TS1::VisualLighting::FirstKey)
         throw std::runtime_error("TS1 visual sample capacity exceeded");
     std::vector<uint8_t> tones(EnvironmentRooms.size() * 2);
@@ -821,6 +823,7 @@ void VMContext::PrepareVisualLighting() {
     const auto content = Content::Content::Get();
     const auto provider = content ? content->WorldObjectGlobals.get() : nullptr;
     const auto& tuning = provider ? provider->Environment : defaults;
+    uint8_t junctionAmbientTone = 32;
     for (size_t i = 1; i < EnvironmentRooms.size(); ++i) {
         const auto& room = EnvironmentRooms[i];
         float factor = room.LightFactor;
@@ -856,6 +859,7 @@ void VMContext::PrepareVisualLighting() {
         constexpr float inv255 = 1.0f / 255.0f;
         tones[i * 2] = Common::TS1::VisualTone(float(byte * inv255), period);
         tones[i * 2 + 1] = Common::TS1::VisualTone(direct, period);
+        if (room.Story == 1 && room.CanonicalID == 0) junctionAmbientTone = tones[i * 2 + 1];
         intensities[i * 2] = Common::TS1::VisualIntensity(float(byte * inv255), period);
         intensities[i * 2 + 1] = Common::TS1::VisualIntensity(direct, period);
         for (const auto& tile : room.EnvironmentTileVisits)
@@ -868,13 +872,16 @@ void VMContext::PrepareVisualLighting() {
     visual.Enabled = true;
     visual.Period = period;
     const bool intensityChanged = !wasEnabled || visual.Intensities != intensities;
-    const bool tonesChanged = !wasEnabled || visual.Tones != tones;
+    const bool tonesChanged = !wasEnabled || visual.Tones != tones ||
+        visual.JunctionAmbientTone != junctionAmbientTone;
     if (spatialChanged) { visual.SpatialMaps.swap(spatialMaps); ++visual.SpatialGeneration; }
     if (intensityChanged) {
         visual.Intensities.swap(intensities); ++visual.IntensityGeneration;
     }
     if (tonesChanged) {
-        visual.Tones.swap(tones); ++visual.Generation;
+        visual.Tones.swap(tones);
+        visual.JunctionAmbientTone = junctionAmbientTone;
+        ++visual.Generation;
     }
     if (tonesChanged || intensityChanged || spatialChanged || periodChanged)
         Blueprint->Damage.push_back(BlueprintDamage(BlueprintDamageType::LIGHTING_CHANGED));

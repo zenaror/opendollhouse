@@ -6,6 +6,7 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMDialogHandler.h"
+#include "simantics/engine/VMChangeActionString.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/model/VMDialogInfo.h"
 #include "simantics/primitives/VMDialogPrivateStrings.h"
@@ -82,6 +83,7 @@ int main(int argc,char** argv){try{
  Register(argv[1],10,{{1,"US fallback"}},false,neighbors);
  Register(argv[1],11,{{15,std::string("\x82\xa0")}},false,neighbors);
  Register(argv[1],12,{{14,std::string("\xc3\xa9")}},false,neighbors);
+ Register(argv[1],13,{{1,"Animal officer"},{14,u8"Proteção animal"}},true,neighbors);
  VMContext context(nullptr);VM vm(&context,nullptr);vm.TS1=true;VMThread thread(&context,nullptr,8);FSO::Content::GameObject owner;owner.GUID=1;VMRoutine routine;routine.ID=100;VMStackFrame frame;frame.Thread=&thread;frame.CodeOwner=&owner;frame.Routine=&routine;frame.Locals.resize(4);frame.StackObjectRawID=7;frame.Locals[0]=8;
  std::vector<Model::VMDialogInfo> raised;vm.OnDialog=[&](Model::VMDialogInfo& info){raised.push_back(info);};
  for(auto lang:{STRLangCode::EnglishUS,STRLangCode::Portuguese}){
@@ -132,6 +134,56 @@ int main(int argc,char** argv){try{
  // Exact equality with this avatar's resolved CTSS is a known authority.
  group.Name=u8"Aiko 東京 Ø";VMDialogHandler::ShowDialog(&frame,&opaqueOperand,&opaque);auto knownInfo=raised.back();Require(knownInfo.HasTextParts,"canonical personal name lost proven source");
  simapp::PendingDialog known;simapp::original::ApplyDialogTextUTF8(knownInfo,known);Require(known.TextUTF8&&known.Message==u8"Efigênia / Aiko 東京 Ø","canonical object name lost personal encoding");
+ VMAvatar officer(c->WorldObjects->Get(uint32_t(0xd1a1000d),true));
+ FSO::SimAntics::Entities::VMMultitileGroup officerGroup;
+ officerGroup.Name="Runtime name";
+ officer.MultitileGroup=&officerGroup;
+ frame.Caller=&officer;
+ STR warning;
+ Set(warning,14,{"Mensagem",""});
+ STR::DefaultLangCode=STRLangCode::Portuguese;
+ VMDialogOperand warningOperand;
+ warningOperand.MessageStringID=1;
+ for (auto invalidTitle : {2,9}) {
+  warningOperand.TitleStringID=invalidTitle;
+  VMDialogHandler::ShowDialog(&frame,&warningOperand,&warning);
+  simapp::PendingDialog notice;
+  simapp::original::ApplyDialogTextUTF8(raised.back(),notice);
+  Require(notice.Title==u8"Proteção animal"&&notice.Message=="Mensagem",
+          "missing TS1 title did not use the localized caller definition");
+ }
+ warningOperand.TitleStringID=0;
+ VMDialogHandler::ShowDialog(&frame,&warningOperand,&warning);
+ Require(raised.back().Title.empty(),"title-free notice unexpectedly gained a title");
+ // Flood.iff uses primitive 50 with a pet object ID in the puddle's
+ // attribute 3. The name and the surrounding words can use different encodings.
+ avatar.GhostImage=true;
+ vm.AddEntity(&avatar);
+ frame.StackObject=&officer;
+ officer.SetAttribute(3,avatar.ObjectID);
+ auto* scold=new STR();
+ scold->ChunkID=302;
+ scold->ChunkProcessed=true;
+ Set(*scold,14,{std::string("A\xe7\xe3o: Dar Bronca $NameAttrib:3!")});
+ globalFile.AddChunk(scold);
+ thread.IsCheck=true;
+ std::vector<VMPieMenuInteraction> menu;
+ thread.ActionStrings=&menu;
+ VMChangeActionStringOperand scoldOperand;
+ scoldOperand.Scope=2;
+ scoldOperand.StringTable=302;
+ scoldOperand.StringID=1;
+ VMChangeActionString actionString;
+ Require(actionString.Execute(&frame,&scoldOperand)==VMPrimitiveExitCode::GOTO_TRUE &&
+         menu.size()==1 && menu.front().NameText &&
+         simapp::original::DialogTextUTF8(*menu.front().NameText)==u8"Ação: Dar Bronca Aiko 東京 Ø!",
+         "scold menu did not use the attributed pet name");
+ const auto attributeCount=officer.AttributeData().size();
+ Require(VMDialogHandler::ParseDialogString(&frame,"$NameAttrib:31!",scold)=="$NameAttrib:31!" &&
+         officer.AttributeData().size()==attributeCount,"missing attribute changed object state");
+ officer.SetAttribute(3,0);
+ Require(VMDialogHandler::ParseDialogString(&frame,"$NameAttrib:3",scold)=="$NameAttrib:3",
+         "missing pet manufactured a name");
  frame.StackObject=nullptr;frame.Caller=nullptr;
  Model::VMDialogText paragraphs;paragraphs.Append("a\r",1,false);paragraphs.Append("\nb",14,false);paragraphs.ExpandParagraphs();Require(paragraphs.LegacyBytes()=="a\r\n\r\nb","paragraph expansion crossed a fragment incorrectly");
  STR::DefaultLangCode=previous;c->Neighborhood->Neighbors=nullptr;

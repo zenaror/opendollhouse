@@ -9,8 +9,10 @@
 #include "files/formats/iff/IffFile.h"
 #include "core/io.h"
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
+#include <utility>
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
@@ -155,8 +157,13 @@ static bool TypeLike(const uint8_t* p) {
     return true;
 }
 
-bool SafeFile::IffComplete(const std::vector<uint8_t>& d, const char* requiredType) {
+static bool CheckIff(const std::vector<uint8_t>& d, const char* requiredType, bool house) {
     if (d.size() < 64 + 76 || std::memcmp(d.data(), "IFF FILE 2.", 11) != 0) return false;
+    // These headers are required by the lot loader for both classic and native saves.
+    static constexpr std::array<std::pair<const char*, uint16_t>,4> houseChunks{{
+        {"SIMI", 1}, {"HOUS", 0}, {"ObjM", 1}, {"objt", 0}
+    }};
+    unsigned found = 0;
     std::vector<uint32_t> starts;
     bool hasRequired = requiredType == nullptr;
     size_t off = 64, rsmpAt = 0, rsmpSize = 0;
@@ -167,11 +174,18 @@ bool SafeFile::IffComplete(const std::vector<uint8_t>& d, const char* requiredTy
         if (size < 76) break;
         if (off + size > d.size()) return false; // the last chunk is cut: truncated file
         if (requiredType && std::memcmp(h, requiredType, 4) == 0) hasRequired = true;
+        if (house) {
+            const auto id = uint16_t(h[8] << 8 | h[9]);
+            for (size_t i = 0; i < houseChunks.size(); ++i) {
+                const auto& [type, requiredId] = houseChunks[i];
+                if (id == requiredId && std::memcmp(h, type, 4) == 0) found |= 1u << i;
+            }
+        }
         if (std::memcmp(h, "rsmp", 4) == 0) { rsmpAt = off; rsmpSize = size; }
         starts.push_back((uint32_t)off);
         off += size;
     }
-    if (starts.empty() || !hasRequired) return false;
+    if (starts.empty() || !hasRequired || (house && found != (1u << houseChunks.size()) - 1)) return false;
     if (off + 8 <= d.size() && TypeLike(d.data() + off) && BE32(d.data() + off + 4) >= 76) return false; // a cut chunk header
     // the resource map lists every chunk: an entry past the end = the file lost its tail at a chunk boundary
     uint32_t mapOff = BE32(d.data() + 60);
@@ -199,14 +213,38 @@ bool SafeFile::IffComplete(const std::vector<uint8_t>& d, const char* requiredTy
     return true;
 }
 
+bool SafeFile::IffComplete(const std::vector<uint8_t>& data, const char* requiredType) {
+    return CheckIff(data, requiredType, false);
+}
+
 SafeFile::Validator SafeFile::IffValidator(const char* requiredType) {
     std::string req = requiredType ? requiredType : "";
     return [req](const std::vector<uint8_t>& d) { return IffComplete(d, req.empty() ? nullptr : req.c_str()); };
 }
 
+SafeFile::Validator SafeFile::HouseIffValidator() {
+    return [](const std::vector<uint8_t>& data) { return CheckIff(data, nullptr, true); };
+}
+
 bool SafeFile::HasLeftover(const std::string& path) {
     for (const char* s : { ".new", ".tmp", ".bak" }) if (Exists(path + s)) return true;
     return false;
+}
+
+std::string SafeFile::UnusedDamageBackup(const std::string& path) {
+    for (int slot = 1; slot <= 100; ++slot) {
+        const auto candidate = path + ".damaged" + (slot == 1 ? "" : std::to_string(slot));
+        struct stat info;
+#if defined(__linux__) || defined(__APPLE__)
+        const int result = lstat(candidate.c_str(), &info);
+#else
+        const int result = stat(candidate.c_str(), &info);
+#endif
+        if (result == 0) continue;
+        if (errno == ENOENT) return candidate;
+        break;
+    }
+    return {};
 }
 
 SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& valid, std::string* log) {
@@ -231,18 +269,31 @@ SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& val
         ReleaseHandles(cand);
         if (!st::ReadAllBytes(cand, c) || !valid(c)) { say("ignored " + cand + " (incomplete)"); continue; }
         std::string why;
-        if (present) { // keep the damaged file for a manual rescue
-            std::string dmg = path + ".damaged";
-            RemoveIfThere(dmg, nullptr);
-            if (!RenameRetry(path, dmg, &why)) { say("cannot move the damaged " + path + " aside: " + why); if (!RemoveIfThere(path, &why)) { say(why); return Result::Damaged; } }
+        std::string damaged;
+        if (present) {
+            damaged = UnusedDamageBackup(path);
+            if (damaged.empty()) {
+                say("cannot recover " + path + ": no free name to preserve the damaged file");
+                return Result::Damaged;
+            }
+            if (!RenameRetry(path, damaged, &why)) {
+                say("cannot move the damaged " + path + " aside: " + why);
+                return Result::Damaged;
+            }
         }
         if (!RenameRetry(cand, path, &why)) {
-            say("restore by rename failed (" + why + "): copying");
-            if (!Write(path, c)) return present ? Result::Damaged : Result::Missing;
+            say("restore by rename failed (" + why + ")");
+            // Writing through SafeFile would first remove .new, which may be
+            // the only verified recovery candidate.
+            if (cand == path + ".new" || !Write(path, c)) {
+                if (present && !Exists(path) && !RenameRetry(damaged, path, &why))
+                    say("damaged file remains at " + damaged + ": " + why);
+                return present ? Result::Damaged : Result::Missing;
+            }
             std::remove(cand.c_str());
         }
         Recovered++;
-        say(std::string("RECOVERED ") + path + " from " + Base(cand) + (present ? " (the damaged file is kept as .damaged)" : " (it was missing)") +
+        say(std::string("RECOVERED ") + path + " from " + Base(cand) + (present ? " (damaged file retained at " + damaged + ")" : " (it was missing)") +
             ": an interrupted save");
         for (const char* k2 : kinds) { // older leftovers are superseded now
             std::string p = path + k2;
@@ -269,9 +320,15 @@ int SafeFile::RecoverDir(const std::string& dir, std::string* log) {
         if (std::find(bases.begin(), bases.end(), base) == bases.end()) bases.push_back(base);
     }
     int restored = 0;
+    const bool isHouseDirectory = Base(dir) == "Houses";
     for (auto& b : bases) {
+        auto name = b;
+        for (auto& ch : name) ch = (char)tolower((unsigned char)ch);
+        const bool isHouse = isHouseDirectory && name.size() >= 11 && name.compare(0, 5, "house") == 0 &&
+            name.compare(name.size() - 4, 4, ".iff") == 0 &&
+            std::all_of(name.begin() + 5, name.end() - 4, [](char ch) { return ch >= '0' && ch <= '9'; });
         const char* req = b == "Neighborhood.iff" ? "NBRS" : nullptr;
-        if (Recover(dir + "/" + b, IffValidator(req), log) == Result::Restored) restored++;
+        if (Recover(dir + "/" + b, isHouse ? HouseIffValidator() : IffValidator(req), log) == Result::Restored) restored++;
     }
     return restored;
 }

@@ -75,9 +75,38 @@ int main() {
     FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
     if (writes!=14 || inventory.size()!=3)
         throw std::runtime_error("an unrelated arrival consumed a pending vacation outfit");
-    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,true);
+    using Arrival = FSO::SimAntics::Engine::Utils::TS1ArrivalEffectsContext;
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::VacationFamily);
     if(outfit!=2 || writes!=15 || inventory.size()!=2 || inventory[0].Count!=33 || inventory[1].Count!=34)
         throw std::runtime_error("classic vacation arrival lost its outfit or misread ambiguous fame");
+    inventory.clear();
+    token(11,2,48); // Also a valid neighbour ID in the original game.
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::StudioCaller);
+    if(writes!=15 || inventory.size()!=1 || inventory[0].GUID!=11)
+        throw std::runtime_error("an unbound record was interpreted as partial fame");
+    std::array<int16_t,3> earlyFame{{80,5,2}};
+    const auto restoreFame = [&](size_t slot,int16_t value){earlyFame.at(slot)=value;};
+    FSO::SimAntics::Engine::Utils::RestoreTS1ClassicStudioFame(inventory,{90,5,3},restoreFame);
+    if(inventory[0].GUID!=11 || earlyFame!=std::array<int16_t,3>{{80,5,2}})
+        throw std::runtime_error("a raw record conflicting with saved fame was bound");
+    FSO::SimAntics::Engine::Utils::RestoreTS1ClassicStudioFame(inventory,{90,48,3},restoreFame);
+    if(earlyFame!=std::array<int16_t,3>{{80,48,2}} || inventory.size()!=1)
+        throw std::runtime_error("initial Studio fame changed an absent field or consumed the packet");
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
+    if(writes!=15 || inventory.size()!=1)
+        throw std::runtime_error("an unrelated arrival consumed bound Studio fame");
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::StudioCaller);
+    if(writes!=16 || !inventory.empty() || fameEffects!=std::array<int16_t,3>{{80,48,2}})
+        throw std::runtime_error("Studio arrival did not preserve the two absent fame fields");
+    token(FSO::SimAntics::Engine::Utils::TS1ClassicStudioFameFirstKey,2,91);
+    token(10,2,82);token(11,2,9);token(12,2,3);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::StudioCaller);
+    if(writes!=19 || !inventory.empty() || fameEffects!=std::array<int16_t,3>{{82,9,3}})
+        throw std::runtime_error("old partial transfer overrode complete fame");
+    token(10,2,92);token(11,2,14);token(12,2,4);
+    FSO::SimAntics::Engine::Utils::RestoreTS1ClassicStudioFame(inventory,{92,14,4},restoreFame);
+    if(earlyFame!=std::array<int16_t,3>{{92,14,4}} || inventory.size()!=3 || inventory.back().GUID!=12)
+        throw std::runtime_error("initial complete Studio fame did not keep the original packet");
     std::cout<<"travel arrival effects: metadata-only, partial/zero/signed, duplicates, replay, full and classic vacation arrival passed\n";
     // Same import boundary used on real return. The canonical importer supplies
     // neighbour data; a stale house must not win over earned skills/fame, and a

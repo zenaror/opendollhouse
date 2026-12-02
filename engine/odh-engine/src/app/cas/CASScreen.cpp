@@ -340,7 +340,6 @@ void CASScreen::SaveFamily() {
     FSO::Files::LoadProgress::Step("cas: saving the family"); // TS1(sims) hardware pass
     CASFamilyWriter w(_Cfg.UserDataDir, _Cfg.DataRoot + "/GameData/Objects/Objects.far");
     w.GUIDInUse = GUIDInUse;
-    w.Random32 = [this]() { return (uint32_t)_Rng(); };
 #ifndef __3DS__
     if(_Cfg.Desktop)_SaveResult=w.Save(_Family,portraits,CASFamilyWriter::TextEncoding::UTF8);else
 #endif

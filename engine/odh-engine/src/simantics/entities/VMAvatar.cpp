@@ -10,6 +10,7 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMTS1MotiveDecay.h"
+#include "simantics/engine/VMTS1WaterSupport.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/Routing/VMTS1Locomotion.h"
@@ -248,9 +249,7 @@ uint64_t VMAvatar::StartTS1MotionRequest(Engine::VMStackFrame* owner,
     bool rebaseHeading = UsesTS1OriginalLocomotion();
     if (TS1AnimationController.MotionStepKnown && !rebaseHeading &&
         kind == Engine::Routing::TS1MotionKind::Route && !GetPersonData(VMPersonDataVariable::IsSwimming)) {
-        auto& context = *Thread->Context;
-        const auto room = context.GetRoomAt(Position());
-        rebaseHeading = room >= context.RoomInfo.size() || !context.RoomInfo[room].Room.IsPool;
+        rebaseHeading = !IsPoolForLocomotion(*Thread->Context, Position());
     }
     if (TS1AnimationController.MotionStepKnown && rebaseHeading) {
         //589cab..cd5 rebases model88 from the published integer heading4c,

@@ -57,14 +57,14 @@ bool RawIff::WriteFileAtomic(const std::string& path, const std::vector<uint8_t>
     return FSO::Files::SafeFile::Write(path, data);
 }
 
-bool RawIff::Parse(const std::vector<uint8_t>& file, std::vector<RawIffChunk>& out) {
+bool RawIff::Parse(const std::vector<uint8_t>& file, std::vector<RawIffChunk>& out, bool requireComplete) {
     out.clear();
     if (file.size() < 64 || memcmp(file.data(), "IFF FILE 2.", 11) != 0) return false;
     size_t off = 64;
     while (off + 76 <= file.size()) {
         const uint8_t* p = &file[off];
         uint32_t size = BE32(p + 4);
-        if (size < 76 || off + size > file.size()) break; // truncated / garbage tail
+        if (size < 76 || size > file.size() - off) break; // truncated / garbage tail
         RawIffChunk c;
         c.Type.assign((const char*)p, 4);
         c.ID = BE16(p + 8);
@@ -74,6 +74,10 @@ bool RawIff::Parse(const std::vector<uint8_t>& file, std::vector<RawIffChunk>& o
         c.Data.assign(p + 76, p + size);
         out.push_back(std::move(c));
         off += size;
+    }
+    if (requireComplete && off != file.size()) {
+        out.clear();
+        return false;
     }
     return true;
 }

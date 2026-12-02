@@ -83,8 +83,10 @@ private:
 
     bool OffsetValid(const st::Vector3& off) const;
     static st::Vector3 RotateOffset(WorldRotation rot, const st::Vector3& off);
-    void GenerateWallData(const std::vector<FSO::LotView::Model::WallTile>& walls, const std::vector<int32_t>& wallsAt, bool notTop);
+    void GenerateWallData(const std::vector<FSO::LotView::Model::WallTile>& walls, const std::vector<int32_t>& wallsAt,
+                          bool canCut, const WorldState& world);
     bool WallsDownAt(int x, int y) const;
+    bool DiagonalSelected(int x, int y, FSO::LotView::Model::WallSegments segments, WorldRotation rotation) const;
     uint8_t GetCutEdges(int x, int y) const;
     FSO::Content::Wall* GetPattern(uint16_t id);
     FSO::Content::WallStyle* GetStyle(uint16_t id);

@@ -797,6 +797,7 @@ int Run(Options options) {
                 const bool dialogKey=noChord && (key==SDLK_RETURN || key==SDLK_KP_ENTER || key==SDLK_ESCAPE);
                 const auto button=(gameplay || punctuation || dialogKey) ? Button(key) : 0u;
                 state.Held|=button;
+                const bool previousCtrl=state.DesktopCtrl;
                 keyboardState(modifiers);
                 auto input=state;
                 if(!event.key.repeat)input.Down=button;
@@ -816,7 +817,8 @@ int Run(Options options) {
                 case SDLK_PERIOD: input.DesktopRotateRight=(gameplay||punctuation)&&!event.key.repeat;break;
                 default: break;
                 }
-                const bool action=input.Down || input.DesktopAction!=simapp::DesktopCommand::None || input.DesktopDelete || input.DesktopRotateLeft ||
+                const bool action=previousCtrl!=state.DesktopCtrl || input.Down ||
+                    input.DesktopAction!=simapp::DesktopCommand::None || input.DesktopDelete || input.DesktopRotateLeft ||
                     input.DesktopRotateRight || input.TextAccept || input.TextCancel;
                 const auto kind=action?InputKind::Action:input.TextEvents.empty()?InputKind::State:InputKind::Text;
                 inputs.Push(std::move(input),kind);
@@ -830,13 +832,15 @@ int Run(Options options) {
                 inputs.Push(std::move(input),InputKind::Text);
                 break;
             }
-            case SDL_KEYUP:
+            case SDL_KEYUP: {
                 if(event.key.windowID!=windowId)break;
                 if(event.key.keysym.scancode>=0 && event.key.keysym.scancode<SDL_NUM_SCANCODES)keyboard[event.key.keysym.scancode]=false;
                 state.Held&=~Button(event.key.keysym.sym);
+                const bool previousCtrl=state.DesktopCtrl;
                 keyboardState(static_cast<SDL_Keymod>(event.key.keysym.mod));
-                inputs.Push(state,InputKind::State);
+                inputs.Push(state,previousCtrl!=state.DesktopCtrl?InputKind::Action:InputKind::State);
                 break;
+            }
             case SDL_MOUSEMOTION:
                 if(event.motion.windowID!=windowId)break;
                 // SDL_RenderSetLogicalSize already scales event coordinates.

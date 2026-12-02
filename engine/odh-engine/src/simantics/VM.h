@@ -31,7 +31,7 @@ namespace FSO { namespace SimAntics {
 class VMContext;
 class VMEntity;
 class VMPieMenuInteraction;
-namespace Engine { class VMStackFrame; namespace Utils { class VMTS1InteractionCheckpoint; } }
+namespace Engine { class VMStackFrame; class VMQueuedAction; class VMThread; namespace Utils { class VMTS1InteractionCheckpoint; } }
 class VMFreeWill;
 namespace Entities { class VMMultitileGroup; }
 namespace Model { class VMSetToNextCache; namespace TSOPlatform { class VMTSOLotState; } }
@@ -270,6 +270,12 @@ private:
     static int16_t ReadTS1ObjectTableExtent(const FSO::Files::Formats::IFF::Chunks::OBJM& objects);
     int32_t LastFrameSpeed = 1;
     friend class Engine::Utils::VMTS1InteractionCheckpoint;
+    friend class Engine::VMThread;
+    struct ImmediateInteraction {
+        Engine::VMThread* Recipient = nullptr;
+        Engine::VMQueuedAction* Record = nullptr;
+        bool Replaced = false;
+    } TS1ImmediateInteraction;
     bool AlternateTick = false;
     bool EntityTickActive = false; // transient execution context; never saved
     uint32_t TS1InterpreterCalls = 0; // transient; snapshots require zero

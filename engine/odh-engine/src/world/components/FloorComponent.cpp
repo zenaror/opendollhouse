@@ -4,6 +4,7 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // FSO.LotView.Components.FloorComponent (World/components/FloorComponent.cs)
+#include "world/utils/ArchitectureProjection.h"
 #include "world/components/FloorComponent.h"
 #include "world/model/Blueprint.h"
 #include "world/WorldState.h"
@@ -62,8 +63,16 @@ void FloorComponent::Draw(WorldState& world) {
                 const bool poolRim = level == 1 && comp.Pattern == 0 && rim && cell < rim->size() && (*rim)[cell];
                 if (comp.Pattern != 0 || poolRim) {
                     uint16_t room = (uint16_t)((rMap == nullptr) ? 0 : (*rMap)[(size_t)(x + y * blueprint->Width)]);
-                    st::Vector3 tilePosition(x, y, (level - 1) * 2.95f + blueprint->GetAltitude(x, y)); // TS1(sims): FreeSO altitude
-                    world._2D->OffsetPixel(world.WorldSpace.GetScreenFromTile(tilePosition));
+                    float groundHeight = blueprint->GetAltitude(x, y);
+                    if (comp.Pattern != 0 && comp.Pattern <= 65533 && blueprint->Terrain) {
+                        const auto height = blueprint->Terrain->OriginalFloorHeightAt(x, y, int(world.Rotation()), *blueprint);
+                        if (height) groundHeight = (*height * 10) * blueprint->TerrainFactor;
+                    }
+                    st::Vector3 tilePosition(x, y, (level - 1) * 2.95f + groundHeight);
+                    const auto pixelOrigin = comp.Pattern == 65534
+                        ? Utils::ArchitecturePixelOrigin(world, tilePosition)
+                        : world.WorldSpace.GetScreenFromTile(tilePosition);
+                    world._2D->OffsetPixel(pixelOrigin);
                     world._2D->OffsetTile(tilePosition);
                     world._2D->LightingPosition(x + .5f, y + .5f, level, blueprint->LightingSegments(x, y, level));
 
@@ -121,9 +130,12 @@ void FloorComponent::Draw(WorldState& world) {
                         }
                         if (sprite == nullptr || (size_t)frameNum >= sprite->Frames.size()) continue;
 
-                        _Sprite->Pixel = (comp.Pattern == 65534) ? GetWaterTexture(sprite->Frames[(size_t)frameNum].get())
-                                                                  : world._2D->GetTexture(sprite->Frames[(size_t)frameNum].get());
+                        auto* frame = sprite->Frames[(size_t)frameNum].get();
+                        _Sprite->Pixel = (comp.Pattern == 65534) ? GetWaterTexture(frame)
+                                                                  : world._2D->GetTexture(frame);
                         if (_Sprite->Pixel == nullptr) continue;
+                        if (comp.Pattern != 65534)
+                            _Sprite->DestRect.X = Utils::FloorFrameX(world.WorldSpace, frame->Position.X);
                         _Sprite->SrcRect = st::Rectangle(0, 0, _Sprite->Pixel->Width, _Sprite->Pixel->Height);
                         _Sprite->Room = room;
                         world._2D->Draw(_Sprite);
@@ -172,7 +184,7 @@ void FloorComponent::Draw(WorldState& world) {
                 } else if (world.BuildMode() > 1 && level > 1 && blueprint->Supported != nullptr
                            && (*blueprint->Supported)[(size_t)(level - 2)][(size_t)(y * blueprint->Height + x)]) {
                     st::Vector3 tilePosition(x, y, (level - 1) * 2.95f + blueprint->GetAltitude(x, y)); // TS1(sims): FreeSO altitude
-                    world._2D->OffsetPixel(world.WorldSpace.GetScreenFromTile(tilePosition));
+                    world._2D->OffsetPixel(Utils::ArchitecturePixelOrigin(world, tilePosition));
                     world._2D->OffsetTile(tilePosition);
 
                     auto floor = GetAirSprite(world);
@@ -262,10 +274,11 @@ _2DSprite* FloorComponent::GetFloorSprite(FSO::Content::Floor* pattern, int rota
     if (sprite != nullptr && (size_t)rotation < sprite->Frames.size()) {
         auto* frame = sprite->Frames[(size_t)rotation].get();
         _Sprite->Pixel = world._2D->GetTexture(frame);
+        _Sprite->DestRect.X = Utils::FloorFrameX(world.WorldSpace, frame->Position.X);
         _Sprite->SrcRect = st::Rectangle(0, 0, _Sprite->Pixel->Width, _Sprite->Pixel->Height);
         _Sprite->SpatialSurface = 1;
         _Sprite->SpatialFrame = _Sprite->DestRect;
-        _Sprite->SpatialFrameExact = frame->Position.X == 0 && frame->Position.Y == 0 &&
+        _Sprite->SpatialFrameExact = frame->Position.Y == 0 &&
             _Sprite->DestRect.Width == _Sprite->Pixel->Width && _Sprite->DestRect.Height == _Sprite->Pixel->Height;
 
         if (vertFlip) _Sprite->FlipVertically = true;

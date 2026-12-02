@@ -61,9 +61,10 @@ static void SavedCharacterReferences(const std::vector<uint8_t>& empty,
     Require(Checkpoint::ReferencesSavedCharacter(active,{person}),"active saved visitor not recognized");
     Require(!Checkpoint::ReferencesSavedCharacter(departed,{person}),"unused visitor type blocked deletion");
     Require(Checkpoint::ReferencesSavedCharacter(ownerOnly,{person}),"possible saved code-owner dependency was ignored");
-    Require(Checkpoint::ReferencesSavedCharacter(remapped,{imported}) &&
+    // A second confirmed import appends the next resident alias to the lot.
+    Require(Checkpoint::ReferencesSavedCharacter(remapped,{other}) &&
             !Checkpoint::ReferencesSavedCharacter(remapped,{person}) &&
-            !Checkpoint::ReferencesSavedCharacter(remapped,{other}),"lot-local character mapping must apply exactly once");
+            !Checkpoint::ReferencesSavedCharacter(remapped,{imported}),"saved dependency must use the current resident");
     bool rejected = false;
     try { Checkpoint::ReferencesSavedCharacter(unrelated,{person}); }
     catch (const std::runtime_error&) { rejected = true; }

@@ -225,6 +225,7 @@ void VMArchitecture::Tick() {
     }
     if (VM::UseWorld() && Redraw) {
         LastFailReason = 0;
+        LastDesktopLevelBlocker.reset();
         LastTestCost = SimulateCommands(Commands, true);
         if (WorldUI != nullptr) {
             WorldUI->SignalWallChange();
@@ -376,7 +377,12 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 if (ffpattern == nullptr && com.pattern != 0) break;
                 auto ffCount = VMArchitectureTools::FloorPatternFill(this, st::Point(com.x, com.y), com.pattern, com.level);
                 if (ffCount.Total > 0) {
-                    cost -= (ffCount.Cost - ffCount.Cost / 5) / 2;
+                    // TS1 charges for the new flooring without buying back the
+                    // old material. The eraser is a separate sale operation.
+                    if (Context->VM->TS1 && com.pattern == 0)
+                        cost -= ffCount.TS1FloorEraseRefund();
+                    else if (!Context->VM->TS1)
+                        cost -= (ffCount.Cost - ffCount.Cost / 5) / 2;
                     cost += (ffpattern == nullptr) ? 0 : ffpattern->Price * ffCount.Total / 2;
                 }
                 break;
@@ -396,7 +402,10 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 if (frpattern == nullptr && com.pattern != 0) break;
                 auto frCount = VMArchitectureTools::FloorPatternRect(this, st::Rectangle(com.x, com.y, com.x2, com.y2), com.style, com.pattern, com.level);
                 if (frCount.Total > 0) {
-                    cost -= (frCount.Cost - frCount.Cost / 5) / 2;
+                    if (Context->VM->TS1 && com.pattern == 0)
+                        cost -= frCount.TS1FloorEraseRefund();
+                    else if (!Context->VM->TS1 || com.pattern >= 65534)
+                        cost -= (frCount.Cost - frCount.Cost / 5) / 2;
                     cost += (frpattern == nullptr) ? 0 : frpattern->Price * frCount.Total / 2;
                 }
                 break;
@@ -409,7 +418,11 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 if (com.Type == VMArchitectureCommandType::TERRAIN_FLATTEN) rect = st::Rectangle(com.x, com.y, com.x2, com.y2);
                 else rect = st::Rectangle(com.x, com.y, 0, 0);
 
-                auto terrainCount = VMArchitectureTools::RaiseTerrain(this, rect, height, com.pattern > 0);
+                const auto slope = static_cast<Model::VMTerrainSlope>(com.pattern);
+                // Desktop Level prices the edit while held. The ground keeps
+                // its old geometry until the gesture is released.
+                const bool quoteOnly = slope == Model::VMTerrainSlope::DesktopLevel && !RealMode;
+                auto terrainCount = VMArchitectureTools::RaiseTerrain(this, rect, height, slope, quoteOnly);
                 if (terrainCount > 0) {
                     cost += terrainCount;
                 }
@@ -670,6 +683,15 @@ void VMArchitecture::RefreshTS1PoolRim() {
             admitted[i] = true;
         }
     }
+}
+
+void VMArchitecture::ClearTS1PoolRim(int16_t tileX, int16_t tileY) {
+    const auto offset = GetOffset(tileX, tileY);
+    if (offset >= TS1PoolRim.size() || !TS1PoolRim[offset]) return;
+    TS1PoolRim[offset] = 0;
+    // The rim is visual. Clearing it leaves floors and room topology intact.
+    if (RealMode) ++_CommittedRevision;
+    Redraw = true;
 }
 
 void VMArchitecture::RestoreTS1PoolRim(const std::vector<uint8_t>& rim) {

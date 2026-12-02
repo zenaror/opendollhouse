@@ -21,6 +21,7 @@
 #include "files/FAR1/FAR1Archive.h"
 #include "files/FilePool.h"
 #include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/PIFFRegistry.h"
 #include "files/formats/iff/chunks/BMP.h"
 #include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/chunks/SPR.h"
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <set>
 
 namespace simapp {
@@ -267,9 +269,105 @@ void UICatalog::Init(const std::string& cacheDir) {
     _Ready = true;
 }
 
-// C# CatalogSorter: by price
-void UICatalog::Sort(std::vector<const UICatalogElement*>& v) {
-    std::stable_sort(v.begin(), v.end(), [](const UICatalogElement* a, const UICatalogElement* b) { return a->Price < b->Price; });
+const std::string& UICatalog::SortName(const UICatalogElement& item) const {
+    using namespace FSO::Files::Formats::IFF;
+    if (item.Special != UICatalogElement::SpecialType::None) return item.Name;
+    auto [cached, inserted] = _SortNames.try_emplace(item.GUID);
+    if (!inserted) return cached->second;
+
+    auto& name = cached->second;
+    try {
+        Chunks::CTSS* strings = nullptr;
+        IffFile iff;
+        const auto slash = item.File.find_last_of("/\\");
+        const auto filename = slash == std::string::npos ? item.File : item.File.substr(slash + 1);
+        if (PIFFRegistry::GetPIFFs(filename)) {
+            const auto* object = Content::Get()->WorldObjects->Get(item.GUID, true);
+            if (object && object->OBJ && object->Resource)
+                strings = object->Resource->Get<Chunks::CTSS>(object->OBJ->CatalogStringsID);
+        } else {
+            std::string path;
+            int64_t base = 0, length = 0;
+            if (ElementFile(item, path, base, length)) {
+                iff.ReadFromFile(path, base, uint32_t(length), true, "CTSS");
+                strings = iff.Get<Chunks::CTSS>(item.CatalogStringsID);
+            }
+        }
+        if (strings) {
+            const size_t lang = _SortLanguage == 0 ? 0 : _SortLanguage - 1;
+            const size_t index = strings->SourceFormat == -3 ? lang : 0;
+            if (index < strings->LanguageSets.size() && !strings->LanguageSets[index].Strings.empty())
+                name = strings->LanguageSets[index].Strings.front().Value;
+        }
+    } catch (const std::exception&) {
+        // Malformed optional catalog text still leaves the object available.
+    }
+    if (name.empty()) name = "*" + item.Name;
+    return name;
+}
+
+static void SortByPrice(std::vector<const UICatalogElement*>& items) {
+    std::stable_sort(items.begin(), items.end(), [](const auto* a, const auto* b) { return a->Price < b->Price; });
+}
+
+static void PartitionBuildPrices(std::vector<const UICatalogElement*>::iterator first,
+                                 std::vector<const UICatalogElement*>::iterator last, int depth) {
+    // Large lists in the original undergo a second, price-only pass. Its
+    // partition swaps equal-priced entries as well as out-of-order entries.
+    while (last - first > 16) {
+        if (depth == 0) {
+            const auto cheaper = [](const auto* a, const auto* b) { return a->Price < b->Price; };
+            std::make_heap(first, last, cheaper);
+            std::sort_heap(first, last, cheaper);
+            return;
+        }
+        --depth;
+        const auto front = (*first)->Price;
+        const auto back = (*(last - 1))->Price;
+        const auto pivot = std::clamp(first[(last - first) / 2]->Price,
+                                      std::min(front, back), std::max(front, back));
+        auto left = first;
+        auto right = last;
+        for (;;) {
+            while ((*left)->Price < pivot) ++left;
+            do { --right; } while ((*right)->Price > pivot);
+            if (left >= right) break;
+            std::iter_swap(left++, right);
+        }
+        PartitionBuildPrices(left, last, depth);
+        last = left;
+    }
+}
+
+void UICatalog::SortBuildByPrice(std::vector<const UICatalogElement*>& items) const {
+    Sort(items);
+    int depth = 0;
+    for (auto remaining = items.size(); remaining > 1; remaining /= 2) depth += 2;
+    PartitionBuildPrices(items.begin(), items.end(), depth);
+    SortByPrice(items);
+}
+
+void UICatalog::Sort(std::vector<const UICatalogElement*>& v) const {
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    const auto language = uint8_t(STR::DefaultLangCode);
+    if (_SortLanguage != language) {
+        _SortNames.clear();
+        _SortLanguage = language;
+    }
+    SortByPrice(v);
+    for (auto first = v.begin(); first != v.end();) {
+        const auto last = std::find_if(std::next(first), v.end(),
+            [&](const auto* item) { return item->Price != (*first)->Price; });
+        if (std::distance(first, last) > 1) {
+            // The original compares the stored bytes, including case and accents.
+            // Read string chunks on demand and leave detail artwork untouched.
+            for (auto it = first; it != last; ++it) SortName(**it);
+            std::stable_sort(first, last, [this](const auto* a, const auto* b) {
+                return SortName(*a) < SortName(*b);
+            });
+        }
+        first = last;
+    }
 }
 
 std::vector<const UICatalogElement*> UICatalog::ByFunction(int index, int subsort) const {
@@ -297,6 +395,36 @@ std::vector<const UICatalogElement*> UICatalog::ByRoom(int index) const {
     return r;
 }
 
+static int FirstCatalogBit(uint16_t flags, const uint16_t (&masks)[8]) {
+    for (int i = 0; i < 8; ++i)
+        if (flags & masks[i]) return i;
+    return -1;
+}
+
+std::vector<const UICatalogElement*> UICatalog::ByResidentialCategory(int index, bool byRoom, uint8_t& subfilters) const {
+    std::vector<const UICatalogElement*> result;
+    subfilters = 0;
+    if (index < 0 || index >= 8) return result;
+    constexpr uint16_t subtypeBits[] = {0x01, 0x02, 0x04, 0x08, 0x20, 0x40, 0x10, 0x80};
+    const auto mask = byRoom ? RoomBits[index] : FunctionBits[index];
+    for (const auto& item : _Objects) {
+        const auto primary = byRoom ? item.RoomFlags : item.FunctionFlags;
+        if (!(primary & mask)) continue;
+        if (item.RoomFlags && item.FunctionFlags) result.push_back(&item);
+
+        // The buttons classify by the first authored bit. The rows themselves
+        // use any matching bit once the player selects an available filter.
+        if (FirstCatalogBit(primary, byRoom ? RoomBits : FunctionBits) != index) continue;
+        int filter = byRoom ? FirstCatalogBit(item.FunctionFlags, FunctionBits)
+                            : FirstCatalogBit(item.Subsort, subtypeBits);
+        if (!byRoom && filter == 7) filter = 6; // Both Other bits share one button.
+        if (filter >= 0) subfilters |= uint8_t(1u << filter);
+    }
+    if (!byRoom) subfilters |= 1u << 7;
+    Sort(result);
+    return result;
+}
+
 std::vector<const UICatalogElement*> UICatalog::ByPublicCategory(int index) const {
     std::vector<const UICatalogElement*> result;
     if(Type==CatalogType::Residential || index<0 || index>4)return result;
@@ -308,24 +436,27 @@ std::vector<const UICatalogElement*> UICatalog::ByPublicCategory(int index) cons
     Sort(result);return result;
 }
 
-std::vector<const UICatalogElement*> UICatalog::ByBuildType(int type) const {
+std::vector<const UICatalogElement*> UICatalog::ByBuildType(int type, bool originalOrder) const {
     std::vector<const UICatalogElement*> r;
     for (auto& e : _Objects) if (e.FunctionFlags == 0 && e.BuildModeType == type) r.push_back(&e);
-    Sort(r);
+    if (originalOrder) SortBuildByPrice(r);
+    else SortByPrice(r);
     return r;
 }
 
-std::vector<const UICatalogElement*> UICatalog::Wallpapers() const {
+std::vector<const UICatalogElement*> UICatalog::Wallpapers(bool originalOrder) const {
     std::vector<const UICatalogElement*> r;
     for (auto& e : _Specials) if (e.Special == UICatalogElement::SpecialType::Wallpaper) r.push_back(&e);
-    Sort(r);
+    if (originalOrder) Sort(r);
+    else SortByPrice(r);
     return r;
 }
 
-std::vector<const UICatalogElement*> UICatalog::Floors() const {
+std::vector<const UICatalogElement*> UICatalog::Floors(bool originalOrder) const {
     std::vector<const UICatalogElement*> r;
     for (auto& e : _Specials) if (e.Special == UICatalogElement::SpecialType::Floor) r.push_back(&e);
-    Sort(r);
+    if (originalOrder) SortBuildByPrice(r);
+    else SortByPrice(r);
     return r;
 }
 

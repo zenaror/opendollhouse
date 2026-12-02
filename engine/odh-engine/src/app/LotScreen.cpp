@@ -524,6 +524,7 @@ void LotScreen::SetMode(Mode m) {
     TopTip.clear(); // FIX(sims) QA2: a buy-mode placement error ("Must place on a table or surface") stayed over live/options mode
     bool wasBuildBuy = CurrentMode == Mode::Buy || CurrentMode == Mode::Build;
     CurrentMode = m;
+    if (PCOptionsNavigation && Desktop && m == Mode::Options) CutReproject = true;
     if (Desktop && !S->CanEnterLive())
         _EditorPauseLabelUntil = Time + EditorPauseLabelDurationMs;
     if (S && S->World()) S->World()->State.BuildMode(m==Mode::Build?2:m==Mode::Buy?1:0);
@@ -1023,16 +1024,21 @@ void LotScreen::HandleTap(const std::string& id) {
     if (id == "walls_up") { S->SetWallsMode(2); return; }
     if (id == "walls_down") { S->SetWallsMode(1); return; }
     if (id == "walls_cut") { S->SetWallsMode(0); return; }
+    if (PCOptionsNavigation && Desktop && CurrentMode == Mode::Options && id == "pcopt_3") CutReproject = true;
     PanelOf(this)->Tap(id);
 }
 
+std::optional<st::Point> LotScreen::DesktopCameraViewport() const {
+    if (!PCOptionsNavigation || !Desktop) return std::nullopt;
+    return st::Point(Top->Width, Top->Height - (DesktopDetailsVisible() ? 100 : 0));
+}
+
+void LotScreen::ConstrainDesktopCamera() {
+    if (auto viewport = DesktopCameraViewport()) S->ConstrainDesktopCamera(*viewport);
+}
+
 void LotScreen::RotateCamera(int dir) {
-    std::optional<st::Point> viewportCenter;
-    if (PCOptionsNavigation && Desktop) {
-        const int height = Top->Height - (DesktopDetailsVisible() ? 100 : 0);
-        viewportCenter.emplace(Top->Width / 2, height / 2);
-    }
-    S->Rotate(dir, viewportCenter);
+    S->Rotate(dir, DesktopCameraViewport());
 }
 
 void LotScreen::HandleButtons(const AppInput& in) {
@@ -1117,6 +1123,7 @@ void LotScreen::HandleButtons(const AppInput& in) {
 }
 
 void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
+    CutReproject = false;
     if (!S->CanEnterLive()) {
         Speed = 0;
         if (CurrentMode == Mode::Live) SetMode(Mode::Build);
@@ -1256,6 +1263,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         if(!Buy->DesktopQueryVisible)OriginalPCUI::Get().ClearCatalogInfo();
         else if(OriginalPCUI::Get().ScrollCatalogInfo(in.WheelY,in.TouchX,in.TouchY))return;
 #endif
+        const bool pointerMoved = CursorX != in.TouchX || CursorY != in.TouchY;
         CursorX = in.TouchX; CursorY = in.TouchY;
         CursorShown = false; // the platform supplies the system pointer
         std::string hit = HitAt(in.TouchX, in.TouchY);
@@ -1297,14 +1305,23 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         }
         P.FromTouch = false; P.X = CursorX; P.Y = CursorY;
         const bool secondary=in.MouseRightHeld || in.MouseRightDown;
-        P.Down = P.Active && in.TouchDown && !secondary; P.Held = P.Active && in.Touching && !secondary;
-        P.Up = P.Active && in.TouchUp && !secondary; P.Click = P.Down;
+        const bool levelCapture = CurrentMode == Mode::Build && Build->CapturesDesktopLevelPointer();
+        P.Down = P.Active && in.TouchDown && !secondary;
+        P.Held = (P.Active || levelCapture) && in.Touching && !secondary;
+        P.Up = (P.Active || levelCapture) && in.TouchUp && !secondary;
+        P.Click = P.Down;
         CutFollow = P.Active && !secondary; CutX = CursorX; CutY = CursorY;
         bool cameraModal=false;
 #ifndef __3DS__
         const bool modal=(DesktopHover && DesktopHover->external_modal) || Buy->DesktopQueryVisible ||
             Live->_DesktopInventory.popup.open || Live->_DesktopCareer.popup.open || Live->_DesktopFame.popup.open;
         cameraModal=modal;
+        // The editor may move the local reveal under the panel, but only
+        // the scene hit area can select a new room or edit the lot.
+        if (PCOptionsNavigation && (CurrentMode == Mode::Buy || CurrentMode == Mode::Build) &&
+            pointerMoved && !P.Active && !modal && !secondary &&
+            !in.TouchDown && !in.Touching && !Holder->Holding)
+            CutReproject = true;
         const auto queue=OriginalPCUI::Get().QueueTiles(s.SelectedSim(),Top->Width,Top->Height);
         const bool cameraCanvas=P.Active && !odh_host::queue_tile_at(queue,CursorX,CursorY);
         auto fe=front::GameOptions::Get().FE;
@@ -1330,6 +1347,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
             if(motion.diagonal_edge)delta.Y*=.5f;
             const auto before = s.World()->State.CenterTile();
             s.World()->State.CenterTile(before + delta);
+            ConstrainDesktopCamera();
             if (s.World()->State.CenterTile() != before) ++s.PlayerScrollRevision;
         }
         odh_host::OriginalCursorPolicyInput cursor;

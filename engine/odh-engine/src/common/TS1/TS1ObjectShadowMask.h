@@ -10,6 +10,22 @@
 
 namespace FSO { namespace Common { namespace TS1 {
 
+// The original terrain writes one receiver depth per tile. Normalize one
+// camera-diagonal tile step to 15 height units, as in the DVD depth samples.
+// Larger coordinates are closer to the camera, and zero means no terrain.
+inline constexpr uint16_t GroundShadowCoordinate(int cameraDiagonal, int backHeight) {
+    return uint16_t(256 + cameraDiagonal * 15 + backHeight);
+}
+
+inline int GroundShadowReceiverLimit(uint16_t caster, int maskHeight, int row) {
+    constexpr double rawDepthPerHeight = 346.73272 / 15.0;
+    const int half = maskHeight / 2;
+    // The DVD subtracts the clipped table's first entry from the caster
+    // depth (4aebba). Its lawn writer adds 80 to the tile depth (4a4b49).
+    const double offset = 80.0 / rawDepthPerHeight + 15.0 * row / half;
+    return caster + int(std::floor(offset));
+}
+
 // Each nibble has one circular set of four neighbors. Pattern 0x10 keeps
 // its authored orientation through all camera turns.
 inline constexpr uint8_t RotateObjectShadowPattern(uint8_t pattern, unsigned quarterTurns) {

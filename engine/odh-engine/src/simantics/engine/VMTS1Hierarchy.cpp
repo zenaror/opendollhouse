@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "simantics/VMContext.h"
 #include "simantics/VM.h"
+#include "simantics/engine/VMTS1WaterSupport.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
 #include "files/formats/iff/chunks/SLOT.h"
@@ -253,6 +254,43 @@ void VMContext::TS1PreflightPhysicalPlacement(VMEntity* e,const VMTS1PhysicalPla
     if(previous && previous!=e)PreflightRawLink(c,TS1CaptureRawLink(previous));
 }
 
+bool IsPoolForLocomotion(VMContext& context, const Pos& position) {
+    if (!context.VM || !context.VM->TS1) {
+        const auto room = context.GetRoomAt(position);
+        return room < context.RoomInfo.size() && context.RoomInfo[room].Room.IsPool;
+    }
+    const auto* arch = context.Architecture();
+    if (!arch || position.Level != 1) return false;
+    const auto x = position.TileX();
+    const auto y = position.TileY();
+    if (x < 0 || y < 0 || x >= arch->Width || y >= arch->Height) return false;
+    const auto cell = std::size_t(y) * arch->Width + x;
+    // ARRY#9 identifies swimming pools. The renderer also groups
+    // pond water into rooms, including water under walkable piers.
+    if (arch->TS1PoolTiles.size() == std::size_t(arch->Width) * arch->Height)
+        return arch->TS1PoolTiles[cell] != 0;
+    return cell < arch->Floors[0].size() && arch->Floors[0][cell].Pattern == UINT16_MAX;
+}
+
+bool TS1TileHasWalkableWaterSupport(const VMContext& context, std::size_t cell) {
+    const auto& c = Owner(context);
+    if (!c.VM || cell >= c.SpatialTileHeads[0].size()) return false;
+    std::vector<VMEntity*> pending;
+    if (auto* root = c.VM->GetObjectById(c.SpatialTileHeads[0][cell])) pending.push_back(root);
+    size_t remaining = c.VM->Entities.size() + 1;
+    while (!pending.empty()) {
+        Need(remaining-- > 0, "Original placement has a cyclic tile hierarchy");
+        auto* member = pending.back();
+        pending.pop_back();
+        // TS1 object flag 0x1000 makes a pond tile walkable in the placement query.
+        if (uint16_t(member->ObjectData[int(VMStackObjectVariable::Flags)]) & 0x1000) return true;
+        for (size_t n = c.TS1SourceVectorExtent(member); n > 0; --n) {
+            if (auto* child = c.TS1SourceSlot(member, int(n - 1))) pending.push_back(child);
+        }
+    }
+    return false;
+}
+
 VMPlacementResult VMContext::TS1QueryContainedPlacement(
     VMEntity* e,const VMTS1PhysicalPlacement& request) const {
     const auto& c=Owner(*this);
@@ -293,21 +331,8 @@ VMPlacementResult VMContext::TS1QueryContainedPlacement(
     const bool water=p.Level==1 && arch->TS1WaterTiles[cell]!=-1;
     if(!water && (flags&0x2000))return reject(47);
     if(water && !(flags&4)) {
-        // 432b5f searches the source tile DFS, not only its physical root or
-        // the renderer's room/entity list. Keep signed ARRY10 independent.
-        bool bridge=false;
         Need(cell<SpatialTileHeads[0].size(),"Original contained query lacks its tile object grid");
-        std::vector<VMEntity*> pending;
-        if(auto* root=VM->GetObjectById(SpatialTileHeads[0][cell]))pending.push_back(root);
-        size_t remaining=VM->Entities.size()+1;
-        while(!pending.empty()) {
-            Need(remaining-- > 0,"Original contained query has a cyclic tile hierarchy");
-            auto* member=pending.back();pending.pop_back();
-            if(uint16_t(member->ObjectData[int(VMStackObjectVariable::Flags)])&0x1000){bridge=true;break;}
-            for(size_t n=TS1SourceVectorExtent(member);n>0;--n)
-                if(auto* child=TS1SourceSlot(member,int(n-1)))pending.push_back(child);
-        }
-        if(!bridge)return reject(29);
+        if(!TS1TileHasWalkableWaterSupport(c,cell))return reject(29);
     }
     if(p.Level==1) {
         // 432c66 ->4790b4 returns architecture+60 (ARRY9), not the

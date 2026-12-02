@@ -12,6 +12,7 @@
 #include "content/ContentManager.h"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstring>
 #include <set>
 
@@ -26,6 +27,30 @@ static bool StartsWith(const std::string& s, const std::string& p) { return s.si
 static std::string BS(const std::vector<std::string>& v, size_t i) { return i < v.size() ? v[i] : std::string(); }
 static bool IsValid(const std::string& s) { return !(s.empty() || s == "ADDED" || s == "NONE" || s[0] == ','); }
 
+static size_t PetSuitBucketCount(size_t suitCount) {
+    // The DVD reserves for 100 models, then grows to the next supported prime.
+    constexpr size_t bucketCounts[] = {
+        193, 389, 769, 1543, 3079, 6151, 12289, 24593, 49157, 98317,
+        196613, 393241, 786433, 1572869, 3145739, 6291469, 12582917,
+        25165843, 50331653, 100663319, 201326611, 402653189, 805306457,
+        1610612741, 3221225473u, 4294967291u
+    };
+    for (size_t count : bucketCounts) if (count >= suitCount) return count;
+    return bucketCounts[sizeof(bucketCounts) / sizeof(bucketCounts[0]) - 1];
+}
+
+static uint32_t SuitKeyHash(const std::string& key) {
+    uint32_t hash = 0;
+    for (unsigned char character : key) {
+        hash += character;
+        hash += hash << 10;
+        hash ^= hash >> 6;
+    }
+    hash += hash << 3;
+    hash ^= hash >> 11;
+    return hash + (hash << 15);
+}
+
 TS1Clothing& TS1Clothing::Get() { static TS1Clothing c; return c; }
 
 bool TS1Clothing::EnsureBuilt() {
@@ -39,7 +64,8 @@ bool TS1Clothing::EnsureBuilt() {
     if (!content->EnsureInit()) return false; // not set up yet: try again later
     _Built = true;
     std::set<std::string> suits;
-    for (auto& kv : content->BCF.AllSuitHosts()) suits.insert(Lower(kv.first));
+    const auto& suitHosts = content->BCF.AllSuitHosts();
+    for (const auto& kv : suitHosts) suits.insert(Lower(kv.first));
     for (auto& f : content->TS1Global.ListExtension(".bcf")) if (EndsWith(f, ".cmx.bcf")) suits.insert(f.substr(0, f.size() - 8));
     for (auto& f : content->TS1Global.ListExtension(".cmx")) suits.insert(f.substr(0, f.size() - 4));
     auto add = [&](const std::string& cat, const std::string& type, const std::string& item) {
@@ -57,7 +83,19 @@ bool TS1Clothing::EnsureBuilt() {
         if (item[0] == 'b' && (EndsWith(type, "fat") || EndsWith(type, "fit") || EndsWith(type, "skn")))
             add(std::string(1, item[0]), type.substr(0, type.size() - 3), item);
     }
-    for (auto& c : Collections) for (auto& t : c.second) std::sort(t.second.begin(), t.second.end());
+    // The original collects pet coats by walking the global suit table in bucket order.
+    // Leave colliding custom keys in deterministic name order. Stock coats do not collide.
+    const size_t petBuckets = PetSuitBucketCount(suitHosts.size());
+    for (const auto& entry : {std::pair{"b", "cat"}, std::pair{"b", "dog"}}) {
+        auto body = Collections.find(entry.first);
+        if (body == Collections.end()) break;
+        auto found = body->second.find(entry.second);
+        if (found == body->second.end()) continue;
+        auto& coats = found->second;
+        std::stable_sort(coats.begin(), coats.end(), [petBuckets](const auto& left, const auto& right) {
+            return SuitKeyHash(left) % petBuckets < SuitKeyHash(right) % petBuckets;
+        });
+    }
     for (auto& f : content->TS1Global.ListExtension(".bmp")) _Textures.push_back(f.substr(0, f.size() - 4));
     std::sort(_Textures.begin(), _Textures.end());
     return !Collections.empty();

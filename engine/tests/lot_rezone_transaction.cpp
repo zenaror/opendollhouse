@@ -433,5 +433,497 @@ int main(){
  entries=snapshotDeletion();
  assert(Tx::Commit(root.string(),0,entries,error));
  newSnapshots();++cases;
+
+ // Delete the household's selected archive in the same revision as its
+ // characters and roster, preserving surrounding files and exact spelling.
+ const auto ownedArchive=root/"Export/Archived household_12.fam";
+ const auto foreignArchive=root/"Export/Other household_12.FAM";
+ fs::create_directories(ownedArchive.parent_path());
+ const auto archiveDeletion = [&](bool snapshots) {
+  auto removal=snapshots ? snapshotDeletion() : deleteChanges();
+  put(ownedArchive,iff(110));
+  put(foreignArchive,iff(111));
+  Tx::Change archive;
+  assert(Tx::CaptureFamilyExportRemoval(root.string(),ownedArchive.filename().string(),archive,error));
+  removal.insert(removal.end()-1,std::move(archive));
+  return removal;
+ };
+ const auto checkArchive = [&](bool removed) {
+  if (removed) assert(!fs::exists(ownedArchive));
+  else assert(read(ownedArchive)==iff(110));
+  assert(!SafeFile::HasLeftover(ownedArchive.string()));
+  assert(read(foreignArchive)==iff(111));
+ };
+ for (bool snapshots : {false,true}) {
+  auto removing=archiveDeletion(snapshots);
+  for (unsigned step=1; step<=removing.size()+1; ++step) {
+   removing=archiveDeletion(snapshots);
+   bool reached=false;
+   assert(!Tx::Commit(root.string(),0,removing,error,[&](unsigned n) {
+    if (n!=step) return false;
+    reached=true;
+    assert(fs::exists(ownedArchive)==(n<removing.size()));
+    return true;
+   }));
+   assert(reached);
+   if (snapshots) oldSnapshots(); else beforeDelete();
+   checkArchive(false);++cases;
+   removing=archiveDeletion(snapshots);
+   interruptDelete(removing,step,9);
+   assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+   if (snapshots) oldSnapshots(); else beforeDelete();
+   checkArchive(false);++cases;
+  }
+  removing=archiveDeletion(snapshots);
+  assert(Tx::Commit(root.string(),0,removing,error));
+  if (snapshots) newSnapshots(); else afterDelete();
+  checkArchive(true);++cases;
+ }
+ auto deletingArchive=archiveDeletion(false);
+ interruptDelete(deletingArchive,4,9);
+ assert(!fs::exists(ownedArchive)&&read(backup(ownedArchive))==iff(110));
+ put(stage(ownedArchive),{1,2,3});
+ assert(!Tx::Recover(root.string(),error)&&fs::exists(journal));
+ assert(!fs::exists(first)&&read(backup(first))==iff(50));
+ assert(!fs::exists(ownedArchive)&&read(backup(ownedArchive))==iff(110));
+ assert(read(stage(ownedArchive))==Bytes({1,2,3}));
+ fs::remove(stage(ownedArchive));
+ assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+ beforeDelete();checkArchive(false);++cases;
+ deletingArchive=archiveDeletion(false);
+ interruptDelete(deletingArchive,5,9);
+ {
+  uint64_t hash=1469598103934665603ULL;
+  for (auto byte : read(journal)) { hash^=byte;hash*=1099511628211ULL; }
+  Bytes marker={'O','D','H','C',1};
+  for (unsigned n=0; n<8; ++n) marker.push_back(uint8_t(hash>>(n*8)));
+  put(stage(receipt),marker);
+ }
+ fs::remove(backup(ownedArchive)); // Interrupted cleanup, after durable commit.
+ assert(Tx::Recover(root.string(),error,&committed)&&committed);
+ afterDelete();checkArchive(true);++cases;
+ deletingArchive=archiveDeletion(false);
+ std::swap(deletingArchive[1],deletingArchive[2]);
+ assert(!Tx::Commit(root.string(),0,deletingArchive,error));
+ beforeDelete();checkArchive(false);++cases;
+ deletingArchive=archiveDeletion(false);
+ deletingArchive[2].After=iff(112);
+ assert(!Tx::Commit(root.string(),0,deletingArchive,error));
+ beforeDelete();checkArchive(false);++cases;
+ assert(!Tx::CaptureFamilyExportRemoval(root.string(),"../Other household_12.FAM",c,error));
+ assert(!Tx::CaptureFamilyExportRemoval(root.string(),"Missing_12.FAM",c,error));
+ put(stage(ownedArchive),iff(112));
+ assert(!Tx::CaptureFamilyExportRemoval(root.string(),ownedArchive.filename().string(),c,error));
+ assert(read(stage(ownedArchive))==iff(112));
+ fs::remove(stage(ownedArchive));
+ fs::create_symlink(foreignArchive,root/"Export/Linked_12.FAM");
+ assert(!Tx::CaptureFamilyExportRemoval(root.string(),"Linked_12.FAM",c,error));
+ fs::remove(root/"Export/Linked_12.FAM");
+ beforeDelete();checkArchive(false);++cases;
+
+ // A reset replaces the old export and creates the new one in the same
+ // update as both fresh characters, the house and the neighbourhood.
+ const auto oldExport=root/"Export/Novato_1.FAM";
+ const auto newExport=root/"Export/Novato_7.FAM";
+ fs::create_directories(oldExport.parent_path());
+ const auto tutorialChanges = [&] {
+  reset();
+  for(const auto& file:fs::directory_iterator(root/"Characters")) fs::remove(file.path());
+  for(const auto& file:fs::directory_iterator(root/"Export")) fs::remove(file.path());
+  put(otherHouse,iff(70));
+  put(oldExport,iff(71));
+  std::vector<Tx::Change> result(6);
+  assert(Tx::CaptureTutorialCharacter(root.string(),5,12,result[0],error));
+  assert(Tx::CaptureTutorialCharacter(root.string(),6,13,result[1],error));
+  assert(Tx::CaptureTutorialExport(root.string(),7,"Novato_7.FAM",result[2],error));
+  assert(Tx::CaptureTutorialExport(root.string(),8,"Novato_1.FAM",result[3],error));
+  for (size_t i=0;i<4;++i) result[i].After=iff(72+i);
+  assert(Tx::Capture(root.string(),7,2,iff(76),result[4],error));
+  assert(Tx::Capture(root.string(),7,1,iff(77),result[5],error));
+  return result;
+ };
+ const auto beforeTutorial = [&] {
+  assert(fs::is_empty(root/"Characters"));
+  assert(read(roster)==iff(1)&&read(otherHouse)==iff(70));
+  assert(read(oldExport)==iff(71)&&!fs::exists(newExport));
+  assert(!fs::exists(journal)&&!fs::exists(receipt));
+  assert(!fs::exists(stage(newExport))&&!fs::exists(backup(oldExport)));
+ };
+ for(bool interrupted:{false,true}) for(unsigned stop=1;stop<=7;++stop) {
+  const auto tutorial=tutorialChanges();
+  try {
+   assert(!Tx::Commit(root.string(),7,tutorial,error,[&](unsigned n) {
+    if(interrupted&&n==stop) throw std::runtime_error("interrupted tutorial reset");
+    return n==stop;
+   }));
+   assert(!interrupted);
+  } catch(const std::runtime_error&) {
+   assert(interrupted&&read(journal).at(4)==6);
+   assert(Tx::Recover(root.string(),error));
+  }
+  beforeTutorial();++cases;
+ }
+ entries=tutorialChanges();
+ try {
+  Tx::Commit(root.string(),7,entries,error,[](unsigned n) {
+   if(n==3)throw std::runtime_error("interrupted tutorial export");
+   return false;
+  });
+  assert(false);
+ } catch(const std::runtime_error&) {}
+ put(stage(newExport),{1,2,3});
+ assert(!Tx::Recover(root.string(),error)&&fs::exists(journal));
+ assert(read(stage(newExport))==Bytes({1,2,3}));
+ const auto& exported=entries[2].After;
+ put(stage(newExport),Bytes(exported.begin(),exported.begin()+31));
+ assert(Tx::Recover(root.string(),error));
+ beforeTutorial();++cases;
+ for(const auto name:{"../Novato_7.FAM","dir/Novato_7.FAM","dir\\Novato_7.FAM","Novato_7.iff","CON.FAM"}) {
+  assert(!Tx::CaptureTutorialExport(root.string(),7,name,c,error));++cases;
+ }
+ fs::create_symlink(oldExport,newExport);
+ assert(!Tx::CaptureTutorialExport(root.string(),7,"Novato_7.FAM",c,error));
+ fs::remove(newExport);beforeTutorial();++cases;
+ entries=tutorialChanges();
+ entries[3].ExportFilename="novato_7.FAM";
+ assert(!Tx::Commit(root.string(),7,entries,error));
+ beforeTutorial();++cases;
+ entries=tutorialChanges();
+ assert(Tx::Commit(root.string(),7,entries,error));
+ assert(read(newExport)==iff(74)&&read(oldExport)==iff(75));
+ assert(read(otherHouse)==iff(76)&&read(roster)==iff(77));
+ assert(!fs::exists(journal)&&!fs::exists(receipt));++cases;
+ entries=tutorialChanges();
+ entries.erase(entries.begin()+3);
+ assert(Tx::Commit(root.string(),7,entries,error));
+ assert(read(newExport)==iff(74)&&read(oldExport)==iff(71));++cases;
+
+ // A confirmed import writes the new characters and target house before
+ // publishing the roster. Every pre-commit failure preserves the old save.
+ constexpr int importLot = 9;
+ constexpr unsigned firstImportSlot = Tx::FirstImportedCharacter;
+ constexpr unsigned firstImportNumber = 120;
+ const auto importHouse = root/"Houses/House09.iff";
+ const auto importCharacter = [&](unsigned member) {
+  return root/"Characters"/("User00"+std::to_string(firstImportNumber+member)+".iff");
+ };
+ const auto importChanges = [&](unsigned members, bool hasHouse, int destination) {
+  reset();
+  for (const auto& file : fs::directory_iterator(root/"Characters")) fs::remove(file.path());
+  put(first,iff(80));
+  if (hasHouse) put(importHouse,iff(81));
+  std::vector<Tx::Change> result(members+(destination ? 2 : 1));
+  for (unsigned i=0; i<members; ++i) {
+   assert(Tx::CaptureCharacter(root.string(),destination,firstImportSlot+i,firstImportNumber+i,result[i],error));
+   result[i].After=iff(90+i);
+  }
+  if (destination) assert(Tx::Capture(root.string(),destination,2,iff(82),result[members],error));
+  assert(Tx::Capture(root.string(),destination,1,iff(83),result.back(),error));
+  return result;
+ };
+ const auto checkImport = [&](unsigned members, bool hasHouse, bool published, bool writesHouse=true) {
+  assert(read(first)==iff(80));
+  assert(read(roster)==iff(published ? 83 : 1));
+  if ((published&&writesHouse)||hasHouse) assert(read(importHouse)==iff(published&&writesHouse ? 82 : 81));
+  else assert(!fs::exists(importHouse));
+  for (unsigned i=0; i<8; ++i) {
+   const auto path=importCharacter(i);
+   if (published&&i<members) assert(read(path)==iff(90+i));
+   else assert(!fs::exists(path));
+   assert(!SafeFile::HasLeftover(path.string()));
+  }
+  for (const auto& path : {roster,importHouse,journal,receipt})
+   assert(!SafeFile::HasLeftover(path.string()));
+  assert(!fs::exists(journal)&&!fs::exists(receipt));
+ };
+ for (bool hasHouse : {true,false}) {
+  for (bool interrupted : {false,true}) for (unsigned stop=1; stop<=5; ++stop) {
+   const auto importing=importChanges(2,hasHouse,importLot);
+   bool reached=false;
+   try {
+    assert(!Tx::Commit(root.string(),importLot,importing,error,[&](unsigned step) {
+     if (step!=stop) return false;
+     reached=true;
+     assert(fs::exists(importCharacter(0))==(step>1));
+     assert(fs::exists(importCharacter(1))==(step>2));
+     if (step>3||hasHouse) assert(read(importHouse)==iff(step>3 ? 82 : 81));
+     else assert(!fs::exists(importHouse));
+     assert(read(roster)==iff(step>4 ? 83 : 1));
+     if (interrupted) throw std::runtime_error("interrupted family import");
+     return true;
+    }));
+    assert(!interrupted);
+   } catch (const std::runtime_error&) {
+    assert(interrupted&&read(journal).at(4)==7);
+    assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+   }
+   assert(reached);
+   checkImport(2,hasHouse,false);++cases;
+  }
+  const auto importing=importChanges(2,hasHouse,importLot);
+  assert(Tx::Commit(root.string(),importLot,importing,error));
+  checkImport(2,hasHouse,true);++cases;
+ }
+ for (unsigned malformed=0; malformed<3; ++malformed) {
+  auto importing=importChanges(2,true,importLot);
+  if (malformed==0) std::swap(importing[2],importing[3]);
+  if (malformed==1) importing[1].Slot=firstImportSlot+2;
+  if (malformed==2) importing[1].CharacterNumber=firstImportNumber;
+  assert(!Tx::Commit(root.string(),importLot,importing,error));
+  checkImport(2,true,false);++cases;
+ }
+ const auto maximumImport=importChanges(8,true,importLot);
+ assert(!Tx::CaptureCharacter(root.string(),importLot,firstImportSlot+8,firstImportNumber+8,c,error));
+ assert(!Tx::CaptureCharacter(root.string(),100,firstImportSlot,firstImportNumber,c,error));
+ assert(Tx::Commit(root.string(),importLot,maximumImport,error));
+ checkImport(8,true,true);++cases;
+
+ // A family-bin import publishes the character and exports before the
+ // roster. A replaced export and an absent one have different preimages.
+ const auto binChanges = [&] {
+  auto importing=importChanges(1,true,0);
+  put(oldExport,iff(84));
+  fs::remove(newExport);
+  std::vector<Tx::Change> exports(2);
+  assert(Tx::CaptureExport(root.string(),0,Tx::ImportExport,newExport.filename().string(),exports[0],error));
+  assert(Tx::CaptureExport(root.string(),0,Tx::ImportExport+1,oldExport.filename().string(),exports[1],error));
+  exports[0].After=iff(85);
+  exports[1].After=iff(86);
+  importing.insert(importing.begin()+1,exports.begin(),exports.end());
+  return importing;
+ };
+ const auto checkBin = [&](bool published) {
+  checkImport(1,true,published,false);
+  assert(read(oldExport)==iff(published ? 86 : 84));
+  if (published) assert(read(newExport)==iff(85));
+  else assert(!fs::exists(newExport));
+  assert(!SafeFile::HasLeftover(oldExport.string())&&!SafeFile::HasLeftover(newExport.string()));
+ };
+ for (unsigned stop=1; stop<=5; ++stop) {
+  const auto importing=binChanges();
+  bool reached=false;
+  assert(!Tx::Commit(root.string(),0,importing,error,[&](unsigned step) {
+   if (step!=stop) return false;
+   reached=true;
+   assert(fs::exists(importCharacter(0))==(step>1));
+   assert(fs::exists(newExport)==(step>2));
+   assert(read(oldExport)==iff(step>3 ? 86 : 84));
+   assert(read(roster)==iff(step>4 ? 83 : 1));
+   return true;
+  }));
+  assert(reached);
+  checkBin(false);++cases;
+ }
+ const auto binImport=binChanges();
+ assert(Tx::Commit(root.string(),0,binImport,error));
+ checkBin(true);++cases;
+
+ // Replacing a Magic Town resident retires its automatic MTF in the same
+ // transaction that publishes both archives, the characters and the lot.
+ constexpr int magicLot=90;
+ const auto magicHouse=root/"Houses/House90.iff";
+ const auto incomingMagic=root/"Export/Incoming_7.MTF";
+ const auto retiringMagic=root/"Export/Resident_1.MtF";
+ const auto displacedFamily=root/"Export/Resident_1.FAM";
+ const auto manualMagic=root/"Export/Backup Resident_1.MTF";
+ const auto magicChanges = [&](unsigned members, bool existingFam) {
+  auto importing=importChanges(members,false,magicLot);
+  put(magicHouse,iff(110));
+  put(retiringMagic,iff(111));
+  put(manualMagic,iff(111));
+  fs::remove(incomingMagic);
+  if (existingFam) put(displacedFamily,iff(112));
+  else fs::remove(displacedFamily);
+  std::vector<Tx::Change> exports(3);
+  assert(Tx::CaptureExport(root.string(),magicLot,Tx::ImportExport,
+      incomingMagic.filename().string(),exports[0],error));
+  assert(Tx::CaptureExport(root.string(),magicLot,Tx::ImportExport+1,
+      displacedFamily.filename().string(),exports[1],error));
+  assert(Tx::CaptureMagicImportRetirement(root.string(),magicLot,
+      retiringMagic.filename().string(),exports[2],error));
+  exports[0].After=iff(113);
+  exports[1].After=iff(114);
+  assert(Tx::Capture(root.string(),magicLot,2,iff(115),importing[members],error));
+  importing.insert(importing.begin()+members,exports.begin(),exports.end());
+  return importing;
+ };
+ const auto checkMagic = [&](unsigned members, bool existingFam, bool published, auto manualTime) {
+  assert(read(first)==iff(80));
+  assert(read(roster)==iff(published ? 83 : 1));
+  assert(read(magicHouse)==iff(published ? 115 : 110));
+  for (unsigned i=0; i<members; ++i) {
+   const auto path=importCharacter(i);
+   if (published) assert(read(path)==iff(90+i));
+   else assert(!fs::exists(path));
+   assert(!SafeFile::HasLeftover(path.string()));
+  }
+  if (published) {
+   assert(read(incomingMagic)==iff(113));
+   assert(read(displacedFamily)==iff(114));
+   assert(!fs::exists(retiringMagic));
+  } else {
+   assert(read(retiringMagic)==iff(111));
+   assert(!fs::exists(incomingMagic));
+   if (existingFam) assert(read(displacedFamily)==iff(112));
+   else assert(!fs::exists(displacedFamily));
+  }
+  assert(read(manualMagic)==iff(111)&&fs::last_write_time(manualMagic)==manualTime);
+  for (const auto& path : {roster,magicHouse,incomingMagic,retiringMagic,displacedFamily,manualMagic,journal,receipt})
+   assert(!SafeFile::HasLeftover(path.string()));
+  assert(!fs::exists(journal)&&!fs::exists(receipt));
+ };
+ for (bool existingFam : {false,true}) for (bool interrupted : {false,true}) {
+  for (unsigned stop=1; stop<=8; ++stop) {
+   const auto importing=magicChanges(2,existingFam);
+   const auto manualTime=fs::last_write_time(manualMagic);
+   bool reached=false;
+   try {
+    assert(!Tx::Commit(root.string(),magicLot,importing,error,[&](unsigned step) {
+     if (step!=stop) return false;
+     reached=true;
+     assert(fs::exists(importCharacter(0))==(step>1));
+     assert(fs::exists(importCharacter(1))==(step>2));
+     assert(fs::exists(incomingMagic)==(step>3));
+     if (step>4||existingFam) assert(read(displacedFamily)==iff(step>4 ? 114 : 112));
+     else assert(!fs::exists(displacedFamily));
+     assert(fs::exists(retiringMagic)==(step<=5));
+     assert(fs::exists(backup(retiringMagic))==(step>5));
+     assert(read(magicHouse)==iff(step>6 ? 115 : 110));
+     assert(read(roster)==iff(step>7 ? 83 : 1));
+     if (interrupted) throw std::runtime_error("interrupted Magic Town import");
+     return true;
+    }));
+    assert(!interrupted);
+   } catch (const std::runtime_error&) {
+    assert(interrupted&&read(journal).at(4)==11);
+    assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+   }
+   assert(reached);
+   checkMagic(2,existingFam,false,manualTime);++cases;
+  }
+ }
+ for (const unsigned members : {1u,8u}) {
+  const bool existingFam=members==1;
+  const auto importing=magicChanges(members,existingFam);
+  const auto manualTime=fs::last_write_time(manualMagic);
+  assert(Tx::Commit(root.string(),magicLot,importing,error));
+  checkMagic(members,existingFam,true,manualTime);++cases;
+ }
+ for (unsigned malformed=0; malformed<4; ++malformed) {
+  auto importing=magicChanges(2,true);
+  const auto manualTime=fs::last_write_time(manualMagic);
+  if (malformed==0) importing[4].ExportFilename="incoming_7.mtf";
+  if (malformed==1) importing[4].ExportFilename=displacedFamily.filename().string();
+  if (malformed==2) importing[2].ExportFilename="Incoming_7.FAM";
+  if (malformed==3) importing[3].ExportFilename="Resident_1.MTF";
+  assert(!Tx::Commit(root.string(),magicLot,importing,error));
+  checkMagic(2,true,false,manualTime);++cases;
+ }
+ assert(!Tx::CaptureMagicImportRetirement(root.string(),magicLot,displacedFamily.filename().string(),c,error));
+ assert(!Tx::CaptureMagicImportRetirement(root.string(),56,retiringMagic.filename().string(),c,error));
+ cases+=2;
+
+ // A home save includes every selected export in the same publication.
+ const auto homeChanges = [&] {
+  reset();
+  put(oldExport,iff(100));
+  fs::remove(newExport);
+  std::vector<Tx::Change> saving(4);
+  assert(Tx::Capture(root.string(),56,1,iff(101),saving[0],error));
+  assert(Tx::Capture(root.string(),56,2,iff(102),saving[1],error));
+  assert(Tx::CaptureHomeExport(root.string(),56,oldExport.filename().string(),saving[2],error));
+  assert(Tx::CaptureHomeExport(root.string(),56,newExport.filename().string(),saving[3],error));
+  saving[2].After=iff(103);
+  saving[3].After=iff(104);
+  return saving;
+ };
+ const auto checkHomeSave = [&](bool published) {
+  assert(read(roster)==iff(published ? 101 : 1));
+  assert(read(housePath)==iff(published ? 102 : 2));
+  assert(read(oldExport)==iff(published ? 103 : 100));
+  if (published) assert(read(newExport)==iff(104));
+  else assert(!fs::exists(newExport));
+  for (const auto& path : {roster,housePath,oldExport,newExport,journal,receipt})
+   assert(!SafeFile::HasLeftover(path.string()));
+  assert(!fs::exists(journal)&&!fs::exists(receipt));
+ };
+ const auto stopHomeSave = [&](const auto& saving, unsigned stop, bool interrupted) {
+  bool reached=false;
+  try {
+   assert(!Tx::Commit(root.string(),56,saving,error,[&](unsigned step) {
+    if (step!=stop) return false;
+    reached=true;
+    assert(read(roster)==iff(step>1 ? 101 : 1));
+    assert(read(housePath)==iff(step>2 ? 102 : 2));
+    assert(read(oldExport)==iff(step>3 ? 103 : 100));
+    assert(fs::exists(newExport)==(step>4));
+    if (interrupted) throw std::runtime_error("interrupted home save");
+    return true;
+   }));
+   assert(!interrupted);
+  } catch (const std::runtime_error&) {
+   assert(interrupted&&read(journal).at(4)==8);
+  }
+  assert(reached);
+ };
+ for (bool interrupted : {false,true}) for (unsigned stop=1; stop<=5; ++stop) {
+  const auto saving=homeChanges();
+  stopHomeSave(saving,stop,interrupted);
+  if (interrupted) assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+  checkHomeSave(false);++cases;
+ }
+ auto saving=homeChanges();
+ stopHomeSave(saving,4,true);
+ put(stage(newExport),{1,2,3});
+ assert(!Tx::Recover(root.string(),error)&&fs::exists(journal));
+ assert(read(stage(newExport))==Bytes({1,2,3}));
+ assert(read(roster)==iff(101)&&read(housePath)==iff(102)&&read(oldExport)==iff(103));
+ const auto& newFamily=saving.back().After;
+ put(stage(newExport),Bytes(newFamily.begin(),newFamily.begin()+31));
+ assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+ checkHomeSave(false);++cases;
+ saving=homeChanges();
+ stopHomeSave(saving,5,true);
+ {
+  uint64_t hash=1469598103934665603ULL;
+  for (auto byte : read(journal)) { hash^=byte;hash*=1099511628211ULL; }
+  Bytes marker={'O','D','H','C',1};
+  for (unsigned n=0; n<8; ++n) marker.push_back(uint8_t(hash>>(n*8)));
+  put(stage(receipt),marker);
+ }
+ assert(Tx::Recover(root.string(),error,&committed)&&committed);
+ checkHomeSave(true);++cases;
+ saving=homeChanges();
+ std::swap(saving[1],saving[2]);
+ assert(!Tx::Commit(root.string(),56,saving,error));
+ checkHomeSave(false);++cases;
+ saving=homeChanges();
+ saving.back().ExportFilename="novato_1.FAM";
+ assert(!Tx::Commit(root.string(),56,saving,error));
+ checkHomeSave(false);++cases;
+ for (const auto house : {0,100}) {
+  assert(!Tx::CaptureHomeExport(root.string(),house,"Family.FAM",c,error));
+  ++cases;
+ }
+ assert(!Tx::CaptureHomeExport(root.string(),56,"../Family.FAM",c,error));++cases;
+ saving=homeChanges();
+ assert(Tx::CaptureHomeExport(root.string(),56,"Mixed_3.FaM",saving.back(),error));
+ saving.back().After=iff(104);
+ assert(Tx::Commit(root.string(),56,saving,error));
+ assert(read(root/"Export"/"Mixed_3.FaM")==iff(104));++cases;
+ saving=homeChanges();
+ for (unsigned n=2; n<65; ++n) {
+  Tx::Change exportChange;
+  assert(Tx::CaptureHomeExport(root.string(),56,"Extra_"+std::to_string(n)+".FAM",exportChange,error));
+  exportChange.After=iff(105);
+  saving.push_back(std::move(exportChange));
+ }
+ assert(!Tx::Commit(root.string(),56,saving,error));
+ checkHomeSave(false);++cases;
+ saving=homeChanges();
+ assert(Tx::Commit(root.string(),56,saving,error));
+ checkHomeSave(true);++cases;
+ std::string exportPath;
+ assert(!Tx::HomeExportPath(root.string(),0,".invalid.FAM",exportPath,error,".bak"));++cases;
  std::cout<<cases<<" journal commit/rollback/restart/rename-gap/conflict/symlink cases passed; actual SafeFile/FilePool, empty IffFile registry adapter\n";
 }

@@ -362,29 +362,13 @@ bool UserDataSetup::CanRestore(int index) const {
         (FileExists(_Data + "/" + FolderName(index) + "/Neighborhood.iff") || FileExists(_Data + "/TemplateUserData/Neighborhood.iff"));
 }
 
-static std::string UnusedRestoreBackup(const std::string& path) {
-    for (int slot = 1; slot <= 100; ++slot) {
-        const auto candidate = path + ".damaged" + (slot == 1 ? "" : std::to_string(slot));
-        struct stat info;
-#if defined(__linux__) || defined(__APPLE__)
-        const int result = lstat(candidate.c_str(), &info);
-#else
-        const int result = stat(candidate.c_str(), &info);
-#endif
-        if (result == 0) continue;
-        if (errno == ENOENT) return candidate;
-        break;
-    }
-    return {};
-}
-
 bool UserDataSetup::RestoreFromInstall(int index, std::string* error, std::string* log) {
     auto say = [&](const std::string& l) { printf("[save] %s\n", l.c_str()); fflush(stdout); if (log) *log += l + "\n"; };
     if (!CanRestore(index)) { if (error) *error = "The game's original of this neighborhood was not found."; return false; }
     std::string dir = NeighbourhoodDir(index);
     FSO::Files::FilePool::CloseAll(); // no handle may stay open inside the folder (the 3DS refuses to rename it)
     if (DirExists(dir)) {
-        const auto aside = UnusedRestoreBackup(dir);
+        const auto aside = FSO::Files::SafeFile::UnusedDamageBackup(dir);
         if (aside.empty()) {
             if (error) *error = "Could not find a free backup name. Restore requires a backup of the current save.";
             return false;
@@ -397,7 +381,7 @@ bool UserDataSetup::RestoreFromInstall(int index, std::string* error, std::strin
             say("restore: cannot rename " + dir + " (" + std::to_string(e) + " " + strerror(e) + "): replacing Neighborhood.iff only");
             std::string nh = dir + "/Neighborhood.iff";
             if (FileExists(nh)) {
-                const auto backup = UnusedRestoreBackup(nh);
+                const auto backup = FSO::Files::SafeFile::UnusedDamageBackup(nh);
                 if (backup.empty() || rename(nh.c_str(), backup.c_str()) != 0) {
                     if (error) *error = "Could not back up Neighborhood.iff. Check file permissions and available storage.";
                     return false;

@@ -15,6 +15,8 @@
 #include "simantics/utils/VMTS1HierarchyPersistence.h"
 #include "files/formats/iff/chunks/ODHI.h"
 #include "simantics/utils/VMTS1FamilyLoader.h"
+#include "simantics/utils/VMTS1BehaviorVersion.h"
+#include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/engine/VMTS1PersonDataState.h"
@@ -190,6 +192,41 @@ static bool PrepareStockPublicEditor(OBJM& objects, IffFile& house, VM& vm) {
     return true;
 }
 
+// A re-export taken before entering the imported property carries its original
+// object records, both household rosters, and the *second* neighbourhood's NBRS.
+static bool HasReexportedRoster(IffFile& house, const GTAB& aliases, const NBRS& donor,
+                                const FAMI& residents) {
+    const std::set<uint32_t> current(residents.FamilyGUIDs.begin(),residents.FamilyGUIDs.end());
+    if (current.empty() || current.size()>8 || current.count(0) ||
+        current.size()!=residents.FamilyGUIDs.size()) return false;
+    std::set<uint32_t> earlier;
+    std::set<uint16_t> familyIds;
+    bool hasDonorRoster=false;
+    for (auto* raw : house.SilentListAll()) {
+        if (raw->ChunkType!="FAMI") continue;
+        if (!raw->ChunkProcessed) {
+            const auto& bytes=raw->ChunkData;
+            if (bytes.size()<40 || std::memcmp(bytes.data()+8,"IMAF",4)) return false;
+            st::Reader input(bytes,st::Endian::Little);
+            input.seek(36);
+            if (input.ReadUInt32()!=current.size() || bytes.size()<40+4*current.size()) return false;
+        }
+        auto* family=house.Get<FAMI>(raw->ChunkID);
+        if (!family || family->HouseNumber!=residents.HouseNumber ||
+            family->FamilyGUIDs.size()!=current.size() || !familyIds.insert(raw->ChunkID).second) return false;
+        std::set<uint32_t> mapped;
+        bool inDonor=true;
+        for (auto guid : family->FamilyGUIDs) {
+            if (!guid || current.count(guid) || !earlier.insert(guid).second) return false;
+            mapped.insert(aliases.Resolve(guid));
+            inDonor = inDonor && donor.DefaultNeighbourByGUID.count(guid);
+        }
+        if (mapped!=current) return false;
+        hasDonorRoster |= inDonor;
+    }
+    return familyIds.size()>=2 && hasDonorRoster;
+}
+
 static void PrepareClassicGuestReplacements(OBJM& objects, IffFile& house, VM& vm,
                                             const std::string& savedPath) {
     using namespace FSO::SimAntics::Engine::Utils;
@@ -198,14 +235,30 @@ static void PrepareClassicGuestReplacements(OBJM& objects, IffFile& house, VM& v
     if (savedPath.empty() || !vm.TS1 || !objects.Decoded || !hood ||
         !hood->HasPrivateNeighbourhood() || !hood->Neighbors ||
         !hood->GetFamilyForHouse(number) || !VMTS1Neighbourhood::IsResidentialLot(number) ||
-        house.HasChunkType<ODHI>() || house.HasChunkType<GTAB>() || house.HasChunkType<ODHN>() ||
+        house.HasChunkType<ODHI>() || house.HasChunkType<ODHN>() ||
         FSO::SimAntics::Utils::VMLotDemolitionScope::Active(&vm)) return;
     const auto houses = hood->UserPath + "/Houses/";
     if (savedPath.compare(0,houses.size(),houses) != 0 || savedPath != hood->GetHousePath(number)) return;
 
+    const auto* imported = house.Get<GTAB>(1);
+    const auto* donor = imported ? house.Get<NBRS>(1) : nullptr;
+    const auto* residents = hood->GetFamilyForHouse(number);
+    if (imported && (!donor || residents->FamilyGUIDs.empty() ||
+        !std::all_of(residents->FamilyGUIDs.begin(),residents->FamilyGUIDs.end(),
+                     [imported](uint32_t guid){return imported->HasTarget(guid);}))) return;
+    const bool reexported=imported && HasReexportedRoster(house,*imported,*donor,*residents);
     const auto families = hood->ListFamilies();
     const auto vacant = [&](int16_t neighbour, uint32_t guid) {
-        if (neighbour <= 0 || size_t(neighbour) > hood->Neighbors->VacantSavedSlots.size() ||
+        if (neighbour <= 0) return false;
+        if (imported) {
+            // The imported ObjM still uses the donor neighbourhood's IDs. Its
+            // embedded NBRS identifies this guest even if our slot was reused.
+            const auto source = donor->NeighbourByID.find(neighbour);
+            const bool inSource=source!=donor->NeighbourByID.end() && source->second &&
+                                source->second->GUID==guid;
+            if (imported->HasTarget(guid) || imported->Resolve(guid)!=guid ||
+                (!inSource && !reexported)) return false;
+        } else if (size_t(neighbour) > hood->Neighbors->VacantSavedSlots.size() ||
             !hood->Neighbors->VacantSavedSlots[size_t(neighbour)-1] || hood->GetNeighborByID(neighbour)) return false;
         int16_t current = 0;
         if (hood->GetNeighborIDForGUID(guid,current)) return false;
@@ -214,7 +267,7 @@ static void PrepareClassicGuestReplacements(OBJM& objects, IffFile& house, VM& v
         });
     };
     auto& world = *FSO::Content::Content::Get()->WorldObjects;
-    const auto templateGUID = FSO::Content::TS1::TS1CharacterFiles::TEMPLATE_PERSON_GUID;
+    using CharacterFiles = FSO::Content::TS1::TS1CharacterFiles;
     constexpr auto neighbourIndex = size_t(VMPersonDataVariable::NeighborId);
     constexpr auto roleIndex = size_t(VMPersonDataVariable::PersonType);
     constexpr auto container = size_t(VMStackObjectVariable::ContainerId);
@@ -240,6 +293,14 @@ static void PrepareClassicGuestReplacements(OBJM& objects, IffFile& house, VM& v
                     [id](const auto& slot) { return slot.ObjectID == id; });
             });
         if (hasIncomingPhysicalSlot) continue;
+        uint32_t templateGUID = CharacterFiles::TEMPLATE_PERSON_GUID;
+        if (imported) {
+            constexpr auto genderIndex=size_t(VMPersonDataVariable::Gender);
+            if (person.size() <= genderIndex) continue;
+            const auto gender=person[genderIndex];
+            if ((gender & 8) || gender==2 || gender==3) templateGUID=CharacterFiles::TEMPLATE_DOG_GUID;
+            else if ((gender & 16) || gender==4 || gender==5) templateGUID=CharacterFiles::TEMPLATE_CAT_GUID;
+        }
         int16_t templateNeighbour = 0;
         auto* definition = world.Get(templateGUID,false);
         if (!definition || !definition->OBJ || definition->OBJ->ObjectType != OBJDType::Person ||
@@ -255,6 +316,7 @@ static void PrepareClassicGuestReplacements(OBJM& objects, IffFile& house, VM& v
         inst->Level = LotTilePos::OUT_OF_WORLD.Level;
         inst->LinkedSlot.ObjectID = 0;
         person[neighbourIndex] = templateNeighbour;
+        if (imported) person[FSO::Content::TS1::TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER] = 0;
     }
     if (objects.ClassicGuestReplacements.empty()) return;
     for (const auto& [id, _] : objects.ClassicGuestReplacements)
@@ -279,11 +341,32 @@ VMWorldActivator::VMWorldActivator(FSO::SimAntics::VM* vm, FSO::LotView::World* 
 }
 
 void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit,
-                                           bool restoredNativeCheckpoint) {
+                                           bool restoredNativeCheckpoint, IffFile* sourceHouse) {
     if (!vm || !vm->TS1 || FSO::SimAntics::Utils::VMLotDemolitionScope::Active(vm)) return;
     vm->ValidateTS1ObjectManagerOrder();
     if (!vm->TS1ObjectManagerOrderKnown)
         throw std::runtime_error("Original object load requires a known manager order");
+    const auto* types = sourceHouse && !restoredNativeCheckpoint ? sourceHouse->Get<OBJT>(0) : nullptr;
+    const auto* objects = types && types->Version > 0 ? sourceHouse->Get<OBJM>(1) : nullptr;
+    std::unordered_map<const OBJTEntry*, bool> changedActorTypes;
+    const auto actorCodeChanged = [&](const VMAvatar& actor) {
+        if (!objects || !objects->Decoded || !actor.Object || !actor.Object->OBJ || !actor.Object->Resource)
+            return false;
+        const auto record = objects->ObjectData.find(actor.ObjectID);
+        if (record == objects->ObjectData.end() || !record->second.Instance) return false;
+        const auto* type = record->second.Instance->OBJT;
+        if (!type || type->GUID != actor.Object->OBJ->GUID || type->OBJDType != OBJDType::Person)
+            return false;
+        const auto [cached, inserted] = changedActorTypes.try_emplace(type, false);
+        if (inserted) {
+            const std::array<uint32_t, 2> saved{
+                uint32_t(type->InitTreeVersion) << 16 | type->Unknown1a,
+                uint32_t(type->MainTreeVersion) << 16 | type->Unknown2a
+            };
+            cached->second = saved != FSO::SimAntics::Utils::ClassicEntryVersions(*actor.Object, vm->Context->Globals);
+        }
+        return cached->second;
+    };
     // DVD43fcd4 follows each object's live successor AFTER its callback.
     // A callback-created head is not visited again as part of this pass.
     auto* current = vm->TS1ObjectManagerOrder.empty() ? nullptr : vm->TS1ObjectManagerOrder.front();
@@ -316,6 +399,15 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
                     if (person && !person->Dead) current->SetAttribute(int(role), staff[role]);
                 }
             }
+        }
+        // The DVD skips ordinary Load for people. A changed Init or Main
+        // version instead retires their saved execution before running Init.
+        if (auto* actor = dynamic_cast<VMAvatar*>(current); actor && actorCodeChanged(*actor)) {
+            for (auto* other : vm->Entities)
+                if (other != actor && other && other->Thread && dynamic_cast<VMAvatar*>(other))
+                    other->Thread->TS1ObjectUseTargetRemoved(actor);
+            actor->Reset(vm->Context);
+            actor->RunTS1InitEntry(vm->Context, false);
         }
         // The source base post-load tail runs even for a missing Load routine
         // and for Person2, whose authored Load is skipped above.
@@ -835,6 +927,11 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         };
         std::vector<SavedPart> savedParts;
         std::map<int32_t, uint32_t> groupController;
+        auto* hood = Engine::Utils::VMTS1Neighbourhood::Provider();
+        const auto* residents = VM->TS1 && hood && !savedPath.empty()
+            ? hood->GetFamilyForHouse(VM->GetGlobalValue(10)) : nullptr;
+        std::set<std::string> missingResidentFiles;
+        bool missingResidentHead = false;
         for (auto& kv : objm->ObjectData) {
             auto& mapped = kv.second;
             const auto& inst = mapped.Instance;
@@ -842,6 +939,24 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
             auto definition = content->WorldObjects->Get(inst->OBJT->GUID, false);
             if (!definition) {
                 if (inst->HasMultitileData) throw std::runtime_error("ObjM: missing group part " + std::to_string(kv.first));
+                const auto guid = inst->OBJT->GUID;
+                if (residents && inst->HasPersonData && inst->OBJT->OBJDType == OBJDType::Person &&
+                    std::find(residents->FamilyGUIDs.begin(), residents->FamilyGUIDs.end(), guid) !=
+                        residents->FamilyGUIDs.end()) {
+                    missingResidentHead |= mapped.ArryLevel > 0 && mapped.ArryX < size && mapped.ArryY < size;
+                    int16_t neighborID = 0;
+                    const auto* neighbor = hood->GetNeighborIDForGUID(guid, neighborID)
+                        ? hood->GetNeighborByID(neighborID) : nullptr;
+                    const auto name = neighbor ? FSO::Content::ToLowerInvariant(neighbor->Name) : std::string{};
+                    if (name.size() == 9 && name.compare(0, 4, "user") == 0 &&
+                        std::all_of(name.begin() + 4, name.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+                        missingResidentFiles.insert(FSO::Content::TS1::TS1CharacterFiles::FileNameFor(name));
+                    } else {
+                        char key[14];
+                        std::snprintf(key, sizeof key, "GUID %08X", unsigned(guid));
+                        missingResidentFiles.insert(key);
+                    }
+                }
                 continue; // placed missing content was rejected above
             }
             if (kv.first <= 0 || kv.first > 32767) throw std::runtime_error("ObjM: invalid saved object ID");
@@ -870,6 +985,16 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
                 if (IsLateController(global)) inserted.first->second = global;
             }
             savedParts.push_back({int16_t(kv.first), &mapped, definition, master, global, lead});
+        }
+        // An unresolved resident at the head of a tile would already fail
+        // hierarchy validation. Include every missing resident in that error.
+        if (missingResidentHead) {
+            std::string names;
+            for (const auto& filename : missingResidentFiles) {
+                if (!names.empty()) names += ", ";
+                names += filename;
+            }
+            throw MissingResidentFiles(names);
         }
         std::vector<SavedPart> byPhase[3];
         for (auto& part : savedParts) {
@@ -1050,7 +1175,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         VM->ApplyTS1FreeWillPreference(VM->FreeWillEnabled);
     }
     if (!deferInteractionRestore && objm->Decoded && !getenv("WA_NO_RESTORE"))
-        RunTS1LoadCallbacks(VM, false, hasCheckpoint);
+        RunTS1LoadCallbacks(VM, false, hasCheckpoint, iff);
     return BlueprintPtr;
 }
 
@@ -1180,8 +1305,13 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
             int16_t neighbor = 0;
             const auto guid = ava->Object->OBJ->GUID;
             if (importedGUIDs && importedGUIDs->HasTarget(guid) && hood &&
-                person.PersonData.size() > neighborWord && hood->GetNeighborIDForGUID(guid, neighbor))
+                person.PersonData.size() > neighborWord && hood->GetNeighborIDForGUID(guid, neighbor)) {
                 person.PersonData[neighborWord] = neighbor;
+                const auto* resident = hood->GetNeighborByID(neighbor);
+                constexpr auto familyWord = FSO::Content::TS1::TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER;
+                if (resident && person.PersonData.size()>familyWord && resident->PersonData.size()>familyWord)
+                    person.PersonData[familyWord] = resident->PersonData[familyWord];
+            }
             ava->RestorePersonData(person.PersonData, person.MotiveData, person.MotiveDataOld);
             // The decoded loader already restored this exact pose, including
             // OUT_OF_WORLD. Runtime continuation may supersede it after load.

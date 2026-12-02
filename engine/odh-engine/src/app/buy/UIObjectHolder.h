@@ -10,9 +10,9 @@
 //
 // ADDED(sims): there is no net driver, so the commands' Execute bodies run directly (BuyObject, MoveObject,
 // DeleteObject below). TS1(sims): The Sims has no TSO budget objects: the family's money is the VM global
-// pair GLOBAL_BUDGET_DIV/MOD (LotSession::Budget), the purchase price is the catalogue (OBJD) price, the resale value
-// starts at price - InitialDepreciation (clamped to DepreciationLimit, as in VMNetBuyObjectCmd) and anything bought
-// in the current buy/build session sells back at full price (the original's "changed my mind" refund).
+// pair GLOBAL_BUDGET_DIV/MOD (LotSession::Budget). Purchases use the catalogue
+// price and sales use the object's current value. Architectural sales apply
+// the DVD's reduced refund to that value.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -45,6 +45,7 @@ public:
     bool Clicked = false, CanDelete = false;
     FSO::SimAntics::Model::VMPlacementError CanPlace = FSO::SimAntics::Model::VMPlacementError::Success;
     int8_t Level = 1;
+    int8_t GrabbedAboveBase = 0; // A stair can be held from its upper landing.
     int Price = 0;
     uint32_t GUID = 0;               // ADDED(sims): catalogue GUID (C# read it back from the group)
     bool Forced = false;             // TS1(sims): picked up through the move_objects cheat
@@ -71,6 +72,7 @@ public:
 
     void SetSelected(FSO::SimAntics::Entities::VMMultitileGroup* group, int price, uint32_t guid);
     void MoveSelected(st::Vector2 pos, int8_t level);
+    void SetCatalogPreviewOverPanel(bool overPanel);
     void ClearSelected();
     /// Rotates the held object by quarter turns (+1 clockwise on screen). ADDED(sims): buttons for C#'s drag.
     void Rotate(int dir);

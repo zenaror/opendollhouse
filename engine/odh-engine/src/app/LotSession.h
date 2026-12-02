@@ -114,9 +114,10 @@ public:
     bool IsLotEditor() const { return !_AllowsLive && !_PreparingDemolition; }
     bool IsPublicEditor() const { return _PublicEditor; }
     bool HasMissingPublicEditorObjects() const { return _MissingPublicEditorObjects; }
-    bool EditorHasEdits() const { return _EditorEdited; }
-    void MarkEditorEdited() { if (IsLotEditor()) _EditorEdited = true; }
-    void MarkEditorSaved() { _EditorEdited = false; }
+    bool LotHasEdits() const { return _LotEdited; }
+    void MarkLotEdited() { _LotEdited = true; }
+    void MarkLotSaved();
+    bool HasUnsavedHomeChanges() const;
     bool CanAfford(int cost) { return !HasFamilyBudget() || cost <= Budget(); }
     int HouseNumber = 0;
     std::string FamilyName;
@@ -152,7 +153,9 @@ public:
     void SetBudget(int value);
     /// ADDED(sims): VMNetArchitectureCmd executed locally (+ the TS1 cost from the family budget). Returns false
     /// (and changes nothing) when the family cannot afford it; `cost` = the cost (negative = refund).
-    bool RunArchitecture(std::vector<FSO::SimAntics::Model::VMArchitectureCommand>& commands, int& cost);
+    void PaintDesktopGrass(int x, int y, int signedDelta);
+    bool RunArchitecture(std::vector<FSO::SimAntics::Model::VMArchitectureCommand>& commands, int& cost,
+                         std::optional<uint64_t> previousElevationRevision = {});
     void EnableBuildHistory(bool enabled);
     void ClearBuildHistory();
     bool ClearBuildHistory(std::string& error);
@@ -160,6 +163,13 @@ public:
     BuildObjectHistory BeginBuildObjectEdit();
     void RecordBuildObjectEdit(int beforeBudget, std::function<bool(bool)> change,
                                std::function<void()> finalize);
+    struct StairFloorCell {
+        uint16_t Pattern;
+        bool Present;
+    };
+    std::vector<StairFloorCell> CaptureStairFloor() const;
+    int FinishStairEdit(const std::vector<StairFloorCell>& before, int price,
+                        std::function<bool(bool)> change, std::function<void()> finalize = {});
     bool CanChangeBuildHistory(bool redo);
     bool ChangeBuildHistory(bool redo);
 
@@ -167,7 +177,8 @@ public:
     /// World::Draw into LastFrame() (sized like the view).
     void Draw();
     FSO::LotView::Framebuffer& LastFrame() { return Frame; }
-    void Rotate(int dir, std::optional<st::Point> viewportCenter = {}); // +1 clockwise
+    void Rotate(int dir, std::optional<st::Point> viewportSize = {}); // +1 clockwise
+    void ConstrainDesktopCamera(st::Point viewportSize);
     void Zoom(int dir);         // +1 = closer
     bool CanChangeLevel(int dir, bool allowEmpty = false) const;
     void ChangeLevel(int dir, bool allowEmpty = false);
@@ -182,8 +193,8 @@ public:
     void ShowRoof();
     bool RoofView() const { return _RoofView; }
     void UpdateCutaway();
-    /// Update the local cut from the last valid position in the lot view.
-    void UpdateMouseCut(bool shown, int screenX, int screenY);
+    /// A panel transition can move the local cut without selecting a room.
+    void UpdateMouseCut(bool shown, int screenX, int screenY, bool reproject = false);
     bool CursorCutaway = true;
 
     // ---- interaction (FreeSims UILotControl.OnMouse / UIPieMenu) ----
@@ -202,12 +213,15 @@ public:
 private:
     bool UsesSavedEditorCamera() const;
     struct BuildEdit;
+    bool FinalizeBuildRange(size_t first, std::string* error = nullptr);
+    void RecordBuildEdit(BuildEdit edit);
     bool FinalizeBuildHistory(std::string* error);
     bool _BuildHistoryEnabled = false;
     bool _BuildHistoryFinalizePending = false;
     std::vector<BuildEdit> _BuildHistory;
     size_t _BuildCursor = 0;
     uint64_t _BuildRevision = 0;
+    std::vector<uint8_t> _GrassBrushState;
     uint32_t SelectedFamilyGUID() const;
     void ReconcileFamily(uint32_t priorSelectedGUID, int priorSelectedIndex);
     void RecoverCanceledTutorial();
@@ -216,7 +230,9 @@ private:
     bool _AllowsLotEditing = true;
     bool _PublicEditor = false;
     bool _VisitingNeighbourhoodCommunity = false;
-    bool _EditorEdited = false;
+    bool _LotEdited = false;
+    int64_t _SavedSimulationTick = 0;
+    uint64_t _SavedArchitectureRevision = 0;
     bool _MissingPublicEditorObjects = false;
     bool _OpenedStockPublicLot = false;
     int _LastDepreciationDay = -1;
@@ -230,6 +246,13 @@ private:
     bool _HalfResolutionLot = false;
     bool _RoofView = false;
     int _DisplayWidth = 0, _DisplayHeight = 0;
+    struct DesktopCameraLimits {
+        uint64_t TerrainGeneration;
+        st::Point Viewport;
+        int Zoom, Rotation;
+        st::Point Min, Max;
+    };
+    std::optional<DesktopCameraLimits> _CameraLimits;
     std::vector<bool> _RoomCuts;
     st::Rectangle _MouseCutRect;
     std::optional<st::Point> _CutPointer;

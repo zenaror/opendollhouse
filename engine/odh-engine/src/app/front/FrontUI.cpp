@@ -148,7 +148,8 @@ void DrawOriginalDialogPanel(Canvas& dst, const Rect& r) {
 
 // ---------------------------------------------------------------- FrontDialog
 
-void FrontDialog::Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons, std::function<void(int)> onResult) {
+void FrontDialog::Show(const std::string& title, const std::string& message,
+        const std::vector<std::string>& buttons, std::function<void(int)> onResult, int cancelButton) {
     Title = title; Message = message;
     _LotDetails.reset();
     _FirstLine=_MaxFirstLine=0;
@@ -156,6 +157,7 @@ void FrontDialog::Show(const std::string& title, const std::string& message, con
     Buttons.clear();
     for (size_t i = 0; i < buttons.size(); i++) { TextButton b; b.Label = buttons[i]; b.Id = std::to_string(i); Buttons.push_back(b); }
     OnResult = onResult;
+    _CancelButton = cancelButton;
     Open = true;
 }
 
@@ -292,7 +294,8 @@ bool FrontDialog::Update(const AppInput& in) {
     // In this editable form an implicit cancel must never activate Save/OK.
     const bool cancelOnlyResponse = cancel && _LotDetails && Buttons.size() == 1;
     if (chosen < 0 && cancel && !Buttons.empty() && !cancelOnlyResponse)
-        chosen = (int)Buttons.size() - 1;
+        chosen = _CancelButton >= 0 && size_t(_CancelButton) < Buttons.size()
+            ? _CancelButton : int(Buttons.size()) - 1;
     if (chosen >= 0 || cancelOnlyResponse) {
         Open = false;
         auto cb = OnResult;

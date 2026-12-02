@@ -131,6 +131,7 @@ public:
     MoveResult PurchaseForEntry(int16_t family, int house, bool confirmed,
                                 std::unique_ptr<LotSession>& opened, std::string& error);
     bool HasPendingHomePurchase(int house) const;
+    bool CompleteHomeEntry(int house, std::string& error);
     bool PrepareSave(std::vector<uint8_t>& bytes, std::string& error);
     void CompleteHomeSave(int house);
     bool FamilyAway(int16_t family) const;
@@ -161,7 +162,12 @@ public:
 private:
     std::vector<uint32_t> _RegisteredCharacters;
     std::map<int, std::pair<int, int>> _Positions; // house -> map position, for the current area's table
-    int _PendingHomeHouse = -1;
+    struct PendingHomePurchase {
+        int House = -1;
+        int16_t Family = -1;
+        int MagiCoins = 0;
+        bool Entered = false;
+    } _PendingHomePurchase;
     std::string _TutorialTemplate;
     std::map<int, std::pair<std::string, std::string>> _Desc; // house -> name, description
     void LoadDescriptions();

@@ -68,6 +68,7 @@ public:
         ShadowZoom = 0;
         ShadowRevision = 0;
         RenderShadows = false;
+        TrackTerrainShadowReceivers = false;
         Invalidate();
     }
 
@@ -108,6 +109,7 @@ private:
     st::Vector2 Origin;          // world pixel of buffer pixel (0,0), shared by all layers + composite
     bool HaveOrigin = false;
     int32_t TicksSinceLight = 0;
+    uint64_t LastTerrainSelectionRevision = 0;
     bool LastDrawRoofs = false;
     FSO::Common::TS1::RoofLightingInput RenderRoofLighting;
     uint64_t RenderRoofGeneration = 0;
@@ -127,6 +129,7 @@ private:
     int ShadowZoom = 0;
     uint64_t ShadowRevision = 0;
     bool RenderShadows = false;
+    bool TrackTerrainShadowReceivers = false;
     bool PrepareObjectShadowMasks(int zoom);
     void ApplyObjectShadows(const st::Rectangle& rect, WorldState& state);
     /// world-pixel bounds of every object painted into the static object layer (keys may be deleted components:
@@ -172,6 +175,7 @@ private:
     /// changed (the cursor cutaway changes a few tiles at a time; C# re-rendered the whole layer).
     std::vector<bool> LastCut;
     int32_t LastCutLevel = -1;
+    bool LastDynamicCutaway = false;
     bool CutDirtyRect(WorldState& state, st::Rectangle& out);
     st::Vector2 GetBufferOrigin(const st::Vector2& pxOffset) const;
 };

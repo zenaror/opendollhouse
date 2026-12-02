@@ -79,13 +79,21 @@ static bool SaveAndDismissTutorialGuide(Save save) {
     return guide.Saved;
 }
 
+static bool SavePendingTutorialCompletion(LotSession& session, std::string& error) {
+    if (!session.TutorialCompletionPending && !session.RetryTutorialCompletionOnLeave) return true;
+    session.TutorialCompletionPending = false;
+    const bool saved = front::PersistTutorialCompletion(session, error);
+    session.RetryTutorialCompletionOnLeave = !saved;
+    return saved;
+}
+
 // All save consumers share the same failure boundary: storage exceptions must
 // not escape into the application or discard the live lot.
 static bool SaveLotAndNeighbourhood(LotSession& session, front::FrontEnd& front,
-                                    std::string& error, std::string& log, bool departing = false) {
+                                    std::string& error, std::string& log, front::LotSaveIntent intent) {
     try {
         return SaveAndDismissTutorialGuide([&] {
-            return front::SaveLot(session, error, log, departing, &front.Model());
+            return front::SaveLot(session, error, log, intent, &front.Model());
         });
     } catch (const std::exception& e) {
         error = e.what();
@@ -120,6 +128,9 @@ void App::CheckCacheVersion() {
 /// is 10-40 MB per lot visited, so once the lot's VM and World are gone the object files are freed again (the
 /// controller objects every lot creates stay) together with the assembled BHAV routines keyed by their pointers.
 void App::UnloadLot() {
+    _TravelSavePrompt = TravelSavePrompt::None;
+    _LotQuitDialog = false;
+    _InitialVacationSavePending = false;
     std::vector<std::string> residentHeads;
 #if defined(__vita__) || defined(__SWITCH__)
     if (_Session && _Session->VM()) {
@@ -161,6 +172,7 @@ void App::ApplyPlaySettings() {
     if (_Front->IsDesktop()) if (auto world = _Session->World()) {
         world->DrawAvatarShadows = st.Shadows;
         world->State.OriginalObjectShadows = st.Shadows;
+        world->State.OriginalSpriteAntialiasing = !st.HandheldGraphics;
         if (world->State.ObjectLighting != st.Lighting) {
             world->State.ObjectLighting = st.Lighting;
             if(auto blueprint=world->GetBlueprint())blueprint->Damage.push_back(
@@ -235,13 +247,43 @@ static const char* RetrySaveLabel() {
     return labels[lang < sizeof(labels) / sizeof(labels[0]) ? lang : 0];
 }
 
+void App::SaveInitialVacationVisit() {
+    if (!_InitialVacationSavePending || !_Session || _TravelPending || _Session->VM()->Departure.caller) return;
+    const auto* content = FSO::Content::Content::Get();
+    auto* hood = content ? content->Neighborhood.get() : nullptr;
+    auto* family = hood ? hood->GameState.ActiveFamily : nullptr;
+    if (!family || hood->GameState.VisitingHouse != _Session->HouseNumber ||
+        family->RuntimeSubset.empty()) return;
+    // The destination's arrival scripts supply the party over simulation passes.
+    const auto& arrived = _Session->Family;
+    if (!std::all_of(family->RuntimeSubset.begin(), family->RuntimeSubset.end(), [&](uint32_t guid) {
+        return std::any_of(arrived.begin(), arrived.end(), [guid](const FSO::SimAntics::VMAvatar* sim) {
+            return sim && !sim->Dead && sim->Object->OBJ->GUID == guid;
+        });
+    })) return;
+
+    _InitialVacationSavePending = false;
+    const auto id = int16_t(family->ChunkID);
+    // An explicit save may already have recorded the arrival.
+    if (hood->GameState.SavedVisits.count(id)) return;
+    std::string error;
+    bool saved = false;
+    try {
+        saved = front::SaveLot(*_Session, error, Log, front::LotSaveIntent::Internal, &_Front->Model());
+    } catch (const std::exception& ex) {
+        error = ex.what();
+    }
+    if (saved) Log += "travel: saved initial vacation stay\n";
+    else Log += "travel: initial vacation save failed; the active visit remains open: " + error + "\n";
+}
+
 /// Expansion-pack travel (src/simantics/engine/VMTS1Travel.h): the lot selection dialogs open the destination map;
 /// Generic Sims Call 17 (GameState.PendingLotSwitch) unloads this lot and loads the destination behind the trip screen.
 bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
     using FSO::SimAntics::Engine::Utils::VMTS1Travel;
     auto content = FSO::Content::Content::Get();
     auto hood = content ? content->Neighborhood.get() : nullptr;
-    if (!_Session) return false;
+    if (!_Session || _PendingLeave || _TravelSavePrompt == TravelSavePrompt::Quit) return false;
     if (auto vm = _Session->VM()) if (!vm->OnRequestLotSwitch) vm->OnRequestLotSwitch = [this](int16_t lot) { _TravelPending = true; _TravelRequest = lot; };
     // A resumed dispatch has already committed Call 17. Recover only its
     // frontend notification; do not execute the primitive or advance its VM.
@@ -273,10 +315,12 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
             // retries this frontend request without calling the primitive again.
             _AudioLotMode = -1;
             RefreshLotAmbience();
+            _TravelSavePrompt = TravelSavePrompt::Retry;
             auto& strings = front::FrontStrings::Get();
             _LotDialog->Show(strings.Get(153,15,"Save House"),
                 strings.Get(153,14,"An error was encountered saving the house."),
                 { RetrySaveLabel() }, [this,lot,restoreScore](int) {
+                    _TravelSavePrompt = TravelSavePrompt::None;
                     _TravelRequest = lot;
                     _TravelPending = true;
                     _RetryPickerScore = restoreScore;
@@ -298,8 +342,9 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
             std::string err;
             auto& dispatch = _Session->VM()->Departure;
             bool ok = !dispatch.caller || dispatch.destination == lot;
-            if (ok) ok = SaveLotAndNeighbourhood(*_Session, *_Front, err, Log, true);
-            else err = "The pending destination changed after dispatch";
+            if (!ok) err = "The pending destination changed after dispatch";
+            if (ok) ok = SavePendingTutorialCompletion(*_Session, err) &&
+                         SaveLotAndNeighbourhood(*_Session, *_Front, err, Log, front::LotSaveIntent::Departure);
             if (!ok) Log += "travel save failed: " + err + "\n";
             EndSaveOverlay();
             if (!ok) {
@@ -354,6 +399,9 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
                 }
                 if ((map == 2 || map == 3 || map == 4 || map == 5 || map == 7) && house <= 0)
                     _AudioLotMode = -1; // Restore origin audio after a scored picker.
+                // Keep the selected map's score until travel takes over, as on
+                // a trip started from an already-playing home lot.
+                if (house > 0 && _Lot) _AudioLotMode = int(_Lot->CurrentMode);
                 if (map == 7 && VMTS1Travel::IsMagicTownVisitLot(house)) front::FrontMusic("Fade");
                 // Both pinned Simitone HouseSelected handlers return the signed lot, including -1.
                 _Session->RespondDialog(house > 0 ? 1 : 0, std::to_string(house));
@@ -708,15 +756,20 @@ void App::FrontFrame(const AppInput& in, double dtMs) {
 void App::FlushTutorialCompletion(bool leaving) {
     if (!_Session || (!_Session->TutorialCompletionPending &&
         !(leaving && _Session->RetryTutorialCompletionOnLeave))) return;
-    _Session->TutorialCompletionPending = false;
     std::string error;
-    const bool saved = front::PersistTutorialCompletion(*_Session, error);
-    _Session->RetryTutorialCompletionOnLeave = !saved && !leaving;
-    if (!saved) Log += "tutorial completion could not be saved: " + error + "\n";
+    if (!SavePendingTutorialCompletion(*_Session, error))
+        Log += "tutorial completion could not be saved: " + error + "\n";
 }
 
 void App::FinishLeave(bool save, bool quit) {
-    FlushTutorialCompletion(true);
+    if (quit && _TravelSavePrompt == TravelSavePrompt::Quit) {
+        // Exit from a blocked departure without trying to write or reopen
+        // the saved neighborhood in the process being closed.
+        UnloadLot();
+        QuitRequested = true;
+        return;
+    }
+    if (!save) FlushTutorialCompletion(true);
     const bool discardingVisit = _Session && !_Session->CanSaveFromOptions();
     std::optional<front::Area> destination;
     if (discardingVisit) destination = front::Area::Neighbourhood;
@@ -783,6 +836,7 @@ bool App::SaveOpenLot(bool leaving) {
     std::string error;
     bool saved = false;
     try {
+        if (!SavePendingTutorialCompletion(*_Session, error)) throw std::runtime_error(error);
         // Closing the window can save directly from Build. Finalize off-world
         // sales before the lot writer snapshots live entities and references.
         if (!_Session->ClearBuildHistory(error)) throw std::runtime_error(error);
@@ -804,13 +858,13 @@ bool App::SaveOpenLot(bool leaving) {
         } else
 #endif
         {
-            saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log);
+            saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log, front::LotSaveIntent::Player);
         }
     } catch (const std::exception& ex) {
         error = ex.what();
     }
     if (saved) {
-        _Session->MarkEditorSaved();
+        _Session->MarkLotSaved();
         _PendingLotDetails.reset();
         if (!leaving) {
             EndSaveOverlay();
@@ -830,15 +884,50 @@ bool App::SaveOpenLot(bool leaving) {
 
 void App::ConfirmLotQuit() {
     auto& strings = front::FrontStrings::Get();
+    _LotQuitDialog = true;
     _LotDialog->Show(strings.Get(153, 1, "Quit?"), strings.Get(153, 2, "Are you sure you want to quit?"),
         { strings.Get(152, 0, "OK"), strings.Get(152, 1, "Cancel") },
-        [this](int result) { if (result == 0) _PendingLeave = 4; });
+        [this](int result) {
+            _LotQuitDialog = false;
+            if (result == 0) _PendingLeave = 4;
+        });
 }
 
 /// Before the lot UI sees the input: the options panel's game buttons and their dialogs. True = input consumed.
 bool App::LotFlow(const AppInput& in) {
     auto& T = front::FrontStrings::Get();
-    if (_LotDialog->Open) { _LotDialog->Update(in); return true; }
+    const bool waitingForRetry = _TravelSavePrompt == TravelSavePrompt::Retry;
+    const auto* vm = _Session ? _Session->VM() : nullptr;
+    const bool departureAccepted = !_LotDialog->Open && vm && vm->Departure.caller;
+    if (_Cfg.Desktop && _Lot && _Lot->QuitRequested && (waitingForRetry || departureAccepted)) {
+        _Lot->QuitRequested = false;
+        _TravelSavePrompt = TravelSavePrompt::Quit;
+        std::optional<front::FrontDialog> retry;
+        if (waitingForRetry) {
+            AppInput cancelled;
+            cancelled.PointerCancelled = true;
+            _LotDialog->Update(cancelled);
+            retry.emplace(std::move(*_LotDialog));
+        }
+        // Keep the accepted request until the player chooses. Cancel either
+        // restores the Retry prompt or lets TravelFlow process that request.
+        _LotDialog->Show(T.Get(153, 1, "Quit?"), T.Get(153, 2, "Are you sure you want to quit?"),
+            { T.Get(152, 0, "OK"), T.Get(152, 1, "Cancel") },
+            [this, retry = std::move(retry)](int result) mutable {
+                if (result == 0) { _PendingLeave = 4; return; }
+                _TravelSavePrompt = retry ? TravelSavePrompt::Retry : TravelSavePrompt::None;
+                if (retry) *_LotDialog = std::move(*retry);
+            });
+        return true;
+    }
+    if (_LotDialog->Open) {
+        // The existing exit prompt owns repeated window-close requests.
+        // Defer a close behind other dialogs until the player resolves them.
+        if (_Lot && (_LotQuitDialog || _TravelSavePrompt == TravelSavePrompt::Quit))
+            _Lot->QuitRequested = false;
+        _LotDialog->Update(in);
+        return true;
+    }
     auto act = front::GameOptions::Get().TakeAction();
     if (_Lot && _Lot->LeaveRequested) { _Lot->LeaveRequested = false; act = front::GameOptions::Action::Neighbourhood; }
     if (_Lot && _Lot->QuitRequested) { _Lot->QuitRequested = false; act = front::GameOptions::Action::Quit; }
@@ -846,13 +935,15 @@ bool App::LotFlow(const AppInput& in) {
     const bool editorLot = _Session && _Session->IsLotEditor();
     const int visitLeaveText = _Session ? _Session->VisitLeaveTextTable() : 0;
     const bool uneditedEditorLot = editorLot &&
-        !_Session->EditorHasEdits() && !_PendingLotDetails;
+        !_Session->LotHasEdits() && !_PendingLotDetails;
 #ifndef __3DS__
     auto editorSaveDialog = [&](const std::string& message, const std::vector<std::string>& buttons) {
+        _LotQuitDialog = act == front::GameOptions::Action::Quit;
         auto details = _PendingLotDetails ? *_PendingLotDetails
             : _Front->Model().LotDetails(_Session->HouseNumber);
         _LotDialog->ShowLotDetails(details.first, details.second, message, buttons,
             [this, act](int result, const std::string& name, const std::string& description) {
+                _LotQuitDialog = false;
                 if (result == 0) {
                     _PendingLotDetails.emplace(name, description);
                     if (act == front::GameOptions::Action::Neighbourhood) {
@@ -913,13 +1004,27 @@ bool App::LotFlow(const AppInput& in) {
                 ConfirmLotQuit();
                 return true;
             }
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+            if (_Cfg.Desktop && _Session && _Session->CanEnterLive() &&
+                !_Session->HasUnsavedHomeChanges() && vm &&
+                !vm->Departure.caller &&
+                !_Front->Model().HasPendingHomePurchase(_Session->HouseNumber)) {
+                const auto* provider = FSO::Content::Content::Get()->Neighborhood.get();
+                if (provider && !provider->GameState.VisitingHouse) {
+                    ConfirmLotQuit();
+                    return true;
+                }
+            }
+#endif
 #ifndef __3DS__
             if (_Cfg.Desktop && editorLot) {
                 editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);
                 return true;
             }
 #endif
+            _LotQuitDialog = true;
             _LotDialog->Show(T.Get(153, 5, "Quit?"), T.Get(153, 6, "Do you want to save before quitting?"), ync, [this](int r) {
+                _LotQuitDialog = false;
                 if (r == 2) return;
                 _PendingLeave = r == 0 ? 3 : 4;
             });

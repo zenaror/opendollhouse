@@ -23,6 +23,7 @@
 #include "phonebook_candidates.hpp"
 #endif
 #include "files/formats/iff/chunks/SIMI.h"
+#include "files/formats/iff/chunks/STR.h"
 #include "app/WorldPicking.h"
 #include "app/live/UIHeadlineRenderer.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
@@ -43,6 +44,7 @@
 #include "simantics/utils/VMOriginalRoomCut.h"
 #include "simantics/utils/VMBuildWallHistory.h"
 #include "simantics/utils/VMTS1FamilyLoader.h"
+#include "common/TS1/TS1LotPictures.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -134,13 +136,35 @@ struct LotSession::BuildEdit {
         uint16_t BeforePattern, AfterPattern;
         bool BeforePresent, AfterPresent;
     };
+    struct TerrainCell {
+        size_t Offset;
+        int16_t BeforeHeight, AfterHeight;
+    };
     std::vector<FloorCell> Floors;
+    std::vector<TerrainCell> Terrain;
+    std::vector<uint8_t> TerrainGrass;
     std::vector<Utils::BuildWallEdit> Walls;
-    std::vector<uint8_t> BeforePoolRim, AfterPoolRim;
+    struct PoolRimCell {
+        size_t Offset;
+        uint8_t Before, After;
+        bool ReapplyOnRedo;
+    };
+    std::vector<PoolRimCell> PoolRim;
+    std::vector<uint8_t> BeforePoolShape, AfterPoolShape;
     int64_t BeforeBudget = 0, AfterBudget = 0;
     int BeforeSpent = 0, AfterSpent = 0;
+    bool RestoreObjectEditBudget = false;
     std::function<bool(bool)> ChangeObject;
     std::function<void()> FinalizeObject;
+
+    void ApplyFloors(VMArchitecture& arch, bool redo) const {
+        for (const auto& cell : Floors) {
+            FSO::LotView::Model::FloorTile floor;
+            floor.Pattern = redo ? cell.AfterPattern : cell.BeforePattern;
+            arch.SetFloor(cell.Offset % arch.Width, cell.Offset / arch.Width, cell.Story + 1, floor, true);
+            arch.TS1FloorPresent[cell.Story][cell.Offset] = redo ? cell.AfterPresent : cell.BeforePresent;
+        }
+    }
 };
 
 LotSession::LotSession() {}
@@ -201,17 +225,30 @@ bool LotSession::OpenHouse(int houseNumber, bool travel, std::string& error) {
     }
     const std::string lotTag = "lot " + std::to_string(houseNumber) + ": "; // TS1(sims): step log (files/LoadProgress.h)
     FSO::Files::LoadProgress::Step(lotTag + "house file");
+    const bool resumingVisit = hood && travel && hood->GameState.ResumeVisit && hood->GameState.ActiveFamily;
     // FIX(sims) SAVE: an interrupted house save left House<N>.iff missing (the template was loaded instead) or cut:
     // put the newest complete copy back (.new / .tmp / .bak; NhoodModel::Switch does this for the whole folder once).
-    if (hood) {
+    if (hood && (!resumingVisit || hood->GameState.ResumeClassicVisit)) {
+        using FSO::Files::SafeFile;
         // Never repair the template returned by GetHousePath.
         char rel[48]; snprintf(rel, sizeof rel, "/Houses/House%02d.iff", houseNumber);
         const auto mine = hood->UserPath + rel;
-        if (FSO::Files::SafeFile::HasLeftover(mine) && hood->HasPrivateNeighbourhood() &&
-            FSO::Files::SafeFile::Recover(mine, FSO::Files::SafeFile::IffValidator()) == FSO::Files::SafeFile::Result::Restored)
-            path = hood->GetHousePath(houseNumber);
+        if (SafeFile::HasLeftover(mine) && hood->HasPrivateNeighbourhood()) {
+            switch (SafeFile::Recover(mine, SafeFile::HouseIffValidator())) {
+            case SafeFile::Result::Restored: path = mine; break;
+            case SafeFile::Result::Ok: break;
+            case SafeFile::Result::Missing:
+            case SafeFile::Result::Damaged:
+                using namespace FSO::Files::Formats::IFF::Chunks;
+                const bool portuguese = STR::DefaultLangCode == STRLangCode::Portuguese;
+                error = std::string(portuguese ? "Não foi possível recuperar o lote salvo. As cópias foram mantidas em "
+                                               : "Could not recover the saved lot. Recovery files were kept in ")
+                    + mine.substr(0, mine.find_last_of('/')) + ".";
+                return false;
+            }
+        }
     }
-    if(hood && travel && hood->GameState.ResumeVisit && hood->GameState.ActiveFamily) {
+    if (resumingVisit) {
         auto& state = hood->GameState;
         if (state.ResumeClassicVisit) {
             char name[40];
@@ -263,14 +300,16 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     _VisitingNeighbourhoodCommunity = travel && publicLot &&
         front::FrontEnd::AreaOfHouse(houseNumber) == front::Area::Neighbourhood;
     const bool hasCheckpoint = _House->HasChunkType<FSO::Files::Formats::IFF::Chunks::ODHI>();
-    _EditorEdited = false;
+    _LotEdited = false;
     _DisplayWidth = viewW;
     _DisplayHeight = viewH;
     const int scale = _HalfResolutionLot && viewW % 2 == 0 && viewH % 2 == 0 ? 2 : 1;
     viewW /= scale;
     viewH /= scale;
     _World.reset(new FSO::LotView::World(viewW, viewH));
+    _CameraLimits.reset();
     _World->PresentationScale = scale;
+    _GrassBrushState.clear();
     Blueprint = nullptr; // The session cutaway binding is ready only after LoadFromIff returns.
     Frame.Resize(viewW, viewH);
 #if defined(__vita__) || defined(__SWITCH__)
@@ -440,8 +479,15 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         _MissingPublicEditorObjects = act.LastRestore.MissingPublicEditorObjects;
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         // Replacing unavailable objects changes the property before the first edit.
-        if (_MissingPublicEditorObjects) MarkEditorEdited();
+        if (_MissingPublicEditorObjects) MarkLotEdited();
 #endif
+    } catch (const VMWorldActivator::MissingResidentFiles& e) {
+        using namespace FSO::Files::Formats::IFF::Chunks;
+        const bool portuguese = STR::DefaultLangCode == STRLangCode::Portuguese;
+        error = std::string(portuguese ? "Não foi possível carregar os moradores (" : "Could not load household members (")
+            + e.what() + (portuguese ? "). Confira a pasta Characters da mesma partida e tente novamente."
+                                    : "). Check the Characters folder from the same saved game and try again.");
+        return false;
     } catch (std::exception& e) { error = std::string("Lot load failed: ") + e.what(); return false; }
     if (Blueprint == nullptr) { error = "Lot load failed"; return false; }
     if (_PreparingDemolition) {
@@ -630,6 +676,8 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
 
     try { restoreInteractions(); }
     catch (const std::exception& e) { error = e.what(); return false; }
+    if (!travel && !publicLot && classicRestored)
+        Engine::Utils::VMTS1Travel::RestoreClassicStudioArrivalFame(Family);
     if (!travel && !publicLot)
         Engine::Utils::VMTS1Travel::RestoreVacationReturnProgress(_VM.get(), Family);
     const auto area = front::FrontEnd::AreaOfHouse(houseNumber);
@@ -662,7 +710,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         // frontend handoff. A source-lot Load callback can overwrite G34
         // before that handoff saves the already accepted departure again.
         if (!departure.caller || departure.source != departure.destination)
-            VMWorldActivator::RunTS1LoadCallbacks(_VM.get(), resumingDowntownVisit, hasCheckpoint);
+            VMWorldActivator::RunTS1LoadCallbacks(_VM.get(), resumingDowntownVisit, hasCheckpoint, _House.get());
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         if (!travel && IsLotEditor()) VMWorldActivator::RunTS1EditorTransientUnplacement(_VM.get());
 #endif
@@ -718,7 +766,22 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     if (!hasCheckpoint && !classicRestored) Update(4);
     if (classicVacationArrival && classicRestored)
         Engine::Utils::VMTS1Travel::BindClassicVacationOutfits(*_VM, hood->GameState.ActiveFamily->RuntimeSubset);
+    _SavedSimulationTick = _Ctx->Clock->Ticks;
+    _SavedArchitectureRevision = arch->CommittedRevision();
     return true;
+}
+
+void LotSession::MarkLotSaved() {
+    _LotEdited = false;
+    _SavedSimulationTick = _Ctx->Clock->Ticks;
+    _SavedArchitectureRevision = _Ctx->Architecture()->CommittedRevision();
+}
+
+bool LotSession::HasUnsavedHomeChanges() const {
+    // Restricted passes still run while paused. Only the simulation clock
+    // advancing, or a committed player change, makes an occupied home dirty.
+    return _LotEdited || _Ctx->Clock->Ticks != _SavedSimulationTick ||
+        _Ctx->Architecture()->CommittedRevision() != _SavedArchitectureRevision;
 }
 
 VMAvatar* LotSession::SelectedSim() {
@@ -862,6 +925,7 @@ void LotSession::SetBudget(int value) {
     using Engine::Utils::VMTS1Neighbourhood;
     if (!_VM) return;
     if (value < 0) value = 0;
+    if (value != Budget()) MarkLotEdited();
     if (_VM->TS1) { Primitives::VMTS1Budget::SetBudget(_VM.get(), value); return; }
     _VM->SetGlobalValue(VMTS1Neighbourhood::GLOBAL_BUDGET_DIV, (int16_t)(value / 10000));
     _VM->SetGlobalValue(VMTS1Neighbourhood::GLOBAL_BUDGET_MOD, (int16_t)(value % 10000));
@@ -884,8 +948,17 @@ bool LotSession::ClearBuildHistory(std::string& error) {
 bool LotSession::FinalizeBuildHistory(std::string* error) {
     // Keep failed finalizations for retry and hide the invalid history.
     _BuildHistoryFinalizePending = true;
+    if (!FinalizeBuildRange(0, error)) return false;
+    _BuildHistory.clear();
+    _BuildCursor = 0;
+    _BuildHistoryFinalizePending = false;
+    return true;
+}
+
+bool LotSession::FinalizeBuildRange(size_t first, std::string* error) {
     try {
-        for (auto& edit : _BuildHistory) {
+        for (size_t i = first; i < _BuildHistory.size(); ++i) {
+            auto& edit = _BuildHistory[i];
             if (!edit.FinalizeObject) continue;
             edit.FinalizeObject();
             edit.FinalizeObject = {};
@@ -894,9 +967,6 @@ bool LotSession::FinalizeBuildHistory(std::string* error) {
         if (error) *error = ex.what();
         return false;
     }
-    _BuildHistory.clear();
-    _BuildCursor = 0;
-    _BuildHistoryFinalizePending = false;
     return true;
 }
 
@@ -915,10 +985,66 @@ void LotSession::RecordBuildObjectEdit(int beforeBudget, std::function<bool(bool
     edit.BeforeSpent = edit.AfterSpent = ArchitectureSpent;
     edit.ChangeObject = std::move(change);
     edit.FinalizeObject = std::move(finalize);
+    RecordBuildEdit(std::move(edit));
+}
+
+void LotSession::RecordBuildEdit(BuildEdit edit) {
+    if (!FinalizeBuildRange(_BuildCursor)) {
+        _BuildHistoryFinalizePending = true;
+        return;
+    }
     _BuildHistory.resize(_BuildCursor);
     _BuildHistory.push_back(std::move(edit));
     _BuildCursor = _BuildHistory.size();
     _BuildRevision = _Ctx->Architecture()->CommittedRevision();
+}
+
+std::vector<LotSession::StairFloorCell> LotSession::CaptureStairFloor() const {
+    const auto* arch = _Ctx->Architecture();
+    if (arch->Floors.size() < 2 || arch->TS1FloorPresent.size() < 2) return {};
+    const auto& floor = arch->Floors[1];
+    const auto& present = arch->TS1FloorPresent[1];
+    std::vector<StairFloorCell> result;
+    result.reserve(floor.size());
+    for (size_t offset = 0; offset < floor.size(); ++offset) {
+        const auto pattern = floor[offset].Pattern;
+        result.push_back({pattern, offset < present.size() ? present[offset] != 0 : pattern != 0 && pattern < 65534});
+    }
+    return result;
+}
+
+int LotSession::FinishStairEdit(const std::vector<StairFloorCell>& before, int price,
+                               std::function<bool(bool)> change, std::function<void()> finalize) {
+    BuildEdit edit;
+    edit.BeforeBudget = Budget();
+    edit.BeforeSpent = ArchitectureSpent;
+    const auto after = CaptureStairFloor();
+    if (before.size() != after.size() || before.size() > UINT16_MAX) {
+        SetBudget(Budget() - price);
+        ClearBuildHistory();
+        return HasFamilyBudget() ? -price : 0;
+    }
+    int64_t removedValue = 0;
+    for (size_t offset = 0; offset < before.size(); ++offset) {
+        const auto old = before[offset], now = after[offset];
+        if (old.Pattern == now.Pattern && old.Present == now.Present) continue;
+        edit.Floors.push_back({uint16_t(offset), 1, old.Pattern, now.Pattern, old.Present, now.Present});
+        if (old.Present && !now.Present && old.Pattern != 0 && old.Pattern < 65534)
+            removedValue += std::max(0, Utils::PatternReplaceCount::GetFloorPrice(old.Pattern));
+    }
+    // Installing or moving a stair refunds the floor it opens.
+    const auto refund = std::min({(4 * removedValue + 2) / 5, int64_t(INT32_MAX) - (edit.BeforeBudget - price),
+                                 int64_t(ArchitectureSpent) - INT32_MIN, int64_t(INT32_MAX)});
+    ArchitectureSpent -= int(refund);
+    SetBudget(int(edit.BeforeBudget - price + refund));
+    edit.AfterBudget = Budget();
+    edit.AfterSpent = ArchitectureSpent;
+    edit.RestoreObjectEditBudget = true;
+    edit.ChangeObject = std::move(change);
+    edit.FinalizeObject = std::move(finalize);
+    if (edit.ChangeObject) RecordBuildEdit(std::move(edit));
+    else ClearBuildHistory();
+    return HasFamilyBudget() ? int(refund - price) : 0;
 }
 
 bool LotSession::CanChangeBuildHistory(bool redo) {
@@ -932,7 +1058,7 @@ bool LotSession::CanChangeBuildHistory(bool redo) {
 
 bool LotSession::ChangeBuildHistory(bool redo) {
     if (!CanChangeBuildHistory(redo)) return false;
-    const auto& edit = _BuildHistory[redo ? _BuildCursor : _BuildCursor - 1];
+    auto& edit = _BuildHistory[redo ? _BuildCursor : _BuildCursor - 1];
     if (Budget() != (redo ? edit.BeforeBudget : edit.AfterBudget) ||
         ArchitectureSpent != (redo ? edit.BeforeSpent : edit.AfterSpent)) {
         ClearBuildHistory();
@@ -940,7 +1066,15 @@ bool LotSession::ChangeBuildHistory(bool redo) {
     }
     auto* arch = _Ctx->Architecture();
     if (edit.ChangeObject) {
+        const auto targetBudget = redo ? edit.AfterBudget : edit.BeforeBudget;
+        if (edit.RestoreObjectEditBudget && (targetBudget < 0 || targetBudget > std::numeric_limits<int>::max()))
+            return false;
         if (!edit.ChangeObject(redo)) return false;
+        if (edit.RestoreObjectEditBudget) {
+            edit.ApplyFloors(*arch, redo);
+            SetBudget(int(targetBudget));
+            ArchitectureSpent = redo ? edit.AfterSpent : edit.BeforeSpent;
+        }
         // A restored sale is charged at full value. Shift the expected purse
         // at each history boundary by the difference from the original edit.
         const auto adjustment = Budget() - (redo ? edit.AfterBudget : edit.BeforeBudget);
@@ -962,14 +1096,32 @@ bool LotSession::ChangeBuildHistory(bool redo) {
         ClearBuildHistory();
         return false;
     }
-    for (const auto& cell : edit.Floors) {
-        FSO::LotView::Model::FloorTile floor;
-        floor.Pattern = redo ? cell.AfterPattern : cell.BeforePattern;
-        arch->SetFloor(cell.Offset % arch->Width, cell.Offset / arch->Width, cell.Story + 1, floor, true);
-        arch->TS1FloorPresent[cell.Story][cell.Offset] = redo ? cell.AfterPresent : cell.BeforePresent;
+    for (const auto& cell : edit.Terrain) {
+        const auto x = int16_t(cell.Offset % arch->Width);
+        const auto y = int16_t(cell.Offset / arch->Width);
+        if (cell.BeforeHeight != cell.AfterHeight)
+            arch->SetTerrainHeight(x, y, redo ? cell.AfterHeight : cell.BeforeHeight);
     }
-    if (!edit.BeforePoolRim.empty() || !edit.AfterPoolRim.empty())
-        arch->RestoreTS1PoolRim(redo ? edit.AfterPoolRim : edit.BeforePoolRim);
+    // Elevation history swaps the whole saved grass map, including paint
+    // applied outside the stroke since that history entry was recorded.
+    for (size_t offset = 0; offset < edit.TerrainGrass.size(); ++offset) {
+        auto& previous = edit.TerrainGrass[offset];
+        const auto current = arch->Terrain->GrassState[offset];
+        if (previous == current) continue;
+        arch->SetTerrainGrass(int16_t(offset % arch->Width), int16_t(offset / arch->Width), previous);
+        previous = current;
+    }
+    edit.ApplyFloors(*arch, redo);
+    if (!edit.BeforePoolShape.empty()) {
+        arch->RestoreTS1PoolRim(redo ? edit.AfterPoolShape : edit.BeforePoolShape);
+    } else if (!edit.PoolRim.empty()) {
+        auto rim = arch->TS1PoolRim;
+        for (const auto& cell : edit.PoolRim) {
+            if (!redo || cell.ReapplyOnRedo)
+                rim[cell.Offset] = redo ? cell.After : cell.Before;
+        }
+        arch->RestoreTS1PoolRim(rim);
+    }
     bool topologyChanged = false;
     for (const auto& wall : edit.Walls) {
         Utils::ApplyBuildWallStory(*arch, wall, redo);
@@ -986,7 +1138,23 @@ bool LotSession::ChangeBuildHistory(bool redo) {
     return true;
 }
 
-bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& commands, int& cost) {
+void LotSession::PaintDesktopGrass(int x, int y, int signedDelta) {
+    auto* arch = _Ctx->Architecture();
+    if (x <= 0 || y <= 0 || x >= arch->Width - 1 || y >= arch->Height - 1) return;
+    if (_GrassBrushState.empty()) _GrassBrushState = arch->Terrain->GrassState;
+    auto& grass = _GrassBrushState[size_t(y) * arch->Width + x];
+    // The authored grass byte has the opposite direction from the render byte.
+    grass = uint8_t(std::clamp(int(grass) - signedDelta, 0, 255));
+    if (arch->GetTerrainGrass(int16_t(x), int16_t(y)) == grass) return;
+
+    const bool historyCurrent = _BuildRevision == arch->CommittedRevision();
+    arch->SetTerrainGrass(int16_t(x), int16_t(y), grass);
+    if (historyCurrent) _BuildRevision = arch->CommittedRevision();
+    MarkLotEdited();
+}
+
+bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& commands, int& cost,
+                                 std::optional<uint64_t> previousElevationRevision) {
     cost = 0;
     if (commands.empty()) return false;
     auto arch = _Ctx->Architecture();
@@ -1016,25 +1184,38 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
                 return false;
         }
     };
+    const auto isElevation = [](const auto& command) {
+        return command.Type == Type::TERRAIN_RAISE || command.Type == Type::TERRAIN_FLATTEN;
+    };
     const bool recordEdit = _BuildHistoryEnabled && _VM->TS1 &&
         std::all_of(commands.begin(), commands.end(), [&](const auto& command) {
             return command.level > 0 && size_t(command.level) <= arch->Walls.size() &&
-                (isWall(command) || (isFloor(command) && command.pattern != 65534));
+                (isElevation(command) || isWall(command) || (isFloor(command) && command.pattern != 65534));
         });
     const auto beforeRevision = arch->CommittedRevision();
     decltype(arch->Floors) beforeFloors;
     decltype(arch->TS1FloorPresent) beforePresent;
     std::vector<uint8_t> beforePoolRim;
     std::vector<Utils::BuildWallSnapshot> beforeWalls;
+    std::vector<int16_t> beforeHeights;
+    std::vector<uint8_t> beforeGrass;
     const int beforeBudget = Budget(), beforeSpent = ArchitectureSpent;
-    if (recordEdit) {
+    if (recordEdit && std::any_of(commands.begin(), commands.end(), isElevation)) {
+        beforeHeights = arch->Terrain->Heights;
+        beforeGrass = arch->Terrain->GrassState;
+        // Keep the brush's working map independent of saved elevation edits.
+        if (_GrassBrushState.empty()) _GrassBrushState = beforeGrass;
+    }
+    if (recordEdit && std::any_of(commands.begin(), commands.end(), [&](const auto& command) {
+            return isWall(command) || isFloor(command);
+        })) {
         beforeFloors = arch->Floors;
         beforePresent = arch->TS1FloorPresent;
         if (std::any_of(commands.begin(), commands.end(), isFloor)) beforePoolRim = arch->TS1PoolRim;
         for (size_t story = 0; story < arch->Walls.size(); ++story) {
             if (std::any_of(commands.begin(), commands.end(), [&](const auto& command) {
                     // A floor command can also touch diagonal wall cells.
-                    return size_t(command.level) == story + 1;
+                    return size_t(command.level) == story + 1 && !isElevation(command);
                 })) {
                 beforeWalls.push_back(Utils::CaptureBuildWallStory(*arch, story));
             }
@@ -1048,16 +1229,28 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
     SetBudget(Budget() - cost);
     ArchitectureSpent += cost; // TS1(sims)
     if (beforeRevision != arch->CommittedRevision() || cost != 0) {
-        MarkEditorEdited();
+        MarkLotEdited();
         if (recordEdit) {
-            BuildEdit edit{{}, {}, {}, {}, beforeBudget, Budget(), beforeSpent, ArchitectureSpent, {}, {}};
-            bool supported = true;
-            if (!beforePoolRim.empty() && beforePoolRim != arch->TS1PoolRim) {
-                edit.BeforePoolRim = std::move(beforePoolRim);
-                edit.AfterPoolRim = arch->TS1PoolRim;
+            BuildEdit edit;
+            edit.BeforeBudget = beforeBudget;
+            edit.AfterBudget = Budget();
+            edit.BeforeSpent = beforeSpent;
+            edit.AfterSpent = ArchitectureSpent;
+            for (size_t offset = 0; offset < beforeHeights.size(); ++offset) {
+                const auto height = arch->Terrain->Heights[offset];
+                if (beforeHeights[offset] != height)
+                    edit.Terrain.push_back({offset, beforeHeights[offset], height});
             }
+            if (!edit.Terrain.empty() || (!beforeGrass.empty() && beforeGrass != arch->Terrain->GrassState))
+                edit.TerrainGrass = std::move(beforeGrass);
+            bool supported = true;
+            const bool floorPaintOnly = std::all_of(commands.begin(), commands.end(), [](const auto& command) {
+                return (command.Type == Type::FLOOR_RECT || command.Type == Type::FLOOR_FILL) &&
+                    command.pattern < 65534;
+            });
             for (const auto& before : beforeWalls) {
-                auto wall = Utils::DiffBuildWallStory(before, Utils::CaptureBuildWallStory(*arch, before.Story));
+                auto wall = Utils::DiffBuildWallStory(before, Utils::CaptureBuildWallStory(*arch, before.Story),
+                                                      floorPaintOnly);
                 if (!wall) {
                     supported = false;
                     break;
@@ -1082,11 +1275,53 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
                     edit.Floors.push_back({uint16_t(offset), uint8_t(story), oldPattern, pattern, oldCovered, newCovered});
                 }
             }
-            if (supported && (!edit.Floors.empty() || !edit.Walls.empty())) {
-                _BuildHistory.resize(_BuildCursor);
-                _BuildHistory.push_back(std::move(edit));
-                _BuildCursor = _BuildHistory.size();
-                _BuildRevision = arch->CommittedRevision();
+            const bool changesPoolShape = std::any_of(edit.Floors.begin(), edit.Floors.end(), [](const BuildEdit::FloorCell& cell) {
+                return (cell.BeforePattern == UINT16_MAX) != (cell.AfterPattern == UINT16_MAX);
+            });
+            if (changesPoolShape) {
+                // A dig or drain rebuilds the entire rim, including cells a
+                // previous floor-eraser Redo may have left restored.
+                edit.BeforePoolShape = std::move(beforePoolRim);
+                edit.AfterPoolShape = arch->TS1PoolRim;
+            } else if (!beforePoolRim.empty() && beforePoolRim != arch->TS1PoolRim) {
+                const bool erasesGroundFloor = std::all_of(commands.begin(), commands.end(), [](const auto& cmd) {
+                    return cmd.Type == Type::FLOOR_RECT && cmd.level == 1 && cmd.pattern == 0;
+                });
+                for (size_t offset = 0; offset < beforePoolRim.size(); ++offset) {
+                    const auto before = beforePoolRim[offset], after = arch->TS1PoolRim[offset];
+                    if (before == after) continue;
+                    // PC Undo restores the dry edge. Redo reapplies the ordinary floor
+                    // edits in that gesture but leaves bare edge removals undone.
+                    const bool bareEdge = erasesGroundFloor && before != 0 && after == 0 &&
+                        beforeFloors[0][offset].Pattern == 0 && arch->Floors[0][offset].Pattern == 0;
+                    edit.PoolRim.push_back({offset, before, after, !bareEdge});
+                }
+            }
+            if (supported && (!edit.TerrainGrass.empty() || !edit.Floors.empty() || !edit.Walls.empty() ||
+                              !edit.PoolRim.empty())) {
+                const bool continuesStroke = previousElevationRevision == beforeRevision &&
+                    _BuildRevision == beforeRevision && !_BuildHistory.empty() &&
+                    _BuildCursor == _BuildHistory.size() &&
+                    std::all_of(commands.begin(), commands.end(), isElevation) &&
+                    !_BuildHistory.back().TerrainGrass.empty() && _BuildHistory.back().AfterBudget == beforeBudget &&
+                    _BuildHistory.back().AfterSpent == beforeSpent;
+                if (continuesStroke) {
+                    auto& stroke = _BuildHistory.back();
+                    for (const auto& cell : edit.Terrain) {
+                        auto existing = std::lower_bound(stroke.Terrain.begin(), stroke.Terrain.end(), cell.Offset,
+                            [](const BuildEdit::TerrainCell& entry, size_t offset) { return entry.Offset < offset; });
+                        if (existing != stroke.Terrain.end() && existing->Offset == cell.Offset) {
+                            existing->AfterHeight = cell.AfterHeight;
+                        } else {
+                            stroke.Terrain.insert(existing, cell);
+                        }
+                    }
+                    stroke.AfterBudget = edit.AfterBudget;
+                    stroke.AfterSpent = edit.AfterSpent;
+                    _BuildRevision = arch->CommittedRevision();
+                } else {
+                    RecordBuildEdit(std::move(edit));
+                }
             } else {
                 ClearBuildHistory();
             }
@@ -1136,6 +1371,7 @@ void LotSession::RespondDialog(int code, const std::string& text) {
             state->ResponseText = accept ? text : "-1";
             state->ResponseCode = accept ? 1 : 0;
             state->Responded = true;
+            MarkLotEdited();
         }
         Dialogs.erase(Dialogs.begin());
         return;
@@ -1181,6 +1417,7 @@ void LotSession::RespondDialog(int code, const std::string& text) {
     state->Responded = true;
     state->ResponseCode = (uint8_t)code;
     state->ResponseText = text;
+    MarkLotEdited();
 }
 
 void LotSession::Draw() {
@@ -1202,21 +1439,68 @@ void LotSession::Draw() {
 #endif
 }
 
-void LotSession::Rotate(int dir, std::optional<st::Point> viewportCenter) {
+void LotSession::ConstrainDesktopCamera(st::Point viewportSize) {
+    auto& state = _World->State;
+    if (!_VM->TS1 || SceneScale() != 1 || !Blueprint->Terrain || Blueprint->Width < 3 ||
+        Blueprint->Width > 64 || Blueprint->Width != Blueprint->Height) {
+        _World->DesktopCameraConstrained = false;
+        return;
+    }
+
+    const auto generation = Blueprint->Terrain->OriginalHeightGeneration();
+    const int zoom = int(state.Zoom()), rotation = int(state.Rotation());
+    if (!_CameraLimits || _CameraLimits->TerrainGeneration != generation ||
+        _CameraLimits->Viewport != viewportSize || _CameraLimits->Zoom != zoom ||
+        _CameraLimits->Rotation != rotation) {
+        const auto heights = Blueprint->Terrain->CopyOriginalHeightQuads(64, Blueprint);
+        const auto plan = FSO::Common::TS1::PlanLotPictures(heights, Blueprint->Width,
+            viewportSize.X, viewportSize.Y, zoom, rotation, 29 << zoom);
+        _CameraLimits = DesktopCameraLimits{generation, viewportSize, zoom, rotation,
+            {(plan.MinX + 1) & ~3, plan.MinY}, {(plan.MaxX + 1) & ~3, plan.MaxY}};
+    }
+    _World->DesktopCameraConstrained = true;
+    const auto offset = Utils::OriginalRoomCutDetail::CameraGridOffset(state);
+    const auto ground = Utils::OriginalRoomCutDetail::CameraGroundOrigin(state);
+    const st::Vector2 origin(ground.X - offset.X, ground.Y - offset.Y);
+    const auto& limits = *_CameraLimits;
+    const st::Vector2 bounded(
+        std::min(float(limits.Max.X), std::max(float(limits.Min.X), origin.X)),
+        std::min(float(limits.Max.Y), std::max(float(limits.Min.Y), origin.Y)));
+    if (bounded != origin)
+        state.CenterTile(state.CenterTile() + state.WorldSpace.GetTileFromScreen(origin - bounded));
+}
+
+void LotSession::Rotate(int dir, std::optional<st::Point> viewportSize) {
     auto& st = _World->State;
-    const int rotation = (int(st.Rotation()) + (dir > 0 ? 1 : 3)) & 3;
+    const int previousRotation = int(st.Rotation());
+    const int rotation = (previousRotation + (dir > 0 ? 1 : 3)) & 3;
     const int scale = SceneScale();
     st::Point anchor{-1, -1};
-    if (viewportCenter)
-        Utils::PickOriginalWallTile(st, *Blueprint, *viewportCenter, scale, &anchor);
+    st::Point center;
+    if (viewportSize) {
+        ConstrainDesktopCamera(*viewportSize);
+        center = {viewportSize->X / 2, viewportSize->Y / 2};
+        Utils::PickOriginalWallTile(st, *Blueprint, center, scale, &anchor);
+        // The outer row of terrain is visible but is outside the camera's
+        // playable anchor area. Recenter on the old view's interior quarter.
+        if (_World->DesktopCameraConstrained && (anchor.X < 16 || anchor.Y < 16 ||
+            anchor.X >= (Blueprint->Width - 1) * 16 || anchor.Y >= (Blueprint->Height - 1) * 16)) {
+            using Utils::OriginalRoomCutDetail::Rotate;
+            const auto min = Rotate({0, 0}, previousRotation, 64 - Blueprint->Width);
+            const int quarter = Blueprint->Width / 4 * 16 + 8;
+            anchor = Rotate({min.X * 16 + quarter, min.Y * 16 + quarter},
+                (4 - previousRotation) & 3, 64 * 16 - 1);
+        }
+    }
     st.Rotation(WorldRotation(rotation));
-    if (viewportCenter && anchor.X >= 0 && anchor.Y >= 0 &&
+    if (viewportSize && anchor.X >= 0 && anchor.Y >= 0 &&
         anchor.X < Blueprint->Width * 16 && anchor.Y < Blueprint->Height * 16) {
         // Keep the terrain point under the center of the visible PC lot.
-        auto desired = *viewportCenter - Utils::ProjectOriginalCameraAnchor(st, *Blueprint, anchor, scale);
+        auto desired = center - Utils::ProjectOriginalCameraAnchor(st, *Blueprint, anchor, scale);
         desired.X = (desired.X + 1) & ~3;
         const auto delta = Utils::OriginalRoomCutDetail::CameraOrigin(st, scale) - desired;
         st.CenterTile(st.CenterTile() + st.WorldSpace.GetTileFromScreen(ScenePoint(delta.X, delta.Y)));
+        ConstrainDesktopCamera(*viewportSize);
     }
     UpdateCutaway();
 }
@@ -1399,6 +1683,7 @@ void LotSession::SetWallsMode(int mode) {
     // explicitly hides the roof even when the wall mode was already Up.
     WallsMode = ((mode % 3) + 3) % 3;
     _RoofView = false;
+    if (WallsMode == 2) _CutRooms.fill(NoCutRoom);
     UpdateCutaway();
 }
 
@@ -1618,7 +1903,7 @@ st::Rectangle LotSession::CutDiagonalRectangle(st::Point start, int dx, int dy) 
                          std::abs(last.X - first->X), std::abs(last.Y - first->Y));
 }
 
-void LotSession::UpdateMouseCut(bool shown, int screenX, int screenY) {
+void LotSession::UpdateMouseCut(bool shown, int screenX, int screenY, bool reproject) {
     if (_World == nullptr || Blueprint == nullptr) return;
     const auto& state = _World->State;
     const auto camera = state.CenterTile();
@@ -1627,8 +1912,9 @@ void LotSession::UpdateMouseCut(bool shown, int screenX, int screenY) {
                                 _CutCamera.X == camera.X && _CutCamera.Y == camera.Y;
     const bool inClient = screenX >= 0 && screenY >= 0 && screenX < _DisplayWidth && screenY < _DisplayHeight;
     shown = shown && inClient;
-    const bool stationary = shown && _CutScenePointer && _CutPointer &&
-                            _CutPointer->X == screenX && _CutPointer->Y == screenY;
+    reproject = reproject && inClient && _CutUsesRoomSelection;
+    const bool samePointer = _CutPointer && _CutPointer->X == screenX && _CutPointer->Y == screenY;
+    const bool stationary = shown && _CutScenePointer && samePointer;
     _CutScenePointer = shown;
     if (inClient) _CutPointer.emplace(screenX, screenY);
     else _CutPointer.reset();
@@ -1641,14 +1927,15 @@ void LotSession::UpdateMouseCut(bool shown, int screenX, int screenY) {
         UpdateCutaway();
         return;
     }
-    if ((!shown && CursorCutaway) || (stationary && sameProjection && CursorCutaway)) return;
+    const bool projectLocal = shown || reproject;
+    if (CursorCutaway && (!projectLocal || (!reproject && stationary && sameProjection))) return;
     _CutZoom = int(state.Zoom());
     _CutScale = SceneScale();
     _CutCamera = camera;
     const bool changedRooms = shown && CursorCutaway && !stationary && _CutUsesRoomSelection &&
         SelectCutRooms(*_CutPointer);
     if (changedRooms) RebuildRoomCuts();
-    const auto newCut = shown && CursorCutaway ? ProjectLocalCut(*_CutPointer) : st::Rectangle();
+    const auto newCut = projectLocal && CursorCutaway ? ProjectLocalCut(*_CutPointer) : st::Rectangle();
     if (!changedRooms && newCut.X == _MouseCutRect.X && newCut.Y == _MouseCutRect.Y &&
         newCut.Width == _MouseCutRect.Width && newCut.Height == _MouseCutRect.Height) return;
     _MouseCutRect = newCut;
@@ -1685,6 +1972,12 @@ static void ToChoices(const std::vector<VMPieMenuInteraction>& menu, std::vector
     for (auto& m : menu) {
         PieChoice c;
         c.Name = m.Name.empty() ? std::string("???") : m.Name;
+#ifndef __3DS__
+        if (m.NameText) {
+            c.Name = original::DialogTextUTF8(*m.NameText);
+            c.NameUTF8 = true;
+        }
+#endif
         c.ID = m.ID;
         c.Param0 = m.Param0;
         pie.push_back(c);
@@ -1745,6 +2038,7 @@ bool LotSession::PushInteraction(VMEntity* target, bool isGoto, const PieChoice&
             q->UserQueued = true; // FIX(sims)
             added = true;
         }
+        if (added) MarkLotEdited();
         return added;
     }
     // VMNetInteractionCmd
@@ -1754,6 +2048,8 @@ bool LotSession::PushInteraction(VMEntity* target, bool isGoto, const PieChoice&
     // The DVD queues the selected text, including the script's product name and price.
     if (_VM->TS1 && !choice.Name.empty() && choice.Name != "???") action->Name = choice.Name;
     if (!caller->Thread->EnqueueAction(action)) return false;
+    MarkLotEdited();
+    if (_VM->TS1 && (action->Flags & FSO::Files::Formats::IFF::Chunks::TTABFlags::RunImmediately) > 0) return true;
     const auto& queue = caller->Thread->Queue;
     if (std::find(queue.begin(), queue.end(), action) == queue.end()) return false;
     action->UserQueued = true;
@@ -1763,6 +2059,9 @@ bool LotSession::PushInteraction(VMEntity* target, bool isGoto, const PieChoice&
 void LotSession::CancelAction(uint16_t uid) {
     auto caller = SelectedSim();
     if (caller == nullptr || caller->Thread == nullptr) return;
+    const auto& queue = caller->Thread->Queue;
+    if (std::any_of(queue.begin(), queue.end(), [uid](const auto& action) { return action->UID == uid; }))
+        MarkLotEdited();
     caller->Thread->CancelAction(uid); // VMNetInteractionCancelCmd
 }
 

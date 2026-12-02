@@ -65,7 +65,7 @@ public:
     void SetObjID(int16_t obj) { ObjectID = obj; }
 
     _2DSprite* NewSprite(_2DBatchRenderMode mode);
-    void Draw(_2DSprite* sprite);
+    void Draw(_2DSprite* sprite, bool useJunctionAmbient = false);
 
     /// Reset for a draw loop
     void Begin(WorldCamera* worldCamera);

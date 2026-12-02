@@ -118,8 +118,11 @@ public:
         const auto* base = root->BaseObject();
         const auto* definition = base->MasterDefinition ? base->MasterDefinition :
             (base->Object ? base->Object->OBJ : nullptr);
-        if (!definition || !definition->FunctionFlags ||
-            (definition->BuildModeType != 0 && definition->BuildModeType != 0xffff)) return {};
+        if (!definition) return {};
+        const bool staircase = vm->TS1 && definition->BuildModeType == 3;
+        const bool furniture = definition->FunctionFlags &&
+            (definition->BuildModeType == 0 || definition->BuildModeType == 0xffff);
+        if (!staircase && !furniture) return {};
         auto snapshot = std::make_shared<UIObjectHierarchy>();
         if (!snapshot->Capture(root, vm)) return {};
         for (const auto& part : snapshot->parts_) {

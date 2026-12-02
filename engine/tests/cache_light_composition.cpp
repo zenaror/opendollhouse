@@ -20,6 +20,7 @@
 #include "files/formats/iff/chunks/DGRP.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "world/utils/TriangleRaster.h"
+#include "world/utils/TS1SpriteBlend.h"
 #include "simantics/VM.h"
 #include "simantics/entities/VMGameObject.h"
 
@@ -61,12 +62,12 @@ struct Fixture {
     _2DWorldBatch batch;
     World2D world;
     bool mixed;
-    Fixture(bool palette,bool mix):mixed(mix){
+    Fixture(bool palette,bool mix,uint8_t partial=128):mixed(mix){
         spr.ChunkID=100;spr.ChunkProcessed=true;iff.AddChunk(&spr);
         for(int i=0;i<2;++i){
             auto frame=std::make_unique<SPR2Frame>(&spr);
             frame->Width=frame->Height=1;frame->ZBufferData={128};
-            const uint8_t alpha=i==0&&mixed?255:128;
+            const uint8_t alpha=i==0&&mixed?255:partial;
             if(palette){frame->PalColors=colors.data();frame->PalData={uint8_t(i)};frame->AlphaData={alpha};}
             else{auto c=colors[i];c.A=alpha;frame->PixelData={c};}
             spr.Frames.push_back(std::move(frame));
@@ -244,6 +245,41 @@ void EnableOriginalAmbient(Fixture& f){
     auto& light=f.blueprint.VisualLight;light.Enabled=true;light.Width=4;light.Height=2;
     light.Generation=light.GeometryGeneration=1;light.Maps.emplace_back(8,uint32_t(1)|(uint32_t(1)<<16));
     light.Tones.assign(4,16);light.Grid.assign(8,0);
+}
+void OriginalFractionalSprite(){
+    const auto from565=[](unsigned value){
+        const unsigned r=value>>11,g=(value>>5)&63,b=value&31;
+        return Framebuffer::Pack((r<<3)|(r>>2),(g<<2)|(g>>4),(b<<3)|(b>>2),255);
+    };
+    // Exact lit source, background and result words observed in the DVD.
+    Check(BlendTS1Sprite(from565(15076),from565(29544),28*255/31)==from565(17092),
+          "DVD partial coverage over daylight");
+    Check(BlendTS1Sprite(from565(25257),from565(25318),22*255/31)==from565(25224),
+          "DVD partial coverage over shadow");
+
+    Fixture f(true,false);
+    EnableOriginalAmbient(f);
+    f.object.AuthoredTS1Object=true;
+    Advance(f);
+    CheckResolved(f,"default fractional sprite composition");
+    const auto generic=f.world.Composite.Color;
+    f.state.OriginalSpriteAntialiasing=true;
+    Advance(f);
+    CheckResolved(f,"DVD direct and retained fractional sprite composition");
+    Check(f.world.Composite.Color!=generic,"original fractional branch did not change a partial texel");
+    f.state.OriginalSpriteAntialiasing=false;
+    Advance(f);
+    Check(f.world.Composite.Color==generic,"changing sprite AA left stale composed pixels");
+
+    Fixture faint(true,false,7*255/31);
+    EnableOriginalAmbient(faint);
+    faint.object.AuthoredTS1Object=true;
+    faint.state.OriginalSpriteAntialiasing=true;
+    Advance(faint);
+    Framebuffer empty(4,2);empty.Clear(faint.world.ClearColor);
+    Check(faint.world.Composite.Color==empty.Color&&faint.world.Composite.Depth==empty.Depth,
+          "sub-threshold authored coverage wrote color or occluded the background");
+    CheckResolved(faint,"sub-threshold sprite returned from its static layer");
 }
 void OriginalObjectPosition(){
     Fixture f(false,false);
@@ -535,9 +571,81 @@ void AllocationFallback(){
     Check(!f.world.FullCompositeDamage&&f.world.Composite.Color==f.Direct(0xff000000u).Color,
           "promoted fallback composite was not completely rebuilt");
 }
+
+void DiagonalWallCut(){
+    using Model::WallSegments;
+    Model::Blueprint bp(9,9);
+    WorldState state(800,600,nullptr);
+    state.DynamicCutaway = true;
+    constexpr int center = 4;
+    constexpr int tile = center * 9 + center;
+    std::vector<Model::WallTile> walls(bp.Width * bp.Height);
+    walls[tile].TopRightStyle = 1;
+    bp.WallComp->blueprint = &bp;
+    struct Case {
+        WallSegments axis;
+        WorldRotation view;
+        st::Point start, first, second;
+        bool eitherNeighbor;
+    };
+    const std::array<Case,8> cases{{
+        {WallSegments::HorizontalDiag, WorldRotation::TopLeft, {0,1}, {-1,0}, {0,-1}, true},
+        {WallSegments::HorizontalDiag, WorldRotation::TopRight, {0,0}, {0,2}, {-2,0}, false},
+        {WallSegments::HorizontalDiag, WorldRotation::BottomRight, {0,-1}, {1,0}, {0,1}, true},
+        {WallSegments::HorizontalDiag, WorldRotation::BottomLeft, {0,0}, {0,-2}, {2,0}, false},
+        {WallSegments::VerticalDiag, WorldRotation::TopLeft, {0,0}, {-2,0}, {0,-2}, false},
+        {WallSegments::VerticalDiag, WorldRotation::TopRight, {1,0}, {0,1}, {-1,0}, true},
+        {WallSegments::VerticalDiag, WorldRotation::BottomRight, {0,0}, {2,0}, {0,2}, false},
+        {WallSegments::VerticalDiag, WorldRotation::BottomLeft, {-1,0}, {0,-1}, {1,0}, true},
+    }};
+    const auto set = [&](st::Point p) { bp.Cutaway[tile + p.Y * bp.Width + p.X] = true; };
+    const auto lowered = [&](bool canCut) {
+        bp.WallComp->GenerateWallData(walls, {tile}, canCut, state);
+        return bp.WallComp->Cuts[tile].TRCut != WallCut::Up;
+    };
+    for (const auto& c : cases) {
+        walls[tile].Segments = c.axis;
+        state.Rotation(c.view);
+        for (unsigned bits = 0; bits < 8; ++bits) {
+            bp.Cutaway.assign(walls.size(), false);
+            if (bits & 1) set(c.start);
+            if (bits & 2) set(c.first);
+            if (bits & 4) set(c.second);
+            const bool expected = (bits & 1) && (c.eitherNeighbor ? (bits & 6) != 0 : (bits & 6) == 6);
+            Check(lowered(true) == expected, "rotated diagonal cut selection");
+        }
+        Check(!lowered(false), "lower story retains diagonal wall");
+        state.DynamicCutaway = false;
+        bp.Cutaway.assign(walls.size(), true);
+        Check(lowered(true), "uniform walls down lowers diagonal");
+        bp.Cutaway.assign(walls.size(), false);
+        Check(!lowered(true), "uniform walls up retains diagonal");
+        state.DynamicCutaway = true;
+    }
+
+    // A two-tile change must repaint the retained vertical face and its junctions.
+    walls[tile].Segments = WallSegments::VerticalDiag;
+    std::vector<std::vector<Model::WallTile>> floors{walls};
+    std::vector<std::vector<int32_t>> wallsAt{{tile}};
+    bp.Walls = &floors;
+    bp.WallsAt = &wallsAt;
+    state.Rotation(WorldRotation::TopLeft);
+    state.CenterTile({4,4});
+    set({0,0});
+    set({-2,0});
+    World2D renderer;
+    renderer.Init(&bp);
+    renderer.LastCut = bp.Cutaway;
+    renderer.LastCutLevel = state.Level();
+    renderer.LastDynamicCutaway = true;
+    set({0,-2});
+    st::Rectangle changed;
+    Check(renderer.CutDirtyRect(state, changed) && changed.Width > 0,
+          "two-tile diagonal dependency dirties retained wall");
+}
 }
 int main(){try{
     for(bool palette:{false,true})for(bool mix:{false,true})
         for(uint32_t bg:{0xff000000u,0xff3c2814u})CacheCases(palette,mix,bg);
-    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();OriginalLotBackdrop();OriginalObjectPosition();return 0;
+    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();OriginalFractionalSprite();OriginalLotBackdrop();OriginalObjectPosition();DiagonalWallCut();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

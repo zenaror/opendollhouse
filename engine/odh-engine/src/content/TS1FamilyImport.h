@@ -3,13 +3,14 @@
  * If a copy of the MPL was not distributed with this file, You can obtain one at
  * http://mozilla.org/MPL/2.0/.
  */
-// TS1(sims): The Sims 1 family files (*.FAM) - FreeSims/FreeSO have no reader.
+// Shared IFF reader for ordinary (.FAM) and Magic Town (.MTF) family archives.
 //
 // A .FAM (TemplateFamilyUnleashed/*.FAM, and what the neighbourhood's "export family" writes) is an IFF holding:
 //   FAMI #n / FAMs #n / FAMh #n   the family (n = its family number in the neighbourhood it came from), name, history
 //   NBRS #1                       that whole neighbourhood; the members are the records whose GUID is in FAMI
 //   uChr #id                      a member's body strings (STR# format -3); id = the member's neighbour id there
 //   CTSS #id, CTSS #2000+id       name + biography ("Filename: .\userdata\characters\user00091"), all languages
+//   FINV #2                      inventory rows in EXPi member order
 //   BMP_ #id                      the member's 25x25 thumbnail
 //   CTSS #1000                    the family name in every language;  EXPi  the expansion packs it needs
 //   SIMI/HOUS/ARRY/OBJM/objt/...  the family's house (FAMI.HouseNumber, 0 = no house: Strays_4000, the family bin)
@@ -32,9 +33,13 @@
 // Neighborhood->InitSpecific + LoadCharacters afterwards, as after Create-A-Family).
 #pragma once
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 #include "content/TS1CharacterFiles.h"
+#include "files/formats/iff/chunks/NGBH.h"
 
 namespace FSO { namespace Content { namespace TS1 {
 
@@ -57,11 +62,15 @@ struct TS1FamFile {
         int32_t PersonMode = 5;
         std::vector<int16_t> PersonData;
         std::vector<std::pair<int32_t, std::vector<int16_t>>> Relationships; // keyed by the old neighbour ids
+        std::optional<std::vector<FSO::Files::Formats::IFF::Chunks::InventoryItem>> Inventory;
         bool Pet() const { return !BodyStrings.empty() && (BodyStrings[0] == "dog" || BodyStrings[0] == "kat" || BodyStrings[0] == "cat"); }
     };
     std::vector<Member> Members;
     std::vector<std::pair<int16_t, uint32_t>> OldNeighbourGUIDs; // every NBRS record of the source neighbourhood
     std::vector<RawIffChunk> HouseChunks; // the house (empty when HouseNumber == 0)
+    // Donor records preserved in the player's installed house, including the source NBRS.
+    std::vector<RawIffChunk> EmbeddedFamilyChunks;
+    RawIffChunk ExpansionInfo; // EXPi #0 for exporting the new household
     std::vector<RawIffChunk> FamilyChunks; // FAMs, FAMh, CTSS #1000
 };
 
@@ -84,7 +93,33 @@ public:
         bool Skipped = false;           // InstallTemplates: already imported
     };
     static bool Read(const std::string& path, TS1FamFile& out, std::string* err = nullptr);
+    static bool ReadBytes(const std::string& path, const std::vector<uint8_t>& bytes,
+                          TS1FamFile& out, std::string* err = nullptr);
+    // Confirmed player import: destination 0 means family bin, -1 means no prior resident.
+    static Result ImportToHouse(const std::string& userDir, const TS1FamFile& family,
+                                int destinationHouse, int expectedResidentFamily);
     static Result Import(const std::string& userDir, const TS1FamFile& fam, const Options& opts);
+    struct PreparedExport {
+        std::string Filename;
+        std::vector<uint8_t> Bytes;
+        std::optional<std::vector<uint8_t>> Before;
+        std::string RetiredFilename;
+        std::optional<std::vector<uint8_t>> RetiredBefore;
+    };
+    // Stage the active household's portable archive from the same images as its home save.
+    static bool PrepareHomeExport(const std::string& userDir, int16_t familyId,
+                                  const std::vector<RawIffChunk>& house,
+                                  const std::vector<uint8_t>& neighbourhood,
+                                  PreparedExport& out, std::string& error);
+    static void ReserveArchivedMemberGuids(const std::string& userDir, std::set<uint32_t>& guids);
+    static bool PrepareNewFamilyExport(const std::string& userDir, uint16_t familyId,
+                                       std::vector<RawIffChunk>& neighbourhood,
+                                       std::map<uint32_t, std::vector<RawIffChunk>>& characters,
+                                       PreparedExport& out, std::string& error);
+    // Return the previous bytes only for the family's verified automatic export.
+    static bool PrepareFamilyExportRemoval(const std::string& userDir, int16_t familyId,
+                                            const std::vector<uint8_t>& neighbourhood,
+                                            PreparedExport& out, std::string& error);
     /// Publish a fresh tutorial family and its saved house together.
     static bool ResetTutorial(const std::string& userDir, const std::string& tutorialPath, std::string& error);
     // Consume only explicit per-neighbourhood installer work. Preserve each
