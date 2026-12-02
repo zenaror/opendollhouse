@@ -20,6 +20,7 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
+#include "simantics/VMArchitecture.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "files/formats/iff/chunks/NBRS.h"
 
@@ -39,6 +40,7 @@ template<class T> T* NotNull(T* e, VMStackFrame* context) {
 VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPrimitiveOperand* args) {
 
     auto operand = static_cast<VMCreateObjectInstanceOperand*>(args);
+    const bool original = context->VM()->TS1;
     LotTilePos tpos = LotTilePos(LotTilePos::OUT_OF_WORLD);
     Direction dir;
     VMEntity* slotOwner = nullptr;
@@ -75,7 +77,9 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
             containerSlot = pos < 10 ? 0 : pos == 10 || pos == 12 ? 2 : pos == 11 || pos == 13 ? 3 : 4;
             if (!slotOwner || slotOwner->Dead || containerSlot >= slotOwner->TotalSlots()
                 || slotOwner->GetSlot(containerSlot) != nullptr) return VMPrimitiveExitCode::GOTO_FALSE;
-            dir = slotOwner->Direction();
+            // TS1 slot placement copies position, keeping the new object's
+            // default heading unless the operand explicitly supplies one.
+            dir = context->VM()->TS1 ? Direction::NORTH : slotOwner->Direction();
             break;
         }
         case VMCreateObjectPosition::InFrontOfStackObject:
@@ -101,8 +105,16 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
         }
         case VMCreateObjectPosition::NextToMeInDirectionOfLocal: {
             tpos = LotTilePos(context->Caller->Position());
-            auto udir = context->Locals.at(operand->LocalToUse);
+            int udir = context->Locals.at(operand->LocalToUse);
             dir = Direction::NORTH;
+            if (original) {
+                // DVD 44e197 treats the local as an offset from the caller.
+                // The new object faces back toward the caller (44e213).
+                const auto facingMask = unsigned(context->Caller->Direction());
+                unsigned facing = 0;
+                while (facing < 7 && !(facingMask & (1u << facing))) ++facing;
+                udir = int((unsigned(udir) + facing) & 7u);
+            }
             switch (udir) {
                 case 0:
                     dir = Direction::NORTH;
@@ -121,6 +133,7 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
                     tpos.x -= 16;
                     break;
             }
+            if (original) dir = Direction(1u << ((udir + 4) & 7));
             break;
         }
         default:
@@ -146,7 +159,20 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
         if (objs != nullptr) for (auto o : *objs) if (o->Object->OBJ->GUID == guid) return VMPrimitiveExitCode::GOTO_FALSE;
     }
 
-    const bool original=context->VM()->TS1;
+    if (original && (operand->Flags & 0x08) != 0) {
+        // DVD 44e55e rejects a resolved occupant before registering or
+        // initializing the new object.
+        auto& world = *context->VM()->Context;
+        const auto position = slotOwner ? slotOwner->Position() : tpos;
+        const auto* architecture = world.Architecture();
+        if (architecture && !world.IsOutOfBounds(position) &&
+            size_t(position.Level) <= world.SpatialTileHeads.size()) {
+            const auto tile = size_t(position.TileY()) * architecture->Width + position.TileX();
+            const auto& heads = world.SpatialTileHeads[position.Level-1];
+            if (tile < heads.size() && context->VM()->GetObjectById(heads[tile]))
+                return VMPrimitiveExitCode::GOTO_FALSE;
+        }
+    }
     auto mobj = context->VM()->Context->CreateObjectInstance(guid, tpos, dir,
         (!original && operand->PassObjectIds() && context->StackObject != nullptr) ? (context->StackObject->ObjectID) : (int16_t)0,
         (!original && operand->PassTemp0()) ? context->Thread->TempRegisters[0] : (!original && operand->PassObjectIds() ? context->Caller->ObjectID : (int16_t)0), false, false);

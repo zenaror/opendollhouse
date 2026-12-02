@@ -26,6 +26,9 @@ namespace Utils {
 
 class VMMemory {
 public:
+    /// Original44578b: resume an object's suspended Sleep with its remaining
+    /// manager delay. Preserves enable flags and the ordinary synchronous boundary.
+    static void WakeTS1Sleep(VMEntity* entity);
     /// Get a variable (16 bit). Throws VMSimanticsException for invalid/unimplemented scopes.
     static int16_t GetVariable(VMStackFrame* context, Scopes::VMVariableScope scope, int16_t data);
     /// TS1(sims): FreeSO GetTreeAd — check tree ad (type 0 min, 1 range, 2 personality) set by the check tree, or

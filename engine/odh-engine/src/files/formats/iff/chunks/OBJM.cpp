@@ -256,6 +256,7 @@ void OBJM::Read(IffFile* iff, st::Reader& stream)
     ObjectData.clear();
     RecordOrder.clear();
     ClassicGuestReplacements.clear();
+    ClassicAbsentPublicActors.clear();
     SourceSignature = FSO::Files::Hash::CalculateHash(stream.raw(stream.size()), static_cast<int32_t>(stream.size()));
     stream.seek(0);
     st::Reader& io = stream;

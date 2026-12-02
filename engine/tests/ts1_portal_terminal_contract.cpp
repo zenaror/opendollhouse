@@ -40,9 +40,10 @@ bool Near(float a,float b){return std::abs(a-b)<.00002f;}
 struct Probe:VMAvatar{
  using VMAvatar::VMAvatar;
  bool Reject=false;int Publications=0;Pos Proposed;
+ VMEntity* Blocker=nullptr;
  VMPlacementResult SetPosition(const Pos& p,DirectionT,VMContext*)override{
   ++Publications;Proposed=p;
-  if(Reject)return VMPlacementResult(VMPlacementError::CantIntersectOtherObjects);
+  if(Reject)return VMPlacementResult(VMPlacementError::CantIntersectOtherObjects,Blocker);
   Position(p);return VMPlacementResult(VMPlacementError::Success);
  }
 };
@@ -138,11 +139,23 @@ void Admission(){
   "old continuation must not invent analytical motion history");
  Check(unknown.Actor->StartTS1MotionRequest(unknown.Route.get(),TS1MotionKind::Route,{{24,24},{26,24},{26,8}})!=0
   &&!unknown.Actor->TS1AnimationController.MotionStepKnown,"new request must not invent missing old analytical history");
- Fixture fresh;fresh.Actor->TS1AnimationController.MotionStepKnown=false;
- fresh.Route->CurRoute->Position=Pos(72,24,1);fresh.Route->CurrentWaypoint=Pos(72,24,1);
- fresh.Step();
- Check(fresh.Actor->Publications==1&&fresh.Actor->TS1AnimationController.MotionStepKnown,
-  "an actual accepted ordinary movement must initialize previously unknown analytical history");
+ for (bool original : {true, false}) {
+  Fixture fresh;
+  auto& controller=fresh.Actor->TS1AnimationController;
+  controller.OriginalLifecycle=original;
+  controller.OriginalLocomotion=original;
+  controller.MotionStepKnown=false;
+  fresh.Route->CurRoute->Position=Pos(72,24,1);fresh.Route->CurrentWaypoint=Pos(72,24,1);
+  fresh.Step();
+  Check(fresh.Actor->Publications==1&&controller.MotionStepKnown,
+   "an actual movement through the doorway must initialize previously unknown analytical history");
+ }
+ Fixture legacySwim;
+ legacySwim.Actor->TS1AnimationController.OriginalLifecycle=false;
+ legacySwim.Actor->TS1AnimationController.OriginalLocomotion=false;
+ legacySwim.Actor->SetPersonData(VMPersonDataVariable::IsSwimming,1);
+ Check(legacySwim.Actor->PrepareTS1NoStopTerminal(26,24,-1)==0,
+  "legacy dry movement history cannot admit the original reverse swimming transition");
  Fixture noForeground;noForeground.Actor->ClearTS1MotionAnimation();
  Check(noForeground.Actor->PrepareTS1NoStopTerminal(26,24,-1)==2&&noForeground.Actor->TS1ModelMotion.Status==2,
   "foreground-less portal must become ready at current pose without fake extra step");
@@ -163,8 +176,10 @@ void ThresholdAdmission(){
    "unadmitted portal distance must not manufacture terminal stop history");
  }
 }
-void RealConsumer(){
+void RealConsumer(bool original){
  Fixture f;auto& a=*f.Actor;auto& c=a.TS1AnimationController;auto& m=a.TS1ModelMotion;
+ c.OriginalLifecycle=original;
+ c.OriginalLocomotion=original;
  const auto token=m.Token;const auto phase=f.Foreground->TS1Phase;const auto heading=a.RadianDirection();
  f.Step();
  Check(a.Publications==1&&a.Proposed.y==24,"real route no-stop must use normal placement and segment constraint");
@@ -180,6 +195,23 @@ void RealConsumer(){
  Check(a.StartTS1MotionRequest(f.Route.get(),TS1MotionKind::Route,{{24,24},{28,24},{28,8}})!=0&&c.MotionStepKnown&&Near(c.MotionStepY,.75264f),
   "next request must inherit known source direction rather than rounded pointer/Velocity reconstruction");
 }
+void FinalSegmentKeepsItsGait(){
+ Fixture f;auto& a=*f.Actor;auto& route=*f.Route;
+ a.TS1AnimationController.OriginalLifecycle=true;
+ a.TS1AnimationController.OriginalLocomotion=true;
+ a.SetValue(VMStackObjectVariable::WalkStyle,1);
+ a.SetTS1MotionModelState(3);
+ f.Foreground->TS1ScriptInterruptible=0;
+ Check(route.TS1MotionModelState()==3&&route.TS1GaitModelState()==9,
+  "a protected foreground should preserve stationary entry before admitting the walking gait");
+ route.StartWalkAnimation();
+ Check(a.TS1ModelMotion.ModelState==9&&a.CurrentAnimationState()->Anim==f.Walk,
+  "direct movement should use the walking asset despite the stored running preference");
+ a.CurrentAnimationState()->TS1ScriptInterruptible=-1;
+ Check(route.TS1GaitModelState()==9,"the final segment must retain the selected walking gait");
+ route.WalkTo->push_back({40,24});
+ Check(route.TS1GaitModelState()==10,"an intermediate segment permits the running preference");
+}
 void FullPathReadyPoll(){
  Fixture f;auto& a=*f.Actor;auto& m=a.TS1ModelMotion;
  m.Path={{24,24},{40,24},{40,40},{40,56}};m.PathCursor=1;m.Status=2;
@@ -188,6 +220,16 @@ void FullPathReadyPoll(){
   "ready poll must round model pose then constrain over all physical segments, excluding orientation tangent");
  Check(Near(a.TS1MotionX,30.3f)&&Near(a.TS1MotionY,24.1f),
   "script physical publication must not overwrite independent fractional model pose");
+
+ VMGameObject obstacle(&f.Object,nullptr);
+ a.Reject=true;a.Blocker=&obstacle;a.TS1MotionX=35.2f;
+ const auto accepted=a.Position();
+ VMPlacementResult rejected(VMPlacementError::Success);
+ Check(a.PollTS1MotionRequest(m.Token,&rejected)==0&&
+  rejected.Status==VMPlacementError::CantIntersectOtherObjects&&rejected.Object==&obstacle,
+  "ready poll must report the actual endpoint placement refusal to its owning route");
+ Check(a.Position()==accepted&&m.Status==2&&a.OwnsTS1MotionRequest(f.Route.get()),
+  "the reporting seam must leave the rejected placement unpublished and preserve the owning request");
 }
 void BeginPublishedHeading(){
  for(bool known:{false,true})for(int diagonal:{0,1}){
@@ -274,5 +316,164 @@ void CollisionAndOrdinaryWindow(){
  Check(b.TS1ModelMotion.StopDeadline!=0&&b.TS1ModelMotion.Status!=2,
   "ordinary OD9zero route must retain the common queued stop-window contract");
 }
+
+void StandReplansFromCurrentPosition() {
+ for (const auto origin : {Pos(16,24,1), Pos(15,24,1), Pos(24,24,2)}) {
+  Fixture f;
+  auto& route=*f.Route;
+  const auto path=route.WalkTo;
+  const auto goal=route.CurRoute;
+  route.State=VMRoutingFrameState::STAND_FUNC;
+  route.PreviousPosition=origin;
+  f.Actor->Thread->LastStackExitCode=VMPrimitiveExitCode::RETURN_TRUE;
+  Check(route.TickCore()==VMPrimitiveExitCode::CONTINUE && route.State==VMRoutingFrameState::INITIAL,
+   "completed standing must return to the route planner");
+  Check(route.WalkTo==(origin==Pos(16,24,1) ? path : nullptr),
+   "standing must drop the precomputed path only beyond eight subtiles or across floors");
+  Check(route.RoomRouteInvalid==(origin.Level!=f.Actor->Position().Level) && route.CurRoute==goal,
+   "a floor change requires room planning while a fixed destination retains its goal");
+ }
 }
-int main(){try{VM::UseWorld(false);Admission();ThresholdAdmission();RealConsumer();FullPathReadyPoll();BeginPublishedHeading();SharedBodyConsumer();CollisionAndOrdinaryWindow();std::cout<<"PASS portal terminal controls: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+
+void PassageWaitPreservesIncomingInteraction() {
+    enum class PassageCase { Waiting, MissingAnimation, NotifiedBlockedByClip, NotifiedCanExit, Expired };
+    for (const auto scenario : {PassageCase::Waiting, PassageCase::MissingAnimation, PassageCase::NotifiedBlockedByClip,
+                                PassageCase::NotifiedCanExit, PassageCase::Expired}) {
+        Fixture f;
+        f.Machine.GlobalState.assign(38, 0);
+        auto& actor = *f.Actor;
+        auto& thread = *actor.Thread;
+        auto& route = *f.Route;
+        actor.SetTS1MotionModelState(9);
+        f.Foreground->TS1ScriptInterruptible = scenario == PassageCase::NotifiedCanExit;
+        Check(actor.CurrentAnimationState() == f.Foreground.get(), "passage fixture owns the foreground clip");
+        actor.SetPersonData(VMPersonDataVariable::Priority, 0);
+
+        Probe blocker(&f.Object);
+        blocker.Thread = std::make_unique<VMThread>(&f.Context, &blocker, 16);
+        VMGameObject destination(&f.Object, nullptr);
+
+        auto wait = new IFF::Chunks::BHAV();
+        wait->ChunkID = 8276;
+        wait->ChunkProcessed = true;
+        wait->Instructions.resize(1);
+        wait->Instructions.front().TruePointer = 254;
+        f.Iff.AddChunk(wait);
+        wait->ChunkLabel = scenario == PassageCase::MissingAnimation ?
+            "Interaction - Pet" : "route waiting animation";
+        f.Resource.TreeByName.try_emplace(wait->ChunkLabel, wait);
+        actor.GenerateTreeByName(&f.Context);
+
+        auto moveAside = std::make_shared<VMQueuedAction>();
+        moveAside->UID = 5;
+        moveAside->Callee = &destination;
+        moveAside->Mode = VMQueueMode::Normal;
+        moveAside->InteractionNumber = route.SHOO_INTERACTION;
+        blocker.Thread->Queue.push_back(moveAside);
+
+        auto response = std::make_shared<VMQueuedAction>();
+        response->Priority = 2;
+        if (scenario != PassageCase::Waiting && scenario != PassageCase::MissingAnimation)
+            thread.Queue.push_back(response);
+        route.PassageWait = VMRoutingFrame::TS1PassageWait{&blocker, &destination,
+            f.Context.Clock->Ticks, moveAside->UID, actor.Position()};
+        const int remainingRetries = 2;
+        route.Retries = remainingRetries;
+        if (scenario == PassageCase::Expired) f.Context.Clock->Ticks += 100;
+
+        VMPrimitiveExitCode result;
+        try {
+            result = route.Tick();
+        } catch (...) {
+            route.PassageWait.reset();
+            throw;
+        }
+        const bool hasWait = route.HasTS1PassageWait();
+        // The blocker and destination belong to this case, not to Fixture.
+        route.PassageWait.reset();
+        if (scenario == PassageCase::Waiting) {
+            Check(result == VMPrimitiveExitCode::CONTINUE && hasWait &&
+                  blocker.Thread->Queue.size() == 1 && thread.Stack.size() == 2 &&
+                  thread.Stack.back()->Routine->ID == 8276,
+                  "unnotified passage should still push the authored wait");
+            continue;
+        }
+        if (scenario == PassageCase::MissingAnimation) {
+            Check(result == VMPrimitiveExitCode::CONTINUE && !hasWait &&
+                  route.State == VMRoutingFrameState::FAILED && thread.Stack.size() == 1,
+                  "missing waiting animation exits the stalled route without running the reused ID");
+            continue;
+        }
+        Check(thread.Queue.size() == 1 && thread.Queue.front() == response,
+              "passage wait lost the incoming interaction");
+        if (scenario == PassageCase::Expired) {
+            Check(result == VMPrimitiveExitCode::CONTINUE && !hasWait && blocker.Thread->Queue.empty(),
+                  "the foreground gate must not hold a request past its deadline");
+            Check(route.State == VMRoutingFrameState::INITIAL && route.RoomRouteInvalid &&
+                  !route.CurRoute && route.Retries == remainingRetries,
+                  "an expired stationary request must replan with its remaining retries");
+        } else if (scenario == PassageCase::NotifiedCanExit) {
+            Check(result == VMPrimitiveExitCode::CONTINUE && route.State == VMRoutingFrameState::FAILED &&
+                  !hasWait && blocker.Thread->Queue.empty() && thread.Stack.size() == 1,
+                  "interruptible passage wait must release the old request without pushing another wait");
+        } else {
+            Check(result == VMPrimitiveExitCode::CONTINUE_NEXT_TICK && hasWait &&
+                  blocker.Thread->Queue.size() == 1 && thread.Stack.size() == 1,
+                  "an uninterruptible foreground must wait without spinning or losing either request");
+        }
+    }
+}
+
+void CancellationWaitsForProtectedRouteTurn() {
+    Fixture f;
+    f.Machine.GlobalState.assign(38, 0);
+    auto& actor = *f.Actor;
+    auto& thread = *actor.Thread;
+    auto& route = *f.Route;
+    auto pending = std::make_shared<VMQueuedAction>();
+    pending->Priority = int16_t(VMQueuePriority::UserDriven);
+    pending->Callee = &actor;
+    thread.Queue.push_back(pending);
+    actor.SetPersonData(VMPersonDataVariable::Priority, 0);
+    actor.SetFlag(VMEntityFlags::InteractionCanceled, true);
+    f.Foreground->TS1ScriptInterruptible = 0;
+    actor.SetTS1MotionModelState(4);
+    route.State = VMRoutingFrameState::BEGIN_TURN;
+
+    Check(route.Tick() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+          actor.OwnsTS1MotionRequest(&route) && !actor.TS1ModelMotion.StopRequested &&
+          route.State == VMRoutingFrameState::BEGIN_TURN && thread.Queue.front() == pending,
+          "the queued cancellation must wait through an authored route turn");
+
+    actor.SetFlag(VMEntityFlags::InteractionCanceled, false);
+    route.State = VMRoutingFrameState::WALKING;
+    actor.SetTS1MotionModelState(9);
+    f.Foreground->TS1ScriptInterruptible = 2;
+    Check(route.Tick() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+          actor.OwnsTS1MotionRequest(&route) && actor.TS1ModelMotion.StopRequested,
+          "an eligible pending action requests a stop even without a cancellation flag");
+    Check(actor.TryTS1StopMotion(), "the walking model must acknowledge its requested stop");
+    Check(route.Tick() == VMPrimitiveExitCode::CONTINUE &&
+          !actor.OwnsTS1MotionRequest(&route) && route.State == VMRoutingFrameState::FAILED &&
+          thread.Queue.front() == pending,
+          "the route must retire only after the walking model acknowledges the stop");
+
+    Fixture invalidated;
+    invalidated.Machine.GlobalState.assign(38, 0);
+    auto& walker = *invalidated.Actor;
+    auto& invalidRoute = *invalidated.Route;
+    auto next = std::make_shared<VMQueuedAction>();
+    next->Priority = int16_t(VMQueuePriority::UserDriven);
+    next->Callee = &walker;
+    walker.Thread->Queue.push_back(next);
+    walker.SetPersonData(VMPersonDataVariable::Priority, 0);
+    walker.SetFlag(VMEntityFlags::InteractionCanceled, true);
+    invalidated.Foreground->TS1ScriptInterruptible = 2;
+    invalidRoute.RoomRouteInvalid = true;
+    Check(invalidRoute.Tick() == VMPrimitiveExitCode::CONTINUE &&
+          !walker.OwnsTS1MotionRequest(&invalidRoute) && !walker.TS1ModelMotion.StopRequested,
+          "an invalidated room path must not wait for movement that can no longer advance");
+}
+
+}
+int main(){try{VM::UseWorld(false);Admission();ThresholdAdmission();RealConsumer(true);RealConsumer(false);FinalSegmentKeepsItsGait();FullPathReadyPoll();BeginPublishedHeading();SharedBodyConsumer();CollisionAndOrdinaryWindow();StandReplansFromCurrentPosition();PassageWaitPreservesIncomingInteraction();CancellationWaitsForProtectedRouteTurn();std::cout<<"PASS portal terminal controls: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

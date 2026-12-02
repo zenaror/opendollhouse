@@ -544,7 +544,7 @@ void HITVM::KillOwned()
     for (auto& t : Threads)
     {
         if (!t->EverHadOwners) continue;
-        t->Owners.clear(); // the next Tick kills them (EverHadOwners && no owners)
+        t->ClearOwners();
         if (auto tv = std::dynamic_pointer_cast<HITTVOn>(t)) tv->Kill();
         else if (auto th = std::dynamic_pointer_cast<HITThread>(t)) th->Kill();
     }

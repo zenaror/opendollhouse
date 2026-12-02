@@ -3,23 +3,75 @@
 #include "simantics/VMContext.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/entities/VMAvatar.h"
+#include "files/HIT/Hot.h"
+#include "hit/HITThread.h"
 #include "world/World.h"
 #include <cmath>
 #include <cstdio>
 
 namespace {
-class SilentSound final : public FSO::HIT::HITSound {
+class SilentSound final : public FSO::HIT::HITThread {
 public:
-    bool Tick() override { return true; }
+    bool Tick() override { UpdateTS1SourceControls(); return true; }
     void Pause() override {}
     void Resume() override {}
     void Dispose() override {}
 };
+
+bool CheckOriginalControls() {
+    using namespace FSO::Files::HIT;
+    const std::string source =
+        "[EventMappingEquate]\nkSplStereo=10001\nkSplNormal=20\n"
+        "[Track]\n280=0,radio,900,1,1,2,kSplStereo,@loop,0\n"
+        "1346=0,fountain,1024,2,1,1,kSplNormal,@loop,1345\n";
+    const std::vector<uint8_t> bytes(source.begin(), source.end());
+    Hot bank(bytes);
+    bank.Load(bytes);
+    auto& radio = bank.Tracks.at(280);
+    auto& fountain = bank.Tracks.at(1346);
+    if (radio.SoundPressure != 10001 || fountain.SoundPressure != 20) return false;
+
+    SilentSound sound;
+    sound.AddOwner(1);
+    sound.ActiveTrack = &fountain;
+    sound.SetTS1SoundPosition(1, {259, 370, 800, 600, 2, false});
+    sound.Tick();
+    if (sound.Volume != 744.f / 1024 || std::abs(sound.Pan + .2020f) > .001f) return false;
+    sound.VolumeSet = false;
+    sound.SetVolume(.25f, sound.Pan);
+    if (sound.Volume != .25f || sound.PreviousVolume != 744.f / 1024) return false;
+    sound.SetTS1SoundPosition(1, {259, 370, 800, 600, 2, true});
+    sound.Tick();
+    if (sound.Volume != 744.f / 1024) return false;
+
+    sound.SetTS1SoundPosition(1, {655, 370, 800, 600, 2, true});
+    sound.Tick();
+    if (sound.Volume != 435.f / 1024 || std::abs(sound.Pan - .3477f) > .001f) return false;
+
+    sound.ActiveTrack = &radio;
+    sound.SetTS1SoundPosition(1, {-440, 370, 800, 600, 3, true});
+    sound.Tick();
+    if (sound.Volume != 480.f / 1024) return false;
+
+    sound.ActiveTrack = &fountain;
+    sound.SetTS1SoundPosition(1, {0, 370, 800, 600, 3, false});
+    sound.AddOwner(2);
+    sound.SetTS1SoundPosition(2, {640, 370, 800, 600, 3, false});
+    sound.Tick();
+    if (sound.Volume != 1.f || std::abs(sound.Pan + .0450f) > .001f) return false;
+    sound.RemoveOwner(1);
+    sound.Tick();
+    return sound.Volume == 1.f && std::abs(sound.Pan - .332f) < .001f;
+}
 }
 
 int main() {
     using namespace FSO::LotView;
     using namespace FSO::SimAntics;
+    if (!CheckOriginalControls()) {
+        std::fprintf(stderr, "original source gain, pan, or owner aggregation differs\n");
+        return 1;
+    }
     VM::UseWorld(true);
     FSO::Files::Formats::IFF::Chunks::OBJD definition;
     definition.GUID = 0x12345678;

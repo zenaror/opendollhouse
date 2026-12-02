@@ -46,14 +46,14 @@ saved games before updating a test build.
 
 ## Contributing
 
-The engine code is in `engine/odh-engine/`; platform adapters are in
+The shared C++ engine is in `engine/odh-engine/`. Platform adapters are in
 `engine/platform/`. To build the project or contribute with an AI agent,
 see the [contributor guides](docs/ai_agents/README.md).
 Playing a prepared package does not require a compiler or .NET.
 
 ## Credits and license
 
-The project uses a Sims3DS codebase and references Simitone, FreeSims and FreeSO.
+The engine incorporates code from Sims3DS and draws on Simitone, FreeSims and FreeSO as references.
 We preserve their authors' credits and licenses. Authorized original
 contributions use [MPL-2.0](LICENSE); other components retain their own terms.
 See [credits](docs/references.md) and [license notices](NOTICE.md).

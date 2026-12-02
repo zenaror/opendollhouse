@@ -12,10 +12,12 @@
 #include "simantics/utils/VMWorldActivator.h"
 #include "simantics/primitives/VMSleep.h"
 #include "simantics/primitives/VMRemoveObjectInstance.h"
+#include "simantics/primitives/VMCreateObjectInstance.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/BHAV.h"
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
@@ -118,6 +120,57 @@ static void singleAndNestedCreation() {
         f.Context.RandomSeed==2957835478u,"fresh lifecycle advanced time or selected the wrong RNG stream");
 }
 
+
+static void occupiedDestinationDoesNotStartCreation() {
+    using namespace FSO::SimAntics::Primitives;
+    Fixture f;
+    f.define(0xf02000a0);
+    f.define(0xf02000a1,101);
+    auto* caller=f.create(0xf02000a0)->BaseObject();
+    caller->Position(LotTilePos(24,24,1));
+    f.Context.SpatialTileHeads[0].assign(64,0);
+    f.Context.SpatialTileHeads[0][9]=caller->ObjectID;
+    f.Init=[&](VMStackFrame* child) {
+        child->Caller->SetValue(Model::VMStackObjectVariable::AllowedHeightFlags,1);
+        child->Caller->SetValue(Model::VMStackObjectVariable::PlacementFlags,
+                                int16_t(VMPlacementFlags::OnTerrain));
+        f.Context.NextRandom(97);
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    };
+    VMStackFrame frame;
+    frame.Thread=caller->Thread.get();
+    frame.Caller=frame.Callee=frame.StackObject=caller;
+    VMCreateObjectInstance primitive;
+    VMCreateObjectInstanceOperand operand;
+    operand.GUID=0xf02000a1;
+    operand.Position=VMCreateObjectPosition::OnTopOfMe;
+    operand.Flags=0x08;
+    const auto count=f.Machine.Entities.size();
+    const auto seed=f.Context.RandomSeed;
+    need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_FALSE &&
+         f.Machine.Entities.size()==count && frame.StackObject==caller &&
+         f.InitCount==1 && f.MainCount==1 && f.Context.RandomSeed==seed,
+         "occupied source tile rejects the create request before Init or Main");
+    // Superstar uses a local direction two notches clockwise from the caller.
+    caller->Direction(Direction::EAST);
+    frame.Locals={2};
+    operand.Position=VMCreateObjectPosition::NextToMeInDirectionOfLocal;
+    f.Context.SpatialTileHeads[0][17]=caller->ObjectID;
+    need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_FALSE &&
+         f.InitCount==1 && frame.StackObject==caller,
+         "occupied tile to the caller's right uses the caller's heading");
+    f.Context.SpatialTileHeads[0][17]=0;
+    f.Context.SpatialTileHeads[0][10]=caller->ObjectID;
+    need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
+         frame.StackObject->Position()==LotTilePos(24,40,1) &&
+         frame.StackObject->Direction()==Direction::NORTH && f.InitCount==2,
+         "relative creation checks only the intended tile and faces its author");
+    operand.Position=VMCreateObjectPosition::OutOfWorld;
+    need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
+         frame.StackObject!=caller && f.InitCount==3 && f.MainCount==3,
+         "the empty tile flag still permits explicit off-world creation");
+}
+
 static void groupPhases() {
     Fixture f;f.define(0xf0200010,100,7,-1);f.define(0xf0200011,101,7,0);f.define(0xf0200012,102,7,1);
     f.Init=[&](VMStackFrame* frame) {
@@ -130,6 +183,59 @@ static void groupPhases() {
     auto first=group->Objects[0]->ObjectID,second=group->Objects[1]->ObjectID;
     need(f.Order==std::vector<int>({first*10,first*10+1,second*10,second*10+1}),
         "group did not run each part Init then initial Main in part order");
+}
+
+static void exhaustedObjectIDsRejectBirthAtomically() {
+    using namespace FSO::SimAntics::Primitives;
+    constexpr uint32_t single = 0xf02000b0, master = 0xf02000b1;
+    constexpr uint32_t first = 0xf02000b2, second = 0xf02000b3;
+    constexpr auto maxID = std::numeric_limits<int16_t>::max();
+    Fixture f;
+    f.define(single);
+    f.define(master, 101, 9, -1);
+    f.define(first, 102, 9, 0);
+    f.define(second, 103, 9, 1);
+    auto* caller = f.create(single)->BaseObject();
+    for (int id = 2; id < maxID; ++id)
+        f.Machine.ReservedObjectIDs.insert(int16_t(id));
+    auto* highest = f.create(single)->BaseObject();
+    need(caller->ObjectID == 1 && highest->ObjectID == maxID, "could not use the last positive ID");
+
+    VMStackFrame frame;
+    frame.Thread = caller->Thread.get();
+    frame.Caller = frame.Callee = frame.StackObject = caller;
+    VMCreateObjectInstance primitive;
+    VMCreateObjectInstanceOperand operand;
+    operand.GUID = single;
+    operand.Position = VMCreateObjectPosition::OutOfWorld;
+    need(primitive.Execute(&frame, &operand) == VMPrimitiveExitCode::GOTO_FALSE &&
+        f.Machine.GetObjectById(0) == nullptr && f.Machine.Entities.size() == 2 &&
+        frame.StackObject == caller && f.InitCount == 2 && f.MainCount == 2,
+        "no free positive ID must take the authored false branch without a birth");
+
+    f.Machine.ReservedObjectIDs.erase(2);
+    operand.GUID = master;
+    need(primitive.Execute(&frame, &operand) == VMPrimitiveExitCode::GOTO_FALSE &&
+        f.Machine.GetObjectById(2) == nullptr && f.Machine.Entities.size() == 2 &&
+        f.InitCount == 2 && f.MainCount == 2,
+        "one free ID must not register only part of a two-member birth");
+    f.Machine.PendingIDsByGUID[first] = 3;
+    need(primitive.Execute(&frame, &operand) == VMPrimitiveExitCode::GOTO_TRUE,
+        "all group members should fit when one has its own saved reservation");
+    const auto* saved = f.Machine.GetObjectById(3);
+    const auto* ordinary = f.Machine.GetObjectById(2);
+    need(saved && saved->Object->OBJ->GUID == first &&
+        ordinary && ordinary->Object->OBJ->GUID == second &&
+        f.Machine.ReservedObjectIDs.count(3) == 0 &&
+        f.Machine.PendingIDsByGUID.count(first) == 0 &&
+        f.InitCount == 4 && f.MainCount == 4,
+        "an exact saved reservation and a released lower slot must both be usable");
+
+    highest->Delete(true, &f.Context);
+    operand.GUID = single;
+    need(primitive.Execute(&frame, &operand) == VMPrimitiveExitCode::GOTO_TRUE &&
+        frame.StackObject->ObjectID == maxID && f.Machine.GetObjectById(maxID) == frame.StackObject,
+        "deleting a live object must make its positive ID available after exhaustion");
 }
 
 static void blockingInitRestoresMain() {
@@ -608,11 +714,82 @@ static void legacyAndRestoreBoundaries() {
     need(preview&&preview->BaseObject()->GhostImage&&f.MainCount==0,"ghost preview acquired an initial Main tick");
 }
 
+static void checkCallsKeepTheirExecutionScope() {
+    Fixture f;
+    f.define(0xf0200060, 100);
+    f.define(0xf0200061, 101);
+    auto* child = f.Iff.Get<BHAV>(4096);
+    auto* parent = f.Iff.Get<BHAV>(4097);
+    child->Locals = 1;
+    auto* caller = f.create(0xf0200060)->BaseObject();
+    auto* target = f.create(0xf0200061)->BaseObject();
+    auto frame = [&](VMEntity* actor, BHAV* routine) {
+        auto check = std::make_shared<VMStackFrame>();
+        check->Caller = check->Callee = check->StackObject = actor;
+        check->CodeOwner = actor->Object;
+        check->Routine = f.Machine.Assemble(routine);
+        check->Args.assign(4, 0);
+        return check;
+    };
+    auto& live = *target->Thread;
+    live.TempRegisters[0] = 27;
+    live.TempXL[0] = 66000;
+    const auto parked = live.Stack;
+    for (const bool empty : {false, true}) {
+        if (empty) live.DropFrames();
+        const auto expectedStack = empty ? decltype(parked){} : parked;
+        for (const auto result : {VMPrimitiveExitCode::GOTO_TRUE, VMPrimitiveExitCode::GOTO_FALSE,
+                                  VMPrimitiveExitCode::CONTINUE_NEXT_TICK, VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK,
+                                  VMPrimitiveExitCode::CONTINUE}) {
+            int calls = 0;
+            f.Init = [&](VMStackFrame* running) {
+                ++calls;
+                running->Thread->TempRegisters[0] = 99;
+                running->Thread->TempXL[0] = 88000;
+                // A second entry makes the unbounded yield regression fail quickly.
+                if (result == VMPrimitiveExitCode::CONTINUE_NEXT_TICK && calls > 1)
+                    return VMPrimitiveExitCode::GOTO_TRUE;
+                if (result == VMPrimitiveExitCode::CONTINUE && calls > VMThread::MAX_CHECK_LOOP_COUNT)
+                    return VMPrimitiveExitCode::GOTO_TRUE;
+                return result;
+            };
+            f.Main = [&](VMStackFrame* running) {
+                const bool accepted = live.RunInMyStack(child, target->Object, running->Thread->TempRegisters.data(), target);
+                return accepted ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE;
+            };
+            const auto outcome = VMThread::EvaluateCheck(&f.Context, caller, frame(caller, parent));
+            const bool accepted = result == VMPrimitiveExitCode::GOTO_TRUE;
+            need(outcome == (accepted ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "named check failed to honor return, suspension, or loop bound");
+            const auto expectedCalls = result == VMPrimitiveExitCode::CONTINUE ? VMThread::MAX_CHECK_LOOP_COUNT : 1;
+            need(calls == expectedCalls, "named check did not stop at its invocation boundary");
+            need(live.TempRegisters[0] == 27 && live.TempXL[0] == 66000 && live.Stack == expectedStack && !live.IsCheck,
+                 "menu check changed the target's parked frame or registers");
+        }
+    }
+    std::vector<int16_t> seen;
+    f.Init = [&](VMStackFrame* running) {
+        seen.push_back(running->Locals.at(0));
+        running->Locals[0] = 4321;
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    };
+    f.Main = [&](VMStackFrame*) {
+        for (int i = 0; i < 2; ++i)
+            need(VMThread::EvaluateCheck(&f.Context, caller, frame(caller, child)) == VMPrimitiveExitCode::RETURN_TRUE,
+                 "nested validation did not return");
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    };
+    for (int i = 0; i < 2; ++i)
+        need(VMThread::EvaluateCheck(&f.Context, caller, frame(caller, parent)) == VMPrimitiveExitCode::RETURN_TRUE,
+             "outer menu check did not return");
+    need(seen == std::vector<int16_t>({0, 4321, 0, 4321}), "nested check storage was lost or leaked into a later menu");
+}
+
 int main(){try{
     VM::UseWorld(false);
-    for(auto run:{singleAndNestedCreation,groupPhases,blockingInitRestoresMain,creationInOwnerDispatch,
+    for(auto run:{singleAndNestedCreation,occupiedDestinationDoesNotStartCreation,groupPhases,exhaustedObjectIDsRejectBirthAtomically,blockingInitRestoresMain,creationInOwnerDispatch,
                  groupMutationAndSelfDeletion,realNestedSubroutines,realRemovalDuringInit,
-                 realRemovalDuringInitialMain,nestedInitializerOverridesOwnerMode,sameMachineLoad,loadArgumentBank,loadRemovalAndLiveQueueMutation,restoredLoadPhaseOrder,freshIndependentPublication,downtownArrivalLoad,downtownStaffLoad,legacyAndRestoreBoundaries}){
+                 realRemovalDuringInitialMain,nestedInitializerOverridesOwnerMode,sameMachineLoad,loadArgumentBank,loadRemovalAndLiveQueueMutation,restoredLoadPhaseOrder,freshIndependentPublication,downtownArrivalLoad,downtownStaffLoad,legacyAndRestoreBoundaries,checkCallsKeepTheirExecutionScope}){
         run();need(VM::ReleaseAssembled(),"fixture leaked its VM into routine cache cleanup");
     }
     std::printf("PASS %d TS1 fresh-object lifecycle checks\n",checks);return 0;

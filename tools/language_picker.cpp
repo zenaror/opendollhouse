@@ -19,7 +19,12 @@ odh::RasterFrame LanguagePicker::draw(int width,int height,bool ascii,bool text,
     if(!text)return frame;
     TextOverlayStyle style;style.x=24;style.width=width-48;style.height=24;style.font_size_px=16;style.padding=4;
     style.foreground={245,245,245,255};style.background={22,25,32,255};style.y=18;
-    if(instructions.empty())instructions="Choose game language - Tab: next, Shift+Tab: previous, Enter or click: confirm, Esc: cancel";
+    const bool portuguese=language()==14;
+    if(instructions.empty()) {
+        instructions=portuguese ?
+            "Idioma do jogo. Use as setas, Enter ou clique para confirmar e Esc para cancelar." :
+            "Choose game language - Tab: next, Shift+Tab: previous, Enter or click: confirm, Esc: cancel";
+    }
     draw_text_overlay(frame,instructions,language(),style);
     for(int index=0;index<20;++index){
         style.y=56+index*25;
@@ -27,7 +32,13 @@ odh::RasterFrame LanguagePicker::draw(int width,int height,bool ascii,bool text,
             (ascii?game_languages[index].ascii_name:game_languages[index].name),language(),style);
     }
     style.y=height-32;
-    draw_text_overlay(frame,notice.empty()?"Missing translations use English. Player names are unchanged.":notice,language(),style);
+    if(notice.empty()) {
+        notice=portuguese ?
+            (ascii ? "Textos sem traducao nos arquivos aparecem em ingles. Os nomes sao preservados."
+                   : "Textos sem tradução nos arquivos aparecem em inglês. Os nomes são preservados.") :
+            "Missing translations use English. Player names are unchanged.";
+    }
+    draw_text_overlay(frame,notice,language(),style);
     return frame;
 }
 }

@@ -68,12 +68,14 @@ struct Fixture {
 void Admission() {
     Fixture f;auto& state=f.Actor->TS1AnimationController;
     state.ScriptActive=0;state.EventsRun=9;state.Events={123,456};f.Foreground->EndReached=true;
+    state.MotionCode=20;
     check(f.Execute()==VMPrimitiveExitCode::CONTINUE_NEXT_TICK,"new foreground admission waits on newly started clip");
     auto started=f.Actor->CurrentAnimationState();
     check(started&&started!=f.Foreground.get()&&started->Anim==f.A&&!started->EndReached,
         "inactive script starts anew even when foreground resource pointer already matches");
     check(state.ScriptActive==1&&state.EventsRun==0&&state.Events.empty()&&state.ModelState==0,
         "new script admission resets expected counter and shared FIFO exactly once");
+    check(state.MotionCode==-1,"a new script clip cannot keep the previous gait selector");
     check(f.Actor->TS1BackgroundAnimationState==f.Background&&f.Actor->CarryAnimationState==f.Carry,
         "ordinary foreground admission preserves background and carry");
     state.Events={0};
@@ -139,12 +141,15 @@ void TerminalAndReset() {
         "null foreground completes after expected events are exhausted");
     for(unsigned mode:{0u,1u,2u,3u}) {
         state.ScriptActive=1;state.ModelState=0;state.EventsRun=7;state.Events={0,123456};
+        state.MotionCode=20;
         f.Actor->Animations={f.Foreground};f.Actor->TS1BackgroundAnimationState=f.Background;
         f.Actor->CarryAnimationState=f.Carry;
         check(f.Execute(mode,0)==VMPrimitiveExitCode::GOTO_TRUE,
             "zero-ID reset is immediate in every channel mode");
         check(state.ScriptActive==1&&state.EventsRun==7&&state.Events==std::vector<int32_t>({0,123456}),
             "zero-ID reset preserves model admission, expected-event counter and shared FIFO");
+        check(state.MotionCode==((mode==0 || mode==3) ? -1 : 20),
+            "only a foreground reset clears the gait selector");
     }
     state.ScriptActive=1;state.ModelState=0;state.EventsRun=0;state.Events.clear();state.CarrySuppressed=1;
     f.Actor->Animations={f.Foreground};f.Foreground->EndReached=true;
@@ -189,6 +194,37 @@ void FallbackAndPromotion() {
         "legacy background is reset by authored command without promotion or event replay");
     check(f.Execute()==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&state.OriginalLifecycle&&state.ScriptActive==1,
         "complete channel quiescence permits new source admission without guessed event history");
+}
+void MissingOptionalClip() {
+    Fixture f;
+    check(f.Execute(1,99,0,128)==VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Actor->TS1RawAnimationClock && f.Actor->TS1BackgroundAnimationState==f.Background,
+          "missing background clip returns immediately, updates the clock and keeps the current background");
+    check(f.Execute(2,99)==VMPrimitiveExitCode::GOTO_TRUE &&
+          !f.Actor->TS1RawAnimationClock && f.Actor->CarryAnimationState==f.Carry,
+          "missing custom carry clip returns immediately and keeps the current carry pose");
+    f.Actor->CarryAnimationState.reset();
+    check(f.Execute(2,99)==VMPrimitiveExitCode::GOTO_TRUE && !f.Actor->CarryAnimationState,
+          "missing custom carry clip returns immediately on an empty channel");
+}
+void AnimationBankLanguage() {
+    using IFF::Chunks::STR;
+    using IFF::Chunks::STRLangCode;
+    Fixture f;
+    auto* table = f.Resource.Get<STR>(129);
+    const auto language = STRLangCode::Portuguese;
+    table->InitLanguageSet(language);
+    table->SetString(1,"fixture-script-b",language);
+    struct RestoreLanguage {
+        STRLangCode Previous;
+        ~RestoreLanguage() { STR::DefaultLangCode = Previous; }
+    } restore{STR::DefaultLangCode};
+    STR::DefaultLangCode = language;
+    check(f.Execute(1)==VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Actor->TS1BackgroundAnimationState->Anim==f.A,
+          "TS1 uses the base animation key in a translated game");
+    check(table->GetString(1)=="fixture-script-b",
+          "ordinary string lookups still use the selected language");
 }
 void InterruptibleAndPosture() {
     Fixture f;auto& state=f.Actor->TS1AnimationController;
@@ -266,6 +302,24 @@ void LegacyStillInFlight() {
         "legacy interrupt preserves the model event bank and pending action");
 }
 void LegacyTerminalEvents() {
+    // The model bank restored from a DVD pose has an explicit origin even
+    // while the loaded clip remains in the legacy adapter.
+    {
+        Fixture classic;
+        auto& state = classic.Actor->TS1AnimationController;
+        state.OriginalLifecycle = false;
+        state.ClassicPoseEventsPending = true;
+        state.Events = {1, 101, 0};
+        check(classic.Execute(0, 1, 1) == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+              state.Events == std::vector<int32_t>({101, 0}) && classic.Frame.Args[0] == 55,
+              "out-of-order pose event must wait before the next callback");
+        check(classic.Execute(0, 1, 1) == VMPrimitiveExitCode::GOTO_FALSE && classic.Frame.Args[0] == 101 &&
+              classic.Foreground->EventsRun == 0 && state.ClassicPoseEventsPending,
+              "pose auxiliary event must not consume a sequential index");
+        check(classic.Execute(0, 1, 1) == VMPrimitiveExitCode::GOTO_FALSE && classic.Frame.Args[0] == 0 &&
+              classic.Foreground->EventsRun == 1 && !state.ClassicPoseEventsPending && state.Events.empty(),
+              "the last restored pose event must clear the pending state");
+    }
     Fixture f;
     f.Actor->TS1AnimationController.OriginalLifecycle = false;
     f.Foreground->EndReached = true;
@@ -292,6 +346,6 @@ void LegacyTerminalEvents() {
 }
 int main(){try{
     const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
-    VM::UseWorld(false);Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
+    VM::UseWorld(false);Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
     std::printf("PASS %d TS1 script animation controls\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

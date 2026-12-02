@@ -81,5 +81,13 @@ inline void Copy(const odh::RasterFrame& f,Canvas& c,const Rect& region){
     }
 }
 inline odh::BitmapImage Bitmap(const Canvas& c){auto f=Raster(c);return {f.width,f.height,32,true,std::move(f.pixels),0};}
+inline void CaptureRegion(const Canvas& source, Canvas& captured, const Rect& region) {
+    const auto r = Clip(source, region);
+    if (captured.Width != r.W || captured.Height != r.H) captured.Resize(r.W, r.H);
+    for (int row = 0; row < r.H; ++row) {
+        const auto* pixels = source.Px.data() + size_t(r.Y + row) * source.Width + r.X;
+        std::copy_n(pixels, r.W, captured.Px.data() + size_t(row) * r.W);
+    }
+}
 }}
 #endif

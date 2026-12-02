@@ -40,7 +40,7 @@ float HITTVOn::CurrentVolume() const
 bool HITTVOn::Tick()
 {
     if (Dead) return false;
-    if (EverHadOwners && Owners.size() == 0)
+    if (EverHadOwners && !HasOwners())
     {
         Kill();
         return false;
@@ -49,6 +49,7 @@ bool HITTVOn::Tick()
     auto mixer = VM != nullptr ? VM->Mixer : nullptr;
     if (Paused) return true;
 
+    UpdateTS1SourceControls();
     if (Instance != 0 && mixer != nullptr && FadeOut <= 0)
     {
         mixer->SetVolumePan(Instance, CurrentVolume(), (!IsMusic || EverHadOwners) ? Pan : 0.0f);
@@ -100,6 +101,7 @@ HITTVOn::HITTVOn(uint32_t TrackID, HITVM* vm)
         LoadStation(CleanPath(it->second.Path));
     }
     auto trk = content->GetTrack(TrackID);
+    ActiveTrack = trk;
     if (trk != nullptr && trk->Volume > 0) TrackVolume = std::min(1.0f, trk->Volume / 1024.0f);
 }
 
@@ -194,6 +196,8 @@ bool HITTVOn::PlayNext()
 
     NowPlaying = sound;
     if (VM->EventLog) VM->EventLog(Name, std::string(IsMusic ? "music " : "tv ") + sound);
+    const auto curve = HasTS1SourcePosition()
+        ? simaudio::AudioMixer::GainCurve::Hit : simaudio::AudioMixer::GainCurve::Linear;
 
     if (IsMusic)
     {
@@ -207,7 +211,7 @@ bool HITTVOn::PlayNext()
         }
         else stream = simaudio::Mp3Stream::Open(sound);
         if (stream == nullptr) return false;
-        Instance = mixer->PlayStream(std::move(stream), CurrentVolume(), EverHadOwners ? Pan : 0.0f, loop, (int)VolGroup);
+        Instance = mixer->PlayStream(std::move(stream), CurrentVolume(), EverHadOwners ? Pan : 0.0f, loop, (int)VolGroup, curve);
         if (Instance != 0 && VM->EventLog)
             VM->EventLog(Name, "music-start " + sound);
         return Instance != 0;
@@ -218,7 +222,7 @@ bool HITTVOn::PlayNext()
         auto sfx = content->GetSampleByName(sound);
         if (sfx == nullptr) return false;
 
-        Instance = mixer->Play(sfx, CurrentVolume(), Pan, false, (int)VolGroup);
+        Instance = mixer->Play(sfx, CurrentVolume(), Pan, false, (int)VolGroup, 1.f, curve);
         return Instance != 0;
     }
 }

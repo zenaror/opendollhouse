@@ -138,4 +138,4 @@ $(OUTPUT).elf  : $(OFILES)
 endif
 
 # Preserve original simulation arithmetic without global compiler flag changes.
-VMFindBestAction.o TS1Curve.o TS1SlotGeometry.o VMSlotParser.o VMRoutingFrame.o VMAvatar.o VMLookTowards.o: CXXFLAGS += -fno-fast-math -ffp-contract=off
+VMFindBestAction.o TS1Curve.o TS1SlotGeometry.o VMSlotParser.o VMRoutingFrame.o VMAvatar.o VMAvatarLocomotion.o VMLookTowards.o: CXXFLAGS += -fno-fast-math -ffp-contract=off

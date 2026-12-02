@@ -65,7 +65,7 @@ public:
         std::function<double()> CpuMs;         // host: process CPU time (the 3DS estimate of each step); empty on the 3DS
     };
 
-    enum class Mode { Boot, Front, Loading, Live, Error };
+    enum class Mode { Boot, Front, Loading, Live, Error, LotLoadNotice };
 
     App();
     ~App();
@@ -137,6 +137,7 @@ private:
     std::optional<bool> _PendingTutorialReset; // Confirmed reset, with optional save of the open lot.
     bool FrontBoot();
     void FrontFrame(const AppInput& in, double dtMs);
+    void EnterLoadedLot();
     bool LotFlow(const AppInput& in);
     void FinishLeave(bool save, bool quit);
     bool SaveOpenLot(bool leaving);
@@ -152,7 +153,7 @@ private:
     bool _TravelPending = false;
     std::optional<simaudio::MusicMode> _RetryPickerScore;
     int16_t _TravelRequest = 0; // VM::OnRequestLotSwitch (-1 = home: GameState.PendingLotSwitch cannot tell -1 from 'none')
-    bool TravelFlow(const AppInput& in, double dtMs);
+    bool TravelFlow(const AppInput& in, double dtMs, bool inputBlocked);
     void ApplyPlaySettings();
     void CheckCacheVersion();
     // TS1(sims): loading step log + progress redraws during blocking loads (files/LoadProgress.h)

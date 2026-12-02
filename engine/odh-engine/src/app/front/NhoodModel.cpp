@@ -43,6 +43,7 @@
 #endif
 #include <exception>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <charconv>
@@ -413,7 +414,6 @@ void NhoodModel::LoadDescriptions() {
     }
 }
 
-#ifndef __3DS__
 static std::unique_ptr<IffFile>& LotDescriptionResource(TS1NeighborhoodProvider& provider,
                                                            int house) {
     if (house >= 21 && house <= 39) return provider.DTDesc;
@@ -423,6 +423,101 @@ static std::unique_ptr<IffFile>& LotDescriptionResource(TS1NeighborhoodProvider&
     return provider.NeighbourhoodDesc;
 }
 
+static bool PrepareLotDescription(const std::string& path, uint16_t id, uint8_t language,
+                                  const std::array<std::string, 2>& text,
+                                  const std::array<bool, 2>& preserve, bool createRows,
+                                  std::vector<uint8_t>& bytes, std::string& error,
+                                  const std::vector<uint8_t>* before = nullptr) {
+    bytes.clear();
+    error.clear();
+    IffRawFile file;
+    if (before ? !file.Parse(*before, &error) : !path.empty() && !file.Load(path, &error)) return false;
+    auto* chunk = file.Find("STR#", id);
+    const auto finish = [&](std::vector<uint8_t> serialized) {
+        if (!FSO::Files::SafeFile::IffComplete(serialized, "STR#")) {
+            error = "Cannot serialize the lot description safely";
+            return false;
+        }
+        bytes = std::move(serialized);
+        return true;
+    };
+    if (!chunk) {
+        if (!createRows) return true;
+        try {
+            using namespace FSO::Content::TS1;
+            auto payload = RawIff::MakeSTRFormat3(
+                {text[0], text[1]}, language);
+            const std::string label = "Lot " + std::to_string(id - 2000);
+            if (path.empty()) return finish(RawIff::Build({{"STR#", id, 0x10, label, std::move(payload)}}));
+            file.Set("STR#", id, payload, label);
+            return finish(file.Write());
+        } catch (const std::exception& e) {
+            error = e.what();
+            return false;
+        }
+    }
+    if (chunk->Data.size() < 4 || chunk->Data[0] != 0xfd || chunk->Data[1] != 0xff) {
+        // Older or custom tables were never required to convert a lot.
+        if (!createRows) return true;
+        error = "The lot has no supported multilingual description table";
+        return false;
+    }
+    const auto& source = chunk->Data;
+    const uint16_t rows = uint16_t(source[2] | uint16_t(source[3]) << 8);
+    std::vector<uint8_t> replacement(source.begin(), source.begin() + 4);
+    replacement.reserve(source.size());
+    size_t pos = 4;
+    unsigned selected = 0;
+    const auto encode = [&](const std::string& value) {
+        replacement.insert(replacement.end(), value.begin(), value.end());
+        replacement.push_back(0);
+    };
+    try {
+        for (unsigned i = 0; i < rows; ++i) {
+            if (pos == source.size()) throw std::runtime_error("Truncated lot description record");
+            const size_t start = pos++;
+            const auto valueEnd = std::find(source.begin() + pos, source.end(), 0);
+            if (valueEnd == source.end()) throw std::runtime_error("Unterminated lot description value");
+            const auto commentStart = valueEnd + 1;
+            const auto commentEnd = std::find(commentStart, source.end(), 0);
+            if (commentEnd == source.end()) throw std::runtime_error("Unterminated lot description comment");
+            const auto tag = source[start] ? source[start] : 1;
+            if (tag == language && selected < 2) {
+                replacement.push_back(source[start]);
+                if (preserve[selected])
+                    replacement.insert(replacement.end(), source.begin() + pos, commentStart);
+                else
+                    encode(text[selected]);
+                replacement.insert(replacement.end(), commentStart, commentEnd + 1);
+                ++selected;
+            } else {
+                replacement.insert(replacement.end(), source.begin() + start, commentEnd + 1);
+            }
+            pos = size_t(commentEnd + 1 - source.begin());
+        }
+        const unsigned count = createRows ? unsigned(rows) + 2 - selected : rows;
+        if (count > UINT16_MAX) throw std::runtime_error("Lot description table has too many records");
+        // Install only the edited locale if a custom lot previously fell back
+        // to English. The original's existing locale rows remain untouched.
+        for (; createRows && selected < 2; ++selected) {
+            replacement.push_back(language);
+            encode(text[selected]);
+            replacement.push_back(0); // Newly added rows have no source comment.
+        }
+        replacement[2] = uint8_t(count);
+        replacement[3] = uint8_t(count >> 8);
+        replacement.insert(replacement.end(), source.begin() + pos, source.end());
+        if (replacement == source) return true;
+        chunk->Data = std::move(replacement);
+        return finish(file.Write());
+    } catch (const std::exception& e) {
+        error = e.what();
+        bytes.clear();
+        return false;
+    }
+}
+
+#ifndef __3DS__
 std::pair<std::string, std::string> NhoodModel::LotDetails(int house) const {
     auto* provider = Prov();
     if (!provider || provider->UserPath != UserDir || house < 1 || house > 99) return {};
@@ -461,102 +556,19 @@ bool NhoodModel::PrepareLotDetails(int house, const std::string& name,
         return false;
     }
 
-    IffRawFile file;
-    const auto path = provider->FindUserOrTemplate(relative);
-    if (!path.empty() && !file.Load(path, &error)) return false;
-    const uint16_t id = uint16_t(2000 + house);
-    auto* chunk = file.Find("STR#", id);
-    const uint8_t language = original::TextLanguage();
-    const auto finish = [&](std::vector<uint8_t> serialized) {
-        if (!FSO::Files::SafeFile::IffComplete(serialized, "STR#")) {
-            error = "Cannot serialize the lot description safely";
-            return false;
-        }
-        bytes = std::move(serialized);
-        return true;
-    };
-    if (!chunk) {
-        // Rezoning can make a public lot whose metadata did not previously
-        // exist. Use the installed description table whenever it is present.
-        try {
-            using namespace FSO::Content::TS1;
-            auto payload = RawIff::MakeSTRFormat3(
-                {original::UTF8ToLegacy(name), original::UTF8ToLegacy(desc)}, language);
-            const std::string label = "Lot " + std::to_string(house);
-            if (path.empty()) return finish(RawIff::Build({{"STR#", id, 0x10, label, std::move(payload)}}));
-            file.Set("STR#", id, payload, label);
-            return finish(file.Write());
-        } catch (const std::exception& e) {
-            error = e.what();
-            return false;
-        }
-    }
-    if (chunk->Data.size() < 4 || chunk->Data[0] != 0xfd || chunk->Data[1] != 0xff) {
-        error = "The lot has no supported multilingual description table";
-        return false;
-    }
-    const auto& source = chunk->Data;
-    const uint16_t rows = uint16_t(source[2] | uint16_t(source[3]) << 8);
-    const std::string* text[] = {&name, &desc};
-    const std::string* oldText[] = {&current.first, &current.second};
-    std::vector<uint8_t> replacement(source.begin(), source.begin() + 4);
-    replacement.reserve(source.size());
-    size_t pos = 4;
-    unsigned selected = 0;
-    const auto encode = [&](const std::string& value) {
-        const auto data = original::UTF8ToLegacy(value);
-        replacement.insert(replacement.end(), data.begin(), data.end());
-        replacement.push_back(0);
-    };
-    try {
-        for (unsigned i = 0; i < rows; ++i) {
-            if (pos == source.size()) throw std::runtime_error("Truncated lot description record");
-            const size_t start = pos++;
-            const auto valueEnd = std::find(source.begin() + pos, source.end(), 0);
-            if (valueEnd == source.end()) throw std::runtime_error("Unterminated lot description value");
-            const auto commentStart = valueEnd + 1;
-            const auto commentEnd = std::find(commentStart, source.end(), 0);
-            if (commentEnd == source.end()) throw std::runtime_error("Unterminated lot description comment");
-            const auto tag = source[start] ? source[start] : 1;
-            if (tag == language && selected < 2) {
-                replacement.push_back(source[start]);
-                if (*text[selected] == *oldText[selected])
-                    replacement.insert(replacement.end(), source.begin() + pos, commentStart);
-                else
-                    encode(*text[selected]);
-                replacement.insert(replacement.end(), commentStart, commentEnd + 1);
-                ++selected;
-            } else {
-                replacement.insert(replacement.end(), source.begin() + start, commentEnd + 1);
-            }
-            pos = size_t(commentEnd + 1 - source.begin());
-        }
-        const unsigned count = unsigned(rows) + 2 - selected;
-        if (count > UINT16_MAX) throw std::runtime_error("Lot description table has too many records");
-        // Install only the edited locale if a custom lot previously fell back
-        // to English. The original's existing locale rows remain untouched.
-        for (; selected < 2; ++selected) {
-            replacement.push_back(language);
-            encode(*text[selected]);
-            replacement.push_back(0); // Newly added rows have no source comment.
-        }
-        replacement[2] = uint8_t(count);
-        replacement[3] = uint8_t(count >> 8);
-        replacement.insert(replacement.end(), source.begin() + pos, source.end());
-        if (replacement == source) return true;
-        chunk->Data = std::move(replacement);
-        return finish(file.Write());
-    } catch (const std::exception& e) {
-        error = e.what();
-        bytes.clear();
-        return false;
-    }
+    return PrepareLotDescription(provider->FindUserOrTemplate(relative), uint16_t(2000 + house),
+        original::TextLanguage(), {original::UTF8ToLegacy(name), original::UTF8ToLegacy(desc)},
+        {name == current.first, desc == current.second}, true, bytes, error);
 }
 
 void NhoodModel::CompleteEditorSave(int house, bool descriptionChanged) {
     Dirty = false;
     RefreshFamilies();
-    if (!descriptionChanged) return;
+    if (descriptionChanged) RefreshLotDescription(house);
+}
+#endif
+
+void NhoodModel::RefreshLotDescription(int house) {
     auto* provider = Prov();
     const auto relative = FSO::Files::LotRezoneTransaction::LotDescriptionRelative(house);
     if (!provider || provider->UserPath != UserDir || relative.empty()) return;
@@ -570,7 +582,6 @@ void NhoodModel::CompleteEditorSave(int house, bool descriptionChanged) {
         lot->Desc = details != _Desc.end() ? details->second.second : std::string{};
     }
 }
-#endif
 
 void NhoodModel::LoadPositions(int table) {
     _Positions.clear();
@@ -727,6 +738,9 @@ void NhoodModel::LoadArea(Area a, const std::map<int,std::pair<int,int>>* mapPos
                 st::Reader r(si->second);
                 simi.ReadMetadata(r);
                 lot.MagicHouseFlag = simi.GlobalData.at(22) != 0;
+                if (a != Area::Neighbourhood || lot.Community)
+                    lot.DestinationFeatures = uint16_t(simi.GlobalData.at(37));
+                lot.Tutorial = simi.GlobalData.at(26) != 0;
                 lot.Value = simi.PurchaseValue();
                 lot.EmptyLot = simi.ArchitectureValue == 0;
             } catch (const std::exception& e) { std::fprintf(stderr, "SIMI metadata for house %d: %s\n", h, e.what()); }
@@ -746,7 +760,8 @@ static int MagicPrice(int house) {
     return parsed.ec == std::errc{} && parsed.ptr == raw.data() + raw.size() && value > 0 ? value : -1;
 }
 
-std::string NhoodModel::Rollover(const LotInfo& lot, const FamilyInfo* moving) const {
+std::string NhoodModel::Rollover(const LotInfo& lot, const FamilyInfo* moving,
+                                 bool addressInHeader, bool choosingOldTownDestination) const {
     auto& S = FrontStrings::Get();
     auto text = [](const std::string& raw) {
 #ifndef __3DS__
@@ -763,20 +778,37 @@ std::string NhoodModel::Rollover(const LotInfo& lot, const FamilyInfo* moving) c
         return family.Name;
 #endif
     };
+    const auto residenceWarning = choosingOldTownDestination
+        ? text(S.Get(134, 20, "%s\n%s\nThis is a Residential lot. You cannot visit here."))
+        : std::string();
     if (lot.Family >= 0) {
         auto f = Family(lot.Family);
+        if (f && lot.Tutorial && CurrentArea == Area::Neighbourhood && !choosingOldTownDestination)
+            return text(S.Get(134, 6, "Play the tutorial to learn the controls."));
         if (f && IsMagicResidence(lot.House)) {
             return Format(text(S.Get(134, 34)), {familyName(*f), text(Simoleons(f->Budget + f->NetWorth)),
                           std::to_string(f->MagiCoins), std::to_string(f->Friends)});
         }
-        if (f) return Format(text(S.Get(134, 0, "The %s Family\nNet Worth: %s\nFriends: %d")), { familyName(*f), text(Simoleons(f->Budget + f->NetWorth)), std::to_string(f->Friends) });
+        if (f) {
+            auto summary = Format(text(S.Get(134, 0, "The %s Family\nNet Worth: %s\nFriends: %d")),
+                                  {familyName(*f), text(Simoleons(f->Budget + f->NetWorth)), std::to_string(f->Friends)});
+            if (choosingOldTownDestination && !lot.Community)
+                summary += "\n" + residenceWarning.substr(residenceWarning.rfind('\n') + 1);
+            return summary;
+        }
+    }
+    if (lot.Community && CurrentArea == Area::Neighbourhood && addressInHeader && !choosingOldTownDestination) {
+        return Format(text(S.Get(134, 17, "%s\n%s\nThis is a community lot.")),
+                      {text(lot.Name), text(lot.Desc)});
     }
     std::string name = text(lot.Name.empty() ? lot.Address : lot.Name);
     std::string desc = text(lot.Desc.empty() ? (lot.Name.empty() ? S.Get(134, 23, "No Description") : lot.Address) : lot.Desc);
     if (lot.Community) {
-        if (CurrentArea == Area::Neighbourhood || CurrentArea == Area::MagicTown) return Format(text(S.Get(134, 17, "%s\n%s\nThis is a community lot.")), { name, desc });
+        if ((CurrentArea == Area::Neighbourhood && !choosingOldTownDestination) || CurrentArea == Area::MagicTown)
+            return Format(text(S.Get(134, 17, "%s\n%s\nThis is a community lot.")), { name, desc });
         return Format(text(S.Get(134, 21, "%s\n%s\nThis is a Community lot. Please click here to visit.")), { name, desc });
     }
+    if (choosingOldTownDestination) return Format(residenceWarning, {name, desc});
     std::string cost = text(Simoleons(lot.Value));
     if (IsMagicResidence(lot.House)) {
         const int price = MagicPrice(lot.House);
@@ -955,6 +987,12 @@ bool NhoodModel::FamilyAway(int16_t family) const {
     auto prov=Prov(); return prov && prov->FamilyAway(family);
 }
 
+bool NhoodModel::ShowTutorialGuide() const {
+    const auto* provider = Prov();
+    return CurrentArea == Area::Neighbourhood && provider && provider->Neighborhood &&
+        provider->Neighborhood->NeighborhoodData[NGBH::TutorialGuideDismissed] == 0;
+}
+
 bool NhoodModel::CanResetTutorial() const {
     auto* provider = Prov();
     if (Current < 0 || !provider || !provider->MainResource || provider->UserPath != UserDir ||
@@ -1005,6 +1043,16 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
     if (!Transaction::Recover(UserDir, error)) return false;
     std::vector<Transaction::Change> changes;
     Transaction::Change change;
+    // Either zoning change clears the title and description in the active
+    // language. Commit the reset alongside the house and zoning changes.
+    const auto relativeDescription = Transaction::LotDescriptionRelative(house);
+    const auto language = uint8_t(STR::DefaultLangCode);
+    if (!Transaction::Capture(UserDir, house, 4, {}, change, error)) return false;
+    if (!PrepareLotDescription(provider->FindUserOrTemplate(relativeDescription), uint16_t(2000 + house),
+                               language ? language : 1, {}, {}, false, change.After, error,
+                               change.Existed ? &change.Before : nullptr)) return false;
+    const bool descriptionChanged = !change.After.empty();
+    if (descriptionChanged) changes.push_back(std::move(change));
     if (family) {
         if (!Transaction::Capture(UserDir, house, 1, {}, change, error) ||
             !FSO::Content::TS1::TS1NeighbourhoodWriter::PrepareEviction(
@@ -1048,6 +1096,7 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
         provider->GameState.SavedVisits.erase(int16_t(family->ChunkID));
         provider->FamilyForHouse.erase(int16_t(house));}
     provider->ZoningDictionary[int16_t(house)]=community?1:0;
+    if (descriptionChanged) RefreshLotDescription(house);
     RefreshFamilies();LoadArea(CurrentArea,&_Positions);
     if(!log.empty())std::printf("%s",log.c_str());
     return true;

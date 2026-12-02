@@ -440,7 +440,7 @@ private:
         size_t p=5;auto get=[&](unsigned n){if(p+n>b.size())throw std::runtime_error("Truncated converter journal");uint64_t v=0;for(unsigned i=0;i<n;++i)v|=uint64_t(b[p++])<<(8*i);return v;};
         house=int(get(2));auto count=get(1);
         if(family ? (house!=0||count<2||(!replacements&&count>9)) :
-            (house<1||house>32767||(tutorial?(house!=7||count!=4):(count<2||count>3))))
+            (house<1||house>32767||(tutorial?(house!=7||count!=4):(count<2||count>4))))
             throw std::runtime_error("Invalid converter journal scope");
         unsigned seen=0;changes.clear();
         std::vector<unsigned> characterNumbers;
@@ -483,7 +483,7 @@ private:
                 throw std::runtime_error("Invalid converter IFF preimage");
             changes.push_back(std::move(c));}
         const bool home = seen == 6;            // Neighborhood and house
-        const bool zoning = (seen & 12) == 12 && !(seen & 16); // House and zoning, optionally Neighborhood
+        const bool zoning = (seen & 12) == 12; // House and zoning, optional family and description
         const bool editedLot = seen == 22 && !LotDescriptionRelative(house).empty();
         const bool validScope=family|| (tutorial?seen==102:((home||zoning||editedLot)&&
             (!zoning||(house<=80&&!(house>=21&&house<=49)))));

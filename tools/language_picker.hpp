@@ -18,7 +18,8 @@ public:
         selected_=(y-56)/25;return true;
     }
     std::string title(bool ascii=false) const {
-        return std::string("OpenDollhouse | Language ")+std::to_string(language())+" - "+
+        return std::string(language()==14 ? "OpenDollhouse | Idioma " : "OpenDollhouse | Language ") +
+            std::to_string(language()) + " - " +
             (ascii?game_languages[selected_].ascii_name:game_languages[selected_].name);
     }
     odh::RasterFrame draw(int width,int height,bool ascii=false,bool text=true,std::string_view notice={},std::string_view instructions={}) const;

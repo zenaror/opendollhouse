@@ -6,6 +6,7 @@
  */
 // FSO.SimAntics.VM
 #include "simantics/VM.h"
+#include "simantics/utils/VMLotDemolitionScope.h"
 #include "simantics/utils/VMTS1ObjectAge.h"
 #include "simantics/model/VMStackObjectVariable.h"
 #include "hit/HITSound.h"
@@ -23,7 +24,10 @@
 #include "simantics/model/TSOPlatform/VMTSOLotState.h"
 #include "simantics/primitives/VMSleep.h"
 #include "content/ContentManager.h"
+#include "files/formats/iff/chunks/ODSE.h"
+#include "files/formats/iff/chunks/ODPO.h"
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include "json.hpp"
 
@@ -98,6 +102,7 @@ void VM::Init() {
     // Init on a new, empty machine is an authoritative empty lifecycle.
     // Merely constructing a synthetic VM or adding an object is not.
     if (TS1 && Entities.empty() && ObjectsById.empty()) {
+        TS1ObjectTableExtent = 0;
         TS1ObjectManagerOrder.clear();
         TS1ObjectManagerOrderKnown = true;
         TS1RemovedObjectIdentities.clear();
@@ -311,20 +316,54 @@ void VM::InternalTick() {
             explicit EntityTickScope(bool& value) : active(value), previous(value) { active = true; }
             ~EntityTickScope() { active = previous; }
         } running(EntityTickActive);
-        auto entCpy = Entities;
-        for (auto obj : entCpy) {
-            // TSO advances its stream per entity. The original TS1 dispatcher
-            // performs no such draw, including for skipped/disabled entries.
-            if (!TS1) Context->NextRandom(1);
-            // The DVD gates the whole virtual Tick, including person motive
-            // work. Direct checks/Init/callbacks do not enter this dispatch.
-            if (TS1 && (obj->Dead || !obj->TS1AdmitSchedulerTick(restricted))) continue;
-            if (std::any_of(legacyWaits.begin(), legacyWaits.end(),
-                [obj](const auto& request) {
-                    return request.ID == obj->ObjectID && request.Identity == obj &&
-                        HasTS1LegacyMainSleep(*obj);
-                })) continue;
-            obj->Tick(); //run object specific tick behaviors, like lockout count decrement
+        if (TS1) {
+            const auto dispatch = [&](VMEntity* obj) {
+                // The DVD gates the whole virtual tick, including motive work.
+                if (obj->Dead) return;
+                const uint32_t required = restricted ? 0x00030000u : 0x00010000u;
+                const bool countingDown = (obj->TS1SchedulerState & required) == required &&
+                    obj->TS1SchedulerDelay() > 0;
+                if (!obj->TS1AdmitSchedulerTick(restricted)) {
+                    // Native owner-side audio maintenance also refreshes pan
+                    // and restarts finished loops (e.g. a sleeping stereo).
+                    // Preserve only that existing adapter work on admitted
+                    // countdown visits; no scripts/headlines/OD25 or virtual Tick.
+                    if (countingDown && !obj->SoundThreads.empty()) obj->TickSounds();
+                    return;
+                }
+                if (std::any_of(legacyWaits.begin(), legacyWaits.end(),
+                    [obj](const auto& request) {
+                        return request.ID == obj->ObjectID && request.Identity == obj &&
+                            HasTS1LegacyMainSleep(*obj);
+                    })) return;
+                obj->Tick();
+            };
+            // DVD 46d66f snapshots the slot limit and reads each live entry.
+            // Skip empty slots via the sorted list. A mutation can shift the
+            // index, so resume strictly after the ID already visited.
+            const auto limit = std::max(TS1ObjectTableExtent,
+                Entities.empty() ? int16_t(0) : Entities.back()->ObjectID);
+            size_t index = 0;
+            while (index < Entities.size()) {
+                auto* obj = Entities[index];
+                const auto id = obj->ObjectID;
+                if (id > limit) break;
+                if (id > 0) dispatch(obj);
+                if (index < Entities.size() && Entities[index]->ObjectID == id) {
+                    ++index;
+                } else {
+                    index = std::upper_bound(Entities.begin(), Entities.end(), id,
+                        [](int16_t visited, const VMEntity* candidate) {
+                            return visited < candidate->ObjectID;
+                        }) - Entities.begin();
+                }
+            }
+        } else {
+            const auto snapshot = Entities;
+            for (auto* obj : snapshot) {
+                Context->NextRandom(1);
+                obj->Tick();
+            }
         }
     }
     if (TS1 && !restricted) advanceClock();
@@ -349,10 +388,13 @@ void VM::AddEntity(VMEntity* entity) {
         }
     }
     if (!pending) {
-        if (ObjectsById.find(ObjectId) != ObjectsById.end() || ReservedObjectIDs.count(ObjectId)) ObjectId = NextObjID();
+        if (ObjectId <= 0 || ObjectsById.count(ObjectId) || ReservedObjectIDs.count(ObjectId))
+            ObjectId = NextObjID();
+        if (ObjectId == 0) throw std::overflow_error("No free object IDs");
         entity->ObjectID = ObjectId;
     }
     ObjectsById[entity->ObjectID] = entity;
+    if (TS1) TS1ObjectTableExtent = std::max(TS1ObjectTableExtent, entity->ObjectID);
     AddToObjList(this->Entities, entity);
     if (TS1 && TS1ObjectManagerOrderKnown && !entity->GhostImage && !entity->Dead &&
         entity->Object && entity->Object->OBJ)
@@ -360,6 +402,28 @@ void VM::AddEntity(VMEntity* entity) {
     if (!entity->GhostImage) Context->SetToNextCache->NewObject(entity);
     if (TS1 && !entity->GhostImage) Context->TS1EnsureHierarchy(entity);
     ObjectId = NextObjID();
+}
+
+bool VM::CanAllocateTS1ObjectIDs(const uint32_t* guids, size_t count) const {
+    constexpr size_t capacity = std::numeric_limits<int16_t>::max();
+    if (count == 0) return true;
+    if (ObjectsById.size() >= capacity || count > capacity - ObjectsById.size()) return false;
+    // Most lots have enough room even if every saved reservation occupies a slot.
+    if (count + ObjectsById.size() + ReservedObjectIDs.size() <= capacity) return true;
+    size_t available = capacity - ObjectsById.size();
+    for (const auto id : ReservedObjectIDs)
+        if (id > 0 && !ObjectsById.count(id)) --available;
+    if (count <= available) return true;
+    // A saved member can claim its own reserved ID, but no two members can
+    // claim the same identity.
+    std::unordered_set<int16_t> claimed;
+    for (size_t i = 0; i < count; ++i) {
+        const auto saved = PendingIDsByGUID.find(guids[i]);
+        if (saved != PendingIDsByGUID.end() && saved->second > 0 &&
+            ReservedObjectIDs.count(saved->second) && !ObjectsById.count(saved->second))
+            claimed.insert(saved->second);
+    }
+    return count - claimed.size() <= available;
 }
 
 void VM::AddToObjList(std::vector<VMEntity*>& list, VMEntity* entity) {
@@ -412,14 +476,38 @@ bool VM::HasTS1ObjectIdentity(int16_t id, uint32_t guid) const {
             [=](const auto& identity) { return identity.ID == id && identity.GUID == guid; });
 }
 
+void VM::RecordTS1DemolishedIdentity(int16_t id, uint32_t guid) {
+    if (!TS1 || !Utils::VMLotDemolitionScope::Active(this) || id <= 0 || !guid || GetObjectById(id))
+        throw std::runtime_error("Demolition cannot retire an unverified saved instance");
+    TS1RemovedObjectIdentities.push_back({id, guid});
+}
+
+int16_t VM::ReadTS1ObjectTableExtent(const FSO::Files::Formats::IFF::Chunks::OBJM& objects) {
+    if (!objects.ChunkParent) return 0;
+    int16_t savedExtent = 0;
+    for (const auto* extent : objects.ChunkParent->List<FSO::Files::Formats::IFF::Chunks::ODSE>()) {
+        // An older port can carry this optional chunk forward after changing ObjM.
+        if (!extent->Recognized || extent->ObjmSignature != objects.SourceSignature) continue;
+        if (extent->ChunkID != 1 || savedExtent != 0 || extent->Extent <= 0)
+            throw std::runtime_error("TS1 manager: invalid dispatch table extent");
+        for (const auto& record : objects.ObjectData)
+            if (record.first > extent->Extent)
+                throw std::runtime_error("TS1 manager: dispatch extent below saved object ID");
+        savedExtent = extent->Extent;
+    }
+    return savedExtent;
+}
+
 bool VM::EstablishTS1ObjectManagerOrderFromClassic(
-    const FSO::Files::Formats::IFF::Chunks::OBJM& objects) {
+    const FSO::Files::Formats::IFF::Chunks::OBJM& objects,
+    const std::unordered_set<int16_t>& demolishedInstances) {
     if (!TS1) return false;
     if (!objects.Decoded) {
         TS1ObjectManagerOrderKnown = false;
         TS1ObjectManagerOrder.clear();
         return false;
     }
+    TS1ObjectTableExtent = std::max(TS1ObjectTableExtent, ReadTS1ObjectTableExtent(objects));
     if (objects.RecordOrder.size() != objects.ObjectData.size())
         throw std::runtime_error("TS1 manager: incomplete classic record order");
     std::unordered_set<int32_t> saved;
@@ -432,12 +520,52 @@ bool VM::EstablishTS1ObjectManagerOrderFromClassic(
         auto* entity = GetObjectById(int16_t(id));
         const auto expectedGUID = record->second.Instance && record->second.Instance->OBJT
             ? record->second.Instance->OBJT->GUID : record->second.GUID;
+        if (!entity && Utils::VMLotDemolitionScope::Active(this) && demolishedInstances.count(int16_t(id)))
+            continue;
         if (!entity || entity->Dead || entity->GhostImage || !entity->Object || !entity->Object->OBJ ||
             entity->Object->OBJ->GUID != expectedGUID) {
             complete = false; continue;
         }
         suffix.push_back(entity);
     }
+    // The original reads saved people in record order and appends anything
+    // registered later. Native saves can preserve a different live order.
+    auto& persons = Context->SetToNextCache->TS1Persons;
+    const FSO::Files::Formats::IFF::Chunks::ODPO* savedPersons = nullptr;
+    if (objects.ChunkParent) {
+        for (const auto* order : objects.ChunkParent->List<FSO::Files::Formats::IFF::Chunks::ODPO>()) {
+            if (!order->Recognized || order->ObjmSignature != objects.SourceSignature) continue;
+            if (savedPersons || order->ChunkID != 1)
+                throw std::runtime_error("TS1 person registry: ambiguous saved order");
+            if (!order->Valid) throw std::runtime_error("TS1 person registry: malformed saved order");
+            savedPersons = order;
+        }
+    }
+    std::vector<VMEntity*> restoredPersons;
+    restoredPersons.reserve(persons.size());
+    std::unordered_set<VMEntity*> registered(persons.begin(), persons.end());
+    auto appendPerson = [&](VMEntity* entity) {
+        if (registered.erase(entity)) restoredPersons.push_back(entity);
+    };
+    if (savedPersons) {
+        std::unordered_set<int16_t> seen;
+        for (const auto id : savedPersons->Persons) {
+            const auto record = objects.ObjectData.find(id);
+            if (id <= 0 || !seen.insert(id).second || record == objects.ObjectData.end() ||
+                !record->second.Instance || !record->second.Instance->HasPersonData)
+                throw std::runtime_error("TS1 person registry: invalid saved identity");
+            appendPerson(GetObjectById(id));
+        }
+        for (auto* entity : suffix) {
+            if (registered.count(entity))
+                throw std::runtime_error("TS1 person registry: incomplete saved order");
+        }
+    } else {
+        for (auto* entity : suffix) appendPerson(entity);
+    }
+    for (auto* entity : persons) appendPerson(entity);
+    persons.swap(restoredPersons);
+
     std::vector<VMEntity*> prepared;
     if (TS1ObjectManagerOrderKnown) {
         ValidateTS1ObjectManagerOrder();
@@ -465,6 +593,8 @@ bool VM::EstablishTS1ObjectManagerOrderFromClassic(
     // saved instance must also be recognized on the next write of this lot.
     for (const auto& guest : objects.ClassicGuestReplacements)
         TS1RemovedObjectIdentities.push_back({int16_t(guest.first), guest.second.SavedGUID});
+    for (const auto& [id, guid] : objects.ClassicAbsentPublicActors)
+        TS1RemovedObjectIdentities.push_back({int16_t(id), guid});
     return true;
 }
 
@@ -650,7 +780,15 @@ void VM::RemoveEntity(VMEntity* entity) {
     if (TS1 && entity) Context->TS1HierarchyNodes.erase(entity->ObjectID);
     if (TS1) for (auto other : Entities)
         if (other && other!=entity && other->Thread) other->Thread->TS1ObjectUseTargetRemoved(entity);
-    if (TS1 && entity && entity->Thread) entity->Thread->DiscardTS1ObjectUses();
+    if (TS1 && entity && entity->Thread) {
+        if (dynamic_cast<VMAvatar*>(entity)) {
+            const auto stack = entity->Thread->Stack;
+            for (const auto& frame : stack)
+                if (frame && frame->IsRoutingFrame())
+                    static_cast<Engine::VMRoutingFrame*>(frame.get())->CancelTS1PassageRequest();
+        }
+        entity->Thread->DiscardTS1ObjectUses();
+    }
     if (TS1) if (auto avatar = dynamic_cast<VMAvatar*>(entity)) {
         for (auto other : Entities) if (other && other->Thread)
             for (const auto& frame : other->Thread->Stack)
@@ -662,7 +800,7 @@ void VM::RemoveEntity(VMEntity* entity) {
         Context->SetToNextCache->RemoveObject(entity);
         Entities.erase(it);
         ObjectsById.erase(entity->ObjectID);
-        if (entity->ObjectID < ObjectId) ObjectId = entity->ObjectID; //this id is now the smallest free object id.
+        if (ObjectId == 0 || entity->ObjectID < ObjectId) ObjectId = entity->ObjectID;
     }
     entity->Dead = true;
     Context->RemoveVisualActor(entity);
@@ -688,8 +826,17 @@ void VM::DeleteFromObjList(std::vector<VMEntity*>& list, VMEntity* entity) {
 
 /// Finds the next free object ID and remembers it for use when making another object.
 int16_t VM::NextObjID() {
-    for (int16_t i = ObjectId; i > 0; i++)
-        if (ObjectsById.find(i) == ObjectsById.end() && ReservedObjectIDs.count(i) == 0) return i; // TS1(sims): reserved ids
+    constexpr int capacity = std::numeric_limits<int16_t>::max();
+    if (ObjectsById.size() >= capacity) return 0;
+    const int start = std::max(1, int(ObjectId));
+    const auto available = [this](int id) {
+        return !ObjectsById.count(int16_t(id)) && !ReservedObjectIDs.count(int16_t(id));
+    };
+    for (int id = start; id <= capacity; ++id)
+        if (available(id)) return int16_t(id);
+    // A load can release reserved slots below the cursor.
+    for (int id = 1; id < start; ++id)
+        if (available(id)) return int16_t(id);
     return 0;
 }
 
@@ -748,6 +895,7 @@ std::unique_ptr<VMSandboxRestoreState> VM::Sandbox() {
     auto privateQueries=std::make_unique<VMSetToNextCache>(Context);
     state->Entities = Entities;
     state->ObjectId = ObjectId;
+    state->TS1ObjectTableExtent = TS1ObjectTableExtent;
     state->ObjectsById = ObjectsById;
     state->SetToNext = std::move(Context->SetToNextCache);
     state->PendingRemovals = std::move(TS1PendingRemovals);
@@ -766,6 +914,7 @@ std::unique_ptr<VMSandboxRestoreState> VM::Sandbox() {
     Entities.clear();
     ObjectsById.clear();
     ObjectId = 1;
+    TS1ObjectTableExtent = 0;
     TS1ObjectManagerOrder.clear();
     TS1ObjectManagerOrderKnown = TS1;
     TS1RemovedObjectIdentities.clear();
@@ -777,6 +926,7 @@ void VM::SandboxRestore(std::unique_ptr<VMSandboxRestoreState> state) {
     Entities = std::move(state->Entities);
     ObjectsById = std::move(state->ObjectsById);
     ObjectId = state->ObjectId;
+    TS1ObjectTableExtent = state->TS1ObjectTableExtent;
     Context->SetToNextCache = std::move(state->SetToNext);
     TS1PendingRemovals = std::move(state->PendingRemovals);
     TS1ObjectManagerOrder = std::move(state->TS1ObjectManagerOrder);

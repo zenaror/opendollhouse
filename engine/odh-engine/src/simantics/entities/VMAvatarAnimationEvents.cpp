@@ -3,7 +3,10 @@
 #include "simantics/model/VMAnimationState.h"
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/Skeleton.h"
+#include <cerrno>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 
@@ -26,8 +29,8 @@ bool VMAvatar::PrepareTS1AnimationBindings(Model::VMAnimationState& state) {
 }
 
 void VMAvatar::DispatchTS1AnimationEvents(Model::VMAnimationState* state,
-        int32_t previousTime,int32_t eventTime,bool allowSound) {
-    if (!TS1AnimationController.OriginalLifecycle || !state || !state->TS1Clock ||
+        int32_t previousTime,int32_t eventTime,bool allowSound,std::vector<int32_t>* classicPoseEvents) {
+    if ((!TS1AnimationController.OriginalLifecycle && !classicPoseEvents) || !state || !state->TS1Clock ||
         !state->Anim || !Avatar || !Avatar->Skeleton ||
         state->Anim->NumFrames()==0 || !(state->Weight>0.f) || !PrepareTS1AnimationBindings(*state)) return;
     const auto& motions=state->Anim->Motions;
@@ -83,6 +86,25 @@ void VMAvatar::DispatchTS1AnimationEvents(Model::VMAnimationState* state,
         const auto dispatch=[&] {
             auto& item=property(cursor);
             if (!validTime(signedTime(item.ID))) return;
+            if (classicPoseEvents) {
+                // The DVD's first pose sample queues xevt before VM execution.
+                // Hands, sound and accessories are outside this FIFO restore.
+                for (const auto& list : item.Properties.Items) {
+                    for (const auto& [key, value] : list.KeyPairs) {
+                        if (key != "xevt") continue;
+                        const char* first = value.c_str();
+                        char* last = nullptr;
+                        errno = 0;
+                        const auto number = std::strtoll(first, &last, 10);
+                        if (last == first || errno == ERANGE ||
+                            number < INT32_MIN || number > INT32_MAX) continue;
+                        const auto* end = first + value.size();
+                        while (last != end && std::isspace(static_cast<unsigned char>(*last))) ++last;
+                        if (last == end) classicPoseEvents->push_back(static_cast<int32_t>(number));
+                    }
+                }
+                return;
+            }
             // The source callback requires a nonempty property-pair vector.
             for (const auto& list:item.Properties.Items) if (!list.KeyPairs.empty()) {
                 HandleTimePropsEvent(item,allowSound,state);break;

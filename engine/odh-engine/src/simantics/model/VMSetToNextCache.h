@@ -15,6 +15,7 @@ namespace Model {
 class VMSetToNextCache {
 public:
     std::vector<VMEntity*> Avatars;
+    std::vector<VMEntity*> TS1Persons;
     explicit VMSetToNextCache(VMContext* context) : Context(context) {}
     void RegisterCategory(VMEntity* obj, int16_t category);
     void RemoveCategory(VMEntity* obj, int16_t category);
@@ -26,12 +27,17 @@ public:
     void RemoveObject(VMEntity* obj);
     std::vector<VMEntity*>* GetObjectsAt(const FSO::LotView::Model::LotTilePos& pos);
     std::vector<VMEntity*>* GetObjectsByGUID(uint32_t guid);
+    const std::vector<VMEntity*>* SearchTS1ObjectsByGUID(uint32_t guid);
     std::vector<VMEntity*>* GetObjectsByCategory(int16_t category);
 private:
+    struct GUIDSearch {
+        std::vector<VMEntity*> Objects;
+        bool TS1Visited = false;
+    };
     VMContext* Context;
     std::unordered_map<int32_t, std::vector<VMEntity*>> TileToObjects;
     std::unordered_map<int16_t, std::vector<VMEntity*>> ObjectsByCategory;
-    std::unordered_map<uint32_t, std::vector<VMEntity*>> ObjectsByGUID;
+    std::unordered_map<uint32_t, GUIDSearch> ObjectsByGUID;
     int32_t GetOffest(const FSO::LotView::Model::LotTilePos& pos);
 };
 }}}

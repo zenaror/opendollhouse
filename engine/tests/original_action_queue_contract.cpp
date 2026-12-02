@@ -153,6 +153,9 @@ int main(){try{VM::UseWorld(false);
  });
  for(bool childTrue:{false,true})scenario(childTrue?"completed Idle action reaches authored Sleep in the same owner":"failed Idle action reaches authored Sleep in the same owner",[=]{
   Fixture f;auto p=f.parent(17);auto& t=*f.actor->Thread;
+  // This handover belongs to an actual Sim. Unlike ordinary props, people
+  // keep counting Sleep in their own interpreter.
+  f.definition.ObjectType=OBJDType::Person;
   BHAVInstruction idle;idle.Opcode=17;idle.TruePointer=1;idle.FalsePointer=255;
   VMIdleForInputOperand idleOperand;idleOperand.AllowPush=1;idleOperand.Write(idle.Operand.data());
   auto counter=expression(0,1,VMExpressionOperator::Assign,2);VMExpressionOperand assign;

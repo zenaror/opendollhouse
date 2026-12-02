@@ -54,6 +54,7 @@ public:
     std::vector<VMEntity*> Entities;
     std::unordered_map<int16_t, VMEntity*> ObjectsById;
     int16_t ObjectId = 1;
+    int16_t TS1ObjectTableExtent = 0;
     std::unique_ptr<Model::VMSetToNextCache> SetToNext;
     std::deque<VMTS1RemovalRequest> PendingRemovals;
     bool TS1ObjectManagerOrderKnown = false;
@@ -102,8 +103,10 @@ public:
     std::vector<VMEntity*> TS1ObjectManagerOrder;
     void ValidateTS1ObjectManagerOrder() const;
     bool EstablishTS1ObjectManagerOrderFromClassic(
-        const FSO::Files::Formats::IFF::Chunks::OBJM& objects);
+        const FSO::Files::Formats::IFF::Chunks::OBJM& objects,
+        const std::unordered_set<int16_t>& demolishedInstances={});
     bool HasTS1ObjectIdentity(int16_t id, uint32_t guid) const;
+    void RecordTS1DemolishedIdentity(int16_t id, uint32_t guid);
     std::unordered_set<VMEntity*> SoundEntities;
 
     std::unique_ptr<Model::DynamicTuning> Tuning;
@@ -194,6 +197,8 @@ public:
 
     /// Adds an entity to this Virtual Machine.
     void AddEntity(VMEntity* entity);
+    // Check a whole TS1 birth before registering any of its members.
+    bool CanAllocateTS1ObjectIDs(const uint32_t* guids, size_t count) const;
     static void AddToObjList(std::vector<VMEntity*>& list, VMEntity* entity);
     /// Removes an entity from this Virtual Machine.
     void RemoveEntity(VMEntity* entity);
@@ -261,6 +266,8 @@ private:
     bool RunTS1TutorialTree(VMEntity* controller, const char* name);
     std::unordered_map<int16_t, VMEntity*> ObjectsById;
     int16_t ObjectId = 1;
+    int16_t TS1ObjectTableExtent = 0; // Highest registered slot, including empty tail slots.
+    static int16_t ReadTS1ObjectTableExtent(const FSO::Files::Formats::IFF::Chunks::OBJM& objects);
     int32_t LastFrameSpeed = 1;
     friend class Engine::Utils::VMTS1InteractionCheckpoint;
     bool AlternateTick = false;

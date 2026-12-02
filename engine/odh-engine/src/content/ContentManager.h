@@ -362,6 +362,12 @@ public:
 };
 
 /// Content manager singleton (FSO.Content.Content).
+struct TS1FameTuning {
+    std::vector<int32_t> ScoreNeeded;
+    std::vector<int32_t> FriendPowerNeeded;
+    std::vector<std::vector<int32_t>> SkillsNeeded;
+};
+
 class Content {
 public:
     static Content* Get();
@@ -392,9 +398,16 @@ public:
     std::unique_ptr<TS1::TS1NeighborhoodProvider> Neighborhood;
     std::unique_ptr<TS1::TS1JobProvider> Jobs;
 
+    IffFile* GetFameResource();
+    const TS1FameTuning& GetFameTuning();
+
+
 private:
     Content();
     static std::unique_ptr<Content> Instance;
+    bool FameResourceChecked = false;
+    std::unique_ptr<IffFile> FameResource;
+    std::unique_ptr<TS1FameTuning> FameTuning;
 };
 
 // helpers shared by the providers

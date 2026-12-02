@@ -261,6 +261,8 @@ void VMEntity::TickSounds() {
         // GetScreenPos is a stub here, so the screen position is computed from the world space directly
         // (same formula as ObjectComponent.GetScreenPos).
         auto world = Thread->Context != nullptr ? Thread->Context->World : nullptr;
+        const bool ts1 = Thread->Context && Thread->Context->VM && Thread->Context->VM->TS1;
+        FSO::HIT::TS1SoundPosition ts1Position;
         st::Vector2 scrPos(0, 0);
         float pxWidth = 1.0f;
         int zoom = 3, level = 1;
@@ -272,6 +274,12 @@ void VMEntity::TickSounds() {
             if (!(dp.X < -2043 && dp.Y < -2043)) { // not out of world
                 if (dynamic_cast<VMGameObject*>(this) != nullptr) dp = st::Vector3(dp.X + 0.5f, dp.Y + 0.5f, dp.Z);
                 scrPos = worldSpace.GetScreenFromTile(dp) + worldSpace.GetScreenOffset();
+                if (ts1) {
+                    const int scale = world->PresentationScale;
+                    ts1Position = {int(scrPos.X * scale), int(scrPos.Y * scale),
+                        int(worldSpace.WorldPxWidth * scale), int(worldSpace.WorldPxHeight * scale),
+                        int(world->ViewZoom()), Position().Level != worldState.Level()};
+                }
                 scrPos = scrPos - st::Vector2(worldSpace.WorldPxWidth / 2, worldSpace.WorldPxHeight / 2);
                 pxWidth = worldSpace.WorldPxWidth > 0 ? worldSpace.WorldPxWidth : 1.0f;
                 zoom = (int)worldState.Zoom();
@@ -299,6 +307,11 @@ void VMEntity::TickSounds() {
                     }
                 }
                 continue;
+            }
+
+            if (ts1) {
+                SoundThreads[i].Sound->SetTS1SoundPosition(ObjectID, ts1Position);
+                if (havePos) continue;
             }
 
             float pan = 0, volume = 1;
@@ -472,7 +485,7 @@ void VMEntity::Reset(VMContext* context) {
         Thread->TS1RouteDefaultsKnown = true;
     }
     this->Thread->DetachTS1StackMotion();
-    this->Thread->Stack.clear();
+    this->Thread->DropFrames();
     this->Thread->Queue.clear();
     Thread->QueueDirty = true;
     this->Thread->ActiveQueueBlock = -1; // TS1(sims): FreeSO queue model
@@ -875,7 +888,14 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
     return PositionValid(pos, direction, context, false);
 }
 
-VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context, bool allAvatarsSolid) {
+VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context,
+                                         bool allAvatarsSolid, const VMEntity* ignoredBlocker) {
+    return PositionValid(pos, direction, context, allAvatarsSolid, ignoredBlocker, true);
+}
+
+VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context,
+                                         bool allAvatarsSolid, const VMEntity* ignoredBlocker,
+                                         bool allowIntersectionScripts) {
     if (pos == LotTilePos::OUT_OF_WORLD) return VMPlacementResult();
     else if (context->IsOutOfBounds(pos)) return VMPlacementResult(VMPlacementError::LocationOutOfBounds);
 
@@ -917,8 +937,11 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
     }
 
     //we've passed the wall test, now check if we intersect any objects.
-    auto valid = (dynamic_cast<VMAvatar*>(this) != nullptr) ? context->GetAvatarPlace(this, pos, direction, allAvatarsSolid) : context->GetObjPlace(this, pos, direction);
-    return valid;
+    if (dynamic_cast<VMAvatar*>(this) != nullptr) {
+        if (!allowIntersectionScripts) return VMPlacementResult(VMPlacementError::CantFindSlot);
+        return context->GetAvatarPlace(this, pos, direction, allAvatarsSolid, ignoredBlocker);
+    }
+    return context->GetObjPlace(this, pos, direction, allowIntersectionScripts);
 }
 
 VMPlacementError VMEntity::SlopeValid() {

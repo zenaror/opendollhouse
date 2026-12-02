@@ -130,9 +130,19 @@ void ShortStepAndStop(){
     Check(!a.AdvanceTS1MotionTransition()&&Near(a.TS1MotionX,24.75f)&&Near(a.TS1MotionY,24)&&a.Position()==physical,"state5 completion must restore saved goal without physical placement");
     auto token=f.Request();auto& m=a.TS1ModelMotion;auto& c=a.TS1AnimationController;
     m.StopRequested=true;m.StopDeadline=12345;c.StepLatched=1;
-    auto* foreground=a.SelectTS1MotionAnimation(20,true);foreground->TS1ScriptInterruptible=0;
+    auto* foreground=a.SelectTS1MotionAnimation(20,true);
+    Check(foreground->TS1ScriptInterruptible==-1&&m.ForegroundInterruptible==-1,
+          "a new gait must publish its default stop permission before clip events");
+    foreground->TS1ScriptInterruptible=0;
     Check(!a.TryTS1StopMotion()&&m.Status==1,"noninterruptible foreground must defer queued stop");
     foreground->TS1ScriptInterruptible=7;
+    a.SetTS1MotionModelState(9);
+    Check(a.TryTS1StopMotion() && m.Status == 3 && m.Outcome == 3 && c.ModelState == 9 &&
+          a.CurrentAnimationState() == foreground && m.Token == token,
+          "a dry stop completes without replacing the walking clip before the owner polls");
+
+    a.SetPersonData(VMPersonDataVariable::IsSwimming, 1);
+    m.Status = 1;
     Check(a.TryTS1StopMotion()&&c.ModelState==7&&a.CurrentAnimationState()->Speed<0&&a.CurrentAnimationState()->TS1Phase==1,"admitted stop must reverse source19 rather than fabricate a wait");
     Check(m.Token==token&&m.StopDeadline==12345&&m.Outcome==3,"stop transition must retain owner/path/deadline and authored outcome");
     Check(a.AdvanceTS1MotionTransition(),"reverse clip begins at effective phase0 and remains pending");

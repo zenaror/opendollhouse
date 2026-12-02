@@ -9,7 +9,7 @@ original experience; upstream QoL or modernization is not automatic scope.
 
 ## Layout
 
-- `engine/odh-engine/`: incorporated and adapted C++ engine.
+- `engine/odh-engine/`: shared native OpenDollhouse engine.
 - `engine/platform/`: window, input, audio and platform services.
 - `src/`, `include/odh/`, `native/`: earlier components; check their consumers
   before assuming that the current application uses a routine.

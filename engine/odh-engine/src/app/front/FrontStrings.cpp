@@ -22,7 +22,7 @@ FrontStrings& FrontStrings::Get() {
 }
 
 void FrontStrings::Load(const std::string& gameDataDir) {
-    static const int tables[] = { 128, 129, 131, 163, 132, 134, 145, 151, 152, 153, 154, 155, 169, 170, 173, 174, 212, 213, 220, 221, 225, 250, 251, 260, 261 };
+    static const int tables[] = { 128, 129, 131, 163, 132, 134, 145, 151, 152, 153, 154, 155, 169, 170, 171, 173, 174, 212, 213, 220, 221, 225, 250, 251, 260, 261 };
     _Strings.clear();
     try {
         FSO::Files::Formats::IFF::IffFile iff(gameDataDir + "/UIText.iff");
@@ -46,6 +46,11 @@ std::string FrontStrings::Get(int table, int index, const char* fallback) const 
     auto it = _Strings.find(table * 10000 + index);
     if (it == _Strings.end() || it->second.empty()) return fallback;
     return it->second;
+}
+
+std::string InterfaceText(const char* english, const char* portuguese) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    return STR::DefaultLangCode == STRLangCode::Portuguese ? ToLatin1(portuguese) : english;
 }
 
 std::string Format(const std::string& fmt, const std::vector<std::string>& args) {

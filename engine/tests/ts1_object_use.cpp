@@ -9,10 +9,13 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMRoutingFrame.h"
+#include "simantics/primitives/VMGenericTSOCall.h"
 #include "simantics/primitives/VMRunFunctionalTree.h"
+#include "simantics/primitives/VMRunTreeByName.h"
 #include "simantics/primitives/VMExpression.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/BHAV.h"
+#include "files/formats/iff/chunks/STR.h"
 #include <cstdio>
 #include <stdexcept>
 #include <unordered_set>
@@ -108,17 +111,71 @@ static void duplicateReturns() {
     need(f.count()==2&&f.thread().TS1ObjectUses.size()==2,"duplicate uses were deduplicated");
     std::unordered_set<VMEntity*> users;f.target->GetUsers(&f.context,&users);
     need(users.size()==1&&users.count(f.actor.get()),"users do not follow actual use ownership");
+    f.actor->SetPersonData(VMPersonDataVariable::Priority, 10);
     f.thread().Pop(VMPrimitiveExitCode::RETURN_TRUE);
     need(f.count()==1&&f.thread().TS1ObjectUses.size()==1,"child return did not retire exactly one use");
     need(f.actor->GetPersonData(VMPersonDataVariable::FootprintExtension)==8,"nested return cleared outer use footprint");
+    need(f.actor->GetPersonData(VMPersonDataVariable::Priority)==10,
+         "nested return changed priority while the outer use remained");
     f.thread().Pop(VMPrimitiveExitCode::RETURN_TRUE);
     need(f.count()==0&&f.thread().TS1ObjectUses.empty(),"last return retained object ownership");
     need(f.actor->GetPersonData(VMPersonDataVariable::RouteFootprintMask)==0&&
          f.actor->GetPersonData(VMPersonDataVariable::FootprintExtension)==0&&
          f.actor->GetPersonData(VMPersonDataVariable::NonInterruptable)==0,"last use failed person cleanup");
+    need(f.actor->GetPersonData(VMPersonDataVariable::Priority)==0,
+         "last use retained old interaction priority");
     need(f.actor->Footprint&&f.actor->Footprint->y1==61,"last use left extended cached bounds");
-    f.masks();f.thread().RetireTS1ObjectUse();
-    need(f.actor->GetPersonData(VMPersonDataVariable::FootprintExtension)==8,"already-empty use list spuriously cleaned masks");
+    f.masks();
+    f.actor->SetPersonData(VMPersonDataVariable::Priority, 10);
+    f.thread().RetireTS1ObjectUse();
+    need(f.actor->GetPersonData(VMPersonDataVariable::FootprintExtension)==8&&
+         f.actor->GetPersonData(VMPersonDataVariable::Priority)==10,
+         "already-empty use list spuriously cleared footprint or priority");
+}
+
+static void occupiedDiningSurfaceCall() {
+    Fixture f;
+    auto* action = new BHAV();
+    action->ChunkID = 4096;
+    action->ChunkProcessed = true;
+    action->Args = 3;
+    BHAVInstruction accept;
+    accept.Opcode = 2;
+    accept.TruePointer = 254;
+    accept.FalsePointer = 255;
+    action->Instructions.push_back(accept);
+    f.iff.AddChunk(action);
+
+    auto* check = new BHAV();
+    check->ChunkID = 4097;
+    check->ChunkProcessed = true;
+    auto reject = accept;
+    reject.TruePointer = 255;
+    check->Instructions.push_back(reject);
+    f.iff.AddChunk(check);
+
+    constexpr auto diningSurface = 25;
+    f.target->EntryPoints[diningSurface].ActionFunction = 4096;
+    f.target->EntryPoints[diningSurface].ConditionFunction = 4097;
+    f.frame();
+    auto caller = f.thread().Stack.back();
+    caller->StackObject = f.target.get();
+    f.thread().TempRegisters[0] = 2; // table slot already holding the dish
+    f.thread().TempRegisters[1] = 145;
+    f.thread().TempRegisters[2] = 9;
+
+    Primitives::VMRunFunctionalTreeOperand operand;
+    operand.Function = 7;
+    operand.Flags = 1;
+    Primitives::VMRunFunctionalTree primitive;
+    need(primitive.Execute(caller.get(), &operand) == VMPrimitiveExitCode::CONTINUE,
+         "dining surface rejected an authored pickup of an occupied slot");
+    need(f.thread().Stack.size() == 2, "dining surface did not enter the authored action");
+    const auto& child = f.thread().Stack.back();
+    need(child->StackObject == f.target.get() && child->Args == std::vector<int16_t>({2, 145, 9}),
+         "dining surface lost the table or live pickup arguments");
+    f.thread().Pop(VMPrimitiveExitCode::RETURN_TRUE);
+    need(f.count() == 0, "dining surface return left the table in use");
 }
 
 static void functionalFlags() {
@@ -169,6 +226,36 @@ static void retainedContextIcon() {
     need(f.thread().TS1FlaggedUseTarget==f.actor.get(),"unflagged child return erased the retained current icon");
     f.thread().Pop(VMPrimitiveExitCode::RETURN_TRUE);
     need(f.thread().TS1FlaggedUseTarget==nullptr,"last use did not install the empty current context");
+}
+
+static void genericIconReplacesRemovalReference() {
+    for (bool clearIcon : {false, true}) {
+        Fixture f;
+        f.frame();
+        auto frame=f.thread().Stack.back();
+        frame->ActionTree=true;
+        frame->Callee=f.actor.get();
+        frame->StackObject=clearIcon ? nullptr : f.actor.get();
+        auto action=std::make_shared<VMQueuedAction>();
+        action->Callee=f.actor.get();
+        action->IconOwner(f.target.get());
+        f.thread().Queue.push_back(action);
+        f.thread().ActiveQueueBlock=0;
+        f.thread().AcquireTS1ObjectUse(f.actor.get());
+        f.thread().TS1FlaggedUseTarget=f.target.get();
+
+        Primitives::VMGenericTSOCallOperand operand;
+        operand.Call=VMGenericTSOCallMode::SetActionIconToStackObject;
+        Primitives::VMGenericTSOCall primitive;
+        need(primitive.Execute(frame.get(),&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
+             f.thread().TS1FlaggedUseTarget==frame->StackObject && action->Callee==f.actor.get(),
+             "changing the action icon did not update the original current record independently of the target");
+
+        f.vm.RemoveEntity(f.target.get());
+        need(f.thread().ActiveAction()==action && f.thread().Stack.back()==frame &&
+             f.thread().TS1ObjectUses.size()==1 && f.actor->GetValue(VMStackObjectVariable::UseCount)==1,
+             "removing the old icon unwound an unrelated active action");
+    }
 }
 
 static void isolationAndAbandonment() {
@@ -397,10 +484,60 @@ static void failureUsesStackObject() {
     need(f.count()==1&&f.actor->GetValue(VMStackObjectVariable::UseCount)==0,"failure feedback changed the wrong object's counter");
 }
 
+static void namedChildUsesStackObject() {
+    Fixture f;
+    auto* names = new STR();
+    names->ChunkID = 301;
+    names->ChunkProcessed = true;
+    STRItem name;
+    name.Value = "Named child";
+    names->AppendString(name);
+    f.iff.AddChunk(names);
+
+    auto* action = new BHAV();
+    action->ChunkID = 4096;
+    action->ChunkProcessed = true;
+    action->Instructions.emplace_back();
+    f.iff.AddChunk(action);
+    f.resource.TreeByName.try_emplace(name.Value, action);
+    f.target->TreeByName = &f.resource.TreeByName;
+
+    f.frame();
+    auto* parent = f.thread().Stack.back().get();
+    parent->Callee = f.actor.get();
+    parent->StackObject = f.target.get();
+    Primitives::VMRunTreeByName primitive;
+    Primitives::VMRunTreeByNameOperand operand;
+    operand.StringTable = names->ChunkID;
+    operand.StringID = 1;
+    operand.Destination = 2;
+
+    f.masks();
+    need(primitive.Execute(parent, &operand) == VMPrimitiveExitCode::CONTINUE &&
+         f.thread().Stack.size() == 2 && f.thread().TS1ObjectUses.size() == 1,
+         "named child did not retain its target until return");
+    const auto& use = f.thread().TS1ObjectUses.front();
+    need(use.Target == f.target.get() && use.StackDepth == 2 && use.Flag == 0 && f.count() == 1,
+         "named child must retain StackObject without flagging it as the action owner");
+    f.thread().Pop(VMPrimitiveExitCode::RETURN_TRUE);
+    need(f.thread().Stack.size() == 1 && f.thread().TS1ObjectUses.empty() && f.count() == 0 &&
+         f.actor->GetPersonData(VMPersonDataVariable::NonInterruptable) == 0,
+         "named child return left ownership or the interrupt guard behind");
+
+    auto* empty = new BHAV();
+    empty->ChunkID = 4097;
+    empty->ChunkProcessed = true;
+    f.iff.AddChunk(empty);
+    f.resource.TreeByName.at(name.Value).bhav = empty;
+    need(primitive.Execute(parent, &operand) == VMPrimitiveExitCode::GOTO_FALSE &&
+         f.thread().Stack.size() == 1 && f.thread().TS1ObjectUses.empty() && f.count() == 0,
+         "a named child that could not be pushed retained its target");
+}
+
 int main() {
-    try {VM::UseWorld(false);duplicateReturns();functionalFlags();retainedContextIcon();isolationAndAbandonment();
+    try {VM::UseWorld(false);duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();
         removedTarget();removedPetRestartsMainWithoutReset3();removedIconOnly();removedPendingIcon();
-        moveAsideDestinationLifetime();removedLegacyMoveAside();failureUsesStackObject();
+        moveAsideDestinationLifetime();removedLegacyMoveAside();failureUsesStackObject();namedChildUsesStackObject();
         std::printf("TS1 object-use lifecycle: %d checks passed\n",checks);return 0;
     } catch(const std::exception& e) {std::fprintf(stderr,"TS1 object-use: %s\n",e.what());return 1;}
 }

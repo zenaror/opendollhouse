@@ -5,6 +5,7 @@
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/entities/VMGameObject.h"
+#include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
@@ -238,9 +239,49 @@ static void expressionBitwiseOperations() {
         "non-TS1 operation 19 did not pop from its list");
 }
 
+static void expressionMotivePrecision() {
+    Fixture fixture;
+    FSO::Content::GameObject object;
+    object.OBJ = fixture.definition(0xc92a4301, 1);
+    object.Resource = &fixture.resource;
+    VMAvatar caller(&object), target(&object);
+    caller.Thread = std::make_unique<Engine::VMThread>(&fixture.context, &caller, 16);
+    Engine::VMStackFrame frame;
+    frame.Thread = caller.Thread.get();
+    frame.Caller = &caller;
+    frame.StackObject = &target;
+
+    using Op = Primitives::VMExpressionOperator;
+    const auto hunger = VMMotive::Hunger;
+    const int16_t hungerIndex = int16_t(hunger);
+    frame.Thread->TempRegisters[0] = hungerIndex;
+    Primitives::VMExpression expression;
+    Primitives::VMExpressionOperand operand;
+    operand.RhsOwner = Scope::Literal;
+    const auto verify = [&](Scope scope, Op op, int16_t rhs, float initial, float expected) {
+        auto& avatar = scope == Scope::MyMotives ? caller : target;
+        avatar.SetMotiveDataFloat(hunger, initial);
+        operand.LhsOwner = scope;
+        operand.LhsData = scope == Scope::StackObjectMotiveByTemp ? 0 : hungerIndex;
+        operand.Operator = op;
+        operand.RhsData = rhs;
+        check(expression.Execute(&frame, &operand) == Engine::VMPrimitiveExitCode::GOTO_TRUE &&
+            avatar.GetMotiveDataFloat(hunger) == expected,
+            "motive expression rounded the stored value or used the wrong destination");
+    };
+    verify(Scope::MyMotives, Op::PlusEquals, 10, -15.25f, -5.25f);
+    verify(Scope::StackObjectMotives, Op::MinusEquals, 4, 9.75f, 5.75f);
+    verify(Scope::StackObjectMotiveByTemp, Op::MulEquals, 2, -4.25f, -8.5f);
+    verify(Scope::MyMotives, Op::DivEquals, 2, 5.5f, 2.75f);
+    verify(Scope::MyMotives, Op::Assign, 120, 7.5f, 100.f);
+    verify(Scope::StackObjectMotives, Op::MinusEquals, 10, -99.5f, -100.f);
+    fixture.vm.TS1 = false;
+    verify(Scope::MyMotives, Op::PlusEquals, 2, 5.25f, 7.f);
+}
+
 int main() { try {
     VM::UseWorld(false);
-    for(auto run:{freshSingle,freshMultitile,ageAfterInit,ageOnlyAndLegacyCreation,nonTS1Creation,expressionBitwiseOperations}) {
+    for(auto run:{freshSingle,freshMultitile,ageAfterInit,ageOnlyAndLegacyCreation,nonTS1Creation,expressionBitwiseOperations,expressionMotivePrecision}) {
         run();
         // Resource addresses may be reused by the next fixture. Drop compiled
         // BHAVs only after its VM has gone, using the normal public cache API.

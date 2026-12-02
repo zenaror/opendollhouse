@@ -68,6 +68,10 @@ public:
     // original frame state and is persisted by ODHI18, never as a pointer.
     uint64_t TS1MotionToken = 0;
 
+    // The person-search watchdog counts one late pass per routine invocation.
+    // This is transient and does not belong to the saved interpreter state.
+    int64_t TS1LatePersonSearchTick = -1;
+
     /** Used to get strings and other resources (for primitives) from the code owner, as it may not be the callee but instead a semiglobal or global. **/
     FSO::Content::GameIffResource* ScopeResource() const { return CodeOwner->Resource; }
 

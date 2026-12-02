@@ -7,6 +7,7 @@
 #include "simantics/primitives/VMSetBalloonHeadline.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/model/VMRuntimeHeadline.h"
@@ -39,6 +40,9 @@ VMPrimitiveExitCode VMSetBalloonHeadline::Execute(VMStackFrame* context, VMPrimi
         obj->HeadlineRenderer.reset();
         obj->Headline.reset(new VMRuntimeHeadline(*operand, obj, icon, (int8_t)index));
         obj->HeadlineRenderer.reset(context->VM()->Headline->Get(obj->Headline.get()));
+        // DVD44ba29 wakes the target after activating its headline, so a
+        // suspended nonperson resumes its ordinary lifetime updates.
+        if (context->VM()->TS1) Utils::VMMemory::WakeTS1Sleep(obj);
     }
     return VMPrimitiveExitCode::GOTO_TRUE;
 }

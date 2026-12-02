@@ -177,12 +177,13 @@ void ObjectComponent::Update(WorldState& world) {
     }
 
     if (HideForCutaway && Level > 0) {
-        if (!(world.BuildMode() > 1) && world.DynamicCutaway && Level == world.Level()) {
+        const bool showUncutInBuild = world.BuildMode() > 1 && (!WallOpening || world.ShowWallOpenings());
+        if (!showUncutInBuild && world.DynamicCutaway && Level == world.Level()) {
             if (blueprint != nullptr && renderInfo.Layer == WorldObjectRenderLayer::STATIC) blueprint->Damage.push_back(BlueprintDamage(BlueprintDamageType::OBJECT_GRAPHIC_CHANGE, TileX, TileY, Level, this));
             DynamicCounter = 0; //keep windows and doors on the top floor on the dynamic layer.
         }
 
-        if (Level != world.Level() || world.BuildMode() > 1) CutawayHidden(false);
+        if (Level != world.Level() || showUncutInBuild) CutawayHidden(false);
         else if (blueprint != nullptr && blueprint->Walls != nullptr) {
             auto p = DrawPosition();
             st::Point tilePos((int32_t)std::round(p.X), (int32_t)std::round(p.Y));

@@ -223,6 +223,7 @@ static const char* Phase(const App& app) {
     case App::Mode::Boot: return "boot";
     case App::Mode::Front: return "front";
     case App::Mode::Loading: return "loading";
+    case App::Mode::LotLoadNotice: return "lot-load-notice";
     case App::Mode::Live: return "live";
     case App::Mode::Error: return "error";
     }

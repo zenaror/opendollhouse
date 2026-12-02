@@ -175,6 +175,22 @@ static void admissionRows() {
         altitude.FailCode==FSO::SimAntics::Model::Routing::VMRouteFailCode::AltsDontMatch,"authored candidate enforces packed flat H4 gate and source failure12");
     slot.Rsflags=SLOTFlags(1|0x8000);
     check(f.find(slot).size()==1,"AllowDifferentAlts bypasses original H4 gate");
+
+    Fixture diagonal;
+    auto point=authored(0x8000);
+    const auto target=diagonal.Target->Position();
+    const auto tile=target.TileY()*Fixture::Width+target.TileX();
+    diagonal.Context.EnvironmentMaps[0][tile]=0x00010002u;
+    diagonal.wall(target.TileX(),target.TileY(),16);
+    check(diagonal.Context.GetEnvironmentRoomAt(target)==1,
+        "actor-position lookup resolves the split tile to the caller's room");
+    diagonal.Actor->Placement.clear();
+    check(diagonal.find(point).empty() && diagonal.Actor->Placement.empty(),
+        "raw split room rejects an authored candidate before footprint checks");
+    diagonal.position(*diagonal.Target,Fixture::Width*16-8,Fixture::Center);
+    point.Rsflags=SLOTFlags(0x8800);
+    check(diagonal.find(point).empty() && diagonal.Actor->Placement.empty(),
+        "authored candidates never test a footprint in the outermost tile");
 }
 
 static void chairs() {

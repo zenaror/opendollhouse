@@ -16,13 +16,11 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMTS1Travel.h"
-#include "simantics/engine/VMTS1MotiveEffects.h"
 #include "simantics/engine/VMTS1Outfits.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/model/VMPersonDataVariable.h"
-#include "simantics/model/VMMotive.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "content/ContentManager.h"
@@ -40,7 +38,6 @@ using namespace FSO::SimAntics::Model;
 using FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood;
 using FSO::SimAntics::Engine::Utils::VMTS1Travel;
 using FSO::SimAntics::Engine::Utils::VMTS1Outfits;
-using FSO::Files::Formats::IFF::Chunks::InventoryItem;
 using FSO::Files::Formats::IFF::Chunks::STR;
 
 namespace {
@@ -55,53 +52,7 @@ VMAvatar* AvatarCast(VMEntity* e, VMStackFrame* context) {
     if (r == nullptr) throw VMSimanticsException("InvalidCastException", context);
     return r;
 }
-const VMMotive SimDataMotives[7] = { VMMotive::Bladder, VMMotive::Comfort, VMMotive::Energy, VMMotive::Fun,
-                                     VMMotive::Hunger, VMMotive::Hygiene, VMMotive::Social };
 
-// ---- TS1(sims): Superstar fame tables (GameData/fame.iff) ----
-struct FameTables {
-    bool Loaded = false;
-    std::vector<int32_t> ScoreNeeded;        // STR#5 'Fame Score Needed'
-    std::vector<int32_t> FriendPowerNeeded;  // STR#4 'Friend Star Power Needed'
-    std::vector<std::vector<int32_t>> SkillsNeeded; // STR#6 (Cooking, Repair, Charisma, Body, Logic, Creativity)
-};
-FameTables& Fame() {
-    static FameTables t;
-    if (t.Loaded) return t;
-    t.Loaded = true;
-    auto c = FSO::Content::Content::Get();
-    std::unique_ptr<FSO::Files::Formats::IFF::IffFile> iff;
-    for (auto name : { "/GameData/fame.iff", "/GameData/Fame.iff", "/GameData/FAME.IFF" }) {
-        auto path = c->SimsCompleteDir + name;
-        if (!FSO::Content::FileExists(path)) continue;
-        try { iff.reset(new FSO::Files::Formats::IFF::IffFile(path)); } catch (...) { iff.reset(); }
-        if (iff) break;
-    }
-    if (!iff) return t;
-    auto ints = [&](uint16_t id) {
-        std::vector<int32_t> r;
-        auto s = iff->Get<STR>(id);
-        if (s != nullptr) for (int32_t i = 0; i < s->Length(); i++) r.push_back(atoi(s->GetString(i).c_str()));
-        return r;
-    };
-    t.ScoreNeeded = ints(5);
-    t.FriendPowerNeeded = ints(4);
-    if (auto s = iff->Get<STR>(6)) {
-        for (int32_t i = 0; i < s->Length(); i++) {
-            std::vector<int32_t> row;
-            auto str = s->GetString(i);
-            size_t p = 0;
-            while (p <= str.size()) {
-                auto c2 = str.find(',', p);
-                row.push_back(atoi(str.substr(p, (c2 == std::string::npos) ? std::string::npos : c2 - p).c_str()));
-                if (c2 == std::string::npos) break;
-                p = c2 + 1;
-            }
-            t.SkillsNeeded.push_back(row);
-        }
-    }
-    return t;
-}
 // skills in fame.iff order (Cooking, Repair, Charisma, Body, Logic, Creativity) -> person data (Behavior.iff STR#200)
 const int FameSkillPD[6] = { 10, 12, 11, 17, 18, 15 };
 const int PD_FAME_SCORE = 80, PD_FAME_LEVEL = 81, PD_FAME_HIGHWATER = 82;
@@ -129,7 +80,7 @@ int32_t FriendStarPower(VMAvatar* avatar) {
 
 int16_t VMGenericTS1Call::FameLevelFor(VMAvatar* avatar, int16_t level, bool promote)
 {
-    auto& t = Fame();
+    const auto& t = FSO::Content::Content::Get()->GetFameTuning();
     auto score = avatar->GetPersonData((VMPersonDataVariable)PD_FAME_SCORE);
     if (promote) {
         int32_t friends = -1;
@@ -159,7 +110,6 @@ VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS
 {
     auto vm = context->VM();
     auto prov = VMTS1Neighbourhood::Provider();
-    uint32_t inventoryInd = 10;
     switch (call) {
         case VMGenericTS1CallMode::HouseTutorialComplete: //0
             // TS1(sims): FreeSO leaves this empty. The Newbie house (UserData House07, SIMI global 26 'Is Tutorial
@@ -230,42 +180,28 @@ VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS
             break;
         }
         case VMGenericTS1CallMode::SpawnTakeBackHomeDataOfPersonInTemp0: //20
-            inventoryInd = 11;
-            // fall through
         case VMGenericTS1CallMode::SpawnDowntownDateOfPersonInTemp0: { //19
-            //spawn our autofollow sim
             auto ntarget = AvatarCast(vm->GetObjectById(context->Thread->TempRegisters[0]), context);
             context->Thread->TempRegisters[0] = -1;
-            if (ntarget == nullptr) return VMPrimitiveExitCode::GOTO_FALSE; //vacation?
-            auto neighbour = ntarget->GetPersonData(VMPersonDataVariable::NeighborId);
-            auto inventory = (prov == nullptr) ? nullptr : prov->GetInventoryByNID(neighbour);
-            if (inventory != nullptr) {
-                bool has = false; int16_t toSpawn = 0;
-                for (auto& x : *inventory) if (x.Type == 2 && x.GUID == inventoryInd) { has = true; toSpawn = (int16_t)x.Count; break; }
-                if (has) {
-                    auto spawntarg = VMTS1Neighbourhood::GetNeighbor(toSpawn);
-                    auto autofollow = (spawntarg == nullptr) ? nullptr : VMTS1Travel::CreatePerson(vm, spawntarg->GUID);
-                    if (autofollow != nullptr) context->Thread->TempRegisters[0] = autofollow->ObjectID;
-                    inventory->erase(std::remove_if(inventory->begin(), inventory->end(),
-                        [&](const InventoryItem& x) { return x.Type == 2 && x.GUID == inventoryInd; }), inventory->end());
-                }
-            }
+            if (!ntarget) return VMPrimitiveExitCode::GOTO_FALSE;
+            const auto trip = call == VMGenericTS1CallMode::SpawnTakeBackHomeDataOfPersonInTemp0
+                ? VMTS1Travel::CompanionTrip::Home : VMTS1Travel::CompanionTrip::Outward;
+            if (auto* companion = VMTS1Travel::SpawnCompanion(vm,
+                ntarget->GetPersonData(VMPersonDataVariable::NeighborId), trip))
+                context->Thread->TempRegisters[0] = companion->ObjectID;
             break;
         }
         case VMGenericTS1CallMode::SpawnInventorySimDataEffects: { //21
-            //for the caller? stack object?
-            //do caller for now
             auto eperson = AvatarCast(vm->GetObjectById(context->Thread->TempRegisters[0]), context);
-            if (eperson == nullptr) return VMPrimitiveExitCode::GOTO_TRUE; // TS1(sims): C# would throw (null)
-            auto nid = eperson->GetPersonData(VMPersonDataVariable::NeighborId);
-            auto eInv = (prov == nullptr) ? nullptr : prov->GetInventoryByNID(nid);
-            if (eInv == nullptr) return VMPrimitiveExitCode::GOTO_TRUE;
-            // A resumed visit may restart its arrival controller after the
-            // motive effects were consumed. Clock/party tokens are not zero
-            // motive effects; preserve the saved motives when a slot is absent.
-            Engine::Utils::ApplyTS1MotiveEffects(*eInv,[&](uint32_t slot,int16_t value) {
-                eperson->SetMotiveData(SimDataMotives[slot],value);
-            });
+            if (!eperson) return VMPrimitiveExitCode::GOTO_TRUE;
+            const auto* family = prov ? prov->GameState.ActiveFamily : nullptr;
+            const bool fromVacationFamilyArrival = family &&
+                VMTS1Travel::IsVacationLot(vm->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE)) &&
+                context->CodeOwner && context->CodeOwner->GUID == 0x7465CB76u &&
+                context->Routine && context->Routine->ID == 4128 && context->InstructionPointer == 52 &&
+                std::find(family->RuntimeSubset.begin(), family->RuntimeSubset.end(), eperson->Object->OBJ->GUID) !=
+                    family->RuntimeSubset.end();
+            VMTS1Travel::RestoreArrivalEffects(*eperson, fromVacationFamilyArrival);
             return VMPrimitiveExitCode::GOTO_TRUE;
         }
         case VMGenericTS1CallMode::SelectDowntownLot: //22

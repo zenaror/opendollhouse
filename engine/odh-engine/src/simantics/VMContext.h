@@ -171,8 +171,11 @@ public:
     VMSolidResult SolidToAvatars(const FSO::LotView::Model::LotTilePos& pos);
     bool IsOutOfBounds(const FSO::LotView::Model::LotTilePos& pos);
     VMPlacementResult GetAvatarPlace(VMEntity* target, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction dir);
-    VMPlacementResult GetAvatarPlace(VMEntity* target, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction dir, bool allAvatarsSolid);
+    VMPlacementResult GetAvatarPlace(VMEntity* target, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction dir,
+                                     bool allAvatarsSolid, const VMEntity* ignoredBlocker = nullptr);
     VMPlacementResult GetObjPlace(VMEntity* target, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction dir);
+    VMPlacementResult GetObjPlace(VMEntity* target, const FSO::LotView::Model::LotTilePos& pos,
+                                  FSO::LotView::Model::Direction dir, bool allowIntersectionScripts);
     uint16_t GetObjectRoom(VMEntity* obj);
     uint16_t GetRoomAt(const FSO::LotView::Model::LotTilePos& pos);
     int16_t GetRoomScore(uint16_t room);

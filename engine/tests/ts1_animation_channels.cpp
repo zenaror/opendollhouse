@@ -4,6 +4,7 @@
 #include "simantics/primitives/VMAnimateSim.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMQueuedAction.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/model/VMPersonDataVariable.h"
 #include "simantics/VM.h"
@@ -226,6 +227,23 @@ void PoseOrder() {
     check(f.ForegroundState->TS1Phase==1.f && f.ForegroundState->EventQueue==std::vector<int16_t>{11},
         "drawing the final pose leaves the animation clock and events untouched");
 
+    // Older ODHI versions restore this channel without a TS1 clock.
+    f.ForegroundState->TS1Clock=false;
+    for (const bool backwards : {false,true}) {
+        f.ForegroundState->PlayingBackwards=backwards;
+        f.ForegroundState->CurrentFrame=backwards ? -1.f : 3.f;
+        const float frame=f.ForegroundState->CurrentFrame;
+        const float expected=backwards ? 1.5f : 4.f;
+        f.Actor->AdvanceAnimations(false);
+        check(bone->Translation.X==expected,"legacy saved foreground holds its terminal key on the next tick");
+        for (const float fraction : {.25f,.75f}) {
+            f.Actor->FractionalAnim(fraction);
+            check(bone->Translation.X==expected,"legacy saved foreground holds the same terminal key between ticks");
+        }
+        check(f.ForegroundState->CurrentFrame==frame && f.ForegroundState->EventQueue==std::vector<int16_t>{11},
+            "legacy terminal sampling does not advance the saved frame or consume events");
+    }
+
     f.Actor->Animations.clear();
     f.Background.Motions[0].FrameCount=2;
     f.Background.TranslationCount=2;
@@ -235,6 +253,26 @@ void PoseOrder() {
     f.BackgroundState->TS1Phase=.25f;
     f.Actor->FractionalAnim(.5f);
     check(std::abs(bone->Translation.X-5.5f)<.001f,"a wrapped background loop still interpolates");
+}
+void ClassicResumeInterrupt() {
+    Fixture f;
+    f.Machine.GlobalState.resize(64);
+    f.Actor->TS1AnimationController.OriginalLifecycle=false;
+    f.ForegroundState->Anim=FSO::Content::Content::Get()->AvatarAnimations->Get("fixture-channel-play.anim");
+    f.ForegroundState->EventQueue.clear();
+    f.ForegroundState->TS1ScriptInterruptible=-1;
+    f.Actor->Thread->ActiveQueueBlock=-1;
+    check(f.Execute(0,1)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+        "restored clip still plays while no action wants the Sim's attention");
+    auto action=std::make_shared<VMQueuedAction>();
+    action->Priority=50;
+    f.Actor->Thread->Queue.push_back(action);
+    f.ForegroundState->TS1ScriptInterruptible=0;
+    check(f.Execute(0,1)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+        "saved native clip keeps its explicit non-interruptible state");
+    f.ForegroundState->TS1ScriptInterruptible=-1;
+    check(f.Execute(0,1)==VMPrimitiveExitCode::GOTO_TRUE,
+        "a pending action interrupts a classic-restored clip before it finishes");
 }
 void ExternalControllerCompatibility() {
     Fixture f; f.Actor->TS1ExternalAnimationClock=true; f.Seed();
@@ -254,7 +292,7 @@ int main() {
         const bool previous=VM::UseWorld();
         struct Restore { bool Previous; ~Restore(){VM::UseWorld(Previous);} } restore{previous};
         VM::UseWorld(false);
-        ResetChannels(); StartChannels(); DefaultBackground(); PoseOrder(); ExternalControllerCompatibility();
+        ResetChannels(); StartChannels(); DefaultBackground(); PoseOrder(); ClassicResumeInterrupt(); ExternalControllerCompatibility();
         std::printf("PASS %d TS1 animation channel controls\n",checks); return 0;
     } catch(const std::exception& e) { std::fprintf(stderr,"FAIL %s\n",e.what()); return 1; }
 }

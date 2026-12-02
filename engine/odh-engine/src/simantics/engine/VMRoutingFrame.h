@@ -35,6 +35,7 @@ namespace FSO { namespace SimAntics { namespace Engine { namespace Utils { class
 #include <vector>
 #include <list>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMPrimitiveExitCode.h"
@@ -63,17 +64,21 @@ enum class VMRoutingFrameState : uint8_t {
 
 class VMRoutingFrame : public VMStackFrame {
 public:
+    static constexpr auto TS1PassageAskAnimation = "route ask to move animation";
     /// TS1(sims): FreeSO IntersectsOurDestination.
     bool IntersectsOurDestination(const VMFindLocationResult& target) const;
     std::shared_ptr<std::list<st::Point>> WalkTo; // null == C# null
     VMRoutingFrameState State = VMRoutingFrameState::INITIAL;
     int32_t PortalTurns = 0;
     int32_t WaitTime = 0;
+    bool TS1MoveAsideWaiting = false;
     bool CallFailureTrees = false;
-    // TS1(sims): a route takes at least one tick (see VMThread::NextInstruction): the tick it was pushed, and the
-    // result held back for the next tick when it ended in that same tick.
+    // Interpreter-side yield for immediate route results that require it.
+    // A deferred result is consumed on the next visit.
     int64_t PushTick = -1;
     int8_t HeldResult = -1;
+    // Consumed only in the sweep that pushed this route.
+    bool TS1ImmediateFailure = false;
     int16_t TS1PendingFootprint = 0;
     bool TS1PendingFootprintKnown = false;
     // Restored pre-15 routes retain their previous integer movement contract.
@@ -92,6 +97,12 @@ public:
     bool UsesTS1SourceLocomotion() const;
     bool UsesTS1SourceTurning() const;
     bool UsesTS1SourceLookahead() const;
+    bool HasTS1MoveAsideSlot() const;
+    bool IsTS1MoveAsideRouteTo(const VMEntity* destination) const;
+    bool HasTS1PassageWait() const { return PassageWait.has_value(); }
+    void FinishTS1PassageRequest(VMEntity* blocker, VMEntity* destination, uint16_t actionUID, bool success);
+    void ForgetTS1PassageObject(VMEntity* object);
+    void CancelTS1PassageRequest();
     int TS1MotionModelState();
 
     VMRoutingFrame() {}
@@ -113,6 +124,7 @@ public:
 
 private:
     friend class FSO::SimAntics::Engine::Utils::InteractionCheckpointCodec;
+    friend class VMThread;
     VMPrimitiveExitCode TickCore();
     static uint16_t ROUTE_FAIL_TREE;
     static const int16_t FAILED_ROUTE_LOCKOUT; // TS1(sims)
@@ -145,6 +157,7 @@ private:
     VMRoutingFrame* ParentRoute = nullptr;
 
     int16_t WalkStyle();
+    int TS1GaitModelState();
     bool InPool();
 
     std::unordered_set<Model::VMRoomPortal> IgnoredRooms;
@@ -156,6 +169,15 @@ private:
     bool RoomRouteInvalid = false;
     FSO::Files::Formats::IFF::Chunks::SLOTItem* Slot = nullptr;
     VMEntity* Target = nullptr;
+    struct TS1PassageWait {
+        VMEntity* Blocker = nullptr;
+        VMEntity* Destination = nullptr;
+        int64_t Started = 0;
+        uint16_t ActionUID = 0;
+        FSO::LotView::Model::LotTilePos Position;
+        bool PendingOn(const VMThread* thread) const;
+    };
+    std::optional<TS1PassageWait> PassageWait;
     std::unique_ptr<std::vector<VMFindLocationResult>> Choices; // null == C# null
     std::shared_ptr<VMFindLocationResult> CurRoute;             // null == C# null
 
@@ -167,13 +189,24 @@ private:
     bool AttemptWalk();
     bool AttemptTS1OriginalWalk();
     double GetDist(const FSO::LotView::Model::LotTilePos& pos1, const FSO::LotView::Model::LotTilePos& pos2);
-    bool PushEntryPoint(int32_t entryPoint, VMEntity* ent);
+    bool PushEntryPoint(int32_t entryPoint, VMEntity* ent,
+        std::optional<uint8_t> chairExit = std::nullopt);
     bool CanShooAvatar(VMAvatar* avatar);
+    int PlanTS1MoveAside(VMAvatar& blocker);
+    VMEntity* CreateMoveAsideMarker(VMAvatar& blocker, int heading);
+    bool RequestTS1Passage(VMAvatar& blocker, int heading);
+    bool TryTS1InitialPassage();
+    bool TryTS1Passage();
+    bool BeginTS1PassageWait(VMAvatar& blocker, VMEntity& destination);
+    bool PushTS1PassageAction(const char* name, VMEntity* stackObject);
+    VMPrimitiveExitCode TickTS1PassageWait();
     VMRoutingFrame* GetParentFrame();
     bool CanPortalTurn();
     void BeginWalk();
     VMPrimitiveExitCode CompleteRoute();
     bool EndWalk(); //returns true if we should exit immediately.
+    bool StartTS1RouteMotion(VMAvatar& avatar);
+    bool ReplanTS1FromCurrentPosition();
     int StepTS1FinalAnchor();
     VMPrimitiveExitCode ResolveMovementCollision(int16_t status, VMEntity* blocker);
     bool Turn(double directionDiff);

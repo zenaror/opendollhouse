@@ -3,6 +3,7 @@
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
 #include "simantics/VM.h"
+#include "simantics/VMArchitecture.h"
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
@@ -12,9 +13,15 @@
 #include "simantics/engine/VMQueuedAction.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMFindBestAction.h"
+#include "simantics/primitives/VMFindBestObjectForFunction.h"
+#include "simantics/primitives/VMRunFunctionalTree.h"
 #include "simantics/primitives/VMTS1MiscPrimitives.h"
 #include "simantics/primitives/VMRandomNumber.h"
+#include "simantics/primitives/VMSetToNext.h"
 #include "simantics/primitives/VMExpression.h"
+#include "files/formats/iff/chunks/NBRS.h"
+#include "files/formats/iff/chunks/OBJM.h"
+#include "files/formats/iff/chunks/ODPO.h"
 #include "files/formats/iff/chunks/TTAs.h"
 #include <array>
 #include <cmath>
@@ -168,7 +175,187 @@ struct JoinFixture:Fixture {
     int JoinedChecks()const {return int(std::count_if(calls.begin(),calls.end(),[&](const auto& c){return c.callee==target.get()&&c.routine==4201&&c.args==std::vector<int16_t>({1,1,0,0});}));}
 };
 int main(){try{
+    Scenario("neighborhood enumeration finishes in the current TS1 tick", [] {
+        Fixture f;
+        NBRS neighbors;
+        auto neighbor = std::make_unique<Neighbour>();
+        neighbor->NeighbourID = 12;
+        neighbors.Entries.push_back(std::move(neighbor));
+        auto* content = FSO::Content::Content::Get();
+        auto prior = std::move(content->Neighborhood);
+        struct RestoreNeighborhood {
+            FSO::Content::Content& Content;
+            std::unique_ptr<FSO::Content::TS1::TS1NeighborhoodProvider>& Prior;
+            ~RestoreNeighborhood() { Content.Neighborhood = std::move(Prior); }
+        } restore{*content, prior};
+        content->Neighborhood = std::make_unique<FSO::Content::TS1::TS1NeighborhoodProvider>(content, false);
+        content->Neighborhood->Neighbors = &neighbors;
+
+        VMSetToNext primitive;
+        VMSetToNextOperand operand;
+        const uint8_t bytes[]{0, 0, 0, 0, 0x85, 0x0a, 0, 0};
+        operand.Read(bytes);
+        f.frame.Thread->TicksThisFrame = VMThread::MAX_CHECK_LOOP_COUNT + 1;
+        f.vm.TS1 = true;
+        Require(primitive.Execute(&f.frame, &operand) == VMPrimitiveExitCode::GOTO_TRUE &&
+                    f.frame.StackObjectID() == 12,
+                "a late TS1 neighbor pass must publish its first ID without yielding");
+        Require(primitive.Execute(&f.frame, &operand) == VMPrimitiveExitCode::GOTO_FALSE &&
+                    f.frame.StackObjectID() == 12,
+                "the end of the registry leaves the cursor unchanged");
+        f.frame.StackObjectRawID = 0;
+        f.vm.TS1 = false;
+        Require(primitive.Execute(&f.frame, &operand) == VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+                "other games keep the existing soft yield");
+        f.vm.TS1 = true;
+        operand.SearchType(VMSetToNextSearchType::Person);
+        Require(primitive.Execute(&f.frame, &operand) == VMPrimitiveExitCode::GOTO_FALSE,
+                "a late TS1 person search can finish even when there is nobody to visit");
+        Require(primitive.Execute(&f.frame, &operand) == VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+                "restarting an exhausted late person search yields");
+        VMStackFrame nextInvocation;
+        nextInvocation.Thread = f.frame.Thread;
+        Require(primitive.Execute(&nextInvocation, &operand) == VMPrimitiveExitCode::GOTO_FALSE,
+                "a different routine invocation can start its own search");
+        ++f.context.Clock->Ticks;
+        Require(primitive.Execute(&f.frame, &operand) == VMPrimitiveExitCode::GOTO_FALSE,
+                "a yielded search retries on the next tick");
+
+        content->Neighborhood->LotMaps[1] = {{7, 20, 20}, {8, 40, 50}};
+        content->Neighborhood->ZoningDictionary = {{7, 0}, {8, 0}};
+        f.vm.SetGlobalValue(10, 7);
+        f.frame.Locals.resize(1);
+        operand.SearchType(VMSetToNextSearchType::ClosestHouse);
+        operand.TargetOwner = Scopes::VMVariableScope::Local;
+        for (auto cursor : {0, 8}) {
+            f.frame.Locals[0] = cursor;
+            Require(primitive.Execute(&f.frame, &operand) == VMPrimitiveExitCode::GOTO_FALSE &&
+                        f.frame.Locals[0] == cursor,
+                    "map coordinates cannot populate the closest-house search");
+        }
+    });
     VM::UseWorld(false);
+    Scenario("person search follows TS1 registration and clears invalid cursors", [] {
+        Fixture f;
+        f.vm.TS1 = true;
+        VMAvatar newest(&f.object), oldest(&f.object);
+        newest.ObjectID = 8;
+        oldest.ObjectID = 4;
+        auto& cache = *f.context.SetToNextCache;
+        for (auto* entity : std::vector<VMEntity*>{&newest, f.target.get(), f.actor.get(), &oldest})
+            cache.NewObject(entity);
+        VMSetToNext primitive;
+        VMSetToNextOperand operand;
+        const uint8_t bytes[]{0, 0, 0, 0, 0x81, 0x0a, 0, 0};
+        operand.Read(bytes);
+        auto expect = [&](VMPrimitiveExitCode result, int16_t id) {
+            Require(primitive.Execute(&f.frame, &operand) == result && f.frame.StackObjectID() == id,
+                "person search must resume at the identity's next registered person");
+        };
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 8);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 1);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 4);
+        expect(VMPrimitiveExitCode::GOTO_FALSE, 0);
+        f.frame.StackObjectRawID = 2;
+        expect(VMPrimitiveExitCode::GOTO_FALSE, 0);
+        f.frame.StackObjectRawID = 7;
+        expect(VMPrimitiveExitCode::GOTO_FALSE, 0);
+        cache.RemoveObject(f.actor.get());
+        cache.NewObject(f.actor.get());
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 8);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 4);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 1);
+    });
+    Scenario("object type search follows the original registry and requires an exact cursor", [] {
+        Fixture f;
+        f.vm.TS1 = true;
+        VMGameObject earlier(&f.object, nullptr), later(&f.object, nullptr), reused(&f.object, nullptr);
+        earlier.ObjectID = 2;
+        later.ObjectID = 8;
+        reused.ObjectID = 4;
+        auto& cache = *f.context.SetToNextCache;
+        cache.NewObject(&later);
+        cache.NewObject(&earlier);
+
+        VMSetToNext primitive;
+        VMSetToNextOperand operand;
+        const uint8_t bytes[]{0x78, 0x56, 0x34, 0x12, 0x84, 0x0a, 0, 0};
+        operand.Read(bytes);
+        auto expect = [&](VMPrimitiveExitCode result, int16_t id) {
+            Require(primitive.Execute(&f.frame, &operand) == result && f.frame.StackObjectID() == id,
+                "type search returns the next registered instance or clears the cursor");
+        };
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 2);
+        cache.NewObject(&reused);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 8);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 4);
+        expect(VMPrimitiveExitCode::GOTO_FALSE, 0);
+        f.frame.StackObjectRawID = 3;
+        expect(VMPrimitiveExitCode::GOTO_FALSE, 0);
+        cache.RemoveObject(&later);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 2);
+        expect(VMPrimitiveExitCode::GOTO_TRUE, 4);
+        operand.GUID = 0x23456789;
+        expect(VMPrimitiveExitCode::GOTO_FALSE, 4);
+    });
+    Scenario("saved person order is bound independently of ObjM order", [] {
+        Fixture f;
+        VMAvatar visitor(&f.object);
+        f.vm.Entities.clear();
+        for (auto* entity : std::vector<VMEntity*>{f.actor.get(), f.target.get(), &visitor})
+            f.vm.AddEntity(entity);
+        const auto actor = f.actor->ObjectID;
+        const auto visitorId = visitor.ObjectID;
+        const auto object = f.target->ObjectID;
+        auto* classic = new OBJM;
+        classic->ChunkID = 1;
+        classic->ChunkProcessed = classic->Decoded = true;
+        classic->SourceSignature = 0x12345678;
+        classic->RecordOrder = {visitorId, object, actor};
+        for (auto id : classic->RecordOrder) {
+            auto& record = classic->ObjectData[id];
+            record.GUID = f.object.OBJ->GUID;
+            record.Instance = std::make_shared<OBJMInstance>();
+            record.Instance->HasPersonData = id != object;
+        }
+        f.iff.AddChunk(classic);
+        auto& order = f.context.SetToNextCache->TS1Persons;
+        const auto classicOrder = std::vector<VMEntity*>{&visitor, f.actor.get()};
+        const auto nativeOrder = std::vector<VMEntity*>{f.actor.get(), &visitor};
+        Require(f.vm.EstablishTS1ObjectManagerOrderFromClassic(*classic) && order == classicOrder,
+            "classic loads register persons in compressed record order");
+        auto* marker = new ODPO;
+        marker->ChunkID = 1;
+        marker->ChunkProcessed = true;
+        f.iff.AddChunk(marker);
+        auto restore = [&](uint32_t hash, std::vector<int16_t> ids, bool truncate = false) {
+            ODPO wire;
+            wire.Recognized = wire.Valid = true;
+            wire.ObjmSignature = hash;
+            wire.Persons = std::move(ids);
+            st::Writer output(st::Endian::Little);
+            Require(wire.Write(nullptr, output), "native person order writes");
+            auto bytes = output.ToArray();
+            if (truncate) bytes.pop_back();
+            st::Reader input(bytes);
+            marker->Read(nullptr, input);
+            return f.vm.EstablishTS1ObjectManagerOrderFromClassic(*classic);
+        };
+        Require(restore(classic->SourceSignature, {actor, visitorId}) && order == nativeOrder,
+            "matching native order is restored independently of ObjM");
+        Require(restore(classic->SourceSignature + 1, {actor, visitorId}) && order == classicOrder,
+            "a marker for a different object graph is ignored");
+        auto reject = [&](std::vector<int16_t> ids, bool truncate = false) {
+            bool rejected = false;
+            try { restore(classic->SourceSignature, std::move(ids), truncate); }
+            catch (const std::runtime_error&) { rejected = true; }
+            Require(rejected && order == classicOrder, "invalid saved registry does not replace live order");
+        };
+        reject({actor, visitorId}, true);
+        reject({actor});
+        reject({actor, actor});
+        reject({actor, object});
+    });
     Scenario("check-order-and-lockout",[]{
         Fixture f;f.Add(0,50,9000,true);f.Add(1,50,9000,true);f.Add(2,50,9000,true);
         Require(f.Choose()==VMPrimitiveExitCode::GOTO_TRUE,"real chooser must select a candidate");
@@ -283,6 +470,29 @@ int main(){try{
         Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),"nonfamily human type does not bypass the species self gate");
         f.actor->SetPersonData(VMPersonDataVariable::Gender,1);
         Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),"female humans share the self-interaction exclusion");
+    });
+    Scenario("visiting dog considers outdoor props through normal eligibility",[]{
+        Fixture f;
+        f.Add(0);
+        f.context.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&f.context));
+        f.context.Architecture()->Rooms[0].Map.assign(64,0);
+        f.context.RoomInfo.resize(1);
+        f.context.RoomInfo[0].Room.IsOutside=true;
+        f.actor->SetPersonData(VMPersonDataVariable::Gender,2);
+        f.actor->SetPersonData(VMPersonDataVariable::PersonType,1);
+        f.actor->SetPersonData(VMPersonDataVariable::GreetStatus,0);
+        auto& row=*f.table.Interactions[0];
+        row.Flags=TTABFlags::AllowVisitors;
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),
+            "stray dog cannot choose a prop without the dog permission");
+        row.Flags=TTABFlags::AllowVisitors|TTABFlags::TS1AllowDogs;
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_TRUE&&f.order==std::vector<int>({4200}),
+            "stray dog reaches the authored check for an eligible prop");
+        Require(f.frame.StackObjectID()==f.target->ObjectID,
+            "the selected prop is returned as the interaction target");
+        f.context.RoomInfo[0].Room.IsOutside=false;
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),
+            "the room restriction still keeps the uninvited pet outside");
     });
     Scenario("community visitor permissions precede authored autonomy checks",[]{
         Fixture f;f.Add(0);f.vm.SetGlobalValue(10,21);
@@ -585,6 +795,85 @@ int main(){try{
             "authored names survive check evaluation without a placeholder row");
         RequireChooserScore(f,1.0f);
         Require(hunger.EffectRangeMaximum==4500,"the check advertisement must not modify the shared TTAB row");
+    });
+    Scenario("check-adjusts-the-current-rows-advertisement",[]{
+        Fixture f;
+        f.Add(0,50,0);
+        auto& energy=f.table.Interactions[0]->MotiveEntries[int(VMMotive::Energy)];
+        energy.EffectRangeMaximum=13500;
+        for(auto motive:VMFindBestAction::WeightMotives) f.actor->SetMotiveDataFloat(motive,0);
+        const auto adjust=[](VMExpressionOperator operation,int amount,uint8_t next){
+            BHAVInstruction instruction;
+            instruction.Opcode=2;
+            instruction.TruePointer=next;
+            instruction.FalsePointer=255;
+            VMExpressionOperand operand;
+            operand.Operator=operation;
+            operand.LhsOwner=Scopes::VMVariableScope::TreeAdRange;
+            operand.LhsData=int(VMMotive::Energy);
+            operand.RhsOwner=Scopes::VMVariableScope::Literal;
+            operand.RhsData=amount;
+            operand.Write(instruction.Operand.data());
+            return instruction;
+        };
+        f.iff.Get<BHAV>(4200)->Instructions={adjust(VMExpressionOperator::DivEquals,3,1),
+            adjust(VMExpressionOperator::PlusEquals,4500,254)};
+        RequireChooserScore(f,1.0f);
+        Require(energy.EffectRangeMaximum==13500,"check edits must leave the shared row intact");
+        Require(f.actor->Thread->Queue.empty(),"the tested row must not enter the live queue");
+    });
+    for (const uint16_t function : {3, 6}) Scenario("authored-cleanup-function-"+std::to_string(function),[=]{
+        Fixture f;
+        f.vm.TS1=true;
+        f.Add(0);
+        VMGameObject alternative(&f.object,nullptr);
+        alternative.ObjectID=3;
+        alternative.Position(f.target->Position());
+        const auto entry=VMFindBestObjectForFunction::FunctionToEntryPoint[function];
+        const auto score=VMFindBestObjectForFunction::ScoreVar[function];
+        f.target->EntryPoints.resize(entry+1);
+        alternative.EntryPoints.resize(entry+1);
+        f.target->EntryPoints[entry]={4200,4096};
+        alternative.EntryPoints[entry]={0,4096};
+        f.target->SetValue(score,50);
+        alternative.SetValue(score,70);
+        f.vm.Entities={f.target.get(),&alternative};
+        f.vm.TS1ObjectManagerOrderKnown=true;
+        f.vm.TS1ObjectManagerOrder={&alternative,f.target.get()};
+        auto* check=f.iff.Get<BHAV>(4200);
+        auto assign=AssignCheckValue(Scopes::VMVariableScope::MyObject,int(VMStackObjectVariable::FunctionScore),0,254);
+        VMExpressionOperand expression;
+        expression.Read(assign.Operand.data());
+        expression.RhsOwner=Scopes::VMVariableScope::Parameters;
+        expression.Write(assign.Operand.data());
+        check->Instructions={assign};
+        auto& interpreter=*f.actor->Thread;
+        interpreter.IsCheck=true;
+        interpreter.TempRegisters[0]=80;
+        VMFindBestObjectForFunctionOperand find;
+        find.Function=function;
+        Require(VMFindBestObjectForFunction().Execute(&f.frame,&find)==VMPrimitiveExitCode::GOTO_TRUE &&
+                f.frame.StackObject==f.target.get() && f.frame.StackObjectRawID==2,
+            "receiver condition inherits the caller's scoring arguments");
+        Require(f.order==std::vector<int>{4200},"search checks the authored receiver once");
+        interpreter.TempRegisters[0]=70;
+        Require(VMFindBestObjectForFunction().Execute(&f.frame,&find)==VMPrimitiveExitCode::GOTO_TRUE &&
+                f.frame.StackObject==&alternative,"manager order breaks equal scores");
+
+        f.frame.StackObject=f.target.get();
+        f.order.clear();
+        interpreter.TempRegisters[0]=0;
+        interpreter.TempRegisters[1]=2;
+        interpreter.TempRegisters[2]=0;
+        interpreter.TempRegisters[3]=14;
+        VMRunFunctionalTreeOperand run;
+        run.Function=function;
+        Require(VMRunFunctionalTree().Execute(&f.frame,&run)==VMPrimitiveExitCode::CONTINUE &&
+                interpreter.Stack.size()==1,"selected receiver action enters the interpreter");
+        const auto& action=*interpreter.Stack.back();
+        Require(action.Routine->ID==4096 && action.Callee==f.target.get() && action.StackObjectRawID==2 &&
+                action.Args==std::vector<int16_t>({0,2,0,14}) && f.order.empty(),
+            "receiver action inherits temporaries without a second entry condition");
     });
     Scenario("join-proxy-keeps-person-distance-and-normal-object-record",[]{
         JoinFixture f;Require(f.Run()==VMPrimitiveExitCode::GOTO_TRUE,"actual mixed chooser must select");

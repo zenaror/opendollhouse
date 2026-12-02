@@ -152,6 +152,8 @@ public:
 
     std::vector<uint16_t> RawData;
 
+    // The original editor's object cleanup action (payload+0xc4).
+    uint16_t TS1EditorCleanup() const { return _TS1EditorCleanup; }
 
     bool IsMaster() const
     {
@@ -170,6 +172,9 @@ public:
     void Read(IffFile* iff, st::Reader& stream) override;
 
     bool Write(IffFile* iff, st::Writer& stream) override;
+
+private:
+    uint16_t _TS1EditorCleanup = 0;
 };
 
 }}}}} // namespace FSO::Files::Formats::IFF::Chunks

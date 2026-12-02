@@ -7,6 +7,7 @@
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "content/ContentManager.h"
 #include "content/TS1GlobalDefinition.h"
+#include "content/WorldContentFiles.h"
 #include "files/FilePool.h"
 #include "files/LoadProgress.h"
 #include "core/io.h"
@@ -19,6 +20,7 @@
 #include "content/TS1JobProvider.h"
 #include "vitaboy/content/TS1AvatarProvider.h" // HOOK(vitaboy)
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <stdexcept>
@@ -594,7 +596,9 @@ GameObject* WorldObjectProvider::Get(uint64_t id, bool ts1) {
         if (winner == Entries.end() || winner->second.FileName != reference.FileName ||
             winner->second.FarIndex != reference.FarIndex) continue;
         if (Cache.find(objd->GUID) != Cache.end()) continue;
-        if (ts1 && objd->ObjectType == Chunks::OBJDType::Person && reference.FarIndex >= 0 &&
+        // Lot preloading and restoration can populate the shared cache with
+        // a non-TS1 lookup first. Identify TS1 wardrobe data by its source.
+        if (objd->ObjectType == Chunks::OBJDType::Person && reference.FarIndex >= 0 &&
             ToLowerInvariant(RelativeToInstall(Archives[reference.FarIndex].Path)) == "expansionpack7/expansionpack7.far") {
             auto body = resource->Get<Chunks::STR>(objd->BodyStringID);
             if (body && !body->AddedByPatch && body->RuntimeInfo == FSO::Files::Formats::IFF::ChunkRuntimeState::Normal &&
@@ -983,10 +987,60 @@ Content* Content::Get() {
     return Instance.get();
 }
 
+IffFile* Content::GetFameResource() {
+    if (!FameResourceChecked) {
+        FameResourceChecked = true;
+        const auto path = WorldContentFiles::Find(SimsCompleteDir, "GameData/fame.iff");
+        if (!path.empty()) {
+            try {
+                FameResource = std::make_unique<IffFile>(path);
+            } catch (const std::exception&) {
+                // Fame is optional in installations without Superstar.
+            }
+        }
+    }
+    return FameResource.get();
+}
+
+const TS1FameTuning& Content::GetFameTuning() {
+    if (FameTuning) return *FameTuning;
+    FameTuning = std::make_unique<TS1FameTuning>();
+    auto fame = GetFameResource();
+    if (!fame) return *FameTuning;
+
+    auto integers = [&](uint16_t id) {
+        std::vector<int32_t> values;
+        if (auto strings = fame->Get<Chunks::STR>(id))
+            for (int i = 0; i < strings->Length(); ++i)
+                values.push_back(std::atoi(strings->GetString(i).c_str()));
+        return values;
+    };
+    FameTuning->FriendPowerNeeded = integers(4);
+    FameTuning->ScoreNeeded = integers(5);
+    if (auto strings = fame->Get<Chunks::STR>(6)) {
+        for (int i = 0; i < strings->Length(); ++i) {
+            std::vector<int32_t> skills;
+            const auto row = strings->GetString(i);
+            size_t first = 0;
+            while (first <= row.size()) {
+                const auto comma = row.find(',', first);
+                skills.push_back(std::atoi(row.c_str() + first));
+                if (comma == std::string::npos) break;
+                first = comma + 1;
+            }
+            FameTuning->SkillsNeeded.push_back(std::move(skills));
+        }
+    }
+    return *FameTuning;
+}
+
 void Content::Init(const std::string& simsCompleteDir, const std::string& cacheDir, const std::string& resourcePatchDir) {
     using FSO::Files::LoadProgress; // TS1(sims): step log + loading-screen progress
     Content* c = Get();
     c->SimsCompleteDir = simsCompleteDir;
+    c->FameResource.reset();
+    c->FameResourceChecked = false;
+    c->FameTuning.reset();
     c->BasePath = simsCompleteDir;
     c->ResourcePatchDir = resourcePatchDir;
     // Content::Init is a boot boundary, never a live-VM patch operation.

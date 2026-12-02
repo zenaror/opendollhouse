@@ -13,13 +13,32 @@
 #include "app/front/TS1Font.h"
 #include "app/front/ResGraphics.h"
 #include <algorithm>
+#include <charconv>
 #include "files/LoadProgress.h"
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 
 namespace simapp { namespace front {
 
 // ======================================================================= settings
+
+namespace {
+constexpr char OptionsHeader[] = "# sims options (TS1 Options panel)\n";
+constexpr char LastNeighbourhoodKey[] = "LastNeighbourhood=";
+
+bool CompleteOptionsWrite(const std::vector<uint8_t>& bytes) {
+    if (bytes.empty() || bytes.back() != '\n') return false;
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size() - 1);
+    if (text.compare(0, sizeof(OptionsHeader) - 1, OptionsHeader) != 0) return false;
+    const auto lastLine = text.substr(text.rfind('\n') + 1);
+    if (lastLine.compare(0, sizeof(LastNeighbourhoodKey) - 1, LastNeighbourhoodKey) != 0) return false;
+    int neighbourhood = 0;
+    const auto* end = lastLine.data() + lastLine.size();
+    const auto result = std::from_chars(lastLine.data() + sizeof(LastNeighbourhoodKey) - 1, end, neighbourhood);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+}
 
 void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
     HandheldGraphics = handheldGraphics;
@@ -30,6 +49,11 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
     }
 
     FILE* f = fopen(path.c_str(), "r");
+    using FSO::Files::SafeFile;
+    if (!f && SafeFile::HasLeftover(path) && !SafeFile::Exists(path) &&
+        SafeFile::Recover(path, CompleteOptionsWrite) == SafeFile::Result::Restored) {
+        f = fopen(path.c_str(), "r");
+    }
     if (!f) return;
     bool versionedHandheldGraphics = false;
     char line[256];
@@ -76,13 +100,13 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
 void FrontSettings::Save(const std::string& path) const {
     FILE* f = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: the crash-safe writer
     if (!f) return;
-    fprintf(f, "# sims options (TS1 Options panel)\n");
+    fputs(OptionsHeader, f);
     if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=1\n");
     fprintf(f, "Shadows=%d\nLighting=%d\nInterfaceEffects=%d\nTerrainDetail=%d\nCharacterDetail=%d\n", Shadows, Lighting, InterfaceEffects, TerrainDetail, CharacterDetail);
     fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);
     fprintf(f, "AutoCentering=%d\nFreeWill=%d\nEdgeScrolling=%d\nQuickTips=%d\nAutoSnapshot=%d\nLivePIP=%d\nAutonomyLevel=%d\n", AutoCentering, FreeWill, EdgeScrolling, QuickTips, AutoSnapshot, LivePIP, AutonomyLevel);
     fprintf(f, "BackgroundSimulation=%d\n", BackgroundSimulation);
-    fprintf(f, "PlayIntro=%d\nLastNeighbourhood=%d\n", PlayIntro, LastNeighbourhood);
+    fprintf(f, "PlayIntro=%d\n%s%d\n", PlayIntro, LastNeighbourhoodKey, LastNeighbourhood);
     FSO::Files::SafeFile::EndWrite(path, f);
 }
 
@@ -111,6 +135,8 @@ bool FrontEnd::Init(const Config& cfg) {
 #else
     _Settings.Load(_Cfg.SaveRoot + "/sims_options.txt");
 #endif
+    // Original F5 buttons retain their initial tooltip delay across lots.
+    _OptionsTooltipDelayMs = _Settings.QuickTips ? 0 : 750;
     _Setup.Configure(_Cfg.DataRoot, _Cfg.SaveRoot);
     _Loading.Init(_Cfg.Desktop);
     _BootStep = 0;

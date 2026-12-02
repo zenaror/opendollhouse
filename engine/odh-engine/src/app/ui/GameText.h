@@ -5,7 +5,7 @@
  */
 // sims app — the extra game strings the live/buy/build panels use, read from the game's own files:
 // GameData/UIText.iff (STR# 133 RegularModeStrs, 134?, 137 PlacementErrs, 138 VCtlTips, 139 BldTips,
-// 145 optionstrs, 150 BuyModeCatalogSortTips, 160 CatalogRatings, 200-207 Function Sub Sorts,
+// 145 optionstrs, 147 roofpanelstrs, 150 BuyModeCatalogSortTips, 159 ObjectTTs, 160 CatalogRatings, 200-207 Function Sub Sorts,
 // 210 Function Sub Sort Extra Strings) and GameData/Live.iff (STR# 130 Motives, 131 Personality,
 // 132 Relationships, 133 HouseSubpanelLabels, 134 ModeTips, 136 JobSubpanelLabels, 137 JobSubpanelPopupText).
 // TS1(sims): FreeSims reads TSO's .cst string tables (GameFacade.Strings.GetString("137", ...)); these are

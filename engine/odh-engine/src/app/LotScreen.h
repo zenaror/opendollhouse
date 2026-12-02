@@ -95,6 +95,8 @@ public:
 #ifndef __3DS__
     struct DesktopHoverState;
     std::unique_ptr<DesktopHoverState> DesktopHover;
+    Rect DesktopModePane() const;
+    void DrawDesktopModeFade(Canvas& canvas);
 #endif
     LotSession* S;
     UIStrings* Str;
@@ -197,11 +199,17 @@ public:
     static const Rect PanelRect;    // right part (mode panel)
 
 private:
+    // Vacant and public PC editors briefly show Paused when entering a mode.
+    static constexpr double EditorPauseLabelDurationMs = 3000.0;
+    double _EditorPauseLabelUntil = -1;
     int16_t TutorialObservedEvent = 0;
     uint32_t TutorialObservedValue = 0;
     int16_t TutorialLastControl = 0;
     int16_t TutorialLastPortrait = 0;
     bool TutorialLivePanelOpen = true;
+    bool DesktopDetailsVisible() const {
+        return !DesktopBuyCollapsed && (CurrentMode != Mode::Live || TutorialLivePanelOpen);
+    }
     std::string TutorialHighlight;
     struct Popup { int Amount; float X, Y; double Start; float Lift = 1.6f; bool Head = false; float Z = 0; int SX = -1, SY = -1; };
     std::vector<Popup> _Popups;
@@ -218,6 +226,7 @@ private:
 
     void HandleInput(const AppInput& in, double dtMs);
     void HandleButtons(const AppInput& in);
+    void RotateCamera(int dir);
     void HandleTap(const std::string& id);
     void DrawTop();
     void DrawBottom();

@@ -23,6 +23,8 @@ inline bool operator>=(VMGameObjectDisableFlags a, VMGameObjectDisableFlags b) {
 class VMGameObject : public VMEntity {
 public:
     VMGameObjectDisableFlags Disabled = (VMGameObjectDisableFlags)0;
+    // The temporary Destination's literal slot 0 is private to this request.
+    std::unique_ptr<Files::Formats::IFF::Chunks::SLOTItem> TS1MoveAsideSlot;
 
     /** Definition **/ // worldUI ownership passes to the entity
     VMGameObject(FSO::Content::GameObject* def, FSO::LotView::Components::ObjectComponent* worldUI);
@@ -62,6 +64,7 @@ public:
     // Failed buy-mode transaction restores physical publication, never BHAV8/9.
     void RestorePositionAfterUserPlacementFailure(VMContext* context);
 private:
+    void RefreshCutawayFlags();
     void PositionChangeInternal(VMContext* context, bool noEntryPoint, bool rollback);
     DirectionT _Direction = DirectionT::NORTH;
     FSO::LotView::Components::ObjectComponent* ObjUI() const { return (FSO::LotView::Components::ObjectComponent*)WorldUI.get(); }

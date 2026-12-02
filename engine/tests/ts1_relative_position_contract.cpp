@@ -320,10 +320,54 @@ static void scoringFootprintScopeContracts() {
     preserved("TSO scoring");
 }
 
+static void relativePortalRoomContract() {
+    Fixture f;
+    f.Actor->Thread=std::make_unique<VMThread>(&f.Context,f.Actor.get(),16);
+    f.Actor->SetFlag(VMEntityFlags::CanWalk,true);
+    auto& legacy=f.Context.Architecture()->Rooms[0].Map;
+    auto& environment=f.Context.EnvironmentMaps[0];
+    legacy.assign(Fixture::Width*Fixture::Width,1);
+    f.Context.RoomInfo.resize(3);
+
+    Entities::VMMultitileGroup firstDoor,secondDoor;
+    VMGameObject firstEntry(&f.Object,nullptr),firstExit(&f.Object,nullptr);
+    VMGameObject secondEntry(&f.Object,nullptr),secondExit(&f.Object,nullptr);
+    const auto place=[&](VMGameObject& door,Entities::VMMultitileGroup& group,int x,int y,
+                         uint16_t legacyRoom,uint16_t originalRoom) {
+        const size_t tile=size_t(y*Fixture::Width+x);
+        legacy[tile]=legacyRoom;
+        environment[tile]=uint32_t(originalRoom)*0x00010001u;
+        door.Position(LotTilePos(16*x+8,16*y+8,1));
+        door.EntryPoints[15].ActionFunction=1;
+        door.MultitileGroup=&group;
+        group.AddObject(&door);
+        f.Machine.AddEntity(&door);
+    };
+    place(firstEntry,firstDoor,2,1,1,1);
+    place(firstExit,firstDoor,3,1,2,2);
+    place(secondEntry,secondDoor,3,2,2,2);
+    place(secondExit,secondDoor,4,2,1,3);
+    environment[4*Fixture::Width+4]=0x00030003u;
+    const auto canPlan=[&]() {
+        auto slot=makeSlot(0);
+        VMRoutingFrame route;
+        route.Caller=f.Actor.get();
+        route.Thread=f.Actor->Thread.get();
+        return route.InitRoutes(&slot,f.Target.get());
+    };
+    f.Context.AddRoomPortal(&firstEntry,1);
+    check(!canPlan(),"separate original rooms are unreachable with just the first door");
+    f.Context.AddRoomPortal(&secondEntry,2);
+    check(canPlan(),"two directed doors connect original rooms that share a legacy ID");
+    f.Actor->SetFlag(VMEntityFlags::CanWalk,false);
+    check(!canPlan(),"relative cross-room portal routing requires the walking flag");
+}
+
 int main() {
     try {
         VM::UseWorld(false);
         literalCandidateContracts();randomContracts();realConsumerContracts();scoringFootprintScopeContracts();
+        relativePortalRoomContract();
         std::cout<<"PASS TS1 relative-position synthetic contracts: "<<checks<<" checks\n";
         return 0;
     } catch (const std::exception& e) {

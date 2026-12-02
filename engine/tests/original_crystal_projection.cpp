@@ -3,26 +3,34 @@
 #include "app/ui/OriginalCrystalOverlay.h"
 #include "vitaboy/AvatarRenderer.h"
 #include "world/utils/WorldCamera.h"
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 namespace {
 void composite(){
     const float inf=std::numeric_limits<float>::infinity(),nan=std::numeric_limits<float>::quiet_NaN();
-    odh::RasterFrame region{};region.width=3;region.height=2;
-    region.pixels={{10,20,80,255},odh::RasterOptions{}.clear,{15,70,90,255},{4,40,60,255},{6,60,90,255},{8,80,120,255}};
-    region.depth={3.f,inf,6.f,-3.f,0.f,9.f};
+    odh::RasterFrame region{};region.width=4;region.height=2;
+    const auto clear=odh::RasterOptions{}.clear;
+    region.pixels={{10,20,80,255},clear,{15,70,90,255},clear,{4,40,60,255},{6,60,90,255},{8,80,120,255},clear};
+    region.depth={3.f,inf,6.f,nan,-3.f,0.f,9.f,-inf};
     const std::array<uint32_t,2> origin{2,3};
     const std::array<float,6> scene{inf,-inf,nan,6.f,0.f,-3.f};
     for(auto ox:{-7,-3,0,8,17})for(auto oy:{-7,-2,2,9})for(float bias:{-2.f,0.f,3.f,inf,-inf,nan}){
         simapp::Canvas expected(15,12),actual(15,12);
         std::vector<float> depth(expected.Px.size());
-        for(size_t i=0;i<depth.size();++i){depth[i]=scene[i%scene.size()];expected.Px[i]=actual.Px[i]=uint32_t(i)*1325437u;}
-        for(int y=0;y<8;++y)for(int x=0;x<8;++x){
-            const int sx=ox+x,sy=oy+y;
+        for(size_t i=0;i<depth.size();++i){
+            depth[i]=scene[i%scene.size()];
+            expected.Px[i]=actual.Px[i]=depth[i]==inf ? simapp::RGBA(0,0,0,255) : uint32_t(i)*1325437u;
+        }
+        for(size_t i=0;i<region.depth.size();++i){
+            const int sx=ox+int(origin[0]+i%region.width),sy=oy+int(origin[1]+i/region.width);
             if(sx<0||sy<0||sx>=expected.Width||sy>=expected.Height)continue;
-            auto pixel=odh::RasterOptions{}.clear;float z=inf;
-            if(x>=2&&x<5&&y>=3&&y<5){const auto i=size_t(y-3)*3+(x-2);pixel=region.pixels[i];z=region.depth[i];}
-            if(z+bias<=depth[size_t(sy)*expected.Width+sx])expected.Blend(sx,sy,simapp::RGBA(pixel[0],pixel[1],pixel[2],pixel[3]));
+            const float z=region.depth[i]+bias;
+            const float sceneDepth=depth[size_t(sy)*expected.Width+sx];
+            if(!std::isfinite(z)||!(z<=sceneDepth))continue;
+            const auto& pixel=region.pixels[i];
+            expected.Blend(sx,sy,simapp::RGBA(pixel[0],pixel[1],pixel[2],pixel[3]));
         }
         simapp::ComposeCrystal(actual,depth,{ox,oy,8,8},region,origin,bias);
         if(actual.Px!=expected.Px)throw std::runtime_error("compact crystal changed overlap, depth tie, background or clipped canvas edge");

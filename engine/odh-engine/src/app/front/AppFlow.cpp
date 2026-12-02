@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cctype>
+#include <random>
 #include <unordered_set>
 #include <utility>
 
@@ -58,12 +59,34 @@ static bool FlowFileExists(const std::string& p) {
     return true;
 }
 
+template <class Save>
+static bool SaveAndDismissTutorialGuide(Save save) {
+    const auto* content = FSO::Content::Content::Get();
+    auto* neighbourhood = content && content->Neighborhood ? content->Neighborhood->Neighborhood : nullptr;
+    auto* guideDismissed = neighbourhood
+        ? &neighbourhood->NeighborhoodData[neighbourhood->TutorialGuideDismissed] : nullptr;
+    // Publish the guide change with the ordinary lot save. Merely entering
+    // a house, or returning to the map without saving, keeps the guide.
+    struct GuideSave {
+        int16_t* Word;
+        int16_t Before;
+        bool Saved = false;
+        ~GuideSave() { if (Word && !Saved) *Word = Before; }
+    } guide{guideDismissed, guideDismissed ? *guideDismissed : int16_t(0)};
+    if (guideDismissed) *guideDismissed = 1;
+
+    guide.Saved = save();
+    return guide.Saved;
+}
+
 // All save consumers share the same failure boundary: storage exceptions must
 // not escape into the application or discard the live lot.
 static bool SaveLotAndNeighbourhood(LotSession& session, front::FrontEnd& front,
                                     std::string& error, std::string& log, bool departing = false) {
     try {
-        return front::SaveLot(session, error, log, departing, &front.Model());
+        return SaveAndDismissTutorialGuide([&] {
+            return front::SaveLot(session, error, log, departing, &front.Model());
+        });
     } catch (const std::exception& e) {
         error = e.what();
     }
@@ -214,7 +237,7 @@ static const char* RetrySaveLabel() {
 
 /// Expansion-pack travel (src/simantics/engine/VMTS1Travel.h): the lot selection dialogs open the destination map;
 /// Generic Sims Call 17 (GameState.PendingLotSwitch) unloads this lot and loads the destination behind the trip screen.
-bool App::TravelFlow(const AppInput& in, double dtMs) {
+bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
     using FSO::SimAntics::Engine::Utils::VMTS1Travel;
     auto content = FSO::Content::Content::Get();
     auto hood = content ? content->Neighborhood.get() : nullptr;
@@ -306,8 +329,17 @@ bool App::TravelFlow(const AppInput& in, double dtMs) {
             // comes from UIText STR# 213 'Vacation Dialog Strings' / 212 'Go Downtown Dialog Strings' (the EXE's tables).
             auto& FS = front::FrontStrings::Get();
             const auto map = VMTS1Travel::LotMapForDialog(d.Type);
-            std::string title = map == 3 ? FS.Get(213, 0, "Where would you like to stay?")
-                                         : FS.Get(212, 0, "Where would you like to go?");
+            const int titleTable = map == 3 ? 213 : 212;
+            std::string title = FS.Get(titleTable, 0,
+                map == 3 ? "Where would you like to stay?" : "Where would you like to go?");
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+            if (_Cfg.Desktop) {
+                // The PC picker draws one of three prompts per opening using a UI RNG.
+                static std::mt19937 pickerTitleRandom(std::random_device{}());
+                const auto index = std::uniform_int_distribution<int>(0, 2)(pickerTitleRandom);
+                title = FS.Get(titleTable, index, "Choose Destination...");
+            }
+#endif
             while (!title.empty() && (unsigned char)title.back() <= 32) title.pop_back();
             if (title.empty()) {
                 title = ToLatin1(d.Message.empty() ? d.Title : d.Message);
@@ -328,8 +360,14 @@ bool App::TravelFlow(const AppInput& in, double dtMs) {
             });
         }
         if (_Front->Picking()) {
-            _Front->PickFrame(in, dtMs, Top, UI());
+            AppInput blocked;
+            blocked.DesktopPointer = _Cfg.Desktop;
+            blocked.PointerCancelled = true;
+            blocked.TouchX = blocked.TouchY = -1;
+            _Front->PickFrame(inputBlocked ? blocked : in, dtMs, Top, UI());
             _DrawnFrame = _Front->DrawnFrame();
+            if (_LotDialog && _LotDialog->Open)
+                _DrawnFrame.modal = _LotDialog->Draw(UI()) || _DrawnFrame.modal;
             if (!_Front->Log.empty()) { Log += _Front->Log; _Front->Log.clear(); }
             return true;
         }
@@ -699,7 +737,10 @@ void App::FinishLeave(bool save, bool quit) {
             const auto homeArea = front::FrontEnd::AreaOfHouse(_Session->HouseNumber);
             if (!discardingVisit && homeArea != _Front->Model().CurrentArea) destination = homeArea;
         }
-        if (save && !SaveOpenLot(true)) return;
+        if (save) {
+            if (!SaveOpenLot(true)) return;
+            budget = _Session->Budget();
+        }
     }
     UnloadLot();
     FSO::Files::LoadProgress::Step("front: back to the neighbourhood"); // TS1(sims) hardware pass
@@ -738,30 +779,35 @@ void App::FinishTutorialReset(bool save) {
 bool App::SaveOpenLot(bool leaving) {
     if (!_Session || !_Session->CanSaveFromOptions()) return false;
     if (leaving && _Lot && _Lot->Holder->Holding) _Lot->Holder->ClearSelected();
-    auto content = FSO::Content::Content::Get();
-    auto family = content && content->Neighborhood ?
-        content->Neighborhood->GetFamilyForHouse(int16_t(_Session->HouseNumber)) : nullptr;
-    if (family) _Front->Model().SetBudget(int16_t(family->ChunkID), _Session->Budget());
-
     BeginSaveOverlay();
     std::string error;
     bool saved = false;
+    try {
+        // Closing the window can save directly from Build. Finalize off-world
+        // sales before the lot writer snapshots live entities and references.
+        if (!_Session->ClearBuildHistory(error)) throw std::runtime_error(error);
+        auto content = FSO::Content::Content::Get();
+        auto family = content && content->Neighborhood ?
+            content->Neighborhood->GetFamilyForHouse(int16_t(_Session->HouseNumber)) : nullptr;
+        if (family) _Front->Model().SetBudget(int16_t(family->ChunkID), _Session->Budget());
+
 #ifndef __3DS__
-    if (_PendingLotDetails) {
-        const auto& [name, description] = *_PendingLotDetails;
-        try {
+        if (_PendingLotDetails) {
+            const auto& [name, description] = *_PendingLotDetails;
             auto& model = _Front->Model();
             std::vector<uint8_t> details;
             if (model.PrepareLotDetails(_Session->HouseNumber, name, description, details, error)) {
-                saved = front::SaveEditorLot(*_Session, model, std::move(details), error, Log);
+                saved = SaveAndDismissTutorialGuide([&] {
+                    return front::SaveEditorLot(*_Session, model, std::move(details), error, Log);
+                });
             }
-        } catch (const std::exception& ex) {
-            error = ex.what();
-        }
-    } else
+        } else
 #endif
-    {
-        saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log);
+        {
+            saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log);
+        }
+    } catch (const std::exception& ex) {
+        error = ex.what();
     }
     if (saved) {
         _Session->MarkEditorSaved();
@@ -799,7 +845,8 @@ bool App::LotFlow(const AppInput& in) {
     std::vector<std::string> ync = { T.Get(152, 2, "Yes"), T.Get(152, 3, "No"), T.Get(152, 1, "Cancel") };
     const bool editorLot = _Session && _Session->IsLotEditor();
     const int visitLeaveText = _Session ? _Session->VisitLeaveTextTable() : 0;
-    const bool uneditedEditorLot = editorLot && !_Session->EditorHasEdits() && !_PendingLotDetails;
+    const bool uneditedEditorLot = editorLot &&
+        !_Session->EditorHasEdits() && !_PendingLotDetails;
 #ifndef __3DS__
     auto editorSaveDialog = [&](const std::string& message, const std::vector<std::string>& buttons) {
         auto details = _PendingLotDetails ? *_PendingLotDetails

@@ -14,6 +14,7 @@
 namespace FSO { namespace SimAntics {
 class VMEntity;
 class VMContext;
+struct VMPlacementResult;
 namespace Primitives {
 
 enum class VMSnapSlotScope : int32_t
@@ -30,8 +31,7 @@ public:
     Engine::VMPrimitiveExitCode Execute(Engine::VMStackFrame* context, Engine::VMPrimitiveOperand* args) override;
 
 private:
-    bool SetPosition(VMEntity* entity, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction dir, VMContext* context);
-    bool SetPosition(VMEntity* entity, const FSO::LotView::Model::LotTilePos& pos, float radDir, VMContext* context, bool translate = false);
+    VMPlacementResult SetPosition(VMEntity* entity, const FSO::LotView::Model::LotTilePos& pos, float radDir, VMContext* context, bool translate);
 };
 
 class VMSnapOperand : public Engine::VMPrimitiveOperand {

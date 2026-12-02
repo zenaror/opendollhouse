@@ -26,14 +26,19 @@ FreeSO also contains The Sims Online behavior; do not assume that every shared
 routine belongs to The Sims 1.
 
 For milestone 2, use the original PC Complete Collection DVD as the reference.
+Develop the OpenDollhouse implementation from that evidence. Use Simitone,
+FreeSO, Sims3DS and other ports as technical references and preserve their
+credits wherever their code is incorporated.
 Compare a full player action in the same lot, mode and starting conditions,
 including what happens on entry, during play, and after saving and reopening.
 Use the original game data or executable to resolve a specific unanswered
 question. Record unverified differences separately. A missing option in an
 existing feature belongs to 2.1; a wholly absent system belongs to 2.2.
-Accept changes by their behavior and usability in these scenarios. Visual
-identity and exact reproduction of the DVD game are outside the acceptance
-criteria. Players supply their own game data.
+Accept changes by their behavior, usability, and the visual cues players rely
+on in these scenarios. Use the classic panel arrangement, control states,
+and interaction flow as a reference for OpenDollhouse's presentation. Load
+sprites and other game assets at runtime from the player's local installation.
+Keep those assets out of the source tree and distribution packages.
 
 Two scope concessions apply to milestone 1: features missing from both selected
 Simitone references may wait until milestone 2, and an action in progress may
@@ -50,8 +55,9 @@ search, extra neighborhood entry/zoom steps or added weather are not part of
 the default product scope. A disabled-by-default toggle does not automatically
 make such a change acceptable.
 
-On PC, keep the existing single-screen interface and controls, with targeted
-usability fixes and missing functionality where needed.
+On PC, keep the single-screen interface and classic controls. Check that
+panels, hover and selection states, and interaction flows work as expected.
+Adapt the presentation to supported resolutions and everyday usability.
 On handhelds, choose rendering detail, internal resolution, input and frame
 scheduling to suit the device. For example, a touch menu can show the resident's
 portrait while the PC menu turns the resident's head toward the pointer.

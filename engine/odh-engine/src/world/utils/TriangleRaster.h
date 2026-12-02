@@ -58,6 +58,7 @@ struct RasterStats { int32_t Triangles = 0, Pixels = 0; };
 /// (the floor diamond's top vertex is GetScreenFromTile(tile) + (CadgeWidth/2, CadgeBaseLine - TilePxHeight/2), and
 /// which tile corner that vertex is depends on the rotation). Includes the batch scroll (world._2D->GetScroll()).
 st::Vector2 TileProjectionOrigin(WorldState& world);
+st::Vector2 TileProjectionOrigin(WorldState& world, st::Vector2 scroll);
 
 /// Draws one triangle. tex == nullptr: flat colour (flatColor) * light. depthBias is added to every depth value.
 void DrawTriangle(Framebuffer& fb, const RasterVertex& a, const RasterVertex& b, const RasterVertex& c,

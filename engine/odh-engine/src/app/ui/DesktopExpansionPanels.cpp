@@ -108,23 +108,17 @@ DesktopFameSnapshot CaptureDesktopFame(LotSession& session) {
     if(!content)return out;
     struct Resources {
         std::string root;
-        std::unique_ptr<FSO::Files::Formats::IFF::IffFile> fame;
         std::unique_ptr<odh_host::GameUiStrings> live;
     };
     static Resources resources;
     if(resources.root!=content->SimsCompleteDir) {
         resources=Resources{};resources.root=content->SimsCompleteDir;
-        for(const auto* filename:{"/GameData/fame.iff","/GameData/Fame.iff","/GameData/FAME.IFF"}) {
-            const auto path=resources.root+filename;
-            if(FSO::Content::FileExists(path)) {
-                resources.fame=std::make_unique<FSO::Files::Formats::IFF::IffFile>(path);break;
-            }
-        }
         resources.live=std::make_unique<odh_host::GameUiStrings>(resources.root,odh_host::GameUiStringResource::live_panels);
     }
+    const auto fame=content->GetFameResource();
     auto label=[&](int table,std::size_t index)->std::optional<std::string> {
-        if(!resources.fame)return {};
-        const auto text=FSO::Content::TS1::ResolvePersonalText(resources.fame->Get<Chunks::STR>(table));
+        if(!fame)return {};
+        const auto text=FSO::Content::TS1::ResolvePersonalText(fame->Get<Chunks::STR>(table));
         if(text.Ambiguous||(!text.SourceLanguage&&!text.UTF8)||index>=text.Values.size())return {};
         return PersonalToUTF8(text.Value(index),text.SourceLanguage,text.UTF8);
     };

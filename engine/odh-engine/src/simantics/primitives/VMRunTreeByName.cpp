@@ -49,7 +49,19 @@ VMPrimitiveExitCode VMRunTreeByName::Execute(VMStackFrame* context, VMPrimitiveO
 
         if (operand->Destination == 2)
         {
-            context->Thread->ExecuteSubRoutine(context, tree.bhav, context->StackObject->Object, VMSubRoutineOperand(context->Thread->TempRegisters.data()));
+            auto* thread = context->Thread;
+            auto* target = context->StackObject;
+            const auto depth = thread->Stack.size();
+            const bool ts1 = context->VM()->TS1;
+            if (ts1 && (target->Dead || !tree.bhav)) return VMPrimitiveExitCode::GOTO_FALSE;
+            thread->ExecuteSubRoutine(context, tree.bhav, target->Object,
+                VMSubRoutineOperand(thread->TempRegisters.data()));
+            // A named call on the caller's stack retains its target until
+            // the child returns (DVD 45e707 / 45e769).
+            if (ts1) {
+                if (thread->Stack.size() != depth + 1) return VMPrimitiveExitCode::GOTO_FALSE;
+                thread->AcquireTS1ObjectUse(target);
+            }
             return VMPrimitiveExitCode::CONTINUE;
             //push onto my stack - acts like a subroutine.
         }

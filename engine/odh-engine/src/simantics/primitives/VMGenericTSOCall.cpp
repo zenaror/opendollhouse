@@ -172,10 +172,15 @@ VMPrimitiveExitCode VMGenericTSOCall::Execute(VMStackFrame* context, VMPrimitive
             }
             return VMPrimitiveExitCode::GOTO_TRUE;
         }
-        case VMGenericTSOCallMode::SetActionIconToStackObject: //2
-            if (context->Thread->ActiveAction() == nullptr) throw VMSimanticsException("ArgumentOutOfRangeException: Queue[0]", context);
-            context->Thread->ActiveAction()->IconOwner(context->StackObject); // TS1(sims): FreeSO ActiveAction
+        case VMGenericTSOCallMode::SetActionIconToStackObject: { //2
+            const auto action = context->Thread->ActiveAction();
+            if (!action) throw VMSimanticsException("ArgumentOutOfRangeException: Queue[0]", context);
+            action->IconOwner(context->StackObject);
+            // Original mode 2 also writes the current person record inspected by object removal.
+            if (context->VM()->TS1 && !context->Thread->IsCheck && dynamic_cast<VMAvatar*>(context->Caller))
+                context->Thread->TS1FlaggedUseTarget = context->StackObject;
             return VMPrimitiveExitCode::GOTO_TRUE;
+        }
         // 3. DO NOT USE
         case VMGenericTSOCallMode::IsStackObjectARoommate: { //4
             if (dynamic_cast<VMGameObject*>(NotNull(context->StackObject, context)) != nullptr)

@@ -93,6 +93,7 @@ UIBuildMode::~UIBuildMode() { Control.reset(); }
 
 void UIBuildMode::Activate() {
     L->S->EnableBuildHistory(L->Desktop);
+    L->S->World()->State.ShowWallOpenings(CurrentTool == Tool::Door || CurrentTool == Tool::Window);
     auto content = FSO::Content::Content::Get();
     if (!UICatalog::Get().Ready() && content) UICatalog::Get().Init(content->CacheDir.empty() ? content->SimsCompleteDir : content->CacheDir);
     Refresh();
@@ -119,6 +120,7 @@ void UIBuildMode::SetTool(Tool t) {
     ReleaseControl();
     if (L->Holder->Holding) L->Holder->ClearSelected();
     CurrentTool = t;
+    L->S->World()->State.ShowWallOpenings(t == Tool::Door || t == Tool::Window);
     Refresh();
 }
 
@@ -162,8 +164,16 @@ void UIBuildMode::Refresh() {
             sub("cpanel/HDBuild/WaterToolIcon.bmp", "cpanel/HDBuild/PopupWaterTool.bmp", "Shared/cursors/water.cur", 133, 1, "Water Tool", 65534);
     } else if (CurrentTool == Tool::Roof) {
         static const char* pitchArt[4] = { "cpanel/Build/roofshallow.bmp", "cpanel/Build/roofmedium.bmp", "cpanel/Build/roofsteep.bmp", "cpanel/Build/roofflat.bmp" };
-        static const char* pitchName[4] = { "Shallow Roof", "Medium Roof", "Steep Roof", "Flat Roof" };
-        for (int i = 0; i < 4; i++) { SubTool t; t.Art = pitchArt[i]; t.Popup = "cpanel/Build/popuproofpitch.bmp"; t.Name = pitchName[i]; t.Id = i; SubTools.push_back(t); }
+        static const int pitchText[4] = { 1, 3, 5, 12 }; // UIText.iff STR# 147, roofpanelstrs
+        static const char* pitchFallback[4] = { "Shallow Roof", "Medium Roof", "Steep Roof", "Flat Roof" };
+        for (int i = 0; i < 4; i++) {
+            SubTool t;
+            t.Art = pitchArt[i];
+            t.Popup = "cpanel/Build/popuproofpitch.bmp";
+            t.Name = GameText::Get().UI(147, pitchText[i], pitchFallback[i]);
+            t.Id = i;
+            SubTools.push_back(t);
+        }
         // Opening the catalogue preserves the current view. Applying a roof
         // choice below selects Roof view, as in the DVD.
         _RoofPage = 0;
@@ -370,6 +380,11 @@ void UIBuildMode::PointerUpdate() {
         if (P.Up) L->S->UpdateCutaway();
         return;
     }
+    if (L->Desktop) {
+        L->Buy->PointerUpdate();
+        L->Buy->DesktopQueryVisible = false;
+        return;
+    }
     if (P.Click) {
         // hand tool (and the idle cursor): pick objects up to move / sell them (UIObjectHolder)
         if (H.PickUpAt(P.X, P.Y)) {
@@ -384,6 +399,7 @@ void UIBuildMode::PointerUpdate() {
 
 void UIBuildMode::Draw(Canvas& c, const Rect& a) {
     if (L->Desktop) {
+        if (UIBuyMode::DrawDesktopHeldSalePanel(L, c, a, true)) return;
         for (bool redo : {false, true}) {
             const char* id = redo ? "build_redo" : "build_undo";
             const Rect r(a.X + 7, a.Y + (redo ? 54 : 16), 32, 24);

@@ -77,6 +77,12 @@
 
 namespace simapp {
 
+#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+static constexpr bool PCOptionsNavigation = false;
+#else
+static constexpr bool PCOptionsNavigation = true;
+#endif
+
 using namespace FSO::SimAntics;
 
 #ifndef __3DS__
@@ -105,9 +111,13 @@ struct LotScreen::DesktopHoverState {
     std::string pressed_automatic_help_identity,pressed_automatic_help_context;
     std::string dismissed_help_identity,dismissed_help_context;
     OriginalHover hover;
+    Canvas previous_mode_pane;
+    double mode_fade_start = -1;
+    bool mode_pane_drawn = false;
     FSO::LotView::Framebuffer object_mask;
     AppInput pointer;
     std::string pressed_control;
+    int16_t sale_press_target = 0;
     std::optional<std::array<int,2>> press_origin;
     std::string name,identity,context;
     std::string help_title,help_description,help_illustration,help_root;
@@ -120,6 +130,7 @@ struct LotScreen::DesktopHoverState {
     uint32_t foreground=RGBA(0,0,0);
     Rect bounds;
     bool external_modal=false;
+    bool world_hover_active=false;
     std::string live_help_drawn;
     std::string_view tutorial_click_help;
 };
@@ -145,12 +156,14 @@ void LotScreen::ObserveDesktopPointer(const AppInput& in){
     p.Touching=in.Touching;p.TouchDown=in.TouchDown;p.TouchUp=in.TouchUp;
     p.MouseRightDown=in.MouseRightDown;p.MouseRightHeld=in.MouseRightHeld;
     p.WheelY=in.WheelY;p.PointerCancelled=in.PointerCancelled;
-    if(in.PointerCancelled){p.TouchX=p.TouchY=-1;h.pressed_control.clear();h.press_origin.reset();h.pressed_automatic_help_identity.clear();h.pressed_automatic_help_context.clear();return;}
+    if(in.PointerCancelled){p.TouchX=p.TouchY=-1;h.sale_press_target=0;h.pressed_control.clear();h.press_origin.reset();h.pressed_automatic_help_identity.clear();h.pressed_automatic_help_context.clear();return;}
     const bool modal=HasModalSimDialog()||Pie.IsOpen||h.external_modal;
-    if(modal||in.MouseRightDown){h.pressed_automatic_help_identity.clear();h.pressed_automatic_help_context.clear();}
+    if(modal||in.MouseRightDown){h.sale_press_target=0;h.pressed_automatic_help_identity.clear();h.pressed_automatic_help_context.clear();}
     if(modal||in.MouseRightDown||in.TouchUp||!in.Touching){h.pressed_control.clear();h.press_origin.reset();}
     if(in.TouchDown&&!modal){
         h.pressed_control=HitAt(in.TouchX,in.TouchY);
+        h.sale_press_target = h.pressed_control == "hold_sell" && Holder->Holding
+            ? Holder->Holding->MoveTarget : 0;
         h.press_origin=h.pressed_control.empty()?std::nullopt:std::optional<std::array<int,2>>{{in.TouchX,in.TouchY}};
     }
 #else
@@ -197,7 +210,7 @@ void LotScreen::SetDesktopHoverModal(bool modal){
 #ifndef __3DS__
     if(!DesktopHover)DesktopHover.reset(new DesktopHoverState());
     DesktopHover->external_modal=modal;
-    if(modal){DesktopHover->hover.Clear();DesktopHover->pressed_control.clear();DesktopHover->press_origin.reset();Camera.Cancel();CameraCursor.clear();}
+    if(modal){DesktopHover->hover.Clear();DesktopHover->sale_press_target=0;DesktopHover->pressed_control.clear();DesktopHover->press_origin.reset();Camera.Cancel();CameraCursor.clear();}
 #else
     (void)modal;
 #endif
@@ -453,21 +466,66 @@ static UIModePanel* PanelOf(LotScreen* l) {
     }
 }
 
+#ifndef __3DS__
+Rect LotScreen::DesktopModePane() const {
+    // Leave the shared controls and upper trim in their current frame.
+    return Rect(220, Top->Height - 95, Top->Width - 220, 95);
+}
+
+void LotScreen::DrawDesktopModeFade(Canvas& c) {
+    if (!PCOptionsNavigation || !DesktopHover) return;
+    auto& desktop = *DesktopHover;
+    desktop.mode_pane_drawn = true;
+    if (desktop.mode_fade_start >= 0) {
+        constexpr double durationMs = 333;
+        const auto pane = DesktopModePane();
+        const auto& previous = desktop.previous_mode_pane;
+        const auto elapsed = Time - desktop.mode_fade_start;
+        if (elapsed >= durationMs || previous.Width != pane.W || previous.Height != pane.H)
+            desktop.mode_fade_start = -1;
+        else {
+            const auto opacity = uint32_t(255 * (1 - std::max(elapsed, 0.0) / durationMs)) << 24;
+            for (int y = 0; y < pane.H; ++y) {
+                auto* dest = c.Px.data() + size_t(pane.Y + y) * c.Width + pane.X;
+                const auto* source = previous.Px.data() + size_t(y) * pane.W;
+                for (int x = 0; x < pane.W; ++x)
+                    Canvas::BlendPx(dest[x], (source[x] & 0x00ffffffu) | opacity);
+            }
+        }
+    }
+}
+#endif
+
 void LotScreen::SetMode(Mode m) {
     if (m == Mode::Live && !S->CanEnterLive()) return;
     if ((m == Mode::Buy || m == Mode::Build) && !S->CanEditLot()) return;
+#ifndef __3DS__
+    if (m != CurrentMode && PCOptionsNavigation && Desktop && DesktopHover) {
+        auto& desktop = *DesktopHover;
+        desktop.mode_fade_start = -1;
+        const auto frontend = front::GameOptions::Get().FE;
+        if (DesktopDetailsVisible() && frontend && frontend->Settings().InterfaceEffects && desktop.mode_pane_drawn &&
+            !desktop.external_modal && !HasModalSimDialog() && !Pie.IsOpen && !Camera.Anchor()) {
+            desktop.hover.RestoreUnderlay(*Top);
+            original::CaptureRegion(*Top, desktop.previous_mode_pane, DesktopModePane());
+            desktop.mode_fade_start = Time;
+        }
+    }
+#endif
     DesktopBuyCollapsed = false;
     if (m == Mode::Live) TutorialLivePanelOpen = true;
     if (m == CurrentMode) return;
     PanelOf(this)->Deactivate();
 #ifndef __3DS__
-    if(DesktopHover){DesktopHover->pressed_control.clear();DesktopHover->press_origin.reset();}
+    if(DesktopHover){DesktopHover->sale_press_target=0;DesktopHover->pressed_control.clear();DesktopHover->press_origin.reset();}
     Camera.Cancel();CameraCursor.clear();
 #endif
     Pie.Close(); PieTarget = nullptr;
     TopTip.clear(); // FIX(sims) QA2: a buy-mode placement error ("Must place on a table or surface") stayed over live/options mode
     bool wasBuildBuy = CurrentMode == Mode::Buy || CurrentMode == Mode::Build;
     CurrentMode = m;
+    if (Desktop && !S->CanEnterLive())
+        _EditorPauseLabelUntil = Time + EditorPauseLabelDurationMs;
     if (S && S->World()) S->World()->State.BuildMode(m==Mode::Build?2:m==Mode::Buy?1:0);
     bool isBuildBuy = m == Mode::Buy || m == Mode::Build;
     // TS1(sims): leaving buy/build ends the "changed my mind" full refund window
@@ -852,7 +910,8 @@ void LotScreen::OpenPieAt(int tx, int ty) {
         *Log += buf;
     }
     if (pie.empty()) {
-        if (!isGoto && picked > 0) ShowTopTip(GameText::Get().UI(133, 3, "There is nothing to select here."), tx, ty - 14, RGBA(255, 255, 255));
+        if (!isGoto && picked > 0)
+            ShowTopTip(GameText::Get().UI(159, 0, "There are no actions available"), tx, ty - 14, RGBA(0, 0, 0));
         return;
     }
     PieTarget = target;
@@ -929,14 +988,21 @@ void LotScreen::HandleTap(const std::string& id) {
     }
     if (TapClicks(id)) PlayUISound(UISounds::Click); // FIX(sims) SND
     if (id.rfind("mode_", 0) == 0) {
-        if (id == "mode_live") SetMode(Mode::Live);
+        if (id == "mode_live") {
+            if(Desktop && CurrentMode==Mode::Live && S->CanEnterLive())
+                TutorialLivePanelOpen=!TutorialLivePanelOpen;
+            else SetMode(Mode::Live);
+        }
         else if (id == "mode_buy") {
             if (Desktop && CurrentMode == Mode::Buy && !DesktopBuyCollapsed)
                 Buy->Tap("active_buy_pointer");
             else SetMode(Mode::Buy);
         }
         else if (id == "mode_build") SetMode(Mode::Build);
-        else if (id == "mode_options") SetMode(CurrentMode == Mode::Options ? DefaultMode() : Mode::Options);
+        else if (id == "mode_options") {
+            const bool closeOptions = !(PCOptionsNavigation && Desktop) && CurrentMode == Mode::Options;
+            SetMode(closeOptions ? DefaultMode() : Mode::Options);
+        }
         return;
     }
     if (id.rfind("speed", 0) == 0) {
@@ -947,8 +1013,8 @@ void LotScreen::HandleTap(const std::string& id) {
         return;
     }
     if (id == "funds" || id == "clock") return;
-    if (id == "rotate_left") { S->Rotate(-1); return; }
-    if (id == "rotate_right") { S->Rotate(1); return; }
+    if (id == "rotate_left") { RotateCamera(-1); return; }
+    if (id == "rotate_right") { RotateCamera(1); return; }
     if (id == "zoom_in") { S->Zoom(1); return; }
     if (id == "zoom_out") { S->Zoom(-1); return; }
     if (id == "level_up") { S->ChangeLevel(1, CurrentMode == Mode::Build); return; }
@@ -958,6 +1024,15 @@ void LotScreen::HandleTap(const std::string& id) {
     if (id == "walls_down") { S->SetWallsMode(1); return; }
     if (id == "walls_cut") { S->SetWallsMode(0); return; }
     PanelOf(this)->Tap(id);
+}
+
+void LotScreen::RotateCamera(int dir) {
+    std::optional<st::Point> viewportCenter;
+    if (PCOptionsNavigation && Desktop) {
+        const int height = Top->Height - (DesktopDetailsVisible() ? 100 : 0);
+        viewportCenter.emplace(Top->Width / 2, height / 2);
+    }
+    S->Rotate(dir, viewportCenter);
 }
 
 void LotScreen::HandleButtons(const AppInput& in) {
@@ -978,7 +1053,7 @@ void LotScreen::HandleButtons(const AppInput& in) {
         case C::Pause:
             SelectSpeedPreset(0);
             break;
-        case C::Live: SetMode(Mode::Live); break;
+        case C::Live: HandleTap("mode_live"); break;
         case C::Buy:
             if (CurrentMode == Mode::Buy && !DesktopBuyCollapsed)
                 Buy->Tap(Buy->RoomCategories ? "sort_function" : "sort_room");
@@ -1018,13 +1093,16 @@ void LotScreen::HandleButtons(const AppInput& in) {
             if (CurrentMode == Mode::Buy || CurrentMode == Mode::Build)
                 PanelOf(this)->Tap(in.DesktopAction == C::CatalogPrevious ? "prev" : "next");
             break;
+        case C::Options: // Handled below without repeating the mapped BTN_START.
         case C::None: break;
         }
     }
-    if (in.Down & BTN_START) SetMode(CurrentMode == Mode::Options ? DefaultMode() : Mode::Options);
+    const bool pcOptions = PCOptionsNavigation && Desktop;
+    if (pcOptions && in.DesktopAction == DesktopCommand::Options) SetMode(Mode::Options);
+    else if (in.Down & BTN_START) SetMode(CurrentMode == Mode::Options ? DefaultMode() : Mode::Options);
     if (!(Desktop && Holder->Holding)) {
-        if (in.Down & BTN_L) S->Rotate(-1);
-        if (in.Down & BTN_R) S->Rotate(+1);
+        if (in.Down & BTN_L) RotateCamera(-1);
+        if (in.Down & BTN_R) RotateCamera(+1);
     }
     if (in.Down & BTN_UP) S->Zoom(+1);
     if (in.Down & BTN_DOWN) S->Zoom(-1);
@@ -1034,7 +1112,8 @@ void LotScreen::HandleButtons(const AppInput& in) {
     if ((in.Down & BTN_X) && CurrentMode == Mode::Live) {
         if (Speed == 0) Speed = std::max(1, LastSpeed); else { LastSpeed = Speed; Speed = 0; }
     }
-    if ((in.Down & BTN_B) && !consumed && CurrentMode == Mode::Options) SetMode(DefaultMode());
+    if ((in.Down & BTN_B) && !consumed && CurrentMode == Mode::Options &&
+        !(pcOptions && in.DesktopEscape)) SetMode(DefaultMode());
 }
 
 void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
@@ -1045,6 +1124,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
 #ifndef __3DS__
     if(Desktop){
         if(!DesktopHover)DesktopHover.reset(new DesktopHoverState());
+        DesktopHover->world_hover_active=false;
         ObserveDesktopPointer(in);
     }
 #endif
@@ -1072,6 +1152,8 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
     // texture lit that entry, our RoomColors leaves it transparent black - light it like the outside.
     if (S->Blueprint != nullptr && S->Blueprint->RoomColors.size() > 65534) S->Blueprint->RoomColors[65534] = st::Color::White();
     Time = timeMs;
+    if (Desktop && !S->CanEnterLive() && _EditorPauseLabelUntil < 0)
+        _EditorPauseLabelUntil = Time + EditorPauseLabelDurationMs;
     if (PointerMovedAt < 0) PointerMovedAt = Time; // ADDED(sims): the idle time starts with the lot
     auto& s = *S;
     P.Down = P.Up = P.Click = false;
@@ -1177,11 +1259,23 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         CursorX = in.TouchX; CursorY = in.TouchY;
         CursorShown = false; // the platform supplies the system pointer
         std::string hit = HitAt(in.TouchX, in.TouchY);
-        if (in.TouchDown && !hit.empty()) HandleTap(hit);
-        const int lotBottom = DesktopBuyCollapsed ? Top->Height : Top->Height - 100;
+        if (hit != "hold_sell" && in.TouchDown && !hit.empty()) HandleTap(hit);
+#ifndef __3DS__
+        if (in.TouchUp && DesktopHover) {
+            // The earlier frontend observation clears the generic pressed art
+            // on mouse-up. A sale needs the actual item captured on mouse-down.
+            const auto pressed = DesktopHover->sale_press_target;
+            DesktopHover->sale_press_target = 0;
+            if (hit == "hold_sell" && pressed && Holder->Holding &&
+                Holder->Holding->MoveTarget == pressed)
+                HandleTap(hit);
+        }
+#endif
+        const bool detailsVisible = DesktopDetailsVisible();
+        const int lotBottom = detailsVisible ? Top->Height - 100 : Top->Height;
         P.Active = hit.empty() && in.TouchX>=0 && in.TouchX<Top->Width && in.TouchY>=0 && in.TouchY<lotBottom;
 #ifndef __3DS__
-        const auto needsPanel=CurrentMode==Mode::Live&&Live->CurrentTab==UILiveMode::Tab::Mood?
+        const auto needsPanel=detailsVisible&&CurrentMode==Mode::Live&&Live->CurrentTab==UILiveMode::Tab::Mood?
             original::DesktopNeedsPanelBounds(Top->Width,Top->Height,s):std::nullopt;
         if(needsPanel&&needsPanel->contains(in.TouchX,in.TouchY))P.Active=false;
 #endif
@@ -1217,8 +1311,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         // Reuse the previous camera consumer's original HUD geometry for the
         // playable lower edge, plus this screen's actual hit/silhouette gate.
         const auto hud=odh_host::original_control_panel_layout(Top->Width,Top->Height);
-        int playableHeight=CursorX<hud.left_patch.x+hud.left_patch.width?hud.left_patch.y:
-            DesktopBuyCollapsed?lotBottom:hud.base.y;
+        int playableHeight=CursorX<hud.left_patch.x+hud.left_patch.width?hud.left_patch.y:lotBottom;
         if(needsPanel&&CursorX>=needsPanel->x&&CursorX<needsPanel->x+needsPanel->width)
             playableHeight=std::min(playableHeight,needsPanel->y);
         const auto edge=odh_host::lot_camera_edge(CursorX,CursorY,Top->Width,playableHeight);
@@ -1256,7 +1349,10 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
            (Holder->Holding || (CurrentMode==Mode::Build && Build->Control) ||
             (!motion.cursor[0] && !motion.cursor[1])))
         {
-            if(CurrentMode==Mode::Live && !Holder->Holding && !Pie.IsOpen)Live->UpdateDesktopCursor();
+            if(CurrentMode==Mode::Live && !Holder->Holding && !Pie.IsOpen) {
+                Live->UpdateDesktopCursor();
+                DesktopHover->world_hover_active=!panX && !panY;
+            }
             CameraCursor=Pie.IsOpen?"Shared/cursors/Arrow.cur":PanelOf(this)->CursorArt();
         }
 #endif
@@ -1380,12 +1476,30 @@ void LotScreen::Draw() {
 #ifndef __3DS__
     if(Desktop){
         if(!DesktopHover)DesktopHover.reset(new DesktopHoverState());
+        DesktopHover->hover.DiscardUnderlay();
         DesktopHover->name.clear();DesktopHover->identity.clear();DesktopHover->context.clear();
         DesktopHover->help_title.clear();DesktopHover->help_description.clear();DesktopHover->help_illustration.clear();DesktopHover->help_objects={};DesktopHover->help_portrait=false;
     }
 #endif
     TrackBudget();
     DrawTop();
+#ifndef __3DS__
+    if (DesktopHover && DesktopHover->world_hover_active) {
+        const auto point = DesktopPointerPosition();
+        if (point && Live->_CursorRefresh.PickedAt((*point)[0], (*point)[1])) {
+            auto* target = S->VM()->GetObjectById(Live->_DesktopPick.ID());
+            if (Live->_DesktopPick.Matches(target)) {
+                const auto* avatar = dynamic_cast<VMAvatar*>(target);
+                if (avatar && !avatar->Dead) {
+                    const auto name = original::PersonalLabelUTF8(avatar->Name(), avatar->PersonalTextLanguage,
+                        avatar->PersonalTextUTF8, avatar->PersonalTextAmbiguous);
+                    OfferDesktopHover(name, "world-sim", "world",
+                        reinterpret_cast<std::uintptr_t>(avatar), Rect(0, 0, Top->Width, Top->Height));
+                }
+            }
+        }
+    }
+#endif
     if (Desktop) DrawDesktop(); else DrawBottom();
     if (!TutorialHighlight.empty()) {
         const auto target = std::find_if(Hits.begin(), Hits.end(), [&](const HitBox& hit) {
@@ -1415,10 +1529,14 @@ void LotScreen::Draw() {
         // popup. Quick Tips does not disable clicks or unrelated tooltips.
         const bool settingsHelp=!h.help_title.empty()&&h.context.rfind("settings:",0)==0;
         const auto fe=front::GameOptions::Get().FE;
+        const bool optionsTooltip=PCOptionsNavigation && fe && h.context=="options" &&
+            h.identity.rfind("options-action:",0)==0;
+        const auto modePane = DesktopModePane();
+        const bool keepUnderlay = PCOptionsNavigation && fe && fe->Settings().InterfaceEffects;
         const bool dismissed=settingsHelp&&h.dismissed_help_identity==h.identity&&h.dismissed_help_context==h.context;
         const bool helpEnabled=(!settingsHelp||((fe&&fe->Settings().QuickTips)&&!dismissed)) &&
             h.tutorial_click_help!=h.context;
-        h.hover.SetDelayMs(settingsHelp?251:500); // Original integer elapsed >250ms.
+        h.hover.SetDelayMs(settingsHelp?251:optionsTooltip?fe->OptionsTooltipDelayMs():500);
         if (h.manual_help && (!h.manual_help->Matches(*this) ||
             (h.manual_help->context=="career-skills" && Live->_DesktopCareer.popup.open)))
             h.manual_help.reset();
@@ -1426,7 +1544,8 @@ void LotScreen::Draw() {
         const bool manualLive=h.manual_help && CurrentMode==Mode::Live;
         if(manualLive)h.hover.Clear();
         else if(h.help_title.empty()&&!h.manual_help)
-            h.hover.Draw(*Bottom,h.pointer,h.name,HoverKey(h.identity),HoverKey(context),h.selection,h.bounds,modal,true,true,h.foreground);
+            h.hover.Draw(*Bottom,h.pointer,h.name,HoverKey(h.identity),HoverKey(context),h.selection,h.bounds,
+                modal,true,true,h.foreground,optionsTooltip?150:0,keepUnderlay?&modePane:nullptr);
         else if(!h.help_title.empty())automaticHelp=bool(h.hover.Resolve(h.pointer,h.name,HoverKey(h.identity),HoverKey(context),h.selection,h.bounds,modal,true,helpEnabled));
         else h.hover.Clear();
         h.automatic_help_identity=automaticHelp?h.identity:std::string{};

@@ -48,6 +48,7 @@ public:
                                int page, int selected, const std::string& prefix, int budget);
     static int PageSize(const Rect& r);
     /// The holding toolbar shared with build mode (rotate, place, sell/cancel) + item info.
+    static bool DrawDesktopHeldSalePanel(LotScreen* L, Canvas& c, const Rect& panel, bool build);
     static void DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool canPlace);
     /// TS1-style query panel on the top screen (name, price, description, ratings).
     static void DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement* e, int price, bool sell, bool unaffordable = false);

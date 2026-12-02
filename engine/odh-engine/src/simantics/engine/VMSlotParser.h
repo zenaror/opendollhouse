@@ -33,6 +33,7 @@ public:
     std::vector<VMFindLocationResult> Results;
     // Original route+54 records the maximum before random candidate reduction.
     int32_t TS1MaximumScore = -1;
+    uint8_t TS1ChairExitMask = 0;
     Model::Routing::VMRouteFailCode FailCode = Model::Routing::VMRouteFailCode::NoValidGoals;
     VMEntity* Blocker = nullptr;
     // Original route+7c: this blocker may be ignored during destination admission.

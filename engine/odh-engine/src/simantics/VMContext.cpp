@@ -1131,7 +1131,7 @@ bool TS1ResolvedPlacementParent(VMContext& context, VMEntity& entity) {
 }
 
 VMEntity* TS1AvatarPlacementBlocker(VMContext& context, VMAvatar& actor,
-    const LotTilePos& position, const std::array<int32_t,4>& bounds) {
+    const LotTilePos& position, const std::array<int32_t,4>& bounds, const VMEntity* ignoredBlocker) {
     //4338a5 uses4325af's tile head and live4328d2(slot0) successors, across
     //room boundaries. The authored rectangle can overlap a neighboring room
     //even though the candidate's center passed481593's room test.
@@ -1146,7 +1146,7 @@ VMEntity* TS1AvatarPlacementBlocker(VMContext& context, VMAvatar& actor,
         size_t visited=0;
         while (object) {
             if (++visited>context.VM->Entities.size()+1) throw std::runtime_error("Original placement has a cyclic tile object chain");
-            if (object!=&actor) { //Person virtual5c is433c4e: exact self only.
+            if (object!=&actor && object!=ignoredBlocker) {
                 const auto flags=uint16_t(object->GetValue(VMStackObjectVariable::Flags));
                 const bool walkable=(flags&4) ? !(flags&2) : bool(flags&16);
                 if (!walkable &&
@@ -1213,7 +1213,8 @@ bool TS1PlacementCrossesWall(VMContext& context, VMEntity& target,
 }
 }
 
-VMPlacementResult VMContext::GetAvatarPlace(VMEntity* target, const LotTilePos& pos, Direction dir, bool allAvatarsSolid) {
+VMPlacementResult VMContext::GetAvatarPlace(VMEntity* target, const LotTilePos& pos, Direction dir,
+                                           bool allAvatarsSolid, const VMEntity* ignoredBlocker) {
     //avatars cannot be placed in slots under any circumstances, so we skip a few steps.
 
     auto footprint = target->GetObstacle(pos, dir);
@@ -1234,7 +1235,7 @@ VMPlacementResult VMContext::GetAvatarPlace(VMEntity* target, const LotTilePos& 
             if (pos.Level<1 || size_t(pos.Level)>SpatialTileHeads.size() ||
                 SpatialTileHeads[pos.Level-1].size()!=size_t(_Arch->Width)*_Arch->Height)
                 throw std::runtime_error("Original avatar placement lacks its tile object grid");
-            if (auto* blocker=TS1AvatarPlacementBlocker(*this,*actor,pos,ts1Bounds))
+            if (auto* blocker=TS1AvatarPlacementBlocker(*this,*actor,pos,ts1Bounds,ignoredBlocker))
                 return VMPlacementResult(VMPlacementError::CantIntersectOtherObjects,blocker);
             return TS1PlacementCrossesWall(*this,*target,pos,ts1Bounds)
                 ? VMPlacementResult(VMPlacementError::CantBeThroughWall) : VMPlacementResult();
@@ -1275,6 +1276,11 @@ VMPlacementResult VMContext::GetAvatarPlace(VMEntity* target, const LotTilePos& 
 }
 
 VMPlacementResult VMContext::GetObjPlace(VMEntity* target, const LotTilePos& pos, Direction dir) {
+    return GetObjPlace(target, pos, dir, true);
+}
+
+VMPlacementResult VMContext::GetObjPlace(VMEntity* target, const LotTilePos& pos, Direction dir,
+                                         bool allowIntersectionScripts) {
     //ok, this might be confusing...
     int16_t allowedHeights = target->GetValue(VMStackObjectVariable::AllowedHeightFlags);
     int16_t weight = target->GetValue(VMStackObjectVariable::Weight);
@@ -1303,11 +1309,17 @@ VMPlacementResult VMContext::GetObjPlace(VMEntity* target, const LotTilePos& pos
                 std::find(target->GhostOriginal->Objects.begin(), target->GhostOriginal->Objects.end(), obj) != target->GhostOriginal->Objects.end())) continue;
         auto oFoot = obj->Footprint.get();
 
-        std::vector<int16_t> a1 = { obj->ObjectID, 0, 0, 0 };
-        std::vector<int16_t> a2 = { target->ObjectID, 0, 0, 0 };
-        if (oFoot != nullptr && oFoot->Intersects(*footprint)
-            && (!(target->ExecuteEntryPoint(5, this, true, obj, &a1)
-                || obj->ExecuteEntryPoint(5, this, true, target, &a2)))) {
+        if (oFoot != nullptr && oFoot->Intersects(*footprint)) {
+            if (allowIntersectionScripts) {
+                std::vector<int16_t> a1 = { obj->ObjectID, 0, 0, 0 };
+                std::vector<int16_t> a2 = { target->ObjectID, 0, 0, 0 };
+                if (target->ExecuteEntryPoint(5, this, true, obj, &a1) ||
+                    obj->ExecuteEntryPoint(5, this, true, target, &a2)) continue;
+            } else if (target->EntryPoints[5].ActionFunction > 255 || obj->EntryPoints[5].ActionFunction > 255) {
+                // Build history has no authored placement transaction to
+                // roll back. Do not run live intersection checks for it.
+                return VMPlacementResult(VMPlacementError::CantIntersectOtherObjects, obj);
+            }
             statusObj = obj;
             status = VMPlacementError::CantIntersectOtherObjects;
 
@@ -1407,34 +1419,37 @@ Entities::VMMultitileGroup* VMContext::CreateObjectInstance(uint32_t GUID, const
     if (objDefinition == nullptr) {
         return nullptr;
     }
-    auto group = VM->OwnGroup(new Entities::VMMultitileGroup());
 
     auto master = objDefinition->OBJ->MasterID;
     if (master != 0 && objDefinition->OBJ->SubIndex == -1) {
+        std::vector<FSO::Content::GameObject*> parts;
+        std::vector<uint32_t> partGuids;
+        for (const auto* part : objDefinition->Resource->List<OBJD>()) {
+            if (part->MasterID != master || part->SubIndex == -1) continue;
+            auto* definition = FSO::Content::Content::Get()->WorldObjects->Get(part->GUID, ts1);
+            if (!definition) continue;
+            parts.push_back(definition);
+            if (VM->TS1 && !ghostImage) partGuids.push_back(definition->OBJ->GUID);
+        }
+        if (VM->TS1 && !ghostImage && !VM->CanAllocateTS1ObjectIDs(partGuids.data(), partGuids.size()))
+            return nullptr;
+        auto group = VM->OwnGroup(new Entities::VMMultitileGroup());
         group->MultiTile = true;
-        auto objd = objDefinition->Resource->List<OBJD>();
+        for (auto* definition : parts) {
+            auto worldObject = new ObjectComponent(definition);
+            auto vmObject = (VMGameObject*)VM->OwnEntity(new VMGameObject(definition, worldObject));
+            vmObject->GhostImage = ghostImage;
+            if (UseWorld && Blueprint != nullptr) Blueprint->AddObject(worldObject);
 
-        for (size_t i = 0; i < objd.size(); i++) {
-            if (objd[i]->MasterID == master && objd[i]->SubIndex != -1) //if sub-part of this object, make it!
-            {
-                auto subObjDefinition = FSO::Content::Content::Get()->WorldObjects->Get(objd[i]->GUID, ts1);
-                if (subObjDefinition != nullptr) {
-                    auto worldObject = new ObjectComponent(subObjDefinition);
-                    auto vmObject = (VMGameObject*)VM->OwnEntity(new VMGameObject(subObjDefinition, worldObject));
-                    vmObject->GhostImage = ghostImage;
-                    if (UseWorld && Blueprint != nullptr) Blueprint->AddObject(worldObject);
+            vmObject->MasterDefinition = objDefinition->OBJ;
+            vmObject->UseTreeTableOf(objDefinition, ts1);
 
-                    vmObject->MasterDefinition = objDefinition->OBJ;
-                    vmObject->UseTreeTableOf(objDefinition, ts1);
+            vmObject->MainParam = MainParam;
+            vmObject->MainStackOBJ = MainStackOBJ;
+            group->AddObject(vmObject);
 
-                    vmObject->MainParam = MainParam;
-                    vmObject->MainStackOBJ = MainStackOBJ;
-                    group->AddObject(vmObject);
-
-                    vmObject->MultitileGroup = group;
-                    if (!ghostImage) VM->AddEntity(vmObject);
-                }
-            }
+            vmObject->MultitileGroup = group;
+            if (!ghostImage) VM->AddEntity(vmObject);
         }
 
         if (VM->TS1) {
@@ -1451,6 +1466,10 @@ Entities::VMMultitileGroup* VMContext::CreateObjectInstance(uint32_t GUID, const
         (void)couldPlace;
         return group;
     } else {
+        const auto objectGuid = objDefinition->OBJ->GUID;
+        if (VM->TS1 && !ghostImage && !VM->CanAllocateTS1ObjectIDs(&objectGuid, 1))
+            return nullptr;
+        auto group = VM->OwnGroup(new Entities::VMMultitileGroup());
         if (objDefinition->OBJ->ObjectType == OBJDType::Person) //person
         {
             auto vmObject = (VMAvatar*)VM->OwnEntity(new VMAvatar(objDefinition));

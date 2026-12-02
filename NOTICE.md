@@ -10,7 +10,7 @@ unidentified authors. Do not infer a new license from a file's directory.
 
 - **Sims3DS**, by Ryan and contributors, revision
   `1bb47534a1f27667d5517b2c06c783988bd5ee67`: C++ codebase incorporated into
-  `engine/odh-engine`, MPL-2.0, with the specific exceptions below. Preserve file
+  `engine/odh-engine/`, MPL-2.0, with the specific exceptions below. Preserve file
   notices, `engine/odh-engine/LICENSE`, `CREDITS.md` and `UPSTREAM.json`.
 - **FreeSims**, by francot514 and contributors, and **FreeSO**, by riperiperi
   (Rhys Simpson) and contributors: sources of the Sims3DS translations and

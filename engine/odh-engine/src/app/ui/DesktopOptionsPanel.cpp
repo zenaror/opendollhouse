@@ -15,6 +15,8 @@
 #include "app/ui/OriginalTextBackend.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "content/ContentManager.h"
+#include "content/TS1NeighbourProvider.h"
+#include "simantics/engine/VMTS1Travel.h"
 #include "original_options_view.hpp"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -26,6 +28,30 @@ constexpr unsigned captions[]={14,17,20,23,28,31,44,47,50,56,59,62,65,72,75,78,8
 constexpr const char* images[]={"AntiAlias","Shadows","Lighting","TransUI","TerrainDetail","CharDetail",
     "SFX","Music","Vox","AutoCenter","FreeWill","EdgeScroll","SimInBack","QuickTips","AutoSnap","LivePIP","Html"};
 std::string helpArt(unsigned id){return id==16?"CPanel/PopupExportHTML.bmp":"CPanel/PopupOpt"+std::string(images[id])+".bmp";}
+
+std::optional<bool> LiveFreeWill(LotSession* session) {
+    const auto* vm = session ? session->VM() : nullptr;
+    if (!vm) return std::nullopt;
+    const auto* content = FSO::Content::Content::Get();
+    const auto* hood = content ? content->Neighborhood.get() : nullptr;
+    const int house = session->HouseNumber;
+    std::optional<int16_t> zoning;
+    if (hood) {
+        const auto lot = hood->ZoningDictionary.find(int16_t(house));
+        if (lot != hood->ZoningDictionary.end()) zoning = lot->second;
+    }
+    if (!ShowsDesktopFreeWill(house,zoning)) return std::nullopt;
+    return vm->FreeWillEnabled;
+}
+}
+bool ShowsDesktopFreeWill(int house, std::optional<int16_t> zoning) {
+    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
+    // DVD 0x5177bf: residential zoning takes precedence. The play page
+    // hides this row on the three visit maps handled by 0x517830.
+    if (house==0 || zoning==0) return true;
+    if (VMTS1Travel::IsDowntownLot(house) || VMTS1Travel::IsStudioTownLot(house) ||
+        VMTS1Travel::IsMagicTownVisitLot(house)) return false;
+    return zoning==1 || VMTS1Travel::IsVacationLot(house);
 }
 DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool audio,std::optional<bool> live_free_will,const FSO::LotView::World* graphics_world,bool host_focus_events){
     DesktopOptionsSnapshot out;
@@ -33,7 +59,8 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     set(Id::shadows,graphics_world?graphics_world->DrawAvatarShadows:st.Shadows);set(Id::lighting,graphics_world?graphics_world->State.ObjectLighting:st.Lighting);set(Id::interface_effects,st.InterfaceEffects);
     set(Id::terrain_detail,st.TerrainDetail);set(Id::character_detail,st.CharacterDetail);
     set(Id::sound_effects,front::OriginalVolumeStep(st.SoundVolume));set(Id::music,front::OriginalVolumeStep(st.MusicVolume));set(Id::voices,front::OriginalVolumeStep(st.VoxVolume));
-    set(Id::auto_center,st.AutoCentering);set(Id::free_will,live_free_will.value_or(st.FreeWill));set(Id::edge_scrolling,st.EdgeScrolling);
+    set(Id::auto_center,st.AutoCentering);set(Id::edge_scrolling,st.EdgeScrolling);
+    if (live_free_will) set(Id::free_will,*live_free_will);
     set(Id::quick_tips,st.QuickTips);set(Id::auto_snapshot,st.AutoSnapshot);set(Id::live_pip,st.LivePIP);
     if(host_focus_events)set(Id::background_simulation,st.BackgroundSimulation);
     for(const auto id:{Id::sound_effects,Id::music,Id::voices})out.capabilities[index(id)]=audio;
@@ -160,7 +187,7 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
     if(p_->clear_help){lot.ClearDesktopSettingsHelp();p_->clear_help=false;}
     if(!lot.S || !lot.S->Dialogs.empty() || lot.Pie.IsOpen)p_->pointer.reset();
     auto fe=front::GameOptions::Get().FE;
-    DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S&&lot.S->VM()?std::optional<bool>{lot.S->VM()->FreeWillEnabled}:std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
+    DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
     p_->update(lot.Time,fe && fe->Settings().InterfaceEffects);
     snapshot.capabilities[index(Id::tutorial_reset)]=fe &&
         p_->visible_page==odh_host::OriginalSettingsPage::play && fe->Model().CanResetTutorial();
@@ -197,7 +224,8 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
             page_accepts_input?mouse:std::nullopt,page_accepts_input?p_->pointer.captured():std::nullopt);
     }
     if(page_accepts_input){
-        const auto settings=p_->settings->layout(frame.width,frame.height,*p_->page);
+        const auto settings=p_->settings->layout(frame.width,frame.height,*p_->page,
+            snapshot.state.values[index(Id::free_will)].has_value());
         const auto offer=[&](unsigned id,const odh_host::BuyUiRect& r){
             if(id>=sizeof(captions)/sizeof(*captions))return;
             const auto i=captions[id];
@@ -233,10 +261,11 @@ void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
     p_->resources();auto fe=front::GameOptions::Get().FE;if(!p_->settings || !fe || !lot.Top){p_->pointer.reset();return;}
     p_->update(lot.Time,fe->Settings().InterfaceEffects);
     if(!p_->pageAcceptsInput())return;
-    auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S&&lot.S->VM()?std::optional<bool>{lot.S->VM()->FreeWillEnabled}:std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
+    auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
     snapshot.capabilities[index(Id::tutorial_reset)]=*p_->page==odh_host::OriginalSettingsPage::play &&
         fe->Model().CanResetTutorial();
-    const auto layout=p_->settings->layout(lot.Top->Width,lot.Top->Height,*p_->page);
+    const auto layout=p_->settings->layout(lot.Top->Width,lot.Top->Height,*p_->page,
+        snapshot.state.values[index(Id::free_will)].has_value());
     const auto captionAt=[&]()->std::optional<unsigned>{
         for(const auto& label:layout.labels)if(Rect(label.rect.x,label.rect.y,label.rect.width,label.rect.height).Contains(in.TouchX,in.TouchY))
             for(unsigned i=0;i<sizeof(captions)/sizeof(*captions);++i)if(captions[i]==label.string_index)return i;

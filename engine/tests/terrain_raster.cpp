@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "world/utils/TriangleRaster.h"
+#include "world/model/Blueprint.h"
+#include "world/WorldState.h"
 #include "common/TS1/TS1TerrainLighting.h"
 #include "common/TS1/TS1TerrainBlades.h"
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -155,7 +158,24 @@ static void BladeStrokes(const TerrainPalette& p) {
           "shortened strokes clip independently of their ground row");
 }
 
+static void FloorAltitudeMatchesSourceStrips() {
+    // Casa07's front path and sidewalk sit on a flat authored height of 20.
+    // Floor sprites must move by the same pixels as the blade admission mask.
+    Model::Blueprint blueprint(4,4);
+    const std::vector<int16_t> heights(16,200);
+    blueprint.AltitudeCenters=&heights;
+    WorldState view(640,480,nullptr);
+    for(int zoom=1;zoom<=3;++zoom)for(int rotation=0;rotation<4;++rotation){
+        view.Zoom(WorldZoom(zoom));
+        view.Rotation(WorldRotation(rotation));
+        const auto ground=view.WorldSpace.GetScreenFromTile(st::Vector3(2,2,0));
+        const auto floor=view.WorldSpace.GetScreenFromTile(st::Vector3(2,2,blueprint.GetAltitude(2,2)));
+        Check(std::abs((ground.Y-floor.Y) - (2<<zoom)*20)<0.001f,
+            "paved floor and source grass must use the same authored altitude projection");
+    }
+}
+
 int main() {
     const auto p=IndexedPalette();
-    ScanConformance(p); ClipConformance(p); OcclusionAndLight(); BladeStrokes(p);
+    ScanConformance(p); ClipConformance(p); OcclusionAndLight(); BladeStrokes(p); FloorAltitudeMatchesSourceStrips();
 }

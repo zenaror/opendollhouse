@@ -15,6 +15,8 @@
 #include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "app/ui/OriginalDialogText.h"
+#include "app/front/FrontStrings.h"
+#include "app/ui/GameText.h"
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -36,9 +38,44 @@ static void Register(const std::filesystem::path& dir,int16_t nid,std::vector<st
  auto n=std::make_unique<Neighbour>();n->Unknown1=1;n->NeighbourID=nid;n->GUID=guid;neighbors.NeighbourByID[nid]=n.get();neighbors.Entries.push_back(std::move(n));
 }
 static void Set(STR& table,int language,const std::vector<std::string>& values){table.LanguageSets[language-1].Strings.clear();for(auto& v:values){STRItem item;item.LanguageCode=uint8_t(language);item.Value=v;table.LanguageSets[language-1].Strings.push_back(item);}}
+static void CheckInterfaceText(const std::filesystem::path& dir) {
+    using simapp::front::InterfaceText;
+    STR roof;
+    std::vector<std::string> english(13), portuguese(13);
+    english[1] = "Low pitch";
+    english[3] = "Medium pitch";
+    english[5] = "High pitch";
+    english[12] = "Flat";
+    portuguese[1] = "Inclina\xe7\xe3o baixa";
+    portuguese[3] = "Inclina\xe7\xe3o m\xe9" "dia";
+    portuguese[5] = "Inclina\xe7\xe3o alta";
+    portuguese[12] = "Plano";
+    Set(roof, 1, english);
+    Set(roof, 14, portuguese);
+    st::Writer writer(st::Endian::Little);
+    Require(roof.Write(nullptr, writer), "encode synthetic roof text");
+    IffRawFile iff;
+    iff.Set("STR#", 147, writer.ToArray());
+    Require(iff.Save((dir / "UIText.iff").string()), "write synthetic roof text");
+
+    STR::DefaultLangCode = STRLangCode::Portuguese;
+    const auto title = InterfaceText("Neighborhood", "Vizinhança");
+    Require(simapp::original::LegacyToUTF8(title) == "Vizinhança", "Portuguese interface accents do not roundtrip");
+    simapp::GameText pt;
+    pt.Load(dir.string());
+    for (int index : {1, 3, 5, 12})
+        Require(pt.UI(147, index, "fallback") == portuguese[index], "Portuguese roof labels did not load from UIText");
+
+    STR::DefaultLangCode = STRLangCode::EnglishUS;
+    Require(InterfaceText("Neighborhood", "Vizinhança") == "Neighborhood", "English interface label changed");
+    simapp::GameText en;
+    en.Load(dir.string());
+    for (int index : {1, 3, 5, 12})
+        Require(en.UI(147, index, "fallback") == english[index], "English roof labels did not load from UIText");
+}
 int main(int argc,char** argv){try{
  Require(argc==2,"pass a private temporary fixture directory");std::filesystem::create_directories(std::filesystem::path(argv[1])/"Characters");
- const auto previous=STR::DefaultLangCode;auto c=FSO::Content::Content::Get();c->Neighborhood=std::make_unique<FSO::Content::TS1::TS1NeighborhoodProvider>(c);NBRS neighbors;c->Neighborhood->Neighbors=&neighbors;
+ const auto previous=STR::DefaultLangCode;CheckInterfaceText(argv[1]);auto c=FSO::Content::Content::Get();c->Neighborhood=std::make_unique<FSO::Content::TS1::TS1NeighborhoodProvider>(c);NBRS neighbors;c->Neighborhood->Neighbors=&neighbors;
  Register(argv[1],7,{{14,std::string("Efig\xeania")}},false,neighbors);
  Register(argv[1],8,{{1,u8"Aiko 東京 Ø"}},true,neighbors);
  Register(argv[1],9,{{14,"PT only"},{15,"JA only"}},false,neighbors);

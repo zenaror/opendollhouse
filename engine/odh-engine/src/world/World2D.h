@@ -100,6 +100,7 @@ private:
     ScrollBuffer StaticWall;
     Framebuffer Composite;
     bool CompositeValid = false;
+    uint32_t RenderClearColor = 0;
     bool FullCompositeDamage = false; // partial mask-allocation fallback promoted its layer
     const Framebuffer* RetainedTarget = nullptr;
     st::Point RetainedOffset;

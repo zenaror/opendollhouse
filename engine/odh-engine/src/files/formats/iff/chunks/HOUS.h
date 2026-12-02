@@ -16,9 +16,9 @@ public:
 
     int32_t Version = 0;
     int32_t UnknownFlag = 0;
-    int32_t UnknownOne = 0;
-    int32_t UnknownNumber = 0;
-    int32_t UnknownNegative = 0;
+    int32_t CameraZoom = 0;
+    int32_t CameraScrollX = 0;
+    int32_t CameraScrollY = 0;
     int16_t CameraDir = 0;
     int16_t UnknownOne2 = 0;
     int16_t UnknownFlag2 = 0;

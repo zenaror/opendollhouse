@@ -18,10 +18,78 @@ Contributor(s): Mats 'Afr0' Vederhus
 #include "content/Audio.h"
 #include "hit/HITInterpreter.h"
 #include "hit/HITVM.h"
+#include <array>
 
 namespace FSO { namespace HIT {
 
 using namespace FSO::Files::HIT;
+
+void HITSound::SetTS1SoundPosition(int id, const TS1SoundPosition& position)
+{
+    auto owner = std::find_if(Owners.begin(), Owners.end(), [id](const Owner& entry) { return entry.Id == id; });
+    if (owner == Owners.end()) return;
+    if (!owner->Position.SameProjection(position)) {
+        owner->Position = position;
+        SourceControlsDirty = true;
+    } else {
+        // The original floor-only view change redraws without refreshing active sound tracks.
+        owner->Position.DifferentFloor = position.DifferentFloor;
+        // Restore the geometric gain at the object update, as before any
+        // transient HIT ducking override. The projection itself is cached.
+        if (TS1SourceActive) {
+            Volume = PreviousVolume;
+            VolumeSet = true;
+        }
+    }
+}
+
+void HITSound::UpdateTS1SourceControls()
+{
+    if (!SourceControlsDirty && PositionTrack == ActiveTrack) return;
+    PositionTrack = ActiveTrack;
+    SourceControlsDirty = false;
+    const int pressure = ActiveTrack ? ActiveTrack->SoundPressure : 20;
+    const int floorGain = pressure == 10001 ? 800 : 0;
+    int maximumVolume = 0;
+    int64_t totalVolume = 0, weightedPan = 0;
+    bool hasPosition = false;
+    for (const auto& owner : Owners) {
+        const auto& p = owner.Position;
+        if (p.Width <= 0 || p.Height <= 0) continue;
+        hasPosition = true;
+        const int zoomSteps = 3 - std::clamp(p.Zoom, 1, 3);
+        int volume = int(std::clamp<int64_t>(1024 - 14LL * zoomSteps * pressure, floorGain, 1024));
+        int pan = 0;
+        if (pressure != 0) {
+            pan = std::clamp(int(3072LL * (p.X - p.Width / 2) / (50LL * p.Width)), -512, 512);
+            const int edge = p.Width / 5;
+            const int distance = std::max({edge - p.X, p.X + edge - p.Width,
+                                           p.Height * 3 / 10 - p.Y, p.Y - p.Height, 0});
+            volume = floorGain + (volume - floorGain) * (600 - std::min(distance, 600)) / 600;
+            if (p.DifferentFloor) volume = volume * 3 / 5;
+        }
+        maximumVolume = std::max(maximumVolume, volume);
+        totalVolume += volume;
+        weightedPan += int64_t(pan) * volume;
+    }
+    TS1SourceActive = hasPosition;
+    if (!hasPosition) return;
+
+    const int rawPan = totalVolume ? int(weightedPan / totalVolume) + 512 : 512;
+    // The original's balance in hundredths of a dB attenuates only the far ear.
+    static const auto balance = [] {
+        std::array<float, 1025> gains{};
+        for (int i = 0; i <= 1024; ++i) {
+            const int db = 20000 * i / 1024 - 10000;
+            const float attenuation = 1.0f - std::pow(10.0f, -std::abs(db) / 2000.0f);
+            gains[i] = db < 0 ? -attenuation : attenuation;
+        }
+        return gains;
+    }();
+    Volume = PreviousVolume = maximumVolume / 1024.0f;
+    Pan = balance[rawPan];
+    VolumeSet = true;
+}
 
 float HITSound::GetVolFactor()
 {
@@ -63,13 +131,14 @@ bool HITThread::Tick() //true if continue, false if kill
     if (Paused) return true;
     TickN++;
 
-    if (EverHadOwners && Owners.size() == 0)
+    if (EverHadOwners && !HasOwners())
     {
         KillVocals();
         Dead = true;
         return false;
     }
 
+    UpdateTS1SourceControls();
     auto mixer = VM != nullptr ? VM->Mixer : nullptr;
     if (VolumeSet && mixer != nullptr)
     {
@@ -156,15 +225,12 @@ HITThread::HITThread(std::shared_ptr<HITFile> Src, HITVM* VM)
     ObjectVar.assign(29, 0);
 
     Notes.clear();
-    Owners.clear();
-
     Stack.clear();
     audContent = FSO::Content::Audio::Get();
 }
 
 HITThread::HITThread(uint32_t TrackID)
 {
-    Owners.clear();
     Notes.clear();
     VM = HITVM::Get(); // TS1(sims): the C# left VM null here (master volume fell back to 1)
 
@@ -188,14 +254,14 @@ void HITThread::SetVolume(float volume, float pan)
         if (volume > Volume)
         {
             Volume = volume;
-            PreviousVolume = Volume;
+            if (!HasTS1SourcePosition()) PreviousVolume = Volume;
             Pan = pan;
         }
     }
     else
     {
         Volume = volume;
-        PreviousVolume = Volume;
+        if (!HasTS1SourcePosition()) PreviousVolume = Volume;
         Pan = pan;
     }
 
@@ -248,6 +314,7 @@ void HITThread::SetTrack(uint32_t value)
     if (trk != nullptr)
     {
         ActiveTrack = trk;
+        UpdateTS1SourceControls();
         Patch = ActiveTrack->SoundID;
         if (ResGroup == nullptr) ResGroup = owner;
         // TS1(sims): the track's control group selects the volume slider (C# only set it for TV/music)
@@ -320,9 +387,12 @@ int HITThread::PlayPatch(bool loop)
     int instance = 0;
     float duration = 0;
     int group = (int)VolGroup;
+    const bool positional = Positional();
+    const auto curve = positional && HasTS1SourcePosition()
+        ? simaudio::AudioMixer::GainCurve::Hit : simaudio::AudioMixer::GainCurve::Linear;
     if (sound != nullptr)
     {
-        instance = mixer->Play(sound, NoteVolume(), Positional() ? Pan : 0.0f, loop, group);
+        instance = mixer->Play(sound, NoteVolume(), positional ? Pan : 0.0f, loop, group, 1.f, curve);
         duration = (float)sound->Seconds();
     }
     else
@@ -332,7 +402,7 @@ int HITThread::PlayPatch(bool loop)
         if (stream != nullptr)
         {
             duration = (float)stream->DurationSeconds();
-            instance = mixer->PlayStream(std::move(stream), NoteVolume(), Positional() ? Pan : 0.0f, loop, group);
+            instance = mixer->PlayStream(std::move(stream), NoteVolume(), positional ? Pan : 0.0f, loop, group, curve);
         }
     }
     NoteFailed = (instance == 0);

@@ -146,13 +146,14 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
   c->CacheDir = npcCache.string();
   STR::DefaultLangCode = STRLangCode::Portuguese;
   PIFFRegistry::Init("");
-  auto load = [&] {
-   auto* actor = c->WorldObjects->Get(uint32_t(0xabad00), true);
+  auto load = [&](bool ts1 = true) {
+   auto* actor = c->WorldObjects->Get(uint32_t(0xabad00), ts1);
    require(actor != nullptr, "missing NPC fixture");
    return actor->Resource->Get<STR>(actor->OBJ->BodyStringID);
   };
   c->WorldObjects->Init(false);
-  auto* body = load();
+  auto* body = load(false); // Saved-lot preloading can be the first lookup.
+  require(load() == body, "runtime did not reuse the preloaded resource");
   require(body && body->GetString(1) == "authored-costume" && body->GetString(11) == "Misterio", "base NPC outfit or localized name lost");
   require(body->GetString(1, STRLangCode::Portuguese) == "unused-template", "original resource row changed");
   const auto custom = stringsFor("custom-costume");

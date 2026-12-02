@@ -1,10 +1,9 @@
 # Integrated engine
 
-This directory contains the C++ engine used by OpenDollhouse. The code in
-`odh-engine/src` was incorporated from [Sims3DS](https://github.com/Ryan3DSMods/Sims3DS),
-revision `1bb47534a1f27667d5517b2c06c783988bd5ee67`. It includes data loading,
-simulation, characters, the world, audio and application components being
-adapted for each platform.
+The OpenDollhouse C++ engine lives in `odh-engine/src`. It handles data loading,
+simulation, characters, the world, audio and application behavior. Parts of the
+engine came from [Sims3DS](https://github.com/Ryan3DSMods/Sims3DS), revision
+`1bb47534a1f27667d5517b2c06c783988bd5ee67`. Each platform uses its own adapter.
 
 On PC, the application uses **one screen**, with the original The Sims interface
 and controls. Dual-screen presentation is exclusive to the 3DS. Sharing the

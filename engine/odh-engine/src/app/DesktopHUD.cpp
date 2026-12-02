@@ -33,7 +33,8 @@ void LotScreen::DrawDesktop() {
     Live->_DesktopInventory.popup.visible=false;
     Live->_DesktopFame.popup.visible=false;
     Live->_DesktopCareer.popup.visible=false;
-    ViewRect = Rect(0,0,c.Width,DesktopBuyCollapsed ? c.Height : c.Height - 100); ViewScale = 1;
+    const bool detailsVisible=DesktopDetailsVisible();
+    ViewRect = Rect(0,0,c.Width,detailsVisible ? c.Height - 100 : c.Height); ViewScale = 1;
     auto& original=OriginalPCUI::Get();
     const auto layout=odh_host::original_control_panel_layout(c.Width,c.Height);
     auto rect=[](const odh::UiBitmapRect& r){return Rect(r.x,r.y,r.width,r.height);};
@@ -49,7 +50,7 @@ void LotScreen::DrawDesktop() {
     state.walls_down=S->WallsMode==1;state.cutaway=S->WallsMode==0;
     state.roof=S->RoofView();
     state.options_enabled=true;state.options_open=CurrentMode==Mode::Options;
-    state.details_visible=!DesktopBuyCollapsed && (CurrentMode!=Mode::Live||TutorialLivePanelOpen);
+    state.details_visible=detailsVisible;
     state.can_level_up=S->CanChangeLevel(1,CurrentMode==Mode::Build);
     state.can_level_down=S->CanChangeLevel(-1,CurrentMode==Mode::Build);
     const auto selected=S->SelectedSim();
@@ -57,7 +58,7 @@ void LotScreen::DrawDesktop() {
     // values only when the player actually opens the interests tab.
     if(state.details_visible)
         state.live_tabs={true,true,true,true,selected && !selected->Dead && !selected->IsPet(),true};
-    if(Live->CurrentTab==UILiveMode::Tab::Interests&&!state.live_tabs[4]){
+    if(state.details_visible&&Live->CurrentTab==UILiveMode::Tab::Interests&&!state.live_tabs[4]){
         Live->CurrentTab=UILiveMode::Tab::Mood;Live->_InterestScroll=0;
     }
     state.inventory_enabled=state.details_visible;state.inventory_selected=Live->CurrentTab==UILiveMode::Tab::Inventory;
@@ -88,8 +89,7 @@ void LotScreen::DrawDesktop() {
     if(S->HasFamilyBudget())front::DrawPanelLabel(c,front::TS1Size::S11,Rect(96,577+dy,92,18),UIUCP::Money(S->Budget()),RGBA(0,255,100));
     if(const auto friends=original::DesktopFamilyFriendsSnapshot(*S))
         front::DrawFamilyFriendsCounter(c,std::to_string(*friends));
-    if (CurrentMode == Mode::Live && state.details_visible) {
-        Live->UpdateMotiveDisplay();
+    if (CurrentMode == Mode::Live) {
         // The same preserved queue layout supplies drawing and current UID hits.
         Live->_QueueUIDs.clear();
         for(const auto& tile:original.QueueTiles(S->SelectedSim(),c.Width,c.Height)) {
@@ -106,6 +106,9 @@ void LotScreen::DrawDesktop() {
                         "queue:"+std::to_string(actor->ObjectID),uint64_t(tile.identity.uid),rect(tile.box));
             }
         }
+    }
+    if (CurrentMode == Mode::Live && state.details_visible) {
+        Live->UpdateMotiveDisplay();
         const auto portraits=odh_host::original_portrait_rects(layout,S->Family.size());
         for(size_t i=0;i<S->Family.size()&&i<portraits.size();++i){
             original.DrawPortrait(c,portraits[i],int(i)==S->Selected,S->Family[i]);
@@ -145,7 +148,11 @@ void LotScreen::DrawDesktop() {
     } else if(CurrentMode==Mode::Options) Options->Draw(c,Rect(220,500+dy,580,100));
     else if(CurrentMode==Mode::Buy && !DesktopBuyCollapsed) Buy->Draw(c,Rect(220,500+dy,c.Width-220,100));
     else if(CurrentMode==Mode::Build) Build->Draw(c,Rect(220,500+dy,c.Width-220,100));
-    if(S->CanEnterLive() && (Speed==0 || CurrentMode!=Mode::Live))
+    DrawDesktopModeFade(c);
+    const bool showPaused = S->CanEnterLive()
+        ? Speed == 0 || CurrentMode != Mode::Live
+        : CurrentMode == Mode::Options || Time < _EditorPauseLabelUntil;
+    if (showPaused)
         original.DrawPauseLabel(c,Str?Str->Get(148,0,"Paused"):"Paused");
     if (Pie.IsOpen) Pie.Draw(c,S->SelectedSim()?FaceFor(S->SelectedSim(),0):nullptr);
 }

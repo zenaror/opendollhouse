@@ -310,6 +310,38 @@ void OriginalAmbientCache(){
     }
     std::cout<<"TS1 ambient retained/full and static source-cache roundtrips passed\n";
 }
+void OriginalLotBackdrop(){
+    World world(16,16);
+    Model::Blueprint blueprint(16,16);
+    blueprint.VisualLight.Enabled=true;
+    world.SetScrollBuffer(0);
+    world.InitBlueprint(&blueprint);
+    Framebuffer retained(16,16);
+    const auto checkBackdrop=[&](uint32_t color){
+        world.Draw(retained,true);
+        Check(std::all_of(retained.Color.begin(),retained.Color.end(),[=](uint32_t p){return p==color;}),
+            "original backdrop was not applied across the retained world");
+        Check(std::all_of(retained.Depth.begin(),retained.Depth.end(),[](float z){return z==INFINITY;}),
+            "original backdrop wrote geometric depth");
+    };
+    const uint32_t day=Framebuffer::Pack(115,113,115,255);
+    const uint32_t twilight=Framebuffer::Pack(66,65,66,255);
+    blueprint.VisualLight.Period=0;
+    checkBackdrop(day);
+    const auto rasters=world.Get2DWorld().StaticRedraws;
+    blueprint.VisualLight.Period=1;
+    checkBackdrop(twilight);
+    blueprint.VisualLight.Period=2;
+    checkBackdrop(Framebuffer::Pack(24,24,24,255));
+    blueprint.VisualLight.Period=3;
+    checkBackdrop(twilight);
+    Check(world.Get2DWorld().StaticRedraws==rasters,"backdrop alone rerasterized static layers");
+    world.State.RenderingThumbnail=true;
+    checkBackdrop(world.ClearColor);
+    world.State.RenderingThumbnail=false;
+    blueprint.VisualLight.Period=0;
+    checkBackdrop(day);
+}
 void ResolvedGroups(bool original=false){
     Fixture f(true,true);
     if(original)EnableOriginalAmbient(f);
@@ -507,5 +539,5 @@ void AllocationFallback(){
 int main(){try{
     for(bool palette:{false,true})for(bool mix:{false,true})
         for(uint32_t bg:{0xff000000u,0xff3c2814u})CacheCases(palette,mix,bg);
-    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();OriginalObjectPosition();return 0;
+    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();OriginalLotBackdrop();OriginalObjectPosition();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

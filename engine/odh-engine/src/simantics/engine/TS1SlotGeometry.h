@@ -2,9 +2,11 @@
 #pragma once
 #include "simantics/_files_contract.h"
 #include "core/math.h"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace FSO { namespace SimAntics { namespace Engine {
 
@@ -67,5 +69,11 @@ int32_t TS1SlotGoalPenalty(int32_t maximumScore, int32_t score);
 
 // DVD452129 uses integer 2:1 sectors; threshold ties remain diagonal.
 int TS1SlotHeadingBetween(st::Point from, st::Point to);
+
+int TS1MoveAsideHeading(const std::vector<st::Point>& path, st::Point blocker,
+                       const std::array<int32_t, 4>& bounds);
+Files::Formats::IFF::Chunks::SLOTItem TS1MoveAsideSlot(unsigned heading, bool extended);
+Files::Formats::IFF::Chunks::SLOTItem TS1SnapMoveAsideSlot();
+uint8_t TS1MoveAsideSlotCode(const Files::Formats::IFF::Chunks::SLOTItem& slot);
 
 }}}

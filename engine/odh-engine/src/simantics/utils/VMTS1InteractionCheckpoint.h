@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF {
@@ -13,7 +14,8 @@ namespace Engine { namespace Utils {
 struct TS1Departure;
 class VMTS1InteractionCheckpoint {
 public:
-    static constexpr uint32_t CurrentVersion = 24;
+    static constexpr uint32_t CurrentVersion = 28;
+    static uint32_t SaveVersion(const VM& vm);
     static void PresentDialogs(VM& vm);
     static void RestoreClassic(VM& vm, Files::Formats::IFF::IffFile& house);
     // Only a freshly synchronized, validated ObjM can carry authoritative
@@ -22,6 +24,9 @@ public:
     // only version14+ retains independent object-dispatch continuity.
     static void Capture(VM& vm, Files::Formats::IFF::IffRawFile& house, bool departing,
                         bool schedulerWordsBound = false, uint32_t outputVersion = CurrentVersion);
+    static void Capture(VM& vm, Files::Formats::IFF::IffRawFile& house, bool departing,
+                        bool schedulerWordsBound, uint32_t outputVersion,
+                        std::optional<int16_t> savedDestinationFeatures);
     // Verify v11 SIMI binding before publishing globals or constructing a lot.
     // Structural preflight only: never proves origin or admits a legacy candidate.
     static bool PreflightLegacyBudget(Files::Formats::IFF::IffFile& house);
@@ -37,9 +42,11 @@ public:
                                          const std::vector<uint32_t>& guids);
     /// Retire only verified visitors in a detached, strictly restored lot.
     static void RetireNativeVisitors(VM& vm, const std::vector<uint32_t>& guids);
+    enum class MotiveClock { Snapshot, ResidentialReopen };
     static void Restore(VM& vm, Files::Formats::IFF::IffFile& house, bool resumeDispatch = false,
                         bool validateOnly = false, int32_t* legacyPurse = nullptr,
-                        bool previewUnpublishedPortals = false);
+                        bool previewUnpublishedPortals = false,
+                        MotiveClock motiveClock = MotiveClock::Snapshot);
 };
 }}
 }}

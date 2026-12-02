@@ -11,6 +11,11 @@
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks {
 
+namespace {
+constexpr size_t TS1EditorCleanupOffset = 0xc4;
+constexpr size_t TS1EditorCleanupIndex = (TS1EditorCleanupOffset - sizeof(uint32_t)) / sizeof(uint16_t);
+}
+
 const char* const OBJD::VERSION_142_Fields[] =
 {
     "StackSize",
@@ -174,12 +179,17 @@ void OBJD::Read(IffFile* iff, st::Reader& stream)
     {
         this->Version = io.ReadUInt32();
         const auto afterVersion = io.Position();
+        _TS1EditorCleanup = 0;
+        if (io.Length() >= TS1EditorCleanupOffset + sizeof(uint16_t)) {
+            io.Seek(st::SeekOrigin::Begin, TS1EditorCleanupOffset);
+            _TS1EditorCleanup = io.ReadUInt16();
+        }
         TS1ModelFlags = 0;
         if (io.Length() > 0xcc) {
             io.Seek(st::SeekOrigin::Begin, 0xcc);
             TS1ModelFlags = io.ReadByte();
-            io.Seek(st::SeekOrigin::Begin, afterVersion);
         }
+        io.Seek(st::SeekOrigin::Begin, afterVersion);
 
         /**136 (80 fields)
             138a (95 fields) - Used for The Sims 1 base game objects?
@@ -336,7 +346,8 @@ bool OBJD::Write(IffFile* iff, st::Writer& stream)
         }
         for (size_t i = VERSION_142_Fields_Length; i < 105; i++)
         {
-            io.WriteUInt16(i == 100 ? uint16_t(TS1ModelFlags) |
+            if (i == TS1EditorCleanupIndex) io.WriteUInt16(TS1EditorCleanup());
+            else io.WriteUInt16(i == 100 ? uint16_t(TS1ModelFlags) |
                 (RawData.size() > i ? RawData[i] & 0xff00 : 0) : 0);
         }
     }

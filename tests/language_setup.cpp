@@ -36,13 +36,36 @@ int main(int argc,char** argv){
         require(!parse_game_language("0")&&!parse_game_language("21")&&!parse_game_language("14bad")&&!parse_game_language(""),"invalid locale accepted");
         require(game_language_or_english(0)==1&&game_language_or_english(21)==1&&game_language_or_english(14)==14,"fallback must be English without overriding valid PT");
         LanguagePicker picker(0);require(picker.language()==1,"first-run fallback selection");
+        require(picker.title()=="OpenDollhouse | Language 1 - English (US)","English picker title changed");
         require(!picker.click(0,56+13*25,800)&&!picker.click(30,56+13*25+24,800),"outside/gap hit selected a language");
         require(picker.click(30,56+13*25,800)&&picker.language()==14,"PT pointer selection disagrees with displayed row");
+        require(picker.title()=="OpenDollhouse | Idioma 14 - Português","Portuguese picker title was not translated");
         picker.move(7);require(picker.language()==1,"keyboard wrap");
         LinuxLanguageSetup setup;setup.load();require(setup.readable&&setup.needs_choice(),"missing config must offer first run");
         std::filesystem::path backup;std::string error;
         require(setup.confirm(14,backup,error)&&backup.empty(),"first-run confirmation failed");
         setup.load();require(!setup.needs_choice()&&setup.config.language_code==14,"confirmed PT was not persisted");
+        const auto profile=sandbox/"saves";
+        const auto mainSave=profile/"UserData"/"Neighborhood.iff";
+        const auto confirmedConfig=read(linux_user_config_path());
+        require(setup.needs_choice_for_save(profile),"missing save root skipped picker with confirmed settings");
+        std::filesystem::create_directories(profile/"UserData2");
+        {std::ofstream out(profile/"UserData2"/"Neighborhood.iff");out<<"other neighborhood";}
+        std::filesystem::create_directories(mainSave.parent_path());
+        require(setup.needs_choice_for_save(profile),"empty primary neighborhood skipped picker");
+        {std::ofstream out(mainSave);out<<"primary save";}
+        require(!setup.needs_choice_for_save(profile),"existing primary save reopened picker");
+        for(const auto* suffix:{".new",".tmp",".bak"}){
+            auto recovery=mainSave;recovery+=suffix;
+            std::filesystem::rename(mainSave,recovery);
+            require(!setup.needs_choice_for_save(profile)&&read(recovery)=="primary save","startup check disturbed save recovery");
+            std::filesystem::rename(recovery,mainSave);
+        }
+        std::filesystem::remove_all(mainSave.parent_path());
+        require(setup.needs_choice_for_save(profile),"deleting UserData must reopen the picker");
+        std::filesystem::remove_all(profile);
+        require(setup.needs_choice_for_save(profile)&&read(linux_user_config_path())==confirmedConfig&&setup.config.language_code==14,
+            "deleting save root must reopen picker and keep Portuguese as the suggested choice");
         setup.config.data_root="/player/João/Sims";setup.config.neighborhood_number=5;
         setup.config.preferences.lighting=false;setup.config.preferences.auto_center=false;setup.config.preferences.edge_scrolling=false;
         require(save_linux_user_config(setup.config,&error),"fixture config save");
@@ -63,6 +86,6 @@ int main(int argc,char** argv){
         {std::ofstream out(linux_user_config_path());out<<invalid;}
         require(!setup.confirm(1,backup,error)&&read(linux_user_config_path())==invalid,"config changed after prompt was overwritten without warning");
         std::filesystem::remove_all(sandbox);
-        std::cout<<"Language setup: config paths, EN/PT, code convergence, fallback, pointer/keyboard, persisted fields and invalid-config recovery passed\n";
+        std::cout<<"Language setup: config paths, EN/PT, save reset, pointer/keyboard, persisted fields and invalid-config recovery passed\n";
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

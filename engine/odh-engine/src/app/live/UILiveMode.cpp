@@ -609,6 +609,8 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
     if (inv != nullptr) {
         for (auto& it : *inv) {
             if (it.Type == 2 || it.GUID < 0x100 || it.Count == 0) continue; // system tokens (follow home, autofollow ...)
+            int16_t companionNID = 0;
+            if ((it.Type == 1 || it.Type == 3) && prov->GetNeighborIDForGUID(it.GUID, companionNID)) continue;
             auto obj = content->WorldObjects->Get(it.GUID, true);
             bool magic = it.Type == 4 || it.Type == 5 || it.GUID == 0x99E81BEC; // 0x99E81BEC: MagiCoins (FreeSO)
             bool gift = !magic && (it.Type == 1 || (obj && obj->OBJ && obj->OBJ->ObjectType == FSO::Files::Formats::IFF::Chunks::OBJDType::GiftToken));

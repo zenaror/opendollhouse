@@ -13,6 +13,10 @@
 namespace FSO { namespace LotView { namespace Utils {
 
 st::Vector2 TileProjectionOrigin(WorldState& world) {
+    return TileProjectionOrigin(world, world._2D->GetScroll());
+}
+
+st::Vector2 TileProjectionOrigin(WorldState& world, st::Vector2 scroll) {
     auto& ws = world.WorldSpace;
     st::Vector3 corner(0, 0, 0);
     switch (world.Rotation()) {
@@ -22,7 +26,6 @@ st::Vector2 TileProjectionOrigin(WorldState& world) {
         case WorldRotation::BottomLeft: corner = st::Vector3(1, 0, 0); break;
     }
     auto cs = ws.GetScreenFromTile(corner);
-    auto scroll = world._2D->GetScroll();
     return st::Vector2(std::floor(ws.CadgeWidth / 2) - cs.X - scroll.X, ws.CadgeBaseLine - ws.TilePxHeight / 2 - cs.Y - scroll.Y);
 }
 

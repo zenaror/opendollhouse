@@ -31,6 +31,7 @@ public:
     HITDuckingPriorities DuckingPriority = HITDuckingPriorities::duckpri_always;
     uint32_t Looped = 0;
     uint32_t Volume = 0;
+    int32_t SoundPressure = 20;
     bool LoopDefined = false;
 
     uint32_t SubroutineID = 0;

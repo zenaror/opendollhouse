@@ -131,12 +131,12 @@ struct TS1AnimationChannelOrder {
     std::vector<int64_t> overflow;
     int64_t* data = nullptr;
     size_t count = 0;
-    explicit TS1AnimationChannelOrder(const VMAvatar& avatar) {
+    explicit TS1AnimationChannelOrder(const VMAvatar& avatar, bool classicPose = false) {
         count=avatar.Animations.size()+2;
         if (count>small.size()) {overflow.resize(count);data=overflow.data();}
         else data=small.data();
         for(size_t i=0;i<count;++i)data[i]=int64_t(i)-1;
-        if (!avatar.TS1AnimationController.OriginalLifecycle || avatar.TS1ExternalAnimationClock ||
+        if ((!avatar.TS1AnimationController.OriginalLifecycle && !classicPose) || avatar.TS1ExternalAnimationClock ||
             !avatar.Thread || !avatar.Thread->Context->VM->TS1) return;
         const auto priority=[&](int64_t channel) {
             const auto state=channel==-1 ? avatar.TS1BackgroundAnimationState.get()
@@ -245,7 +245,14 @@ uint64_t VMAvatar::StartTS1MotionRequest(Engine::VMStackFrame* owner,
     model.OwnerRoutine = owner->Routine ? owner->Routine->ID : 0;
     model.OwnerPC = owner->InstructionPointer;
     model.Path = path; model.PathCursor = 0;
-    if (UsesTS1OriginalLocomotion() && TS1AnimationController.MotionStepKnown) {
+    bool rebaseHeading = UsesTS1OriginalLocomotion();
+    if (TS1AnimationController.MotionStepKnown && !rebaseHeading &&
+        kind == Engine::Routing::TS1MotionKind::Route && !GetPersonData(VMPersonDataVariable::IsSwimming)) {
+        auto& context = *Thread->Context;
+        const auto room = context.GetRoomAt(Position());
+        rebaseHeading = room >= context.RoomInfo.size() || !context.RoomInfo[room].Room.IsPool;
+    }
+    if (TS1AnimationController.MotionStepKnown && rebaseHeading) {
         //589cab..cd5 rebases model88 from the published integer heading4c,
         //alongside the integer position rebase. Preserve older native adapters.
         Direction(Direction());
@@ -273,7 +280,7 @@ bool VMAvatar::OwnsTS1MotionRequest(const Engine::VMStackFrame* owner) const {
         && (owner->CodeOwner && owner->CodeOwner->OBJ ? owner->CodeOwner->OBJ->GUID : 0) == model.OwnerCodeGUID;
 }
 
-int VMAvatar::PollTS1MotionRequest(uint64_t token) {
+int VMAvatar::PollTS1MotionRequest(uint64_t token, VMPlacementResult* rejectedPlacement) {
     auto& model = TS1ModelMotion;
     if (!token || model.Token != token) return 0;
     if (model.Status == 1 || model.Status == -1) return 2;
@@ -281,7 +288,9 @@ int VMAvatar::PollTS1MotionRequest(uint64_t token) {
     if (!std::isfinite(TS1MotionX) || !std::isfinite(TS1MotionY)
         || TS1MotionX < -32768.f || TS1MotionX > 32767.f || TS1MotionY < -32768.f || TS1MotionY > 32767.f) return 0;
     auto target = Position();
-    if (UsesTS1OriginalLocomotion() && TS1AnimationController.MotionStepKnown) {
+    const bool completedNoStopRoute = model.Kind == Engine::Routing::TS1MotionKind::Route &&
+        model.Outcome == 1 && GetValue(Model::VMStackObjectVariable::RoutePrefference) != 0;
+    if ((UsesTS1OriginalLocomotion() || completedNoStopRoute) && TS1AnimationController.MotionStepKnown) {
         //589d8c..c0: round model80/84, then48329c(path,-1) chooses the
         //closest physical segment, excluding the final orientation point.
         const int x = int(double(TS1MotionX) + 0.5), y = int(double(TS1MotionY) + 0.5);
@@ -306,11 +315,17 @@ int VMAvatar::PollTS1MotionRequest(uint64_t token) {
         target.x = static_cast<int16_t>(TS1MotionX); target.y = static_cast<int16_t>(TS1MotionY);
     }
     const auto valid = PositionValid(target, Direction(), Thread->Context);
-    if (valid.Status != VMPlacementError::Success) return 0;
+    if (valid.Status != VMPlacementError::Success) {
+        if (rejectedPlacement) *rejectedPlacement = valid;
+        return 0;
+    }
     const auto heading = RadianDirection();
     const auto published = SetPosition(target, Direction(), Thread->Context);
     RadianDirection(heading);
-    if (published.Status != VMPlacementError::Success) return 0;
+    if (published.Status != VMPlacementError::Success) {
+        if (rejectedPlacement) *rejectedPlacement = published;
+        return 0;
+    }
     TS1MotionPublishedX = Position().x; TS1MotionPublishedY = Position().y;
     RefreshTS1Footprint();
     return 1;
@@ -339,8 +354,14 @@ void VMAvatar::AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture) {
             background->TS1CompositionPriority != -10 ||
             !background->TimePropertyLists.empty() || !background->EventQueue.empty()) return;
     }
-    // Preserve a generated posture loop independently of obsolete event state.
-    TS1AnimationController = Model::VMTS1AnimationControllerState{};
+    // Keep the posture loop and any measured displacement. Retire the
+    // classic controller's counters and latches at this idle boundary.
+    Model::VMTS1AnimationControllerState adopted;
+    if (TS1AnimationController.MotionStepKnown) {
+        adopted.MotionStepX = TS1AnimationController.MotionStepX;
+        adopted.MotionStepY = TS1AnimationController.MotionStepY;
+    }
+    TS1AnimationController = std::move(adopted);
 }
 
 void VMAvatar::DetachTS1MotionRequest(uint64_t token) {
@@ -531,8 +552,7 @@ void VMAvatar::UpdateTS1ModelMotion() {
                 clip != nullptr, clip && clip->EndReached, clip ? clip->Speed : 0.f,
                 clip && clip->Anim ? clip->Anim->Duration : 0.f, TS1MotionRate,
                 GetValue(VMStackObjectVariable::WalkStyle), direct, now, clip ? clip->Weight : 1.f);
-        if (UsesTS1OriginalLocomotion() && step == TS1StopWindowStep::Created)
-            controller.StopLatched = 1;
+        // A timed stop window does not create the no-stop route latch.
         if (step != TS1StopWindowStep::Finalize) return;
         if (UsesTS1OriginalLocomotion()) controller.StopLatched = controller.StepLatched = 0;
         // Body-facing paths have duplicate physical nodes; target is a copied
@@ -883,6 +903,7 @@ void VMAvatar::InitBodyData(VMContext* context) {
 }
 
 void VMAvatar::PrepareForRestore(VMContext* context) {
+    TS1LegacyTerminalPose.reset();
     if (UseWorld && WorldUI) WorldUI->ObjectID = ObjectID;
     VMEntity::PrepareForRestore(context);
 }
@@ -1008,6 +1029,7 @@ void VMAvatar::Init(VMContext* context) {
 
 void VMAvatar::Reset(VMContext* context) {
     VMEntity::Reset(context);
+    TS1LegacyTerminalPose.reset();
     SetPersonData(VMPersonDataVariable::Priority, 0); // TS1(sims): FreeSO
     Animations.clear();
     if (Headline != nullptr && HeadlineRenderer != nullptr) {
@@ -1302,15 +1324,57 @@ void VMAvatar::UpdateTS1BackgroundAnimation() {
     TS1BackgroundAnimationState = std::move(state);
 }
 
+static void RenderLegacyAnimationEndPose(FSO::Vitaboy::Avatar* avatar, const Model::VMAnimationState& state,
+                                         float totalWeight) {
+    const float frame = state.BoundTS1PoseFrame(state.CurrentFrame);
+    FSO::Vitaboy::Animator::RenderFrame(avatar, state.Anim, int(frame), std::fmod(frame, 1.f),
+        state.Weight / totalWeight);
+}
+
+void VMAvatar::ApplyTS1LegacyTerminalPose(float totalWeight) {
+    if (!TS1LegacyTerminalPose) return;
+    const auto& state = *TS1LegacyTerminalPose;
+    if (state.TS1Clock) {
+        const float pose = state.TS1PoseFrame();
+        FSO::Vitaboy::Animator::RenderFrameTS1(Avatar.get(), state.Anim, int(pose),
+            std::fmod(pose, 1.f), state.Weight, false);
+    } else {
+        RenderLegacyAnimationEndPose(Avatar.get(), state, totalWeight + state.Weight);
+    }
+}
+
+void VMAvatar::QueueClassicTS1PoseEvents() {
+    const TS1AnimationChannelOrder order(*this, true);
+    for (size_t i = 0; i < order.count; ++i) {
+        const auto channel = order.data[i];
+        auto state = channel == -1 ? TS1BackgroundAnimationState.get()
+            : channel == int64_t(Animations.size()) ? CarryAnimationState.get()
+            : Animations[size_t(channel)].get();
+        if (!state || state->TimePropertyLists.empty()) continue;
+        const auto time = state->TS1EventTime();
+        DispatchTS1AnimationEvents(state, state->TS1BindingPreviousEventTime, time,
+            false, &TS1AnimationController.Events);
+        state->TS1BindingPreviousEventTime = time;
+    }
+    TS1AnimationController.ClassicPoseEventsPending = !TS1AnimationController.Events.empty();
+}
+
 void VMAvatar::AdvanceAnimations(bool allowSound) {
     //animation update for avatars
     VMAvatar* avatar = this;
+    const bool holdLegacyEnd = Thread && Thread->Context && Thread->Context->VM->TS1 &&
+        !TS1ExternalAnimationClock;
+    if (TS1LegacyTerminalPose && (!holdLegacyEnd || TS1AnimationController.OriginalLifecycle ||
+        !Animations.empty() || TS1ModelMotion.Kind != Engine::Routing::TS1MotionKind::None ||
+        GetPersonData(VMPersonDataVariable::Posture) != 0))
+        TS1LegacyTerminalPose.reset();
     float totalWeight = 0.0f;
     const TS1AnimationChannelOrder order(*this);
     for (size_t i=0;i<order.count;++i) {
         const auto channel=order.data[i];
         const bool background = channel == -1;
         const bool carry = channel == int64_t(Animations.size());
+        if (carry) ApplyTS1LegacyTerminalPose(totalWeight);
         auto state = background ? TS1BackgroundAnimationState.get()
             : carry ? CarryAnimationState.get() : Animations[size_t(channel)].get();
         if (background && (!state || !state->TS1Clock)) continue;
@@ -1373,7 +1437,12 @@ void VMAvatar::AdvanceAnimations(bool allowSound) {
                 carry || background ? 1.f : state->Weight, state->Loop);
             continue;
         }
-        if (!state->EndReached && state->Weight != 0) {
+        if (state->EndReached) {
+            // Older native saves may have a legacy frame counter even in TS1.
+            // Hold its saved pose over the background until the action replaces it.
+            if (holdLegacyEnd && !state->Loop && state->Weight != 0)
+                RenderLegacyAnimationEndPose(avatar->Avatar.get(), *state, totalWeight);
+        } else if (state->Weight != 0) {
             if (state->PlayingBackwards) state->CurrentFrame -= state->Speed;
             else state->CurrentFrame += state->Speed;
             auto currentFrame = state->CurrentFrame;
@@ -1483,11 +1552,14 @@ void VMAvatar::ApplyHeadSeek(float fraction) {
 
 void VMAvatar::FractionalAnim(float fraction) {
     auto avatar = this;
+    const bool holdLegacyEnd = Thread && Thread->Context && Thread->Context->VM->TS1 &&
+        !TS1ExternalAnimationClock;
     float totalWeight = 0.0f;
     const TS1AnimationChannelOrder order(*this);
     for (size_t i=0;i<order.count;++i) {
         const auto channel=order.data[i];
         if (channel==int64_t(Animations.size())) {
+            ApplyTS1LegacyTerminalPose(totalWeight);
             const auto& carry=CarryAnimationState;
             if (!carry) continue;
             const float pose=carry->TS1Clock ? carry->TS1PoseFrame() : carry->CurrentFrame;
@@ -1515,7 +1587,10 @@ void VMAvatar::FractionalAnim(float fraction) {
                 std::fmod(visualFrame, 1.f), state->Weight, state->Loop);
             continue;
         }
-        if (!state->EndReached) {
+        if (state->EndReached) {
+            if (holdLegacyEnd && channel >= 0 && !state->Loop && state->Weight != 0)
+                RenderLegacyAnimationEndPose(avatar->Avatar.get(), *state, totalWeight);
+        } else {
             float visualFrame = state->CurrentFrame;
             if (state->PlayingBackwards) visualFrame -= state->Speed / 2;
             else visualFrame += state->Speed / 2;
@@ -1753,6 +1828,7 @@ void VMAvatar::TS1PhysicalHandChanged(VMEntity* previous) {
 }
 
 bool VMAvatar::PlaceInSlot(VMEntity* obj, int32_t slot, bool cleanOld, VMContext* context) {
+    if (obj && (TS1BuildSalePending() || obj->TS1BuildSalePending())) return false;
     if (!obj || obj->Dead || obj == this || slot < 0 || slot >= TotalSlots()) return false;
     std::set<VMEntity*> ancestors;
     for (auto parent = this->Container; parent != nullptr; parent = parent->Container)

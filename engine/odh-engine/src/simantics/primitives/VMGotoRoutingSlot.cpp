@@ -13,6 +13,7 @@
 #include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/entities/VMEntity.h"
+#include "simantics/entities/VMGameObject.h"
 
 namespace FSO { namespace SimAntics { namespace Primitives {
 using namespace FSO::SimAntics::Engine;
@@ -37,8 +38,12 @@ VMPrimitiveExitCode VMGotoRoutingSlot::Execute(VMStackFrame* context, VMPrimitiv
     //Routing slots must be type 3.
     if (slot->Type == 3) {
         auto pathFinder = context->Thread->PushNewRoutingFrame(context, !operand->NoFailureTrees());
-        auto success = pathFinder->InitRoutes(slot, context->StackObject);
-        (void)success;
+        const auto* destination = dynamic_cast<const VMGameObject*>(obj);
+        if (destination && destination->TS1MoveAsideSlot.get() == slot) {
+            pathFinder->OwnedSlot = std::make_unique<FSO::Files::Formats::IFF::Chunks::SLOTItem>(*slot);
+            slot = pathFinder->OwnedSlot.get();
+        }
+        pathFinder->InitRoutes(slot, obj);
 
         return VMPrimitiveExitCode::CONTINUE;
     }

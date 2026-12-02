@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include "app/App.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/FrontAudio.h"
@@ -283,8 +284,14 @@ std::optional<uint8_t> ChooseLanguage(SDL_Window* window,SDL_Renderer* renderer,
     bool dirty=true;std::optional<std::pair<int,int>> pressed;
     for(;;){
         if(dirty){
-            const auto frame=picker.draw(width,height,ascii,true,invalidSettings?
-                "Unreadable settings: confirm to preserve a backup and create new settings.":"");
+            std::string_view notice;
+            if(invalidSettings){
+                notice=picker.language()==14 ?
+                    (ascii ? "Configuracoes ilegiveis. Confirme para guardar uma copia e criar novas configuracoes."
+                           : "Configurações ilegíveis. Confirme para guardar uma cópia e criar novas configurações.") :
+                    "Unreadable settings: confirm to preserve a backup and create new settings.";
+            }
+            const auto frame=picker.draw(width,height,ascii,true,notice);
             SDL_SetWindowTitle(window,picker.title(ascii).c_str());
             if(SDL_UpdateTexture(texture,nullptr,frame.pixels.data(),width*4)!=0 ||
                SDL_RenderClear(renderer)!=0 || SDL_RenderCopy(renderer,texture,nullptr,nullptr)!=0)
@@ -473,7 +480,12 @@ int Run(Options options) {
     odh_host::LinuxTextRuntime textRuntime;
 #endif
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
-    if(!options.languageExplicit && (options.chooseLanguage || languageSetup.needs_choice())){
+#if defined(__linux__) && !defined(__ANDROID__)
+    const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice_for_save(options.saves);
+#else
+    const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice();
+#endif
+    if(!options.languageExplicit && (options.chooseLanguage || needsLanguageChoice)){
         const auto chosen=ChooseLanguage(window.get(),renderer.get(),texture.get(),options.width,options.height,
             options.language,!languageSetup.readable);
         if(!chosen)return 0;
@@ -481,8 +493,11 @@ int Run(Options options) {
         if(!languageSetup.confirm(*chosen,backup,error)){
             const std::string message="Could not save the selected language. "+error+
                 (backup.empty()?"":" Previous settings are preserved at "+backup.string());
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"OpenDollhouse",message.c_str(),window.get());
-            throw std::runtime_error(message);
+            const std::string userMessage=*chosen==14 ?
+                "Não foi possível salvar o idioma. Consulte o registro do OpenDollhouse para obter detalhes." : message;
+            std::fprintf(stderr,"OpenDollhouse: %s\n",message.c_str());
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"OpenDollhouse",userMessage.c_str(),window.get());
+            return 1;
         }
         if(!backup.empty())std::printf("language settings preserved at %s\n",backup.string().c_str());
         options.language=*chosen;
@@ -522,6 +537,7 @@ int Run(Options options) {
         case simapp::App::Mode::Boot: phase = "boot"; break;
         case simapp::App::Mode::Front: phase = "front"; break;
         case simapp::App::Mode::Loading: phase = "loading-lot"; break;
+        case simapp::App::Mode::LotLoadNotice: phase = "lot-load-notice"; break;
         case simapp::App::Mode::Live: phase = "lot"; break;
         case simapp::App::Mode::Error: phase = "error"; break;
         }
@@ -795,7 +811,7 @@ int Run(Options options) {
                 case SDLK_LEFT: edit(Type::Left,input.TextLeft);break;
                 case SDLK_RIGHT: edit(Type::Right,input.TextRight);break;
                 case SDLK_RETURN: case SDLK_KP_ENTER: edit(Type::Accept,input.TextAccept);break;
-                case SDLK_ESCAPE: edit(Type::Cancel,input.TextCancel);break;
+                case SDLK_ESCAPE: edit(Type::Cancel,input.TextCancel);input.DesktopEscape=dialogKey&&!event.key.repeat;break;
                 case SDLK_COMMA: input.DesktopRotateLeft=(gameplay||punctuation)&&!event.key.repeat;break;
                 case SDLK_PERIOD: input.DesktopRotateRight=(gameplay||punctuation)&&!event.key.repeat;break;
                 default: break;

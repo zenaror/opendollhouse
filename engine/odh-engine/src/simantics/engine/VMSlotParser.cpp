@@ -50,9 +50,9 @@ VMSlotParser::VMSlotParser(SLOTItem* slot) {
 }
 
 namespace {
-// DVD 4824b8 scopes the route's requested extension over all candidate
-// acceptance, then clears PD73 and restores heading without republishing the
-// occupied footprint. Both authored and generated TS1 slots use that wrapper.
+// DVD 4824b8 scopes the requested extension over destination candidate
+// acceptance, after probing chair exits. Restore direction without
+// republishing the occupied footprint.
 struct TS1FacingGuard {
     VMEntity* Actor;
     VMAvatar* Avatar;
@@ -61,7 +61,8 @@ struct TS1FacingGuard {
     TS1FacingGuard(VMEntity* actor, bool enabled)
         : Actor(enabled ? actor : nullptr), Avatar(dynamic_cast<VMAvatar*>(Actor)),
           Radians(Avatar ? Avatar->RadianDirection() : 0.f),
-          Heading(Actor ? Actor->Direction() : FSO::LotView::Model::Direction::NORTH) {
+          Heading(Actor ? Actor->Direction() : FSO::LotView::Model::Direction::NORTH) {}
+    void ApplyRequestedFootprint() const {
         if (Avatar) {
             const auto requested = Avatar->GetPersonData(VMPersonDataVariable::RouteFootprintMask);
             Avatar->SetPersonData(VMPersonDataVariable::FootprintExtension, requested);
@@ -79,7 +80,6 @@ struct TS1FacingGuard {
 }
 
 std::vector<VMFindLocationResult> VMSlotParser::FindAvaliableLocations(VMEntity* obj, VMContext* context, VMEntity* caller) {
-    TS1FacingGuard restore(caller, context && context->VM && context->VM->TS1);
     if (context && context->VM && context->VM->TS1)
         return FindTS1Locations(obj, context, caller);
     return FindReferenceLocations(obj, context, caller);
@@ -87,6 +87,7 @@ std::vector<VMFindLocationResult> VMSlotParser::FindAvaliableLocations(VMEntity*
 
 std::vector<VMFindLocationResult> VMSlotParser::FindSnapLocations(VMEntity* obj, VMContext* context, VMEntity* caller) {
     TS1FacingGuard restore(caller, context && context->VM && context->VM->TS1);
+    restore.ApplyRequestedFootprint();
     return FindReferenceLocations(obj, context, caller);
 }
 
@@ -191,7 +192,12 @@ void VMSlotParser::VerifyAndAddLocation(VMEntity* obj, Vector2 pos, Vector2 cent
 
     score = SlotCallerDistanceScore((int)Flags, score, LotTilePos::Distance(tpos, caller->Position()));
 
-    if (Slot->SnapTargetSlot < 0 && context->Architecture()->RaycastWall(st::Point((int)pos.X, (int)pos.Y), st::Point(obj->Position().TileX(), obj->Position().TileY()), level)) {
+    // TS1 reaches this legacy candidate search only for Snap. The DVD's
+    // IgnoreRooms flag skips the crossing check before destination placement.
+    const bool ignoreCrossing = context->VM->TS1 && (Flags & SLOTFlags::IgnoreRooms) != 0;
+    if (Slot->SnapTargetSlot < 0 && !ignoreCrossing &&
+        context->Architecture()->RaycastWall(st::Point((int)pos.X, (int)pos.Y),
+            st::Point(obj->Position().TileX(), obj->Position().TileY()), level)) {
         SetFail(VMRouteFailCode::WallInWay, nullptr);
         return;
     }
@@ -246,7 +252,12 @@ void VMSlotParser::VerifyAndAddLocation(VMEntity* obj, Vector2 pos, Vector2 cent
             }
             const int base = (Flags & SLOTFlags::Absolute) > 0 ? 0 : targetHeading;
             int heading = -1;
-            if ((int(Flags) & 255) == 0) heading = (base + 4) & 7;
+            if (caller == obj && dynamic_cast<VMAvatar*>(caller) && tpos == caller->Position() &&
+                (Flags & SLOTFlags::SnapToDirection) > 0) {
+                // A turn in place already has an explicit facing. Deriving a
+                // bearing from the coincident positions tests the wrong footprint.
+                heading = int(std::nearbyint(facingDir / (M_PI / 4))) & 7;
+            } else if ((int(Flags) & 255) == 0) heading = (base + 4) & 7;
             else if (int(Slot->Facing) >= 0) heading = (base + int(Slot->Facing)) & 7;
             else if (Slot->Facing != SLOTFacing::FaceAnywhere) {
                 heading = (int(std::nearbyint(GetDirectionTo(center, pos) / (M_PI / 4))) + 8) & 7;
@@ -375,7 +386,7 @@ bool TS1HasChairEntry(VMEntity* object) {
     return object && object->EntryPoints.size()>26 && object->EntryPoints[26].ActionFunction!=0;
 }
 
-bool TS1ChairBounds(VMContext* context, const LotTilePos& position) {
+bool TS1SlotBounds(VMContext* context, const LotTilePos& position) {
     const auto* arch=context->Architecture();
     return !context->IsOutOfBounds(position) && position.TileX()>0 && position.TileY()>0 &&
         position.TileX()<arch->Width-1 && position.TileY()<arch->Height-1;
@@ -388,8 +399,10 @@ const st::Point TS1Neighbor[8]={{0,-16},{16,-16},{16,0},{16,16},
 
 std::vector<VMFindLocationResult> VMSlotParser::FindTS1Locations(
         VMEntity* obj, VMContext* context, VMEntity* caller) {
+    TS1FacingGuard restore(caller, true);
     Results.clear();Blocker=nullptr;FailCode=VMRouteFailCode::NoValidGoals;
     TS1MaximumScore=-1;
+    TS1ChairExitMask=0;
     if (!Slot || Slot->Type!=3 || !obj || !caller || !context || !context->VM ||
         !context->Architecture() || context->IsOutOfBounds(obj->Position()) ||
         context->IsOutOfBounds(caller->Position())) return Results;
@@ -426,9 +439,16 @@ std::vector<VMFindLocationResult> VMSlotParser::FindTS1Locations(
         if (position.X<std::numeric_limits<int16_t>::min() || position.X>std::numeric_limits<int16_t>::max() ||
             position.Y<std::numeric_limits<int16_t>::min() || position.Y>std::numeric_limits<int16_t>::max()) return 0;
         const LotTilePos pos(int16_t(position.X),int16_t(position.Y),level);
-        if (context->IsOutOfBounds(pos)) return 0;
+        if (!TS1SlotBounds(context,pos)) return 0;
         if (!(flags&0x800)) {
-            if (context->GetEnvironmentRoomAt(pos)!=callerRoom) { FailCode=VMRouteFailCode::NoRoomRoute;return 2; }
+            // DVD481593 reads the tile room before testing walls. A split
+            // tile stores -5 even when the actor-position query resolves a side.
+            const auto& maps=context->EnvironmentMaps;
+            const auto tile=size_t(pos.TileY())*context->Architecture()->Width+pos.TileX();
+            const auto cell=size_t(level)<=maps.size() && tile<maps[level-1].size() ?
+                maps[level-1][tile] : 0;
+            const int room=uint16_t(cell)!=0 && uint16_t(cell)==uint16_t(cell>>16) ? uint16_t(cell) : -5;
+            if (room!=callerRoom) { FailCode=VMRouteFailCode::NoRoomRoute;return 2; }
             if (searchHeading>=0) {
                 const auto wall=TS1WallDirections(context,pos,unsigned(searchHeading+4)&7,pending);
                 if ((wall&1) || ((searchHeading&1) && (wall&0x82))) { FailCode=VMRouteFailCode::WallInWay;return 3; }
@@ -443,11 +463,11 @@ std::vector<VMFindLocationResult> VMSlotParser::FindTS1Locations(
                 FailCode=VMRouteFailCode::AltsDontMatch;return 4;
             }
         }
-        const auto placement=caller->PositionValid(pos,caller->Direction(),context,true);
+        const auto placement=caller->PositionValid(pos,caller->Direction(),context,true,TS1IgnoredBlocker);
         if (placement.Status==VMPlacementError::Success) return 6;
         if (placement.Status==VMPlacementError::CantBeThroughWall) { FailCode=VMRouteFailCode::WallInWay;return 3; }
         if (placement.Status!=VMPlacementError::CantIntersectOtherObjects) return 0;
-        if (!placement.Object || placement.Object==TS1IgnoredBlocker) return 6;
+        if (!placement.Object) return 6;
         Blocker=placement.Object;
         const bool avatar=dynamic_cast<VMAvatar*>(Blocker)!=nullptr;
         FailCode=avatar?VMRouteFailCode::DestTileOccupiedPerson:VMRouteFailCode::DestTileOccupied;
@@ -474,7 +494,7 @@ std::vector<VMFindLocationResult> VMSlotParser::FindTS1Locations(
     if (TS1HasChairEntry(seated) && seated->Object && seated->Object->OBJ) {
         const int heading=TS1Heading(seated);
         const unsigned entry=seated->Object->OBJ->ChairEntryFlags;
-        bool found=false;int64_t nearest=0;
+        int64_t nearest=0;
         if (heading>=0) for (unsigned k=0;k<8;++k) if (entry&(1u<<k)) {
             const unsigned direction=(unsigned(heading)+k)&7;
             const auto offset=TS1Neighbor[direction];
@@ -483,9 +503,14 @@ std::vector<VMFindLocationResult> VMSlotParser::FindTS1Locations(
             if (status!=6 && status!=5) continue;
             const int64_t dx=int64_t(target.x)-point.X,dy=int64_t(target.y)-point.Y;
             const int64_t distance=dx*dx+dy*dy;
-            if (!found || distance<nearest) { preferred=point;nearest=distance;found=true; }
+            if (TS1ChairExitMask==0 || distance<nearest) {
+                preferred=point;
+                nearest=distance;
+                TS1ChairExitMask=uint8_t(1u<<k);
+            }
         }
     }
+    restore.ApplyRequestedFootprint();
     const auto walls=flags&0x800?0:TS1WallDirections(context,target,base,pending);
     TS1SlotGeometryContext geometry;
     geometry.Center=center;geometry.TargetHeading=unsigned(targetHeading);geometry.TargetWallMask=uint8_t(walls);
@@ -516,7 +541,7 @@ std::vector<VMFindLocationResult> VMSlotParser::FindTS1Locations(
                     if (comparison.X<std::numeric_limits<int16_t>::min() || comparison.X>std::numeric_limits<int16_t>::max() ||
                         comparison.Y<std::numeric_limits<int16_t>::min() || comparison.Y>std::numeric_limits<int16_t>::max()) continue;
                     const LotTilePos lookup(int16_t(comparison.X),int16_t(comparison.Y),target.Level);
-                    if (!TS1ChairBounds(context,lookup)) continue;
+                    if (!TS1SlotBounds(context,lookup)) continue;
                     chair=TS1ObjectAt(context,lookup);
                     if (!TS1HasChairEntry(chair) || TS1Heading(chair)!=int((cell.Heading+4)&7) ||
                         !chair->Object || !chair->Object->OBJ || !(chair->Object->OBJ->ChairEntryFlags&(1u<<probe))) continue;

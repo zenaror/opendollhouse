@@ -55,6 +55,12 @@ int main(){
  require(view.target_at(map,350,25)==1&&view.target_at(map,400,25)==10,"destination header controls use wrong targets");
  require(!view.target_at(map,450,25),"lot import routed to family import");
  require(view.target_at(map,374,25)==1&&view.target_at(map,375,25)==10,"adjacent destination hitboxes overlap");
+ view.picking_destination=true;
+ require(!view.target_at(map,626,25),"travel picker exposed the editor exit button");
+ require(!view.target_at(map,350,25)&&!view.target_at(map,400,25)&&!view.target_at(map,30,25),
+     "travel picker exposed controls from the lot editor or credits");
+ require(view.target_at(map,320,300)==168,"travel picker lost its lot hit area");
+ view.picking_destination=false;
  map.mode=2;require(!view.target_at(map,225,25),"Downtown gained a residential family control");
  NeighborhoodMapAnimation animation;animation.frames={closed,open,odh::BitmapImage{1,1,24,true,{{0,0,200,255}},0}};animation.x=50;animation.y=100;
  map.animations={animation};view.time_ms=125;auto wave=render();require(wave.pixels[100*800+50][0]>50&&wave.pixels[100*800+50][1]>50,"authored map animation did not interpolate");

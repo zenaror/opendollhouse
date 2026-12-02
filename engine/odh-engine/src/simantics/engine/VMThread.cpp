@@ -12,6 +12,7 @@
 #include "content/TS1NeighbourProvider.h"
 #include <algorithm>
 #include "simantics/engine/VMThread.h"
+#include "files/formats/iff/chunks/SLOT.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMActionCallback.h"
 #include "simantics/engine/VMSimanticsException.h"
@@ -35,6 +36,80 @@ using namespace FSO::SimAntics::Model::TSOPlatform;
 
 int32_t VMThread::MAX_USER_ACTIONS = 20;
 const int32_t VMThread::MAX_LOOP_COUNT = 500000;
+
+namespace {
+constexpr size_t TS1CallHeaderWords = 8;
+
+size_t TS1FrameWords(const VMStackFrame& frame) {
+    if (frame.IsRoutingFrame()) return 0;
+    if (!frame.Routine) return TS1CallHeaderWords;
+    const size_t words = size_t(frame.Routine->Arguments) + frame.Routine->Locals;
+    return TS1CallHeaderWords + ((words + 3) & ~size_t(3));
+}
+
+int16_t SignedWord(uint16_t bits) {
+    return bits < 0x8000 ? int16_t(bits) : int16_t(int32_t(bits) - 0x10000);
+}
+
+struct ActiveCallScope {
+    VMThread** Slot;
+    VMThread* Previous;
+    ActiveCallScope(VMThread** slot, VMThread* current) : Slot(slot), Previous(slot ? *slot : nullptr) {
+        if (Slot) *Slot = current;
+    }
+    ~ActiveCallScope() { if (Slot) *Slot = Previous; }
+};
+}
+
+size_t VMThread::TS1FrameEnd() const {
+    size_t offset = TS1CallBase;
+    for (const auto& frame : Stack) offset += TS1FrameWords(*frame);
+    return offset;
+}
+
+void VMThread::RetainTS1Frame(size_t offset, const VMStackFrame& frame) {
+    const auto size = TS1FrameWords(frame);
+    if (size == 0) return;
+    auto& words = *TS1CallWords;
+    if (words.size() < offset + size) words.resize(offset + size);
+    auto header = words.begin() + offset;
+    std::fill_n(header, TS1CallHeaderWords, 0);
+    if (!frame.Routine) {
+        header[0] = -1;
+        header[4] = 1;
+        return;
+    }
+    const size_t args = frame.Routine->Arguments, locals = frame.Routine->Locals;
+    header[0] = SignedWord(frame.Routine->ID);
+    header[1] = SignedWord(frame.InstructionPointer);
+    header[2] = frame.StackObjectID();
+    header[3] = SignedWord(uint16_t((args & 255) << 8 | (locals & 255)));
+    header[4] = SignedWord(uint16_t(frame.PrimitiveState));
+    header[5] = SignedWord(uint16_t(uint32_t(frame.PrimitiveState) >> 16));
+    // The original frame also carries a process-local definition address.
+    // Only stable interpreter values belong in this portable storage.
+    auto data = header + TS1CallHeaderWords;
+    const auto argWords = std::min(args, frame.Args.size());
+    const auto localWords = std::min(locals, frame.Locals.size());
+    std::copy_n(frame.Args.begin(), argWords, data);
+    std::fill(data + argWords, data + args, 0);
+    std::copy_n(frame.Locals.begin(), localWords, data + args);
+    std::fill(data + args + localWords, data + args + locals, 0);
+}
+
+void VMThread::DropFrames(size_t keep) {
+    if (keep >= Stack.size()) return;
+    if (Context && Context->VM && Context->VM->TS1) {
+        if (!TS1CallWords) TS1CallWords = std::make_shared<TS1CallStorage>();
+        size_t offset = TS1FrameEnd();
+        for (size_t i = Stack.size(); i > keep;) {
+            const auto& frame = *Stack[--i];
+            offset -= TS1FrameWords(frame);
+            RetainTS1Frame(offset, frame);
+        }
+    }
+    Stack.resize(keep);
+}
 
 bool VMThread::TryResumeTS1Route(VMStackFrame* frame, VMPrimitiveExitCode& result) {
     if (!Context || !Context->VM->TS1 || IsCheck || !TS1RouteDefaultsKnown ||
@@ -63,19 +138,37 @@ VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity
     return EvaluateCheck(context, entity, initFrame, action, nullptr);
 }
 
-VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity, std::shared_ptr<VMStackFrame> initFrame, std::shared_ptr<VMQueuedAction> action, std::vector<VMPieMenuInteraction>* actionStrings) {
+VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity, std::shared_ptr<VMStackFrame> initFrame, std::shared_ptr<VMQueuedAction> action, std::vector<VMPieMenuInteraction>* actionStrings,
+        const TTABInteraction* ts1CheckedInteraction) {
     VM::TS1InterpreterScope running(*context->VM);
     // Both pinned references clone temporaries when Scheduler.RunningNow is
     // false. In particular, opening a pie menu must not overwrite live action
     // registers. Keep the existing in-tick writeback for simulation checks.
     const bool persistTemps = context->VM && context->VM->EntityTickRunning();
     VMThread temp(context, entity, 5);
-    if (entity->Thread != nullptr) {
-        temp.TempRegisters = entity->Thread->TempRegisters;
-        temp.TempXL = entity->Thread->TempXL;
+    auto* thread = entity->Thread.get();
+    auto* enclosing = thread && context->VM->TS1 ? thread->ActiveTS1Call : nullptr;
+    auto* registers = enclosing ? enclosing : thread;
+    if (registers) {
+        temp.TempRegisters = registers->TempRegisters;
+        temp.TempXL = registers->TempXL;
     }
     temp.IsCheck = true;
+    if (context->VM->TS1 && thread) {
+        // A standalone UI query starts with disposable words. Children share
+        // their enclosing invocation even when it runs outside a simulation tick.
+        auto* parent = enclosing ? enclosing : thread;
+        if (enclosing || persistTemps || thread->TS1SynchronousCallRunning()) {
+            if (!parent->TS1CallWords) parent->TS1CallWords = std::make_shared<TS1CallStorage>();
+            temp.TS1CallWords = parent->TS1CallWords;
+        } else temp.TS1CallWords = std::make_shared<TS1CallStorage>();
+        const auto checkBase = parent->TS1FrameEnd();
+        temp.TS1CallBase = checkBase + TS1CallHeaderWords;
+        temp.RetainTS1Frame(checkBase, VMStackFrame{});
+    }
+    ActiveCallScope checkCursor(context->VM->TS1 && thread ? &thread->ActiveTS1Call : nullptr, &temp);
     temp.ActionStrings = actionStrings; //generate and place action strings in here
+    temp.TS1CheckedInteraction = ts1CheckedInteraction;
     temp.Push(initFrame);
     if (action != nullptr) {
         temp.Queue.push_back(action); //this check runs an action. We may need its interaction number, etc.
@@ -86,10 +179,11 @@ VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity
         temp.Tick();
         temp.ThreadBreak = VMThreadBreakMode::Active; //cannot breakpoint in check trees
     }
+    temp.DropFrames();
     // Reference checks share registers only during entity execution.
-    if (persistTemps && entity->Thread != nullptr) {
-        entity->Thread->TempRegisters = temp.TempRegisters;
-        entity->Thread->TempXL = temp.TempXL;
+    if (persistTemps && registers) {
+        registers->TempRegisters = temp.TempRegisters;
+        registers->TempXL = temp.TempXL;
     }
     if (actionStrings != nullptr && (actionStrings->empty() || context->VM->TS1)) {
         if (actionStrings->empty()) actionStrings->emplace_back();
@@ -138,6 +232,7 @@ bool VMThread::RunTS1SynchronousCall(std::shared_ptr<VMStackFrame> frame) {
             Break(thread.ThreadBreak), Boundary(thread.TS1SynchronousBoundary) {}
         ~Restore() {
             Thread.DetachTS1StackMotion(Stack.size());
+            // Keep unwinding allocation-free if the synchronous runner threw.
             Thread.Stack=std::move(Stack);Thread.TicksThisFrame=Count;
             Thread.ContinueExecution=Continue;Thread.TS1SynchronousActive=Initializing;
             Thread.LastStackExitCode=Result;Thread.ThreadBreak=Break;
@@ -170,52 +265,84 @@ void VMThread::RunTS1FreshTick() {
 }
 
 bool VMThread::RunInMyStack(BHAV* bhav, FSO::Content::GameObject* CodeOwner, const int16_t passVars[4], VMEntity* stackObj) {
+    if (!bhav) return false;
+    const auto ts1 = Context->VM->TS1;
+    if (ts1 && ActiveTS1Call && ActiveTS1Call != this)
+        return ActiveTS1Call->RunInMyStack(bhav, CodeOwner, passVars, stackObj);
+    if (!ts1 && Stack.empty()) return false;
     VM::TS1InterpreterScope running(*Context->VM);
-    //a little bit hacky. We may not need to do as serious a context switch as this.
-    auto OldStack = Stack;
-    auto OldQueue = Queue;
-    auto OldCheck = IsCheck;
-    auto OldQueueBlock = ActiveQueueBlock;
 
-    std::shared_ptr<VMStackFrame> prevFrame = std::make_shared<VMStackFrame>();
-    prevFrame->Caller = Entity; prevFrame->Callee = Entity;
-    if (Stack.size() > 0) {
-        prevFrame = Stack[Stack.size() - 1];
-        Stack = std::vector<std::shared_ptr<VMStackFrame>>{ prevFrame };
-    } else {
-        Stack = std::vector<std::shared_ptr<VMStackFrame>>();
-    }
-
-    Queue = std::vector<std::shared_ptr<VMQueuedAction>>();
-    if (Queue.size() > 0) Queue.push_back(Queue[0]);
-    IsCheck = true;
-
-    ExecuteSubRoutine(prevFrame.get(), bhav, CodeOwner, Primitives::VMSubRoutineOperand(passVars));
-    Stack.erase(Stack.begin());
-    if (Stack.size() == 0) {
-        Stack = OldStack;
-        Queue = OldQueue;
-        return false;
-        //bhav was invalid/empty
-    }
-    auto frame = Stack[Stack.size() - 1];
-    frame->StackObject = stackObj;
-
-    try {
-        while (Stack.size() > 0) {
-            NextInstruction();
+    // A named check can run on another object's real thread. Preserve its
+    // live registers when the invocation originates outside simulation.
+    const bool isolated = ts1 && !IsCheck && !Context->VM->EntityTickRunning()
+        && !TS1SynchronousCallRunning();
+    auto* owner = Entity ? Entity->Thread.get() : nullptr;
+    struct RestoreCall {
+        VMThread& Thread;
+        bool Isolated;
+        std::array<int16_t, 20> Temps;
+        std::array<int32_t, 2> LongTemps;
+        std::shared_ptr<TS1CallStorage> Words;
+        size_t Base;
+        std::vector<std::shared_ptr<VMStackFrame>> Stack;
+        std::vector<std::shared_ptr<VMQueuedAction>> Queue;
+        bool WasCheck, WasContinuing, WasNamedCheck;
+        int8_t QueueBlock;
+        VMPrimitiveExitCode Result;
+        ~RestoreCall() {
+            Thread.Stack = std::move(Stack);
+            Thread.Queue = std::move(Queue);
+            Thread.IsCheck = WasCheck;
+            Thread.ContinueExecution = WasContinuing;
+            Thread.TS1NamedCheckActive = WasNamedCheck;
+            Thread.ActiveQueueBlock = QueueBlock;
+            Thread.LastStackExitCode = Result;
+            Thread.TS1CallWords = std::move(Words);
+            Thread.TS1CallBase = Base;
+            if (Isolated) {
+                Thread.TempRegisters = Temps;
+                Thread.TempXL = LongTemps;
+            }
         }
-    } catch (std::exception&) {
-        //we need to catch these so that the parent can be restored.
+    };
+    const auto start = ts1 ? TS1FrameEnd() : 0;
+    // A new live bank is retained by the executor; a disposable bank dies
+    // with the outermost inspection.
+    if (ts1 && !isolated && !TS1CallWords) TS1CallWords = std::make_shared<TS1CallStorage>();
+    RestoreCall restore{*this, isolated, TempRegisters, TempXL, TS1CallWords, TS1CallBase,
+                        std::move(Stack), std::move(Queue), IsCheck, ContinueExecution,
+                        TS1NamedCheckActive, ActiveQueueBlock, LastStackExitCode};
+    ActiveCallScope invocation(ts1 && owner ? &owner->ActiveTS1Call : nullptr, this);
+    Stack.clear();
+    Queue.clear();
+    IsCheck = true;
+    TS1NamedCheckActive = ts1;
+    ActiveQueueBlock = -1;
+    VMStackFrame fallback;
+    fallback.Caller = fallback.Callee = Entity;
+    const auto previous = restore.Stack.empty() ? &fallback : restore.Stack.back().get();
+    try {
+        if (ts1) {
+            if (isolated) TS1CallWords = std::make_shared<TS1CallStorage>();
+            RetainTS1Frame(start, VMStackFrame{});
+            TS1CallBase = start + TS1CallHeaderWords;
+        }
+        ExecuteSubRoutine(previous, bhav, CodeOwner, Primitives::VMSubRoutineOperand(passVars));
+        if (Stack.empty()) return false;
+        Stack.back()->StackObject = stackObj;
+        Stack.back()->StackObjectRawID = stackObj ? stackObj->ObjectID : 0;
+        int32_t steps = 0;
+        while (!ts1 || steps++ < MAX_CHECK_LOOP_COUNT) {
+            ContinueExecution = false;
+            NextInstruction();
+            if (Stack.empty()) return LastStackExitCode == VMPrimitiveExitCode::RETURN_TRUE;
+            if (ts1 && (!ContinueExecution || (Entity && Entity->Dead))) break;
+        }
+    } catch (const std::exception&) {
+        // Failed or incomplete checks leave the live execution parked.
     }
-
-    //copy child stack things to parent stack
-    Stack = OldStack;
-    Queue = OldQueue;
-    IsCheck = OldCheck;
-    ActiveQueueBlock = OldQueueBlock;
-
-    return (LastStackExitCode == VMPrimitiveExitCode::RETURN_TRUE) ? true : false;
+    if (ts1) DropFrames();
+    return false;
 }
 
 VMThread::VMThread(VMContext* context, VMEntity* entity, int32_t stackSize) {
@@ -444,7 +571,12 @@ void VMThread::RetireTS1ObjectUse() {
         if (TS1ObjectUses.empty()) {
             RememberTS1CurrentInteraction();
             TS1FlaggedUseTarget=nullptr;
-            if (auto avatar=dynamic_cast<VMAvatar*>(Entity)) avatar->ClearTS1InteractionFootprint();
+            if (auto avatar = dynamic_cast<VMAvatar*>(Entity)) {
+                // DVD 0045e769 installs the empty interaction as the outermost
+                // object use retires. Its zero priority makes queued actions eligible again.
+                avatar->SetPersonData(VMPersonDataVariable::Priority, 0);
+                avatar->ClearTS1InteractionFootprint();
+            }
         }
     }
 }
@@ -461,7 +593,11 @@ void VMThread::DetachTS1FrameMotion(VMStackFrame* frame) {
 
 void VMThread::DetachTS1StackMotion(size_t first) {
     if (IsCheck) return;
-    for (size_t i=Stack.size();i>first;--i) DetachTS1FrameMotion(Stack[i-1].get());
+    for (size_t i=Stack.size();i>first;--i) {
+        auto* frame = Stack[i-1].get();
+        if (frame && frame->IsRoutingFrame()) static_cast<VMRoutingFrame*>(frame)->CancelTS1PassageRequest();
+        DetachTS1FrameMotion(frame);
+    }
 }
 
 void VMThread::DiscardTS1ObjectUses() {
@@ -512,7 +648,7 @@ void VMThread::UnwindLegacyTS1MoveAside(VMEntity* destination) {
         })) return;
         while (Stack.size() > i) {
             DetachTS1FrameMotion(Stack.back().get());
-            Stack.pop_back();
+            DropFrames(Stack.size() - 1);
             while (!TS1ObjectUses.empty() && TS1ObjectUses.back().StackDepth > int32_t(Stack.size()))
                 RetireTS1ObjectUse();
         }
@@ -522,6 +658,21 @@ void VMThread::UnwindLegacyTS1MoveAside(VMEntity* destination) {
 
 void VMThread::TS1ObjectUseTargetRemoved(VMEntity* target) {
     if (!target || !Context || !Context->VM->TS1 || IsCheck) return;
+    for (size_t i = 0; i < Stack.size(); ++i) {
+        auto* frame = Stack[i].get();
+        if (!frame->IsRoutingFrame()) continue;
+        auto* route = static_cast<VMRoutingFrame*>(frame);
+        if (route->HasTS1PassageWait() && i+1 < Stack.size()) {
+            auto* child = Stack[i+1].get();
+            if (child->Routine && child->Routine->Chunk &&
+                child->Routine->Chunk->ChunkLabel == VMRoutingFrame::TS1PassageAskAnimation &&
+                child->StackObject == target) {
+                child->StackObject = nullptr;
+                child->StackObjectRawID = 0;
+            }
+        }
+        route->ForgetTS1PassageObject(target);
+    }
     auto clearLast=[&] {
         if (TS1LastInteraction.TargetID==target->ObjectID) TS1LastInteraction={};
         else if (TS1LastInteraction.Icon==target->ObjectID) TS1LastInteraction.Icon=0;
@@ -558,7 +709,7 @@ void VMThread::TS1ObjectUseTargetRemoved(VMEntity* target) {
         const auto depth=TS1ObjectUses.back().StackDepth;
         if (depth<=0 || size_t(depth)>Stack.size()) { DiscardTS1ObjectUses(); break; }
         while (Stack.size()>=size_t(depth)) {
-            DetachTS1FrameMotion(Stack.back().get());Stack.pop_back();RetireTS1ObjectUse();
+            DetachTS1StackMotion(Stack.size()-1);DropFrames(Stack.size() - 1);RetireTS1ObjectUse();
         }
     }
     // Unwinding can copy the just-ended current record into LastInteraction.
@@ -567,7 +718,7 @@ void VMThread::TS1ObjectUseTargetRemoved(VMEntity* target) {
     if (Context->VM->TS1) Entity->TS1SetSchedulerDelay(-1);
     DiscardTS1ObjectUses();
     DetachTS1StackMotion();
-    Stack.clear();
+    DropFrames();
     TS1RouteDefaultsCount = 0;
     TS1RouteDefaultsKnown = Context->VM->TS1;
     Queue=std::move(retainedPending);
@@ -615,7 +766,7 @@ void VMThread::AbortCurrentInteraction() {
     for (int i = (int)Stack.size() - 1; i >= 0; i--) if (Stack[i]->SpecialResult == VMSpecialResult::Interaction) { ind = i; break; }
     if (ind != -1) {
         while ((int)Stack.size() > ind) {
-            DetachTS1FrameMotion(Stack.back().get());Stack.pop_back();RetireTS1ObjectUse();
+            DetachTS1StackMotion(Stack.size()-1);DropFrames(Stack.size() - 1);RetireTS1ObjectUse();
         }
         EndCurrentInteraction();
     }
@@ -677,7 +828,7 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                     // Basket TEST' walking the parts of a Polar Bear basket, which has no "B" part, forever) answers
                     // false instead of resetting the Sim that asked (the Vacation maid / desk clerk reset every tick).
                     if (IsCheck && Context->VM->TS1 && TicksThisFrame > MAX_CHECK_LOOP_COUNT) {
-                        Stack.clear();
+                        DropFrames();
                         LastStackExitCode = VMPrimitiveExitCode::RETURN_FALSE;
                         return;
                     }
@@ -719,7 +870,7 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
 
             if (Delete) Entity->Delete(true, context->VM()->Context);
         } else {
-            Stack.clear(); // TS1(sims): FreeSO — an exception in a check tree fails the check, it does not reset anything
+            DropFrames(); // TS1(sims): FreeSO — an exception in a check tree fails the check, it does not reset anything
         }
     }
 }
@@ -769,9 +920,8 @@ void VMThread::NextInstruction() {
 
     if (currentFrame->IsRoutingFrame()) {
         auto rf = (VMRoutingFrame*)currentFrame.get();
-        // TS1(sims): a route (Go To Relative Position / Routing Slot) never finishes in the tick it starts, even
-        // when the Sim is already there or no route exists. NPC loops such as the Vacation desk clerks' 'Main' (go to
-        // the desk, Wait For Notify 0 ticks, again) relied on it and spun until the loop guard reset them.
+        // Distinct authored failure branches can run in the original sweep.
+        // Keep the yield for successful routes and loops with an identical edge.
         VMPrimitiveExitCode r;
         if (rf->HeldResult >= 0) {
             r = static_cast<VMPrimitiveExitCode>(rf->HeldResult);
@@ -780,8 +930,34 @@ void VMThread::NextInstruction() {
             r = rf->Tick();
             if (Context->VM->TS1 && !IsCheck && rf->PushTick == Context->Clock->Ticks
                 && (r == VMPrimitiveExitCode::RETURN_TRUE || r == VMPrimitiveExitCode::RETURN_FALSE)) {
-                rf->HeldResult = static_cast<int8_t>(r);
-                r = VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+                bool takeFailureBranch = false;
+                if (r == VMPrimitiveExitCode::RETURN_FALSE && rf->State == VMRoutingFrameState::FAILED
+                    && Stack.size() > 1) {
+                    const auto& caller = *Stack[Stack.size() - 2];
+                    if (caller.Routine && caller.InstructionPointer < caller.Routine->Instructions.size()) {
+                        const auto& instruction = caller.Routine->Instructions[caller.InstructionPointer];
+                        const bool authoredSlot = instruction.Opcode == 45 &&
+                            rf->TS1OriginalGraphRouting && !rf->OwnedSlot;
+                        const bool relative = rf->OwnedSlot &&
+                            rf->OwnedSlot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition;
+                        const bool rejectedQuietly = !rf->CallFailureTrees && (authoredSlot ||
+                            (relative && rf->OwnedSlot->MaxProximity > rf->OwnedSlot->MinProximity));
+                        // DVD 45c903 returns false immediately after the
+                        // outer relative route's feedback has already returned.
+                        const bool rejectedAfterFeedback = relative && instruction.Opcode == 27 &&
+                            rf->TS1OriginalGraphRouting && rf->CallFailureTrees &&
+                            rf->IsOutermostRoute() && Stack.back().get() == rf;
+                        // Initial interruption and completed route feedback
+                        // can return even when both authored edges coincide.
+                        takeFailureBranch = rf->TS1ImmediateFailure ||
+                            (instruction.TruePointer != instruction.FalsePointer &&
+                                (rejectedQuietly || rejectedAfterFeedback));
+                    }
+                }
+                if (!takeFailureBranch) {
+                    rf->HeldResult = static_cast<int8_t>(r);
+                    r = VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+                }
             }
         }
         if (Context->VM->TS1 && !IsCheck
@@ -890,10 +1066,15 @@ void VMThread::ExecuteInstruction(VMStackFrame* frame) {
 }
 
 void VMThread::HandleResult(VMStackFrame* frame, VMInstruction* instruction, VMPrimitiveExitCode result) {
-    if (TS1SynchronousActive && (result==VMPrimitiveExitCode::CONTINUE_NEXT_TICK ||
+    if ((TS1SynchronousActive || TS1NamedCheckActive) && (result==VMPrimitiveExitCode::CONTINUE_NEXT_TICK ||
         result==VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK ||
-        result==VMPrimitiveExitCode::GOTO_FALSE_NEXT_TICK || result==VMPrimitiveExitCode::INTERRUPT))
+        result==VMPrimitiveExitCode::GOTO_FALSE_NEXT_TICK || result==VMPrimitiveExitCode::INTERRUPT)) {
+        if (TS1NamedCheckActive) {
+            ContinueExecution = false;
+            return;
+        }
         throw std::runtime_error(TS1InitializerActive ? "TS1 initializer attempted to suspend" : "TS1 synchronous call attempted to suspend");
+    }
     switch (result) {
         // Don't advance the instruction pointer, this primitive isnt finished yet
         case VMPrimitiveExitCode::CONTINUE_NEXT_TICK:
@@ -931,7 +1112,7 @@ void VMThread::HandleResult(VMStackFrame* frame, VMInstruction* instruction, VMP
         case VMPrimitiveExitCode::INTERRUPT:
             if (Context->VM->TS1 && !IsCheck) DiscardTS1ObjectUses();
             DetachTS1StackMotion();
-            Stack.clear();
+            DropFrames();
             if (Context->VM->TS1 && !IsCheck) {
                 TS1RouteDefaultsCount = 0;
                 TS1RouteDefaultsKnown = true;
@@ -1006,9 +1187,48 @@ void VMThread::Pop(VMPrimitiveExitCode result) {
         auto frame = Stack.back();
         Context->VM->OnTraceFrameReturn(frame.get(), static_cast<int>(result));
     }
+    // DVD route state 17 returns from the actual feedback child before
+    // advancing the authored slot instruction in this same owner visit.
+    const auto* routine = Stack.back()->Routine;
+    if (routine && routine->ID == VMRoutingFrame::ROUTE_FAIL_TREE &&
+        Context->VM->TS1 && !IsCheck && Stack.size() >= 3 &&
+        (result == VMPrimitiveExitCode::RETURN_TRUE || result == VMPrimitiveExitCode::RETURN_FALSE)) {
+        auto* parent = Stack[Stack.size() - 2].get();
+        auto* route = parent->IsRoutingFrame() ? static_cast<VMRoutingFrame*>(parent) : nullptr;
+        const auto& caller = *Stack[Stack.size() - 3];
+        if (route && route->State == VMRoutingFrameState::FAILED && route->CallFailureTrees &&
+            route->IsOutermostRoute() && route->TS1OriginalGraphRouting && !route->OwnedSlot &&
+            route->PushTick == Context->Clock->Ticks && caller.Routine &&
+            caller.InstructionPointer < caller.Routine->Instructions.size() &&
+            caller.Routine->Instructions[caller.InstructionPointer].Opcode == 45 &&
+            Context->Globals && routine->Chunk == Context->Globals->Resource->Get<BHAV>(VMRoutingFrame::ROUTE_FAIL_TREE)) {
+            route->TS1ImmediateFailure = true;
+        }
+    }
     auto discardResult = Stack.back()->SpecialResult;
+    if (Context->VM->TS1 && !IsCheck && Stack.back()->IsRoutingFrame()) {
+        const auto frame = std::static_pointer_cast<VMRoutingFrame>(Stack.back());
+        if (frame->Caller &&
+            (result == VMPrimitiveExitCode::RETURN_TRUE || result == VMPrimitiveExitCode::RETURN_FALSE)) {
+            // DVD 0045ba02 clears the temporary no-stop preference on route
+            // exit, after the final motion and before the next authored step.
+            frame->Caller->SetValue(VMStackObjectVariable::RoutePrefference, 0);
+        }
+        frame->CancelTS1PassageRequest();
+        const auto action = ActiveAction();
+        if (action && action->InteractionNumber == 3 && frame->IsTS1MoveAsideRouteTo(action->Callee)) {
+            for (auto* entity : Context->VM->Entities) {
+                auto* person = dynamic_cast<VMAvatar*>(entity);
+                if (!person || person == Entity || !person->Thread) continue;
+                for (const auto& frame : person->Thread->Stack)
+                    if (frame->IsRoutingFrame()) static_cast<VMRoutingFrame*>(frame.get())
+                        ->FinishTS1PassageRequest(Entity, action->Callee, action->UID,
+                                                  result == VMPrimitiveExitCode::RETURN_TRUE);
+            }
+        }
+    }
     DetachTS1FrameMotion(Stack.back().get());
-    Stack.pop_back();
+    DropFrames(Stack.size() - 1);
     RetireTS1ObjectUse();
     LastStackExitCode = result;
 
@@ -1016,7 +1236,7 @@ void VMThread::Pop(VMPrimitiveExitCode result) {
     // Main frame or treats Init as a completed user interaction.
     if (TS1SynchronousActive && !Stack.empty() && Stack.back()==TS1SynchronousBoundary) {
         DetachTS1FrameMotion(Stack.back().get());
-        Stack.pop_back();
+        DropFrames(Stack.size() - 1);
         ContinueExecution=false;
         return;
     }
@@ -1060,29 +1280,35 @@ void VMThread::Pop(VMPrimitiveExitCode result) {
 
 bool VMThread::Push(std::shared_ptr<VMStackFrame> frame) {
     if (frame->Routine->Instructions.size() == 0) return false; //some bhavs are empty... do not execute these.
-    Stack.push_back(frame);
-
     /** Initialize the locals **/
-    auto numLocals = Context && Context->VM && Context->VM->TS1 ? frame->Routine->Locals :
-        std::max(frame->Routine->Locals, frame->Routine->Arguments);
+    const bool ts1 = Context && Context->VM && Context->VM->TS1;
+    auto numLocals = ts1 ? frame->Routine->Locals : std::max(frame->Routine->Locals, frame->Routine->Arguments);
     frame->Locals.assign(numLocals, 0);
+    if (ts1 && numLocals && TS1CallWords) {
+        const auto offset = TS1FrameEnd() + TS1CallHeaderWords + frame->Routine->Arguments;
+        const auto& words = *TS1CallWords;
+        if (offset < words.size())
+            std::copy_n(words.begin() + offset, std::min(size_t(numLocals), words.size() - offset), frame->Locals.begin());
+    }
     frame->Thread = this;
 
     frame->InstructionPointer = 0;
+    Stack.push_back(frame);
     return true;
 }
 
-void VMThread::EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPriority) {
+bool VMThread::EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPriority) {
     // DVD45c09a builds row 3 for the blocker with the requester's current
     // priority. Ordinary queue activation runs the authored check and owns
     // the Destination for the lifetime of the interaction.
     auto action = destination->GetAction(3, Entity, Context);
     if (action) {
         action->Priority = requesterPriority;
-        if (EnqueueAction(action)) return;
+        if (EnqueueAction(action)) return true;
     }
     if (!Context->VM->QueueTS1Removal(destination))
         destination->Delete(true, Context);
+    return false;
 }
 
 /// Add an item to the action queue
@@ -1351,7 +1577,12 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std:
         if (autonomous) frame->Args[0] = 1;
         // DVD458485: type1 (joining) is the second check argument.
         if (joining) frame->Args[1] = 1;
-        if (EvaluateCheck(Context, Entity, frame, nullptr, result.get()) != VMPrimitiveExitCode::RETURN_TRUE) return nullptr;
+        const TTABInteraction* checkedInteraction = nullptr;
+        if (const auto* table = action->Callee->TreeTable) {
+            const auto row = table->InteractionByIndex.find(uint32_t(action->InteractionNumber));
+            if (row != table->InteractionByIndex.end()) checkedInteraction = row->second;
+        }
+        if (EvaluateCheck(Context, Entity, frame, nullptr, result.get(), checkedInteraction) != VMPrimitiveExitCode::RETURN_TRUE) return nullptr;
     }
     return result;
 }

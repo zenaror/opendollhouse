@@ -119,6 +119,7 @@ void Hot::Load(const std::vector<uint8_t>& FileData)
                 trk.ArgType = (HITArgs)ParseEME(tcSplit[3]);
                 trk.DuckingPriority = (HITDuckingPriorities)ParseEME(tcSplit[4]);
                 trk.ControlGroup = (HITControlGroups)ParseEME(tcSplit[5]);
+                trk.SoundPressure = ParseEME(tcSplit[6]);
                 trk.HitlistID = (uint32_t)HSMConst(tcSplit[7].size() > 0 ? tcSplit[7].substr(1) : tcSplit[7]); //cut out @
                 // TS1(sims): the patch column is a number ("1229") or an HSM label ("@PchCounterPut");
                 // the C# ParseEME returned 0 for the label form.

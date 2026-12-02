@@ -51,6 +51,8 @@ static void Banks(){
         Need(TS1LogicalLocals(false,count,4)==size_t(std::max(count,4)),"online adapter retains its existing allocation");
         for(size_t n=0;n<9;++n){
             Need(TS1SavedLocalsSizeValid(tree,n,true,24)==(n==size_t(count)||n==size_t(std::max(count,4))),"only declared or exact historical native shape is valid");
+            Need(TS1SavedLocalsSizeValid(tree,n,true,27)==(n==size_t(count)||n==size_t(std::max(count,4))),"saving a move-aside request still admits exact historical locals");
+            Need(TS1SavedLocalsSizeValid(tree,n,true,28)==(n==size_t(count)||n==size_t(std::max(count,4))),"saving pending classic animation events still admits exact historical locals");
             Need(TS1SavedLocalsSizeValid(tree,n,false,24)==(n==size_t(std::max(count,4))),"online size validation stays exact");
         }
         std::vector<int16_t> padded(std::max(count,4),731);

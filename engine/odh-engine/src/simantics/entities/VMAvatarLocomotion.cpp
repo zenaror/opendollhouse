@@ -46,6 +46,9 @@ VMAnimationState* VMAvatar::SelectTS1MotionAnimation(int32_t code, bool loop, bo
     Animations.clear();
     auto state = std::make_shared<VMAnimationState>(animation, reverse);
     state->Loop = loop;
+    // Model-created locomotion starts with the default interruption value.
+    // The clip's time properties can override it after playback starts.
+    state->TS1ScriptInterruptible = -1;
     StartTS1Animation(state, reverse ? -TS1MotionRate : TS1MotionRate);
     if (controller.MotionForegroundTransfer) {
         state->TS1CompositionPriority += 5;
@@ -54,7 +57,7 @@ VMAnimationState* VMAvatar::SelectTS1MotionAnimation(int32_t code, bool loop, bo
     Animations.push_back(state);
     controller.MotionCode = code;
     TS1ModelMotion.ForegroundAnimation = animation->Name;
-    TS1ModelMotion.ForegroundInterruptible = 0;
+    TS1ModelMotion.ForegroundInterruptible = state->TS1ScriptInterruptible;
     TS1ModelMotion.BlendActive = false;
     return state.get();
 }
@@ -204,6 +207,12 @@ bool VMAvatar::TryTS1StopMotion() {
     auto clip = CurrentAnimationState();
     if (clip && clip->TS1ScriptInterruptible == 0) return false;
     m.Outcome = 3;
+    // A dry gait publishes the interrupted status after its accepted step.
+    // The walking pose remains until the route consumes that status.
+    if (!GetPersonData(VMPersonDataVariable::IsSwimming)) {
+        m.Status = 3;
+        return true;
+    }
     c.MotionStartX=c.MotionEndX=c.MotionSavedX=TS1MotionX;
     c.MotionStartY=c.MotionEndY=c.MotionSavedY=TS1MotionY;
     c.MotionStartHeading=c.MotionEndHeading=c.MotionSavedHeading=RadianDirection();
@@ -216,7 +225,9 @@ bool VMAvatar::TryTS1StopMotion() {
 
 int VMAvatar::PrepareTS1NoStopTerminal(float goalX, float goalY, float goalHeading) {
     auto& c = TS1AnimationController; auto& m = TS1ModelMotion;
-    if (!UsesTS1OriginalLocomotion() || !c.MotionStepKnown
+    if (!c.MotionStepKnown
+        || (!UsesTS1OriginalLocomotion() &&
+            (m.Kind != Engine::Routing::TS1MotionKind::Route || GetPersonData(VMPersonDataVariable::IsSwimming)))
         || GetValue(VMStackObjectVariable::RoutePrefference) == 0) return 0;
     m.Outcome = 1;
     if (GetPersonData(VMPersonDataVariable::IsSwimming)) {
@@ -242,7 +253,7 @@ int VMAvatar::PrepareTS1NoStopTerminal(float goalX, float goalY, float goalHeadi
 bool VMAvatar::AdvanceTS1NoStopTerminal() {
     auto& c = TS1AnimationController; auto& m = TS1ModelMotion;
     auto clip = CurrentAnimationState();
-    if (!UsesTS1OriginalLocomotion() || !c.MotionStepKnown || !clip || m.Path.size() < 3) return false;
+    if (!c.MotionStepKnown || !clip || m.Path.size() < 3) return false;
     //58e89b→58edf0 reuses the previous analytical direction at the current
     //foreground's resource/rate magnitude. It neither steers nor restarts FG.
     const float dx = c.MotionStepX, dy = c.MotionStepY;

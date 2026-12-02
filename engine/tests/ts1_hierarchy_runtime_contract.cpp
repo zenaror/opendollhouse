@@ -148,6 +148,86 @@ static void FailedGroupMovePreservesChain(){
       "failed group move rolled back by reinserting a different source head/order");
  Need(a->PreCalls+b->PreCalls+c->PreCalls==calls,"failed group move detached source links before validating the destination");
 }
+static void BuildHistoryPlacementPublication() {
+    using Direction = FSO::LotView::Model::Direction;
+    using Error = Model::VMPlacementError;
+    struct PlacementNotification : VMPrimitiveHandler {
+        int Calls = 0;
+        VMPrimitiveExitCode Execute(VMStackFrame*, VMPrimitiveOperand*) override {
+            ++Calls;
+            return VMPrimitiveExitCode::GOTO_TRUE;
+        }
+    };
+    Fixture f;
+    auto* object = f.Make();
+    object->Direction(Direction::NORTH);
+    object->SetValue(Model::VMStackObjectVariable::AllowedHeightFlags, 1);
+    object->SetValue(Model::VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::OnTerrain));
+    f.Put(object);
+
+    auto* handler = new PlacementNotification();
+    auto* registration = new VMPrimitiveRegistration(handler);
+    registration->Opcode = 250;
+    f.Context.AddPrimitive(registration);
+    auto* bhav = new BHAV();
+    bhav->ChunkProcessed = true;
+    bhav->ChunkID = 4096;
+    bhav->Args = 4;
+    BHAVInstruction instruction;
+    instruction.Opcode = 250;
+    instruction.TruePointer = 254;
+    instruction.FalsePointer = 255;
+    bhav->Instructions.push_back(instruction);
+    f.Iff.AddChunk(bhav);
+    object->EntryPoints[9].ActionFunction = bhav->ChunkID;
+
+    const auto original = f.Snapshot();
+    const auto origin = object->Position();
+    const auto originalPreCalls = object->PreCalls;
+    int settlements = 0;
+    const auto settle = [&] { ++settlements; };
+    const auto rejected = f.Group.RestoreBuildPlacement({{Pos(-32, 24, 1), Direction::NORTH, nullptr}},
+                                                        &f.Context, settle, true);
+    Need(rejected.Status != Error::Success && f.Snapshot() == original &&
+         object->PreCalls == originalPreCalls && settlements == 0 && handler->Calls == 0,
+         "invalid history placement detached an object or notified its script");
+
+    const Pos destination(56, 24, 1);
+    const auto restored = f.Group.RestoreBuildPlacement({{destination, Direction::EAST, nullptr}},
+                                                        &f.Context, settle, true);
+    Need(restored.Status == Error::Success && object->Position() == destination &&
+         object->Direction() == Direction::EAST && settlements == 1 && handler->Calls == 0,
+         "history replay did not restore placement quietly");
+    Need(f.Head() == 0 && f.Context.SpatialTileHeads[0][11] == object->ObjectID,
+         "history replay did not reattach the object to the destination tile");
+
+    const auto notified = f.Group.RestoreBuildPlacement({{origin, Direction::NORTH, nullptr}},
+                                                        &f.Context, settle);
+    Need(notified.Status == Error::Success && f.Snapshot() == original && settlements == 2 && handler->Calls == 1,
+         "sale-style restoration lost its ordinary placement notification");
+
+    // A separate solid object can occupy the old destination before the
+    // replay. Neither the obstacle nor the moving root may be displaced.
+    f.Definition.FootprintMask = 0xffff;
+    auto* blocker = f.Make();
+    f.Group.RemoveObject(blocker);
+    Entities::VMMultitileGroup blockerGroup;
+    blocker->MultitileGroup = &blockerGroup;
+    blockerGroup.AddObject(blocker);
+    blocker->Position(destination);
+    f.Put(blocker);
+    blocker->PositionChange(&f.Context, true);
+    blocker->EntryPoints[5].ActionFunction = bhav->ChunkID;
+    const auto occupied = f.Snapshot();
+    const auto blocked = f.Group.RestoreBuildPlacement({{destination, Direction::EAST, nullptr}},
+                                                       &f.Context, settle, true);
+    Need(blocked.Status == Error::CantIntersectOtherObjects && f.Snapshot() == occupied &&
+         settlements == 2 && handler->Calls == 1,
+         "history replay ran an authored collision check or changed the rejected placement");
+    Need(object->PositionValid(destination, Direction::EAST, &f.Context).Status == Error::Success &&
+         handler->Calls == 2 && f.Snapshot() == occupied,
+         "ordinary placement no longer honors the authored collision check");
+}
 static void SandboxIdentityIsolation(){
  Fixture f;auto* a=f.Make();auto* b=f.Make();f.Put(a);f.Put(b);const auto before=f.Snapshot();const auto first=a->ObjectID;
  auto sandbox=f.Machine.Sandbox();Need(f.Context.TS1HierarchyNodes.empty()&&f.Head()==0,"sandbox retained outer source graph/heads");
@@ -318,4 +398,4 @@ static void ClassicGridWithDeletedObject() {
     grid->Data[1] = 0x80;
     Reject(import, "classic import admitted an invalid signed tile head");
 }
-int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,LegacyTileSuccessor,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,LegacyTileSuccessor,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,BuildHistoryPlacementPublication,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

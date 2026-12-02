@@ -21,9 +21,9 @@ void HOUS::Read(IffFile* iff, st::Reader& stream)
         auto suoh = io.ReadCString(4);
         (void)suoh;
         UnknownFlag = io.ReadInt32();
-        UnknownOne = io.ReadInt32();
-        UnknownNumber = io.ReadInt32();
-        UnknownNegative = io.ReadInt32();
+        CameraZoom = io.ReadInt32();
+        CameraScrollX = io.ReadInt32();
+        CameraScrollY = io.ReadInt32();
         CameraDir = io.ReadInt16();
         UnknownOne2 = io.ReadInt16();
         UnknownFlag2 = io.ReadInt16();

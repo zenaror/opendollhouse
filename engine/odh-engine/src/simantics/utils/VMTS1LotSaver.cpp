@@ -44,6 +44,7 @@
 #include "files/formats/iff/chunks/ARRYWriter.h"
 #include "files/formats/iff/chunks/ARRY.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/OBJf.h"
 #include "files/formats/iff/chunks/OBJT.h"
 #include "files/formats/iff/chunks/BHAV.h"
 #include "core/io.h"
@@ -53,7 +54,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -78,6 +81,85 @@ uint16_t LE16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 
 std::string Pad2(int v) { char b[8]; snprintf(b, sizeof b, "%02d", v); return b; }
 
+// DVD 402741: the entry point's flags occupy the upper word before
+// adding the flags of every distinct reachable tree, including the root.
+uint32_t ClassicBehaviorVersion(const FSO::Content::GameObject& object,
+                                const FSO::Content::GameGlobal* globals, uint16_t root) {
+    const auto findTree = [&](uint16_t id) -> const BHAV* {
+        if (id < 4096) return globals && globals->Resource ? globals->Resource->Get<BHAV>(id) : nullptr;
+        if (id < 8192) return object.Resource->Get<BHAV>(id);
+        return object.Resource->SemiGlobal ? object.Resource->SemiGlobal->Get<BHAV>(id) : nullptr;
+    };
+    if (root < 256) return 0;
+    const auto* rootTree = findTree(root);
+    if (!rootTree) return 0;
+    uint32_t version = uint32_t(rootTree->Flags) << 16;
+    std::set<uint16_t> visited{root};
+    std::vector<const BHAV*> pending{rootTree};
+    while (!pending.empty()) {
+        const auto* tree = pending.back();
+        pending.pop_back();
+        version += tree->Flags;
+        for (const auto& instruction : tree->Instructions) {
+            const uint16_t id = instruction.Opcode & 0x7fff;
+            if (id < 256 || !visited.insert(id).second) continue;
+            if (const auto* child = findTree(id)) pending.push_back(child);
+        }
+    }
+    return version;
+}
+
+// DVD 591e31 writes a null instance as an empty string. An unsupported
+// native clip instead leaves the previous classic snapshot available.
+std::optional<std::string> ClassicAnimationRecord(const VMAnimationState* clip) {
+    if (!clip) return std::string{};
+    if (!clip->TS1Clock || !clip->Anim || clip->Anim->Name.empty() ||
+        clip->Anim->Name.find(';') != std::string::npos ||
+        clip->Anim->Name.find('\0') != std::string::npos ||
+        !std::isfinite(clip->TS1Phase) || clip->TS1Phase < 0 || clip->TS1Phase > 1 ||
+        !std::isfinite(clip->Speed) || !std::isfinite(clip->Weight) || clip->Weight < 0)
+        return std::nullopt;
+    const double rate = std::abs(double(clip->Speed)) * 1000;
+    const double weight = double(clip->Weight) * 1000;
+    if (rate > std::numeric_limits<int32_t>::max() || weight > std::numeric_limits<int32_t>::max() ||
+        (rate < 1 && (clip->Speed != 0 || clip->PlayingBackwards)))
+        return std::nullopt;
+    const auto signedRate = clip->PlayingBackwards ? -int32_t(rate) : int32_t(rate);
+    auto record = clip->Anim->Name + ';' + std::to_string(clip->TS1CompositionPriority) + ';' +
+        std::to_string(signedRate) + ';' + std::to_string(int32_t(double(clip->TS1Phase) * 1000)) + ';' +
+        std::to_string(int32_t(weight)) + (clip->Loop ? ";1;1;1" : ";0;1;1");
+    // The original animation writer formats the record in a 1 KiB buffer.
+    if (record.size() >= 1024) return std::nullopt;
+    return record;
+}
+
+void ProjectClassicAnimations(const VMAvatar& avatar, OBJMPerson& person) {
+    if (avatar.TS1ExternalAnimationClock) return;
+    const auto& controller = avatar.TS1AnimationController;
+    const auto& motion = avatar.TS1ModelMotion;
+    const auto modelState = motion.Kind == Engine::Routing::TS1MotionKind::None
+        ? controller.ModelState : motion.ModelState;
+    // DVD 591c5c suppresses the foreground for locomotion states. The carry
+    // and posture channels are saved independently of that test.
+    const bool saveForeground = modelState >= 0 && modelState <= 3;
+    if (!saveForeground || avatar.Animations.size() <= 1) {
+        const auto* foreground = saveForeground ? avatar.CurrentAnimationState() : nullptr;
+        const auto record = ClassicAnimationRecord(foreground);
+        const auto events = controller.OriginalLifecycle ? controller.EventsRun :
+            (foreground ? foreground->EventsRun : 0);
+        if (record && events >= 0 && events <= 255) {
+            person.Animation = *record;
+            person.AnimEventCount = events;
+            if (controller.OriginalLifecycle) person.Engaged = controller.ScriptActive;
+            else if (!foreground || foreground->TS1ScriptAnimation) person.Engaged = foreground != nullptr;
+        }
+    }
+    if (const auto carry = ClassicAnimationRecord(avatar.CarryAnimationState.get()))
+        person.CarryAnimation = *carry;
+    if (const auto background = ClassicAnimationRecord(avatar.TS1BackgroundAnimationState.get()))
+        person.BaseAnimation = *background;
+}
+
 // ------------------------------------------------------------------ objt (raw, lossless)
 
 /// The objt chunk: 12-byte header (pad, version, "tjbo"), entries, then a terminator entry (GUID 0) and whatever
@@ -89,6 +171,26 @@ struct OBJTRaw {
         std::string Name;
         int32_t Extra = 0; // version > 2
         std::vector<uint8_t> Raw;
+
+        void UpdateBehaviorVersion(const FSO::Content::GameObject& object,
+                                   const FSO::Content::GameGlobal* globals) {
+            uint16_t init = object.OBJ->BHAV_Init, main = object.OBJ->BHAV_MainID;
+            if (const auto* functions = object.Resource->Get<OBJf>(object.OBJ->ChunkID)) {
+                init = !functions->functions.empty() ? functions->functions[0].ActionFunction : 0;
+                main = functions->functions.size() > 1 ? functions->functions[1].ActionFunction : 0;
+            }
+            const auto initVersion = ClassicBehaviorVersion(object, globals, init);
+            const auto mainVersion = ClassicBehaviorVersion(object, globals, main);
+            Unknown1a = uint16_t(initVersion);
+            InitTreeVersion = uint16_t(initVersion >> 16);
+            Unknown2a = uint16_t(mainVersion);
+            MainTreeVersion = uint16_t(mainVersion >> 16);
+            // Preserve all other bytes of an existing row, including padding.
+            if (!Raw.empty()) for (unsigned i = 0; i < 4; ++i) {
+                Raw[4 + i] = uint8_t(initVersion >> (8 * i));
+                Raw[8 + i] = uint8_t(mainVersion >> (8 * i));
+            }
+        }
     };
     std::vector<uint8_t> Header;
     int32_t Version = 2;
@@ -139,7 +241,7 @@ struct OBJTRaw {
         o.insert(o.end(), Tail.begin(), Tail.end());
         return o;
     }
-    const Entry* ByGUID(uint32_t guid) const { for (auto& e : Entries) if (e.GUID == guid) return &e; return nullptr; }
+    Entry* ByGUID(uint32_t guid) { for (auto& e : Entries) if (e.GUID == guid) return &e; return nullptr; }
     const Entry* ByType(uint16_t t) const { for (auto& e : Entries) if (e.TypeID == t) return &e; return nullptr; }
 };
 
@@ -381,6 +483,12 @@ bool DecodeARRY(IffRawFile& f, uint16_t id, ARRY& out) {
     return true;
 }
 
+uint16_t SwapRoadPattern(uint16_t pattern) {
+    if (pattern == 10) return 11;
+    if (pattern == 11) return 10;
+    return pattern;
+}
+
 // The staged classic grids preserve independent floor flags and raw wall
 // records that the rendering representation normalizes.
 std::optional<int32_t> AppraiseArchitecture(IffRawFile& file, unsigned width) {
@@ -532,6 +640,39 @@ bool VMTS1LotSaver::SaveHouse(const std::string& sourcePath, const std::string& 
     FSO::Files::LoadProgress::Progress("save: house file", 100, 100); // ADDED(sims)
     Log.push_back("wrote " + destPath + " (" + std::to_string(out.size()) + " bytes)");
     return true;
+}
+
+// The DVD aggregates ObjectData[59] across the live manager before writing SIMI.
+// Categories count even when an instance has no world position (444cf9).
+static int16_t ComputeDestinationFeatures(const std::vector<VMEntity*>& entities) {
+    uint16_t features = 0;
+    bool registerPresent = false, shopping = false, largeAnimalShop = false, smallAnimalShop = false;
+    for (const auto* entity : entities) {
+        switch (entity->ObjectData.at(size_t(VMStackObjectVariable::Category))) {
+            case 4: case 46: case 47: case 48: case 71: features |= 0x0001; break;
+            case 25: case 26: case 50: case 72: features |= 0x0002; break;
+            case 73: features |= 0x0004; break;
+            case 17: case 21: case 22: case 23: case 24: case 30: case 39: case 40:
+            case 58: case 59: case 74: shopping = true; break;
+            case 10: registerPresent = true; break;
+            case 75: largeAnimalShop = true; break;
+            case 76: smallAnimalShop = true; break;
+            case 97: features |= 0x0020; break;
+            case 43: case 49: case 51: case 77: features |= 0x0040; break;
+            case 80: features |= 0x0080; break;
+            case 84: features |= 0x0100; break;
+            case 85: features |= 0x0200; break;
+            case 83: features |= 0x0400; break;
+            case 95: features |= 0x0800; break;
+            case 93: case 94: features |= 0x1000; break;
+        }
+    }
+    if (registerPresent) {
+        if (shopping) features |= 0x0008;
+        if (largeAnimalShop) features |= 0x0010;
+        if (smallAnimalShop) features |= 0x0020;
+    }
+    return int16_t(features);
 }
 
 bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_t>& out) {
@@ -690,8 +831,17 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
     OtherHouseTypes others;
     uint16_t nextType = 1;
     for (auto& e : objt.Entries) nextType = std::max<uint16_t>(nextType, (uint16_t)(e.TypeID + 1));
-    auto typeOf = [&](uint32_t guid, const OBJD* objd) -> uint16_t {
-        if (auto e = objt.ByGUID(guid)) return e->TypeID;
+    std::set<uint32_t> checkedBehaviorVersions;
+    auto typeOf = [&](FSO::Content::GameObject* object) -> uint16_t {
+        const auto* objd = object->OBJ;
+        const auto guid = objd->GUID;
+        if (auto* e = objt.ByGUID(guid)) {
+            // Older native rows wrote the root flags but left both sums zero.
+            if (VM->TS1 && object->Resource && !e->Unknown1a && !e->Unknown2a &&
+                checkedBehaviorVersions.insert(guid).second)
+                e->UpdateBehaviorVersion(*object, VM->Context->Globals);
+            return e->TypeID;
+        }
         OBJTRaw::Entry en;
         if (!others.Loaded) others.Load(housesDir, [&](int h) { progress(h == 0 ? 0 : 1); }); // ADDED(sims) progress
         auto oit2 = others.ByGUID.find(guid);
@@ -700,17 +850,18 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         if (!found) {
             en = OBJTRaw::Entry();
             en.GUID = guid;
-            if (objd) {
-                en.OBJDType = (uint16_t)objd->ObjectType;
-                // single tile objects are named, multitile parts are not (OBJT.cs)
-                if (!objd->IsMultiTile()) en.Name = objd->ChunkLabel;
-                auto content = FSO::Content::Content::Get();
-                auto res = content->WorldObjects->Get(guid, false);
-                if (res && res->Resource) {
-                    if (auto b = res->Resource->Get<BHAV>(objd->BHAV_Init)) en.InitTreeVersion = b->Flags;
-                    if (auto b = res->Resource->Get<BHAV>(objd->BHAV_MainID)) en.MainTreeVersion = b->Flags;
-                }
+            en.OBJDType = (uint16_t)objd->ObjectType;
+            // Single tile objects are named. Multitile parts are unnamed.
+            if (!objd->IsMultiTile()) en.Name = objd->ChunkLabel;
+            if (!VM->TS1 && object->Resource) {
+                if (auto* tree = object->Resource->Get<BHAV>(objd->BHAV_Init)) en.InitTreeVersion = tree->Flags;
+                if (auto* tree = object->Resource->Get<BHAV>(objd->BHAV_MainID)) en.MainTreeVersion = tree->Flags;
             }
+        }
+        if (VM->TS1 && object->Resource && (!found || (!en.Unknown1a && !en.Unknown2a))) {
+            en.Raw.clear();
+            en.UpdateBehaviorVersion(*object, VM->Context->Globals);
+            checkedBehaviorVersions.insert(guid);
         }
         en.TypeID = nextType++;
         en.Raw = OBJTRaw::Encode(en, objt.Version);
@@ -797,7 +948,7 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         if ((++recordsDone & 7) == 0) progress(8); // ADDED(sims)
         const OBJD* objd = e->Object->OBJ;
         uint32_t guid = objd->GUID;
-        uint16_t typeId = typeOf(guid, objd);
+        uint16_t typeId = typeOf(e->Object);
         auto oit = orig.find(e->ObjectID);
         const Decoded* base = (oit != orig.end() && oit->second.OK && oit->second.Inst.OBJT && oit->second.Inst.OBJT->GUID == guid) ? &oit->second : nullptr;
         const Decoded* templ = base;
@@ -922,7 +1073,10 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             // has them).
             bool sameSpot = base && base->Inst.X == inst.X && base->Inst.Y == inst.Y && base->Inst.Level == inst.Level &&
                             base->Inst.ObjectData.size() > 1 && base->Inst.ObjectData[1] == dir;
-            const uint16_t portFlagBits = 0x1 | 0x10 | 0x100 | 0x400 | 0x2000; // ShowGhost, AllowPersonIntersection, ChairFacing, HideForCutaway, NeedsMaintinance
+            // DVD 4338a5 reads AllowPersonIntersection during placement.
+            // Authored scripts update it (for example, Flood's Init tree).
+            // Keep the live value in both save representations.
+            const uint16_t portFlagBits = 0x1 | 0x100 | 0x400 | 0x2000;
             int16_t vmFlags = inst.ObjectData[(int)VMStackObjectVariable::Flags];
             if (base) {
                 int16_t bf = base->Inst.ObjectData[(int)VMStackObjectVariable::Flags];
@@ -966,8 +1120,8 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             for (size_t k = 0; k < nl && k < f->Locals.size(); k++) sf.Locals[k] = f->Locals[k];
             sf.PrimitiveState = routePlan.PrimitiveState(f);
             // FreeSO: CodeOwnerGUID = objt.Entries[frame.CodeOwnerObjType - 1].GUID
-            const OBJD* owner = (f->CodeOwner && f->CodeOwner->OBJ) ? f->CodeOwner->OBJ : objd;
-            sf.CodeOwnerObjType = (int16_t)typeOf(owner->GUID, owner);
+            auto* owner = (f->CodeOwner && f->CodeOwner->OBJ) ? f->CodeOwner : e->Object;
+            sf.CodeOwnerObjType = (int16_t)typeOf(owner);
             inst.Stack.push_back(sf);
         }
         LastStats.StackFrames += (int)inst.Stack.size();
@@ -1097,6 +1251,7 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                 p.AnimEventCount = 0; p.Engaged = 0; p.RoutingState = OBJMRoutingState::None; p.RoutingFrameCount = 0;
                 p.LastInteraction = OBJMInteraction();
             }
+            if (VM->TS1) ProjectClassicAnimations(*ava, p);
             p.RoutingFrameCount = int32_t(routePlan.ClassicRecordCount);
             if (routePlan.LeafProjected) p.RoutingState = OBJMRoutingState::Stopped;
             for (int i = 0; i < 16; i++) {
@@ -1300,9 +1455,8 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         auto simiC = file.Find("SIMI", 1);
         int16_t size = 64;
         if (simiC && simiC->Data.size() >= 12 + 2 * 24) size = (int16_t)LE16(simiC->Data.data() + 12 + 2 * 23);
-        auto hous = file.Find("HOUS", 0);
-        bool flipRoad = false;
-        if (hous && hous->Data.size() >= 30) flipRoad = (LE16(hous->Data.data() + 28) & 1) != 0; // HOUS.CameraDir
+        const auto* hous = file.Find("HOUS", 0);
+        const bool savedRoadFlip = hous && hous->Data.size() >= 30 && (LE16(hous->Data.data() + 28) & 1) != 0;
         WALmRaw flrm, walm;
         uint16_t flrmId = file.Find("FLRm", 1) ? 1 : 0, walmId = file.Find("WALm", 1) ? 1 : 0;
         bool hasFlrm = file.Find("FLRm", flrmId) && flrm.Parse(file.Find("FLRm", flrmId)->Data, flrmId);
@@ -1374,10 +1528,11 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             int W = fa.Width;
             // the loader's decode of the saved tiles (VMWorldActivator::LoadFromIff)
             std::vector<FloorTile> f0(fraw.size() / fstride);
-            for (size_t i = 0; i < f0.size(); i++) f0[i].Pattern = adv ? (uint16_t)(fraw[i * 2] | (fraw[i * 2 + 1] << 8)) : fraw[i];
             for (size_t i = 0; i < f0.size(); i++) {
                 auto& p = f0[i].Pattern;
-                if (flipRoad) { if (p == 10) p = 11; else if (p == 11) p = 10; }
+                const size_t offset = i * fstride;
+                p = adv ? LE16(fraw.data() + offset) : fraw[offset];
+                if (savedRoadFlip) p = SwapRoadPattern(p);
                 uint8_t flag = i < flags.size() ? flags[i] : 0;
                 if ((p != 0 && (flag & 0x20) == 0) || p > 30) { auto it = floorDict.find((uint8_t)p); if (it != floorDict.end()) p = it->second; }
             }
@@ -1436,7 +1591,7 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                     int lid = localId(underlying, true, usedF);
                     if (lid >= 0) {
                         uint16_t b = (uint16_t)lid;
-                        if (flipRoad) { if (b == 10) b = 11; else if (b == 11) b = 10; }
+                        if (savedRoadFlip) b = SwapRoadPattern(b);
                         if (adv) { fraw[fi * 2] = (uint8_t)b; fraw[fi * 2 + 1] = (uint8_t)(b >> 8); }
                         else fraw[fi] = (uint8_t)b;
                         fChanged = true;
@@ -1564,9 +1719,50 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         }
     }
 
-    // ---------------------------------------------------------------- HOUS roof (TS1(sims)): style name + pitch
+    // ---------------------------------------------------------------- HOUS camera and roof
     if (auto hous = file.Find("HOUS", 0)) {
         auto& d = hous->Data;
+        if (d.size() >= 30 && CameraQuadrant >= 0 && CameraQuadrant <= 3) {
+            if ((d[28] & 1) != (CameraQuadrant & 1)) {
+                // The DVD writes roads relative to the saved angle in both
+                // the byte and word floor grids, including the inactive grid.
+                for (const uint16_t id : {1, 101, 11, 111}) {
+                    const auto* chunk = file.Find("Arry", id);
+                    if (!chunk) continue;
+                    const auto& raw = chunk->Data;
+                    const int stride = (id % 100 == 1) ? 1 : 2;
+                    ARRY floors;
+                    if (raw.size() < 20 || LE32(raw.data() + 4) > 64 || LE32(raw.data() + 8) > 64 ||
+                        LE32(raw.data() + 12) != uint32_t(stride) ||
+                        !DecodeARRY(file, id, floors) || floors.Width <= 0 || floors.Height <= 0) {
+                        Error = "Cannot preserve road orientation in saved floor grid " + std::to_string(id);
+                        return false;
+                    }
+                    bool changed = false;
+                    for (size_t i = 0; i < floors.Data.size(); i += stride) {
+                        const auto pattern = stride == 2 ? LE16(floors.Data.data() + i) : floors.Data[i];
+                        const auto swapped = SwapRoadPattern(pattern);
+                        if (swapped == pattern) continue;
+                        floors.Data[i] = uint8_t(swapped);
+                        changed = true;
+                    }
+                    if (changed) {
+                        const auto tag = int32_t(LE32(raw.data() + 16));
+                        file.Set("Arry", id, WriteARRYChunk(floors.Width, floors.Height, stride, floors.Data, tag));
+                    }
+                }
+            }
+            d[28] = uint8_t(CameraQuadrant);
+            d[29] = 0;
+        }
+        if (d.size() >= 30 && EditorCamera) {
+            const auto [zoom, x, y] = *EditorCamera;
+            std::vector<uint8_t> view;
+            Put32(view, uint32_t(zoom));
+            Put32(view, uint32_t(x));
+            Put32(view, uint32_t(y));
+            std::copy(view.begin(), view.end(), d.begin() + 16);
+        }
         if (d.size() >= 39) {
             auto roofs = FSO::Content::Content::Get()->WorldRoofs.get();
             std::string saved((const char*)d.data() + 38, strnlen((const char*)d.data() + 38, d.size() - 38));
@@ -1592,6 +1788,7 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         }
     }
 
+    std::optional<int16_t> savedDestinationFeatures;
     // ---------------------------------------------------------------- SIMI globals (patched in place)
     if (auto simi = file.Find("SIMI", 1)) {
         auto& d = simi->Data;
@@ -1603,6 +1800,11 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             const auto randomAt = SIMI::RandomStateOffset(version);
             if (tickAt + 6 > d.size() || randomAt + 4 > d.size())
                 throw std::runtime_error("SIMI: truncated simulation counter or random state");
+            constexpr int destinationFeaturesSlot = 37;
+            if (RecomputeDestinationFeatures && VM->TS1 &&
+                items > destinationFeaturesSlot && VM->GlobalState.size() > destinationFeaturesSlot) {
+                savedDestinationFeatures = ComputeDestinationFeatures(ents);
+            }
             // Retain edition/machine metadata and the original idle setting.
             // TS1 global 17 is the player's Pause preference, not the TSO
             // runtime-code version, and must be written with the current globals.
@@ -1611,7 +1813,8 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                 if (keepSaved.count(i)) continue;
                 size_t at = 12 + (size_t)i * 2;
                 if (at + 2 > d.size()) break;
-                int16_t v = VM->GlobalState[(size_t)i];
+                const auto v = i == destinationFeaturesSlot && savedDestinationFeatures
+                    ? *savedDestinationFeatures : VM->GlobalState[size_t(i)];
                 d[at] = (uint8_t)v; d[at + 1] = (uint8_t)((uint16_t)v >> 8);
             }
             // Keep the signed scheduler cursor and unrelated metadata intact.
@@ -1703,7 +1906,10 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
     }
 
     progress(2); // ADDED(sims) save progress
-    try { FSO::SimAntics::Engine::Utils::VMTS1InteractionCheckpoint::Capture(*VM, file, Departing, true); }
+    try {
+        using Checkpoint = FSO::SimAntics::Engine::Utils::VMTS1InteractionCheckpoint;
+        Checkpoint::Capture(*VM, file, Departing, true, Checkpoint::SaveVersion(*VM), savedDestinationFeatures);
+    }
     catch (const std::exception& e) { Error = e.what(); return false; }
     out = file.Write();
     char buf[256];

@@ -15,7 +15,7 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMSimanticsException.h"
-#include "simantics/entities/VMEntity.h"
+#include "simantics/entities/VMAvatar.h"
 #include "simantics/model/VMStackObjectVariable.h"
 
 namespace FSO { namespace SimAntics { namespace Primitives {
@@ -31,6 +31,44 @@ static inline int32_t WrapSub(int32_t a, int32_t b) { return (int32_t)((uint32_t
 static inline int32_t WrapMul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
 // C# `1 << n` on int masks the shift count to 5 bits.
 static inline int32_t Bit(int32_t n) { return (int32_t)(1u << (n & 31)); }
+
+static bool WriteTS1Motive(VMStackFrame* context, const VMExpressionOperand& operand)
+{
+    const auto scope = operand.LhsOwner;
+    if (scope != VMVariableScope::MyMotives && scope != VMVariableScope::StackObjectMotives &&
+        scope != VMVariableScope::StackObjectMotiveByTemp) return false;
+
+    using Op = VMExpressionOperator;
+    const auto op = operand.Operator;
+    if (op != Op::Assign && op != Op::PlusEquals && op != Op::MinusEquals &&
+        op != Op::MulEquals && op != Op::DivEquals) return false;
+
+    const float rhs = static_cast<float>(VMMemory::GetBigVariable(context, operand.RhsOwner, operand.RhsData));
+    auto* avatar = dynamic_cast<VMAvatar*>(scope == VMVariableScope::MyMotives
+        ? context->Caller : context->StackObject);
+    if (!avatar) throw VMSimanticsException("Motive expression destination is not an avatar.", context);
+    const auto motive = static_cast<Model::VMMotive>(scope == VMVariableScope::StackObjectMotiveByTemp
+        ? VMMemory::GetVariable(context, VMVariableScope::Temps, operand.LhsData) : operand.LhsData);
+
+    // TS1 expressions read a signed script word on the right, but update the
+    // motive's float storage directly on the left.
+    float value = rhs;
+    if (op != Op::Assign) {
+        value = avatar->GetMotiveDataFloat(motive);
+        switch (op) {
+            case Op::PlusEquals: value += rhs; break;
+            case Op::MinusEquals: value -= rhs; break;
+            case Op::MulEquals: value *= rhs; break;
+            case Op::DivEquals:
+                if (rhs == 0.f) throw VMSimanticsException("Motive expression divides by zero.", context);
+                value /= rhs;
+                break;
+            default: break;
+        }
+    }
+    avatar->SetMotiveDataFloat(motive, std::clamp(value, -100.f, 100.f));
+    return true;
+}
 
 std::string VMExpression::OperatorToString(VMExpressionOperator op)
 {
@@ -86,6 +124,8 @@ VMPrimitiveExitCode VMExpression::Execute(VMStackFrame* context, VMPrimitiveOper
     auto operand = static_cast<VMExpressionOperand*>(args);
 
     const auto op = operand->Operator;
+    if (context->VM()->TS1 && WriteTS1Motive(context, *operand))
+        return VMPrimitiveExitCode::GOTO_TRUE;
     if ((op == VMExpressionOperator::Push || op == VMExpressionOperator::Pop) && context->VM()->TS1) {
         // TS1 expression 18/19 are 16-bit OR/XOR assignments. The later
         // interpreter uses these same numbers for list push and pop.

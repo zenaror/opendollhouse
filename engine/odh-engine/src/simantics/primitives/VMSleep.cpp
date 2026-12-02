@@ -13,6 +13,7 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/VM.h"
+#include "simantics/model/VMRuntimeHeadline.h"
 
 namespace FSO { namespace SimAntics { namespace Primitives {
 
@@ -35,9 +36,23 @@ VMPrimitiveExitCode VMSleep::Execute(VMStackFrame* context, VMPrimitiveOperand* 
         if (counter < 0) counter = 0;
         if (counter == 0) return VMPrimitiveExitCode::GOTO_TRUE;
 
-        // The ordinary per-call path has the same wait duration as the
-        // original manager suspension. Do not infer the latter's object
-        // record-vector predicate from native thread/queue flags.
+        auto* caller = context->Caller;
+        // DVD44aa97: the first headline channel must be absent or expired,
+        // the definition must not be Person, and authored OD25 must be zero.
+        // Native temporary check/immediate machines cannot own a suspension:
+        // they execute above/outside the parked ordinary stack, without the
+        // manager visits that would consume their countdown.
+        const bool ordinary = caller && context->Thread == caller->Thread.get() &&
+            !context->Thread->IsCheck && !context->Thread->TS1ImmediateCallRunning();
+        if (ordinary && caller->Object && caller->Object->OBJ &&
+            caller->Object->OBJ->ObjectType != FSO::Files::Formats::IFF::Chunks::OBJDType::Person &&
+            caller->GetValue(Model::VMStackObjectVariable::LockoutCount) == 0 &&
+            (!caller->Headline || caller->Headline->Duration == 0)) {
+            // DVD451d0e: preserve the frame's original duration; the manager
+            // skips counter-1 whole visits and Sleep completes on lowword0.
+            caller->TS1SetSchedulerDelay(int16_t(counter - 1));
+            return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+        }
         --counter;
         return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
     }

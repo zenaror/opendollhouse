@@ -18,6 +18,8 @@
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
+#include "world/World.h"
+#include <optional>
 
 namespace FSO { namespace SimAntics { namespace Primitives {
 
@@ -47,8 +49,18 @@ static VMEntity* NotNull(VMEntity* e, VMStackFrame* context)
     return e;
 }
 
-static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* context,
-                                bool sameRoomOnly, bool restoreFailedPlacement, bool editableOnly = false);
+static bool FindLocationForPass(VMEntity* obj, LotTilePos origin, VMContext* context,
+                                bool sameRoomOnly, bool restoreFailedPlacement,
+                                bool editableOnly = false, bool allowIntersection = true);
+
+static bool TS1PlacementTileOccupied(const VMContext& context, const LotTilePos& pos)
+{
+    const auto level = size_t(pos.Level - 1);
+    const auto& heads = context.SpatialTileHeads;
+    if (level >= heads.size()) return false;
+    const auto index = size_t(pos.TileY()) * context.Architecture()->Width + pos.TileX();
+    return index < heads[level].size() && heads[level][index] != 0;
+}
 
 static bool FindTS1LocationAlongAxis(VMEntity* obj, VMEntity* reference, VMContext* context,
                                     int heading, const VMFindLocationForOperand& operand)
@@ -62,18 +74,15 @@ static bool FindTS1LocationAlongAxis(VMEntity* obj, VMEntity* reference, VMConte
     const int y = std::clamp(int(anchor.TileY()), 1, arch.Height - 2);
     const auto room = context->GetRoomAt(LotTilePos::FromBigTile(x, y, anchor.Level));
     const auto facing = obj->Direction();
-    const auto level = size_t(anchor.Level - 1);
-    const auto& heads = context->SpatialTileHeads;
     auto tryTile = [&](int tileX, int tileY) {
         if (tileX < 1 || tileX >= arch.Width - 1 || tileY < 1 || tileY >= arch.Height - 1) return false;
         const auto pos = LotTilePos::FromBigTile(tileX, tileY, anchor.Level);
         const auto index = size_t(tileX + tileY * arch.Width);
-        if (!operand.AllowIntersection() && level < heads.size() &&
-            index < heads[level].size() && heads[level][index] != 0) return false;
+        if (!operand.AllowIntersection() && TS1PlacementTileOccupied(*context, pos)) return false;
         if (context->GetRoomAt(pos) != room) return false;
         if ((arch.GetWall(tileX, tileY, anchor.Level).Segments &
              FSO::LotView::Model::WallSegments::AnyDiag) > 0) return false;
-        if (level == 0 && index < arch.TS1PoolTiles.size() && arch.TS1PoolTiles[index]) return false;
+        if (pos.Level == 1 && index < arch.TS1PoolTiles.size() && arch.TS1PoolTiles[index]) return false;
         if (operand.UserEditableTilesOnly() && context->IsUserOutOfBounds(pos)) return false;
         return obj->SetPosition(pos, facing, context).Status == VMPlacementError::Success;
     };
@@ -91,6 +100,52 @@ static bool FindTS1LocationAlongAxis(VMEntity* obj, VMEntity* reference, VMConte
         if (tryTile(x + dx, y + dy) || tryTile(x - dx, y - dy)) return true;
     }
     return false;
+}
+
+static std::optional<LotTilePos> TS1RandomLocationCenter(VMContext& context, LotTilePos origin) {
+    const auto& arch = *context.Architecture();
+    if (origin.Level < 1 || origin.Level > arch.Stories) return std::nullopt;
+    const auto rotation = context.World ? int(context.World->State.Rotation()) : 0;
+    // The classic camera rotates a smaller lot inside a fixed 64-tile square.
+    constexpr int worldSide = 64;
+    constexpr int extent = worldSide * 16 - 1;
+    const bool unplaced = origin == LotTilePos::OUT_OF_WORLD;
+    int x = unplaced ? -16 : origin.x;
+    int y = unplaced ? -16 : origin.y;
+    if (x == 1 && y == 1) {
+        // The sentinel selects a point across the original square grid.
+        x = int(context.NextRandom(arch.Width));
+        y = int(context.NextRandom(arch.Height));
+    } else {
+        const int width = rotation & 1 ? arch.Height : arch.Width;
+        const int height = rotation & 1 ? arch.Width : arch.Height;
+        const int left = (rotation == 1 || rotation == 2) ? worldSide - width : 0;
+        const int top = rotation >= 2 ? worldSide - height : 0;
+        const int minX = (left + 1) * 16, maxX = (left + width - 1) * 16;
+        const int minY = (top + 1) * 16, maxY = (top + height - 1) * 16;
+        // DVD 434a3c/434a41 accumulate the offsets until the center is in bounds.
+        // 434a64 reenters the draw without reloading the original position.
+        constexpr int coordinateMask = (256 * 16) - 1;
+        bool admitted = false;
+        for (int attempt = 0; attempt < 65536; ++attempt) {
+            x = (x + (int(context.NextRandom(10)) - 5) * 16 + 8) & coordinateMask;
+            y = (y + (int(context.NextRandom(10)) - 5) * 16 + 8) & coordinateMask;
+            if (x >= minX && x < maxX && y >= minY && y < maxY) {
+                admitted = true;
+                break;
+            }
+        }
+        if (!admitted) return std::nullopt;
+    }
+
+    // 00434a85 uses the display quarter even though the resulting search
+    // walks the ordinary lot axes.
+    for (int turn = 0; turn < rotation; ++turn) {
+        const int previousX = x;
+        x = y;
+        y = extent - previousX;
+    }
+    return LotTilePos(int16_t(x), int16_t(y), origin.Level);
 }
 
 VMPrimitiveExitCode VMFindLocationFor::Execute(VMStackFrame* context, VMPrimitiveOperand* args)
@@ -113,8 +168,11 @@ VMPrimitiveExitCode VMFindLocationFor::Execute(VMStackFrame* context, VMPrimitiv
                 // The original default search tries the reference room first,
                 // then repeats without the room restriction if that fails.
                 const bool editableOnly = operand->UserEditableTilesOnly();
-                const bool placed = FindLocationForPass(obj, reference, placementContext, true, true, editableOnly)
-                    || FindLocationForPass(obj, reference, placementContext, false, true, editableOnly);
+                const bool allowIntersection = operand->AllowIntersection();
+                const bool placed = FindLocationForPass(obj, reference->Position(), placementContext, true, true,
+                                                        editableOnly, allowIntersection)
+                    || FindLocationForPass(obj, reference->Position(), placementContext, false, true,
+                                           editableOnly, allowIntersection);
                 return placed ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE;
             }
             return FindLocationFor(obj, reference, placementContext)
@@ -148,13 +206,23 @@ VMPrimitiveExitCode VMFindLocationFor::Execute(VMStackFrame* context, VMPrimitiv
             else return VMPrimitiveExitCode::GOTO_FALSE;
         }
         case 5: {
-            // FIX(sims): FreeSO mode 5 "random": 100 tries on random tiles of the lot at the reference object's level.
-            // FreeSims had no mode 5, so the global 'Wander' (param 1+, e.g. the Unleashed skunk / raccoon NPCs) never
-            // found a spot and those NPCs stood still.
             auto ctx = context->VM()->Context;
             auto arch = ctx->Architecture();
-            auto ref = NotNull(refObj, context);
-            if (arch == nullptr || arch->Width < 3 || arch->Height < 3) return VMPrimitiveExitCode::GOTO_FALSE;
+            if (!arch || arch->Width < 3 || arch->Height < 3) return VMPrimitiveExitCode::GOTO_FALSE;
+            if (context->VM()->TS1) {
+                const auto origin = operand->UseLocalAsRef()
+                    ? NotNull(refObj, context)->Position() : LotTilePos(16, 16, 1);
+                for (const bool sameRoom : {true, false}) {
+                    const auto center = TS1RandomLocationCenter(*ctx, origin);
+                    if (!center) return VMPrimitiveExitCode::GOTO_FALSE;
+                    if (FindLocationForPass(obj, *center, ctx, sameRoom, true,
+                                            operand->UserEditableTilesOnly(), operand->AllowIntersection()))
+                        return VMPrimitiveExitCode::GOTO_TRUE;
+                }
+                return VMPrimitiveExitCode::GOTO_FALSE;
+            }
+            // Keep the existing non-TS1 search on random tiles.
+            const auto ref = NotNull(refObj, context);
             for (int i = 0; i < 100; i++) {
                 auto loc = LotTilePos::FromBigTile((int16_t)(ctx->NextRandom((uint64_t)arch->Width - 2) + 1),
                     (int16_t)(ctx->NextRandom((uint64_t)arch->Height - 2) + 1), ref->Position().Level);
@@ -185,11 +253,10 @@ bool VMFindLocationFor::FindLocationVector(VMEntity* obj, VMEntity* refObj, VMCo
     return false;
 }
 
-static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* context,
-                                bool sameRoomOnly, bool restoreFailedPlacement, bool editableOnly)
+static bool FindLocationForPass(VMEntity* obj, LotTilePos origin, VMContext* context,
+                                bool sameRoomOnly, bool restoreFailedPlacement, bool editableOnly, bool allowIntersection)
 {
     const auto* arch = context->Architecture();
-    auto origin = refObj->Position();
     if (restoreFailedPlacement) {
         if (arch->Width < 3 || arch->Height < 3) return false;
         const auto x = std::clamp(int(origin.TileX()), 1, arch->Width - 2);
@@ -199,7 +266,8 @@ static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* cont
     // Legacy callers never query rooms, including before architecture is loaded.
     const uint16_t referenceRoom = sameRoomOnly ? context->GetRoomAt(origin) : 0;
     auto evaluate = [&](const LotTilePos& position, DirectionT direction) {
-        // DVD 00434bee applies the lot's editable mask in both room passes.
+        // Both room passes keep the occupancy and editable-tile restrictions.
+        if (!allowIntersection && TS1PlacementTileOccupied(*context, position)) return false;
         if (editableOnly && (context->IsOutOfBounds(position) || context->IsUserOutOfBounds(position))) return false;
         if (sameRoomOnly && context->GetRoomAt(position) != referenceRoom) return false;
         // Failed search candidates must not run placement callbacks. Reuse the
@@ -234,13 +302,13 @@ static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* cont
         {
             for (int32_t j = 0; j < 4; j++)
             {
-                if (evaluate(LotTilePos(refObj->Position()), (DirectionT)(1 << (j * 2))))
+                if (evaluate(origin, (DirectionT)(1 << (j * 2))))
                     return true;
             }
         }
         else
         {
-            LotTilePos bPos = refObj->Position();
+            const auto bPos = origin;
             for (int32_t x = -i; x <= i; x++)
             {
                 for (int32_t j = 0; j < 8; j++)
@@ -267,7 +335,7 @@ static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* cont
 
 bool VMFindLocationFor::FindLocationFor(VMEntity* obj, VMEntity* refObj, VMContext* context)
 {
-    return FindLocationForPass(obj, refObj, context, false, false);
+    return FindLocationForPass(obj, refObj->Position(), context, false, false);
 }
 
 // region VMPrimitiveOperand Members

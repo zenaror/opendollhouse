@@ -11,6 +11,20 @@
 int main(){
     using namespace odh_host;
     {
+        const std::vector<PieMenuCaption> stations{{"Desligar",14},
+            {"Mudar Para Estação Clássica",14},{"Mudar Para Estação Country",14}};
+        for (const int anchor : {0,400,799}) {
+            const auto menu=layout_linux_pie_menu_branch(800,600,{anchor,260},{stations},{},0);
+            if(!menu) throw std::runtime_error("radio menu missing");
+            for(std::size_t i=0;i<stations.size();++i) {
+                const auto& box=menu->layout.items[i];
+                const auto text=measure_text_overlay(stations[i].text,14,13);
+                if(box.width<text.width+12||box.x<0||box.x+box.width>800)
+                    throw std::runtime_error("radio station name clipped");
+            }
+        }
+    }
+    {
         const std::vector<PieMenuCaption> root{{"Acenar",14},{"Flerte",14},{"Brincar",14},{"Conversar",14}};
         const std::vector<PieMenuCaption> children{{"Sobre Interesses",14},{"Fofocar",14}};
         const auto same_rect=[](const odh::PieMenuRect& a,const odh::PieMenuRect& b){

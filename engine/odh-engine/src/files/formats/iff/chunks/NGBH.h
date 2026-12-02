@@ -50,6 +50,7 @@ class NGBH : public IffChunk
 public:
     IFF_CHUNK_TYPE("NGBH")
 
+    static constexpr int TutorialGuideDismissed = 3;
     int16_t NeighborhoodData[16] = {0};
     std::unordered_map<int16_t, std::vector<InventoryItem>> InventoryByID;
 

@@ -489,7 +489,9 @@ void World2D::PreDraw(WorldState& state) {
         HaveOrigin = false;
     }
     bool redraw[3] = { redrawFloor, redrawWall, redrawStaticObjects };
-    bool compositeAll = sizeChanged || anyInvalid || redrawFloor || redrawWall || redrawStaticObjects || relight;
+    bool compositeAll = sizeChanged || anyInvalid || redrawFloor || redrawWall || redrawStaticObjects || relight
+        || ClearColor != RenderClearColor;
+    RenderClearColor = ClearColor;
     if (sizeChanged) Composite.Resize(bw, bh);
 
     // scrolling: shift the cached pixels, render only what scrolled in
@@ -974,6 +976,18 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
     using FSO::Common::TS1::VisualLighting;
     const auto& tile = state.Zoom() == WorldZoom::Near ? FloorComponent::FLOORDEST_NEAR :
         state.Zoom() == WorldZoom::Medium ? FloorComponent::FLOORDEST_MED : FloorComponent::FLOORDEST_FAR;
+    // DVD receivers use a row table in 16-bit depth space. Convert its
+    // ordinary floor offset to the camera's world-depth units. The offset
+    // keeps rasterized floor samples on the receiver side of the comparison.
+    constexpr float sqrtSix = 2.449489743f;
+    constexpr float sourceDepthRange = (255.0f * 3.0f / (2.0f * sqrtSix) + 68.0f) * 0.5f +
+        64.0f * 3.0f * sqrtSix * 0.5f;
+    constexpr float receiverMargin = 65.0f * (sourceDepthRange / 65535.0f);
+    const float rowStep = -WorldSpace::WorldUnitsPerTile * sqrtSix / (2.0f * tile.Height);
+    const auto rotation = state.Rotation();
+    const bool backX = rotation == WorldRotation::BottomLeft || rotation == WorldRotation::BottomRight;
+    const bool backY = rotation == WorldRotation::TopRight || rotation == WorldRotation::BottomRight;
+
     for (const auto& caster : Blueprint->ObjectShadows) {
         if (caster.Story != state.Level() || caster.X < 0 || caster.X + 1 >= Blueprint->Width ||
             caster.Y < 0 || caster.Y + 1 >= Blueprint->Height) continue;
@@ -986,8 +1000,8 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
             Blueprint->LightingSegments(caster.X, caster.Y, caster.Story)) - VisualLighting::FirstKey;
         if (sample < 0 || size_t(sample) >= VisualLight->Intensities.size()) continue;
         const int bias = 255 + caster.Brightness - VisualLight->Intensities[size_t(sample)];
-        const auto projected = state.WorldSpace.GetScreenFromTile(st::Vector3(caster.X, caster.Y,
-            (caster.Story - 1) * 2.95f + Blueprint->GetAltitude(caster.X, caster.Y)));
+        const float height = (caster.Story - 1) * 2.95f + Blueprint->GetAltitude(caster.X, caster.Y);
+        const auto projected = state.WorldSpace.GetScreenFromTile(st::Vector3(caster.X, caster.Y, height));
         const int left = int(projected.X + tile.X) - int(Origin.X);
         const int top = int(projected.Y + tile.Y) - int(Origin.Y);
         const int x0 = std::max(left, rect.X), y0 = std::max(top, rect.Y);
@@ -995,12 +1009,18 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
         if (x0 >= x1 || y0 >= y1) continue;
         const auto* mask = ShadowMasks->Get(RotateObjectShadowPattern(caster.Pattern, unsigned(state.Rotation())));
         if (!mask || mask->size() != size_t(tile.Width) * tile.Height) continue;
+        const auto backCorner = WorldSpace::GetWorldFromTile(
+            st::Vector3(caster.X + backX, caster.Y + backY, height));
+        const float depthStart = state.Camera()->Depth(backCorner) - receiverMargin;
         for (int y = y0; y < y1; ++y) {
+            const float receiverDepth = depthStart + (y - top + 0.5f) * rowStep;
             for (int x = x0; x < x1; ++x) {
                 const uint8_t shade = (*mask)[size_t(y - top) * tile.Width + x - left];
                 const int light = shade + bias;
                 const size_t pos = size_t(y) * Composite.Width + x;
-                if (shade == 255 || light >= 248 || !std::isfinite(Composite.Depth[pos])) continue;
+                if (shade == 255 || light >= 248) continue;
+                const float surfaceDepth = Composite.Depth[pos];
+                if (!std::isfinite(surfaceDepth) || surfaceDepth < receiverDepth) continue;
                 const uint32_t rgb = Composite.Color[pos];
                 Composite.Color[pos] = PresentVisual565(st::Color(rgb & 255, (rgb >> 8) & 255,
                     (rgb >> 16) & 255, rgb >> 24), uint8_t(std::max(0, light) >> 3)).PackedValue();

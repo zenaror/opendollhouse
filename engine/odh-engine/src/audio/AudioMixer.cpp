@@ -142,13 +142,15 @@ int AudioMixer::Play(SoundBufferPtr buf, float volume, float pan, bool loop, int
     return 0;
 }
 
-int AudioMixer::PlayStream(std::unique_ptr<AudioStream> stream, float volume, float pan, bool loop, int group) {
+int AudioMixer::PlayStream(std::unique_ptr<AudioStream> stream, float volume, float pan, bool loop, int group,
+                           GainCurve curve) {
     if (!stream) return 0;
     Guard g(*this);
     for (auto& vp : _Voices) {
         Voice* v = vp.get();
         if (v->Active) continue;
         v->Clear();
+        v->Curve = curve;
         v->Channels = stream->Channels();
         v->SrcRate = stream->Rate();
         v->Stream = std::move(stream);
@@ -224,7 +226,7 @@ bool AudioMixer::IsPlaying(int voice) const {
 void AudioMixer::SetVolumePan(int voice, float volume, float pan) {
     Guard g(*this);
     Voice* v = Find(voice);
-    if (v == nullptr) return;
+    if (v == nullptr || (v->Volume == volume && v->Pan == pan)) return;
     v->Volume = volume;
     v->Pan = pan;
     TargetGains(v);

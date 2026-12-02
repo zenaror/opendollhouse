@@ -27,6 +27,9 @@ struct VMTS1AnimationControllerState {
     float MotionEndX = 0, MotionEndY = 0, MotionEndHeading = 0;
     float MotionSavedX = 0, MotionSavedY = 0, MotionSavedHeading = 0;
     std::vector<int32_t> Events;
+    // Classic import reconstructed the active Animate pose's pending callbacks.
+    // Older native adapters may carry an unrelated shared event bank.
+    bool ClassicPoseEventsPending = false;
     int32_t CarrySuppressed = 0;
     int32_t CarryKind = 0;
     int32_t CarryCachedIndex = -1;

@@ -106,7 +106,8 @@ OriginalSettingsView::OriginalSettingsView(const std::filesystem::path& game,std
         for(std::size_t i=0;i<strings_.size();++i)strings_[i]=strings.get(145,i,language,"");
     }
 }
-OriginalSettingsLayout OriginalSettingsView::layout(std::uint32_t width,std::uint32_t height,OriginalSettingsPage page)const{
+OriginalSettingsLayout OriginalSettingsView::layout(std::uint32_t width,std::uint32_t height,OriginalSettingsPage page,
+        bool show_free_will)const{
     OriginalGraphicsMetrics metrics;
     if(page==OriginalSettingsPage::graphics){
         const auto scale=original_control_panel_layout(width,height).scale;
@@ -128,6 +129,14 @@ OriginalSettingsLayout OriginalSettingsView::layout(std::uint32_t width,std::uin
     if(!show_anti_alias_ && page==OriginalSettingsPage::graphics){
         out.controls.erase(std::remove_if(out.controls.begin(),out.controls.end(),[](const auto& c){return c.id==OriginalSettingId::anti_alias;}),out.controls.end());
         out.labels.erase(std::remove_if(out.labels.begin(),out.labels.end(),[](const auto& l){return l.string_index==14;}),out.labels.end());
+    }
+    if (!show_free_will && page==OriginalSettingsPage::play) {
+        out.controls.erase(std::remove_if(out.controls.begin(),out.controls.end(),[](const auto& c){
+            return c.id==OriginalSettingId::free_will;
+        }),out.controls.end());
+        out.labels.erase(std::remove_if(out.labels.begin(),out.labels.end(),[](const auto& l){
+            return l.string_index==59;
+        }),out.labels.end());
     }
     if(page==OriginalSettingsPage::play && show_tutorial_reset_){
         const auto scaled=[&](int n){return int(std::lround(n*out.scale));};
@@ -165,7 +174,7 @@ std::optional<OriginalSettingsEvent> OriginalSettingsView::activate(const Origin
 void OriginalSettingsView::draw(odh::RasterFrame& frame,OriginalSettingsPage page,const OriginalSettingsState& state,
         const OriginalSettingsCapabilities& capabilities,std::optional<std::array<int,2>> pointer,
         std::optional<std::size_t> pressed)const{
-    const auto layout=this->layout(frame.width,frame.height,page);
+    const auto layout=this->layout(frame.width,frame.height,page,state.values[index(OriginalSettingId::free_will)].has_value());
     const auto hovered=pointer?hit(layout,(*pointer)[0],(*pointer)[1],state,capabilities):std::nullopt;
     for(std::size_t i=0;i<layout.controls.size();++i){
         const auto& control=layout.controls[i];const auto available=enabled(control,state,capabilities);

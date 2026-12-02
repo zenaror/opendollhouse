@@ -39,6 +39,8 @@
 #include "files/formats/iff/chunks/OBJM.h"
 #include "files/formats/iff/chunks/ODHI.h"
 #include "files/formats/iff/chunks/ODMP.h"
+#include "files/formats/iff/chunks/ODSE.h"
+#include "files/formats/iff/chunks/ODPO.h"
 #include "files/formats/iff/chunks/ODHN.h"
 #include "files/formats/iff/chunks/WALm.h"
 #include "files/formats/iff/chunks/FAMI.h"
@@ -88,6 +90,8 @@ const std::unordered_map<std::string, IffFile::ChunkFactory>& IffFile::CHUNK_TYP
         {"ObjM", &MakeChunk<OBJM>},
         {"ODHI", &MakeChunk<ODHI>},
         {"ODMP", &MakeChunk<ODMP>},
+        {"ODSE", &MakeChunk<ODSE>},
+        {"ODPO", &MakeChunk<ODPO>},
         {"ODHN", &MakeChunk<ODHN>},
         {"WALm", &MakeChunk<WALm>},
         {"FLRm", &MakeChunk<FLRm>},

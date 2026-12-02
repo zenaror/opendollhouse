@@ -167,6 +167,16 @@ const Canvas* UIGraphics::Image(const std::string& path) {
     return res;
 }
 
+const Canvas* UIGraphics::CareerPopupIcon(unsigned row) {
+    constexpr unsigned rows = 22;
+    if (row >= rows) return nullptr;
+    const std::string path = "CPanel/Backgrounds/JobIconMultiPopup.bmp";
+    const auto* strip = Image(path);
+    if (!strip || strip->Height < int(rows) || strip->Height % rows != 0) return nullptr;
+    const int height = strip->Height / rows;
+    return Scaled(path, Rect(0, int(row) * height, strip->Width, height), strip->Width, height);
+}
+
 const Canvas* UIGraphics::Scaled(const std::string& path, const Rect& src, int w, int h) {
     char buf[96];
     snprintf(buf, sizeof buf, "|%d,%d,%d,%d>%dx%d", src.X, src.Y, src.W, src.H, w, h);

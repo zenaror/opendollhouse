@@ -24,7 +24,7 @@ enum Button : uint32_t {
 enum class DesktopCommand : uint8_t {
     None, Live, Buy, Build, Pause, SpeedNormal, SpeedFast, SpeedUltra,
     ZoomIn, ZoomOut, WallsUp, WallsDown, NextSim, CenterSim,
-    CatalogPrevious, CatalogNext
+    CatalogPrevious, CatalogNext, Options
 };
 
 struct AppInput {
@@ -47,6 +47,7 @@ struct AppInput {
     std::string TextUTF8;
     bool TextBackspace = false, TextDelete = false, TextHome = false, TextEnd = false;
     bool TextLeft = false, TextRight = false, TextAccept = false, TextCancel = false;
+    bool DesktopEscape = false; // physical keyboard edge, independent of controller Cancel
     bool DesktopDelete = false, DesktopRotateLeft = false, DesktopRotateRight = false;
     bool DesktopCtrl = false, DesktopShift = false;
     uint32_t Held = 0;      // buttons currently down

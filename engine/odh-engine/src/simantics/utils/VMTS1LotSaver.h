@@ -32,6 +32,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 #include "simantics/_files_contract.h"
@@ -53,6 +54,11 @@ public:
     int16_t HouseNumber = 0;
     // A committed lot switch is a source-lot checkpoint, not an ordinary resume.
     bool Departing = false;
+    // A live lot supplies its current quadrant. Headless edits keep the
+    // existing camera and the matching road encoding.
+    int CameraQuadrant = -1;
+    struct EditorCameraView { int32_t Zoom, ScrollX, ScrollY; };
+    std::optional<EditorCameraView> EditorCamera;
 
     /// Compatibility reader for callers displaying an existing authored image.
     /// Fresh scene-picture generation does not use these dimensions or anchors.
@@ -90,6 +96,7 @@ public:
     /// Recalculate residential property values from the saved lot and live
     /// objects. Use session spending only when the appraisal is unavailable.
     bool ReappraiseProperty = false;
+    bool RecomputeDestinationFeatures = false;
     // Demolition and eviction can explicitly replace one or both totals.
     int32_t ArchitectureDelta = 0, ObjectsDelta = 0;
     int32_t SetArchitectureValue = -1, SetObjectsValue = -1;

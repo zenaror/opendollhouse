@@ -51,6 +51,21 @@ int main(){
         family.display_name="Residents";map.effective_families.push_back(family);view.hover_cache.clear();body_height=110;render();
         require(painted[1].style.width==178&&painted[1].style.height==68,
             "occupied families must retain the existing portrait-bubble text viewport");
+        map.tutorial_houses = {68};
+        view.pointer.reset();
+        view.show_tutorial_guide = true;
+        const auto guide_pixel = std::size_t(272) * 800 + 320;
+        const auto guide = render();
+        require(guide.pixels[guide_pixel][0] > 200 && guide.pixels[guide_pixel][1] < 80,
+                "tutorial lot needs a visible guide before hovering");
+        view.show_tutorial_guide = false;
+        require(render().pixels[guide_pixel] == map.frame.pixels[guide_pixel],
+                "dismissed guide must leave the map pixel alone");
+        view.show_tutorial_guide = true;
+        map.markers[0].file_exists = false;
+        require(render().pixels[guide_pixel] == map.frame.pixels[guide_pixel],
+                "guide must not point to a missing lot");
+        view.pointer = std::array<std::int32_t,2>{320,300};
         map.markers[0].file_exists=false;view.hover_cache.clear();const auto before=reads;render();
         require(reads==before,"missing lot must not request rollover metadata");
         set_text_overlay_backend(previous);std::cout<<"vacant/occupied neighborhood hover contract passed\n";return 0;

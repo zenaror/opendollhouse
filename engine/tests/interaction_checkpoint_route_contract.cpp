@@ -29,7 +29,9 @@
 #include "simantics/engine/VMThread.h"
 #undef private
 #include "../odh-engine/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
+#include "simantics/engine/VMMemory.h"
 #include "simantics/primitives/VMExpression.h"
+#include "simantics/primitives/VMGotoRelativePosition.h"
 #include "simantics/primitives/VMDialogPrivateStrings.h"
 #include "simantics/model/VMDialogInfo.h"
 #include "simantics/utils/VMTS1FamilyLoader.h"
@@ -43,6 +45,189 @@ static void check(bool ok,const char* name){if(!ok)throw std::runtime_error(name
 template<class F> static void rejects(F f,const char* name){bool rejected=false;try{f();}catch(const std::runtime_error&){rejected=true;}check(rejected,name);}
 
 static OBJTEntry classicType(uint32_t guid,uint16_t type);
+
+static void passageAnimationLookupContract() {
+    VMContext context(nullptr);
+    VM machine(&context, nullptr);
+    machine.TS1 = true;
+    IffFile iff;
+    FSO::Content::GameObjectResource resource(&iff, nullptr, nullptr, "passage", true);
+    OBJD definition;
+    FSO::Content::GameObject object;
+    object.OBJ = &definition;
+    object.Resource = &resource;
+    VMGameObject requester(&object, nullptr), blocker(&object, nullptr);
+    VMThread thread(&context, &requester, 4);
+    VMRoutingFrame route;
+    route.Caller = &requester;
+    route.Thread = &thread;
+
+    BHAV unrelatedAsk, unrelatedWait;
+    unrelatedAsk.ChunkID = 8302;
+    unrelatedWait.ChunkID = 8276;
+    resource.TreeByName.try_emplace("Interaction - Trick - Play Dead TEST", &unrelatedAsk);
+    resource.TreeByName.try_emplace("Interaction - Pet", &unrelatedWait);
+    requester.GenerateTreeByName(&context);
+    check(!route.PushTS1PassageAction(VMRoutingFrame::TS1PassageAskAnimation, &blocker) &&
+          !route.PushTS1PassageAction("route waiting animation", &requester) && thread.Stack.empty(),
+          "missing named route animations do not dispatch unrelated scripts with the same IDs");
+
+    BHAV ask, wait;
+    ask.ChunkID = 8501;
+    wait.ChunkID = 8502;
+    ask.Instructions.resize(1);
+    wait.Instructions.resize(1);
+    resource.TreeByName.try_emplace(VMRoutingFrame::TS1PassageAskAnimation, &ask);
+    resource.TreeByName.try_emplace("route waiting animation", &wait);
+    check(route.PushTS1PassageAction(VMRoutingFrame::TS1PassageAskAnimation, &blocker) &&
+          thread.Stack.back()->Routine->Chunk == &ask && thread.Stack.back()->StackObject == &blocker &&
+          thread.Stack.back()->CodeOwner == &object,
+          "the route asks through the requester's named animation with the blocker as target");
+    check(route.PushTS1PassageAction("route waiting animation", &requester) &&
+          thread.Stack.back()->Routine->Chunk == &wait && thread.Stack.back()->StackObject == &requester,
+          "the route waits through the requester's named animation even when its ID differs");
+}
+
+static void moveAsideContinuationContract() {
+ using FSO::SimAntics::Engine::Scopes::VMSlotScope;
+ VMContext ctx(nullptr);VM vm(&ctx,nullptr);vm.TS1=true;
+ IffFile iff;FSO::Content::GameObjectResource resource(&iff,nullptr,nullptr,"move-aside",true);
+ OBJD definition;definition.GUID=0x7c4;
+ FSO::Content::GameObject object;object.OBJ=&definition;object.GUID=definition.GUID;object.Resource=&resource;
+ VMGameObject destination(&object,nullptr),other(&object,nullptr);
+ vm.AddEntity(&destination);vm.AddEntity(&other);
+ destination.Thread=std::make_unique<VMThread>(&ctx,&destination,16);
+ SLOT authored;authored.Slots[3].resize(1);destination.Slots=other.Slots=&authored;
+ const auto setSlot=[&](bool wider){destination.TS1MoveAsideSlot=std::make_unique<SLOTItem>(TS1MoveAsideSlot(5,wider));};
+ const int heading=TS1MoveAsideHeading({{381,492},{376,498},{376,515},{392,520}},
+                                      {381,498},{378,495,384,501});
+ check(heading==5,"the captured passage through the blocker yields southwest");
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==24,"ordinary lot saves retain the compatible version");
+ setSlot(false);
+ const auto* slot=destination.TS1MoveAsideSlot.get();
+ check(slot->Resolution==8 && slot->OptimalProximity==16 && uint32_t(slot->Rsflags)==0x2188,
+       "the initial move-aside descriptor has the two lateral sectors and eight-unit resolution");
+ VMStackFrame frame;frame.Thread=destination.Thread.get();frame.StackObject=&destination;
+ check(VMMemory::GetSlot(&frame,VMSlotScope::Literal,0)==slot,"literal 0 resolves the destination instance slot");
+ frame.StackObject=&other;
+ check(VMMemory::GetSlot(&frame,VMSlotScope::Literal,0)==&authored.Slots[3][0],"other instances keep the shared authored slot");
+ setSlot(true);
+ check(destination.TS1MoveAsideSlot->OptimalProximity==80 && uint32_t(destination.TS1MoveAsideSlot->Rsflags)==0x21a8,
+       "the alternative adds the forward sector and changes the preferred distance");
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==25,"a temporary destination selects the new continuation version");
+ const auto write=[&](uint32_t version){
+  st::Writer out(st::Endian::Little);Archive archive(out);InteractionCheckpointCodec codec(vm,archive,version);
+  Record record;record.entity=&destination;codec.record(record);return out.ToArray();
+ };
+ rejects([&]{write(24);},"explicit v24 capture rejects dropping a pending destination slot");
+ const auto bytes=write(25);
+ destination.TS1MoveAsideSlot.reset();
+ const auto read=[&](const std::vector<uint8_t>& data,uint32_t version=25){
+  st::Reader in(data);Archive archive(in);InteractionCheckpointCodec codec(vm,archive,version);
+  Record staged;codec.record(staged);return staged;
+ };
+ auto staged=read(bytes);
+ check(staged.moveAsideSlot && uint32_t(staged.moveAsideSlot->Rsflags)==0x21a8 &&
+       staged.moveAsideSlot->Resolution==8 && !destination.TS1MoveAsideSlot,
+       "the pending instance descriptor survives codec restore without changing shared state");
+ auto malformed=bytes;malformed.back()=17;
+ rejects([&]{read(malformed);},"out-of-range move-aside descriptor is rejected during preflight");
+ destination.TS1MoveAsideSlot=std::make_unique<SLOTItem>(TS1SnapMoveAsideSlot());
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==27,
+       "a blocked Snap saves the cardinal descriptor with compatible version selection");
+ rejects([&]{write(26);},"an older save version cannot omit the cardinal descriptor");
+ const auto cardinal=write(27);
+ destination.TS1MoveAsideSlot.reset();
+ auto restoredSnap=read(cardinal,27);
+ check(restoredSnap.moveAsideSlot && uint32_t(restoredSnap.moveAsideSlot->Rsflags)==0x2155 &&
+       restoredSnap.moveAsideSlot->Resolution==16 && restoredSnap.moveAsideSlot->MinProximity==16 &&
+       restoredSnap.moveAsideSlot->MaxProximity==80 && restoredSnap.moveAsideSlot->OptimalProximity==16,
+       "the cardinal descriptor retains the original four directions, spacing and distances");
+ destination.TS1MoveAsideSlot=std::move(staged.moveAsideSlot);
+
+ VMRoutine routine;routine.Instructions.resize(1);routine.Instructions[0].Opcode=45;
+ auto owner=std::make_shared<VMStackFrame>();auto route=std::make_shared<VMRoutingFrame>();
+ owner->Routine=route->Routine=&routine;
+ owner->Thread=route->Thread=destination.Thread.get();owner->StackObject=route->StackObject=&destination;
+ owner->Caller=route->Caller=&other;owner->Callee=route->Callee=&destination;
+ route->Target=&destination;route->OwnedSlot=std::make_unique<SLOTItem>(*destination.TS1MoveAsideSlot.get());
+ route->Slot=route->OwnedSlot.get();
+ destination.Thread->Stack={owner,route};
+ check(BuildTS1RouteSavePlan(*destination.Thread,true).LeafProjected,
+       "the original-compatible record still projects an ordinary route leaf");
+ const auto native=BuildTS1RouteSavePlan(*destination.Thread,true,true,true);
+ check(!native.LeafProjected && native.NativeFrames.back()==route && !route->TS1MotionToken,
+       "the native record preserves the actionable destination route before motion starts");
+ destination.TS1MoveAsideSlot.reset();
+ route->TS1MoveAsideWaiting=true;route->State=VMRoutingFrameState::WALKING;route->WaitTime=59;
+ route->Slot=nullptr;route->OwnedSlot.reset();route->Target=&other;
+ route->CurRoute=std::make_shared<VMFindLocationResult>();
+ route->WalkTo=std::make_shared<std::list<st::Point>>();
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==25 &&
+       !BuildTS1RouteSavePlan(*destination.Thread,true,true,true).LeafProjected,
+       "the requester keeps its waiting route even if the temporary marker has expired");
+ rejects([&]{write(24);},"explicit v24 capture rejects projecting away the requester's wait");
+ st::Writer routeBytes(st::Endian::Little);Archive routeOut(routeBytes);
+ InteractionCheckpointCodec encoder(vm,routeOut,25);encoder.route(*route,nullptr);
+ const auto waiting=routeBytes.ToArray();st::Reader routeInput(waiting);Archive routeIn(routeInput);
+ InteractionCheckpointCodec decoder(vm,routeIn,25);VMRoutingFrame restored;decoder.route(restored,nullptr);
+ check(restored.TS1MoveAsideWaiting && restored.WaitTime==59 && restored.Target==&other && !routeInput.has_more(),
+       "the requester's target and remaining wait survive the new save format");
+ route->TS1MoveAsideWaiting=false;
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==24,"the compatibility version returns when the request is done");
+ VMAvatar blocker(&object);vm.AddEntity(&blocker);setSlot(false);
+ blocker.Thread=std::make_unique<VMThread>(&ctx,&blocker,0);
+ auto request=std::make_shared<VMQueuedAction>();
+ request->Callee=&destination;request->InteractionNumber=3;request->UID=73;request->Mode=VMQueueMode::Normal;
+ blocker.Thread->Queue.push_back(request);
+ const FSO::LotView::Model::LotTilePos origin(40,40,1);
+ route->WaitTime=0;
+ route->PassageWait=VMRoutingFrame::TS1PassageWait{&blocker,&destination,0,73,origin};
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==26 &&
+       !BuildTS1RouteSavePlan(*destination.Thread,true,true,true).LeafProjected,
+       "a linked passage request retains the waiting frame and selects version26");
+ rejects([&]{write(25);},"explicit v25 cannot discard the requester's linked route");
+ st::Writer linkedBytes(st::Endian::Little);Archive linkedOut(linkedBytes);
+ InteractionCheckpointCodec linkedWriter(vm,linkedOut,26);linkedWriter.route(*route,nullptr);
+ const auto linked=linkedBytes.ToArray();st::Reader linkedInput(linked);Archive linkedIn(linkedInput);
+ InteractionCheckpointCodec linkedReader(vm,linkedIn,26);VMRoutingFrame linkedRoute;linkedReader.route(linkedRoute,nullptr);
+ check(linkedRoute.PassageWait && linkedRoute.PassageWait->Blocker==&blocker &&
+       linkedRoute.PassageWait->Destination==&destination && linkedRoute.PassageWait->ActionUID==73 &&
+       linkedRoute.PassageWait->Position==origin && !linkedInput.has_more(),
+       "a waiting request binds the saved blocker, destination and action identity");
+ route->State=VMRoutingFrameState::INITIAL;
+ route->WalkTo.reset();
+ st::Writer initialBytes(st::Endian::Little);Archive initialOut(initialBytes);
+ InteractionCheckpointCodec initialWriter(vm,initialOut,26);initialWriter.route(*route,nullptr);
+ const auto initial=initialBytes.ToArray();st::Reader initialInput(initial);Archive initialIn(initialInput);
+ VMRoutingFrame initialRoute;InteractionCheckpointCodec initialReader(vm,initialIn,26);
+ initialReader.route(initialRoute,nullptr);
+ check(initialRoute.State==VMRoutingFrameState::INITIAL && !initialRoute.WalkTo &&
+       initialRoute.PassageWait && initialRoute.PassageWait->Blocker==&blocker &&
+       initialRoute.PassageWait->ActionUID==73 && !initialInput.has_more(),
+       "an initial request for passage survives without a path or any committed steps");
+ std::map<int16_t, Record> stagedRecords;
+ for (auto* entity : std::array<VMEntity*,2>{&blocker,&destination})
+     stagedRecords[entity->ObjectID].preparedThread=std::make_unique<VMThread>(&ctx,entity,0);
+ auto& stagedBlocker=stagedRecords.at(blocker.ObjectID);
+ auto& stagedDestination=stagedRecords.at(destination.ObjectID);
+ stagedDestination.preparedThread->Stack.push_back(route);
+ stagedDestination.moveAsideSlot=std::make_unique<SLOTItem>(*destination.TS1MoveAsideSlot);
+ rejects([&]{linkedReader.validatePassageRequests(stagedRecords);},
+         "a live blocker queue cannot replace the missing saved request");
+ stagedBlocker.preparedThread->Queue.push_back(request);
+ linkedReader.validatePassageRequests(stagedRecords);
+ stagedDestination.moveAsideSlot.reset();
+ rejects([&]{linkedReader.validatePassageRequests(stagedRecords);},
+         "restoring a linked passage requires the saved destination slot");
+ linkedRoute.FinishTS1PassageRequest(&blocker,&destination,74,true);
+ check(linkedRoute.PassageWait->Destination==&destination,"an unrelated action result cannot wake the requester");
+ linkedRoute.FinishTS1PassageRequest(&blocker,&destination,73,true);
+ check(linkedRoute.PassageWait && !linkedRoute.PassageWait->Destination && !linkedRoute.PassageWait->Blocker,
+       "the matching result leaves an exact pending replan until the requester runs");
+ destination.Thread->Stack.clear();
+ vm.Entities.clear();vm.ObjectsById.clear();
+}
 
 // Exercise the production record reader, not a stand-alone vector padder.
 static void legacyPhysicalSlotPrefixContract() {
@@ -383,20 +568,38 @@ static void classicContract() {
  check(actor.Thread->Stack.size()==1&&actor.Thread->Stack[0]->InstructionPointer==0&&actor.Thread->TempRegisters[3]==66,"real Retry consumer returns to saved movement primitive and preserves registers");
  snapshot.ObjectData[10].Instance->Stack.clear();personInst.Stack.clear();person.ObjectUses.clear();restore();
  check(furniture.Thread->Stack.empty()&&actor.Thread->Stack.empty()&&actor.Thread->ActiveQueueBlock==-1,"genuinely empty classic stacks remain valid without authored Reset or fabricated actions");
- FSO::Vitaboy::Animation anim;anim.Name="fixture";anim.Motions.resize(1);anim.Motions[0].FrameCount=30;
+ FSO::Vitaboy::Animation anim;anim.Name="fixture";anim.Duration=1000;anim.Motions.resize(1);anim.Motions[0].FrameCount=30;
  FSO::Vitaboy::TimePropertyList properties;
  for(int time:{0,250,750}){FSO::Vitaboy::TimePropertyListItem item;item.ID=time;properties.Items.push_back(item);}anim.Motions[0].TimeProperties.push_back(properties);
- auto state=ClassicAnimation(&anim,"fixture;1;1000;500;1000;0;1;1",2);
- check(state->CurrentFrame==15&&state->EventsRun==2&&state->EventQueue.empty()&&state->TimePropertyLists.size()==1&&state->TimePropertyLists[0].ID==750,"classic animation resumes frame and consumed-event count without replaying elapsed properties");
+ auto state=ClassicAnimation(&anim,"fixture;1;1000;500;1000;0;1;1",2,10000);
+ check(state->TS1ScriptInterruptible==-1,"a classic clip starts with the original loader's interrupt permission");
+ check(state->TS1Clock&&state->TS1Timestamp==10000&&state->TS1Phase==.5f&&state->CurrentFrame==15&&
+       state->EventsRun==2&&state->EventQueue.empty()&&state->TimePropertyLists.size()==3&&state->TS1EventCursor==2,
+       "classic animation resumes phase and consumed-event count without replaying elapsed properties");
+ state->AdvanceTS1Clock(10000);
+ check(state->CurrentFrame==15,"restored animation does not advance at its load timestamp");
+ state->AdvanceTS1Clock(10450);
+ check(!state->EndReached&&std::abs(state->TS1Phase-.95f)<.0001f,"classic animation advances by duration after reopening");
+ state->AdvanceTS1Clock(10550);
+ check(state->EndReached&&state->TS1Phase==1.f,"classic animation completes at its duration boundary");
  FSO::Vitaboy::TimePropertyListItem quantized;quantized.ID=500;
  FSO::Vitaboy::PropertyListItem xevt;xevt.KeyPairs.push_back({"xevt","0"});quantized.Properties.Items.push_back(xevt);
  anim.Motions[0].TimeProperties[0].Items={quantized};
- auto consumed=ClassicAnimation(&anim,"fixture;1;1000;500;1000;0;1;1",1);
- check(consumed->TimePropertyLists.empty()&&consumed->EventsRun==1,"classic consumed xevt beyond rounded frame boundary cannot replay its side effect");
+ auto consumed=ClassicAnimation(&anim,"fixture;1;1000;499;1000;0;1;1",1,10000);
+ check(consumed->TimePropertyLists.size()==1&&consumed->TS1EventCursor==1&&consumed->EventsRun==1,
+       "classic consumed xevt beyond rounded phase boundary cannot replay its side effect");
  anim.Motions[0].TimeProperties[0]=properties;
- auto backwards=ClassicAnimation(&anim,"fixture;1;-1000;500;1000;0;1;1",1);
- check(backwards->PlayingBackwards&&backwards->TimePropertyLists.size()==2&&backwards->TimePropertyLists.back().ID==250,"classic backwards animation retains only not-yet-crossed properties");
- rejects([&]{ClassicAnimation(&anim,"fixture;1;1000;bad;1000;0;1;1",0);},"malformed classic animation numeric state is rejected");
+ auto backwards=ClassicAnimation(&anim,"fixture;1;-1000;500;1000;0;1;1",1,10000);
+ check(backwards->PlayingBackwards&&backwards->TimePropertyLists.size()==3&&backwards->TS1EventCursor==1,
+       "classic backwards animation resumes at the next uncrossed property");
+ auto stopped=ClassicAnimation(&anim,"fixture;1;0;499;1000;0;1;1",0,10000);
+ check(stopped->EndReached&&stopped->Speed==0.f,"zero-rate classic foreground completes its script wait");
+ auto posture=ClassicAnimation(&anim,"fixture;-10;1000;907;1000;1;1;1",0,10000);
+ check(posture->Loop&&posture->TS1CompositionPriority==-10&&std::abs(posture->TS1Phase-.907f)<.0001f,
+       "classic posture retains its own progress, priority and loop");
+ check(posture->AdvanceTS1Clock(10100)&&std::abs(posture->TS1Phase-.007f)<.0001f,
+       "restored posture loops from saved progress instead of starting again");
+ rejects([&]{ClassicAnimation(&anim,"fixture;1;1000;bad;1000;0;1;1",0,10000);},"malformed classic animation numeric state is rejected");
  // Exercise the family activation consumer too: a resident's saved OOW pose
  // is authored state, while only newly created arrivals need placement.
  auto content=FSO::Content::Content::Get();auto previous=std::move(content->Neighborhood);
@@ -794,7 +997,45 @@ int main(){try{
  avatarThread.TS1RouteDefaultsCount = 0;
  consumeHeldRoute(VMPrimitiveExitCode::RETURN_FALSE);
  check(standing.GetPersonData(PersonData::RoutingComplete)==1,"last failed route publishes the completion signal");
+ // A fresh rejected nearby route takes its authored branch immediately.
+ // Keep the yield for exact-position and common-successor retry loops.
+ const auto rejectRelativeRoute = [&](Primitives::VMGotoRelativeLocation location,
+                                      uint8_t trueBranch, bool expectsYield) {
+  Primitives::VMGotoRelativePositionOperand operand;
+  operand.Location = location;
+  operand.Direction = Primitives::VMGotoRelativeDirection::Facing;
+  operand.NoFailureTrees(true);
+  auto routeFrame = std::make_shared<VMRoutingFrame>();
+  routeFrame->Caller = &standing;
+  routeFrame->Thread = &avatarThread;
+  routeFrame->OwnedSlot = std::make_unique<SLOTItem>(Primitives::VMGotoRelativePosition::CreateSlot(operand));
+  routeFrame->Slot = routeFrame->OwnedSlot.get();
+  routeFrame->State = VMRoutingFrameState::FAILED;
+  routeFrame->PushTick = context.Clock->Ticks;
+  auto caller = std::make_shared<VMStackFrame>();
+  caller->Caller = caller->Callee = &standing;
+  caller->Thread = &avatarThread;
+  mainRoutine.Instructions[0].TruePointer = trueBranch;
+  caller->Routine = &mainRoutine;
+  avatarThread.Stack = {caller, routeFrame};
+  avatarThread.NextInstruction();
+  if (expectsYield) {
+   check(avatarThread.Stack.size() == 2 && caller->InstructionPointer == 0 &&
+         routeFrame->HeldResult == int(VMPrimitiveExitCode::RETURN_FALSE),
+         "legacy retry route retains the initial yield");
+   avatarThread.NextInstruction();
+  }
+  check(avatarThread.Stack.size() == 1 && caller->InstructionPointer == 2 &&
+        avatarThread.LastStackExitCode == VMPrimitiveExitCode::RETURN_FALSE,
+        "relative-position rejection takes the authored false branch");
+ };
+
+ rejectRelativeRoute(Primitives::VMGotoRelativeLocation::AnywhereNear, 1, false);
+ rejectRelativeRoute(Primitives::VMGotoRelativeLocation::AnywhereNear, 2, true);
+ rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 1, true);
  portalPreviewContract();
+ passageAnimationLookupContract();
+ moveAsideContinuationContract();
  legacyPhysicalSlotPrefixContract();
  reachContinuationPolicyContract();
  sourceAnimationPersistenceContract();

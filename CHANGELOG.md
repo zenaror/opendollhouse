@@ -7,6 +7,32 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- Changing a lot between residential and community clears its name and
+  description in the active language and preserves the other translations.
+- Sims round their positions as the original does when following a route,
+  avoiding some unnecessary detours after walking through a door.
+- Reopening a lot restores its saved camera angle. Sims that turn to face
+  the camera use that angle from the moment the lot loads.
+- Portable Play Options show Auto Snapshot and Live PIP as unavailable until
+  those features are implemented.
+- Scripts find people in the game's registration order, including after
+  loading a saved lot. This affects who the Tragic Clown approaches.
+- Neighborhood walk-by visits start on schedule even during busy simulation steps.
+- Sims recalculate their approach after getting out of a chair, avoiding an
+  extra turn before they start walking.
+- Sims keep walking through doorways after loading an original save.
+- Sims finish their shift when the carpool drives away, including affected saves
+  made while a Sim was still at work.
+- Newspaper job offers show the icon for the advertised career.
+- The desktop neighborhood card shows the address of an unnamed community lot once.
+- Animations resumed from original PC saves use the clip's duration.
+- Sims check whether a bed or seat is occupied before getting into position.
+- A Sim blocked while getting out of bed can ask the other Sim to move aside.
+- When a Sim blocks a walkway, the request to move aside can suggest a direction
+  based on the route. The waiting Sim can turn toward the other Sim and resume
+  walking when the passage clears. Saves retain the request and both Sims' actions.
+- Sims can reach the public phone from inside the Studio Town venue when the route passes through several rooms.
+- Radios and other lot sounds follow the original game's zoom, floor and stereo balance.
 - Sims keep their final pose between idle animations, avoiding a visible flicker.
 - The phone contact list hides Sims from the caller's own household and
   lists neighbors according to the original game's household rules.
@@ -109,6 +135,42 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Objects that require an empty square check it before creation. A failed
+  placement no longer runs the new object's scripts.
+- Sims check their pending actions after passing through doors and turn
+  before walking when the route requires it.
+- In PC Buy and Build modes, picking up a sellable object shows its name and
+  resale value. Clicking the panel sells the object and supports Undo.
+- Repeated F5 and clicks on the active Options button keep the PC panel
+  open. Escape leaves the options visible.
+- The game recovers saved preferences after an interruption during writing.
+- The Magic Town portal starts a new visit when the player chooses the
+  current lot. Reopening the game can resume this trip after departure.
+
+- Empty residential and public lots open for editing at 10:00 while
+  keeping the date and seconds from the save.
+- On PC, Escape leaves the Vacation Island map open during a trip. Closing
+  the game window shows the quit confirmation over the map.
+- Unedited older lots can return to the neighborhood without a save prompt.
+  Empty names and descriptions are accepted when saving a lot.
+- Vacant and public PC lot editors briefly show Paused when switching between
+  Buy and Build, and keep the label in Options.
+- Sims and animals use the original compass direction when finishing a walk.
+- Wandering animals take the current camera angle into account when choosing
+  where to go, as in the original game.
+- Demolishing or rezoning a lot preserves its ponds and the objects
+  marked to stay, including original landscaping and utilities.
+- The bulldozer can clear a shipped community lot with outdated visitor
+  records and reopen it for editing.
+- When a Sim cannot move near someone and the interaction has its own
+  fallback, that fallback starts without an extra simulation step.
+- In an affected Newbie household, the first toothbrushing action ends after
+  one cycle and can resume partway through that cycle after loading.
+- On Linux, the language picker opens again when the primary neighborhood save is missing.
+- The desktop language picker shows its instructions in Brazilian Portuguese
+  when Portuguese is selected. The phone contact picker, moving prompts,
+  neighborhood creation prompt and roof choices also use Portuguese.
+- Clicking a Sim or object with no actions uses the original localized Live Mode tooltip.
 - Imported families can save at home after returning from vacation.
 - Older vacation saves no longer replay a stalled controller that the lot
   already scheduled for removal.

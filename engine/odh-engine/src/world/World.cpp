@@ -164,8 +164,8 @@ void World::PreDraw() {
     auto tile = State.CenterTile();
     tile = st::Vector2(std::min(boundfactor + off, std::max(off - boundfactor, tile.X)), std::min(boundfactor + off, std::max(off - boundfactor, tile.Y)));
     // TS1(sims): FreeSims' bounds (up to 1.2 lot widths past the edge at near zoom) suit TSO, where the
-    // neighbouring terrain surrounds the lot. A TS1 lot ends in black (the road and sidewalk are floor tiles inside the
-    // lot, see shots/details/lot07_far.png), so the view centre stays a few tiles inside the lot: the street along the
+    // neighbouring terrain surrounds the lot. A TS1 lot ends at its backdrop (the road and sidewalk are floor tiles inside the
+    // lot), so the view centre stays a few tiles inside the lot: the street along the
     // edge stays reachable, the empty space beyond it is never more than about half the screen.
     if (TS1ScrollBounds && Blueprint != nullptr && State.WorldSpace.WorldPxWidth > 0) {
         // the tile under the middle of the screen (CenterTile sits CadgeBaseLine pixels off it)
@@ -182,6 +182,16 @@ void World::PreDraw() {
     if (HasInit == false || Blueprint == nullptr) { return; }
     State._2D->PreciseZoom = State.PreciseZoom();
     _2DWorld.ClearColor = ClearColor;
+    const auto& light = Blueprint->VisualLight;
+    if (!State.RenderingThumbnail && light.Enabled && light.Period >= 0 && light.Period < 4) {
+        // DVD 004AABCD selects the clear color, then packs it at 0049F21B.
+        static constexpr uint8_t shades[] = {0x73, 0x40, 0x1a, 0x40};
+        const auto shade = shades[light.Period];
+        auto color = st::Color(shade, shade, shade);
+        if (Blueprint->Terrain && Blueprint->Terrain->DarkType == Components::TerrainType::TS1Cloud)
+            color = st::Color(0x14, 0x14, 0x8c);
+        _2DWorld.ClearColor = Common::TS1::PresentVisual565(color, 32).PackedValue();
+    }
     State.OutsideColor = Blueprint->OutsideColor;
     State.TerrainPeriod = State.RenderingThumbnail ? 0 :
         (Blueprint->VisualLight.Enabled ? Blueprint->VisualLight.Period : -1);
@@ -208,7 +218,6 @@ void World::Draw(Framebuffer& target, bool retain) {
 void World::InternalDraw(Framebuffer& target, bool retain) {
     State._2D->OutputDepth = true;
     // World2D fills the whole target from its composite of the static layers (FSO_CPP, see World2D.h)
-    _2DWorld.ClearColor = ClearColor;
     _2DWorld.Draw(State, target, retain);
     if (DrawAvatars) DrawAvatarComponents(target);
     if (AvatarDrawHook) AvatarDrawHook(*this, target);
@@ -342,7 +351,9 @@ void World::DrawAvatarComponents(Framebuffer& target) {
         auto pos = ava->DrawPosition();
         if (pos.X < -2043 && pos.Y < -2043) continue; // out of world
         if (ava->Level > State.Level()) continue;
-        if (DrawAvatarShadows) {
+        // The DVD Shadows option changes object masks without darkening the
+        // floor at a Sim's anchor, including during a shared animated pose.
+        if (DrawAvatarShadows && !State.OriginalAvatarLighting) {
             st::Vector3 receiver(pos.X, pos.Y, (ava->Level - 1) * 2.95f);
             receiver.Z += ava->AltitudeAt(receiver, 0.5f);
             DrawAvatarShadow(target, receiver, 0.3f);
@@ -415,8 +426,8 @@ void World::DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, co
     }
 }
 
-// FSO_CPP (TS1): the soft round shadow the original draws on the floor under each Sim. Darkens the frame where the
-// floor plane at the Sim's feet is visible (its depth is not behind something nearer), alpha falling off smoothly.
+// Lightweight avatar shadow for the simplified presentation. The visible
+// floor plane under the avatar is darkened with a soft circular falloff.
 void World::DrawAvatarShadow(Framebuffer& target, const st::Vector3& tilePos, float radius) {
     auto& ws = State.WorldSpace;
     auto K = Utils::TileProjectionOrigin(State);

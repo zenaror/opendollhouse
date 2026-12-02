@@ -25,6 +25,61 @@ static void reportPresented(const App& a,const char* step){
 }
 static bool plainMap(const FramePresentation& p){return p.scene==FramePresentation::Scene::Map&&!p.modal&&!p.family_picker&&!p.destination_picker&&!p.cheats&&!p.pie;}
 static bool plainLot(const FramePresentation& p){return p.scene==FramePresentation::Scene::Lot&&p.house==9&&!p.modal&&!p.family_picker&&!p.destination_picker&&!p.cheats&&!p.pie;}
+
+static int vacationPicker(App& app, LotSession& session) {
+ require(session.CanEnterLive() && !session.Family.empty(), "Vacation fixture needs an occupied household");
+ app.Speed = 0;
+ PendingDialog destination;
+ destination.Type = 7;
+ destination.Block = true;
+ session.Dialogs.push_back(destination);
+ frame16(app);
+ require(app.Front()->Picking() && app.DrawnFrame().destination_picker, "Vacation picker missing");
+
+ AppInput escape;
+ escape.Down = BTN_B;
+ escape.TextCancel = true;
+ escape.DesktopEscape = true;
+ frame16(app, escape);
+ require(app.Front()->Picking() && session.Dialogs.size() == 1, "keyboard Escape closed the Vacation picker");
+
+ int x=0, y=0;
+ require(app.ScriptHousePos(46, x, y), "Vacation picker beach lot missing");
+ AppInput press;
+ press.DesktopPointer = true;
+ press.TouchX = x;
+ press.TouchY = y;
+ press.TouchDown = press.Touching = true;
+ frame16(app, press);
+ app.RequestDesktopQuit();
+ frame16(app);
+ require(app.DrawnFrame().destination_picker && app.DrawnFrame().modal, "window close confirmation was hidden behind the picker");
+ reportPresented(app, "destination-quit-dialog");
+ AppInput controllerCancel;
+ controllerCancel.Down = BTN_B;
+ controllerCancel.TextCancel = true;
+ frame16(app, controllerCancel);
+ require(app.Front()->Picking() && session.Dialogs.size() == 1 && !app.DrawnFrame().modal && !app.QuitRequested,
+         "quit cancellation reached or closed the destination picker");
+ reportPresented(app, "destination-quit-cancelled");
+
+ press.TouchDown = press.Touching = false;
+ press.TouchUp = true;
+ frame16(app, press);
+ require(app.Front()->Picking() && session.Dialogs.size() == 1,
+         "a map press started before the dialog selected a lot afterward");
+
+ frame16(app, controllerCancel);
+ require(!app.Front()->Picking() && session.Dialogs.empty(), "controller Cancel did not complete");
+ frame16(app);
+ const auto& frame = app.DrawnFrame();
+ require(app.Session() == &session && frame.scene == FramePresentation::Scene::Lot &&
+         frame.house == session.HouseNumber && !frame.modal && !frame.destination_picker,
+         "controller Cancel did not restore the household");
+ std::cout<<"PASS Vacation picker Escape, quit confirmation and controller cancellation\n";
+ return 0;
+}
+
 static int presented(App& a){
  a.Speed=0;
  bool sawLoading=false,sawTransitionLoading=false,sawMap=false;
@@ -113,6 +168,7 @@ static int presented(App& a){
  require(a.CurrentMode()==App::Mode::Live&&a.Session()==s,"destination fixture changed the household session");
  require(a.DrawnFrame().scene==FramePresentation::Scene::Map&&a.DrawnFrame().destination_picker&&a.DrawnFrame().house==-1,"destination map inherited lot readiness");
  reportPresented(a,"destination-picker");
+
  button16(a,BTN_B);
  require(s->Dialogs.empty()&&!a.Front()->Picking(),"normal destination Cancel did not complete");
  require(a.DrawnFrame().scene==FramePresentation::Scene::Map&&a.DrawnFrame().destination_picker,"selection-completion frame lost its drawn destination layer");
@@ -166,13 +222,16 @@ static int loadingArt(const std::string& root) {
  return 0;
 }
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=true;c.SkipIntro=true;c.VMBudgetMs=0;require(a.Init(c),"init failed");
  if(std::string(argv[4])=="presented")return presented(a);
- int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(9,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(9,x,y),"house missing");click(a,x,y);
+ const std::string mode=argv[4];
+ const int house=mode=="vacation-picker"?5:9;
+ int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  for(int i=0;i<240&&!a.Session();++i)a.Frame(AppInput{},0);require(a.Session()&&a.CurrentMode()==App::Mode::Live,"house not live");
- auto s=a.Session();require(s->Dialogs.empty(),"unexpected baseline dialog");auto vm=s->VM();const std::string mode=argv[4];
+ auto s=a.Session();require(s->Dialogs.empty(),"unexpected baseline dialog");auto vm=s->VM();
+ if(mode=="vacation-picker")return vacationPicker(a,*s);
  bool hook=false;int64_t boundary=0;const auto before=s->Updates;
  vm->OnTraceInstruction=[&](auto*,uint16_t,int){if(hook||mode=="normal"||(mode=="edge"&&s->Updates-before<151))return;hook=true;boundary=s->Updates+1;
   if(mode=="travel"){require(bool(vm->OnRequestLotSwitch),"App travel consumer missing");vm->OnRequestLotSwitch(-1);}

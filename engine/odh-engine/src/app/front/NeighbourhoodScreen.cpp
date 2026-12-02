@@ -15,6 +15,7 @@
 #include "app/front/TS1Font.h"
 #include "files/LoadProgress.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <tuple>
@@ -89,6 +90,62 @@ static const float BTN = 0.5f;
 static const int BAR_H = 26;
 
 #ifndef __3DS__
+namespace {
+struct DestinationFilter {
+    uint16_t feature;
+    int label;
+    const char* fallback;
+    const char* englishCaption;
+    const char* portugueseCaption;
+};
+constexpr std::array<DestinationFilter, 7> magicFilters{{
+    {0x1000, 12, "Show Amusement Parks", "Amusement", "Parques"},
+    {0x0020,  1, "Show Small Animal Shops", "Pet shops", "Animais"},
+    {0x0008,  2, "Show Shopping Lots", "Shopping", "Compras"},
+    {0x0004,  3, "Show Gardening Shops", "Gardening", "Jardinagem"},
+    {0x0002,  4, "Show Food Areas", "Food", "Alimenta\xe7\xe3o"},
+    {0x0040,  5, "Show Recreation Areas", "Recreation", "Recrea\xe7\xe3o"},
+    {0x0800, 11, "Show Magic Lots", "Magic", "Magia"}
+}};
+constexpr std::array<DestinationFilter, 7> travelFilters{{
+    {0x0010, 0, "Show Dog and Cat Shops", "Dogs and cats", "C\xe3""es e gatos"},
+    {0x0020, 1, "Show Small Animal Shops", "Pet shops", "Animais"},
+    {0x0008, 2, "Show Shopping Lots", "Shopping", "Compras"},
+    {0x0004, 3, "Show Gardening Shops", "Gardening", "Jardinagem"},
+    {0x0002, 4, "Show Food Areas", "Dining", "Restaurantes"},
+    {0x0040, 5, "Show Recreation Areas", "Recreation", "Recrea\xe7\xe3o"},
+    {0x0001, 6, "Show Lodging", "Lodging", "Hospedagem"}
+}};
+constexpr std::array<DestinationFilter, 9> studioFilters{{
+    travelFilters[1], travelFilters[2], travelFilters[3], travelFilters[4], travelFilters[5],
+    {0x0080, 7, "Show Spa Locations", "Spa", "Spa"},
+    {0x0100, 8, "Show Acting Opportunities", "Acting", "Atua\xe7\xe3o"},
+    {0x0200, 9, "Show Fashion Opportunities", "Fashion", "Moda"},
+    {0x0400, 10, "Show Music Opportunities", "Music", "M\xfasica"}
+}};
+struct DestinationFilterGroup {
+    const DestinationFilter* Options;
+    int Count;
+    int Initial;
+};
+
+DestinationFilterGroup DestinationFilters(Area area) {
+    switch (area) {
+    case Area::Neighbourhood: return {travelFilters.data(), int(travelFilters.size()), 3};
+    case Area::Downtown:
+    case Area::Vacation: return {travelFilters.data(), int(travelFilters.size()), 4};
+    case Area::StudioTown: return {studioFilters.data(), int(studioFilters.size()), -1};
+    case Area::MagicTown: return {magicFilters.data(), int(magicFilters.size()), 6};
+    default: return {nullptr, 0, -1};
+    }
+}
+
+constexpr size_t firstDestinationFilterTarget = 20;
+Rect DestinationFilterBox(int index, int count) {
+    const int step = (MAP_W - 30) / count;
+    return Rect(18 + index * step, 26, step - 6, 23);
+}
+}
 struct NeighbourhoodScreen::DesktopPresentation {
     odh_host::PreparedNeighborhoodMap Map;
     odh_host::NeighborhoodMapPresentation View;
@@ -96,10 +153,12 @@ struct NeighbourhoodScreen::DesktopPresentation {
     std::vector<FamilyPicker::ImportEntry> Imports;
     std::unique_ptr<odh_host::OriginalUiArt> Art;
     bool Unleashed = false;
+    int SelectedFilter = -1;
     std::tuple<int,int,int,int> Context{-1,-1,0,0};
 };
 void NeighbourhoodScreen::PrepareDesktopPresentation(){
     _Original=std::make_shared<DesktopPresentation>();auto& p=*_Original;auto& map=p.Map;
+    p.SelectedFilter = DestinationFilters(_Area).Initial;
     auto& M=_FE->Model();
     p.Imports=ReadFamilyImportExports(_FE->SaveRoot(),_FE->_Cfg.DataRoot);
     const unsigned mode=_Area==Area::Neighbourhood?1:_Area==Area::Downtown?2:_Area==Area::Vacation?3:_Area==Area::StudioTown?5:7;
@@ -112,6 +171,9 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
     std::map<int,std::pair<int,int>> points;
     for(const auto& marker:map.markers)points.emplace(marker.location.house,std::make_pair(marker.location.x,marker.location.y));
     M.LoadArea(_Area,&points,false);
+    if (_Area == Area::Neighbourhood)
+        for (const auto& lot : M.Lots)
+            if (lot.Tutorial) map.tutorial_houses.push_back(uint16_t(lot.House));
     p.Unleashed=M.Unleashed();
     for(const auto& family:M.Families){
         odh::FamilyEntry entry{};entry.chunk_id=family.ChunkID;entry.display_name=original::PersonalLabelUTF8(family.Name,family.SourceLanguage,family.TextUTF8,family.TextAmbiguous);
@@ -134,36 +196,77 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
 void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtMs){
     if(!_Original)PrepareDesktopPresentation();auto owner=_Original;auto& p=*owner;auto& view=p.View;auto& map=p.Map;
     auto& M=_FE->Model();
+    const auto filters = DestinationFilters(_Area);
+#if !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+    view.picking_destination = _PickDone && filters.Count > 0;
+#endif
     view.can_manage=!_PickDone&&std::any_of(M.Lots.begin(),M.Lots.end(),[](const auto& lot){return lot.Exists;});
     view.allow_create_family=!_PickDone;view.allow_import=!_PickDone&&_Area==Area::Neighbourhood&&!p.Imports.empty();
     view.previous_available=!_PickDone&&_Area==Area::Neighbourhood;
     view.next_available=!_PickDone&&_Area==Area::Neighbourhood;
 
+    view.show_tutorial_guide = _Mode == Mode::Normal && !_PickDone && M.ShowTutorialGuide();
     view.managing=_Mode==Mode::Evict;
     view.rezoning=_Mode==Mode::Rezone;
     view.can_rezone=!_PickDone&&_Area==Area::Neighbourhood&&p.Unleashed;
     view.community.clear();for(const auto& lot:M.Lots)view.community[lot.House]=lot.Community;
-    auto input=original::PointerInput(in);view.pointer=input.pointer_position;
+    uint16_t availableFeatures = 0;
+    if (view.picking_destination)
+        for (const auto& lot : M.Lots)
+            if (lot.Community) availableFeatures |= lot.DestinationFeatures;
+    const auto controlAt = [&](int x, int y) -> std::optional<size_t> {
+        if (view.picking_destination) {
+            for (int index = 0; index < filters.Count; ++index) {
+                if (!DestinationFilterBox(index, filters.Count).Contains(x,y)) continue;
+                if (availableFeatures & filters.Options[index].feature)
+                    return firstDestinationFilterTarget + size_t(index);
+                return {};
+            }
+        }
+        return view.target_at(map,x,y);
+    };
+    const bool separateMap = top.Width != MAP_W || top.Height != MAP_H;
+    _DesktopMapX = std::max(0, (top.Width - MAP_W) / 2);
+    _DesktopMapY = std::max(0, (top.Height - MAP_H) / 2);
+    const Rect mapBounds(_DesktopMapX, _DesktopMapY, MAP_W, MAP_H);
+    auto input = original::PointerInput(in, mapBounds.X, mapBounds.Y);
+    if (!mapBounds.Contains(in.TouchX, in.TouchY)) input.pointer_cancelled = true;
+    view.pointer=input.pointer_position;
     if(input.pointer_cancelled||input.pointer_overflow)view.pointer.reset();
     if(Dialog.Open){view.activation.reset();Dialog.Update(in);}
     else if(Picker.Open){view.activation.reset();Picker.Update(in);}
     else {
-        auto hovered=odh_host::pick_map_lot(map,in.TouchX,in.TouchY);int index=-1;
-        if(in.TouchY>=52&&hovered)for(size_t i=0;i<M.Lots.size();++i)if(M.Lots[i].House==*hovered){index=int(i);break;}
+        int index=-1;
+        if (view.pointer && (*view.pointer)[1] >= 52) {
+            auto hovered = odh_host::pick_map_lot(map, (*view.pointer)[0], (*view.pointer)[1]);
+            if (hovered) for (size_t i=0;i<M.Lots.size();++i) if(M.Lots[i].House==*hovered){index=int(i);break;}
+        }
         if(index!=_Sel){_Sel=index;if(index>=0)Sound("ui_nhood_rollover");}
-        auto click=view.activation.click(input,[&](int x,int y){return view.target_at(map,x,y);});
-        if(click){auto target=view.target_at(map,(*click)[0],(*click)[1]);
+        auto click=view.activation.click(input,controlAt);
+        if(click){auto target=controlAt((*click)[0],(*click)[1]);
             if(target){
                 if(*target>=100){for(size_t i=0;i<M.Lots.size();++i)if(M.Lots[i].House==int(*target-100)){Activate(int(i));break;}}
-                else if(*target==8)OnButton("movein");else if(*target==9){if(_PickDone)FinishPick(-1);else OnButton("exit");}
+                else if (*target >= firstDestinationFilterTarget && *target < firstDestinationFilterTarget + size_t(filters.Count)) {
+                    p.SelectedFilter = int(*target - firstDestinationFilterTarget);
+                    Sound("ui_click");
+                }
+                else if(*target==8)OnButton("movein");else if(*target==9)OnButton("exit");
                 else if(*target==10)OnButton("bulldoze");else if(*target==11)OnButton("prev");else if(*target==12)OnButton("next");
                 else if(*target==13)OnButton("import");else if(*target==14)OnButton("credits");else if(*target==15)OnButton("rezone");
                 else {unsigned next=unsigned(*target);if(next==1||next==map.mode)OnButton("return");else if(next==2)OnButton("downtown");
                     else if(next==3)OnButton("vacation");else if(next==5)OnButton("studiotown");else if(next==7)OnButton("magictown");}
             }
         }
-        if(in.Down&BTN_START)OnButton("exit");
-        if(in.Down&BTN_B){SetToolMode(Mode::Normal);_MovingFamily=-1;view.activation.reset();if(_PickDone)FinishPick(-1);}
+        const bool categoryPicker = view.picking_destination;
+        if ((in.Down & BTN_START) && !(categoryPicker && in.DesktopAction == DesktopCommand::Options))
+            OnButton("exit");
+        if (in.Down & BTN_B) {
+            SetToolMode(Mode::Normal);_MovingFamily=-1;view.activation.reset();
+            // These PC inputs leave the authored destination picker open.
+            const bool keepPicker = (in.DesktopEscape && (_Area == Area::Vacation || categoryPicker)) ||
+                (categoryPicker && in.MouseRightDown);
+            if (_PickDone && !keepPicker) FinishPick(-1);
+        }
     }
     if(_FE->RequestedLot>=0||_FE->CurrentState()==FrontEnd::State::SubScreen)return;
     // A completed action can replace the entire map. Resolve its owner again.
@@ -175,13 +278,21 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     auto context=std::make_tuple(int(_Mode),int(_MovingFamily),moving_family?moving_family->Budget:0,
                                  moving_family?moving_family->MagiCoins:0);if(p.Context!=context){view.hover_cache.clear();p.Context=context;}
     view.advance(map,dtMs);
-    if(Picker.Open && top.Width==MAP_W && top.Height==MAP_H){
+    view.destination_markers.clear();
+    if (view.picking_destination && p.SelectedFilter >= 0) {
+        const auto feature = filters.Options[p.SelectedFilter].feature;
+        for (const auto& lot : M.Lots)
+            if (lot.Community && (lot.DestinationFeatures & feature))
+                view.destination_markers.push_back({lot.CX, std::max(60, lot.CY - 27)});
+    }
+    if(Picker.Open){
+        if (separateMap) top.Clear(RGBA(0,0,45));
         Picker.DrawBottom(top);
         RecordDrawnFrame(Dialog.Draw(top));
         return;
     }
     auto frame=view.draw(map,p.Art.get(),original::LegacyToUTF8(FrontStrings::Get().Get(152,1,"Cancel")),original::TextLanguage(),M.Current+1,
-        [&](uint16_t house){odh_host::NeighborhoodHoverText text;auto* lot=M.Lot(house);if(lot){text.address=original::LegacyToUTF8(lot->Address);auto* moving=_Mode==Mode::MoveIn?M.Family(_MovingFamily):nullptr;text.family_summary=M.Rollover(*lot,moving);
+        [&](uint16_t house){odh_host::NeighborhoodHoverText text;auto* lot=M.Lot(house);if(lot){text.address=original::LegacyToUTF8(lot->Address);auto* moving=_Mode==Mode::MoveIn?M.Family(_MovingFamily):nullptr;text.family_summary=M.Rollover(*lot,moving,true,view.picking_destination && _Area==Area::Neighbourhood);
                 if(_Mode==Mode::Rezone){
                     auto& strings=FrontStrings::Get();
                     if(lot->Family>=0){const auto hint=strings.Get(134,9);text.family_summary+="\n"+InterfaceLabel(hint.substr(hint.rfind('\n')+1));}
@@ -191,15 +302,45 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
         [&](uint32_t guid)->const odh::BitmapImage*{
             auto miniature=p.Thumbnails.find(guid);if(miniature!=p.Thumbnails.end())return &miniature->second;
             auto face=p.Faces.find(guid);return face==p.Faces.end()?nullptr:&face->second;});
-    if(top.Width==MAP_W && top.Height==MAP_H){
-        original::Copy(frame,top);
-    } else {
-        top.Clear(RGBA(0,0,45));
-        Canvas surface(MAP_W,MAP_H);
-        original::Copy(frame,surface);
-        top.Blit(surface.Px.data(),MAP_W,MAP_H,0,0,false);
+    if (separateMap && _DesktopMapCanvas.Width == 0) _DesktopMapCanvas.Resize(MAP_W, MAP_H);
+    auto& mapCanvas = separateMap ? _DesktopMapCanvas : top;
+    original::Copy(frame,mapCanvas);
+    if (view.picking_destination) {
+        auto& strings = FrontStrings::Get();
+        const auto language = original::TextLanguage();
+        std::string hint;
+        int hintCenter = 0;
+        for (int index = 0; index < filters.Count; ++index) {
+            const auto& filter = filters.Options[index];
+            const auto box = DestinationFilterBox(index, filters.Count);
+            const bool active = (availableFeatures & filter.feature) != 0;
+            const bool selected = p.SelectedFilter == index;
+            const auto label = strings.Get(171,filter.label,filter.fallback);
+            auto caption = label;
+            if (language == 14) caption = filter.portugueseCaption;
+            else if (language == 1) caption = filter.englishCaption;
+            if (!Dialog.Open && view.pointer && box.Contains((*view.pointer)[0],(*view.pointer)[1])) {
+                hint = label;
+                hintCenter = box.X + box.W / 2;
+            }
+            mapCanvas.FillRoundRect(box,4,selected ? RGBA(20,100,125) : RGBA(18,26,57));
+            if (selected) mapCanvas.StrokeRoundRect(box.X,box.Y,box.W,box.H,4,RGBA(50,205,222));
+            TextCentered(mapCanvas,TS1Size::S10,box,Fit(TS1Size::S10,caption,box.W-8),
+                active ? RGBA(245,248,252) : RGBA(141,150,177));
+        }
+        TextCentered(mapCanvas,TS1Size::S12,Rect(130,0,540,24),Fit(TS1Size::S12,_PickTitle,380),
+            RGBA(255,255,255),RGBA(0,0,35,200));
+        if (!hint.empty()) {
+            constexpr int hintWidth = 300;
+            const Rect hintBox(std::clamp(hintCenter - hintWidth / 2, 0, MAP_W - hintWidth), 52, hintWidth, 20);
+            TextCentered(mapCanvas, TS1Size::S10, hintBox, Fit(TS1Size::S10, hint, hintWidth - 8),
+                RGBA(255,255,255), RGBA(0,0,35,220));
+        }
     }
-    if(Picker.Open)Picker.DrawBottom(top);
+    if (separateMap) {
+        top.Clear(RGBA(0,0,45));
+        top.Blit(mapCanvas.Px.data(), MAP_W, MAP_H, mapBounds.X, mapBounds.Y, false);
+    }
     const bool modalDrawn = Dialog.Draw(top);
     RecordDrawnFrame(modalDrawn);
 }
@@ -558,7 +699,9 @@ void NeighbourhoodScreen::OpenPicker(int target) {
         SetToolMode(Mode::MoveIn);
         _MovingFamily = fam;
         auto f = _FE->Model().Family(fam);
-        Tip(f ? "Move In: " + Format(FrontStrings::Get().Get(134, 0, "The %s Family"), { f->Name }).substr(0, std::string::npos) : std::string("Move In"));
+        Tip(f ? Format(InterfaceText("Move In: %s", "Mudar família: %s"),
+                    { Format(FrontStrings::Get().Get(134, 0, "The %s Family"), { f->Name }) })
+              : InterfaceText("Move In", "Mudar família"));
     };
     Picker.OnCreate = [this, target]() {
         // "Create New Family": the Create-A-Sim screen (src/app/cas, see CASBridge.h)
@@ -696,6 +839,8 @@ void NeighbourhoodScreen::TryEvict(int house) {
             if (!current || current->Family != family) return;
             std::string error;
             if (!model.Evict(house, demolish, error)) {
+                _FE->Log += std::string(demolish ? "evict and bulldoze" : "evict") +
+                    " failed for lot " + std::to_string(house) + ": " + error + "\n";
                 auto& strings = FrontStrings::Get();
                 Dialog.Show(strings.Get(131, 10, "Error"), error,
                             {strings.Get(152, 0, "OK")}, nullptr);
@@ -730,7 +875,10 @@ void NeighbourhoodScreen::TryEvict(int house) {
                 Sound("ui_nhood_bdoze_evict");
                 _FE->Log += lg;
                 RefreshLots();
-            } else Dialog.Show(T.Get(131, 10, "Error"), err, { T.Get(152, 0, "OK") }, nullptr);
+            } else {
+                _FE->Log += "bulldoze failed for lot " + std::to_string(house) + ": " + err + "\n";
+                Dialog.Show(T.Get(131, 10, "Error"), err, { T.Get(152, 0, "OK") }, nullptr);
+            }
         });
     } else {
         Dialog.Show(T.Get(131, 4, "Nothing to Bulldoze"), T.Get(131, 5, "There is nothing here to bulldoze."), ok, nullptr);
@@ -790,6 +938,11 @@ void NeighbourhoodScreen::Activate(int idx) {
     if (_PickDone) {
         auto& T = FrontStrings::Get();
         if (lot.Community) { Sound("ui_nhood_click"); FinishPick(lot.House); }
+        else if (_Area == Area::Neighbourhood) {
+            Dialog.Show(T.Get(260, 0, "Unable to Visit Lot"),
+                        T.Get(260, 1, "Only community lots can be visited. Choose another destination."),
+                        {T.Get(152, 0, "OK")}, nullptr);
+        }
         else Dialog.Show(lot.Name.empty() ? lot.Address : lot.Name, T.Get(134, 20, "x\nx\nThis is a Residential lot. You cannot visit here.").substr(T.Get(134, 20, "x\nx\nThis is a Residential lot. You cannot visit here.").rfind('\n') + 1),
                          { T.Get(152, 0, "OK") }, nullptr);
         return;
@@ -853,9 +1006,14 @@ void NeighbourhoodScreen::SwitchNeighbourhood(int dir) {
     if (exists) { GoToNeighbourhood(n); return; }
     auto broken = _FE->_Setup.Broken(); // FIX(sims) SAVE: set up, but its Neighborhood.iff is gone
     if (std::find(broken.begin(), broken.end(), n) != broken.end()) { OfferRestore(n); return; }
-    if (!_FE->_Setup.HasTemplates()) { Tip("No other neighborhoods."); return; }
+    if (!_FE->_Setup.HasTemplates()) {
+        Tip(InterfaceText("No other neighborhoods.", "Não há outras vizinhanças."));
+        return;
+    }
     // TS1(sims) wording: the game silently created UserDataN from TemplateUserData
-    Dialog.Show(T.Get(145, 1, "Neighborhood") + " " + std::to_string(n + 1), "This neighborhood is empty. Create a new neighborhood here?",
+    Dialog.Show(T.Get(145, 1, "Neighborhood") + " " + std::to_string(n + 1),
+                InterfaceText("This neighborhood is empty. Create a new neighborhood here?",
+                              "Esta vizinhança está vazia. Criar uma nova vizinhança aqui?"),
                 { T.Get(152, 2, "Yes"), T.Get(152, 3, "No") }, [this, n](int r) {
         if (r != 0) return;
         _FE->_Setup.PlanNew(n);
@@ -1000,7 +1158,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
 void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int sy) {
     auto& M = _FE->Model();
     const FamilyInfo* moving = (_Mode == Mode::MoveIn) ? M.Family(_MovingFamily) : nullptr;
-    std::string text = M.Rollover(lot, moving);
+    std::string text = M.Rollover(lot, moving, _FE->IsDesktop());
     if (_Mode == Mode::Evict) {
         auto& T = FrontStrings::Get();
         if (lot.Family >= 0) text += "\n" + T.Get(134, 9, "x\nx\nx\nClick to evict this family.").substr(T.Get(134, 9, "x\nx\nx\nClick to evict this family.").rfind('\n') + 1);
@@ -1138,7 +1296,9 @@ void NeighbourhoodScreen::DrawTop(Canvas& top) {
     std::string mode;
     if (_PickDone) mode = _PickTitle;
     else if (_Mode == Mode::Evict) mode = T.Get(151, M.Unleashed() ? 10 : 1, "Evict or Bulldoze");
-    else if (_Mode == Mode::MoveIn) { if (auto f = M.Family(_MovingFamily)) mode = "Move In: " + f->Name; }
+    else if (_Mode == Mode::MoveIn) {
+        if (auto f = M.Family(_MovingFamily)) mode = Format(InterfaceText("Move In: %s", "Mudar família: %s"), { f->Name });
+    }
     if (!mode.empty()) {
         mode = Fit(TS1Size::S12, mode, top.Width - 24); // FIX(sims) REL: long titles ran off the right edge ("...drifting nearb")
         int w = TextW(TS1Size::S12, mode) + 16;
@@ -1216,7 +1376,38 @@ bool NeighbourhoodScreen::DrawBottom(Canvas& bottom) {
 bool NeighbourhoodScreen::LotPos(int house, int& x, int& y) const {
     auto& M = _FE->Model();
 #ifndef __3DS__
-    if(_FE->IsDesktop()&&_Original){for(const auto& art:_Original->Map.houses)if(art.house==house){x=art.hit.x+art.hit.width/2;y=art.hit.y+art.hit.height/2;return true;}}
+    if (_FE->IsDesktop() && _Original) {
+        const auto& map = _Original->Map;
+        if (!M.Lot(house)) return false;
+        for (const auto& marker : map.markers) {
+            if (!marker.file_exists || marker.location.house != house) continue;
+            const auto art = std::find_if(map.houses.begin(), map.houses.end(),
+                [house](const auto& candidate) { return candidate.house == house; });
+            const int radius = static_cast<int>(6 * map.marker_scale);
+            const odh::UiBitmapRect hit = art != map.houses.end() ? art->hit : odh::UiBitmapRect{
+                marker.location.x - radius, marker.location.y - radius, 2 * radius + 1, 2 * radius + 1};
+            const int centerX = hit.x + hit.width / 2;
+            const int centerY = hit.y + hit.height / 2;
+            const auto matches = [&](int px, int py) {
+                return _Original->View.target_at(map, px, py) == static_cast<size_t>(100 + house);
+            };
+            if (matches(centerX, centerY)) {
+                x = _DesktopMapX + centerX;
+                y = _DesktopMapY + centerY;
+                return true;
+            }
+            // Another lot can cover the center when the map hit rectangles overlap.
+            for (int py = std::max(52, hit.y); py < std::min(MAP_H, hit.y + hit.height); ++py) {
+                for (int px = std::max(0, hit.x); px < std::min(MAP_W, hit.x + hit.width); ++px) {
+                    if (!matches(px, py)) continue;
+                    x = _DesktopMapX + px;
+                    y = _DesktopMapY + py;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 #endif
     for (auto& l : M.Lots) {
         if (l.House != house) continue;
@@ -1244,10 +1435,11 @@ bool NeighbourhoodScreen::ButtonPos(const std::string& id, int& x, int& y) {
 #ifndef __3DS__
     if(_FE->IsDesktop()&&!Dialog.Open&&!Picker.Open){
         using namespace odh_host;odh::UiBitmapRect box{};
+        if(_PickDone)return false;
         if(id=="credits")box=logo_button;else if(id=="movein")box=family_button;else if(id=="bulldoze")box=manage_button;else if(id=="rezone")box=rezone_button;else if(id=="import")box=import_button;
         else if(id=="prev")box=previous_neighborhood;else if(id=="next")box=next_neighborhood;else if(id=="exit"||id=="return")box=exit_button;
         else if(id=="downtown")box=region_button(0);else if(id=="vacation")box=region_button(1);else if(id=="studiotown")box=region_button(2);else if(id=="magictown")box=region_button(3);
-        if(box.width){x=box.x+box.width/2;y=box.y+box.height/2;return true;}
+        if(box.width){x=_DesktopMapX+box.x+box.width/2;y=_DesktopMapY+box.y+box.height/2;return true;}
     }
 #endif
     if (Dialog.Open && id.rfind("dlg", 0) == 0) return Dialog.ButtonPos(atoi(id.c_str() + 3), x, y);

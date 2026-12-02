@@ -256,6 +256,7 @@ bool PersistTutorialCompletion(const LotSession& session, std::string& error) tr
     IffRawFile house, neighborhood;
     if (!house.Load(housePath, &error) || !neighborhood.Load(neighborhoodPath, &error)) return false;
     auto* info = neighborhood.Find("NGBH", 1);
+    constexpr size_t tutorialFinished = 12 + 2;
     constexpr size_t activeLot = 12 + 2 * 2;
     if (!info || std::count_if(neighborhood.Chunks.begin(), neighborhood.Chunks.end(),
         [](const auto& chunk) { return chunk.Type == "NGBH"; }) != 1 ||
@@ -263,17 +264,21 @@ bool PersistTutorialCompletion(const LotSession& session, std::string& error) tr
         error = "missing or invalid neighborhood active lot field";
         return false;
     }
-    // DVD tutorial completion changes the saved flag and active lot only.
+    // DVD tutorial completion clears the house flag and retires the active tutorial lot.
     // Neither file is rebuilt from the household's live actions or objects.
     if (VMTS1InteractionCheckpoint::ClearSavedTutorial(house) && !house.Save(housePath, &error))
         return false;
-    const auto savedActiveLot = uint16_t(info->Data[activeLot] | (uint16_t(info->Data[activeLot + 1]) << 8));
-    if (savedActiveLot == session.HouseNumber) {
+    if (info->Data[tutorialFinished] != 1 || info->Data[tutorialFinished + 1] != 0 ||
+        info->Data[activeLot] != 0 || info->Data[activeLot + 1] != 0) {
+        info->Data[tutorialFinished] = 1;
+        info->Data[tutorialFinished + 1] = 0;
         info->Data[activeLot] = info->Data[activeLot + 1] = 0;
         if (!neighborhood.Save(neighborhoodPath, &error)) return false;
     }
-    if (hood->Neighborhood && hood->Neighborhood->NeighborhoodData[2] == session.HouseNumber)
+    if (hood->Neighborhood) {
+        hood->Neighborhood->NeighborhoodData[1] = 1;
         hood->Neighborhood->NeighborhoodData[2] = 0;
+    }
     return true;
 } catch (const std::exception& e) {
     error = e.what();
@@ -331,6 +336,9 @@ static bool ReadSavedHomeValue(const SavedLotChunks& chunks, int32_t& value, std
 
 static void PrepareLotSaver(LotSession& session, const std::string& source, bool departing, VMTS1LotSaver& saver) {
     saver.Departing = departing;
+    if (auto* world = session.World()) saver.CameraQuadrant = int(world->State.Rotation());
+    if (const auto scroll = session.EditorCameraScroll())
+        saver.EditorCamera = VMTS1LotSaver::EditorCameraView{session.DisplayZoom(), scroll->X, scroll->Y};
     RenderPictures(session, source, saver);
     saver.ArchitectureDelta = session.ArchitectureSpent;
     saver.ObjectsDelta = session.ObjectsSpent;
@@ -462,6 +470,7 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
     const std::string destination = model.UserDir + "/" + Transaction::Relative(2, house);
     VMTS1LotSaver saver(session.VM());
     saver.ReappraiseProperty = residential;
+    saver.RecomputeDestinationFeatures = session.IsPublicEditor() && !residential;
     FSO::Files::LoadProgress::Step("save: house " + std::to_string(house));
     PrepareLotSaver(session, source, false, saver);
     if (!saver.BuildHouse(source, changes[1].After) || !saver.UpdateNeighbourhood()) {
@@ -598,41 +607,62 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, bool dep
 static bool StripEmbeddedHousehold(std::vector<uint8_t>& bytes, std::string& error);
 
 static bool BuildBulldozedLot(int houseNumber, std::vector<uint8_t>* prepared, std::string& error, std::string& log) {
+    auto content = FSO::Content::Content::Get();
+    auto hood = content ? content->Neighborhood.get() : nullptr;
+    if (!hood) { error = "no neighbourhood"; return false; }
+    if (!prepared && hood->GetFamilyForHouse(int16_t(houseNumber))) {
+        error = "the lot is occupied";
+        return false;
+    }
+
     std::unique_ptr<LotSession> s(new LotSession());
-    if (!(prepared ? s->LoadForDemolition(houseNumber, error) : s->Load(houseNumber, 264, 144, 0, error))) return false;
+    if (!s->LoadForDemolition(houseNumber, error)) return false;
     if (!s->Family.empty()) { error = "the lot is occupied"; return false; }
     auto vm = s->VM();
-    FSO::SimAntics::Utils::VMLotDemolitionScope preparation(prepared ? vm : nullptr);
-    if (prepared) FSO::SimAntics::Primitives::VMTS1Budget::LoadState(vm, 0, {});
+    FSO::SimAntics::Utils::VMLotDemolitionScope preparation(vm);
+    FSO::SimAntics::Primitives::VMTS1Budget::LoadState(vm, 0, {});
     auto ctx = s->Context();
     auto arch = ctx->Architecture();
-    // objects: everything placed on the buildable area goes, except the mailbox and the outdoor trash can
-    auto keep = [](FSO::SimAntics::VMEntity* e) {
-        auto obj = e->Object ? e->Object->OBJ : nullptr;
-        std::string n = obj ? obj->ChunkLabel : std::string();
-        for (auto& ch : n) ch = (char)tolower((unsigned char)ch);
-        return n.find("mailbox") != std::string::npos || n.find("mail box") != std::string::npos ||
-               (n.find("trash") != std::string::npos && n.find("outside") != std::string::npos);
-    };
-    std::set<FSO::SimAntics::Entities::VMMultitileGroup*> doomed;
-    int kept = 0;
-    for (auto e : vm->Entities) {
-        auto go = dynamic_cast<FSO::SimAntics::VMGameObject*>(e);
-        if (go == nullptr || go->MultitileGroup == nullptr) continue;
-        auto pos = go->Position();
-        if (pos == FSO::LotView::Model::LotTilePos::OUT_OF_WORLD) continue; // controllers
-        if (ctx->IsUserOutOfBounds(pos)) continue;                        // street, sidewalk
-        if (keep(go)) { kept++; continue; }
-        doomed.insert(go->MultitileGroup);
+    using FSO::SimAntics::VMMovementFlags;
+    using FSO::SimAntics::Entities::VMMultitileGroup;
+    using FSO::SimAntics::Model::VMStackObjectVariable;
+    std::set<VMMultitileGroup*> survivors;
+    const auto entities = vm->Entities;
+    for (auto* entity : entities) {
+        // The DVD retains authored terrain decoration and utilities by the
+        // same object flag, regardless of their catalog category or name.
+        if (entity->MultitileGroup &&
+            (entity->GetValue(VMStackObjectVariable::MovementFlags) & int(VMMovementFlags::StaysAfterEvict)))
+            survivors.insert(entity->MultitileGroup);
     }
-    for (auto g : doomed) g->Delete(ctx);
+    std::set<VMMultitileGroup*> doomed;
+    int kept = 0;
+    for (auto* entity : entities) {
+        auto* object = dynamic_cast<FSO::SimAntics::VMGameObject*>(entity);
+        if (!object || !object->MultitileGroup) continue;
+        const auto pos = object->Position();
+        if (pos == FSO::LotView::Model::LotTilePos::OUT_OF_WORLD || ctx->IsUserOutOfBounds(pos)) continue;
+        if (survivors.count(object->MultitileGroup)) ++kept;
+        else doomed.insert(object->MultitileGroup);
+    }
+    for (auto* entity : entities) {
+        if (!survivors.count(entity->MultitileGroup)) continue;
+        const auto placement = ctx->TS1ResolvePhysicalPlacement(entity, false);
+        auto* parent = vm->GetObjectById(placement.ParentID);
+        if (placement.PhysicalSlot >= 0 && parent && doomed.count(parent->MultitileGroup))
+            entity->UnplaceTS1(ctx, false);
+    }
+    for (auto* group : doomed) group->Delete(ctx);
     // architecture of the buildable area (FreeSO TS1 empty lots: no walls, floors or pools inside the lot)
     for (int lvl = 0; lvl < (int)arch->Walls.size(); lvl++) {
         for (int y = 0; y < arch->Height; y++) for (int x = 0; x < arch->Width; x++) {
             if (arch->OutsideClip((int16_t)x, (int16_t)y, (int8_t)(lvl + 1))) continue;
             size_t i = (size_t)(y * arch->Width + x);
             arch->Walls[(size_t)lvl][i] = FSO::LotView::Model::WallTile();
-            arch->Floors[(size_t)lvl][i] = FSO::LotView::Model::FloorTile();
+            auto& floor = arch->Floors[(size_t)lvl][i];
+            // The original clears pools and flooring but leaves the pond
+            // stored in the separate ground-water channel.
+            if (lvl != 0 || floor.Pattern != 65534) floor = FSO::LotView::Model::FloorTile();
             if (i < arch->TS1FloorPresent[lvl].size()) arch->TS1FloorPresent[lvl][i] = 0;
             if (i < arch->TS1WallStyleTopLeft[lvl].size()) arch->TS1WallStyleTopLeft[lvl][i] = 0;
             if (i < arch->TS1WallStyleTopRight[lvl].size()) arch->TS1WallStyleTopRight[lvl][i] = 0;
@@ -643,11 +673,7 @@ static bool BuildBulldozedLot(int houseNumber, std::vector<uint8_t>* prepared, s
     arch->RegenWallsAt();
     arch->SignalRedraw();
     arch->Tick();
-    if (!prepared) s->Update(2);
 
-    auto content = FSO::Content::Content::Get();
-    auto hood = content ? content->Neighborhood.get() : nullptr;
-    if (hood == nullptr) { error = "no neighbourhood"; return false; }
     std::string source = hood->GetHousePath(houseNumber);
     std::string dest = VMTS1LotSaver::UserHousePath((int16_t)houseNumber);
     VMTS1LotSaver saver(vm);

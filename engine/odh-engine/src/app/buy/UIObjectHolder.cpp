@@ -22,9 +22,11 @@
 #include "content/ContentManager.h"
 #include "world/World.h"
 #include "world/components/ObjectComponent.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 namespace simapp {
 
@@ -35,6 +37,147 @@ using FSO::LotView::Model::LotTilePos;
 using FSO::LotView::Model::Direction;
 
 static const uint32_t TILE_CURSOR_GUID = 0x00000437;
+
+namespace {
+int EffectiveSaleValue(Entities::VMMultitileGroup& group) {
+    const int value = std::max(0, int(group.BaseObject()->GetValue(VMStackObjectVariable::CurrentValue)));
+    const bool broken = std::any_of(group.Objects.begin(), group.Objects.end(), [](auto* part) {
+        return part->GetValue(VMStackObjectVariable::RepairState) != 0;
+    });
+    return broken ? value / 2 : value;
+}
+
+// A reversible sale keeps the same object and its authored state outside the
+// lot until the editing history is discarded.
+class RetainedBuildSale {
+    struct Part {
+        VMEntity* Entity;
+        int16_t Id;
+        LotTilePos Position;
+        Direction Facing;
+        VMEntity* Support;
+        int16_t SupportId;
+        uint32_t Scheduler;
+    };
+
+    VM& _Vm;
+    Entities::VMMultitileGroup* _Group;
+    std::vector<Part> _Parts;
+    bool _Removed = false;
+
+    bool SameIdentity(const Part& part) const {
+        // The VM retains removed entity storage for the lifetime of the lot.
+        // An ObjectID reused by another object can never reuse this address.
+        return _Vm.GetObjectById(part.Id) == part.Entity && !part.Entity->Dead;
+    }
+
+    bool Matches(bool removed) const {
+        if (_Parts.empty()) return false;
+        for (size_t index = 0; index < _Parts.size(); ++index) {
+            const auto& part = _Parts[index];
+            auto* entity = part.Entity;
+            if (!SameIdentity(part) || entity->MultitileGroup != _Group ||
+                entity->TS1BuildSalePending() != removed ||
+                _Group->Objects.size() != _Parts.size() || _Group->Objects[index] != entity ||
+                entity->Position() != (removed ? LotTilePos::OUT_OF_WORLD : part.Position) ||
+                (!removed && entity->Direction() != part.Facing) ||
+                entity->Container != (removed ? nullptr : part.Support)) return false;
+        }
+        return true;
+    }
+
+public:
+    RetainedBuildSale(VM& vm, Entities::VMMultitileGroup& group) : _Vm(vm), _Group(&group) {}
+
+    void Finalize() {
+        if (!_Removed) return;
+        const bool intact = Matches(true);
+        for (const auto& part : _Parts) {
+            if (!SameIdentity(part)) continue;
+            part.Entity->SetTS1BuildSalePending(false);
+            part.Entity->TS1SchedulerState = part.Scheduler;
+        }
+        try {
+            if (intact) {
+                Base()->Delete(true, _Vm.Context);
+            } else {
+                // A script can have removed one part already. Finalize only the
+                // remaining sold instances, never a replacement or its group.
+                for (const auto& part : _Parts)
+                    if (SameIdentity(part)) part.Entity->Delete(false, _Vm.Context);
+            }
+        } catch (...) {
+            for (const auto& part : _Parts) {
+                if (!SameIdentity(part)) continue;
+                part.Entity->SetTS1BuildSalePending(true);
+                part.Entity->TS1SchedulerState &= ~0x00010000u;
+            }
+            throw;
+        }
+        _Removed = false;
+    }
+
+    bool Capture() {
+        for (auto* part : _Group->Objects) {
+            if (part->Position() == LotTilePos::OUT_OF_WORLD || part->Dead || part->GhostImage) return false;
+            auto* support = part->Container;
+            // Only the ordinary placeable support slot is represented by
+            // PositionValid. Leave unsupported placements on the normal path.
+            if (support && (part->ContainerSlot != 0 || _Group->Objects.size() != 1 ||
+                            support->Position() != part->Position())) return false;
+            const auto slots = _Vm.Context->TS1SourceVectorExtent(part);
+            for (size_t slot = 1; slot < slots; ++slot)
+                if (_Vm.Context->TS1SourceSlot(part, int(slot))) return false;
+            _Parts.push_back({part, part->ObjectID, part->Position(), part->Direction(),
+                support, int16_t(support ? support->ObjectID : 0), 0});
+        }
+        return !_Parts.empty();
+    }
+
+    VMEntity* Base() const { return _Group->BaseObject(); }
+    std::optional<int> Value() const {
+        if (!Matches(_Removed)) return {};
+        return EffectiveSaleValue(*_Group);
+    }
+
+    bool Move(bool remove) {
+        if (_Removed == remove || !Matches(_Removed)) return false;
+        std::vector<Entities::VMMultitileGroup::BuildPlacement> placements;
+        if (remove) {
+            for (auto& part : _Parts) part.Scheduler = part.Entity->TS1SchedulerState;
+        } else {
+            placements.reserve(_Parts.size());
+            for (const auto& part : _Parts) {
+                if (part.Support && (_Vm.GetObjectById(part.SupportId) != part.Support || part.Support->Dead ||
+                    part.Support->Position() != part.Position)) return false;
+                placements.push_back({part.Position, part.Facing, part.Support});
+            }
+            for (const auto& part : _Parts) part.Entity->SetTS1BuildSalePending(false);
+        }
+        bool committed = false;
+        const auto settle = [&committed] { committed = true; };
+        try {
+            if (remove) {
+                _Group->ChangePositionForUser(LotTilePos::OUT_OF_WORLD, Base()->Direction(), _Vm.Context, settle);
+            } else {
+                _Group->RestoreBuildPlacement(placements, _Vm.Context, settle);
+            }
+        } catch (const std::exception& ex) {
+            // The ordinary placement code calls authored notifications
+            // after committing every part. Settle the sale according to
+            // what committed, even if a notification subsequently fails.
+            std::fprintf(stderr, "build sale placement: %s\n", ex.what());
+        }
+        if (committed) _Removed = remove;
+        for (const auto& part : _Parts) {
+            if (!SameIdentity(part)) continue;
+            part.Entity->SetTS1BuildSalePending(_Removed);
+            part.Entity->TS1SchedulerState = _Removed ? part.Scheduler & ~0x00010000u : part.Scheduler;
+        }
+        return committed;
+    }
+};
+}
 
 UIObjectHolder::UIObjectHolder(LotSession* session) : Session(session) {}
 
@@ -226,7 +369,8 @@ void UIObjectHolder::SellBack() {
     if (Holding == nullptr) return;
     if (Holding->IsBought()) {
         if (!Holding->CanDelete) { LastError = VMPlacementError::CannotDeleteObject; ShowTooltip = true; PlayUISound(UISounds::Error); return; } // FIX(sims) SND
-        DeleteObject(Holding->MoveTarget, true);
+        if (_Hierarchy && !_Hierarchy->SourcesCurrent(Session->VM())) { ClearSelected(); return; }
+        if (!DeleteObject(Holding->MoveTarget, true)) return;
         PlayUISound(UISounds::MoneyBack); // FIX(sims) SND: C# SellBack
     }
     auto sel = *Holding;
@@ -246,7 +390,7 @@ Direction UIObjectHolder::RotationDragFacing(int dx, int dy) const {
     return Direction(1 << (((quadrant + 4 - rotation) % 4) * 2));
 }
 
-void UIObjectHolder::RotatePlacedDuringDrag(int dx, int dy) {
+void UIObjectHolder::RotatePlacedDuringDrag(int dx, int dy, bool previewUntilRelease) {
     ShowTooltip = false;
     if (!Holding || !_Hierarchy) return;
     if (!IsRotationDrag(dx, dy)) return;
@@ -257,17 +401,17 @@ void UIObjectHolder::RotatePlacedDuringDrag(int dx, int dy) {
     auto vm = Session->VM();
     if (!_Hierarchy->SourcesCurrent(vm)) { ClearSelected(); return; }
     auto* base = _Hierarchy->Root()->BaseObject();
-    const auto previous = base->Direction();
-    if (!PlacedDragOrigin) PlacedDragOrigin = previous;
+    const auto previous = previewUntilRelease ? Holding->Dir : base->Direction();
+    if (!previewUntilRelease && !PlacedDragOrigin) PlacedDragOrigin = previous;
     if (direction == previous) return;
     const auto anchor = base->Position();
     Holding->Dir = direction;
     PlaceSelectedPreview(anchor, false);
     LastError = Holding->CanPlace;
     if (LastError == VMPlacementError::Success &&
-        MoveObject(Holding->MoveTarget, anchor.x, anchor.y, anchor.Level, direction, false)) {
+        (previewUntilRelease || MoveObject(Holding->MoveTarget, anchor.x, anchor.y, anchor.Level, direction, false))) {
         PlayUISound(UISounds::ObjectRotate);
-        if (!_Hierarchy->RebaseCommitted(vm)) ClearSelected();
+        if (!previewUntilRelease && !_Hierarchy->RebaseCommitted(vm)) ClearSelected();
         return;
     }
     // Keep the last legal orientation while the player continues dragging.
@@ -277,14 +421,23 @@ void UIObjectHolder::RotatePlacedDuringDrag(int dx, int dy) {
     PlayUISound(UISounds::Error);
 }
 
-void UIObjectHolder::CommitPlacedDragRotation() {
+void UIObjectHolder::CommitPlacedDragRotation(bool previewUntilRelease) {
     if (!Holding || !_Hierarchy) return;
     auto* vm = Session->VM();
+    if (previewUntilRelease) {
+        // Build-mode drag is a single edit. Only the preview turned while
+        // pressed, so ordinary placement can capture the untouched source.
+        if (_Hierarchy->SourcesCurrent(vm) && Holding->CanPlace == VMPlacementError::Success &&
+            Holding->Dir != _Hierarchy->Root()->BaseObject()->Direction())
+            PutDown();
+        else ClearSelected();
+        return;
+    }
     if (PlacedDragOrigin && _Hierarchy->SourcesCurrent(vm)) {
         auto* group = _Hierarchy->Root();
         const bool changed = group->BaseObject()->Direction() != *PlacedDragOrigin;
         PlacedDragOrigin.reset();
-        if (changed) FinalizeObjectMove(group, true);
+        if (changed) FinalizeObjectMove(group, true, {});
     }
     ClearSelected();
 }
@@ -406,12 +559,21 @@ int UIObjectHolder::SaleValue(VMEntity* obj) {
     if (obj == nullptr || obj->MultitileGroup == nullptr) return 0;
     auto group = obj->MultitileGroup;
     auto base = group->BaseObject();
-    auto def = base->MasterDefinition ? base->MasterDefinition : (base->Object ? base->Object->OBJ : nullptr);
+    if (!base) return 0;
+    const int current = base->GetValue(VMStackObjectVariable::CurrentValue);
+    const auto* def = base->MasterDefinition ? base->MasterDefinition : (base->Object ? base->Object->OBJ : nullptr);
+    if (Session->VM()->TS1) {
+        const int value = EffectiveSaleValue(*group);
+        // The DVD generic furniture branch uses the effective value. Its
+        // architectural branches apply the 80% multiplier separately.
+        const bool furniture = def && def->FunctionFlags &&
+            (def->BuildModeType == 0 || def->BuildModeType == 0xffff);
+        return furniture || BoughtThisSession.count(base->ObjectID) ? value : (4 * value + 2) / 5;
+    }
     int price = (def != nullptr) ? def->Price : 0;
     // TS1(sims): full refund for what was bought in this session
     if (BoughtThisSession.count(base->ObjectID)) return price;
     // TS1(sims): the object's current value (object data 41: bought price after depreciation, saved with the lot)
-    int current = base->GetValue(VMStackObjectVariable::CurrentValue);
     if (current > 0) return current;
     if (group->Price > 0) return group->Price;
     // objects that came with the lot: catalogue price after the initial depreciation (VMNetBuyObjectCmd rule)
@@ -436,20 +598,19 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
         group->Delete(vm->Context);
         return false;
     }
-    int salePrice = price;
-    auto def = group->BaseObject()->MasterDefinition;
-    if (def == nullptr) def = group->BaseObject()->Object->OBJ;
-    auto limit = def->DepreciationLimit;
-    if (salePrice > limit) { //only try to deprecate if we're above the limit. Prevents objects with a limit above their price being money fountains.
-        salePrice -= def->InitialDepreciation;
-        if (salePrice < limit) salePrice = limit;
+    auto* base = group->BaseObject();
+    int currentValue = base->GetValue(VMStackObjectVariable::CurrentValue);
+    if (!vm->TS1) {
+        currentValue = price;
+        const auto* def = base->MasterDefinition ? base->MasterDefinition : base->Object->OBJ;
+        if (currentValue > def->DepreciationLimit)
+            currentValue = std::max<int>(def->DepreciationLimit, currentValue - def->InitialDepreciation);
+        base->SetValue(VMStackObjectVariable::CurrentValue, (int16_t)std::min(32767, currentValue));
     }
-    group->Price = salePrice;
-    // TS1(sims): the value that depreciates daily and is paid back on sale (object data 41 CurrentValue)
-    group->BaseObject()->SetValue(VMStackObjectVariable::CurrentValue, (int16_t)std::min(32767, salePrice));
+    group->Price = currentValue;
     // TS1(sims): pay from the family budget
     Session->SetBudget(Session->Budget() - price);
-    Session->ObjectsSpent += salePrice; // TS1(sims): SIMI ObjectsValue
+    Session->ObjectsSpent += currentValue; // TS1(sims): SIMI ObjectsValue
     BoughtThisSession.insert(group->BaseObject()->ObjectID);
     Session->ClearBuildHistory();
     Session->MarkEditorEdited();
@@ -459,6 +620,8 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
 
 bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t level, Direction dir, bool finalize) {
     auto vm = Session->VM();
+    const auto history = finalize ? Session->BeginBuildObjectEdit() : LotSession::BuildObjectHistory::Unavailable;
+    if (history == LotSession::BuildObjectHistory::Blocked) return false;
     VMEntity* obj = vm->GetObjectById(ObjectID);
     if (obj == nullptr) return false;
     if (auto av = dynamic_cast<VMAvatar*>(obj)) { // TS1(sims): move_objects: the Sim goes there and resets
@@ -479,6 +642,10 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
         hierarchy = &current;
     }
     auto* base = obj->MultitileGroup->BaseObject();
+    BuildMoveBefore before;
+    if (history == LotSession::BuildObjectHistory::Ready)
+        before = {UIObjectHierarchy::CaptureBuildMove(obj->MultitileGroup, vm), Session->Budget(),
+                  Session->ArchitectureSpent, Session->ObjectsSpent};
     const auto oldPosition = base->Position();
     const auto oldDirection = base->Direction();
     const auto* oldContainer = base->Container;
@@ -490,15 +657,32 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
         hierarchy->FinishCommitted(vm->Context);
         if (finalize)
             FinalizeObjectMove(obj->MultitileGroup, base->Position() != oldPosition || base->Direction() != oldDirection ||
-                base->Container != oldContainer || base->ContainerSlot != oldSlot);
+                base->Container != oldContainer || base->ContainerSlot != oldSlot, std::move(before));
         return true;
     }
     return false;
 }
 
-void UIObjectHolder::FinalizeObjectMove(Entities::VMMultitileGroup* group, bool changed) {
+void UIObjectHolder::FinalizeObjectMove(Entities::VMMultitileGroup* group, bool changed,
+                                        BuildMoveBefore before) {
+    auto* vm = Session->VM();
     if (changed) Session->MarkEditorEdited();
-    group->ExecuteEntryPoint(11, Session->VM()->Context);
+    group->ExecuteEntryPoint(11, vm->Context);
+    if (before.Pose && before.Budget == Session->Budget() &&
+        before.ArchitectureSpent == Session->ArchitectureSpent && before.ObjectsSpent == Session->ObjectsSpent &&
+        before.Pose->SourcesCurrent(vm, false)) {
+        if (!changed && before.Pose->SourcesCurrent(vm)) return;
+        if (auto after = UIObjectHierarchy::CaptureBuildMove(group, vm)) {
+            Session->RecordBuildObjectEdit(before.Budget, [this, prior = std::move(before.Pose), after, vm](bool redo) {
+                const auto& source = redo ? *prior : *after;
+                const auto& target = redo ? *after : *prior;
+                if (!source.SourcesCurrent(vm) || !target.ReplayBuildMove(vm)) return false;
+                Session->MarkEditorEdited();
+                return true;
+            }, {});
+            return;
+        }
+    }
     Session->ClearBuildHistory();
 }
 
@@ -521,6 +705,36 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
     }
     int refund = SaleValue(obj);
     auto base = obj->MultitileGroup ? obj->MultitileGroup->BaseObject() : obj;
+    const auto history = Session->BeginBuildObjectEdit();
+    if (history == LotSession::BuildObjectHistory::Blocked) return false;
+    if (obj->MultitileGroup && history == LotSession::BuildObjectHistory::Ready) {
+        auto sale = std::make_shared<RetainedBuildSale>(*vm, *obj->MultitileGroup);
+        if (sale->Capture()) {
+            const int beforeBudget = Session->Budget();
+            if (beforeBudget > std::numeric_limits<int>::max() - refund || !sale->Move(true)) return false;
+            const auto id = base->ObjectID;
+            BoughtThisSession.erase(id);
+            Session->SetBudget(beforeBudget + refund);
+            Session->ObjectsSpent -= refund;
+            Session->MarkEditorEdited();
+            Session->RecordBuildObjectEdit(beforeBudget, [this, sale, id](bool redo) {
+                const auto price = sale->Value();
+                const int budget = Session->Budget();
+                if (!price || (!redo && !Session->CanAfford(*price)) ||
+                    (redo && budget > std::numeric_limits<int>::max() - *price) || !sale->Move(redo)) return false;
+                const int delta = redo ? *price : -*price;
+                Session->SetBudget(budget + delta);
+                Session->ObjectsSpent -= delta;
+                if (redo) BoughtThisSession.erase(id);
+                else BoughtThisSession.insert(id);
+                Session->MarkEditorEdited();
+                if (OnFunds && Session->HasFamilyBudget()) OnFunds(delta, redo ? nullptr : sale->Base());
+                return true;
+            }, [sale] { sale->Finalize(); });
+            if (OnFunds && Session->HasFamilyBudget()) OnFunds(refund, nullptr);
+            return true;
+        }
+    }
     auto pos = base->Position();
     BoughtThisSession.erase(base->ObjectID);
     obj->Delete(CleanupAll, vm->Context);

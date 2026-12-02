@@ -21,7 +21,7 @@ public:
     static std::string ParseDialogString(VMStackFrame* context, const std::string& input, FSO::Files::Formats::IFF::Chunks::STR* source, bool hasInput = true);
 private:
     //should use a Trie for this in future, for performance reasons
-    static const char* const valid[26];
+    static const char* const valid[];
     static bool CommandSubstrValid(const std::string& command);
 };
 }}}

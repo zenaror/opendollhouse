@@ -51,7 +51,8 @@ struct PieMenuLayout {
 // additional choices alternate in columns above and below its center.
 std::optional<PieMenuLayout> layout_pie_menu(std::uint32_t frame_width,
     std::uint32_t frame_height, std::array<std::int32_t, 2> anchor,
-    std::size_t item_count, bool has_parent,std::size_t selected=0);
+    std::size_t item_count, bool has_parent,std::size_t selected=0,
+    std::int32_t preferred_width=156);
 std::optional<std::size_t> pie_menu_page_hit(const PieMenuLayout&,int x,int y) noexcept;
 
 } // namespace odh

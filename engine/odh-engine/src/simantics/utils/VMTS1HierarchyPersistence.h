@@ -31,7 +31,8 @@ struct VMTS1HierarchyPersistence {
         return result;
     }
     static State Stage(VM& vm,const OBJM& objects,bool readHeads=true,
-                       TileHeadSource source=TileHeadSource::NativeCheckpoint) {
+                       TileHeadSource source=TileHeadSource::NativeCheckpoint,
+                       const std::unordered_set<int16_t>& demolishedInstances={}) {
         auto state=vm.Context->TS1CaptureHierarchy();
         for(const auto& saved:objects.ObjectData) {
             const auto& instance=saved.second.Instance;
@@ -64,6 +65,14 @@ struct VMTS1HierarchyPersistence {
                 for(int y=0;y<arch->Height&&y<layer->Height;++y)for(int x=0;x<arch->Width&&x<layer->Width;++x){
                     const size_t offset=(size_t(y)*layer->Width+x)*2;
                     const auto id=uint16_t(data[offset])|(uint16_t(data[offset+1])<<8);
+                    if(source==TileHeadSource::ClassicLot && objects.ClassicAbsentPublicActors.count(id))continue;
+                    if(source==TileHeadSource::ClassicLot && id<=32767 && demolishedInstances.count(int16_t(id))){
+                        const auto& instance=*objects.ObjectData.at(id).Instance;
+                        Need(instance.HasPersonData && instance.Level==int(story)+1 &&
+                             instance.X/16==x && instance.Y/16==y,
+                             "demolished avatar has an inconsistent classic tile head");
+                        continue;
+                    }
                     // Shipped Studio lots contain stale grid heads whose objects
                     // are absent from both classic identity tables. The original
                     // lookup returns an empty cell for these heads.

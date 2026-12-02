@@ -191,6 +191,8 @@ public:
         TS1SchedulerState=(TS1SchedulerState&~mask) |
             (GetValue(Model::VMStackObjectVariable::SimIndependent)!=0 ? mask : 0u);
     }
+    bool TS1BuildSalePending() const { return _TS1BuildSalePending; }
+    void SetTS1BuildSalePending(bool pending) { _TS1BuildSalePending = pending; }
     bool TS1AdmitSchedulerTick(bool restricted = false) {
         if ((TS1SchedulerState & 0x00010000u) == 0 ||
             (restricted && (TS1SchedulerState & 0x00020000u) == 0)) return false;
@@ -329,7 +331,10 @@ public:
 
     VMPlacementResult PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context);
     // Existing placement accepts support slots. Routing additionally requires solid avatars.
-    VMPlacementResult PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context, bool allAvatarsSolid);
+    VMPlacementResult PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context,
+                                    bool allAvatarsSolid, const VMEntity* ignoredBlocker = nullptr);
+    VMPlacementResult PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context,
+                                    bool allAvatarsSolid, const VMEntity* ignoredBlocker, bool allowIntersectionScripts);
     Model::VMPlacementError SlopeValid(); // TS1(sims): FreeSO
     Model::VMPlacementError FloorChangeValid(const FSO::LotView::Model::FloorTile& floor, int8_t level);
     Model::VMPlacementError WallChangeValid(const FSO::LotView::Model::WallTile& wall, DirectionT direction, bool checkUnused);
@@ -364,6 +369,7 @@ public:
 private:
     friend class FSO::SimAntics::Engine::Utils::InteractionCheckpointCodec;
     bool TS1FinalDeleting = false; // transient recursion guard, never a saved request
+    bool _TS1BuildSalePending = false; // editor ownership, never serialized
     void PublishTS1UnplacedPose(VMContext* context, size_t& remaining);
     void DeleteTS1(VMContext* context);
     std::vector<int16_t> Attributes;

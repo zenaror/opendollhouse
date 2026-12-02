@@ -12,6 +12,7 @@
 #include "simantics/primitives/VMFindLocationFor.h"
 #include "files/formats/iff/IffFile.h"
 #include "vitaboy/SimAvatar.h"
+#include "world/World.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace FSO::SimAntics;
@@ -101,6 +102,30 @@ int main(){try{
  check(primitive.Execute(&frame,&around)==VMPrimitiveExitCode::GOTO_TRUE &&
        actor.Position()==LotTilePos(72,56,1) && actor.Direction()==Direction::EAST,
        "lateral placement uses the perpendicular axis and preserves facing");
+
+ FSO::LotView::World world;
+ ctx.World = &world;
+ ctx.Architecture(std::make_unique<VMArchitecture>(48,48,nullptr,&ctx));
+ ctx.Architecture()->Rooms[0].Map.assign(48*48,0);
+ ctx.RebuildEnvironmentGeometry();
+ mailbox.Position(LotTilePos(440,744,1));
+ frame.Locals = {mailbox.ObjectID};
+ Primitives::VMFindLocationForOperand wander;
+ wander.Mode = 5;
+ wander.UseLocalAsRef(true);
+ wander.AllowIntersection(true);
+ // The known DVD seed draws offsets -40 and -8 from the authored reference.
+ ctx.RandomSeed = 1111785379;
+ check(primitive.Execute(&frame,&wander)==VMPrimitiveExitCode::GOTO_TRUE &&
+       actor.Position()==LotTilePos(408,744,1) && actor.Direction()==Direction::EAST &&
+       ctx.RandomSeed==2179104345, "random placement centers the DVD draws and preserves facing");
+ ctx.RandomSeed = 1111785379;
+ world.State.Rotation(FSO::LotView::WorldRotation::TopRight);
+ check(primitive.Execute(&frame,&wander)==VMPrimitiveExitCode::GOTO_TRUE &&
+       actor.Position()==LotTilePos(744,616,1) && ctx.RandomSeed==2179104345,
+       "random placement uses the rotated lot bounds and then local tile coordinates");
+ ctx.World = nullptr;
+
  frame.Caller=&actor;
  primitive.Execute(&frame,&out); vm.TS1=false; actor.Tick();
  check(actor.Position()!=LotTilePos::OUT_OF_WORLD,"nonTS1 mailbox recovery retains its existing behavior");

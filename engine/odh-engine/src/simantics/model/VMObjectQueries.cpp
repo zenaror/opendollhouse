@@ -13,6 +13,7 @@
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
+#include "content/ContentManager.h"
 #include <stdexcept>
 #include <algorithm>
 namespace FSO { namespace SimAntics { namespace Model {
@@ -189,17 +190,22 @@ void VMSetToNextCache::VerifyPositions() {
 
 void VMSetToNextCache::NewObject(VMEntity* obj) {
     auto guid = obj->Object->OBJ->GUID;
-    auto& list = ObjectsByGUID[guid];
-    VM::AddToObjList(list, obj);
-    if (dynamic_cast<VMAvatar*>(obj) != nullptr) VM::AddToObjList(Avatars, obj);
+    auto& search = ObjectsByGUID[guid];
+    if (search.TS1Visited) search.Objects.push_back(obj);
+    else VM::AddToObjList(search.Objects, obj);
+    if (dynamic_cast<VMAvatar*>(obj) != nullptr) {
+        VM::AddToObjList(Avatars, obj);
+        if (Context->VM->TS1) TS1Persons.push_back(obj);
+    }
 }
 
 void VMSetToNextCache::RemoveObject(VMEntity* obj) {
     auto guid = obj->Object->OBJ->GUID;
     auto it = ObjectsByGUID.find(guid);
     if (it != ObjectsByGUID.end()) {
-        ListRemove(it->second, obj);
-        if (it->second.size() == 0) ObjectsByGUID.erase(it);
+        auto& search = it->second;
+        ListRemove(search.Objects, obj);
+        if (search.Objects.empty() && !search.TS1Visited) ObjectsByGUID.erase(it);
     }
     // FIX(sims) QA4: FreeSO's RemoveObject also takes the object out of its category list
     // (RemoveCategory(obj, obj.GetValue(VMStackObjectVariable.Category))). FreeSims did not, so every deleted object
@@ -214,7 +220,11 @@ void VMSetToNextCache::RemoveObject(VMEntity* obj) {
             if (cit->second.size() == 0) ObjectsByCategory.erase(cit);
         }
     }
-    if (dynamic_cast<VMAvatar*>(obj) != nullptr) ListRemove(Avatars, obj);
+    if (dynamic_cast<VMAvatar*>(obj) != nullptr) {
+        ListRemove(Avatars, obj);
+        if (Context->VM->TS1)
+            TS1Persons.erase(std::remove(TS1Persons.begin(), TS1Persons.end(), obj), TS1Persons.end());
+    }
 }
 
 std::vector<VMEntity*>* VMSetToNextCache::GetObjectsAt(const LotTilePos& pos) {
@@ -224,7 +234,21 @@ std::vector<VMEntity*>* VMSetToNextCache::GetObjectsAt(const LotTilePos& pos) {
 }
 std::vector<VMEntity*>* VMSetToNextCache::GetObjectsByGUID(uint32_t guid) {
     auto it = ObjectsByGUID.find(guid);
-    return (it == ObjectsByGUID.end()) ? nullptr : &it->second;
+    return (it == ObjectsByGUID.end()) ? nullptr : &it->second.Objects;
+}
+const std::vector<VMEntity*>* VMSetToNextCache::SearchTS1ObjectsByGUID(uint32_t guid) {
+    auto entry = ObjectsByGUID.find(guid);
+    if (entry == ObjectsByGUID.end()) {
+        const auto* content = FSO::Content::Content::Get();
+        const auto* definitions = content ? content->WorldObjects.get() : nullptr;
+        if (!definitions || !definitions->Entries.count(guid)) return nullptr;
+        entry = ObjectsByGUID.try_emplace(guid).first;
+    }
+    // The DVD builds the first list in object-ID order. Subsequent
+    // registrations append to that list even when an ID has been reused.
+    auto& search = entry->second;
+    search.TS1Visited = true;
+    return &search.Objects;
 }
 std::vector<VMEntity*>* VMSetToNextCache::GetObjectsByCategory(int16_t category) {
     auto it = ObjectsByCategory.find(category);

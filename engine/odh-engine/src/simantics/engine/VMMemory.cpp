@@ -11,6 +11,7 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMMotive.h"
 #include "simantics/model/VMPersonDataVariable.h"
@@ -45,8 +46,38 @@ static VMEntity* NotNull(VMEntity* e, VMStackFrame* context) {
     return e;
 }
 
+void VMMemory::WakeTS1Sleep(VMEntity* entity) {
+    // Original44578b is shared by authored LockoutCount access and headline
+    // activation. Keep the remaining time when resuming ordinary Sleep.
+    const auto delay = entity->TS1SchedulerDelay();
+    if (delay >= 0 && entity->Thread && !entity->Thread->Stack.empty()) {
+        const auto& stack = entity->Thread->Stack;
+        auto boundary = stack.end();
+        if (entity->Thread->TS1ImmediateCallRunning()) {
+            // Synchronous callbacks park the ordinary stack below a marker.
+            // Their temporary instruction cannot replace the saved Sleep.
+            boundary = std::find_if(stack.begin(), stack.end(), [](const auto& candidate) {
+                return candidate && !candidate->Routine && !candidate->Caller && !candidate->IsRoutingFrame();
+            });
+        }
+        auto* top = boundary == stack.begin() ? nullptr : (boundary - 1)->get();
+        if (top && !top->IsRoutingFrame() && top->Routine && !top->Args.empty() &&
+            top->InstructionPointer < top->Routine->Instructions.size() &&
+            (top->GetCurrentInstruction().Opcode & 0x7fff) == 0) {
+            top->Args[0] = delay;
+        }
+    }
+    entity->TS1SetSchedulerDelay(-2);
+}
+
+static void WakeForScriptLockoutAccess(VMStackFrame* frame, VMEntity* entity, VMStackObjectVariable field) {
+    if (field == VMStackObjectVariable::LockoutCount && frame->VM()->TS1)
+        VMMemory::WakeTS1Sleep(entity);
+}
+
 static int16_t GetScriptObjectData(VMStackFrame* frame, VMEntity* entity, int16_t data) {
     const auto field = static_cast<VMStackObjectVariable>(data);
+    WakeForScriptLockoutAccess(frame, entity, field);
     const auto value = entity->GetValue(field);
     if (field != VMStackObjectVariable::Room || value <= 0 || !frame->VM()->TS1) return value;
 
@@ -67,15 +98,17 @@ int16_t VMMemory::GetTreeAd(VMStackFrame* context, int32_t type, uint16_t data) 
     auto& adDict = context->Thread->MotiveAdChanges;
     auto found = adDict.find((type << 16) | data);
     if (found != adDict.end()) return found->second;
-    // otherwise find it in the currently active action
-    // be prepared for some overly complex garbage
-    auto action = context->Thread->ActiveAction();
-    if (action == nullptr || action->Callee == nullptr) return 0;
-    auto tree = action->Callee->TreeTable;
-    if (tree == nullptr) return 0;
-    auto it = tree->InteractionByIndex.find((uint32_t)action->InteractionNumber);
-    if (it == tree->InteractionByIndex.end()) return 0;
-    auto interaction = it->second;
+    // An interaction check reads the row it is evaluating, even before an
+    // action enters the queue. Scripts can modify the advertised base in place.
+    const auto* interaction = context->Thread->TS1CheckedInteraction;
+    if (interaction == nullptr) {
+        const auto action = context->Thread->ActiveAction();
+        if (!action || !action->Callee || !action->Callee->TreeTable) return 0;
+        const auto& rows = action->Callee->TreeTable->InteractionByIndex;
+        const auto row = rows.find(uint32_t(action->InteractionNumber));
+        if (row == rows.end()) return 0;
+        interaction = row->second;
+    }
     if (data >= interaction->MotiveEntries.size()) return 0;
     auto& entry = interaction->MotiveEntries[data];
     switch (type) {
@@ -576,14 +609,18 @@ bool VMMemory::SetVariable(VMStackFrame* context, VMVariableScope scope, int16_t
         case VMVariableScope::TargetObjectAttributes: //2
             throw VMSimanticsException("Target Object is Deprecated!", context);
 
-        case VMVariableScope::MyObject: //3
-            return context->Caller->SetValue((VMStackObjectVariable)data, value);
+        case VMVariableScope::MyObject: { //3
+            const auto field = static_cast<VMStackObjectVariable>(data);
+            WakeForScriptLockoutAccess(context, context->Caller, field);
+            return context->Caller->SetValue(field, value);
+        }
 
-        case VMVariableScope::StackObject: //4
-            if (context->StackObject != nullptr)
-                return context->StackObject->SetValue((VMStackObjectVariable)data, value);
-            else
-                return true;
+        case VMVariableScope::StackObject: { //4
+            if (!context->StackObject) return true;
+            const auto field = static_cast<VMStackObjectVariable>(data);
+            WakeForScriptLockoutAccess(context, context->StackObject, field);
+            return context->StackObject->SetValue(field, value);
+        }
 
         case VMVariableScope::TargetObject: //5
             throw VMSimanticsException("Target Object is Deprecated!", context);
@@ -811,8 +848,12 @@ FSO::Vitaboy::Animation* VMMemory::GetAnimation(VMStackFrame* context, VMAnimati
         return nullptr;
     }
 
+    // TS1 animation banks use their base language. Their strings are asset
+    // identifiers, and translated rows can name clips for a different rig.
+    using FSO::Files::Formats::IFF::Chunks::STRLangCode;
+    const auto language = context->VM()->TS1 ? STRLangCode::EnglishUS : STR::DefaultLangCode;
     std::string animationName;
-    if (animTable->TryGetString(id, FSO::Files::Formats::IFF::Chunks::STR::DefaultLangCode, animationName)) {
+    if (animTable->TryGetString(id, language, animationName)) {
         // TS1(sims): the Global/PersonStock tables only name adult animations ("a2o-..."); a child plays the
         // "c2o-..." version when one exists (inference from the StdChild/ReachChild/MiscChild naming; FreeSO plays
         // the adult name, which TS1 children have no skeleton match for).
@@ -855,7 +896,12 @@ SLOTItem* VMMemory::GetSlot(VMStackFrame* context, VMSlotScope scope, uint16_t d
             return nullptr;
         }
         case VMSlotScope::Literal: {
-            auto slots = NotNull(context->StackObject, context)->Slots;
+            auto* target = NotNull(context->StackObject, context);
+            if (data == 0 && context->VM()->TS1) {
+                const auto* object = dynamic_cast<const VMGameObject*>(target);
+                if (object && object->TS1MoveAsideSlot) return object->TS1MoveAsideSlot.get();
+            }
+            auto slots = target->Slots;
             if (slots == nullptr) throw VMSimanticsException("Object reference not set to an instance of an object.", context);
             auto it = slots->Slots.find(3);
             if (it == slots->Slots.end()) throw VMSimanticsException("The given key was not present in the dictionary.", context);

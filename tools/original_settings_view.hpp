@@ -44,7 +44,8 @@ class OriginalSettingsView {
 public:
     explicit OriginalSettingsView(const std::filesystem::path& game,std::uint8_t language=1,bool show_anti_alias=true,bool show_tutorial_reset=false,
         const OriginalSettingsText* selected_text=nullptr);
-    OriginalSettingsLayout layout(std::uint32_t width,std::uint32_t height,OriginalSettingsPage)const;
+    OriginalSettingsLayout layout(std::uint32_t width,std::uint32_t height,OriginalSettingsPage,
+        bool show_free_will=true)const;
     std::optional<std::size_t> hit(const OriginalSettingsLayout&,int x,int y,
         const OriginalSettingsState&,const OriginalSettingsCapabilities&)const;
     // Captured slider drags clamp outside the track; no event for disabled or

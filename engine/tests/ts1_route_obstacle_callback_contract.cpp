@@ -45,12 +45,16 @@ struct Fixture {
  Fixture(){
   Context.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&Context));
   Context.Architecture()->Rooms[0].Map.assign(64,0);Context.RoomInfo.resize(1);Context.RebuildEnvironmentGeometry();
+  Context.Architecture()->TS1WaterTiles.assign(64,-1);
+  Context.Architecture()->TS1PoolTiles.assign(64,0);
+  Machine.GlobalState.assign(38,0);
   // Explicit fresh manager provenance, with actual AddEntity prepend lifecycle.
   Machine.TS1ObjectManagerOrderKnown=true;
   auto* supportSlots = new SLOT();
   supportSlots->ChunkID = 1;
   supportSlots->ChunkProcessed = true;
   supportSlots->Slots[0].resize(1);
+  supportSlots->Slots[0][0].Height = 1;
   Iff.AddChunk(supportSlots);
   Definitions[1].SlotID = 1;
   for(size_t n=0;n<Owned.size();++n){
@@ -127,7 +131,9 @@ struct Fixture {
 };
 void NumericCaller(){Fixture f;f.Position(*f.Candidate,48,40);f.Callback(*f.Candidate,4096,Mutation::None,false);
  f.Expected(f.Collect(),{37,29,59,51,INT32_MAX});Check(f.Snaps==0&&f.OutOfWorldCalls==0,"plain callback ran placement");}
-void ContainedFalse(){Fixture f;f.Callback(*f.Candidate,4096,Mutation::Contain,false);auto got=f.Collect();
+void ContainedFalse(){Fixture f;
+ f.Candidate->SetValue(VMStackObjectVariable::AllowedHeightFlags,1);
+ f.Callback(*f.Candidate,4096,Mutation::Contain,false);auto got=f.Collect();
  Check(f.Candidate->Container==f.Support&&f.Support->GetSlot(0)==f.Candidate&&!f.Candidate->Footprint,"real Snap did not null physical occupancy through containment");
  Check(f.Candidate->TS1NumericFootprint==std::array<int32_t,4>{88,88,104,104},"contained position commit did not publish expected source bounds");
  f.Expected(got,{85,85,107,107,INT32_MAX});Check(f.Snaps==1&&f.OutOfWorldCalls==0,"contained mutation primitive did not run exactly once");}

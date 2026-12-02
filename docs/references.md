@@ -6,7 +6,7 @@ included; each player supplies their own installation.
 
 ## Origins and references
 
-The incorporated engine comes from Sims3DS, with origins in FreeSims and FreeSO.
+OpenDollhouse incorporates C++ code from Sims3DS, with origins in FreeSims and FreeSO.
 Original Simitone and the alexjyong fork are functional references. Consulting
 a project does not mean all of its code or resources were included. The
 commits below identify the consulted sources and preserve attribution.

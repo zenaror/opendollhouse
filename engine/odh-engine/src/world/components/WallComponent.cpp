@@ -126,6 +126,7 @@ void WallComponent::Draw(WorldState& world) {
     auto floorContent = FSO::Content::Content::Get()->WorldFloors.get();
     auto rotation = world.Rotation();
     auto zoom = world.Zoom();
+    const bool drawLoweredOpenings = world.BuildMode() > 1 && !world.ShowWallOpenings();
 
     //draw walls
     for (int8_t level = 1; level <= world.Level(); level++) {
@@ -399,6 +400,17 @@ void WallComponent::Draw(WorldState& world) {
                                 world._2D->OffsetTile(tilePosition);
                             }
                         }
+                    }
+
+                    // Construction retains an outline of an opening after the wall lowers.
+                    if (drawLoweredOpenings) {
+                        const auto openingLowered = [](WallCut cut, bool door) {
+                            return cut == WallCut::Down || (door && cut != WallCut::Up);
+                        };
+                        if (openingLowered(myCuts.TLCut, comp.TopLeftDoor) && HasSeg(comp.Segments, WallSegments::TopLeft))
+                            DrawLoweredOpening(comp.ObjSetTLStyle, 0, world);
+                        if (openingLowered(myCuts.TRCut, comp.TopRightDoor) && HasSeg(comp.Segments, WallSegments::TopRight))
+                            DrawLoweredOpening(comp.ObjSetTRStyle, 1, world);
                     }
 
                     //horizontal diag
@@ -741,6 +753,19 @@ WallStyle* WallComponent::GetStyle(uint16_t id) {
     auto it = WallStyleCache.find(id);
     if (it == WallStyleCache.end()) it = WallStyleCache.emplace(id, FSO::Content::Content::Get()->WorldWalls->GetWallStyle(id)).first;
     return it->second;
+}
+
+void WallComponent::DrawLoweredOpening(uint16_t styleID, int side, WorldState& world) {
+    if (styleID <= 1) return;
+    auto* style = GetStyle(styleID);
+    if (!style) return;
+    const auto* mask = world.Zoom() == WorldZoom::Far ? style->WallsDownFar
+        : world.Zoom() == WorldZoom::Medium ? style->WallsDownMedium : style->WallsDownNear;
+    if (!mask || size_t(side) >= mask->Frames.size()) return;
+    // The supplied game's wall resources pair this pattern with the opening's cut mask.
+    constexpr uint16_t OpeningOutlinePattern = 254;
+    auto* sprite = GetWallSprite(GetPattern(OpeningOutlinePattern), style, side, true, world);
+    if (sprite->Pixel && sprite->Mask) world._2D->Draw(sprite);
 }
 
 _2DSprite* WallComponent::GetWallSprite(Wall* pattern, WallStyle* style, int rotation, bool down, WorldState& world) {

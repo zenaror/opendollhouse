@@ -20,6 +20,7 @@
 #undef private
 #include "simantics/engine/Routing/VMTS1Locomotion.h"
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
@@ -117,6 +118,9 @@ int main() { try {
     const auto constrainedCorner=TS1ConstrainToSegment(387,451,385,449,397,445);
     check(constrainedCorner.X==386 && constrainedCorner.Y==449,
         "source integer proposal projects to the selected physical path segment");
+    const auto doorwayHalf=TS1ConstrainToSegment(442,407,451,397,440,408);
+    check(doorwayHalf.X==442 && doorwayHalf.Y==407,
+        "source projection rounds both halves before publishing the doorway position");
     const auto endpoint=TS1ConstrainToSegment(30,40,10,10,20,20);
     check(endpoint.X==20 && endpoint.Y==20,
         "source segment projection clamps beyond an endpoint");
@@ -195,6 +199,47 @@ int main() { try {
     check(initialHeading.Route.State==VMRoutingFrameState::WALKING &&
         near(initialHeading.Actor->RadianDirection(),float(M_PI/4.0)),
         "path entry preserves heading and steers a small mismatch instead of starting an in-place turn");
+    enum class RouteStart { Relative, NoSlot, PetToObject };
+    for (auto caseType : {RouteStart::Relative, RouteStart::NoSlot, RouteStart::PetToObject}) {
+        Fixture start;
+        VMGameObject target(&start.Object,nullptr);
+        start.Actor->RadianDirection(0);
+        start.Actor->TS1AnimationController.OriginalLifecycle=true;
+        start.Actor->TS1AnimationController.OriginalLocomotion=true;
+        start.Actor->WalkAnimations[20]="short-first-segment-fixture";
+        auto* gait=FSO::Content::Content::Get()->AvatarAnimations->Get("short-first-segment-fixture.anim");
+        check(gait!=nullptr,"fixture gait is available to the route consumer");
+        gait->Distance=3;
+        auto& route=start.Route;
+        route.TS1SharedModelRouting=true;
+        route.TS1OriginalGraphRouting=true;
+        route.CurrentWaypoint=LotTilePos(23,23,1);
+        route.TargetDirection=-M_PI/4.0;
+        route.CurRoute->Position=LotTilePos(22,4,1);
+        route.WalkTo->assign({{23,8},{22,4}});
+        const auto path=*route.WalkTo;
+        if (caseType != RouteStart::NoSlot) {
+            route.OwnedSlot=std::make_unique<SLOTItem>();
+            route.Slot=route.OwnedSlot.get();
+            if (caseType == RouteStart::Relative) {
+                route.Slot->RoutingPolicy=SLOTRoutingPolicy::TS1RelativePosition;
+                route.Slot->Facing=SLOTFacing::FaceTowardsObject;
+            } else {
+                start.Actor->SetPersonData(VMPersonDataVariable::Gender,2);
+                start.Actor->RadianDirection(float(-M_PI/8.0));
+                route.Slot->RoutingPolicy=SLOTRoutingPolicy::Authored;
+                route.Target=&target;
+            }
+        }
+        route.BeginWalk();
+        const auto sample=TS1SegmentLookahead(24,24,23,23,23,8,8);
+        const auto direction=std::atan2(float(sample.X-24),-float(sample.Y-24));
+        check(sample.Found && near(float(route.TargetDirection),
+            caseType == RouteStart::NoSlot ? float(-M_PI/4.0) : direction),
+            "relative and authored pet routes sample beyond a short first segment");
+        check(route.PreviousPosition==LotTilePos(24,24,1) && route.CurrentWaypoint==LotTilePos(23,23,1) &&
+            *route.WalkTo==path,"initial heading leaves the route cursor and remaining points intact");
+    }
     Fixture extreme;
     extreme.Walk.Duration=0.001f;
     extreme.Route.CurrentWaypoint=LotTilePos(34,24,1);

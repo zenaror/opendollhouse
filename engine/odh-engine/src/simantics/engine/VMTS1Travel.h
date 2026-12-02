@@ -71,7 +71,8 @@ public:
     };
     // inventory "sim data" slots (type 2), FreeSO VMGenericTS1Call.SaveIData
     static constexpr uint32_t SIMDATA_TYPE = 2;
-    static constexpr uint32_t SLOT_HOURS = 7, SLOT_MINUTES = 8, SLOT_FAMILY_SIZE = 9, SLOT_AUTOFOLLOW = 10, SLOT_FOLLOWHOME = 11;
+    static constexpr uint32_t SLOT_HOURS = 7, SLOT_MINUTES = 8, SLOT_FAMILY_SIZE = 9;
+    enum class CompanionTrip { Outward, Home };
 
     /// Generic Sims Call 17: remember who travels (GameState), save their sim data and raise the switch request.
     static bool RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMStackFrame* origin = nullptr);
@@ -87,6 +88,12 @@ public:
     static constexpr bool IsVacationLot(int house) { return house >= 40 && house <= 49; }
     static constexpr bool IsStudioTownLot(int house) { return house >= 81 && house <= 89; }
     static constexpr bool IsMagicTownVisitLot(int house) { return house >= 93 && house <= 98; }
+    // The public Magic portal's Go Elsewhere action can reload its own lot.
+    static constexpr bool IsMagicPortalRevisit(int house, int travelMethod, uint32_t portal, uint16_t tree) {
+        constexpr uint32_t clownPortal = 0x2baa0029;
+        constexpr uint16_t goElsewhere = 4105;
+        return IsMagicTownVisitLot(house) && travelMethod == 0 && portal == clownPortal && tree == goElsewhere;
+    }
     /// The loaded Home snapshot still owns this traveller's motive transfer.
     static bool HasPendingVacationArrival(const VMAvatar& traveller);
     /// Load durable traveller progress when a saved home arrival is reopened.
@@ -102,6 +109,10 @@ public:
     static int16_t GetSimData(int16_t neighbour, uint32_t slot, bool* found = nullptr);
     static void SaveSimData(int16_t neighbour, uint32_t slot, int16_t data);
     static void RemoveSimData(int16_t neighbour, uint32_t slot);
+    static bool SetCompanion(int16_t traveller, int16_t companion, CompanionTrip trip);
+    static VMAvatar* SpawnCompanion(VM* vm, int16_t traveller, CompanionTrip trip);
+    static void BindClassicVacationOutfits(VM& vm, const std::vector<uint32_t>& travellers);
+    static bool RestoreArrivalEffects(VMAvatar& traveller, bool fromVacationFamilyArrival = false);
     /// FreeSO VMTS1LotState.ActivateFamily: global 9 + GameState.ActiveFamily.
     static void ActivateFamily(VM* vm, FSO::Files::Formats::IFF::Chunks::FAMI* family);
     /// FreeSO VMTS1LotState.VerifyFamily: spawns every RuntimeSubset member missing from the lot next to the mailbox.

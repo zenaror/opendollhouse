@@ -70,6 +70,7 @@ public:
     std::vector<VMPieMenuInteraction>* ActionStrings = nullptr;
 
     std::vector<std::shared_ptr<VMStackFrame>> Stack;
+    void DropFrames(size_t keep = 0);
 
     // Original count-only restored records, distinct from native route frames.
     // Unknown is the compatibility policy for pre-16 native checkpoints.
@@ -112,6 +113,7 @@ public:
      ** type 0 = min, 1 = range, 2 = personality (FreeSO VMMemory.SetTreeAd); EvaluateCheck hands them to
      ** VMFindBestAction through the action strings. **/
     std::unordered_map<int32_t, int16_t> MotiveAdChanges;
+    const Files::Formats::IFF::Chunks::TTABInteraction* TS1CheckedInteraction = nullptr;
     VMPrimitiveExitCode LastStackExitCode = VMPrimitiveExitCode::GOTO_FALSE;
     static constexpr int32_t MAX_CHECK_LOOP_COUNT = 20000; // TS1(sims): see VMThread::Tick
 
@@ -130,7 +132,8 @@ public:
 
     static VMPrimitiveExitCode EvaluateCheck(VMContext* context, VMEntity* entity, std::shared_ptr<VMStackFrame> initFrame);
     static VMPrimitiveExitCode EvaluateCheck(VMContext* context, VMEntity* entity, std::shared_ptr<VMStackFrame> initFrame, std::shared_ptr<VMQueuedAction> action);
-    static VMPrimitiveExitCode EvaluateCheck(VMContext* context, VMEntity* entity, std::shared_ptr<VMStackFrame> initFrame, std::shared_ptr<VMQueuedAction> action, std::vector<VMPieMenuInteraction>* actionStrings);
+    static VMPrimitiveExitCode EvaluateCheck(VMContext* context, VMEntity* entity, std::shared_ptr<VMStackFrame> initFrame, std::shared_ptr<VMQueuedAction> action, std::vector<VMPieMenuInteraction>* actionStrings,
+        const Files::Formats::IFF::Chunks::TTABInteraction* ts1CheckedInteraction = nullptr);
 
     bool RunInMyStack(FSO::Files::Formats::IFF::Chunks::BHAV* bhav, FSO::Content::GameObject* CodeOwner, const int16_t passVars[4], VMEntity* stackObj);
     /// DVD fresh-object Init runs on its existing machine, preserving Main and
@@ -173,7 +176,7 @@ public:
     /// Add an item to the action queue
     bool EnqueueAction(std::shared_ptr<VMQueuedAction> invocation);
     /// Queue the ordinary TS1 move-aside action for a newly created Destination.
-    void EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPriority);
+    bool EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPriority);
     void CancelAction(uint16_t actionUID);
 
     /// Returns null (nullptr) when the action is not allowed, otherwise the (possibly empty) list of action strings.
@@ -188,8 +191,15 @@ public:
     /// Shared end-of-interaction cleanup for an abandoned classic continuation.
     void ResetInteractionState();
 private:
+    using TS1CallStorage = std::vector<int16_t>;
+    std::shared_ptr<TS1CallStorage> TS1CallWords;
+    VMThread* ActiveTS1Call = nullptr;
+    size_t TS1CallBase = 0;
+    size_t TS1FrameEnd() const;
+    void RetainTS1Frame(size_t offset, const VMStackFrame& frame);
     bool TS1InitializerActive = false;
     bool TS1SynchronousActive = false;
+    bool TS1NamedCheckActive = false;
     bool TS1FreshTickActive = false;
     std::shared_ptr<VMStackFrame> TS1SynchronousBoundary;
     VMEntity* Entity;

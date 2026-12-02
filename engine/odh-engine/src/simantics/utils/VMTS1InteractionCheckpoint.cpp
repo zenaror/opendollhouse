@@ -3,6 +3,7 @@
 #include "simantics/utils/VMTS1BehaviorIdentity.h"
 #include "simantics/utils/VMTS1ActionIcon.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
+#include "simantics/engine/VMTS1Travel.h"
 #include "files/formats/iff/chunks/ODHI.h"
 #include "files/formats/iff/chunks/ODMP.h"
 #include "simantics/utils/VMTS1MotivePersistence.h"
@@ -19,13 +20,16 @@
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
+#include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
 #include "files/formats/iff/chunks/FAMI.h"
+#include "files/formats/iff/chunks/GLOB.h"
 #include "simantics/VMClock.h"
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "simantics/model/VMStackObjectVariable.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
+#include "simantics/engine/TS1SlotGeometry.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMRoutingFrame.h"
@@ -261,18 +265,66 @@ struct Record {
     VMEntity* container = nullptr;
     std::vector<VMEntity*> slots;
     std::unique_ptr<AvatarRecord> avatar;
+    std::unique_ptr<SLOTItem> moveAsideSlot;
     bool numericFootprintKnown = false;
     std::array<int32_t,4> numericFootprint{};
 };
+
+void RestoreLegacyAtWorkIcon(Record& record, const OBJMInstance& instance) {
+    constexpr uint32_t carPortalGuid = 0x865a6812;
+    constexpr uint16_t atWorkTree = 4102, setIconTree = 4131;
+    constexpr uint32_t atWorkSignature = 0x2d981d09, setIconSignature = 0xae5dbae8;
+    if (!record.avatar || record.container || record.position != VMEntity::LotTilePos::OUT_OF_WORLD ||
+        !instance.HasPersonData) return;
+
+    auto& thread = *record.preparedThread;
+    const auto active = thread.ActiveAction();
+    auto* oldIcon = thread.TS1FlaggedUseTarget;
+    const auto& savedAction = instance.PersonData.ActiveInteraction;
+    if (!active || active->Mode != VMQueueMode::Normal || active->InteractionNumber != 0 ||
+        !active->Callee || !active->Callee->Object || active->Callee->Object->GUID != carPortalGuid ||
+        active->CodeOwner != active->Callee->Object || active->IconOwner() != record.entity ||
+        !oldIcon || !oldIcon->Object || !oldIcon->Object->Resource ||
+        savedAction.Icon != oldIcon->ObjectID || savedAction.CallerID != record.entity->ObjectID ||
+        savedAction.TargetID != active->Callee->ObjectID || savedAction.TTAIndex != active->InteractionNumber ||
+        thread.TS1ObjectUses.size() != 1) return;
+
+    const auto& use = thread.TS1ObjectUses.front();
+    if (use.Target != active->Callee || use.Flag || use.StackDepth <= 0 ||
+        thread.Stack.size() != size_t(use.StackDepth) + 1) return;
+    const auto& work = thread.Stack[size_t(use.StackDepth) - 1];
+    const auto& wait = thread.Stack.back();
+    if (!work || !wait || work->SpecialResult != VMSpecialResult::Interaction ||
+        work->Routine != active->ActionRoutine || work->InstructionPointer != 11 ||
+        work->Caller != record.entity || work->Callee != active->Callee ||
+        !work->Routine || work->Routine->ID != atWorkTree ||
+        !work->Routine->Chunk || BehaviorSignature(*work->Routine->Chunk) != atWorkSignature ||
+        wait->Caller != record.entity || wait->Callee != active->Callee ||
+        !wait->Routine || wait->Routine->ID != 280 || wait->InstructionPointer != 0) return;
+
+    auto* portal = active->CodeOwner->Resource;
+    auto* oldIff = oldIcon->Object->Resource->MainIff();
+    if (!portal || !oldIff) return;
+    const auto* setIcon = portal->MainIff() ? portal->MainIff()->Get<BHAV>(setIconTree) : nullptr;
+    const auto globals = oldIff->List<GLOB>();
+    if (!setIcon || TS1BehaviorSignature(*setIcon) != setIconSignature ||
+        globals.size() != 1 || FSO::Content::ToLowerInvariant(globals.front()->Name) != "carglobals") return;
+
+    // The stock work wait is reached only after the portal replaces the car
+    // icon with the Sim. Older native captures saved that replacement in the
+    // queue but could retain the departed car in the object-removal record.
+    thread.TS1FlaggedUseTarget = record.entity;
+}
 }
 
 
 namespace {
-// Classic TS1 animation records use thousandths of their complete frame range.
-// Retain the unconsumed event properties only: replaying an old xevt could
-// charge money, consume an item or award a skill for a second time.
+// DVD 591eac restores normalized progress and anchors it to the current
+// model clock. Asset duration, rather than keyframe count, determines when
+// this clip ends. The animation's event table is needed by the clock.
 std::shared_ptr<VMAnimationState> ClassicAnimation(Vitaboy::Animation* resource,
-                                                  const std::string& encoded, int events) {
+                                                  const std::string& encoded, int events,
+                                                  int32_t timestamp) {
     Require(resource, "classic animation resource is unavailable");
     std::vector<std::string> parts;
     std::istringstream input(encoded); std::string part;
@@ -288,30 +340,32 @@ std::shared_ptr<VMAnimationState> ClassicAnimation(Vitaboy::Animation* resource,
     const int speed = number(2), frame = number(3), weight = number(4), loop = number(5);
     Require(frame >= 0 && frame <= 1000 && weight >= 0 && (loop == 0 || loop == 1) &&
             events >= 0 && events <= 255, "classic animation state is out of range");
-    auto state = std::make_shared<VMAnimationState>(resource, speed < 0);
-    state->CurrentFrame = resource->NumFrames() * (frame / 1000.f);
-    state->Speed = std::abs(double(speed)) / 1000.;
-    state->Weight = weight / 1000.f; state->Loop = loop != 0;
-    state->EndReached = !state->Loop && frame == (speed < 0 ? 0 : 1000);
+    const bool backwards = speed < 0;
+    auto state = std::make_shared<VMAnimationState>(resource, backwards);
+    state->StartTS1Clock(timestamp, std::abs(float(speed) * .001f));
+    // The DVD constructor at 59790e supplies this default when the classic
+    // record carries phase and rate but no per-instance interrupt setting.
+    state->TS1ScriptInterruptible = -1;
+    state->TS1Phase = float(frame) * .001f;
+    state->SyncTS1Frame();
+    state->Weight = float(weight) * .001f;
+    state->TS1CompositionPriority = number(1);
+    state->Loop = loop != 0;
+    state->EndReached = !state->Loop && (speed == 0 || frame == (backwards ? 0 : 1000));
     state->EventsRun = uint8_t(events);
-    const float time = state->CurrentFrame * 33.33f;
-    auto& properties = state->TimePropertyLists;
-    // Frame thousandths are quantized. The saved consumed-event counter also
-    // suppresses xevts just beyond that rounded boundary, in playback order.
-    // This matters for events whose BHAV consumer has already applied effects.
-    std::set<size_t> consumed;
+    const auto time = state->TS1EventTime();
+    const auto& properties = state->TimePropertyLists;
+    // Saved thousandths are quantized. The event count can place the cursor
+    // just beyond the restored time, avoiding a repeated charge or object use.
     int event = 0;
     for (size_t ordinal = 0; ordinal < properties.size(); ++ordinal) {
-        const size_t index = state->PlayingBackwards ? properties.size() - ordinal - 1 : ordinal;
+        const size_t index = backwards ? properties.size() - ordinal - 1 : ordinal;
         const auto& item = properties[index];
         const auto value = item.Properties.Get("xevt");
-        if (value && std::atoi(value->c_str()) < 100 && event++ < events) consumed.insert(index);
+        const bool consumed = value && std::atoi(value->c_str()) < 100 && event++ < events;
+        const bool elapsed = backwards ? int64_t(item.ID) >= time : int64_t(item.ID) <= time;
+        if (consumed || elapsed) state->TS1EventCursor = int32_t(index) + (backwards ? -1 : 1);
     }
-    size_t index = 0;
-    properties.erase(std::remove_if(properties.begin(), properties.end(), [&](const auto& item) {
-        const bool crossed = state->PlayingBackwards ? item.ID >= time : item.ID <= time;
-        return consumed.count(index++) || crossed;
-    }), properties.end());
     return state;
 }
 }
@@ -565,10 +619,10 @@ public:
                 owner->Resource->SemiGlobal ? owner->Resource->SemiGlobal->Get<BHAV>(id) : nullptr;
             return tree && !tree->Instructions.empty() ? vm.Assemble(tree) : nullptr;
         };
-        auto animation = [&](const std::string& encoded, int events) -> std::shared_ptr<VMAnimationState> {
+        auto animation = [&](const std::string& encoded, int events, int32_t timestamp) -> std::shared_ptr<VMAnimationState> {
             if (encoded.empty()) return nullptr;
             auto name = encoded.substr(0, encoded.find(';'));
-            return ClassicAnimation(Content::Content::Get()->AvatarAnimations->Get(name + ".anim"), encoded, events);
+            return ClassicAnimation(Content::Content::Get()->AvatarAnimations->Get(name + ".anim"), encoded, events, timestamp);
         };
         // A queued greeting targets the social object, not necessarily the
         // visitor. The DVD leaves that object allocated, marks its cancelled
@@ -597,6 +651,7 @@ public:
             VMEntity* unavailableUse = nullptr;
             bool reset = false;
             std::vector<std::shared_ptr<VMAnimationState>> animations;
+            std::shared_ptr<VMAnimationState> background;
             std::shared_ptr<VMAnimationState> carry;
             MotivePersistence::State precision;
         };
@@ -664,7 +719,8 @@ public:
                     frame->Caller = frame->Callee = live;
                     frame->PrimitiveState = source.PrimitiveState;
                     frame->StackObjectRawID = source.StackObjectID;
-                    frame->StackObject = vm.GetObjectById(source.StackObjectID);
+                    if (!objm.ClassicAbsentPublicActors.count(source.StackObjectID))
+                        frame->StackObject = vm.GetObjectById(source.StackObjectID);
                     frame->Args = source.Parameters;
                     frame->Args.resize(std::max(size_t(4), frame->Args.size()), 0);
                     const size_t localCount = frame->Routine->Locals;
@@ -772,9 +828,11 @@ public:
                         }
                     }
                     Require(candidate.reset || boundaries == (active ? 1 : 0), "classic active action has no matching stack boundary");
-                    auto current = animation(person.Animation, person.AnimEventCount);
+                    const auto timestamp = candidate.avatar->TS1AnimationTimestamp();
+                    auto current = animation(person.Animation, person.AnimEventCount, timestamp);
                     if (current) candidate.animations.push_back(current);
-                    candidate.carry = animation(person.CarryAnimation, 0);
+                    candidate.background = animation(person.BaseAnimation, 0, timestamp);
+                    candidate.carry = animation(person.CarryAnimation, 0, timestamp);
                     // The original actor constructor clears its decay stamp;
                     // its loaded global counter decides whether the first
                     // ordinary tick is due. Native ODMP phases are separate.
@@ -791,8 +849,9 @@ public:
             if (candidate.avatar) {
                 candidate.avatar->Animations = std::move(candidate.animations);
                 candidate.avatar->CarryAnimationState = std::move(candidate.carry);
-                candidate.avatar->TS1BackgroundAnimationState.reset();
-                candidate.avatar->TS1BackgroundPosture = -1;
+                candidate.avatar->TS1BackgroundAnimationState = std::move(candidate.background);
+                candidate.avatar->TS1BackgroundPosture = candidate.avatar->TS1BackgroundAnimationState
+                    ? candidate.avatar->GetPersonData(Model::VMPersonDataVariable::Posture) : -1;
                 candidate.avatar->TS1AnimationController=Model::VMTS1AnimationControllerState{};
                 candidate.avatar->TS1AnimationController.OriginalLifecycle=false;
                 candidate.avatar->TS1AnimationController.OriginalLocomotion=false;
@@ -808,6 +867,15 @@ public:
             // priority action is waiting. Notify the route without executing
             // the pending action or rechecking it during lot load.
             auto& thread = *candidate.entity->Thread;
+            if (!candidate.reset && candidate.avatar && !candidate.avatar->Animations.empty() &&
+                !thread.Stack.empty()) {
+                const auto& frame = *thread.Stack.back();
+                // Recreate the paused model's callback FIFO for an Animate
+                // continuation, without executing a script at load time.
+                if (frame.Routine && frame.InstructionPointer < frame.Routine->Instructions.size() &&
+                    frame.Routine->Instructions[frame.InstructionPointer].Opcode == 44)
+                    candidate.avatar->QueueClassicTS1PoseEvents();
+            }
             if (!candidate.reset && !candidate.unavailableUse && candidate.avatar && thread.ActiveQueueBlock == 0 &&
                 thread.Queue.size() > 1 && thread.TS1ShouldNotifyIdle())
                 candidate.entity->SetFlag(VMEntityFlags::InteractionCanceled, true);
@@ -1117,6 +1185,48 @@ public:
             return;
         }
         io.value(r.State); io.value(r.PortalTurns); io.value(r.WaitTime);
+        if (version >= 25) io.value(r.TS1MoveAsideWaiting);
+        else Require(!r.TS1MoveAsideWaiting, "move-aside wait requires checkpoint version25");
+        Require(!r.TS1MoveAsideWaiting || (vm.TS1 && r.WaitTime > 0 && r.State == VMRoutingFrameState::WALKING),
+                "invalid move-aside wait");
+        if (version >= 26) {
+            bool waiting = r.PassageWait.has_value();
+            io.value(waiting);
+            if (io.in) {
+                if (waiting) r.PassageWait.emplace();
+                else r.PassageWait.reset();
+            }
+            if (waiting) {
+                auto request = *r.PassageWait;
+                if (io.out && request.Blocker && request.Destination &&
+                    (request.Blocker->Dead || request.Destination->Dead ||
+                     !request.PendingOn(request.Blocker->Thread.get())))
+                    request = {};
+                reference(request.Blocker, "passage blocker");
+                reference(request.Destination, "passage request destination");
+                io.value(request.Started);
+                io.value(request.ActionUID);
+                position(request.Position);
+                const bool passagePhase = r.State == VMRoutingFrameState::INITIAL ||
+                    r.State == VMRoutingFrameState::WALKING;
+                Require(vm.TS1 && passagePhase && !r.TS1MoveAsideWaiting && r.WaitTime == 0 &&
+                        request.Started >= 0 && request.Started <= ModelTickLimit &&
+                        bool(request.Blocker) == bool(request.Destination), "invalid directed passage association");
+                if (request.Blocker) {
+                    Require(request.Blocker != r.Caller && dynamic_cast<VMAvatar*>(request.Blocker) &&
+                            dynamic_cast<VMGameObject*>(request.Destination) &&
+                            request.Destination->Object && request.Destination->Object->OBJ &&
+                            request.Destination->Object->OBJ->GUID == 0x000007c4 &&
+                            request.Position.Level > 0 && request.Position != LotView::Model::LotTilePos::OUT_OF_WORLD,
+                            "invalid directed passage participants or origin");
+                } else {
+                    Require(request.Started == 0 && request.ActionUID == 0 &&
+                            request.Position == LotView::Model::LotTilePos{},
+                            "finished passage retains a request identity");
+                }
+                if (io.in) r.PassageWait = request;
+            }
+        } else Require(!r.PassageWait, "directed passage request requires checkpoint version26");
         io.value(r.CallFailureTrees); io.value(r.PushTick); io.value(r.HeldResult);
         if (version >= 15) io.value(r.TS1SourceLocomotion);
         else if (io.in) r.TS1SourceLocomotion = false;
@@ -1230,11 +1340,22 @@ public:
                 "unrepresented check, debugger, async or EOD state");
         if (io.out && version < 18) for (const auto& frame : t.Stack)
             Require(frame && !frame->TS1MotionToken, "owned model frame requires checkpoint version18");
+        if (io.out && version < 25) for (const auto& frame : t.Stack) {
+            if (!frame || !frame->IsRoutingFrame()) continue;
+            const auto* route = static_cast<const VMRoutingFrame*>(frame.get());
+            Require(!route->TS1MoveAsideWaiting && !route->HasTS1MoveAsideSlot(),
+                    "move-aside route requires checkpoint version25");
+        }
+        if (io.out && version < 26) for (const auto& frame : t.Stack) {
+            if (frame && frame->IsRoutingFrame())
+                Require(!static_cast<const VMRoutingFrame*>(frame.get())->HasTS1PassageWait(),
+                        "directed passage request requires checkpoint version26");
+        }
         // The plan is shared with the classic writer. Saving an eligible
         // leaf route records the original count-only continuation, without
         // altering the live route or its owning instruction.
         const auto projection = io.out && version >= 16
-            ? BuildTS1RouteSavePlan(t, vm.TS1, version >= 18) : TS1RouteSavePlan{};
+            ? BuildTS1RouteSavePlan(t, vm.TS1, version >= 18, version >= 25) : TS1RouteSavePlan{};
         Require(!io.out || version >= 16 || t.TS1RouteDefaultsCount == 0,
                 "classic default route records require checkpoint version16");
         bool defaultsKnown = io.out ? projection.DefaultsKnown : false;
@@ -1569,6 +1690,9 @@ public:
     }
     void animationController(AvatarRecord& a) {
         auto& state=a.animationController;
+        const bool classicPosePending = state.ClassicPoseEventsPending && !state.Events.empty();
+        Require(!io.out || version >= 28 || !classicPosePending,
+                "pending classic animation events require checkpoint version28");
         if (version < 23 && io.out) {
             const bool zero = state.MotionStepX == 0 && state.MotionStepY == 0;
             const bool pristine = a.modelMotion.Kind == Routing::TS1MotionKind::None &&
@@ -1649,6 +1773,12 @@ public:
             state.MotionStepKnown = false;
             state.MotionStepX = state.MotionStepY = 0;
         }
+        if (version >= 28) {
+            if (io.out) state.ClassicPoseEventsPending = classicPosePending;
+            io.value(state.ClassicPoseEventsPending);
+        } else if (io.in) state.ClassicPoseEventsPending = false;
+        Require(!state.ClassicPoseEventsPending || (!state.OriginalLifecycle && !state.Events.empty()),
+                "pending classic animation events have no legacy event bank");
         validateAnimationController(state, version >= 22);
     }
     void validateAnimationModelCoupling(const AvatarRecord& a) {
@@ -1755,7 +1885,7 @@ public:
         modelMotion(a.modelMotion,version>=21);
         validateModelProfile(a.modelMotion, live);
         if (io.out) {
-            const auto frames = version >= 16 ? BuildTS1RouteSavePlan(*live.Thread, vm.TS1, version >= 18).NativeFrames : live.Thread->Stack;
+            const auto frames = version >= 16 ? BuildTS1RouteSavePlan(*live.Thread, vm.TS1, version >= 18, version >= 25).NativeFrames : live.Thread->Stack;
             validateModelMotion(a.modelMotion, &live, frames, live.Thread.get());
         }
         io.scalars(a.person); io.scalars(a.motives);
@@ -1881,6 +2011,22 @@ public:
         if (isAvatar) { r.avatar = std::make_unique<AvatarRecord>(); avatar(*r.avatar, *av); }
         else if (io.out) validateModelMotion(Routing::TS1MotionRequest{}, nullptr, e.Thread->Stack, e.Thread.get());
         numericFootprint(r);
+        auto* gameObject = dynamic_cast<VMGameObject*>(&e);
+        uint8_t moveAsideSlot = 0;
+        if (io.out && gameObject && gameObject->TS1MoveAsideSlot) {
+            moveAsideSlot = TS1MoveAsideSlotCode(*gameObject->TS1MoveAsideSlot);
+            Require(version >= 25 && moveAsideSlot && (moveAsideSlot <= 16 || version >= 27),
+                    "cannot save the temporary move-aside slot");
+        }
+        if (version >= 25) io.value(moveAsideSlot);
+        if (moveAsideSlot) {
+            Require(vm.TS1 && gameObject && e.Object && e.Object->OBJ &&
+                    e.Object->OBJ->GUID == 0x000007c4 && moveAsideSlot <= (version >= 27 ? 17 : 16),
+                    "invalid temporary move-aside slot");
+            if (io.in) r.moveAsideSlot = std::make_unique<SLOTItem>(
+                moveAsideSlot == 17 ? TS1SnapMoveAsideSlot()
+                                    : TS1MoveAsideSlot((moveAsideSlot - 1) & 7, moveAsideSlot > 8));
+        }
     }
 
     void validateReachContinuations(const std::map<int16_t, Record>& records) const {
@@ -1899,9 +2045,24 @@ public:
         }
     }
 
+    void validatePassageRequests(const std::map<int16_t, Record>& records) const {
+        if (version < 26) return;
+        for (const auto& entry : records) for (const auto& frame : entry.second.preparedThread->Stack) {
+            if (!frame->IsRoutingFrame()) continue;
+            const auto& wait = static_cast<const VMRoutingFrame&>(*frame).PassageWait;
+            if (!wait || !wait->Blocker) continue;
+            const auto blocker = records.find(wait->Blocker->ObjectID);
+            const auto destination = records.find(wait->Destination->ObjectID);
+            Require(blocker != records.end() && destination != records.end() && destination->second.moveAsideSlot &&
+                    wait->PendingOn(blocker->second.preparedThread.get()),
+                    "directed passage request is missing its saved action or slot");
+        }
+    }
+
     std::unique_ptr<VMTS1HierarchyState> PreparedHierarchy;
     size_t HierarchyLegacyFieldsReconciled=0;
     void publish(std::map<int16_t, Record>& records, const OBJM& objm, bool validateOnly = false) {
+        const LotView::Model::LotTilePos classicUnplaced(-16, -16, 1);
         if(vm.TS1){
             PreparedHierarchy=std::make_unique<VMTS1HierarchyState>(VMTS1HierarchyPersistence::Stage(vm,objm));
             for(const auto& entry:records){
@@ -1926,6 +2087,7 @@ public:
         }
         for (auto& p : participants) Require(records.count(p.first), "partial participant group");
         validateReachContinuations(records);
+        validatePassageRequests(records);
         prepareNumericFootprints(records,objm);
         for (auto& p : records) {
             auto& r = p.second;
@@ -1955,21 +2117,33 @@ public:
             // A shifted multi-tile or failed placement needs its own placement transaction.
             if (!r.container && !r.avatar && !(r.entity->Position() == r.position)) {
                 const auto actual = r.entity->Position();
+                using LotView::Model::LotTilePos;
+                // ObjM loads the DVD's unplaced pose through the engine's
+                // sentinel. ODHI can retain the exact live post-unplace pose.
+                // Require the classic object to corroborate it before using
+                // ODHI to restore the exact coordinates below.
+                bool sourceUnplaced = false;
+                if (vm.TS1 && actual == LotTilePos::OUT_OF_WORLD && r.position == classicUnplaced) {
+                    const auto saved = objm.ObjectData.find(r.entity->ObjectID);
+                    const auto* source = saved == objm.ObjectData.end() ? nullptr : saved->second.Instance.get();
+                    sourceUnplaced = source && source->OBJT && source->OBJT->GUID == r.entity->Object->OBJ->GUID &&
+                        source->X == -16 && source->Y == -16 && source->Level == 1 && !r.entity->Container;
+                }
                 auto describe = [](LotView::Model::LotTilePos p) {
                     return std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.Level);
                 };
                 // ARRY places the group at the tile center. ObjM and ODHI retain
                 // signed sixteenth-tile coordinates. Admit only a translation
                 // inside the already placed tiles, identical for every part.
-                bool translated = actual.Level > 0 && actual.TileID() == r.position.TileID();
-                if (r.entity->MultitileGroup) for (auto part : r.entity->MultitileGroup->Objects) {
+                bool translated = !sourceUnplaced && actual.Level > 0 && actual.TileID() == r.position.TileID();
+                if (translated && r.entity->MultitileGroup) for (auto part : r.entity->MultitileGroup->Objects) {
                     const auto& other = records.at(part->ObjectID);
                     const auto now = part->Position();
                     translated = translated && !other.container && now.TileID() == other.position.TileID() &&
                                  int(other.position.x) - now.x == int(r.position.x) - actual.x &&
                                  int(other.position.y) - now.y == int(r.position.y) - actual.y;
                 }
-                Require(translated, "object position changed for " + r.entity->ToString() + " #" +
+                Require(sourceUnplaced || translated, "object position changed for " + r.entity->ToString() + " #" +
                         std::to_string(r.entity->ObjectID) + " saved=" + describe(r.position) +
                         " loaded=" + describe(actual));
             }
@@ -1991,7 +2165,11 @@ public:
             if (!r.container && e->Position() != r.position) {
                 vm.Context->UnregisterObjectPos(e);
                 e->Position(r.position);
-                if (r.avatar) e->PositionChange(vm.Context, true);
+                if (vm.TS1 && !r.avatar && r.position == classicUnplaced) {
+                    // The saved numeric rectangle is restored separately. An
+                    // unplaced object must stay out of the room and route caches.
+                    e->Footprint.reset();
+                } else if (r.avatar) e->PositionChange(vm.Context, true);
                 else {
                     // Same occupied tile and group geometry. Refresh spatial
                     // queries and obstacle without executing placement trees.
@@ -2034,7 +2212,10 @@ public:
                 const auto flags = i < 64 ? r.sprites : r.sprites2;
                 e->SetDynamicSpriteFlag(i, ((flags >> (i % 64)) & 1) != 0);
             }
-            if (auto go = dynamic_cast<VMGameObject*>(e)) go->RefreshGraphic();
+            if (auto go = dynamic_cast<VMGameObject*>(e)) {
+                go->TS1MoveAsideSlot = std::move(r.moveAsideSlot);
+                go->RefreshGraphic();
+            }
             if (r.avatar) {
                 auto& a = *r.avatar; auto live = static_cast<VMAvatar*>(e);
                 live->PersonData = a.person;
@@ -2128,10 +2309,10 @@ void DepartureState(Archive& io, TS1Departure& departure) {
     io.value(departure.requestPC); io.value(departure.nextPC); io.vector(departure.party, 8);
 }
 
-void VerifyDeparture(VM& vm, const TS1Departure& departure, VMThread* thread) {
+void VerifyDeparture(VM& vm, const TS1Departure& departure, VMThread* thread,
+                     const std::vector<int16_t>& savedGlobals) {
     Require(departure.source == vm.GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE) &&
-            (departure.destination > 0 || departure.destination == -1) && departure.destination != departure.source,
-            "departure lot mismatch");
+            (departure.destination > 0 || departure.destination == -1), "departure lot mismatch");
     auto caller = dynamic_cast<VMAvatar*>(vm.GetObjectById(departure.caller));
     auto target = vm.GetObjectById(departure.target);
     auto provider = VMTS1Neighbourhood::Provider();
@@ -2140,6 +2321,12 @@ void VerifyDeparture(VM& vm, const TS1Departure& departure, VMThread* thread) {
             target && !target->Dead && target->Object->GUID == departure.targetGUID && family &&
             !departure.party.empty() && departure.party.front() == departure.callerGUID,
             "departure household, caller or target changed");
+    if (departure.destination == departure.source) {
+        Require(vm.TS1 && family->HouseNumber != departure.source && savedGlobals.size() > 34 &&
+                departure.ownerGUID == departure.targetGUID &&
+                VMTS1Travel::IsMagicPortalRevisit(departure.source, savedGlobals[34],
+                    departure.targetGUID, departure.tree), "departure lot mismatch");
+    }
     std::set<uint32_t> party;
     for (auto guid : departure.party) {
         Require(party.insert(guid).second &&
@@ -2166,8 +2353,34 @@ void VerifyDeparture(VM& vm, const TS1Departure& departure, VMThread* thread) {
 
 }
 
+uint32_t VMTS1InteractionCheckpoint::SaveVersion(const VM& vm) {
+    uint32_t version = 24;
+    for (const auto* entity : vm.Entities) {
+        if (!entity || entity->Dead || entity->GhostImage) continue;
+        if (const auto* avatar = dynamic_cast<const VMAvatar*>(entity);
+            avatar && avatar->TS1AnimationController.ClassicPoseEventsPending &&
+            !avatar->TS1AnimationController.Events.empty()) return 28;
+        const auto* object = dynamic_cast<const VMGameObject*>(entity);
+        if (object && object->TS1MoveAsideSlot)
+            version = std::max(version, TS1MoveAsideSlotCode(*object->TS1MoveAsideSlot) == 17 ? 27u : 25u);
+        if (entity->Thread) for (const auto& frame : entity->Thread->Stack) {
+            if (!frame || !frame->IsRoutingFrame()) continue;
+            const auto* route = static_cast<const VMRoutingFrame*>(frame.get());
+            if (route->HasTS1PassageWait()) version = std::max(version, 26u);
+            if (route->TS1MoveAsideWaiting) version = std::max(version, 25u);
+        }
+    }
+    return version;
+}
+
 void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool departing,
                                        bool schedulerWordsBound, uint32_t outputVersion) {
+    Capture(vm, destination, departing, schedulerWordsBound, outputVersion, std::nullopt);
+}
+
+void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool departing,
+                                       bool schedulerWordsBound, uint32_t outputVersion,
+                                       std::optional<int16_t> savedDestinationFeatures) {
     Require(vm.CanCaptureTS1RemovalState(), "object-removal dispatch is incomplete");
     const auto pendingRemovals = vm.GetTS1PendingRemovalIDs();
     Require(outputVersion >= 17 || pendingRemovals.empty(),
@@ -2249,10 +2462,12 @@ void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool d
         Require(bool(e->Thread), "persistent instance has no execution thread " + std::to_string(e->ObjectID));
         codec.include(e);
     }
+    house.Remove("ODSE", 1);
+    house.Remove("ODPO", 1);
     if (codec.participants.empty()) { house.Remove("ODHI", 1); house.Remove("ODMP", 1); destination=std::move(house); return; }
     if (departing) {
         auto caller = vm.GetObjectById(vm.Departure.caller);
-        VerifyDeparture(vm, vm.Departure, caller ? caller->Thread.get() : nullptr);
+        VerifyDeparture(vm, vm.Departure, caller ? caller->Thread.get() : nullptr, vm.GlobalState);
     }
     Require(!house.Find("FSOV", 1), "house already has an independent FSOV snapshot");
     auto objm = house.Find("ObjM", 1);
@@ -2293,7 +2508,13 @@ void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool d
         header.value(simulationSeed);
     }
     header.value(vm.Ready); header.value(vm.AlternateTick); header.value(vm.TS1BuildBuyEnabled);
-    header.vector(vm.GlobalState, 4096);
+    if (savedDestinationFeatures) {
+        auto savedGlobals = vm.GlobalState;
+        savedGlobals.at(37) = *savedDestinationFeatures;
+        header.vector(savedGlobals, 4096);
+    } else {
+        header.vector(vm.GlobalState, 4096);
+    }
     header.string(vm.TS1TextInput, VM::TS1TextInputMaxBytes);
     data.WriteUInt32(done.size());
     data.WriteBytes(body.ToArray());
@@ -2332,6 +2553,23 @@ void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool d
     Require(data.size() <= ODHI::MaxBytes, "snapshot exceeds limit");
     const auto objmHash = Files::Hash::CalculateHash(objm->Data);
     const auto native = data.ToArray();
+    if (vm.TS1 && !vm.Context->SetToNextCache->TS1Persons.empty()) {
+        st::Writer persons(st::Endian::Little);
+        persons.WriteUInt32(1);
+        persons.WriteUInt32(objmHash);
+        for (const auto* entity : vm.Context->SetToNextCache->TS1Persons)
+            if (done.count(entity->ObjectID)) persons.WriteInt16(entity->ObjectID);
+        house.Set("ODPO", 1, persons.ToArray(), "OpenDollhouse person registration order");
+    }
+    if (vm.TS1 && vm.TS1ObjectTableExtent > *done.rbegin()) {
+        // Persist otherwise unobservable trailing holes. Keep this separate
+        // from ODHI so earlier ports can still open the same execution data.
+        st::Writer extent(st::Endian::Little);
+        extent.WriteUInt32(1);
+        extent.WriteUInt32(objmHash);
+        extent.WriteInt16(vm.TS1ObjectTableExtent);
+        house.Set("ODSE", 1, extent.ToArray(), "OpenDollhouse dispatch table extent");
+    }
     st::Writer marker(st::Endian::Little); Archive metadata(marker);
     uint32_t schema = 2, classicHash = objmHash, nativeHash = Files::Hash::CalculateHash(native);
     uint32_t nativeBytes = uint32_t(native.size());
@@ -2679,7 +2917,8 @@ bool VMTS1InteractionCheckpoint::ReadSavedDeparture(IffFile& house, TS1Departure
     return true;
 }
 
-void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDispatch, bool validateOnly, int32_t* legacyPurse, bool previewUnpublishedPortals) {
+void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDispatch, bool validateOnly,
+        int32_t* legacyPurse, bool previewUnpublishedPortals, MotiveClock motiveClock) {
     Require(!previewUnpublishedPortals || validateOnly, "portal preview requires validation-only mode");
     auto chunks = house.List<ODHI>();
     if (chunks.empty()) return;
@@ -2780,6 +3019,7 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
         });
     }
     Require(!input.has_more(), "trailing execution state");
+    const int16_t savedExtent = vm.TS1 ? VM::ReadTS1ObjectTableExtent(*objm) : 0;
     if (version >= 7) {
         // v7 is a complete native graph, not a partial execution overlay.
         // Validate its saved identity domain before replacing any live thread.
@@ -2804,6 +3044,7 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
                 "scheduler state instance identity changed");
         entry.second.schedulerState = TS1SavedSchedulerState(
             *saved->second.Instance, objm->Version, version);
+        if (version >= 12) RestoreLegacyAtWorkIcon(entry.second, *saved->second.Instance);
         // Pre-v12 bound snapshots can recover the authoritative classic list.
         // Unbound older overlays have no trustworthy use list: do not infer it
         // from queue targets or callee changes.
@@ -2839,10 +3080,16 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
     }
     if (departing) {
         auto caller = records.find(departure.caller);
-        VerifyDeparture(vm, departure, caller != records.end() ? caller->second.preparedThread.get() : nullptr);
+        VerifyDeparture(vm, departure, caller != records.end() ? caller->second.preparedThread.get() : nullptr, globals);
     }
     codec.preparePrimitiveStates(records, *objm, house.Get<OBJT>(0));
     codec.prepareMotives(records, house, *objm, *chunks.front(), clock.Ticks);
+    // On a residential reopen the DVD reconstructs each person with a zero
+    // decay stamp. The dispatcher then decides whether an update is due on
+    // the first live tick. Keep every saved motive and ordered delta intact.
+    if (!departing && motiveClock == MotiveClock::ResidentialReopen)
+        for (auto& [id, record] : records)
+            if (record.avatar) record.avatar->precision.lastTick = 0;
     codec.publish(records, *objm, validateOnly);
     if (validateOnly) {
         if (legacyPurse) {
@@ -2892,6 +3139,7 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
     vm.CommitTS1PendingRemovalRestore(preparedRemovals);
     vm.TS1ObjectManagerOrderKnown = managerOrderKnown;
     vm.TS1ObjectManagerOrder.swap(managerOrder);
+    vm.TS1ObjectTableExtent = std::max(vm.TS1ObjectTableExtent, savedExtent);
     for (size_t i=0;i<routeRoomCounts.size();++i)
         vm.Context->EnvironmentRooms[i].SpatialObjects=routeRoomCounts[i];
     if (spatialState) VMTS1SpatialCheckpoint::Publish(vm,std::move(*spatialState));

@@ -77,8 +77,8 @@ public:
 
     // mouse in top-screen pixels (C# UpdateState.MouseState); the platform maps the cursor / stylus onto it
     static bool IsRotationDrag(int dx, int dy);
-    void RotatePlacedDuringDrag(int dx, int dy);
-    void CommitPlacedDragRotation();
+    void RotatePlacedDuringDrag(int dx, int dy, bool previewUntilRelease);
+    void CommitPlacedDragRotation(bool previewUntilRelease);
     void MouseDown(int x, int y);
     void MouseUp(int x, int y);
     void Update(int mouseX, int mouseY, bool mouseIsDown);
@@ -109,7 +109,14 @@ private:
     // ADDED(sims): the VMNet*Cmd Execute bodies
     bool BuyObject(uint32_t guid, int16_t x, int16_t y, int8_t level, FSO::LotView::Model::Direction dir, int price);
     bool MoveObject(int16_t objectID, int16_t x, int16_t y, int8_t level, FSO::LotView::Model::Direction dir, bool finalize = true);
-    void FinalizeObjectMove(FSO::SimAntics::Entities::VMMultitileGroup* group, bool changed);
+    struct BuildMoveBefore {
+        std::shared_ptr<UIObjectHierarchy> Pose;
+        int Budget = 0;
+        int ArchitectureSpent = 0;
+        int ObjectsSpent = 0;
+    };
+    void FinalizeObjectMove(FSO::SimAntics::Entities::VMMultitileGroup* group, bool changed,
+                            BuildMoveBefore before);
     bool DeleteObject(int16_t objectID, bool cleanupAll);
 };
 

@@ -53,6 +53,32 @@ void Persistence(){
   Reject([&]{f.Write(bad);},"invalid controller domain accepted");}
  for(int state=0;state<=3;++state)for(int kind=0;kind<=6;++kind){AvatarRecord valid;valid.animationController.ModelState=state;valid.animationController.CarryKind=kind;Check(f.Read(f.Write(valid)).animationController.CarryKind==kind,"valid independent controller state rejected");}
 }
+void ClassicPoseEventPersistence() {
+    Fixture f;
+    AvatarRecord classic;
+    auto& state = classic.animationController;
+    state.OriginalLifecycle = state.OriginalLocomotion = false;
+    state.ClassicPoseEventsPending = true;
+    state.Events = {101, 103};
+    const auto bytes = f.Write(classic, 28);
+    const auto restored = f.Read(bytes, 28);
+    Check(restored.animationController.ClassicPoseEventsPending && restored.animationController.Events == state.Events,
+          "checkpoint lost the pending DVD pose queue");
+    Reject([&] { f.Write(classic, 27); }, "old output lost pending pose provenance");
+    auto invalid = bytes;
+    invalid.back() = 2;
+    Reject([&] { f.Read(invalid, 28); }, "invalid pose provenance marker was accepted");
+    auto truncated = bytes;
+    truncated.pop_back();
+    Reject([&] { f.Read(truncated, 28); }, "missing pose marker was accepted");
+
+    f.Actor->TS1AnimationController = restored.animationController;
+    state.ClassicPoseEventsPending = false;
+    const auto oldBytes = f.Write(classic, 27);
+    const auto old = f.Read(oldBytes, 27);
+    Check(!old.animationController.ClassicPoseEventsPending && old.animationController.Events == state.Events &&
+          f.Write(old, 27) == oldBytes, "older native event bank changed during loading");
+}
 void LocomotionPersistence(){
  Fixture f;AvatarRecord original;auto& s=original.animationController;
  s.MotionStepKnown=false;s.ModelState=6;s.MotionCode=19;s.Moving=0;s.StopLatched=7;s.StepLatched=-2;
@@ -263,4 +289,4 @@ void Compatibility(){
 
 }
 }
-int main(){try{VM::UseWorld(false);Persistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);Persistence();ClassicPoseEventPersistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

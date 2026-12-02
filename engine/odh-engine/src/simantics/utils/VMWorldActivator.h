@@ -35,12 +35,14 @@ public:
     /// Both loaders create the Blueprint/VMArchitecture on vm->Context (the context owns them) and return the blueprint.
     Blueprint* LoadFromXML(FSO::LotView::Model::XmlHouseData& model);
     Blueprint* LoadFromIff(FSO::Files::Formats::IFF::IffFile* iff, bool deferInteractionRestore = false,
-                           const std::string& savedPath = {});
+                           const std::string& savedPath = {}, bool stockPublicEditor = false);
+    static bool IsStockPublicEditorSource(int houseNumber, const std::vector<uint8_t>& bytes);
 
     /// DVD post-load pass over the live manager chain. Call after the complete
     /// saved execution graph is restored, before ordinary simulation dispatch.
     static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit = false,
                                     bool restoredNativeCheckpoint = false);
+    static void RunTS1EditorTransientUnplacement(FSO::SimAntics::VM* vm);
 
     std::vector<FloorTile> DecodeFloors(const std::vector<uint8_t>& data);
     std::vector<FloorTile> DecodeAdvFloors(const std::vector<uint8_t>& data);
@@ -54,7 +56,10 @@ public:
     void CreateObject(const FSO::LotView::Model::XmlHouseDataObject& obj);
 
     /// TS1(sims): statistics of the last RestoreSavedState (for tools/logs).
-    struct RestoreStats { int Objects = 0, Persons = 0, PersonsPlaced = 0, Contained = 0, Missing = 0, Skipped = 0; } LastRestore;
+    struct RestoreStats {
+        int Objects = 0, Persons = 0, PersonsPlaced = 0, Contained = 0, Missing = 0, Skipped = 0;
+        bool MissingPublicEditorObjects = false;
+    } LastRestore;
 
 private:
     FSO::SimAntics::VM* VM;

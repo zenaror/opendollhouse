@@ -28,6 +28,9 @@ VMPrimitiveExitCode VMRunFunctionalTree::Execute(VMStackFrame* context, VMPrimit
     auto operand = static_cast<VMRunFunctionalTreeOperand*>(args);
 
     auto entry = VMFindBestObjectForFunction::FunctionToEntryPoint.at(operand->Function); // C# array index throws when out of range
+    const auto function = operand->Function;
+    const bool directTS1Call = context->VM()->TS1 &&
+        (function == 3 || function == 6 || function == 7);
     auto ent = context->StackObject;
     // FIX(sims): a null stack object crashed the app (segfault seen on Downtown house 24). FreeSO (TS1):
     // "if (ent == null || ent.Dead) return GOTO_FALSE" - e.g. Bar Drink 'Sit and Order' when 'find empty table' left
@@ -37,7 +40,10 @@ VMPrimitiveExitCode VMRunFunctionalTree::Execute(VMStackFrame* context, VMPrimit
     if (ent->EntryPoints[entry].ActionFunction != 0)
     {
         bool Execute;
-        if (ent->EntryPoints[entry].ConditionFunction != 0) //check if we can definitely execute this...
+        // DVD 44f76a calls the selected action directly. Disposal and washing
+        // check availability during the search. Picking up a dish from its
+        // table must also enter the action even when its slot is occupied.
+        if (!directTS1Call && ent->EntryPoints[entry].ConditionFunction != 0)
         {
             auto Behavior = ent->GetBHAVWithOwner(ent->EntryPoints[entry].ConditionFunction, context->VM()->Context);
             if (Behavior != nullptr)
@@ -73,8 +79,18 @@ VMPrimitiveExitCode VMRunFunctionalTree::Execute(VMStackFrame* context, VMPrimit
             childFrame->ActionTree = context->ActionTree;
             if (!context->VM()->TS1 && operand->Flags > 0 && context->ActionTree && context->Thread->ActiveAction() != nullptr)
                 context->Thread->ActiveAction()->IconOwner(context->StackObject);
-            childFrame->Args = std::vector<int16_t>(routine->Arguments);
-            if (context->Thread->Push(childFrame) && context->VM()->TS1 && !context->Thread->IsCheck) {
+            childFrame->Args.resize(routine->Arguments);
+            if (directTS1Call) {
+                // A null explicit argument pointer selects the caller's
+                // live interpreter temporaries in the original frame builder.
+                const auto& temps = context->Thread->TempRegisters;
+                if (childFrame->Args.size() > temps.size()) return VMPrimitiveExitCode::GOTO_FALSE;
+                std::copy_n(temps.begin(), childFrame->Args.size(), childFrame->Args.begin());
+                childFrame->StackObjectRawID = ent->ObjectID;
+            }
+            const bool pushed = context->Thread->Push(childFrame);
+            if (!pushed && directTS1Call) return VMPrimitiveExitCode::GOTO_FALSE;
+            if (pushed && context->VM()->TS1 && !context->Thread->IsCheck) {
                 context->Thread->AcquireTS1ObjectUse(ent,operand->Flags & 1);
                 if ((operand->Flags & 1) && context->ActionTree && context->Thread->ActiveAction())
                     context->Thread->ActiveAction()->IconOwner(context->StackObject);

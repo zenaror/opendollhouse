@@ -19,6 +19,7 @@ inline simapp::DesktopCommand OriginalHotkey(SDL_Keycode key, SDL_Keymod modifie
     case SDLK_F1: return C::Live;
     case SDLK_F2: return C::Buy;
     case SDLK_F3: return C::Build;
+    case SDLK_F5: return C::Options;
     case SDLK_1: return C::SpeedNormal;
     case SDLK_2: return C::SpeedFast;
     case SDLK_3: return C::SpeedUltra;

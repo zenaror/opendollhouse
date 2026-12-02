@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
+#include "common/TS1/TS1AutonomyFloat.h"
 #include <cmath>
 
 namespace FSO { namespace SimAntics { namespace Engine { namespace Routing {
@@ -25,14 +26,21 @@ struct TS1ConstrainedPoint { int X = 0, Y = 0; };
 // The model's float proposal remains separate from this integer position.
 inline TS1ConstrainedPoint TS1ConstrainToSegment(int x, int y,
     int startX, int startY, int endX, int endY) {
+    using FSO::Common::TS1::AutonomyFloat::Round;
     TS1ConstrainedPoint result{startX, startY};
     const double dx = double(startX) - endX, dy = double(startY) - endY;
     const double lengthSquared = dx * dx + dy * dy;
     if (!(lengthSquared > 0)) return result;
     float t = static_cast<float>(((double(y) - endY) * dy + (double(x) - endX) * dx) / lengthSquared);
     t = t < 0 ? 0 : t > 1 ? 1 : t;
-    const int sampleX = int(endX + dx * t + 0.5);
-    const int sampleY = int(endY + dy * t + 0.5);
+    // The DVD evaluates the interpolation with a 24-bit significand. A half
+    // coordinate rounded in binary64 can fall on the wrong side of the tie.
+    const auto sample = [t](int end, float delta) {
+        const float coordinate = Round(Round(delta * t) + float(end));
+        return int(Round(coordinate + 0.5f));
+    };
+    const int sampleX = sample(endX, float(dx));
+    const int sampleY = sample(endY, float(dy));
     const double startDX = double(startX) - x, startDY = double(startY) - y;
     const double sampleDX = double(sampleX) - x, sampleDY = double(sampleY) - y;
     if (float(sampleDX * sampleDX + sampleDY * sampleDY) <

@@ -40,6 +40,33 @@ int main(){
  for(unsigned fail=1;fail<=4;++fail){reset();auto v=changes();assert(!Tx::Commit(root.string(),56,v,error,[&](unsigned step){return step==fail;}));old();++cases;}
  for(unsigned crash=1;crash<=4;++crash){reset();auto v=changes();try{Tx::Commit(root.string(),56,v,error,[&](unsigned step)->bool{if(step==crash)throw std::runtime_error("crash");return false;});assert(false);}catch(const std::runtime_error&){}assert(fs::exists(root/".odh-rezone-journal"));assert(Tx::Recover(root.string(),error));old();++cases;}
  reset();auto v=changes();assert(Tx::Commit(root.string(),56,v,error));for(auto& c:v)assert(read(root/Tx::Relative(c.Slot,56))==c.After);assert(!fs::exists(root/".odh-rezone-journal"));++cases;
+ // Changing zoning and the active description is one operation, whether
+ // the property still has a family to evict or is already vacant.
+ auto zoningWithDescription = [&](bool occupied) {
+  reset();
+  put(root/"Houses/NeighborhoodDesc.iff", iff(4));
+  auto entries = changes();
+  if (!occupied) entries.erase(entries.begin());
+  Tx::Change details;
+  assert(Tx::Capture(root.string(),56,4,iff(14),details,error));
+  entries.insert(entries.begin(), std::move(details));
+  return entries;
+ };
+ for (bool occupied : {false,true}) {
+  const unsigned attempts = occupied ? 5 : 4;
+  for (unsigned step=1; step<=attempts; ++step) {
+   const auto entries = zoningWithDescription(occupied);
+   assert(!Tx::Commit(root.string(),56,entries,error,[&](unsigned n){return n==step;}));
+   old();
+   assert(read(root/"Houses/NeighborhoodDesc.iff")==iff(4));
+   ++cases;
+  }
+  const auto entries = zoningWithDescription(occupied);
+  assert(Tx::Commit(root.string(),56,entries,error));
+  assert(read(root/"Houses/NeighborhoodDesc.iff")==iff(14));
+  assert(read(root/"Neighborhood.iff")==iff(occupied ? 11 : 1));
+  ++cases;
+ }
  // Eviction publishes the family and old property together, without zoning.
  for(unsigned step=1;step<=3;++step){
   reset();v=changes();v.pop_back();

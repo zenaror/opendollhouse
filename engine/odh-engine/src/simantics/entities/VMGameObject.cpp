@@ -37,24 +37,23 @@ void VMGameObject::SetDynamicSpriteFlag(uint16_t index, bool set) {
 }
 
 bool VMGameObject::SetValue(VMStackObjectVariable var, int16_t value) {
-    switch (var) {
-        case VMStackObjectVariable::Flags: {
-            auto flags = (VMEntityFlags)value;
-            if (UseWorld && WorldUI)
-                ObjUI()->HideForCutaway = (flags & VMEntityFlags::HideForCutaway) > 0;
-            //            || ((VMEntityFlags2)GetValue(VMStackObjectVariable.FlagField2) & VMEntityFlags2.ArchitectualDoor) > 0;
-            break;
-        }
-        case VMStackObjectVariable::FlagField2:
-            /*
-            var flags2 = (VMEntityFlags2)value;
-            if (UseWorld)
-                ((ObjectComponent)WorldUI).HideForCutaway = (flags2 & VMEntityFlags2.ArchitectualDoor) > 0
-                    || ((VMEntityFlags)GetValue(VMStackObjectVariable.Flags) & VMEntityFlags.HideForCutaway) > 0; */
-            break;
-        default: break;
-    }
-    return VMEntity::SetValue(var, value);
+    const bool result = VMEntity::SetValue(var, value);
+    if (result && (var == VMStackObjectVariable::Flags || var == VMStackObjectVariable::FlagField2))
+        RefreshCutawayFlags();
+    return result;
+}
+
+void VMGameObject::RefreshCutawayFlags() {
+    if (!UseWorld || !WorldUI) return;
+    const auto flags = VMEntityFlags(GetValue(VMStackObjectVariable::Flags));
+    const auto architecture = VMEntityFlags2::ArchitectualWindow | VMEntityFlags2::ArchitectualDoor;
+    const auto flags2 = VMEntityFlags2(GetValue(VMStackObjectVariable::FlagField2));
+    // Some stock doors rely only on their architectural flag.
+    auto* view = ObjUI();
+    view->WallOpening = !GhostImage && (flags2 & architecture) > 0;
+    const bool hideForCutaway = (flags & VMEntityFlags::HideForCutaway) > 0 || view->WallOpening;
+    if (view->HideForCutaway && !hideForCutaway) view->CutawayHidden(false);
+    view->HideForCutaway = hideForCutaway;
 }
 
 int16_t VMGameObject::GetValue(VMStackObjectVariable var) {
@@ -63,6 +62,7 @@ int16_t VMGameObject::GetValue(VMStackObjectVariable var) {
 
 bool VMGameObject::RefreshGraphic() {
     if (!UseWorld) return true;
+    RefreshCutawayFlags(); // Saved object banks can be installed without invoking the setters.
     auto newGraphic = Object->OBJ->BaseGraphicID + ObjectData[(int)VMStackObjectVariable::Graphic];
     auto dgrp = Object->Resource->Get<DGRP>((uint16_t)newGraphic);
     if (dgrp != nullptr) {
@@ -113,9 +113,6 @@ void VMGameObject::PrepareForRestore(VMContext* context) {
 
 void VMGameObject::FinishRestore(VMContext* context) {
     VMEntity::FinishRestore(context);
-    // VMGameObject.Load in both reference pins reapplies the Flags setter after
-    // loading ObjectData, so renderer state agrees with saved placement flags.
-    SetValue(VMStackObjectVariable::Flags, GetValue(VMStackObjectVariable::Flags));
     RefreshGraphic();
 }
 
@@ -198,6 +195,7 @@ int32_t VMGameObject::TotalSlots() {
 }
 
 bool VMGameObject::PlaceInSlot(VMEntity* obj, int32_t slot, bool cleanOld, VMContext* context) {
+    if (obj && (TS1BuildSalePending() || obj->TS1BuildSalePending())) return false;
     if(context && context->VM && context->VM->TS1 && !context->TS1HierarchyPublication &&
         obj && !obj->GhostImage && !GhostImage) {
         if(obj==this || obj->Dead || slot<0 || slot>=TotalSlots())return false;

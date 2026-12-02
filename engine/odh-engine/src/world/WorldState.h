@@ -138,6 +138,8 @@ public:
     void SilentBuildMode(int32_t v) { _BuildMode = v; }
     int32_t BuildMode() const { return _BuildMode; }
     void BuildMode(int32_t value);
+    bool ShowWallOpenings() const { return _BuildMode > 1 && _ShowWallOpenings; }
+    void ShowWallOpenings(bool value);
 
     /// What level is being displayed
     int8_t Level() const { return _Level; }
@@ -179,6 +181,7 @@ private:
     World* World_;
     Utils::WorldCamera WorldCamera_;
     int32_t _BuildMode = 0;
+    bool _ShowWallOpenings = false;
     int8_t _Level = 1;
     float _PreciseZoom = 1.0f;
     WorldZoom _Zoom = WorldZoom::Near;

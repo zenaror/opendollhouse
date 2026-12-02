@@ -32,6 +32,12 @@ void WorldState::BuildMode(int32_t value) {
     _BuildMode = value;
 }
 
+void WorldState::ShowWallOpenings(bool value) {
+    if (_ShowWallOpenings == value) return;
+    _ShowWallOpenings = value;
+    if (World_) World_->InvalidateFloor();
+}
+
 void WorldState::Level(int8_t value) {
     _Level = value;
     if (World_ != nullptr) World_->InvalidateFloor();

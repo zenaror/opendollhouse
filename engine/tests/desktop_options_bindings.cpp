@@ -69,6 +69,19 @@ int main(){try{
     need(bounded.SoundVolume==0&&bounded.MusicVolume==100&&bounded.VoxVolume==60&&bounded.TerrainDetail==0&&
          bounded.CharacterDetail==2&&bounded.AutonomyLevel==3,"old malformed numeric preferences clamp to supported domains");
     front::FrontEnd fe;fe.Settings().Load(source.string());auto& st=fe.Settings();
+    front::GameOptions portable;
+    portable.FE=&fe;
+    Canvas portableCanvas(400,320);
+    std::set<std::string> portableHits;
+    portable.Draw(portableCanvas,Rect(0,0,400,320),
+        [&](const Rect&,const std::string& id){portableHits.insert(id);},true);
+    need(portableHits.count("gopt_freewill")&&portableHits.count("gopt_quicktips"),
+        "portable Play Options should offer supported controls");
+    need(!portableHits.count("gopt_snapshot")&&!portableHits.count("gopt_pip"),
+        "portable Play Options should omit touch targets for unsupported services");
+    need(!portable.Tap("gopt_snapshot")&&!portable.Tap("gopt_pip")&&
+        !st.AutoSnapshot&&st.LivePIP&&portable.Help.empty(),
+        "unsupported portable commands should preserve loaded preferences");
     const auto snapshot=CaptureDesktopOptions(st,true,false);
     need(snapshot.state.values[size_t(Id::sound_effects)]==3&&snapshot.state.values[size_t(Id::music)]==6&&
         snapshot.state.values[size_t(Id::voices)]==9&&snapshot.state.values[size_t(Id::free_will)]==0,"producer reads real loaded native settings");
@@ -88,11 +101,35 @@ int main(){try{
     need(ApplyDesktopOption(st,{Id::free_will,1},live.capabilities),"valid FreeWill command still reaches callback when stored preference already matches");
     const auto absent=CaptureDesktopOptions(st,false,{});
     need(!ApplyDesktopOption(st,{Id::music,22},absent.capabilities)&&!ApplyDesktopOption(st,{Id::free_will,0},absent.capabilities),"unavailable audio/VM consumers refuse editing");
+    need(!absent.state.values[size_t(Id::free_will)] && st.FreeWill,"hidden Free Will leaves the stored preference untouched");
+    using simapp::original::ShowsDesktopFreeWill;
+    need(!ShowsDesktopFreeWill(21,{})&&!ShowsDesktopFreeWill(86,{})&&!ShowsDesktopFreeWill(94,1),
+        "Downtown, Studio and public Magic Town hide the Free Will checkbox");
+    need(ShowsDesktopFreeWill(5,0)&&ShowsDesktopFreeWill(61,1)&&ShowsDesktopFreeWill(46,{})&&
+        ShowsDesktopFreeWill(94,0),"residential zoning, Old Town and Vacation show Free Will");
     need(ApplyDesktopOption(st,{Id::edge_scrolling,0},snapshot.capabilities)&&!st.EdgeScrolling,"native camera preference can be disabled");
     need(!ApplyDesktopOption(st,{Id::edge_scrolling,2},snapshot.capabilities)&&!st.EdgeScrolling,"malformed camera preference refuses mutation");
     st.Save((dir/"saved.txt").string());front::FrontSettings reopened;reopened.Load((dir/"saved.txt").string());
     need(reopened.MusicVolume==70&&reopened.FreeWill&&reopened.AutonomyLevel==2&&!reopened.Shadows&&!reopened.EdgeScrolling,
         "actual native SafeFile settings save/reopen retains edits and unavailable preferences");
+    const auto preferences=dir/"interrupted-options.txt";
+    const auto pendingSettings=dir/"interrupted-options.txt.new";
+    const auto backup=dir/"interrupted-options.txt.bak";
+    const auto oldSettings=read(dir/"before.txt"), newSettings=read(dir/"saved.txt");
+    {std::ofstream file(pendingSettings,std::ios::binary);file<<newSettings;}
+    {std::ofstream file(backup,std::ios::binary);file<<oldSettings;}
+    front::FrontSettings completedSave;completedSave.Load(preferences.string());
+    need(completedSave.MusicVolume==70&&!completedSave.EdgeScrolling&&read(preferences)==newSettings,
+         "restart finishes an interrupted preferences replacement");
+    std::filesystem::rename(preferences,backup);
+    {std::ofstream file(pendingSettings,std::ios::binary);file<<newSettings.substr(0,newSettings.rfind('=')+1);}
+    front::FrontSettings incompleteSave;incompleteSave.Load(preferences.string());
+    need(incompleteSave.MusicVolume==70&&!incompleteSave.EdgeScrolling&&read(preferences)==newSettings,
+         "restart uses the backup instead of a truncated preferences file");
+    {std::ofstream file(pendingSettings,std::ios::binary);file<<oldSettings;}
+    front::FrontSettings installedSave;installedSave.Load(preferences.string());
+    need(installedSave.MusicVolume==70&&read(preferences)==newSettings,
+         "existing preferences take precedence over an uncommitted write");
     // Exercise the native preference -> App settings callback -> actual World
     // consumer and rasterizer. No content, simulation updates or game saves.
     App app;
@@ -140,8 +177,8 @@ int main(){try{
     need(graphicsReopened.Shadows&&!graphicsReopened.Lighting&&graphicsReopened.InterfaceEffects&&
         graphicsReopened.TerrainDetail==1&&graphicsReopened.CharacterDetail==0,
         "reopen retains the shadow command and untouched unavailable graphics preferences");
-    // Existing rasterizer, geometry-free avatar: only its floor shadow can alter
-    // pixels. Compare colour and depth independently, then restore the option.
+    // A geometry-free avatar isolates the lightweight renderer's round
+    // shadow from objects and from the desktop avatar presentation.
     FSO::LotView::Model::Blueprint blueprint(32,32);
     FSO::Vitaboy::SimAvatar geometryFreeAvatar;
     FSO::LotView::Components::AvatarComponent avatar;
@@ -246,15 +283,21 @@ int main(){try{
     FSO::LotView::Framebuffer pixels(320,240);pixels.Clear(FSO::LotView::Framebuffer::Pack(255,255,255,255));
     const auto blank=pixels.Color;const auto initialDepth=pixels.Depth;
     world.DrawAvatarComponents(pixels);
-    const auto shadowed=pixels.Color;
-    need(shadowed!=blank&&pixels.Depth==initialDepth,"enabled actual shadow pass darkens pixels without depth writes");
+    need(world.State.OriginalObjectShadows&&pixels.Color==blank&&pixels.Depth==initialDepth,
+        "desktop shadow choice enables object masks without adding a circle under the avatar");
+    world.State.OriginalAvatarLighting=false;
+    world.DrawAvatarComponents(pixels);
+    need(pixels.Color!=blank&&pixels.Depth==initialDepth,"lightweight avatar shadow survives without depth writes");
+    world.State.OriginalAvatarLighting=true;
     need(ApplyDesktopOption(graphics,{Id::shadows,0},graphicsSnapshot.capabilities),"shadow checkbox can disable the effect");
     app._Front->SaveSettings();pixels.Clear(FSO::LotView::Framebuffer::Pack(255,255,255,255));
     world.DrawAvatarComponents(pixels);
-    need(pixels.Color==blank&&pixels.Depth==initialDepth,"disabled consumer skips the shadow without altering pixels/depth");
+    need(!world.State.OriginalObjectShadows&&pixels.Color==blank&&pixels.Depth==initialDepth,
+        "disabling shadows turns off desktop object masks");
     need(ApplyDesktopOption(graphics,{Id::shadows,1},graphicsSnapshot.capabilities),"shadow checkbox can restore the effect");
     app._Front->SaveSettings();pixels.Clear(FSO::LotView::Framebuffer::Pack(255,255,255,255));world.DrawAvatarComponents(pixels);
-    need(pixels.Color==shadowed,"on-off-on restores the same real render result");
+    need(world.State.OriginalObjectShadows&&pixels.Color==blank&&pixels.Depth==initialDepth,
+        "restoring object masks leaves the desktop avatar floor unchanged");
     world.DrawAvatarShadows=false; // External host changed only the live state.
     const auto mismatch=CaptureDesktopOptions(graphics,false,{},&world);
     need(mismatch.state.values[size_t(Id::shadows)]==0&&graphics.Shadows,

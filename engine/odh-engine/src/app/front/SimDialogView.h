@@ -44,6 +44,8 @@ private:
     Canvas _IndexedIcon;
     Canvas _DesktopHelpButton;
     bool _DesktopHelpOpen = false;
+    Rect _DesktopTutorialToggle{};
+    bool _DesktopTutorialTogglePressed = false;
     std::string _DesktopInput;
     int _DesktopPressed=-1;
     std::vector<std::pair<size_t,Rect>> _DesktopChoiceRects;

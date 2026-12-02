@@ -40,6 +40,25 @@ int main(){try{
     context.RoomInfo[0].Room.IsOutside=true;
     IffFile resources;FSO::Content::GameObjectResource resource(&resources,nullptr,nullptr,"offworld-room",true);
     OBJD definition;definition.GUID=0x12345678;definition.NumAttributes=1;
+    st::Writer definitionBytes(st::Endian::Little);
+    definition.Write(nullptr,definitionBytes);
+    auto extendedDefinition=definitionBytes.ToArray();
+    extendedDefinition[0]=138;
+    extendedDefinition[0xc4]=2;
+    st::Reader extendedReader(extendedDefinition);
+    OBJD cleanupDefinition;
+    cleanupDefinition.Read(nullptr,extendedReader);
+    need(cleanupDefinition.TS1EditorCleanup()==2,"extended v138 editor action was ignored");
+    st::Writer repackedDefinition(st::Endian::Little);
+    cleanupDefinition.Write(nullptr,repackedDefinition);
+    const auto repackedBytes=repackedDefinition.ToArray();
+    st::Reader repackedReader(repackedBytes);
+    cleanupDefinition.Read(nullptr,repackedReader);
+    need(cleanupDefinition.TS1EditorCleanup()==2,"rewriting OBJD lost its editor action");
+    extendedDefinition.resize(0xc5);
+    st::Reader shortReader(extendedDefinition);
+    cleanupDefinition.Read(nullptr,shortReader);
+    need(cleanupDefinition.TS1EditorCleanup()==0,"partial editor action was accepted");
     FSO::Content::GameObject object;object.OBJ=&definition;object.Resource=&resource;
     VMGameObject entity(&object,nullptr);Entities::VMMultitileGroup group;
     entity.MultitileGroup=&group;group.AddObject(&entity);vm.AddEntity(&entity);
@@ -136,5 +155,31 @@ int main(){try{
     st::Reader bytes(encoded.Data);IffFieldEncode fields(&bytes);OBJMInstance roundtrip;
     roundtrip.Read(0x49,fields,[&](int16_t){OBJMResource r;r.OBJT=&entry;return r;});
     need(roundtrip.ObjectData[int(V::Room)]==-5,"ordinary classic wire lost negative room");
+
+    // The classic loader represents the original unplaced coordinates with a
+    // different sentinel. Restore the exact native pose only if ObjM agrees.
+    entity.UnplaceTS1(&context);
+    const Pos unplaced(-16,-16,1);
+    need(entity.Position()==unplaced,"unexpected unplaced pose before saving");
+    VMTS1InteractionCheckpoint::Capture(vm,captured,false,false,10);
+    native->Data=captured.Find("ODHI",1)->Data;
+    instance->X=unplaced.x;
+    instance->Y=unplaced.y;
+    instance->Level=unplaced.Level;
+    entity.Position(Pos::OUT_OF_WORLD);
+    VMTS1InteractionCheckpoint::Restore(vm,house);
+    need(entity.Position()==unplaced&&entity.GetAttribute(0)==77,
+         "exact classic unplaced pose did not survive native restore");
+    need(!entity.Footprint && context.RoomInfo[0].Entities.empty(),
+         "restoring an unplaced object added it to the room or routing");
+    entity.Position(Pos::OUT_OF_WORLD);
+    instance->X=-15;
+    bool rejected=false;
+    try {
+        VMTS1InteractionCheckpoint::Restore(vm,house);
+    } catch(const std::exception& error) {
+        rejected=std::string(error.what()).find("object position changed")!=std::string::npos;
+    }
+    need(rejected&&entity.Position()==Pos::OUT_OF_WORLD,"uncorroborated unplaced pose was accepted");
     std::printf("PASS %d off-world room checks\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

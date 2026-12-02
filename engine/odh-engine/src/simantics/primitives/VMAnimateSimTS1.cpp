@@ -41,7 +41,7 @@ VMPrimitiveExitCode VMAnimateSim::ExecuteOriginal(VMStackFrame* context, VMPrimi
         else if (mode == 2) {
             avatar.CarryAnimationState.reset(); model.CarryKind = 0; model.CarryCachedIndex = -1;
         } else {
-            avatar.Animations.clear(); postureState(); model.CarrySuppressed = 0;
+            avatar.ClearTS1MotionAnimation(); postureState(); model.CarrySuppressed = 0;
             avatar.SetPersonData(static_cast<VMPersonDataVariable>(19), 0);
         }
         // Zero ID does not reset script admission, consumed events or FIFO.
@@ -58,13 +58,17 @@ VMPrimitiveExitCode VMAnimateSim::ExecuteOriginal(VMStackFrame* context, VMPrimi
         return clip;
     };
     if (mode == 1 || mode == 2) {
-        auto animation = resolve();
-        if (!animation) return VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK;
-        auto clip = start(animation,false,operand.PlayBackwards()); clip->Loop = true;
-        clip->TS1CompositionPriority = mode == 1 ? -10 : 10;
-        if (mode == 1) avatar.TS1BackgroundAnimationState = std::move(clip);
-        else {
-            avatar.CarryAnimationState = std::move(clip);
+        auto& channel = mode == 1 ? avatar.TS1BackgroundAnimationState : avatar.CarryAnimationState;
+        avatar.TS1RawAnimationClock = operand.RawTS1Clock();
+        if (auto* animation = resolve())
+            channel = start(animation,false,operand.PlayBackwards());
+        // A failed lookup keeps the existing channel and still returns
+        // immediately, just like a successful background or carry request.
+        if (channel) {
+            channel->Loop = true;
+            channel->TS1CompositionPriority = mode == 1 ? -10 : 10;
+        }
+        if (mode == 2 && channel) {
             model.CarryKind = 6; model.CarryCachedIndex = -1;
         }
         return VMPrimitiveExitCode::GOTO_TRUE;
@@ -80,16 +84,14 @@ VMPrimitiveExitCode VMAnimateSim::ExecuteOriginal(VMStackFrame* context, VMPrimi
                 animation = content->AvatarAnimations->Get(avatar.WalkAnimations[0x25]+".anim");
         }
         if (!animation) return VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK;
-        model.Events.clear(); avatar.Animations.clear();
+        model.Events.clear();
+        avatar.ClearTS1MotionAnimation();
         //5898c1..5898d3 starts the fallback FORWARD even for a reverse operand.
         auto clip = start(animation,true,!fallback && operand.PlayBackwards());
         clip->TS1ScriptInterruptible = (operand.Flags & 8) != 0;
-        // Replacing even the SAME resource creates a fresh instance. Motion
-        // blend/interrupt history belongs to the replaced instance, not its name.
         if (avatar.TS1ModelMotion.Kind != Engine::Routing::TS1MotionKind::None) {
             avatar.TS1ModelMotion.ForegroundAnimation = animation->Name;
             avatar.TS1ModelMotion.ForegroundInterruptible = clip->TS1ScriptInterruptible;
-            avatar.TS1ModelMotion.BlendActive = false;
         }
         avatar.Animations.push_back(std::move(clip));
         if (mode == 3) {

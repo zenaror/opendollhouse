@@ -97,7 +97,10 @@ public:
     const std::vector<int16_t>* Altitude = nullptr;
     const std::vector<int16_t>* AltitudeCenters = nullptr;
     const std::vector<bool>* FineArea = nullptr;     // user buildable tiles (VMArchitecture.FineBuildableArea)
-    float TerrainFactor = 3 / 160.0f;
+    // The DVD's projected lift per ARRY0 byte is one eighth of a tile's
+    // pixel width. Our camera uses width / sqrt(2) times cos(30 degrees)
+    // per tile-height unit, and the stored render altitude is ARRY0 × 10.
+    float TerrainFactor = 0.020412415f; // 1 / (20 * sqrt(6))
     int32_t BaseAlt = 0;
     /// Altitude of a tile's centre (FreeSO GetAltitude), in tile heights (one story = 2.95).
     float GetAltitude(int x, int y) const;

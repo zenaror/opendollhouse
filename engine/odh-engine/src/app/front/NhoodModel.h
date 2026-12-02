@@ -71,8 +71,10 @@ struct LotInfo {
     int X = 0, Y = 0;          // top-left of the lot picture in 800x600 map coordinates
     bool Exists = false;       // HouseNN.iff present
     bool Community = false;    // zoning
+    bool Tutorial = false;     // tutorial enabled in the saved lot
     int MagicHouseFlag = -1;   // SIMI global 22; zero selects the land purchase.
     bool EmptyLot = false;     // no house built on it (architecture value 0)
+    uint16_t DestinationFeatures = 0; // SIMI global 37, saved map category bits.
     std::string Name, Desc, Address;
     int Value = 0;             // SIMI purchase value
     int16_t Family = -1;       // FAMI chunk id of the family living here
@@ -120,7 +122,8 @@ public:
 #endif
 
     /// Rollover text of a lot (STR#134) for the selected/moving family.
-    std::string Rollover(const LotInfo& lot, const FamilyInfo* movingFamily) const;
+    std::string Rollover(const LotInfo& lot, const FamilyInfo* movingFamily,
+                         bool addressInHeader = false, bool choosingOldTownDestination = false) const;
 
     // ---- actions (they change the in-memory neighbourhood; Save() writes it) ----
     enum class MoveResult { Ok, CantAfford, Occupied, Community, Missing, NotEnoughMagiCoins, SaveFailed, Cancelled };
@@ -132,12 +135,13 @@ public:
     void CompleteHomeSave(int house);
     bool FamilyAway(int16_t family) const;
     bool Evict(int house, bool demolish, std::string& error);
+    bool ShowTutorialGuide() const;
     bool CanResetTutorial() const;
     // The caller unloads any open lot and switches back to this neighbourhood
     // only after the four reset files have been committed together.
     bool ResetTutorial(std::string& error);
     /// Convert a main-neighbourhood lot only after all UI confirmations.
-    /// Prepares demolition/eviction/US zoning, then publishes them together.
+    /// Publishes demolition, eviction, zoning and the description together.
     bool Rezone(int house, bool community, std::string& error);
     bool DeleteFamily(int16_t family, std::string& error);
     bool RecoverFamilyDeletion(std::string& error);
@@ -161,6 +165,7 @@ private:
     std::string _TutorialTemplate;
     std::map<int, std::pair<std::string, std::string>> _Desc; // house -> name, description
     void LoadDescriptions();
+    void RefreshLotDescription(int house);
     void LoadPositions(int table);
 };
 

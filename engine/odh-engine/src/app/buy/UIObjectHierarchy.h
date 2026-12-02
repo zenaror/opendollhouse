@@ -2,6 +2,7 @@
 #pragma once
 // Buy-mode-only snapshot/preview. Scripted moves and global Direction setters
 // retain their existing semantics; source containment is never edited by ghosts.
+#include "files/formats/iff/chunks/OBJD.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMGameObject.h"
@@ -11,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 #include <cmath>
+#include <cstdio>
 namespace simapp {
 class UIObjectHierarchy {
     using Entity=FSO::SimAntics::VMEntity;
@@ -111,6 +113,67 @@ public:
         }
         return true;
     }
+    static std::shared_ptr<UIObjectHierarchy> CaptureBuildMove(Group* root, VM* vm) {
+        if (!root || !root->BaseObject()) return {};
+        const auto* base = root->BaseObject();
+        const auto* definition = base->MasterDefinition ? base->MasterDefinition :
+            (base->Object ? base->Object->OBJ : nullptr);
+        if (!definition || !definition->FunctionFlags ||
+            (definition->BuildModeType != 0 && definition->BuildModeType != 0xffff)) return {};
+        auto snapshot = std::make_shared<UIObjectHierarchy>();
+        if (!snapshot->Capture(root, vm)) return {};
+        for (const auto& part : snapshot->parts_) {
+            if (part.position == Pos::OUT_OF_WORLD || part.source->EntryPoints[8].ActionFunction != 0)
+                return {};
+            if (part.group == root) {
+                if (part.parent && (part.slot != 0 || part.position != part.parent->Position())) return {};
+            } else if (!part.parent || part.parent->MultitileGroup != root ||
+                       part.position != part.parent->Position() || part.group->Objects.size() != 1) {
+                return {};
+            }
+        }
+        return snapshot;
+    }
+
+    bool ReplayBuildMove(VM* vm) const {
+        if (!SourcesCurrent(vm, false)) return false;
+        auto* context = vm->Context;
+        std::vector<Group::BuildPlacement> placement;
+        placement.reserve(root_->Objects.size());
+        for (auto* object : root_->Objects) {
+            const auto& part = parts_[index_.at(object)];
+            if (part.parent && part.parent->Position() != part.position) return false;
+            placement.push_back({part.position, part.direction, part.parent});
+        }
+        bool committed = false;
+        try {
+            for (const auto& part : parts_) {
+                const auto source = context->TS1ResolvePhysicalPlacement(part.source, false);
+                if (!source.Valid || source.ParentID != part.parentID ||
+                    source.PhysicalSlot != (part.parent ? part.slot : -1)) return false;
+            }
+            root_->RestoreBuildPlacement(placement, context, [&] {
+                // Slots still link each object to the same support. The
+                // root's placement callback publishes those objects in order.
+                for (const auto& part : parts_) {
+                    if (part.group == root_) continue;
+                    part.source->Direction(part.direction);
+                    if (auto* view = part.source->WorldUI.get()) {
+                        view->TileX = part.position.TileX();
+                        view->TileY = part.position.TileY();
+                    }
+                }
+                committed = true;
+            }, true);
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "build move placement: %s\n", ex.what());
+        }
+        if (!committed) return false;
+        if (SourcesCurrent(vm)) return true;
+        std::fprintf(stderr, "build move placement did not restore its recorded pose\n");
+        return false;
+    }
+
     // A live drag changes poses but must retain the same objects and slot links.
     bool RebaseCommitted(VM* vm){
         if(!SourcesCurrent(vm,false))return false;

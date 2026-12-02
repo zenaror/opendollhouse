@@ -57,7 +57,8 @@ std::vector<PieMenuItem> make_pie_menu_model(const std::vector<PieMenuChoice>& c
 
 std::optional<PieMenuLayout> layout_pie_menu(std::uint32_t frame_width,
     std::uint32_t frame_height, std::array<std::int32_t, 2> anchor,
-    std::size_t item_count, bool has_parent,std::size_t selected) {
+    std::size_t item_count, bool has_parent,std::size_t selected,
+    std::int32_t preferred_width) {
     if (frame_width < 128 || frame_height < 120 || selected >= item_count ||
         frame_width > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
         frame_height > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
@@ -70,7 +71,7 @@ std::optional<PieMenuLayout> layout_pie_menu(std::uint32_t frame_width,
     const auto frame_w = static_cast<std::int32_t>(frame_width);
     const auto frame_h = static_cast<std::int32_t>(frame_height);
     const auto max_radial_width = (frame_w - 2 * radius - 8) / 2;
-    const auto width = std::min<std::int32_t>({156, max_radial_width, frame_w / 3});
+    const auto width = std::min<std::int32_t>({preferred_width, max_radial_width, frame_w / 3});
     if (width < 80) return std::nullopt;
     const auto vertical_radius=std::min(radius,frame_h/2-button_height-4);
     const auto center_x = std::clamp(anchor[0], radius + width + 4,

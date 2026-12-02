@@ -12,6 +12,7 @@
 #include "files/LotRezoneTransaction.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/NBRS.h"
+#include "files/formats/iff/chunks/NGBH.h"
 #include "core/io.h"
 #include <algorithm>
 #include <cctype>
@@ -25,6 +26,7 @@
 namespace FSO { namespace Content { namespace TS1 {
 
 using FSO::Files::Formats::IFF::Chunks::NBRS;
+using FSO::Files::Formats::IFF::Chunks::NGBH;
 using FSO::Files::Formats::IFF::Chunks::Neighbour;
 
 static std::string Lower(std::string s) { for (auto& c : s) c = (char)tolower((unsigned char)c); return s; }
@@ -434,6 +436,14 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
     if (!neighbourhood.Existed || !RawIff::Parse(neighbourhood.Before, saved))
         return reject("Cannot read the current neighbourhood");
 
+    auto* info = RawIff::Find(saved, "NGBH", 1);
+    if (!info || info->Data.size() < 12 + 16 * 2 || LE32(info->Data, 8) != 0x4e474248)
+        return reject("Cannot read the tutorial guide state");
+    // The reset transaction publishes the tutorial lot and clears the
+    // next 16-bit word, which hides the guide after a regular save.
+    constexpr size_t activeLotAndGuide = 12 + 2 * (NGBH::TutorialGuideDismissed - 1);
+    SetLE32(info->Data, activeLotAndGuide, tutorialHouse);
+
     auto* roster = RawIff::Find(saved, "NBRS", 1);
     NBRS neighbours;
     if (!roster || !ParseNBRS(roster->Data, neighbours))
@@ -523,6 +533,21 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
             attributes.ID = 2000;
             attributes.Label.clear();
             character.Extra.push_back(std::move(attributes));
+        }
+        // Tutorial.FAM stores a thumbnail. Reuse the installed resident's other
+        // portraits when the template describes the same appearance.
+        std::vector<uint8_t> residentBytes;
+        std::vector<RawIffChunk> resident;
+        if (TS1CharacterFiles::LoadObjectIff(member.GUID, residentBytes) &&
+            RawIff::Parse(residentBytes, resident)) {
+            const auto* body = RawIff::Find(resident, "STR#", 200);
+            if (body && RawIff::ReadSTRValues(body->Data) == member.BodyStrings) {
+                for (auto& image : resident) {
+                    if (image.Type == "BMP_" && image.ID >= 2002 && image.ID <= 2006 &&
+                        (image.ID != 2004 || member.Thumbnail.Type.empty()))
+                        character.Extra.push_back(std::move(image));
+                }
+            }
         }
         if (!member.Thumbnail.Type.empty()) {
             auto thumbnail = member.Thumbnail;

@@ -32,26 +32,53 @@ int main() {
         InventoryItem item;item.GUID=slot;item.Type=type;item.Count=uint16_t(value);inventory.push_back(item);
     };
     std::array<int16_t,7> motives{{-31,27,-67,44,-15,18,-9}};
+    std::array<int16_t,3> fameEffects{};
+    int16_t outfit = 0;
     const auto saved=motives;
     int writes=0;
-    auto apply=[&](uint32_t slot,int16_t value){motives.at(slot)=value;++writes;};
-    // A saved visitor has only the clock/party metadata left; unrelated
+    auto apply=[&](uint32_t slot,int16_t value){
+        if (slot < 7) motives.at(slot)=value;
+        else if (slot == 9 || slot == FSO::SimAntics::Engine::Utils::TS1ClassicVacationOutfitKey) outfit=value;
+        else fameEffects.at(slot-10)=value;
+        ++writes;
+    };
+    // A saved visitor has only the clock or unknown metadata left; unrelated
     // inventory can even use a motive slot's GUID without being an effect.
-    token(7,2,18);token(8,2,35);token(9,2,3);token(0,4,99);
-    FSO::SimAntics::Engine::Utils::ApplyTS1MotiveEffects(inventory,apply);
-    if(motives!=saved || writes || inventory.size()!=4) throw std::runtime_error("metadata-only arrival changed saved motives/inventory");
+    token(7,2,18);token(8,2,35);token(9,2,3);token(13,2,4);token(0,4,99);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
+    if(motives!=saved || writes || inventory.size()!=5) throw std::runtime_error("metadata-only arrival changed saved motives/inventory");
     token(2,2,0);token(3,2,-48);token(3,2,77);
-    FSO::SimAntics::Engine::Utils::ApplyTS1MotiveEffects(inventory,apply);
-    if(writes!=2 || motives[2]!=0 || motives[3]!=-48 || motives[0]!=saved[0] || motives[4]!=saved[4] || inventory.size()!=4)
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
+    if(writes!=2 || motives[2]!=0 || motives[3]!=-48 || motives[0]!=saved[0] || motives[4]!=saved[4] || inventory.size()!=5)
         throw std::runtime_error("partial effects lost zero/signed/first-value semantics or touched unrelated state");
     const auto after=motives;
-    FSO::SimAntics::Engine::Utils::ApplyTS1MotiveEffects(inventory,apply);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
     if(motives!=after || writes!=2) throw std::runtime_error("arrival replay reapplied consumed effects");
+    token(10,2,33);token(11,2,34);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
+    if(writes!=2 || inventory.size()!=7 || inventory[5].Count!=33 || inventory[6].Count!=34)
+        throw std::runtime_error("arrival treated legacy companion entries as fame");
+    inventory.resize(5);
     for(uint32_t i=0;i<7;++i)token(i,2,int16_t(10+i));
-    FSO::SimAntics::Engine::Utils::ApplyTS1MotiveEffects(inventory,apply);
+    token(10,2,80);token(11,2,5);token(12,2,4);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
     for(uint32_t i=0;i<7;++i)if(motives[i]!=int16_t(10+i))throw std::runtime_error("complete arrival lost a motive effect");
-    if(inventory.size()!=4 || writes!=9)throw std::runtime_error("complete arrival consumed travel metadata");
-    std::cout<<"travel motive effects: metadata-only, partial/zero/signed, duplicates, replay and complete arrival passed\n";
+    if(fameEffects!=std::array<int16_t,3>{{80,5,4}} || outfit!=3 || inventory.size()!=4 || writes!=13)
+        throw std::runtime_error("complete arrival lost outfit/fame or consumed unrelated travel metadata");
+    token(12,2,2);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
+    if(fameEffects!=std::array<int16_t,3>{{80,5,2}} || outfit!=3 || inventory.size()!=4 || writes!=14)
+        throw std::runtime_error("an unambiguous partial fame record was lost");
+    inventory.clear();
+    token(9,2,2);token(10,2,33);token(11,2,34);
+    FSO::SimAntics::Engine::Utils::BindTS1ClassicVacationOutfit(inventory,2);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
+    if (writes!=14 || inventory.size()!=3)
+        throw std::runtime_error("an unrelated arrival consumed a pending vacation outfit");
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,true);
+    if(outfit!=2 || writes!=15 || inventory.size()!=2 || inventory[0].Count!=33 || inventory[1].Count!=34)
+        throw std::runtime_error("classic vacation arrival lost its outfit or misread ambiguous fame");
+    std::cout<<"travel arrival effects: metadata-only, partial/zero/signed, duplicates, replay, full and classic vacation arrival passed\n";
     // Same import boundary used on real return. The canonical importer supplies
     // neighbour data; a stale house must not win over earned skills/fame, and a
     // caller-only trip must not replace the household left at home.

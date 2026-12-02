@@ -56,6 +56,8 @@ If the program does not open, run it from a terminal and keep the message shown.
 - **Saves:** `~/.local/share/opendollhouse`.
 - **Log:** `~/.cache/opendollhouse/opendollhouse.log`.
 - **Language:** run `./opendollhouse --choose-language` to choose again.
+  The picker also opens when the primary neighborhood save is missing.
+  Your previous language remains selected in the picker.
   To use Portuguese only for this session, run `./opendollhouse --language pt-BR`.
 
 These are the default paths. They change if you set `XDG_DATA_HOME`,

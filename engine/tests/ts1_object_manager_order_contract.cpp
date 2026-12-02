@@ -3,6 +3,9 @@
 // No retail content, simulation tick, or display is required.
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
+#include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMThread.h"
+#include "simantics/primitives/VMSetToNext.h"
 #include "simantics/entities/VMGameObject.h"
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include <algorithm>
@@ -73,6 +76,64 @@ void Lifecycle(){
     auto malformed=f.Classic({20,20});Reject([&]{f.Machine.EstablishTS1ObjectManagerOrderFromClassic(malformed);},"duplicate classic record order accepted");
     Check(f.Machine.TS1ObjectManagerOrder==original,"rejected classic order changed live order");
 }
+void GeneralSearch() {
+    using namespace Engine;
+    Fixture f;
+    auto* a=f.Birth(20);
+    auto saved=f.Classic({20});
+    Check(f.Machine.EstablishTS1ObjectManagerOrderFromClassic(saved), "could not bind original order");
+    auto* b=f.Birth(4);
+    auto* c=f.Birth(15);
+    auto* ghost=f.Birth(9,true);
+    VMThread thread(&f.Context,a,16);
+    VMStackFrame frame;
+    frame.Thread=&thread;
+    frame.Caller=frame.Callee=a;
+    frame.Locals={0};
+    Primitives::VMSetToNext primitive;
+    Primitives::VMSetToNextOperand operand;
+    operand.SearchType(Primitives::VMSetToNextSearchType::Object);
+    operand.TargetOwner=Scopes::VMVariableScope::Local;
+    const auto advance=[&](int16_t id, bool accepted) {
+        Check(primitive.Execute(&frame,&operand)==
+            (accepted ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE) &&
+            frame.Locals[0]==id, "general search changed order or failure cursor");
+    };
+    for (auto* expected : {c,b,a}) advance(expected->ObjectID,true);
+    advance(a->ObjectID,false);
+    frame.Locals[0]=ghost->ObjectID;
+    advance(ghost->ObjectID,false);
+    f.Machine.RemoveEntity(c);
+    frame.Locals[0]=15;
+    advance(15,false);
+    auto* reused=f.Birth(15);
+    frame.Locals[0]=0;
+    advance(reused->ObjectID,true);
+    advance(b->ObjectID,true);
+    f.Machine.RemoveEntity(reused);
+    auto* newlyReused=f.Birth(15);
+    Check(newlyReused!=reused,"must use a newly registered instance");
+    frame.Locals[0]=15;
+    advance(b->ObjectID,true);
+    auto reordered=f.Classic({20,4,15});
+    Check(f.Machine.EstablishTS1ObjectManagerOrderFromClassic(reordered),"valid same-size reorder");
+    advance(15,true);
+    auto sandbox=f.Machine.Sandbox();
+    auto* innerA=f.Birth(15);
+    auto* innerB=f.Birth(12);
+    frame.Locals[0]=innerB->ObjectID;
+    advance(innerA->ObjectID,true);
+    f.Machine.SandboxRestore(std::move(sandbox));
+    frame.Locals[0]=4;
+    advance(15,true);
+    Fixture unknown;
+    auto* first=unknown.Birth(4);
+    auto* last=unknown.Birth(20);
+    VMThread unknownThread(&unknown.Context,first,16);
+    frame.Thread=&unknownThread;frame.Caller=frame.Callee=first;
+    frame.Locals[0]=9;
+    advance(last->ObjectID,true);
+}
 void Unknown(){
     Fixture f;f.Birth(20);f.Birth(4);auto saved=f.Classic({20});
     Check(!f.Machine.EstablishTS1ObjectManagerOrderFromClassic(saved)&&!f.Machine.TS1ObjectManagerOrderKnown&&f.Machine.TS1ObjectManagerOrder.empty(),"unknown extra births gained provenance from ID order");
@@ -95,4 +156,4 @@ void RecordOrder(){
     Check(decode(objects,{})&&objects.RecordOrder.empty()&&objects.ObjectData.empty(),"empty snapshot retained stale manager order");
 }
 }
-int main(){try{VM::UseWorld(false);Lifecycle();Unknown();RecordOrder();std::printf("PASS TS1 object manager order: %d checks\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}
+int main(){try{VM::UseWorld(false);Lifecycle();GeneralSearch();Unknown();RecordOrder();std::printf("PASS TS1 object manager order: %d checks\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

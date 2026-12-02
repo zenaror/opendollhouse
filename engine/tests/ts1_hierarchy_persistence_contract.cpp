@@ -2,6 +2,7 @@
 #include "simantics/utils/VMTS1HierarchyPersistence.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/primitives/VMSnap.h"
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include "files/formats/iff/IffFieldEncodeWriter.h"
 #include "files/formats/iff/IffFieldEncode.h"
@@ -205,5 +206,41 @@ static void ContainedAdmission() {
  node.Metadata[1].Height=16;moved->ObjectData[4]=int16_t(0x8000);query(0,"signed height flags must preserve sign extension");
  node.Metadata[1].Height=32;query(0,"sign extended allowed heights lost upper bits");
  definition.MasterID=1;query(16,"factory-selected MT class must reject containment");definition.MasterID=0;
+
+ node.Metadata[1].Height=1;
+ node.Metadata[2].Height=2;
+ moved->ObjectData[4]=3;
+ parent->PublishTS1PhysicalSlots({nullptr,nullptr});
+ Primitives::VMSnap snap;
+ Primitives::VMSnapOperand operand;
+ operand.Mode=Primitives::VMSnapSlotScope::BeContained;
+ const auto trySnap=[&](VMEntity* actor) {
+  VMThread thread(&context, actor, 0);
+  VMStackFrame frame;
+  frame.Thread=&thread;frame.Caller=actor;frame.Callee=parent;frame.StackObject=parent;
+  return snap.Execute(&frame,&operand);
+ };
+ Need(trySnap(other)==VMPrimitiveExitCode::GOTO_TRUE && parent->GetSlot(0)==other,
+      "contained Snap did not admit the first occupant");
+ Need(trySnap(other)==VMPrimitiveExitCode::GOTO_TRUE && parent->GetSlot(0)==other,
+      "contained Snap refused its existing occupant");
+ const auto occupied=snapshot();
+ Need(trySnap(moved)==VMPrimitiveExitCode::GOTO_FALSE && snapshot()==occupied,
+      "contained Snap displaced or chained a second occupant");
+ SLOT routingSlots;
+ auto& adjacentSlot=routingSlots.Slots[3].emplace_back();
+ adjacentSlot.Type=3;adjacentSlot.SnapTargetSlot=0;
+ parent->Slots=&routingSlots;
+ operand.Mode=Primitives::VMSnapSlotScope::Literal;
+ auto& avatar=static_cast<VMAvatar&>(*person);
+ avatar.SetPersonData(Model::VMPersonDataVariable::FootprintExtension,3);
+ const auto occupiedLiteral=snapshot();
+ Need(trySnap(person)==VMPrimitiveExitCode::GOTO_FALSE && snapshot()==occupiedLiteral &&
+      avatar.GetPersonData(Model::VMPersonDataVariable::FootprintExtension)==3,
+      "occupied authored slot changed hierarchy or the caller footprint extension");
+ adjacentSlot.SnapTargetSlot=1;
+ Need(trySnap(moved)==VMPrimitiveExitCode::GOTO_TRUE && parent->GetSlot(0)==other &&
+      parent->GetSlot(1)==moved && moved->ContainerSlot==1,
+      "Snap to a different free physical slot disturbed the existing occupant");
 }
 int main(){try{VM::UseWorld(false);WireExtent();Staging();NativeScalarAuthority();ContainedAdmission();std::cout<<"TS1 hierarchy persistence contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

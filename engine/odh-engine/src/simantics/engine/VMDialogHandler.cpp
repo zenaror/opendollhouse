@@ -35,12 +35,13 @@ using Utils::VMMemory;
 
 // FIX(sims): FreeSO's token set (TS1 strings use $Job:/$JobDesc:/$JobOffer:/$TimeLocal:/$Neighbor/... ; FreeSims only knew 13,
 // so e.g. the promotion letter read "You have been promoted! (to Job:4:5) JobDesc:4:5 You now work from TimeLoc...").
-const char* const VMDialogHandler::valid[26] = {
+const char* const VMDialogHandler::valid[] = {
     "Object", "Me", "TempXL:", "Temp:", "$", "Attribute:", "DynamicStringLocal:", "Local:", "TimeLocal:", "NameLocal:",
     "FixedLocal:", "DynamicObjectName", "MoneyXL:", "JobOffer:", "Job:", "JobDesc:", "Param:", "Neighbor", "\r\n", "ListObject",
     "CatalogLocal:", "DateLocal:", "ObjectLocal:", "\\n",
     "TokenNameLocal:", // FIX(sims): TS1 expansion token menus (not in FreeSO)
-    "NeighborLocal:"   // FIX(sims) QA3: Superstar 'CT - Promotion Dialog' ("Congratulations $NeighborLocal:2!")
+    "NeighborLocal:",  // Superstar promotion and news
+    "FameTitleLocal:"
 };
 
 // STR.GetString returns null for missing entries in C#; mirror that with TryGetString.
@@ -84,8 +85,8 @@ void VMDialogHandler::ShowDialog(VMStackFrame* context, VMDialogOperand* operand
 }
 
 bool VMDialogHandler::CommandSubstrValid(const std::string& command) {
-    for (int i = 0; i < 26; i++) {
-        std::string v = valid[i];
+    for (const auto token : valid) {
+        const std::string v = token;
         if (command.size() <= v.size() && command == v.substr(0, command.size())) return true;
     }
     return false;
@@ -323,12 +324,21 @@ Model::VMDialogText VMDialogHandler::ParseDialogText(VMStackFrame* context, cons
                         auto jobStr = (c && c->Jobs) ? c->Jobs->JobStrings((int16_t)VMMemory::GetBigVariable(context, VMVariableScope::Local, values[0])) : nullptr;
                         std::string js;
                         if (jobStr != nullptr && StrGet(jobStr, level * 3 + ((cmdString == "JobDesc:") ? 3 : 4), js)) AppendResource(output, js, jobStr);
+                    } else if (cmdString == "FameTitleLocal:" && context->VM()->TS1) {
+                        // DVD 0044c826 / 00405216: the local is a half-star level.
+                        const auto level = VMMemory::GetVariable(context, VMVariableScope::Local, values[0]);
+                        auto content = FSO::Content::Content::Get();
+                        auto fame = content && level >= 0 && level <= 10 ? content->GetFameResource() : nullptr;
+                        auto table = fame ? fame->Get<STR>(1) : nullptr;
+                        std::string title;
+                        if (StrGet(table, level + 1, title)) AppendResource(output, title, table);
                     } else if (cmdString == "Neighbor" || cmdString == "NeighborLocal:") {
                         auto c = FSO::Content::Content::Get();
                         // The neighbour ID is not a live object ID. Resolve its exact
                         // character identity, then use the common personal-text policy.
                         std::string nm = "Unknown";
                         uint8_t language = 1; bool utf8 = false;
+                        Content::TS1::TS1PersonalText family;
                         if (c && c->Neighborhood && c->WorldObjects) {
                             int16_t nid = (cmdString == "Neighbor") ? context->StackObjectID()
                                 : (int16_t)VMMemory::GetBigVariable(context, VMVariableScope::Local, values[0]);
@@ -338,10 +348,19 @@ Model::VMDialogText VMDialogHandler::ParseDialogText(VMStackFrame* context, cons
                                 const auto personal = Content::TS1::ResolvePersonalText(gobj->Resource->Get<CTSS>(gobj->OBJ->CatalogStringsID));
                                 if (!personal.Ambiguous && (personal.SourceLanguage || personal.UTF8) && !personal.Value(0).empty()) {
                                     nm = personal.Value(0); language = personal.SourceLanguage; utf8 = personal.UTF8;
+                                    // DVD 0044c65d: NeighborLocal looks up the
+                                    // saved neighbor's first and family names.
+                                    constexpr auto familyField = Content::TS1::TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER;
+                                    if (context->VM()->TS1 && cmdString == "NeighborLocal:" && n->PersonData.size() > familyField)
+                                        family = c->Neighborhood->GetFamilyText(n->PersonData[familyField]);
                                 }
                             }
                         }
                         output.Append(nm, language, utf8);
+                        if (!family.Ambiguous && !family.Value(0).empty()) {
+                            output += ' ';
+                            output.Append(family.Value(0), family.SourceLanguage, family.UTF8);
+                        }
                     } else if (cmdString == "ListObject") {
                         if (context->StackObject != nullptr) {
                             std::string bytes; for (auto x : context->StackObject->MyList) bytes += (char)x;

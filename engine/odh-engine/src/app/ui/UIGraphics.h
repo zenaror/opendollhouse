@@ -48,6 +48,7 @@ public:
     const Canvas* Scaled(const std::string& path, const Rect& src, int w, int h);
     /// Frame `frame` of an `frames`-wide horizontal strip, resampled to w x h (cached).
     const Canvas* Frame(const std::string& path, int frames, int frame, int w, int h);
+    const Canvas* CareerPopupIcon(unsigned row);
 
     /// Draws a 4-state button strip scaled into r. Returns false (draws nothing) if the image is missing.
     bool DrawButton(Canvas& c, const std::string& path, ButtonState st, const Rect& r, int frames = 4);

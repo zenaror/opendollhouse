@@ -7,7 +7,7 @@
 #include <limits>
 
 namespace FSO { namespace SimAntics { namespace Engine {
-using Files::Formats::IFF::Chunks::SLOTItem;
+using namespace Files::Formats::IFF::Chunks;
 using Common::TS1::AutonomyFloat::Round;
 namespace {
 float FromBits(uint32_t bits) {
@@ -151,6 +151,72 @@ int TS1SlotHeadingBetween(st::Point from, st::Point to) {
     if (x<0) { if (heading==2) heading=6;else if (heading==3) heading=5; }
     if (y<0) { if (heading==3) heading=1;else if (heading==4) heading=0;else if (heading==5) heading=7; }
     return heading;
+}
+
+int TS1MoveAsideHeading(const std::vector<st::Point>& path, st::Point blocker,
+                       const std::array<int32_t, 4>& bounds) {
+    if (path.size() < 2) return -1;
+    st::Point entry = path.front();
+    bool entered = false;
+    for (size_t i = 1; i < path.size(); ++i) {
+        const auto start = path[i - 1];
+        const int dx = path[i].X - start.X, dy = path[i].Y - start.Y;
+        const int steps = std::max(std::abs(dx), std::abs(dy)) + 1;
+        for (int step = 0; step < steps; ++step) {
+            const st::Point sample(int(start.X + (double(step) * dx) / steps + .5),
+                                   int(start.Y + (double(step) * dy) / steps + .5));
+            const bool inside = sample.X >= bounds[0] && sample.X < bounds[2] &&
+                                sample.Y >= bounds[1] && sample.Y < bounds[3];
+            if (!entered && inside) {
+                entered = true;
+                entry = sample;
+            } else if (entered && !inside) {
+                return entry == sample ? -1 : TS1SlotHeadingBetween(entry, sample);
+            }
+        }
+    }
+    const auto exit = entered ? path.back() : blocker;
+    return entry == exit ? -1 : TS1SlotHeadingBetween(entry, exit);
+}
+
+SLOTItem TS1MoveAsideSlot(unsigned heading, bool extended) {
+    SLOTItem slot;
+    slot.Type = 3;
+    unsigned sectors = (1u << ((heading + 2) & 7)) | (1u << ((heading + 6) & 7));
+    if (extended) sectors |= 1u << (heading & 7);
+    slot.Rsflags = SLOTFlags(0x2100 | sectors);
+    slot.MinProximity = 16;
+    slot.MaxProximity = 80;
+    slot.OptimalProximity = extended ? 80 : 16;
+    slot.Gradient = 3.0f / 16.0f;
+    slot.Facing = SLOTFacing::FaceAnywhere;
+    slot.Resolution = 8;
+    return slot;
+}
+
+SLOTItem TS1SnapMoveAsideSlot() {
+    // DVD 45beca: a blocked Snap offers all four cardinal directions.
+    auto slot = TS1MoveAsideSlot(0, false);
+    slot.Rsflags = SLOTFlags(0x2155);
+    slot.Resolution = 16;
+    return slot;
+}
+
+uint8_t TS1MoveAsideSlotCode(const SLOTItem& slot) {
+    const bool extended = slot.OptimalProximity == 80;
+    if (slot.Type != 3 || slot.Standing != 1 || slot.Sitting || slot.Ground ||
+        slot.Gradient != 3.0f / 16.0f ||
+        slot.Facing != SLOTFacing::FaceAnywhere || slot.MinProximity != 16 ||
+        slot.MaxProximity != 80 || (!extended && slot.OptimalProximity != 16) ||
+        slot.SnapTargetSlot != -1 || slot.Offset != st::Vector3() || slot.Height != 0 ||
+        slot.RoutingPolicy != SLOTRoutingPolicy::Authored) return 0;
+    if (slot.Resolution == 16 && !extended && slot.Rsflags == TS1SnapMoveAsideSlot().Rsflags)
+        return 17;
+    if (slot.Resolution != 8) return 0;
+    for (unsigned heading = 0; heading < 8; ++heading)
+        if (slot.Rsflags == TS1MoveAsideSlot(heading, extended).Rsflags)
+            return uint8_t(1 + heading + (extended ? 8 : 0));
+    return 0;
 }
 
 bool ScoreTS1SlotProbe(const SLOTItem& slot, const TS1SlotScoreInput& input,

@@ -8,6 +8,19 @@ void LinuxLanguageSetup::load(){
     readable=load_linux_user_config(config,&diagnostic);
     if(!readable)config=LinuxUserConfig{};
 }
+bool LinuxLanguageSetup::needs_choice_for_save(const std::filesystem::path& save_root) const {
+    if (needs_choice()) return true;
+    const auto neighborhood = save_root / "UserData" / "Neighborhood.iff";
+    // An interrupted save may be restored during boot. Treat its recovery
+    // files as part of the existing save without opening or changing them.
+    for (const auto* suffix : {"", ".new", ".tmp", ".bak"}) {
+        auto candidate = neighborhood;
+        candidate += suffix;
+        std::error_code error;
+        if (std::filesystem::is_regular_file(candidate, error)) return false;
+    }
+    return true;
+}
 bool LinuxLanguageSetup::confirm(int language,std::filesystem::path& backup,std::string& error){
     backup.clear();error.clear();
     if(!valid_game_language(language)){error="Invalid language code";return false;}

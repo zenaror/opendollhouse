@@ -15,6 +15,8 @@
 #include "app/UISounds.h"
 #include "core/LotOpenPolicy.h"
 #include "files/formats/iff/chunks/FAMI.h"
+#include "files/formats/iff/chunks/HOUS.h"
+#include "files/formats/iff/chunks/NBRS.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPhonebook.h"
 #include "app/ui/OriginalDialogText.h"
@@ -25,6 +27,7 @@
 #include "app/live/UIHeadlineRenderer.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/primitives/VMTS1Budget.h"
+#include "simantics/primitives/VMAnimateSim.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
 #include "simantics/VM.h"
@@ -52,6 +55,7 @@
 #include "simantics/engine/VMDialogOperand.h"
 #include "files/formats/iff/IffFile.h"
 #include "world/World.h"
+#include "world/utils/TriangleRaster.h"
 #include "world/model/Blueprint.h"
 #include "world/components/AvatarComponent.h"
 #include <unordered_set>
@@ -59,9 +63,11 @@
 #include "app/front/FrontStrings.h"
 #include "simantics/model/VMStackObjectVariable.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 namespace simapp {
 
@@ -73,6 +79,54 @@ using FSO::LotView::WorldRotation;
 
 static const uint32_t GOTO_GUID = 0x000007C4; // UILotControl.GOTO_GUID
 
+static st::Vector2 EditorCameraRotationOffset(const FSO::LotView::WorldState& state) {
+    // The DVD rotates the 64-by-64 ground mesh around its outer vertices,
+    // while the native axes are rotated around tile (0, 0).
+    const auto& space = state.WorldSpace;
+    const float x = 64.0f * space.TilePxWidthHalf;
+    const float y = 64.0f * space.TilePxHeightHalf;
+    switch (state.Rotation()) {
+        case WorldRotation::TopLeft: return {0, 0};
+        case WorldRotation::TopRight: return {x, y};
+        case WorldRotation::BottomRight: return {0, 2 * y};
+        case WorldRotation::BottomLeft: return {-x, y};
+    }
+    return {};
+}
+
+static bool ValidCameraScroll(double offset) {
+    // The DVD's scroll limits use its signed 16-bit viewport coordinates.
+    return offset >= std::numeric_limits<int16_t>::min() && offset <= std::numeric_limits<int16_t>::max();
+}
+
+static void RestoreIdleAnimationInterrupts(const std::vector<VMAvatar*>& family) {
+    for (auto* avatar : family) {
+        if (!avatar || avatar->Dead || avatar->TS1ExternalAnimationClock || !avatar->Thread ||
+            avatar->TS1ModelMotion.Kind != Engine::Routing::TS1MotionKind::None) continue;
+        const auto& thread = *avatar->Thread;
+        if (thread.ActiveQueueBlock >= 0 || thread.BlockingState || !thread.TS1ObjectUses.empty() ||
+            thread.Stack.empty()) continue;
+        const auto& frame = thread.Stack.back();
+        if (!frame || frame->ActionTree || frame->Caller != avatar || frame->Callee != avatar ||
+            !frame->Routine || frame->InstructionPointer >= frame->Routine->Instructions.size()) continue;
+        const auto& instruction = frame->Routine->Instructions[frame->InstructionPointer];
+        if (instruction.Opcode != 44) continue;
+        const auto* operand = dynamic_cast<const Primitives::VMAnimateSimOperand*>(instruction.Operand.get());
+        if (!operand || (operand->Mode() != 0 && operand->Mode() != 3)) continue;
+
+        auto* clip = avatar->CurrentAnimationState();
+        const auto& model = avatar->TS1AnimationController;
+        if (!clip || clip->Loop || clip->EndReached || clip->TS1ScriptInterruptible ||
+            (model.OriginalLifecycle && !model.ScriptActive)) continue;
+        // The DVD equips a restored clip with the interruption default.
+        // Reopen ordinary idle waits with that default, preserving authored
+        // overrides and interactions already underway.
+        if (std::none_of(clip->TimePropertyLists.begin(), clip->TimePropertyLists.end(), [](const auto& item) {
+                return item.Properties.Get("interruptible") || item.Properties.Get("interruptable");
+            })) clip->TS1ScriptInterruptible = -1;
+    }
+}
+
 struct LotSession::BuildEdit {
     struct FloorCell {
         uint16_t Offset;
@@ -83,8 +137,10 @@ struct LotSession::BuildEdit {
     std::vector<FloorCell> Floors;
     std::vector<Utils::BuildWallEdit> Walls;
     std::vector<uint8_t> BeforePoolRim, AfterPoolRim;
-    int BeforeBudget, AfterBudget;
-    int BeforeSpent, AfterSpent;
+    int64_t BeforeBudget = 0, AfterBudget = 0;
+    int BeforeSpent = 0, AfterSpent = 0;
+    std::function<bool(bool)> ChangeObject;
+    std::function<void()> FinalizeObject;
 };
 
 LotSession::LotSession() {}
@@ -95,6 +151,7 @@ void LotSession::ApplyFreeWillPreference(bool enabled) {
 }
 
 LotSession::~LotSession() {
+    _BuildHistory.clear();
     // the VM's entities reference the context, world components and the house's chunks
     _VM.reset();
     _Ctx.reset();
@@ -169,7 +226,21 @@ bool LotSession::OpenHouse(int houseNumber, bool travel, std::string& error) {
         if (!FSO::Files::SafeFile::Exists(path)) { error = "Saved visit snapshot is missing: " + path; return false; }
     }
     LoadedHousePath=path;
-    try { _House.reset(new FSO::Files::Formats::IFF::IffFile(path)); }
+    _OpenedStockPublicLot = false;
+    try {
+        using FSO::Files::Formats::IFF::IffFile;
+        if (houseNumber == 56 && !travel && !_PreparingDemolition && hood && hood->GetZoning(56)) {
+            std::vector<uint8_t> bytes;
+            if (!st::ReadAllBytes(path, bytes)) throw std::runtime_error(st::LastFileError);
+            auto house = std::make_unique<IffFile>();
+            house->Read(bytes);
+            house->SetFilename("House56.iff");
+            _OpenedStockPublicLot = VMWorldActivator::IsStockPublicEditorSource(houseNumber, bytes);
+            _House = std::move(house);
+        } else {
+            _House = std::make_unique<IffFile>(path);
+        }
+    }
     catch (std::exception& e) { error = "Cannot open " + path + ": " + e.what(); return false; }
 
     return true;
@@ -193,14 +264,6 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         front::FrontEnd::AreaOfHouse(houseNumber) == front::Area::Neighbourhood;
     const bool hasCheckpoint = _House->HasChunkType<FSO::Files::Formats::IFF::Chunks::ODHI>();
     _EditorEdited = false;
-    if (IsLotEditor() && !IsPublicEditor() && !hasCheckpoint) {
-        // The DVD upgrades the shipped vacant House68 (0x45) to its saved
-        // edition layout (0x49) on the initial appraisal. Native saves persist
-        // their state in ODHI while preserving the source's classic version.
-        const auto* metadata = _House->Get<FSO::Files::Formats::IFF::Chunks::SIMI>(1);
-        constexpr uint32_t completeCollectionSaveVersion = 0x49;
-        _EditorEdited = !metadata || metadata->Version < completeCollectionSaveVersion;
-    }
     _DisplayWidth = viewW;
     _DisplayHeight = viewH;
     const int scale = _HalfResolutionLot && viewW % 2 == 0 && viewH % 2 == 0 ? 2 : 1;
@@ -260,6 +323,13 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         }
         d.IconID = info.Icon ? info.Icon->ObjectID : 0;
         d.IconMode = (static_cast<int>(info.Operand.Flags) >> 1) & 7;
+        if (d.IconMode == 4 && info.IconName.compare(0, 4, "job ") == 0) {
+            const char* begin = info.IconName.data() + 4;
+            const char* end = info.IconName.data() + info.IconName.size();
+            int row;
+            const auto parsed = std::from_chars(begin, end, row);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && row >= 0) d.CareerIconRow = row;
+        }
         d.IndexedIconBMP = info.IndexedIconBMP;
         if (d.Type == 9 && info.Caller && !info.Caller->Dead && info.Caller->Thread) {
             // Keep the initiating thread even if an object raised the offer.
@@ -358,9 +428,20 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
 
     FSO::Files::LoadProgress::Step(lotTag + "objects + architecture");
     try {
+        // Lot scripts can face the camera during loading. Restore the saved
+        // view before any objects run their initialize or load trees.
+        const auto* house = _House->Get<FSO::Files::Formats::IFF::Chunks::HOUS>(0);
+        if (house && house->CameraDir >= 0 && house->CameraDir <= 3)
+            _World->State.Rotation(static_cast<WorldRotation>(house->CameraDir));
         VMWorldActivator act(_VM.get(), _World.get());
         const bool privateResidence = !travel && !publicLot && resident && _AllowsLive && !_PreparingDemolition;
-        Blueprint = act.LoadFromIff(_House.get(), true, privateResidence ? LoadedHousePath : std::string{});
+        Blueprint = act.LoadFromIff(_House.get(), true, privateResidence ? LoadedHousePath : std::string{},
+            _OpenedStockPublicLot && !travel && IsPublicEditor() && IsLotEditor());
+        _MissingPublicEditorObjects = act.LastRestore.MissingPublicEditorObjects;
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+        // Replacing unavailable objects changes the property before the first edit.
+        if (_MissingPublicEditorObjects) MarkEditorEdited();
+#endif
     } catch (std::exception& e) { error = std::string("Lot load failed: ") + e.what(); return false; }
     if (Blueprint == nullptr) { error = "Lot load failed"; return false; }
     if (_PreparingDemolition) {
@@ -375,7 +456,6 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         _VM->SetGlobalValue(10, int16_t(houseNumber));
         _VM->SetGlobalValue(13, 0); _VM->SetGlobalValue(14, 0);
         _World->State.Zoom(SceneScale() == 2 ? WorldZoom::Far : WorldZoom::Medium);
-        _World->State.Rotation(WorldRotation::TopLeft);
         _World->State.Level(1);
         return true;
     }
@@ -390,6 +470,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
             _VM->ApplyTS1FreeWillPreference(_FreeWillPreference);
         }
     } catch (const std::exception& e) { error = e.what(); return false; }
+    bool classicVacationArrival = false;
     if (travel && hood && hood->GameState.ResumeVisit) {
         // Object init trees run again when loading TS1 data. Their temporary
         // transit gate must not replace the authored state of a saved visit:
@@ -435,6 +516,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
             state.LotTransitInfo = wholeHousehold
                 ? Engine::Utils::VMTS1Travel::TransitInfoForDestination(houseNumber, 0) : 0;
             family->RuntimeSubset = std::move(party);
+            classicVacationArrival = vacation && !hasCheckpoint;
         }
     }
 
@@ -472,7 +554,11 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     const auto restoreInteractions = [&] {
         if (interactionRestored) return;
         if (hasCheckpoint) {
-            Engine::Utils::VMTS1InteractionCheckpoint::Restore(*_VM, *_House);
+            using Checkpoint = Engine::Utils::VMTS1InteractionCheckpoint;
+            const auto motiveClock = !travel && !publicLot && _AllowsLive && !firstHomeEntry
+                ? Checkpoint::MotiveClock::ResidentialReopen
+                : Checkpoint::MotiveClock::Snapshot;
+            Checkpoint::Restore(*_VM, *_House, false, false, nullptr, false, motiveClock);
             _VM->ApplyTS1FreeWillPreference(_FreeWillPreference);
         } else {
             auto* savedObjects = _House->Get<FSO::Files::Formats::IFF::Chunks::OBJM>(1);
@@ -487,8 +573,20 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     FSO::Files::LoadProgress::Step(lotTag + (travel ? "travellers" : "family"));
     if (travel) {
         std::vector<std::string> log;
-        try { Family = Engine::Utils::VMTS1Travel::Arrive(_VM.get(), (int16_t)houseNumber, &log, restoreInteractions); }
-        catch (std::exception& e) { error=std::string("Travel arrival failed: ")+e.what(); return false; }
+        try {
+            // A fresh public visit can add travellers to an already occupied tile.
+            // Publish the native lot's exact hierarchy before that placement.
+            if (hasCheckpoint && publicLot && hood) {
+                const auto& state = hood->GameState;
+                if (!state.ResumeVisit && state.DowntownSimGUID && state.ActiveFamily &&
+                    state.ActiveFamily->HouseNumber != houseNumber)
+                    restoreInteractions();
+            }
+            Family = Engine::Utils::VMTS1Travel::Arrive(_VM.get(), (int16_t)houseNumber, &log, restoreInteractions);
+        } catch (std::exception& e) {
+            error = std::string("Travel arrival failed: ") + e.what();
+            return false;
+        }
         if (hood) hood->GameState.ResumeClassicVisit = false;
         for (auto& l : log) printf("[travel] %s\n", l.c_str());
         auto fam = hood != nullptr ? hood->GameState.ActiveFamily : nullptr;
@@ -534,26 +632,41 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     catch (const std::exception& e) { error = e.what(); return false; }
     if (!travel && !publicLot)
         Engine::Utils::VMTS1Travel::RestoreVacationReturnProgress(_VM.get(), Family);
-    if (firstHomeEntry) {
-        // A household moving in starts at 7:00 and inherits neither the
-        // vacant lot's expense history nor its days elapsed. Keep the date
-        // and the subminute clock and leave normal saved-lot reopening intact.
+    const auto area = front::FrontEnd::AreaOfHouse(houseNumber);
+    const bool opensAtEditorDefault = IsLotEditor() &&
+        area != front::Area::Downtown && area != front::Area::StudioTown;
+    if (firstHomeEntry || opensAtEditorDefault) {
+        // Downtown and Studio Town keep the saved simulation clock. Other
+        // editors open at 10:00, and a new household starts at 7:00.
         auto& clock = *_Ctx->Clock;
-        clock.Hours = 7;
+        clock.Hours = firstHomeEntry ? 7 : 10;
         clock.Minutes = 0;
         _VM->SetGlobalValue(0, clock.Hours);
         _VM->SetGlobalValue(5, clock.Minutes);
         _VM->SetGlobalValue(4, clock.TimeOfDay());
-        _VM->SetGlobalValue(28, 0);
-        const auto purse = Primitives::VMTS1Budget::GetRawBudget(_VM.get());
-        Primitives::VMTS1Budget::LoadState(_VM.get(), purse, {});
-        _Ctx->Architecture()->SetTimeOfDay(clock.Hours / 24.0 + clock.Seconds() / 86400.0);
-        _Ctx->ObserveSpatialPeriod();
+        if (firstHomeEntry) {
+            // A household does not inherit the vacant property's ledger or age.
+            _VM->SetGlobalValue(28, 0);
+            const auto purse = Primitives::VMTS1Budget::GetRawBudget(_VM.get());
+            Primitives::VMTS1Budget::LoadState(_VM.get(), purse, {});
+            _Ctx->Architecture()->SetTimeOfDay(clock.Hours / 24.0 + clock.Seconds() / 86400.0);
+            _Ctx->ObserveSpatialPeriod();
+        }
     }
     // All saved objects and native interaction frames are available now. A
     // legacy foreign neighbour OID can be repaired without restarting actions.
     Engine::Utils::VMTS1Neighbourhood::RepairForeignObjectSocialReferences(_VM.get());
-    try { VMWorldActivator::RunTS1LoadCallbacks(_VM.get(), resumingDowntownVisit, hasCheckpoint); }
+    try {
+        const auto& departure = _VM->Departure;
+        // A committed Magic portal revisit will go straight through the
+        // frontend handoff. A source-lot Load callback can overwrite G34
+        // before that handoff saves the already accepted departure again.
+        if (!departure.caller || departure.source != departure.destination)
+            VMWorldActivator::RunTS1LoadCallbacks(_VM.get(), resumingDowntownVisit, hasCheckpoint);
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+        if (!travel && IsLotEditor()) VMWorldActivator::RunTS1EditorTransientUnplacement(_VM.get());
+#endif
+    }
     catch (const std::exception& e) { error = std::string("Object load failed: ") + e.what(); return false; }
     FSO::Files::LoadProgress::Step(lotTag + "view");
     // FreeSims UILotControl: the goto ghost used for "Go Here" pie menus on empty floor
@@ -563,25 +676,38 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     auto arch = _Ctx->Architecture();
     auto& st = _World->State;
     st.Zoom(SceneScale() == 2 ? WorldZoom::Far : WorldZoom::Medium);
-    if (!travel && _VM->GetGlobalValue(26)) {
+    const bool restoreSavedZoom = _VM->GetGlobalValue(26) != 0 || UsesSavedEditorCamera();
+    if (!travel && restoreSavedZoom) {
         const int zoom = _VM->GetGlobalValue(2);
         if (zoom >= 1 && zoom <= 3) {
             for (int i = 0; i < 2 && DisplayZoom() != zoom; ++i)
                 Zoom(DisplayZoom() < zoom ? 1 : -1);
         }
     }
-    st.Rotation(WorldRotation::TopLeft);
     st.Level(1);
-    // centre on the house (walls of level 1), else the lot
-    int minX = 9999, minY = 9999, maxX = -1, maxY = -1;
-    auto& wl = arch->Walls[0];
-    for (int y = 0; y < arch->Height; y++) for (int x = 0; x < arch->Width; x++)
-        if ((int)wl[(size_t)(y * arch->Width + x)].Segments != 0) { minX = std::min(minX, x); minY = std::min(minY, y); maxX = std::max(maxX, x); maxY = std::max(maxY, y); }
-    if (maxX >= 0) st.CenterTile(st::Vector2((minX + maxX + 1) / 2.0f, (minY + maxY + 1) / 2.0f));
-    else st.CenterTile(st::Vector2(arch->Width / 2.0f, arch->Height / 2.0f));
+    const auto* camera = _House->Get<FSO::Files::Formats::IFF::Chunks::HOUS>(0);
+    if (!travel && UsesSavedEditorCamera() && camera && camera->CameraDir >= 0 && camera->CameraDir <= 3 &&
+        camera->CameraZoom == DisplayZoom() && camera->CameraZoom == _VM->GetGlobalValue(2) &&
+        ValidCameraScroll(camera->CameraScrollX) && ValidCameraScroll(camera->CameraScrollY)) {
+        auto& space = st.WorldSpace;
+        const st::Vector2 sourceScroll(float(camera->CameraScrollX), float(camera->CameraScrollY));
+        const st::Vector2 midpoint(space.WorldPxWidth * 0.5f, space.WorldPxHeight * 0.5f);
+        st.CenterTile(space.GetTileFromScreen(midpoint - sourceScroll - EditorCameraRotationOffset(st)));
+    } else {
+        // Center on the level-one walls, or on the lot when there are no walls.
+        int minX = 9999, minY = 9999, maxX = -1, maxY = -1;
+        auto& wl = arch->Walls[0];
+        for (int y = 0; y < arch->Height; y++) for (int x = 0; x < arch->Width; x++)
+            if ((int)wl[(size_t)(y * arch->Width + x)].Segments != 0) { minX = std::min(minX, x); minY = std::min(minY, y); maxX = std::max(maxX, x); maxY = std::max(maxY, y); }
+        if (maxX >= 0) st.CenterTile(st::Vector2((minX + maxX + 1) / 2.0f, (minY + maxY + 1) / 2.0f));
+        else st.CenterTile(st::Vector2(arch->Width / 2.0f, arch->Height / 2.0f));
+    }
     UpdateCutaway();
 
     if (!Family.empty()) Select(0);
+    if (!travel && (hasCheckpoint || classicRestored)) RecoverCanceledTutorial();
+    if (hasCheckpoint && !travel && !departureCheckpoint && _AllowsLive && !firstHomeEntry)
+        RestoreIdleAnimationInterrupts(Family);
     if (hasCheckpoint) {
         try { Engine::Utils::VMTS1InteractionCheckpoint::PresentDialogs(*_VM); }
         catch (const std::exception& e) { error = e.what(); return false; }
@@ -590,6 +716,8 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     // Restored classic frames, like native checkpoints, must reach the caller
     // before any simulation tick. Only newly initialized fallback lots settle.
     if (!hasCheckpoint && !classicRestored) Update(4);
+    if (classicVacationArrival && classicRestored)
+        Engine::Utils::VMTS1Travel::BindClassicVacationOutfits(*_VM, hood->GameState.ActiveFamily->RuntimeSubset);
     return true;
 }
 
@@ -741,17 +869,60 @@ void LotSession::SetBudget(int value) {
 
 void LotSession::EnableBuildHistory(bool enabled) {
     if (enabled == _BuildHistoryEnabled) return;
-    _BuildHistoryEnabled = enabled;
     ClearBuildHistory();
+    _BuildHistoryEnabled = enabled;
 }
 
 void LotSession::ClearBuildHistory() {
+    FinalizeBuildHistory(nullptr);
+}
+
+bool LotSession::ClearBuildHistory(std::string& error) {
+    return FinalizeBuildHistory(&error);
+}
+
+bool LotSession::FinalizeBuildHistory(std::string* error) {
+    // Keep failed finalizations for retry and hide the invalid history.
+    _BuildHistoryFinalizePending = true;
+    try {
+        for (auto& edit : _BuildHistory) {
+            if (!edit.FinalizeObject) continue;
+            edit.FinalizeObject();
+            edit.FinalizeObject = {};
+        }
+    } catch (const std::exception& ex) {
+        if (error) *error = ex.what();
+        return false;
+    }
     _BuildHistory.clear();
     _BuildCursor = 0;
+    _BuildHistoryFinalizePending = false;
+    return true;
+}
+
+LotSession::BuildObjectHistory LotSession::BeginBuildObjectEdit() {
+    if ((_BuildHistoryFinalizePending ||
+        (!_BuildHistory.empty() && _Ctx->Architecture()->CommittedRevision() != _BuildRevision)) &&
+        !FinalizeBuildHistory(nullptr)) return BuildObjectHistory::Blocked;
+    return _BuildHistoryEnabled && _VM->TS1 ? BuildObjectHistory::Ready : BuildObjectHistory::Unavailable;
+}
+
+void LotSession::RecordBuildObjectEdit(int beforeBudget, std::function<bool(bool)> change,
+                                      std::function<void()> finalize) {
+    BuildEdit edit;
+    edit.BeforeBudget = beforeBudget;
+    edit.AfterBudget = Budget();
+    edit.BeforeSpent = edit.AfterSpent = ArchitectureSpent;
+    edit.ChangeObject = std::move(change);
+    edit.FinalizeObject = std::move(finalize);
+    _BuildHistory.resize(_BuildCursor);
+    _BuildHistory.push_back(std::move(edit));
+    _BuildCursor = _BuildHistory.size();
+    _BuildRevision = _Ctx->Architecture()->CommittedRevision();
 }
 
 bool LotSession::CanChangeBuildHistory(bool redo) {
-    if (!_BuildHistoryEnabled || _BuildHistory.empty()) return false;
+    if (!_BuildHistoryEnabled || _BuildHistoryFinalizePending || _BuildHistory.empty()) return false;
     if (_Ctx->Architecture()->CommittedRevision() != _BuildRevision) {
         ClearBuildHistory();
         return false;
@@ -768,6 +939,23 @@ bool LotSession::ChangeBuildHistory(bool redo) {
         return false;
     }
     auto* arch = _Ctx->Architecture();
+    if (edit.ChangeObject) {
+        if (!edit.ChangeObject(redo)) return false;
+        // A restored sale is charged at full value. Shift the expected purse
+        // at each history boundary by the difference from the original edit.
+        const auto adjustment = Budget() - (redo ? edit.AfterBudget : edit.BeforeBudget);
+        for (auto& entry : _BuildHistory) {
+            entry.BeforeBudget += adjustment;
+            entry.AfterBudget += adjustment;
+        }
+        if (redo) ++_BuildCursor;
+        else --_BuildCursor;
+        _BuildRevision = arch->CommittedRevision();
+        arch->SignalRedraw();
+        return true;
+    }
+    const auto targetBudget = redo ? edit.AfterBudget : edit.BeforeBudget;
+    if (targetBudget < 0 || targetBudget > std::numeric_limits<int>::max()) return false;
     if (!std::all_of(edit.Walls.begin(), edit.Walls.end(), [&](const auto& wall) {
             return Utils::MatchBuildWallStory(*arch, wall, redo);
         })) {
@@ -789,7 +977,7 @@ bool LotSession::ChangeBuildHistory(bool redo) {
     }
     if (!edit.Walls.empty() && edit.Floors.empty())
         Utils::FinalizeBuildWallEdits(*arch, topologyChanged);
-    SetBudget(redo ? edit.AfterBudget : edit.BeforeBudget);
+    SetBudget(int(targetBudget));
     ArchitectureSpent = redo ? edit.AfterSpent : edit.BeforeSpent;
     if (redo) ++_BuildCursor;
     else --_BuildCursor;
@@ -811,8 +999,9 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
     // the price first (VMTSOGlobalLinkStub: the transaction must succeed before the commands run)
     cost = arch->SimulateCommands(commands, false, actorless);
     if (!CanAfford(cost)) return false;
-    if (!_BuildHistory.empty() && arch->CommittedRevision() != _BuildRevision)
-        ClearBuildHistory();
+    if ((_BuildHistoryFinalizePending ||
+        (!_BuildHistory.empty() && arch->CommittedRevision() != _BuildRevision)) &&
+        !FinalizeBuildHistory(nullptr)) return false;
     using Type = Model::VMArchitectureCommandType;
     const auto isFloor = [](const auto& command) {
         return command.Type == Type::FLOOR_RECT || command.Type == Type::FLOOR_FILL ||
@@ -861,7 +1050,7 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
     if (beforeRevision != arch->CommittedRevision() || cost != 0) {
         MarkEditorEdited();
         if (recordEdit) {
-            BuildEdit edit{{}, {}, {}, {}, beforeBudget, Budget(), beforeSpent, ArchitectureSpent};
+            BuildEdit edit{{}, {}, {}, {}, beforeBudget, Budget(), beforeSpent, ArchitectureSpent, {}, {}};
             bool supported = true;
             if (!beforePoolRim.empty() && beforePoolRim != arch->TS1PoolRim) {
                 edit.BeforePoolRim = std::move(beforePoolRim);
@@ -1013,12 +1202,22 @@ void LotSession::Draw() {
 #endif
 }
 
-void LotSession::Rotate(int dir) {
+void LotSession::Rotate(int dir, std::optional<st::Point> viewportCenter) {
     auto& st = _World->State;
-    int r = ((int)st.Rotation() + (dir > 0 ? 1 : 3)) & 3;
-    auto center = st.CenterTile();
-    st.Rotation((WorldRotation)r);
-    st.CenterTile(center);
+    const int rotation = (int(st.Rotation()) + (dir > 0 ? 1 : 3)) & 3;
+    const int scale = SceneScale();
+    st::Point anchor{-1, -1};
+    if (viewportCenter)
+        Utils::PickOriginalWallTile(st, *Blueprint, *viewportCenter, scale, &anchor);
+    st.Rotation(WorldRotation(rotation));
+    if (viewportCenter && anchor.X >= 0 && anchor.Y >= 0 &&
+        anchor.X < Blueprint->Width * 16 && anchor.Y < Blueprint->Height * 16) {
+        // Keep the terrain point under the center of the visible PC lot.
+        auto desired = *viewportCenter - Utils::ProjectOriginalCameraAnchor(st, *Blueprint, anchor, scale);
+        desired.X = (desired.X + 1) & ~3;
+        const auto delta = Utils::OriginalRoomCutDetail::CameraOrigin(st, scale) - desired;
+        st.CenterTile(st.CenterTile() + st.WorldSpace.GetTileFromScreen(ScenePoint(delta.X, delta.Y)));
+    }
     UpdateCutaway();
 }
 
@@ -1028,6 +1227,24 @@ int LotSession::SceneScale() const {
 
 int LotSession::DisplayZoom() const {
     return int(_World->ViewZoom());
+}
+
+bool LotSession::UsesSavedEditorCamera() const {
+#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+    return false; // Keep the portable editor defaults and scene buffer.
+#else
+    return IsLotEditor();
+#endif
+}
+
+std::optional<st::Point> LotSession::EditorCameraScroll() const {
+    if (!UsesSavedEditorCamera() || !_World) return {};
+    auto& state = _World->State;
+    const auto offset = state.WorldSpace.GetScreenOffset();
+    const auto origin = FSO::LotView::Utils::TileProjectionOrigin(state, {-offset.X, -offset.Y});
+    const auto scroll = origin - EditorCameraRotationOffset(state);
+    if (!ValidCameraScroll(scroll.X) || !ValidCameraScroll(scroll.Y)) return {};
+    return st::Point(int32_t(scroll.X), int32_t(scroll.Y));
 }
 
 void LotSession::Zoom(int dir) {
@@ -1086,18 +1303,50 @@ void LotSession::ChangeLevel(int dir, bool allowEmpty) {
     UpdateCutaway();
 }
 
+static constexpr uint32_t TutorialControllerGUID = 0xc3249a1d;
+static VMEntity* FindTutorialController(const VM& vm) {
+    for (auto* entity : vm.Entities)
+        if (entity && !entity->Dead && entity->Object && entity->Object->OBJ &&
+            entity->Object->OBJ->GUID == TutorialControllerGUID) return entity;
+    return nullptr;
+}
+
+void LotSession::RecoverCanceledTutorial() {
+    if (!_VM->TS1 || !_AllowsLive || _VM->GetGlobalValue(26) || Family.size() != 1) return;
+    auto* controller = FindTutorialController(*_VM);
+    if (!controller || !controller->Thread || controller->Thread->Stack.size() < 2) return;
+    const auto& main = controller->Thread->Stack.front();
+    if (!main || main->Caller != controller || main->CodeOwner != controller->Object ||
+        !main->Routine || main->Routine->ID != 4096 || main->InstructionPointer != 1) return;
+
+    // An early tutorial save temporarily leaves one resident out of the
+    // household. Escape clears the flag without rewriting the saved objects.
+    // Let the tutorial's own cancellation restore that resident before any
+    // dialog or tick can resume the obsolete lesson.
+    using Engine::Utils::VMTS1Neighbourhood;
+    constexpr size_t deferredResidentAttribute = 4;
+    const auto& attributes = controller->AttributeData();
+    if (attributes.size() <= deferredResidentAttribute) return;
+    const auto* resident = VMTS1Neighbourhood::GetNeighbor(attributes[deferredResidentAttribute]);
+    const auto* household = VMTS1Neighbourhood::CurrentFamily(_VM.get());
+    auto* neighborhood = VMTS1Neighbourhood::Provider();
+    if (!resident || !resident->GUID || !household || !neighborhood ||
+        household->HouseNumber != HouseNumber || household->FamilyGUIDs.size() != 1) return;
+    for (const auto* family : neighborhood->ListFamilies()) {
+        if (family && family->ChunkID &&
+            std::find(family->FamilyGUIDs.begin(), family->FamilyGUIDs.end(), resident->GUID) !=
+                family->FamilyGUIDs.end()) return;
+    }
+    if (_VM->IsTS1TutorialController(controller) || _VM->RegisterTS1Tutorial(controller)) CancelTutorial();
+}
+
 void LotSession::StartTutorial() {
     if (!_VM || !_VM->TS1 || !_AllowsLive) return;
-    constexpr uint32_t tutorialController = 0xc3249a1d;
-    for (auto* entity : _VM->Entities) {
-        if (!entity || entity->Dead || !entity->Object || !entity->Object->OBJ ||
-            entity->Object->OBJ->GUID != tutorialController) continue;
-
+    if (auto* entity = FindTutorialController(*_VM)) {
         // A saved tutorial can already be inside one of Main's lesson calls,
         // after its registration instruction. Reattach the UI to that live
         // continuation without rerunning Init or rewinding the saved thread.
-        // The DVD also reconnects it after clearing the house's tutorial flag
-        // alone. That write keeps the last saved object and its current lesson.
+        // A saved later lesson can also survive clearing the tutorial flag.
         if (entity->Thread && entity->Thread->Stack.size() > 1) {
             const auto& main = entity->Thread->Stack.front();
             if (main && main->Caller == entity && main->CodeOwner == entity->Object &&
@@ -1110,7 +1359,7 @@ void LotSession::StartTutorial() {
     }
     // The DVD creates this controller through lot activation only if absent.
     if (_VM->GetGlobalValue(26))
-        _Ctx->CreateObjectInstance(tutorialController, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true);
+        _Ctx->CreateObjectInstance(TutorialControllerGUID, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true);
 }
 
 bool LotSession::CancelTutorial() {
@@ -1190,11 +1439,16 @@ LotSession::LiveCutTarget LotSession::GetLiveCutTarget() const {
 bool LotSession::SelectCutRooms(const st::Point& screen) {
     auto& world = _World->State;
     auto& projection = world.WorldSpace;
-    const auto screenPoint = ScenePoint(screen.X, screen.Y);
     const auto* arch = _Ctx->Architecture();
     const auto& map = _Ctx->EnvironmentMaps[world.Level() - 1];
-    const auto sampleRoom = [&](float offset) -> std::optional<uint16_t> {
-        const auto tile = projection.GetTileAtPosWithScroll(st::Vector2(screenPoint.X, screenPoint.Y + offset));
+    const auto sampleRoom = [&](int offset) -> std::optional<uint16_t> {
+        const st::Point pixel{screen.X, screen.Y + offset};
+        auto selected = Utils::PickOriginalWallTile(world, *Blueprint, pixel, SceneScale());
+        if (!selected) {
+            const auto approximate = projection.GetTileAtPosWithScroll(ScenePoint(pixel.X, pixel.Y));
+            selected.emplace(int(std::floor(approximate.X)), int(std::floor(approximate.Y)));
+        }
+        const auto tile = *selected;
         if (tile.X < 1 || tile.Y < 1 || tile.X >= arch->Width - 1 || tile.Y >= arch->Height - 1)
             return std::nullopt;
         const auto index = size_t(tile.Y) * arch->Width + size_t(tile.X);
@@ -1214,7 +1468,7 @@ bool LotSession::SelectCutRooms(const st::Point& screen) {
     // The original checks the column below the pointer in half-diamond
     // steps. In each authored zoom three offsets fit below half a story.
     for (int step = 1; step <= 3 && next == first; ++step) {
-        const auto sample = sampleRoom(step * projection.TilePxHeightHalf);
+        const auto sample = sampleRoom(step * int(projection.TilePxHeightHalf) * SceneScale());
         if (sample) next = *sample;
     }
     const auto previous = _CutRooms;
@@ -1334,6 +1588,9 @@ st::Rectangle LotSession::ProjectLocalCut(const st::Point& screen) {
     }
     // The DVD projects four diamond heights below the cursor, then steps
     // four tiles towards the camera. Clip the segment along that diagonal.
+    const st::Point lowered{screen.X, screen.Y + int(4 * projection.TilePxHeight) * SceneScale()};
+    if (const auto tile = Utils::PickOriginalWallTile(state, *Blueprint, lowered, SceneScale()))
+        return CutDiagonalRectangle(*tile, direction[0], direction[1]);
     sample.Y += 4 * projection.TilePxHeight;
     const auto tile = projection.GetTileAtPosWithScroll(sample);
     return CutDiagonalRectangle({int(std::floor(tile.X)), int(std::floor(tile.Y))}, direction[0], direction[1]);
@@ -1351,7 +1608,13 @@ st::Rectangle LotSession::CutDiagonalRectangle(st::Point start, int dx, int dy) 
         last = current;
     }
     if (!first) return {};
-    return st::Rectangle(std::min(first->X, last.X), std::min(first->Y, last.Y),
+    // Rotate the half-open camera-grid interval back to canonical cells.
+    // On a reversed axis the excluded endpoint is the canonical minimum.
+    const int rotation = int(_World->State.Rotation());
+    const int excludeLowX = rotation == 2 || rotation == 3;
+    const int excludeLowY = rotation == 1 || rotation == 2;
+    return st::Rectangle(std::min(first->X, last.X) + excludeLowX,
+                         std::min(first->Y, last.Y) + excludeLowY,
                          std::abs(last.X - first->X), std::abs(last.Y - first->Y));
 }
 

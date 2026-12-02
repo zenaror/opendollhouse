@@ -16,6 +16,7 @@
 #include "files/formats/iff/chunks/ODHI.h"
 #include "simantics/utils/VMTS1FamilyLoader.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
+#include "simantics/engine/VMTS1Travel.h"
 #include "simantics/engine/VMTS1PersonDataState.h"
 #include "content/TS1NeighbourProvider.h"
 #include "content/TS1CharacterFiles.h"
@@ -37,6 +38,7 @@
 #include <cmath>
 #include "simantics/engine/VMAmbientSound.h"
 #include "content/ContentManager.h"
+#include "odh/sha256.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
@@ -48,6 +50,145 @@ using namespace FSO::SimAntics;
 using namespace FSO::SimAntics::Model;
 using FSO::Files::Formats::IFF::IffFile;
 using FSO::LotView::Components::TerrainComponent;
+
+static void RestoreClassicPlaceholder(OBJMInstance& instance, OBJD& placeholder) {
+    auto& type = *instance.OBJT;
+    type.GUID = placeholder.GUID;
+    type.OBJDType = placeholder.ObjectType;
+    type.Name = "*Placeholder";
+    instance.OBJD = &placeholder;
+    // The DVD retains the old assigned value, age and attribute extent. It
+    // clears the former execution state and installs the inert placeholder main.
+    auto& data = instance.ObjectData;
+    const auto set = [&](VMStackObjectVariable field, int16_t value) { data.at(size_t(field)) = value; };
+    set(VMStackObjectVariable::Flags, int16_t(VMEntityFlags::HasZeroExtent));
+    set(VMStackObjectVariable::WallPlacementFlags, int16_t(WallPlacementFlags::DiagonalAllowed));
+    set(VMStackObjectVariable::Weight, 0);
+    set(VMStackObjectVariable::Hidden, 1);
+    set(VMStackObjectVariable::FlagField2, int16_t(VMEntityFlags2::Burns));
+    set(VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::OnFloor | VMPlacementFlags::OnTerrain |
+        VMPlacementFlags::OnWater | VMPlacementFlags::OnLockedTile | VMPlacementFlags::OnSlope | VMPlacementFlags::InAir));
+    set(VMStackObjectVariable::ObjectVersion, 0);
+    set(VMStackObjectVariable::Category, 0);
+    set(VMStackObjectVariable::SimIndependent, 1);
+    set(VMStackObjectVariable::ExclusivePlacementFlags, 0);
+    OBJMStackFrame main;
+    main.TreeID = 4096;
+    main.NodeID = 3;
+    main.CodeOwnerObjType = type.TypeID;
+    main.Parameters.resize(4);
+    instance.Stack.assign(1, std::move(main));
+    instance.UnknownInt = 0;
+}
+
+bool VMWorldActivator::IsStockPublicEditorSource(int houseNumber, const std::vector<uint8_t>& bytes) {
+    // The original Unleashed template is the only graph verified for this repair.
+    static constexpr std::array<uint8_t, 32> stockHash{
+        0x8b,0xb3,0x9d,0x8e,0x61,0x3b,0xf6,0xe3,0x90,0x2e,0x4a,0x40,0x5b,0xc2,0x64,0x20,
+        0xd5,0xd1,0xf0,0x0b,0x01,0xe3,0xf0,0x30,0x1e,0x47,0x1e,0xc5,0x14,0x97,0xe8,0x00
+    };
+    return houseNumber == 56 && odh::sha256(bytes.data(), bytes.size()) == stockHash;
+}
+
+static bool PrepareStockPublicEditor(OBJM& objects, IffFile& house, VM& vm) {
+    using namespace FSO::Content::TS1;
+    using namespace FSO::SimAntics::Engine::Utils;
+    constexpr int16_t stockHouse = 56;
+    constexpr uint32_t stockObjm = 0x40f08f05;
+    auto* hood = VMTS1Neighbourhood::Provider();
+    if (!vm.TS1 || !objects.Decoded || objects.SourceSignature != stockObjm ||
+        house.Filename != "House56.iff" || vm.GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE) != stockHouse ||
+        !hood || !hood->HasPrivateNeighbourhood() || !hood->Neighbors || !hood->GetZoning(stockHouse) ||
+        hood->GetFamilyForHouse(stockHouse) || house.HasChunkType<ODHI>() || house.HasChunkType<GTAB>() ||
+        house.HasChunkType<ODHN>() || FSO::SimAntics::Utils::VMLotDemolitionScope::Active(&vm)) return false;
+
+    auto* content = FSO::Content::Content::Get();
+    struct MissingRecord { int16_t ID; uint32_t GUID; OBJDType Type; int16_t Neighbour = 0; };
+    static constexpr MissingRecord missing[] = {
+        {12, 0xfe880ff9, OBJDType::SimType},
+        {13, 0x5736e422, OBJDType::GiftToken}, {14, 0x14dce3d2, OBJDType::GiftToken},
+        {15, 0xa90ee43d, OBJDType::GiftToken}, {16, 0x954de432, OBJDType::GiftToken},
+        {59, 0x498fb6da, OBJDType::GiftToken}, {60, 0x492bfed7, OBJDType::GiftToken},
+        {61, 0x4ac1ae4a, OBJDType::GiftToken}, {62, 0x4a6ed170, OBJDType::GiftToken},
+        {209, 0x3556b034, OBJDType::Person, 112}, {57, 0xd4d7e40e, OBJDType::Person, 113},
+        {35, 0xf74aedbc, OBJDType::Person, 114}, {292, 0x9637a61d, OBJDType::Person, 115},
+        {82, 0xa08deec7, OBJDType::Person, 116}
+    };
+    const auto families = hood->ListFamilies();
+    auto& definitions = *content->WorldObjects;
+    constexpr size_t parent = size_t(VMStackObjectVariable::ParentId);
+    constexpr size_t physicalContainer = size_t(VMStackObjectVariable::ContainerId);
+    constexpr size_t useCount = size_t(VMStackObjectVariable::UseCount);
+    std::map<int32_t, uint32_t> absentActors;
+    std::map<int16_t, int> releasedUses;
+    for (const auto& entry : missing) {
+        const auto found = objects.ObjectData.find(entry.ID);
+        if (found == objects.ObjectData.end() || !found->second.Instance || definitions.Entries.count(entry.GUID)) return false;
+        const auto& mapped = found->second;
+        const auto& inst = *mapped.Instance;
+        if (!inst.OBJT || inst.OBJT->GUID != entry.GUID || inst.OBJT->OBJDType != entry.Type ||
+            inst.HasMultitileData || inst.ObjectData.size() != OBJMInstance::ObjectDataCount ||
+            inst.ObjectData[parent] || inst.ObjectData[physicalContainer] || inst.LinkedSlot.ObjectID ||
+            std::any_of(inst.Slots.begin(), inst.Slots.end(), [](const auto& slot) { return slot.ObjectID != 0; }))
+            return false;
+        if (!entry.Neighbour) {
+            if (inst.HasPersonData || inst.X != -16 || inst.Y != -16) return false;
+            continue;
+        }
+        const auto& person = inst.PersonData.PersonData;
+        int16_t currentNeighbour = 0;
+        if (!inst.HasPersonData || person.size() <= size_t(VMPersonDataVariable::PersonType) ||
+            person[size_t(VMPersonDataVariable::PersonType)] != 0 ||
+            person[size_t(VMPersonDataVariable::NeighborId)] != entry.Neighbour ||
+            inst.Level != 1 || mapped.ArryLevel != 1 || inst.X < 0 || inst.Y < 0 ||
+            inst.X / 16 != mapped.ArryX || inst.Y / 16 != mapped.ArryY ||
+            hood->GetNeighborIDForGUID(entry.GUID, currentNeighbour) ||
+            std::any_of(families.begin(), families.end(), [guid = entry.GUID](const auto* family) {
+                return std::find(family->FamilyGUIDs.begin(), family->FamilyGUIDs.end(), guid) != family->FamilyGUIDs.end();
+            })) return false;
+        absentActors.emplace(entry.ID, entry.GUID);
+        for (const auto& use : inst.PersonData.ObjectUses)
+            if (use.TargetID) ++releasedUses[use.TargetID];
+    }
+
+    for (const auto& [id, mapped] : objects.ObjectData) {
+        const auto& inst = *mapped.Instance;
+        if (absentActors.count(inst.ObjectData.at(parent)) ||
+            absentActors.count(inst.ObjectData.at(physicalContainer)) || absentActors.count(inst.LinkedSlot.ObjectID) ||
+            (inst.HasMultitileData && absentActors.count(inst.MultitileData.MultitileParentID)) ||
+            std::any_of(inst.Slots.begin(), inst.Slots.end(), [&](const auto& slot) { return absentActors.count(slot.ObjectID); }))
+            return false;
+    }
+    for (const auto& [id, count] : releasedUses) {
+        const auto found = objects.ObjectData.find(id);
+        if (found == objects.ObjectData.end() || absentActors.count(id) || found->second.Instance->ObjectData.at(useCount) < count)
+            return false;
+    }
+    auto* placeholder = definitions.Get(0x3c08965fu, false);
+    if (!placeholder || !placeholder->OBJ || placeholder->OBJ->ObjectType != OBJDType::Normal) return false;
+
+    for (const auto& [id, count] : releasedUses)
+        objects.ObjectData.at(id).Instance->ObjectData.at(useCount) -= int16_t(count);
+    for (const auto& entry : missing) {
+        if (entry.Neighbour) {
+            objects.ObjectData.erase(entry.ID);
+        } else {
+            auto& mapped = objects.ObjectData.at(entry.ID);
+            RestoreClassicPlaceholder(*mapped.Instance, *placeholder->OBJ);
+            mapped.GUID = placeholder->OBJ->GUID;
+        }
+    }
+    for (auto& [id, mapped] : objects.ObjectData) {
+        auto& relationships = mapped.Instance->Relationships;
+        relationships.erase(std::remove_if(relationships.begin(), relationships.end(), [&](const auto& relationship) {
+            return absentActors.count(relationship.TargetID) != 0;
+        }), relationships.end());
+    }
+    auto& order = objects.RecordOrder;
+    order.erase(std::remove_if(order.begin(), order.end(), [&](int32_t id) { return absentActors.count(id) != 0; }), order.end());
+    objects.ClassicAbsentPublicActors = std::move(absentActors);
+    return true;
+}
 
 static void PrepareClassicGuestReplacements(OBJM& objects, IffFile& house, VM& vm,
                                             const std::string& savedPath) {
@@ -192,6 +333,27 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
     if (restoredNativeCheckpoint) vm->PreserveTS1LegacyWaitsAfterNativeLoad();
 }
 
+void VMWorldActivator::RunTS1EditorTransientUnplacement(FSO::SimAntics::VM* vm) {
+    if (!vm || !vm->TS1) return;
+    // DVD 445d17 visits the object-ID table after load. For non-persons,
+    // the unplacement action is authored at OBJD+0xc4 (445e01).
+    const auto entities = vm->Entities;
+    constexpr uint16_t unplace = 2;
+    for (auto* entity : entities) {
+        if (!entity || entity->Dead || entity->GhostImage || !entity->Object || !entity->Object->OBJ ||
+            entity->Object->OBJ->ObjectType == OBJDType::Person ||
+            entity->Object->OBJ->TS1EditorCleanup() != unplace)
+            continue;
+        if (entity->Object->OBJ->MasterID != 0 && entity->MultitileGroup)
+            entity = entity->MultitileGroup->BaseObject();
+        // Already unplaced objects retain their saved identity and execution
+        // state. UnplaceTS1 commits the physical hierarchy and linked pose.
+        if (!entity || entity->Dead) continue;
+        const auto placement = vm->Context->TS1ResolvePhysicalPlacement(entity, false);
+        if (placement.Valid || placement.ParentID) entity->UnplaceTS1(vm->Context);
+    }
+}
+
 static void InstallBlueprint(FSO::SimAntics::VM* vm, int32_t size, VMWorldActivator::Blueprint*& out) {
     vm->Context->OwnedBlueprint.reset(new VMWorldActivator::Blueprint(size, size));
     out = vm->Context->OwnedBlueprint.get();
@@ -255,7 +417,7 @@ template<class T> static T* Req(T* p, const char* what) {
 }
 
 VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool deferInteractionRestore,
-                                                         const std::string& savedPath) {
+                                                         const std::string& savedPath, bool stockPublicEditor) {
     if (VM->TS1 && VM->Entities.empty()) {
         // This load owns a fresh empty graph, so births during installation
         // can be retained independently of the saved record-order suffix.
@@ -588,8 +750,10 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     // that path runs Init before the native execution graph can be validated.
     if (iff->HasChunkType<ODHI>() && (!objm->Decoded || getenv("WA_NO_RESTORE")))
         throw std::runtime_error("native checkpoint requires a decoded ObjM graph");
+    const bool stockEditor = stockPublicEditor && !getenv("WA_NO_RESTORE") && PrepareStockPublicEditor(*objm, *iff, *VM);
     // TS1(sims): keep the saved object ids free for the saved objects (see VM::ReservedObjectIDs).
     if (objm->Decoded) for (auto& kv : objm->ObjectData) if (kv.first > 0) VM->ReservedObjectIDs.insert((int16_t)kv.first);
+    for (const auto& [id, guid] : objm->ClassicAbsentPublicActors) VM->ReservedObjectIDs.insert(int16_t(id));
     auto content = FSO::Content::Content::Get();
     // DVD global-definition candidates have nonzero Global and type 7 or 12,
     // including gift tokens. Content supplies that classification. Keep the
@@ -854,10 +1018,12 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     if (!objm->Decoded) { placeGridContainers(); initControllers(true); }
     // Loading either a decoded snapshot or a legacy fallback is not user
     // placement. Entry11 remains owned by actual placement/purchase consumers.
-    VM->ReservedObjectIDs.clear(); // TS1(sims)
-    if (VM->TS1) VM->EstablishTS1ObjectManagerOrderFromClassic(*objm);
-    if (objm->Decoded && !getenv("WA_NO_RESTORE")) {
+    if (!stockEditor) VM->ReservedObjectIDs.clear(); // TS1(sims)
+    const bool restoreSaved = objm->Decoded && !getenv("WA_NO_RESTORE");
+    if (VM->TS1 && !restoreSaved) VM->EstablishTS1ObjectManagerOrderFromClassic(*objm);
+    if (restoreSaved) {
         RestoreSavedState(objm);
+        VM->ReservedObjectIDs.clear();
         // Only absent controllers are new instances; their normal init can now
         // inspect the complete saved state, slots and spatial publication.
         initControllers(false);
@@ -875,6 +1041,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     // Convert them before the first tick; ODHI retains its exact native route.
     if (objm->Decoded && !hasCheckpoint && !deferInteractionRestore && !getenv("WA_NO_RESTORE"))
         Engine::Utils::VMTS1InteractionCheckpoint::RestoreClassic(*VM, *iff);
+    LastRestore.MissingPublicEditorObjects = stockEditor;
     arch->SignalRedraw();
     if (VM->Context->World != nullptr) VM->Context->World->InitBlueprint(BlueprintPtr);
     arch->Tick();
@@ -887,6 +1054,66 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     return BlueprintPtr;
 }
 
+// DVD demolition discards these older off-lot instances as well as the
+// occupants. The GUIDs identify specific retired definitions in stock saves.
+static bool IsRetiredClassicDemolitionObject(const OBJTEntry& type) {
+    if (type.OBJDType == OBJDType::SimType) return type.GUID == 0xfe880ff9; // Clown Catchers Plugin
+    if (type.OBJDType != OBJDType::GiftToken) return false;
+    static constexpr uint32_t retiredTokens[] = {
+        0x5736e422, 0x14dce3d2, 0xa90ee43d, 0x954de432, // painting tokens
+        0x498fb6da, 0x492bfed7, 0x4ac1ae4a, 0x4a6ed170  // seed tokens
+    };
+    return std::find(std::begin(retiredTokens), std::end(retiredTokens), type.GUID) != std::end(retiredTokens);
+}
+
+// A classic lot may point at household actors whose character definitions
+// belong to another import. Prove the records are physically isolated before
+// allowing the quiet demolition load to omit them from the persistable lot.
+static std::unordered_set<int16_t> MissingClassicDemolitionInstances(VM& vm, const OBJM& objects) {
+    const auto* house=objects.ChunkParent;
+    if (!FSO::SimAntics::Utils::VMLotDemolitionScope::Active(&vm) || !house || !objects.Decoded ||
+        house->HasChunkType<ODHI>() || house->HasChunkType<ODHN>() || house->HasChunkType<GTAB>()) return {};
+
+    constexpr auto container = size_t(VMStackObjectVariable::ContainerId);
+    constexpr auto parent = size_t(VMStackObjectVariable::ParentId);
+    constexpr auto movement = size_t(VMStackObjectVariable::MovementFlags);
+    std::unordered_set<int32_t> incoming;
+    for (const auto& [id, mapped] : objects.ObjectData) {
+        const auto& instance=mapped.Instance;
+        if (!instance || instance->ObjectData.size() <= movement) return {};
+        incoming.insert(instance->ObjectData[container]);
+        incoming.insert(instance->ObjectData[parent]);
+        incoming.insert(instance->LinkedSlot.ObjectID);
+        if (instance->HasMultitileData) incoming.insert(instance->MultitileData.MultitileParentID);
+        for (const auto& slot : instance->Slots) incoming.insert(slot.ObjectID);
+    }
+
+    auto& definitions=*FSO::Content::Content::Get()->WorldObjects;
+    const auto* architecture=vm.Context->Architecture();
+    std::unordered_set<int16_t> result;
+    for (const auto& [id, mapped] : objects.ObjectData) {
+        const auto& instance=*mapped.Instance;
+        if (id<=0 || id>32767 || vm.GetObjectById(int16_t(id)) || incoming.count(id) ||
+            !instance.OBJT || !instance.OBJT->GUID || instance.HasMultitileData || instance.ObjectData[container] ||
+            instance.ObjectData[parent] || instance.LinkedSlot.ObjectID ||
+            std::any_of(instance.Slots.begin(), instance.Slots.end(), [](const auto& slot){return slot.ObjectID!=0;}) ||
+            definitions.Get(instance.OBJT->GUID,false)) continue;
+        const bool isolatedAvatar = instance.OBJT->OBJDType==OBJDType::Person && instance.HasPersonData &&
+            mapped.ArryLevel && instance.Level==mapped.ArryLevel && instance.X>=0 && instance.Y>=0 &&
+            instance.X/16==mapped.ArryX && instance.Y/16==mapped.ArryY;
+        // Some off-lot instances have legacy heads in ARRY padding outside
+        // the playable map. An in-map head still requires normal ownership.
+        const bool noPlayableTile = !mapped.ArryLevel ||
+            (architecture && (mapped.ArryX>=architecture->Width || mapped.ArryY>=architecture->Height));
+        const bool retiredOffLotObject = !instance.HasPersonData && noPlayableTile &&
+            instance.X==-16 && instance.Y==-16 &&
+            !(instance.ObjectData[movement] & int(VMMovementFlags::StaysAfterEvict)) &&
+            IsRetiredClassicDemolitionObject(*instance.OBJT);
+        if (isolatedAvatar || retiredOffLotObject) result.insert(int16_t(id));
+    }
+    return result;
+}
+
 // Restore exact persistent object fields and containment before publishing any
 // consumer. Classic stacks are converted afterwards; ODHI keeps full state.
 void VMWorldActivator::RestoreSavedState(OBJM* objm) {
@@ -894,13 +1121,19 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
     const auto* importedGUIDs = objm->ChunkParent ? objm->ChunkParent->Get<GTAB>(1) : nullptr;
     auto* hood = FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::Provider();
     auto ctx = VM->Context;
+    const bool hasCheckpoint = objm->ChunkParent && objm->ChunkParent->HasChunkType<ODHI>();
+    const bool classicVacation = VM->TS1 && !hasCheckpoint && hood && hood->GameState.ResumeClassicVisit &&
+        Engine::Utils::VMTS1Travel::IsVacationLot(VM->GetGlobalValue(10));
     std::unique_ptr<Engine::VMTS1HierarchyState> sourceHierarchy;
     std::unique_ptr<Engine::Utils::VMTS1HierarchyPersistence::PublicationScope> hierarchyPublication;
+    std::unordered_set<int16_t> demolishedInstances;
     if(VM->TS1){
         using Persistence = Engine::Utils::VMTS1HierarchyPersistence;
-        const bool hasCheckpoint = objm->ChunkParent && objm->ChunkParent->HasChunkType<ODHI>();
         const auto source = hasCheckpoint ? Persistence::TileHeadSource::NativeCheckpoint : Persistence::TileHeadSource::ClassicLot;
-        sourceHierarchy=std::make_unique<Engine::VMTS1HierarchyState>(Persistence::Stage(*VM,*objm,true,source));
+        if (!hasCheckpoint) demolishedInstances=MissingClassicDemolitionInstances(*VM,*objm);
+        sourceHierarchy=std::make_unique<Engine::VMTS1HierarchyState>(
+            Persistence::Stage(*VM,*objm,true,source,demolishedInstances));
+        VM->EstablishTS1ObjectManagerOrderFromClassic(*objm,demolishedInstances);
         hierarchyPublication=std::make_unique<Engine::Utils::VMTS1HierarchyPersistence::PublicationScope>(*ctx);
     }
     // Identity, pose and room are installed/derived by this loader. All other
@@ -959,7 +1192,16 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
     // Init or motive/neighbor defaults. No gameplay tick runs in this pass.
     for (const auto& saved : objm->ObjectData) {
         auto entity = VM->GetObjectById(int16_t(saved.first));
-        if (entity && !entity->Dead) entity->FinishRestore(ctx);
+        if (!entity || entity->Dead) continue;
+        entity->FinishRestore(ctx);
+        // The classic person record owns the suit already worn at save time.
+        // A departure token may still be on disk after arrival consumed it.
+        const auto* instance = saved.second.Instance.get();
+        if (classicVacation && instance && instance->HasPersonData && instance->OBJT &&
+            instance->OBJT->GUID == entity->Object->OBJ->GUID) {
+            if (auto* avatar = dynamic_cast<VMAvatar*>(entity))
+                Engine::Utils::VMTS1Travel::WearCurrentOutfit(avatar);
+        }
     }
     std::set<VMEntity*> detached;
     if(sourceHierarchy){
@@ -1076,6 +1318,8 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
         entity->RestoreTS1Footprint(bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY);
     }
     if(sourceHierarchy)ctx->TS1PublishHierarchy(std::move(*sourceHierarchy));
+    for (const auto id : demolishedInstances)
+        VM->RecordTS1DemolishedIdentity(id,objm->ObjectData.at(id).Instance->OBJT->GUID);
     if (getenv("WA_DEBUG")) printf("WA: restored %d objects (%d persons, %d placed at their saved position, %d interaction objects left fresh), %d contained, %d records without object\n",
         LastRestore.Objects, LastRestore.Persons, LastRestore.PersonsPlaced, LastRestore.Skipped, LastRestore.Contained, LastRestore.Missing);
 }

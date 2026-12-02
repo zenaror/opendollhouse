@@ -173,6 +173,15 @@ void cases(){
     need(observed.controls.size()==9&&observed.controls[0].id==OriginalSettingId::shadows&&
         observed.controls[0].rect.y==695,"observed Complete omits AA without moving remaining original rows");
     for(const auto& c:observed.controls)need(c.id!=OriginalSettingId::anti_alias,"hidden AA cannot draw or receive input");
+    const auto downtown=complete.layout(1024,768,OriginalSettingsPage::play,false);
+    need(downtown.controls.size()+1==wide.controls.size() && downtown.labels.size()+1==wide.labels.size(),
+        "Downtown hides one checkbox and one caption");
+    for(const auto& c:downtown.controls)
+        need(c.id!=OriginalSettingId::free_will,"hidden Free Will cannot draw or receive input");
+    for(const auto& label:downtown.labels)
+        need(label.string_index!=59,"hidden Free Will has no caption or help target");
+    need(downtown.controls[1].id==OriginalSettingId::edge_scrolling && downtown.controls[1].rect.y==wide.controls[2].rect.y,
+        "the remaining play settings keep their positions");
     OriginalSettingsInteraction pointer;
     OriginalSettingsView with_reset(temp.path,1,false,true);
     const auto reset_layout=with_reset.layout(800,600,OriginalSettingsPage::play);

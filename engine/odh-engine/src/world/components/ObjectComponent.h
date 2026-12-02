@@ -47,6 +47,7 @@ public:
     std::vector<FSO::Files::Formats::IFF::Chunks::SLOTItem*> ContainerSlots;
 
     bool HideForCutaway = false;
+    bool WallOpening = false;
     bool ForceDynamic = false; // C# property also ORs Headline != null, see GetForceDynamic()
     FSO::LotView::Model::WallSegments AdjacentWall = (FSO::LotView::Model::WallSegments)0;
 

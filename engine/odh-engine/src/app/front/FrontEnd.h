@@ -147,6 +147,7 @@ public:
 
     NhoodModel& Model() { return _Model; }
     FrontSettings& Settings() { return _Settings; }
+    unsigned OptionsTooltipDelayMs() const { return _OptionsTooltipDelayMs; }
     void SaveSettings();
     const std::string& SaveRoot() const { return _Cfg.SaveRoot; }
 
@@ -179,6 +180,7 @@ private:
     Config _Cfg;
     State _State = State::Intro;
     FrontSettings _Settings;
+    unsigned _OptionsTooltipDelayMs = 0;
     UserDataSetup _Setup;
     NhoodModel _Model;
     IntroVideo _Video;

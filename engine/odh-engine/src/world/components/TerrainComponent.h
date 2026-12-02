@@ -63,6 +63,8 @@ public:
     // cropped live lot and current preview edits; no archive reads are needed.
     std::vector<uint8_t> CopyOriginalHeightQuads(int storageWidth = 64,
         const FSO::LotView::Model::Blueprint* sourceBlueprint = nullptr) const;
+    std::array<int,4> OriginalHeightQuad(int worldX,int worldY,
+        const FSO::LotView::Model::Blueprint* sourceBlueprint = nullptr) const;
     uint64_t OriginalHeightGeneration() const { return HeightGeneration; }
     float GetElevationPoint(int x, int y) const;
 
@@ -101,8 +103,6 @@ private:
     int OriginalShadeRotation = -1;
     int OriginalShadeSourceWidth = 0;
     bool BuildOriginalShades(int period, int rotation, int sourceWidth);
-    std::array<int,4> OriginalHeightQuad(int worldX,int worldY,
-        const FSO::LotView::Model::Blueprint* sourceBlueprint = nullptr) const;
     int OriginalGrassSample(int x, int y) const;
     int OriginalGrassAt(int x, int y) const;
 

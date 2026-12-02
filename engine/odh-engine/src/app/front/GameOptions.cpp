@@ -150,8 +150,9 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         check(col2, py, T.Get(145, 59, "Free Will"), st.FreeWill, "gopt_freewill", false);
         check(r.X + 6, py + 18, T.Get(145, 62, "Edge Scrolling"), st.EdgeScrolling, "gopt_edgescroll", false);
         check(col2, py + 18, T.Get(145, 72, "Quick Tips"), st.QuickTips, "gopt_quicktips", false);
-        check(r.X + 6, py + 36, T.Get(145, 75, "Auto Snapshot"), st.AutoSnapshot, "gopt_snapshot", false);
-        check(col2, py + 36, T.Get(145, 78, "Live PIP"), st.LivePIP, "gopt_pip", false);
+        // Keep these legacy profile values visible as disabled controls.
+        check(r.X + 6, py + 36, T.Get(145, 75, "Auto Snapshot"), st.AutoSnapshot, "gopt_snapshot", true);
+        check(col2, py + 36, T.Get(145, 78, "Live PIP"), st.LivePIP, "gopt_pip", true);
         // The original PC panel has one Free Will checkbox. Keep the older
         // console-only level control and its settings file compatibility.
         if (!desktop) radios(r.X + 6, py + 58, "Autonomy", st.FreeWill ? st.AutonomyLevel : 0, 4, "gopt_autonomy", { "0", "1", "2", "3" });
@@ -160,6 +161,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
 
 bool GameOptions::Tap(const std::string& id, int) {
     if (id.rfind("gopt_", 0) != 0) return false;
+    if (id == "gopt_snapshot" || id == "gopt_pip") return false;
     auto& T = FrontStrings::Get();
     FrontSettings dummy;
     FrontSettings& st = FE ? FE->Settings() : dummy;
@@ -192,8 +194,6 @@ bool GameOptions::Tap(const std::string& id, int) {
     else if (id == "gopt_freewill") { st.FreeWill = !st.FreeWill; help(59); Changed(); }
     else if (id == "gopt_edgescroll") { st.EdgeScrolling = !st.EdgeScrolling; help(62); Changed(); }
     else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; help(72); Changed(); }
-    else if (id == "gopt_snapshot") { st.AutoSnapshot = !st.AutoSnapshot; help(75); Changed(); }
-    else if (id == "gopt_pip") { st.LivePIP = !st.LivePIP; help(78); Changed(); }
     else if (id.rfind("gopt_autonomy", 0) == 0) {
         st.AutonomyLevel = atoi(id.c_str() + 13);
         st.FreeWill = st.AutonomyLevel > 0;

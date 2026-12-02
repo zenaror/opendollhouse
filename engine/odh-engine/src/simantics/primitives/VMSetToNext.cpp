@@ -32,6 +32,37 @@ using FSO::SimAntics::Engine::Utils::VMMemory;
 using FSO::LotView::Model::LotTilePos;
 
 namespace {
+int16_t NextRegisteredObject(const std::vector<VMEntity*>& order, int16_t target) {
+    auto cursor = order.begin();
+    if (target != 0) {
+        cursor = std::find_if(cursor, order.end(), [&](VMEntity* entity) {
+            return entity->ObjectID == target;
+        });
+        if (cursor != order.end()) ++cursor;
+    }
+    const auto next = std::find_if(cursor, order.end(), [](VMEntity* entity) {
+        return !entity->Dead;
+    });
+    return next == order.end() ? 0 : (*next)->ObjectID;
+}
+
+VMEntity* NextManagerObject(const std::vector<VMEntity*>& order, VMEntity* cursor) {
+    // This hint stores no object identity. Check it against the live order so
+    // insertion, deletion, sandboxing, or an interleaved traversal are safe.
+    thread_local size_t hint = 0;
+    auto next = order.begin();
+    if (cursor) {
+        const auto current = hint < order.size() && order[hint] == cursor
+            ? order.begin() + hint : std::find(order.begin(), order.end(), cursor);
+        if (current == order.end()) return nullptr;
+        next = current + 1;
+    }
+    next = std::find_if(next, order.end(), [](const VMEntity* entity) { return !entity->Dead; });
+    if (next == order.end()) return nullptr;
+    hint = size_t(next - order.begin());
+    return *next;
+}
+
 VMEntity* NextOriginalTileObject(VMContext& context, VMEntity* cursor) {
     if (!cursor || !context.TS1ResolvePhysicalPlacement(cursor, true).Valid)
         return nullptr;
@@ -86,13 +117,43 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
         return VMPrimitiveExitCode::GOTO_TRUE;
     }
 
-    // FIX(sims): a search that starts over (target 0) after the thread already ran 20,000 primitives this tick is a tree
-    // waiting for something to appear, e.g. the Old Town sax player / organ grinder 'Wander' looking for a non-NPC
-    // audience (set to next person; at the end, start again) on a lot with no visitors yet. Wait for the next tick at
-    // this instruction instead of spinning into the 500,000-primitive guard (374 resets per 3000 ticks on lot 71,
-    // each a CPU hitch). Check trees (and RunInMyStack) are excluded; they keep their own limit.
-    if (targetValue == 0 && !context->Thread->IsCheck && context->Thread->TicksThisFrame > VMThread::MAX_CHECK_LOOP_COUNT)
-        return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+    const auto search = operand->SearchType();
+    // The Complete Collection DVD leaves the simulation's closest-house
+    // list empty. The display coordinates belong to a separate map table.
+    if (vm.TS1 && search == VMSetToNextSearchType::ClosestHouse)
+        return VMPrimitiveExitCode::GOTO_FALSE;
+
+    const bool ts1PersonSearch = vm.TS1 && search == VMSetToNextSearchType::Person;
+    const bool ts1NeighborSearch = vm.TS1 && search == VMSetToNextSearchType::NeighborId;
+    if (!ts1NeighborSearch && targetValue == 0 && !context->Thread->IsCheck &&
+        context->Thread->TicksThisFrame > VMThread::MAX_CHECK_LOOP_COUNT) {
+        // A bounded TS1 person search can begin after an expensive neighbor
+        // scan in a different routine. Allow its first late pass, while
+        // yielding a repeated pass such as a busker waiting for an audience.
+        const auto tick = vm.Context->Clock->Ticks;
+        if (!ts1PersonSearch || context->TS1LatePersonSearchTick == tick)
+            return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+        context->TS1LatePersonSearchTick = tick;
+    }
+
+    if (ts1PersonSearch) {
+        // The DVD's person vector follows registration order. Its cursor
+        // names an exact person, and exhaustion clears the destination.
+        const auto id = NextRegisteredObject(vm.Context->SetToNextCache->TS1Persons, targetValue);
+        VMMemory::SetVariable(context, operand->TargetOwner, operand->TargetData, id);
+        return id == 0 ? VMPrimitiveExitCode::GOTO_FALSE : VMPrimitiveExitCode::GOTO_TRUE;
+    }
+
+    if (vm.TS1 && vm.TS1ObjectManagerOrderKnown &&
+        operand->SearchType() == VMSetToNextSearchType::Object) {
+        // DVD 44f1da follows the live manager order and keeps the cursor on
+        // failure. A nonzero vanished cursor must not restart the traversal.
+        if (targetValue != 0 && !Pointer) return VMPrimitiveExitCode::GOTO_FALSE;
+        const auto* next = NextManagerObject(vm.TS1ObjectManagerOrder, Pointer);
+        if (!next) return VMPrimitiveExitCode::GOTO_FALSE;
+        VMMemory::SetVariable(context, operand->TargetOwner, operand->TargetData, next->ObjectID);
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    }
 
     // Stock Tutorial 4101 uses the result only as a presence check, returning
     // immediately on its true edge. The holder's visual cursor has no VM ID.
@@ -106,6 +167,14 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
         context->Routine->Instructions.size() > 1 && context->Routine->Instructions[1].TruePointer == 254 &&
         vm.HasTS1TutorialBuyCursor && vm.HasTS1TutorialBuyCursor())
         return VMPrimitiveExitCode::GOTO_TRUE;
+
+    if (vm.TS1 && operand->SearchType() == VMSetToNextSearchType::ObjectOfType) {
+        const auto* order = vm.Context->SetToNextCache->SearchTS1ObjectsByGUID(operand->GUID);
+        if (!order) return VMPrimitiveExitCode::GOTO_FALSE;
+        const auto id = NextRegisteredObject(*order, targetValue);
+        VMMemory::SetVariable(context, operand->TargetOwner, operand->TargetData, id);
+        return id == 0 ? VMPrimitiveExitCode::GOTO_FALSE : VMPrimitiveExitCode::GOTO_TRUE;
+    }
 
     //re-evaluation of what this actually does:
     //tries to find the next object id (from the previous) that meets a specific condition.
@@ -200,10 +269,6 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
                     break;
                 case VMSetToNextSearchType::Career: //next career (job type)
                     next = (!content->Jobs) ? (int16_t)-1 : content->Jobs->SetToNext(targetValue);
-                    break;
-                case VMSetToNextSearchType::ClosestHouse: //next house number, by distance from this lot
-                    next = (hood == nullptr) ? (int16_t)-1 : hood->SetToNextClosestHouse(
-                        context->VM()->GetGlobalValue(FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE), targetValue);
                     break;
                 case VMSetToNextSearchType::FamilyMember: {
                     // next family member on the lot after the object in the target, wrapping around (the shipped

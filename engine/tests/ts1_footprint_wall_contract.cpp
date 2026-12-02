@@ -187,6 +187,16 @@ static void CrossRoomObjectPrecedence() {
     Need(result.Status==VMPlacementError::CantIntersectOtherObjects && result.Object==&north &&
         order==std::vector<int16_t>{actor.ObjectID,north.ObjectID},
         "source N-before-E tile traversal or first-blocker return changed");
+    order.clear();
+    result=actor.PositionValid(LotTilePos(47,40,1),Direction::NORTH,&context,true,&north);
+    Need(result.Status==VMPlacementError::CantIntersectOtherObjects && result.Object==&blocker &&
+        order==std::vector<int16_t>{actor.ObjectID,blocker.ObjectID},
+        "a hypothetical request skips only the chosen blocker and checks the next one");
+    callback(north,4101,true);order.clear();
+    result=actor.PositionValid(LotTilePos(47,40,1),Direction::NORTH,&context,true,&blocker);
+    Need(result.Status==VMPlacementError::CantBeThroughWall,
+        "a hypothetical request still checks walls after excluding one blocker");
+    north.EntryPoints[5].ActionFunction=4099;
     Need(context.TS1SimulationRandomSeed==seed && actor.Position()==LotTilePos(40,40,1),
         "placement callbacks consumed RNG or published candidate position");
 

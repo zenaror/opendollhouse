@@ -9,6 +9,7 @@ namespace simapp::original {
 class DesktopCursorRefresh {
 public:
     void InvalidatePick(){invalidated_=true;}
+    bool PickedAt(int x,int y) const {return picked_ && !invalidated_ && x==x_ && y==y_;}
     bool PickDue(double now,int x,int y,const std::array<double,8>& camera,std::uint64_t scene){
         const auto age=now-pickedAt_;
         const bool dirty=invalidated_ || x!=x_ || y!=y_ || camera!=camera_ || scene!=scene_;

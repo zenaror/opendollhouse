@@ -501,7 +501,7 @@ public:
 
 class HOUS : public IffChunk {
 public:
-    int32_t Version = 0, UnknownFlag = 0, UnknownOne = 0, UnknownNumber = 0, UnknownNegative = 0;
+    int32_t Version = 0, UnknownFlag = 0, CameraZoom = 0, CameraScrollX = 0, CameraScrollY = 0;
     int16_t CameraDir = 0, UnknownOne2 = 0, UnknownFlag2 = 0;
     uint32_t GUID = 0;
     std::string RoofName;

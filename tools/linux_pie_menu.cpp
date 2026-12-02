@@ -88,8 +88,14 @@ std::optional<PieMenuBranchPresentation> layout_linux_pie_menu_branch(
     for(std::size_t depth=0;depth<path.size();++depth)
         if(path[depth]>=levels[depth].size())return {};
     if(selected>=levels.back().size())return {};
+    const auto captionWidth=[&](const std::vector<PieMenuCaption>& captions){
+        int preferred=156;
+        for(const auto& caption:captions)
+            preferred=std::max(preferred,measure_text_overlay(caption.text,caption.language,13).width+12);
+        return preferred;
+    };
     auto layout=odh::layout_pie_menu(width,height,root_anchor,levels.front().size(),false,
-        path.empty()?selected:path.front());
+        path.empty()?selected:path.front(),captionWidth(levels.front()));
     if(!layout)return {};
     fit_linux_pie_menu_captions(*layout,levels.front());
     PieMenuBranchPresentation result{*layout,layout->center,{}};
@@ -99,7 +105,7 @@ std::optional<PieMenuBranchPresentation> layout_linux_pie_menu_branch(
         const std::array<std::int32_t,2> parent_center{parent.x+parent.width/2,parent.y+parent.height/2};
         if(!result.head_target)result.head_target=parent_center;
         auto child=odh::layout_pie_menu(width,height,root_anchor,levels[depth+1].size(),true,
-            depth+1<path.size()?path[depth+1]:selected);
+            depth+1<path.size()?path[depth+1]:selected,captionWidth(levels[depth+1]));
         if(!child)return {};
         fit_linux_pie_menu_captions(*child,levels[depth+1]);
         // Centered captions can have odd measured widths. Preserve the parent

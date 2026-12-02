@@ -9,6 +9,7 @@
 #include <cstring>
 #include <stdexcept>
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/TS1SlotGeometry.h"
 #include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
@@ -36,6 +37,12 @@ VMPrimitiveExitCode VMGetDirectionTo::Execute(VMStackFrame* context, VMPrimitive
 
     auto pos1 = obj1->Position();
     auto pos2 = obj2->Position();
+
+    if (context->VM()->TS1) {
+        const int direction = TS1SlotHeadingBetween({pos1.x, pos1.y}, {pos2.x, pos2.y});
+        VMMemory::SetVariable(context, operand->ResultOwner, operand->ResultData, int16_t(direction));
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    }
 
     auto direction = DirectionUtils::Normalize(std::atan2((double)(pos2.x - pos1.x), (double)(pos1.y - pos2.y)));
 

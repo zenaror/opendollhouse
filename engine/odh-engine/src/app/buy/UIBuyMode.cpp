@@ -37,6 +37,12 @@ using FSO::SimAntics::Model::VMPlacementError;
 using FSO::LotView::Model::LotTilePos;
 using FSO::LotView::Model::Direction;
 
+#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+static constexpr bool DesktopSalePanel = false;
+#else
+static constexpr bool DesktopSalePanel = true;
+#endif
+
 static const char* FunctionArt[8] = { "BuyFSeating.BMP", "BuyFSurfaces.bmp", "BuyFDecorative.bmp", "BuyFElectronics.bmp",
                                       "BuyFAppliances.bmp", "BuyFPlumbing.bmp", "BuyFLighting.bmp", "BuyFMisc.bmp" };
 static const char* RoomArt[8] = { "BuyRLiving.BMP", "BuyRDining.bmp", "BuyRBedroom.bmp", "BuyRStudy.bmp",
@@ -367,8 +373,64 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
     if (!rat.empty()) DrawText(top, FontId::Small, tx, p.Bottom() - lh - 2, Ellipsize(FontId::Small, rat, p.Right() - tx - 6), RGBA(120, 255, 120));
 }
 
+bool UIBuyMode::DrawDesktopHeldSalePanel(LotScreen* L, Canvas& canvas, const Rect& panel, bool build) {
+    const auto& held = L->Holder->Holding;
+    if (!held || !held->IsBought() || held->IsSim || (!DesktopSalePanel && held->CanDelete)) return false;
+
+    auto* placed = L->S->VM()->GetObjectById(held->MoveTarget);
+    const bool canSell = held->CanDelete && placed && !placed->Dead;
+    const int refund = canSell ? L->Holder->SaleValue(placed) : 0;
+    auto& catalog = UICatalog::Get();
+    const auto* item = catalog.ByGUID(held->GUID);
+    const auto* details = item ? &catalog.GetDetails(*item) : nullptr;
+    const int action = !canSell ? 2 : refund > 0 ? 1 : 0;
+    const char* fallback[] = {"Click here to discard %.", "Click here to sell % for $.", "% can't be sold."};
+    const auto pattern = GameText::Get().UI(136, (build ? 3 : 0) + action, fallback[action], false);
+    const std::string name = details && !details->Name.empty() ? details->Name : "Object";
+    const auto price = UIUCP::Money(refund);
+    std::string message;
+    for (char ch : pattern) {
+        if (ch == '%') message += name;
+        else if (ch == '$') message += price;
+        else message += ch;
+    }
+    if (canSell) L->Hit(panel, "hold_sell");
+
+    const Rect imageArea(panel.X + 20, panel.Y + 8, 128, panel.H - 16);
+#ifndef __3DS__
+    if (const auto* icon = OriginalPCUI::Get().CatalogThumbnail(held->GUID)) {
+        const double scale = std::min({1.0, double(imageArea.W) / icon->width, double(imageArea.H) / icon->height});
+        const int width = std::max(1, int(icon->width * scale)), height = std::max(1, int(icon->height * scale));
+        const Rect target(imageArea.X + (imageArea.W - width) / 2, imageArea.Y + (imageArea.H - height) / 2,
+                          width, height);
+        static odh::RasterFrame scratch;
+        original::Raster(canvas, scratch, target);
+        odh::blit_rgba_bitmap(scratch, *icon, {target.X, target.Y, target.W, target.H});
+        original::Copy(scratch, canvas, target);
+    } else
+#endif
+    if (details && details->Icon.Width > 0 && details->Icon.Height > 0) {
+        const auto& icon = details->Icon;
+        const double scale = std::min({1.0, double(imageArea.W) / icon.Width, double(imageArea.H) / icon.Height});
+        const int width = std::max(1, int(icon.Width * scale)), height = std::max(1, int(icon.Height * scale));
+        canvas.BlitScaled(icon.Px.data(), icon.Width, icon.Height,
+            Rect(imageArea.X + (imageArea.W - width) / 2, imageArea.Y + (imageArea.H - height) / 2,
+                 width, height), true);
+    }
+    const int x = panel.X + 178;
+    int y = panel.Y + 14;
+    constexpr auto size = front::TS1Size::S10;
+    for (const auto& line : front::Wrap(size, message, panel.Right() - x - 12)) {
+        if (y + front::TextH(size) > panel.Bottom()) break;
+        front::Text(canvas, size, x, y, line, theme::TextBright);
+        y += front::TextH(size);
+    }
+    return true;
+}
+
 void UIBuyMode::Draw(Canvas& c, const Rect& a) {
     if (L->Desktop) {
+        if (DrawDesktopHeldSalePanel(L, c, a, false)) return;
         // PC catalog observations in tools/buy_mode_view.cpp: original frames, two rows, no price labels.
         static const int order[8] = {0,1,4,3,5,2,7,6};
         const auto* publicArt = GetPublicCatalogArt(UICatalog::Get().Type);
@@ -410,7 +472,11 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
                         RoomCategories ? RoomNames[i] : FunctionNames[i]), Category == i);
             }
         }
-        _GridRect=Rect(a.X+160,a.Y+3,std::max(45,a.W-170),93);
+        // Leave room for the category controls and both page arrows.
+        // At 800 pixels this gives the PC Buy catalog two rows of eight items.
+        constexpr int categoryWidth = 196;
+        constexpr int rightMargin = 20;
+        _GridRect = Rect(a.X + categoryWidth, a.Y + 3, std::max(45, a.W - categoryWidth - rightMargin), 93);
         _Pages=DrawCatalogPage(L,c,_GridRect,Current,Page,Selection,"item",L->S->HasFamilyBudget()?L->S->Budget():-1);
         DrawDesktopPages(L,c,_GridRect,Page,_Pages);
         return;
@@ -659,12 +725,13 @@ void UIBuyMode::PointerUpdate() {
                         DesktopQueryVisible = false;
                     }
                     if (press.Rotating) {
-                        H.RotatePlacedDuringDrag(P.X - press.X, P.Y - press.Y);
+                        const bool previewUntilRelease = L->CurrentMode == LotScreen::Mode::Build;
+                        H.RotatePlacedDuringDrag(P.X - press.X, P.Y - press.Y, previewUntilRelease);
                         if (H.ShowTooltip)
                             L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170,0,0));
                         if (P.Up || !H.Holding) {
                             _DesktopPickupPress.reset();
-                            if (P.Up) H.CommitPlacedDragRotation();
+                            if (P.Up) H.CommitPlacedDragRotation(previewUntilRelease);
                             Selection = -1;
                         }
                         return;
@@ -695,7 +762,7 @@ void UIBuyMode::PointerUpdate() {
             H.Update(P.X, P.Y, false);
             if (L->Desktop && !H.Holding->IsSim)
                 _DesktopPickupPress = DesktopPickupPress{P.X, P.Y};
-            DesktopQueryVisible=L->Desktop;
+            DesktopQueryVisible=L->Desktop && !DesktopSalePanel;
             DesktopQueryUnaffordable=false;DesktopQueryItem=nullptr;
 #ifndef __3DS__
             if(L->Desktop){const auto diagnostic=OriginalPCUI::Get().PrepareCatalogThumbnail(H.Holding->GUID);if(L->Log&&!diagnostic.empty())*L->Log+="catalog thumbnail: "+diagnostic+"\n";}

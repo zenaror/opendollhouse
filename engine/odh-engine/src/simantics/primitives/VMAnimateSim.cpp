@@ -72,7 +72,12 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
             if (operand->Mode() == 1) avatar->TS1BackgroundAnimationState.reset();
             else if (operand->Mode() == 2) avatar->CarryAnimationState.reset();
             else {
+                avatar->TS1LegacyTerminalPose.reset();
                 avatar->Animations.clear();
+                if (avatar->TS1AnimationController.ClassicPoseEventsPending) {
+                    avatar->TS1AnimationController.Events.clear();
+                    avatar->TS1AnimationController.ClassicPoseEventsPending = false;
+                }
                 avatar->SetPersonData(static_cast<VMPersonDataVariable>(19), 0);
             }
             return VMPrimitiveExitCode::GOTO_TRUE;
@@ -130,11 +135,18 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
 
     if (operand->Mode() == 0 || operand->Mode() == 3) //Play and Wait
     {
+        auto& controller = avatar->TS1AnimationController;
         /** Are we starting the animation or progressing it? **/
         if (avatar->CurrentAnimationState() == nullptr || avatar->CurrentAnimationState()->Anim != animation)
         {
             /** Start it **/
-            if (originalClock && operand->Mode() == 3) avatar->CarryAnimationState.reset();
+            if (originalClock) {
+                if (controller.ClassicPoseEventsPending) {
+                    controller.Events.clear();
+                    controller.ClassicPoseEventsPending = false;
+                }
+                if (operand->Mode() == 3) avatar->CarryAnimationState.reset();
+            }
             avatar->Animations.clear();
             auto astate = NewAnimState(animation, operand->PlayBackwards(), context);
             speedFor(astate);
@@ -149,10 +161,31 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
         else
         {
             auto cAnim = avatar->CurrentAnimationState();
+            if (originalClock && controller.ClassicPoseEventsPending && !controller.Events.empty()) {
+                const auto event = controller.Events.front();
+                controller.Events.erase(controller.Events.begin());
+                controller.ClassicPoseEventsPending = !controller.Events.empty();
+                if (event < 100) {
+                    const int count = operand->ExpectedEventCount < 128
+                        ? operand->ExpectedEventCount : int(operand->ExpectedEventCount) - 256;
+                    const int expected = operand->PlayBackwards() ? count - cAnim->EventsRun - 1 : cAnim->EventsRun;
+                    // DVD 5899e3 waits one step after discarding an already
+                    // consumed or out-of-range sequential event.
+                    if (expected < 0 || expected >= count || event != expected)
+                        return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+                    ++cAnim->EventsRun;
+                }
+                const auto value = int16_t(uint16_t(event));
+                if (operand->StoreFrameInLocal())
+                    VMMemory::SetVariable(context, VMVariableScope::Local, operand->LocalEventNumber, value);
+                else
+                    VMMemory::SetVariable(context, VMVariableScope::Parameters, 0, value);
+                return VMPrimitiveExitCode::GOTO_FALSE;
+            }
 
-            // Older classic saves can still use the per-clip event queue.
-            // Honor the same authored interrupt flag as the model-owned path.
-            const bool interrupted = originalClock && (operand->Flags & 8) &&
+            // Classic-restored clips carry the loader's interrupt default.
+            // Keep the operand flag for clips using the older event queue.
+            const bool interrupted = originalClock && (cAnim->TS1ScriptInterruptible || (operand->Flags & 8)) &&
                 context->Thread->TS1ShouldNotifyIdle();
             if (originalClock && (cAnim->EndReached || interrupted) && cAnim->EventQueue.empty())
             {
@@ -183,6 +216,11 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
             }
             else if (cAnim->EndReached || interrupted)
             {
+                // The DVD holds the terminal pose through the following
+                // authored wait. Keep that display without retaining the
+                // legacy adapter's opcode or replaying its events.
+                if (originalClock && cAnim->EndReached && !cAnim->Loop && cAnim->Weight > 0.f)
+                    avatar->TS1LegacyTerminalPose = avatar->Animations.front();
                 avatar->Animations.clear();
                 return VMPrimitiveExitCode::GOTO_TRUE;
             }

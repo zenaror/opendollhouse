@@ -545,8 +545,20 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     if (s.Dialogs.empty() || IsLotSelection(s.Dialogs.front().Type)) return false;
     if (_DesktopWidth && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
-        // A tutorial hint only captures its response button. The lot owns
-        // Escape even if the pointer happens to be over that button.
+        // A lesson can be folded without replying to its VM prompt.
+        if (in.PointerCancelled) _DesktopTutorialTogglePressed = false;
+        const bool toggle = _DesktopTutorialToggle.W &&
+            _DesktopTutorialToggle.Contains(in.TouchX,in.TouchY);
+        if (in.TouchDown) _DesktopTutorialTogglePressed = toggle;
+        if (in.TouchUp && _DesktopTutorialTogglePressed) {
+            _DesktopTutorialTogglePressed = false;
+            if (toggle) { _DesktopHelpOpen = !_DesktopHelpOpen; FrontSound("ui_click"); }
+            return true;
+        }
+        if (_DesktopTutorialTogglePressed || (toggle && (in.TouchDown || in.TouchUp || in.Touching)))
+            return true;
+        if (s.Dialogs.front().Type == 4 && !_DesktopHelpOpen) return false;
+        // The lot owns Escape even when the mouse is over the hint.
         if (in.TextCancel && (in.Down & BTN_B) && !in.MouseRightDown) return false;
         if (_DesktopPressed < 0 && std::none_of(_Btns.begin(), _Btns.end(), [&](const TextButton& button) {
                 return button.R.Contains(in.TouchX, in.TouchY);
@@ -760,10 +772,12 @@ bool SimDialogView::UpdatePetChoice(LotSession& session, const AppInput& input) 
 bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     const auto& dialog=s.Dialogs.front();
     const auto& title=dialog.Title;const auto& message=dialog.Message;
+    const bool foldableLesson = dialog.Type==4 && dialog.Tutorial && !dialog.Block;
+    _DesktopTutorialToggle = Rect();
     const auto identity=std::to_string(dialog.Type)+":"+std::to_string(dialog.Block)+":"+std::to_string(dialog.CallerID)+":"+std::to_string(dialog.IconID)+":"+std::to_string(dialog.TextUTF8)+":"+title+"\n"+message;
     if(identity!=_DesktopMessageIdentity) {
         _DesktopFirstLine=0;_DesktopInput.clear();_DesktopPressed=-1;_DesktopMessageIdentity=identity;
-        _DesktopHelpOpen=false;_DesktopHelpButton=Canvas();
+        _DesktopHelpOpen=false;_DesktopHelpButton=Canvas();_DesktopTutorialTogglePressed=false;
         if (dialog.Type == 4) {
             _DesktopHelpOpen = dialog.Block || dialog.Tutorial;
             // The original question button is the initiating help object's own
@@ -775,6 +789,19 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
             // Missing/stale icon resources must never make a message inaccessible.
             if (!_DesktopHelpButton.Width) _DesktopHelpOpen=true;
         }
+    }
+    if (foldableLesson && !_DesktopHelpOpen) {
+        _DesktopWidth=canvas.Width;_DesktopType=4;
+        _Btns.clear();_Codes.clear();
+        const int width=_DesktopHelpButton.Width ? _DesktopHelpButton.Width : 40;
+        const int height=_DesktopHelpButton.Height ? _DesktopHelpButton.Height : 40;
+        _DesktopTutorialToggle=Rect(canvas.Width-width,0,width,height);
+        if (_DesktopHelpButton.Width)
+            canvas.Blit(_DesktopHelpButton.Px.data(),width,height,_DesktopTutorialToggle.X,0,true);
+        else {
+            TextButton help;help.R=_DesktopTutorialToggle;help.Label="?";help.Draw(canvas);
+        }
+        return false;
     }
     if (dialog.Type == 4 && !_DesktopHelpOpen && _DesktopHelpButton.Width) {
         _DesktopWidth=canvas.Width;_DesktopType=4;
@@ -791,6 +818,8 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
             if(!_IndexedBytes.empty())DecodeImage(_IndexedBytes,_IndexedIcon,true);
         }
         if(_IndexedIcon.Width && _IndexedIcon.Height)illustration=&_IndexedIcon;
+    } else if (dialog.IconMode == 4 && dialog.CareerIconRow >= 0) {
+        illustration = UIGraphics::Get().CareerPopupIcon(unsigned(dialog.CareerIconRow));
     } else if(dialog.IconMode==0 && dialog.IconID) {
         if(auto entity=s.VM()->GetObjectById(dialog.IconID)) {
             const Canvas* icon=nullptr;
@@ -826,8 +855,11 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
         // The phone book replaces the operand's incidental message with the
         // original contact selector. Contacts are prepared by current NBRS.
         codes={1,0};
-        state.prompt.title="Call Neighbour";state.prompt.message.clear();state.prompt.yes="Call";
-        state.prompt.cancel=original::LegacyToUTF8(strings.Get(152,1,"Cancel"));
+        state.prompt.title = original::LegacyToUTF8(InterfaceText("Call Neighbour", "Chamar Vizinho"));
+        state.prompt.message.clear();
+        state.prompt.yes = original::LegacyToUTF8(InterfaceText("Call", "Ligar"));
+        state.prompt.cancel = original::LegacyToUTF8(strings.Get(152, 1,
+            InterfaceText("Cancel", "Cancelar").c_str()));
         for(const auto& choice:dialog.Choices)state.prompt.choices.push_back({choice.Label,choice.Value});
         illustration=nullptr; // No selected contact means no implicit identity/portrait.
         auto selected=std::find_if(dialog.Choices.begin(),dialog.Choices.end(),[&](const auto& choice){return std::to_string(choice.Value)==_DesktopInput;});
@@ -844,6 +876,10 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     if(!layout)return false;
     auto page=original::PaintDialog(canvas,state,original::TextLanguage(),_DesktopFirstLine,appearance,*layout);
     _DesktopMaxFirstLine=int(page.max_first_line);_DesktopFirstLine=int(page.first_line);
+    if (foldableLesson) {
+        _DesktopTutorialToggle=Rect(canvas.Width-18,2,16,16);
+        TextButton fold;fold.R=_DesktopTutorialToggle;fold.Label="-";fold.Draw(canvas);
+    }
     // Derive the input rectangles through the same original hit function used
     // by painting. Engine response codes remain attached to the existing ticket.
     _DesktopChoiceRects.clear();

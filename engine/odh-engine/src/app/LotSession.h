@@ -69,6 +69,7 @@ struct PendingDialog {
     uint8_t Type = 0;      // VMDialogOperand.Type (TS1 5/7/8/11/13 = lot selection: answer with the house number)
     int16_t IconID = 0;    // VMDialogInfo.Icon (the object whose picture the TS1 dialog shows)
     uint8_t IconMode = 0; // 0 auto, 1 none, 2 neighbor, 3 indexed, 4 named
+    int CareerIconRow = -1;
     std::vector<uint8_t> IndexedIconBMP;
     // TS1(sims): the Clothing dialog (type 6): whose outfits (the Sim) and which outfit type (caller's temp 0)
     int16_t AvatarID = 0;
@@ -98,6 +99,7 @@ public:
     int SceneScale() const;
     st::Vector2 ScenePoint(int x, int y) const { return st::Vector2(float(x) / SceneScale(), float(y) / SceneScale()); }
     int DisplayZoom() const;
+    std::optional<st::Point> EditorCameraScroll() const;
     uint32_t PlayerScrollRevision = 0;
     PickResult PickDisplayObject(int x, int y, int radius = 3);
     bool ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std::string& error,
@@ -111,6 +113,7 @@ public:
     bool HasFamilyBudget() const { return CanEnterLive(); }
     bool IsLotEditor() const { return !_AllowsLive && !_PreparingDemolition; }
     bool IsPublicEditor() const { return _PublicEditor; }
+    bool HasMissingPublicEditorObjects() const { return _MissingPublicEditorObjects; }
     bool EditorHasEdits() const { return _EditorEdited; }
     void MarkEditorEdited() { if (IsLotEditor()) _EditorEdited = true; }
     void MarkEditorSaved() { _EditorEdited = false; }
@@ -152,6 +155,11 @@ public:
     bool RunArchitecture(std::vector<FSO::SimAntics::Model::VMArchitectureCommand>& commands, int& cost);
     void EnableBuildHistory(bool enabled);
     void ClearBuildHistory();
+    bool ClearBuildHistory(std::string& error);
+    enum class BuildObjectHistory { Unavailable, Ready, Blocked };
+    BuildObjectHistory BeginBuildObjectEdit();
+    void RecordBuildObjectEdit(int beforeBudget, std::function<bool(bool)> change,
+                               std::function<void()> finalize);
     bool CanChangeBuildHistory(bool redo);
     bool ChangeBuildHistory(bool redo);
 
@@ -159,7 +167,7 @@ public:
     /// World::Draw into LastFrame() (sized like the view).
     void Draw();
     FSO::LotView::Framebuffer& LastFrame() { return Frame; }
-    void Rotate(int dir);       // +1 clockwise
+    void Rotate(int dir, std::optional<st::Point> viewportCenter = {}); // +1 clockwise
     void Zoom(int dir);         // +1 = closer
     bool CanChangeLevel(int dir, bool allowEmpty = false) const;
     void ChangeLevel(int dir, bool allowEmpty = false);
@@ -192,19 +200,25 @@ public:
     bool EntityScreenPos(FSO::SimAntics::VMEntity* e, float& sx, float& sy, float heightTiles = 0.0f);
 
 private:
+    bool UsesSavedEditorCamera() const;
     struct BuildEdit;
+    bool FinalizeBuildHistory(std::string* error);
     bool _BuildHistoryEnabled = false;
+    bool _BuildHistoryFinalizePending = false;
     std::vector<BuildEdit> _BuildHistory;
     size_t _BuildCursor = 0;
     uint64_t _BuildRevision = 0;
     uint32_t SelectedFamilyGUID() const;
     void ReconcileFamily(uint32_t priorSelectedGUID, int priorSelectedIndex);
+    void RecoverCanceledTutorial();
     bool _PreparingDemolition = false;
     bool _AllowsLive = false;
     bool _AllowsLotEditing = true;
     bool _PublicEditor = false;
     bool _VisitingNeighbourhoodCommunity = false;
     bool _EditorEdited = false;
+    bool _MissingPublicEditorObjects = false;
+    bool _OpenedStockPublicLot = false;
     int _LastDepreciationDay = -1;
     std::unique_ptr<FSO::LotView::World> _World;
     std::unique_ptr<FSO::SimAntics::VMContext> _Ctx;

@@ -215,7 +215,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         FinishTutorialReset(save);
         return;
     }
-    if (TravelFlow(in, dtMs)) return; // expansion-pack trips and lot selection maps (front/AppFlow.cpp)
+    if (TravelFlow(in, dtMs, flowConsumed)) return;
     if (!flowConsumed && _SimDialog->Update(s, in)) flowConsumed = true; // TS1 dialogs, both screens
     if (_PendingLeave) { int p = _PendingLeave; _PendingLeave = 0; FinishLeave(p == 1 || p == 3, p >= 3); return; }
     lot.DesktopPendingHelpOnly = _Cfg.Desktop && !s.Dialogs.empty() &&
@@ -420,6 +420,20 @@ bool App::HostPausesSimulation() const {
     return _Cfg.HostFocusEvents && !_HostFocused && _Front && !_Front->Settings().BackgroundSimulation;
 }
 
+void App::EnterLoadedLot() {
+    _Front->EnteredLot();
+    ApplyPlaySettings();
+    _UpdateAccum = 0;
+    _TS1Cadence = {};
+    // A speed chosen on another lot must not override this lot's saved pause.
+    CheatState::Get().SetTS1RawSimSpeed(760);
+    Speed = _Session->CanEnterLive() && _Session->VM()->GetGlobalValue(17) == 0 ? 1 : 0;
+    _Mode = Mode::Live;
+    FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": first frame");
+    LiveFrame(AppInput(), 0);
+    FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": playing");
+}
+
 void App::Frame(const AppInput& inRaw, double dtMs) {
     const auto previousDrawnFrame = _DrawnFrame;
     _DrawnFrame = {};
@@ -436,7 +450,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
     if (_Cfg.Desktop && in.MouseRightDown) in.Down |= BTN_B;
     if (_DesktopQuitPending && _Mode != Mode::Loading) {
         _DesktopQuitPending = false;
-        if (_Mode == Mode::Error) { QuitRequested = true; return; }
+        if (_Mode == Mode::Error || _Mode == Mode::LotLoadNotice) { QuitRequested = true; return; }
         if (_Lot) _Lot->QuitRequested = true;
         else if (_Mode == Mode::Front && _Front &&
                  (_Front->CurrentState() == front::FrontEnd::State::Intro ||
@@ -458,6 +472,11 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
         Cheats.Log = &Log;
         if (Cheats.Update(in)) { in.Down &= ~(uint32_t)(BTN_A | BTN_B); }
     }
+    const auto drawLotLoadNotice = [&] {
+        _Front->Frame(AppInput{}, dtMs, Top, UI());
+        _DrawnFrame = _Front->DrawnFrame();
+        _DrawnFrame.modal = _LotDialog->Draw(UI());
+    };
     switch (_Mode) {
         case Mode::Boot:
             StatusScreen("sims", "Starting...");
@@ -482,6 +501,17 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             FrontFrame(in, dtMs);
             if (_Mode == Mode::Loading && _Front->ShouldRetainLotLoadingFrame(_LoadHouse, _LoadTravel))
                 _DrawnFrame = previousDrawnFrame;
+            break;
+        case Mode::LotLoadNotice:
+            _LotDialog->Update(in);
+            if (_LotDialog->Open) {
+                drawLotLoadNotice();
+            } else {
+#ifndef __3DS__
+                enteredLot = _Cfg.Desktop;
+#endif
+                EnterLoadedLot();
+            }
             break;
         case Mode::Loading: {
             const bool retainFrame = _Front->ShouldRetainLotLoadingFrame(_LoadHouse, _LoadTravel);
@@ -524,7 +554,8 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
                 if (purchased) err = "House " + std::to_string(_LoadHouse) + " was purchased. " + err;
                 FSO::Files::LoadProgress::Step("FATAL: " + err);
                 _Error = err;
-                Log += "lot load failed: " + err + "\n";
+                Log += "lot load failed: " + err + " [lot " + std::to_string(_LoadHouse) +
+                    (travel ? ", travel]\n" : ", map]\n");
                 _Mode = Mode::Error;
                 if (_Cfg.Desktop && _Front && _LotDialog) {
                     _Front->ReturnFromLot(-1, -1, false);
@@ -570,24 +601,21 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             char lb[128]; snprintf(lb, sizeof lb, "loaded house %d in %.0f ms, %zu Sims\n", _LoadHouse, Now() - tl, s->Family.size());
             Log += lb;
             _Session = std::move(s);
-            _Front->EnteredLot();
-            ApplyPlaySettings(); // Free Will -> global 30 (front/AppFlow.cpp)
-            _UpdateAccum = 0;
-            _TS1Cadence = {};
-            // The entering HUD starts at Normal (possibly paused). A custom
-            // rate from another lot must not survive behind that selection.
-            CheatState::Get().SetTS1RawSimSpeed(760);
-            // The original preserves the saved Pause word independently of
-            // the mode used to save; its opened HUD always chooses Live/Build.
-            Speed = _Session->CanEnterLive() && _Session->VM()->GetGlobalValue(17) == 0 ? 1 : 0;
-            _Mode = Mode::Live;
-            // TS1(sims) hardware pass: the first frame draws the whole lot (sprites, walls, floors decoded on demand)
-            FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": first frame");
+            if (_Session->HasMissingPublicEditorObjects() &&
+                _Front->CurrentState() == front::FrontEnd::State::Neighbourhood) {
+                auto& strings = front::FrontStrings::Get();
+                _LotDialog->Show(strings.Get(153, 17, "Missing Objects!"),
+                    strings.Get(153, 16, "Some objects in the house could not be loaded."),
+                    { strings.Get(152, 0, "OK") }, [](int) {});
+                _Front->RequestedLot = -1;
+                _Mode = Mode::LotLoadNotice;
+                drawLotLoadNotice();
+                break;
+            }
 #ifndef __3DS__
             enteredLot = _Cfg.Desktop;
 #endif
-            LiveFrame(AppInput(), 0);
-            FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": playing");
+            EnterLoadedLot();
             break;
         }
         case Mode::Live:
@@ -616,7 +644,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
     // TS1(sims) hardware pass: a frame that blocked for over a second (a load without step lines, a stall) is named
     // in log.txt with the screen it happened on
     if (_Cfg.LogSteps && Stats.Total > 1000) {
-        static const char* modes[] = { "boot", "front end", "loading", "live", "error" };
+        static const char* modes[] = { "boot", "front end", "loading", "live", "error", "lot load notice" };
         std::string where = modes[(int)frameMode];
         if (_Mode == Mode::Front && _Front) where += _Front->InSubScreen() ? " (sub screen)" : "";
         if (_Mode == Mode::Live && _Lot) where += " (lot mode " + std::to_string((int)_Lot->CurrentMode) + ")";
@@ -748,10 +776,10 @@ void App::AudioFrame(double dtMs) {
         _AudioSpeed = Speed;
         if (_Lot->Pie.IsOpen && !_AudioPie) ga.PlayUI("ui_piemenu_appear");
         _AudioPie = _Lot->Pie.IsOpen;
-        // TS1: pausing (and buy/build mode, which pause the lot under their own music) freezes the lot's sounds:
-        // radios, TVs, loops. A blocking dialog does not (the sting that came with it keeps playing).
+        // Pause lot-owned sounds while editing or changing options. A blocking
+        // dialog stays separate so its cue can continue.
         // (VM::Update pauses on SpeedMultiplier, but the app stops calling it while paused.)
-        bool paused = Speed == 0 || _Lot->CurrentMode == LotScreen::Mode::Buy || _Lot->CurrentMode == LotScreen::Mode::Build;
+        const bool paused = Speed == 0 || _Lot->CurrentMode != LotScreen::Mode::Live;
         if (paused != _AudioLotPaused && _Session && _Session->VM()) {
             for (auto ent : _Session->VM()->Entities)
                 for (auto& snd : ent->SoundThreads)

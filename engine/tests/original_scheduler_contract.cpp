@@ -8,9 +8,13 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMSleep.h"
+#include "simantics/primitives/VMExpression.h"
 #include "simantics/primitives/VMNotifyOutOfIdle.h"
+#include "simantics/primitives/VMSetBalloonHeadline.h"
+#include "simantics/model/VMRuntimeHeadline.h"
 #include "files/formats/iff/IffFile.h"
 #include <algorithm>
 #include <array>
@@ -29,8 +33,13 @@ struct AlternateField{using Type=bool VM::*;friend Type field(AlternateField);};
 template struct Access<AlternateField,&VM::AlternateTick>;
 struct CountedObject : VMGameObject {
     int visits=0;bool DrawRandom=false;uint64_t LastRandom=0;
+    std::function<void()> OnVisit;
     explicit CountedObject(FSO::Content::GameObject* def):VMGameObject(def,nullptr){}
-    void Tick() override {++visits;if(DrawRandom)LastRandom=Thread->Context->NextRandom(97);}
+    void Tick() override {
+        ++visits;
+        if(DrawRandom) LastRandom=Thread->Context->NextRandom(97);
+        if(OnVisit) OnVisit();
+    }
 };
 
 struct CountedAvatar:VMAvatar {
@@ -38,6 +47,158 @@ struct CountedAvatar:VMAvatar {
     explicit CountedAvatar(FSO::Content::GameObject* def):VMAvatar(def){}
     void Tick()override{++visits;VMAvatar::Tick();}
 };
+struct SleepingObject:VMGameObject {
+    int visits=0;
+    explicit SleepingObject(FSO::Content::GameObject* def):VMGameObject(def,nullptr){}
+    void Tick()override{++visits;VMGameObject::Tick();}
+};
+struct CountedSound:FSO::HIT::HITSound {
+    int updates=0;
+    bool Tick()override{return true;}
+    void SetVolume(float volume,float pan)override{++updates;HITSound::SetVolume(volume,pan);}
+    void Pause()override{}void Resume()override{}void Dispose()override{}
+};
+
+static void countdownSoundContracts(VM& vm,VMContext& context,FSO::Content::GameObject& object){
+    CountedObject actor(&object);actor.ObjectID=1;actor.Thread=std::make_unique<VMThread>(&context,&actor,16);
+    auto sound=std::make_shared<CountedSound>();sound->AddOwner(actor.ObjectID);
+    Model::Sound::VMSoundEntry entry;entry.Sound=sound;actor.SoundThreads.push_back(entry);
+    auto dead=std::make_shared<CountedSound>();dead->Dead=true;entry.Sound=dead;actor.SoundThreads.push_back(entry);
+    VMSetBalloonHeadlineOperand balloon;balloon.Duration=5;
+    actor.Headline=std::make_unique<Model::VMRuntimeHeadline>(balloon,&actor,nullptr,0);
+    actor.SetValue(Model::VMStackObjectVariable::LockoutCount,4);
+    vm.TS1=true;vm.GlobalState[17]=0;vm.GlobalState[19]=0;vm.GlobalState[10]=7;vm.Entities={&actor};
+    VM::UseWorld(true); // The fake sound has no device, mixer, renderer or World.
+    actor.TS1SchedulerState=0x10002;vm.InternalTick();
+    check(sound->updates==1&&actor.SoundThreads.size()==1&&actor.visits==0&&actor.TS1SchedulerDelay()==1,
+        "eligible countdown retains existing sound maintenance and dead-entry cleanup without virtual Tick");
+    check(actor.Headline->Duration==5&&actor.GetValue(Model::VMStackObjectVariable::LockoutCount)==4,
+        "countdown audio maintenance cannot age headlines or authored lockout state");
+    for(uint32_t word:{0x80002u,0x20002u}){
+        actor.TS1SchedulerState=word;const auto updates=sound->updates;vm.InternalTick();
+        check(sound->updates==updates&&actor.visits==0&&actor.TS1SchedulerState==word,
+            "disabled countdown never receives sound maintenance");
+    }
+    vm.GlobalState[17]=1;
+    for(uint32_t word:{0x10002u,0x20002u,0x80002u}){
+        actor.TS1SchedulerState=word;const auto updates=sound->updates;vm.InternalTick();
+        check(sound->updates==updates&&actor.visits==0&&actor.TS1SchedulerState==word,
+            "restricted-ineligible countdown never receives audio or scheduling work");
+    }
+    actor.TS1SchedulerState=0x30002;const auto updates=sound->updates;vm.InternalTick();
+    check(sound->updates==updates+1&&actor.visits==0&&actor.TS1SchedulerDelay()==1,
+        "restricted enabled-independent countdown retains audio only");
+    actor.Dead=true;actor.TS1SchedulerState=0x30002;vm.InternalTick();
+    check(sound->updates==updates+1&&actor.TS1SchedulerDelay()==2,"dead owners cannot enter countdown audio maintenance");
+    actor.Dead=false;actor.TS1SchedulerState=0x30000;vm.InternalTick();
+    check(actor.visits==1&&sound->updates==updates+1,"admitted object uses its virtual Tick without duplicate pre-Tick audio");
+    vm.TS1=false;actor.TS1SchedulerState=0x80002;vm.InternalTick();
+    check(actor.visits==2&&sound->updates==updates+1&&actor.TS1SchedulerState==0x80002,
+        "non-TS1 owner never enters the countdown audio adapter");
+    vm.TS1=true;VM::UseWorld(false);vm.Entities.clear();vm.GlobalState[17]=0;
+}
+
+static void rearmHeadlineContracts(VM& vm,VMContext& context,FSO::Content::GameObject& object){
+    using Model::VMStackObjectVariable;
+    using Scopes::VMVariableScope;
+    using FSO::SimAntics::Engine::Utils::VMMemory;
+    using FSO::Files::Formats::IFF::Chunks::OBJDType;
+    vm.TS1=true;vm.GlobalState[17]=0;vm.GlobalState[19]=0;vm.GlobalState[10]=7;
+    Model::VMNullHeadlineProvider provider;vm.Headline=&provider;
+    const auto originalType=object.OBJ->ObjectType;object.OBJ->ObjectType=OBJDType::Normal;
+    SleepingObject actor(&object);actor.ObjectID=1;
+    actor.Thread=std::make_unique<VMThread>(&context,&actor,16);
+    VMRoutine routine;
+    auto& wait=routine.Instructions.emplace_back();wait.Opcode=0;wait.TruePointer=1;wait.FalsePointer=255;
+    wait.Operand=std::make_unique<VMSleepOperand>();
+    auto& end=routine.Instructions.emplace_back();end.Opcode=2;end.TruePointer=254;end.FalsePointer=255;
+    auto expression=std::make_unique<VMExpressionOperand>();expression->Operator=VMExpressionOperator::Assign;
+    expression->LhsOwner=VMVariableScope::Temps;expression->LhsData=0;
+    expression->RhsOwner=VMVariableScope::Literal;expression->RhsData=42;end.Operand=std::move(expression);
+    auto frame=std::make_shared<VMStackFrame>();frame->Caller=&actor;frame->Callee=&actor;
+    frame->Routine=&routine;frame->Thread=actor.Thread.get();frame->Args={8,99};
+    actor.Thread->Stack={frame};vm.Entities={&actor};
+    auto tick=[&]{vm.InternalTick();};
+    const auto start=context.Clock->Ticks;
+    tick();check(actor.TS1SchedulerDelay()==7&&frame->Args[0]==8&&actor.visits==1,"eligible Sleep must arm counter-1 without changing its frame argument");
+    for(int i=0;i<3;++i)tick();
+    check(actor.TS1SchedulerDelay()==4&&frame->Args[0]==8&&actor.visits==1,"dormant object skips the complete Tick while its manager delay ages");
+    VMSetBalloonHeadline headline;VMSetBalloonHeadlineOperand balloon;balloon.Duration=3;balloon.Index=1;
+    check(headline.Execute(frame.get(),&balloon)==VMPrimitiveExitCode::GOTO_TRUE&&
+        actor.TS1SchedulerDelay()==-2&&frame->Args[0]==4&&actor.Headline->Duration==3,"OP41 wakes suspended Sleep and retains its residual rather than its original duration");
+    tick();check(frame->Args[0]==3&&actor.Headline->Duration==2&&actor.TS1SchedulerDelay()==-2,"finite headline keeps ordinary Sleep and lifetime updates running together");
+    tick();check(frame->Args[0]==2&&actor.Headline->Duration==1,"headline duration is unchanged");
+    tick();check(frame->Args[0]==1&&!actor.Headline&&actor.TS1SchedulerDelay()==-2,"expiry happens after this visit's Sleep, without an early rearm");
+    tick();check(frame->Args[0]==1&&actor.TS1SchedulerDelay()==0,"first visit after expiry rearms even a one-tick residual");
+    tick();check(frame->Args[0]==0&&actor.TS1SchedulerDelay()==-1&&actor.Thread->Stack.empty()&&
+        actor.Thread->TempRegisters[0]==42&&context.Clock->Ticks==start+9&&actor.visits==6,"headline wake preserves total Sleep completion time and dormant work reduction");
+
+    // The exact OD25 producer/decay/rearm ordering observed on DVD sinks.
+    frame->InstructionPointer=0;frame->Args={20,99};actor.Thread->Stack={frame};actor.TS1SchedulerState=0x90005;
+    VMStackFrame access;access.Thread=actor.Thread.get();access.Caller=&actor;
+    check(VMMemory::SetVariable(&access,VMVariableScope::MyObject,int16_t(VMStackObjectVariable::LockoutCount),1)&&
+        frame->Args[0]==5&&actor.TS1SchedulerState==0x9fffe,"script lockout wake copies remaining Sleep before the write");
+    tick();check(frame->Args[0]==4&&actor.GetValue(VMStackObjectVariable::LockoutCount)==0&&
+        actor.TS1SchedulerState==0x9fffe,"last lockout visit decrements Sleep before OD25 reaches zero");
+    tick();check(frame->Args[0]==4&&actor.TS1SchedulerState==0x90003,"next visit rearms the preserved residual after lockout expires");
+    const auto visits=actor.visits;for(int i=0;i<3;++i)tick();
+    check(actor.visits==visits&&frame->Args[0]==4&&actor.TS1SchedulerDelay()==0,"rearmed lockout residual consumes only manager visits");
+    tick();check(frame->Args[0]==0&&actor.TS1SchedulerState==0x9ffff,"lockout wake and rearm retain exact completion boundary and high flags");
+
+    VMSleep sleep;VMSleepOperand operand;
+    frame->InstructionPointer=0;actor.Thread->Stack={frame};
+    for(int16_t count:{int16_t(-1),int16_t(1),int16_t(10)}) {
+        frame->Args={7};actor.TS1SchedulerState=0x9fffe;actor.SetValue(VMStackObjectVariable::LockoutCount,count);
+        check(sleep.Execute(frame.get(),&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&frame->Args[0]==6&&
+            actor.TS1SchedulerState==0x9fffe,"every nonzero signed OD25 prevents rearm");
+    }
+    actor.SetValue(VMStackObjectVariable::LockoutCount,0);
+    for(int duration:{-1,2}) {
+        balloon.Duration=int16_t(duration);headline.Execute(frame.get(),&balloon);frame->Args={7};
+        check(sleep.Execute(frame.get(),&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&frame->Args[0]==6&&
+            actor.TS1SchedulerDelay()==-2,"positive and indefinite headlines both prevent rearm");
+    }
+    actor.Headline->Duration=0;frame->Args={7};
+    check(sleep.Execute(frame.get(),&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&frame->Args[0]==7&&
+        actor.TS1SchedulerDelay()==6,"existing zero-duration headline permits rearm without requiring renderer removal");
+    balloon.Duration=0;const auto disabled=0x800a3u;actor.TS1SchedulerState=disabled;
+    headline.Execute(frame.get(),&balloon);
+    check(!actor.Headline&&actor.TS1SchedulerState==disabled,"clearing a headline does not wake or enable a disabled object");
+    balloon.Duration=2;frame->Args={200};headline.Execute(frame.get(),&balloon);
+    check(actor.TS1SchedulerState==0x8fffe&&frame->Args[0]==163&&!actor.TS1AdmitSchedulerTick(),"headline activation preserves disabled manager flags while copying Sleep residual");
+    actor.Headline.reset();actor.HeadlineRenderer.reset();
+    object.OBJ->ObjectType=OBJDType::Person;frame->Args={7};actor.TS1SchedulerState=0x9fffe;
+    check(sleep.Execute(frame.get(),&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&frame->Args[0]==6&&
+        actor.TS1SchedulerState==0x9fffe,"source Person definition always uses per-call Sleep");
+    object.OBJ->ObjectType=OBJDType::Normal;
+    VMThread temporary(&context,&actor,16);VMStackFrame checkFrame;checkFrame.Thread=&temporary;checkFrame.Caller=&actor;checkFrame.Args={7};
+    temporary.IsCheck=true;
+    check(sleep.Execute(&checkFrame,&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&checkFrame.Args[0]==6&&
+        actor.TS1SchedulerState==0x9fffe,"temporary check machine cannot suspend its owner's ordinary stack");
+    // OP41 inside a real synchronous call must wake the parked ordinary Sleep,
+    // not the callback's temporary argument at the top of the stack.
+    VMRoutine callback;auto& show=callback.Instructions.emplace_back();show.Opcode=41;show.TruePointer=254;show.FalsePointer=255;
+    auto showOperand=std::make_unique<VMSetBalloonHeadlineOperand>();showOperand->Duration=2;showOperand->Index=1;show.Operand=std::move(showOperand);
+    auto callbackFrame=std::make_shared<VMStackFrame>();callbackFrame->Caller=&actor;callbackFrame->Callee=&actor;callbackFrame->Routine=&callback;
+    actor.Thread->Stack={frame};frame->Args={200,99};actor.TS1SchedulerState=0x90015;
+    check(actor.Thread->RunTS1SynchronousCall(callbackFrame)&&actor.Thread->Stack.back()==frame&&
+        frame->Args==std::vector<int16_t>({21,99})&&actor.TS1SchedulerState==0x9fffe&&actor.Headline->Duration==2,
+        "headline synchronous activation uses the same first-sentinel wake boundary as script lockout access");
+    actor.Headline.reset();actor.HeadlineRenderer.reset();
+    VMRoutine immediateSleep;auto& immediate=immediateSleep.Instructions.emplace_back();
+    immediate.Opcode=0;immediate.TruePointer=254;immediate.FalsePointer=255;immediate.Operand=std::make_unique<VMSleepOperand>();
+    auto immediateFrame=std::make_shared<VMStackFrame>();immediateFrame->Caller=&actor;immediateFrame->Callee=&actor;
+    immediateFrame->Routine=&immediateSleep;immediateFrame->Args={7};
+    actor.TS1SchedulerState=0x90015;frame->Args={200,99};bool rejected=false;
+    try{actor.Thread->RunTS1SynchronousCall(immediateFrame);}catch(const std::runtime_error&){rejected=true;}
+    check(rejected&&actor.Thread->Stack==std::vector<std::shared_ptr<VMStackFrame>>({frame})&&
+        frame->Args[0]==200&&immediateFrame->Args[0]==6&&actor.TS1SchedulerState==0x90015,
+        "temporary synchronous Sleep still rejects suspension without rearming the parked ordinary machine");
+    actor.Headline.reset();actor.HeadlineRenderer.reset();vm.TS1=false;frame->Args={7};actor.TS1SchedulerState=0x90015;
+    headline.Execute(frame.get(),&balloon);
+    check(actor.TS1SchedulerState==0x90015&&frame->Args[0]==7,"non-TS1 OP41 retains its original scheduling policy");
+    actor.Headline.reset();actor.HeadlineRenderer.reset();vm.TS1=true;vm.Headline=nullptr;vm.Entities.clear();object.OBJ->ObjectType=originalType;
+}
 static void restrictedOwnerContracts(VM& vm,VMContext& context,FSO::Content::GameObject& object){
     vm.TS1=true;vm.Entities.clear();
     CountedObject independent(&object);independent.ObjectID=2;independent.Thread=std::make_unique<VMThread>(&context,&independent,16);
@@ -91,6 +252,43 @@ static void restrictedOwnerContracts(VM& vm,VMContext& context,FSO::Content::Gam
     check(context.Clock->Ticks==232561&&pending->Dead&&!vm.HasTS1PendingRemovals(),"first ordinary source sweep failed to resume time or drain deferred removal");
     vm.Entities.clear();
 }
+
+static void liveSlotSweep(FSO::Content::GameObject& object) {
+    VMContext context(nullptr);
+    VM vm(&context,nullptr);
+    vm.GlobalState.resize(64,0);
+    context.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&context));
+    context.Architecture()->Rooms[0].Map.assign(64,0);
+    context.RoomInfo.resize(1);
+    context.RebuildEnvironmentGeometry();
+    CountedObject first(&object), creator(&object), victim(&object), tail(&object);
+    CountedObject earlier(&object), sameSlot(&object), later(&object), laterTail(&object), appended(&object);
+    CountedObject temporary(&object);
+    for (auto* entity : {&first,&creator,&victim,&tail}) vm.AddEntity(entity);
+    vm.RemoveEntity(&tail);
+    creator.OnVisit = [&] {
+        auto sandbox = vm.Sandbox();
+        vm.PendingIDsByGUID[object.OBJ->GUID] = 20;
+        vm.AddEntity(&temporary);
+        vm.SandboxRestore(std::move(sandbox));
+        vm.RemoveEntity(&first);
+        vm.RemoveEntity(&creator);
+        vm.RemoveEntity(&victim);
+        for (auto* entity : {&earlier,&sameSlot,&later,&laterTail,&appended}) vm.AddEntity(entity);
+    };
+    vm.InternalTick();
+    check(first.visits==1 && creator.visits==1 && victim.visits==0 && temporary.visits==0,
+          "sweep skips the removed future actor and all sandbox actors");
+    check(earlier.ObjectID==1 && sameSlot.ObjectID==2 && earlier.visits==0 && sameSlot.visits==0,
+          "a replacement in a visited slot waits for the next sweep");
+    check(later.ObjectID==3 && laterTail.ObjectID==4 && later.visits==1 && laterTail.visits==1,
+          "future replacements are visited up to the retained tail extent");
+    check(appended.ObjectID==5 && appended.visits==0,
+          "growth beyond the starting extent waits for the next sweep");
+    vm.InternalTick();
+    check(earlier.visits==1 && sameSlot.visits==1 && later.visits==2 && laterTail.visits==2 && appended.visits==1,
+          "the next sweep visits every admitted slot exactly once");
+}
 int main(){try{
     VM::UseWorld(false);
     VMContext context(nullptr);VM vm(&context,nullptr);vm.GlobalState.resize(64,0);
@@ -130,6 +328,7 @@ int main(){try{
     for(int i=0;i<163;++i)check(!actor.TS1AdmitSchedulerTick()&&frame.Args[0]==200,"saved suspension does not decrement the original argument");
     check(actor.TS1SchedulerDelay()==0&&actor.TS1AdmitSchedulerTick(),"the visit after 163 skipped visits is admitted");
     check(sleep.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE&&frame.Args[0]==0&&actor.TS1SchedulerState==0x1ffff,"saved Sleep completes without waiting another 200 visits");
+    actor.ObjectData[int(Model::VMStackObjectVariable::LockoutCount)]=1;
     for(int value:{-32768,-29536,-1001,-1,0,1,2,32767}){
         actor.TS1SchedulerState=0x9fffe;frame.Args={int16_t(value)};frame.PrimitiveState=7;
         actor.Thread->Interrupt=true;
@@ -138,6 +337,7 @@ int main(){try{
         check(frame.Args[0]==(value<=0?0:value-1),"Sleep clamps negatives instead of guessing an unsigned duration");
         check(actor.TS1SchedulerState==0x9fffe&&frame.PrimitiveState==7&&actor.Thread->Interrupt,"per-call Sleep leaves manager, interpreter state and unrelated latch intact");
     }
+    actor.ObjectData[int(Model::VMStackObjectVariable::LockoutCount)]=0;
     for(int index:{-1,1}){operand.StackVarToDec=index;bool caught=false;try{sleep.Execute(&frame,&operand);}catch(const VMSimanticsException&){caught=true;}check(caught,"invalid Sleep parameter indices are rejected");}
     operand.StackVarToDec=1;frame.Args={23,200};actor.TS1SchedulerState=0x90000;
     check(sleep.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE&&frame.Args==std::vector<int16_t>({23,0})&&actor.TS1SchedulerState==0x9ffff,"exhausted Sleep clears its selected parameter and preserves flags");
@@ -153,6 +353,72 @@ int main(){try{
         check(targetFrame->Args==std::vector<int16_t>({int16_t(sleeping||idle?0:7),99}),"Notify targets argument zero only on Sleep or Idle");
         check(actor.TS1SchedulerState==(sleeping?0x80000u:0x800a3u)&&!actor.Thread->Interrupt,"Notify clears Sleep countdown without enabling a disabled actor or using a generic interrupt");
     }
+    using Scopes::VMVariableScope;
+    using Model::VMStackObjectVariable;
+    using FSO::SimAntics::Engine::Utils::VMMemory;
+    const auto lockout = int16_t(VMStackObjectVariable::LockoutCount);
+    CountedObject requester(&object);
+    requester.Thread = std::make_unique<VMThread>(&context, &requester, 16);
+    VMStackFrame access;
+    access.Thread = requester.Thread.get();
+    access.Caller = &requester;
+    access.StackObject = &actor;
+
+    for (int opcode : {0, 0x8000, 2}) {
+        routine.Instructions[0].Opcode = uint16_t(opcode);
+        for (int16_t delay : {int16_t(-1), int16_t(0), int16_t(163)}) {
+            targetFrame->Args = {7, 99};
+            actor.TS1SchedulerState = 0x80000 | uint16_t(delay);
+            actor.SetValue(VMStackObjectVariable::LockoutCount, 10);
+            check(actor.GetValue(VMStackObjectVariable::LockoutCount) == 10 &&
+                  actor.TS1SchedulerDelay() == delay, "internal lockout accesses must not wake the target");
+            check(VMMemory::GetVariable(&access, VMVariableScope::StackObject, lockout) == 10,
+                  "script lockout read must return the current count");
+            const bool copy = (opcode & 0x7fff) == 0 && delay >= 0;
+            check(targetFrame->Args == std::vector<int16_t>({copy ? delay : int16_t(7), 99}),
+                  "lockout wake did not preserve the interrupted Sleep duration");
+            check(actor.TS1SchedulerState == 0x8fffe && !actor.TS1AdmitSchedulerTick(),
+                  "script lockout read must preserve disabled manager flags");
+        }
+    }
+    frame.StackObject = nullptr;
+    actor.TS1SchedulerState = 0x900a3;
+    routine.Instructions[0].Opcode = 0;
+    targetFrame->Args = {200, 99};
+    check(VMMemory::SetVariable(&frame, VMVariableScope::MyObject, lockout, 5) &&
+          targetFrame->Args[0] == 163 && actor.TS1SchedulerState == 0x9fffe &&
+          actor.GetValue(VMStackObjectVariable::LockoutCount) == 5,
+          "self lockout write must wake Sleep and retain the written count");
+    check(VMMemory::SetVariable(&access, VMVariableScope::StackObject, lockout, 3) &&
+          targetFrame->Args[0] == 163 && actor.GetValue(VMStackObjectVariable::LockoutCount) == 3,
+          "repeated lockout wake must not replace the live Sleep argument");
+    VMRoutine callback;
+    auto& instruction = callback.Instructions.emplace_back();
+    instruction.Opcode = 2;
+    instruction.TruePointer = 254;
+    instruction.FalsePointer = 255;
+    auto expression = std::make_unique<VMExpressionOperand>();
+    expression->Operator = VMExpressionOperator::Assign;
+    expression->LhsOwner = VMVariableScope::MyObject;
+    expression->LhsData = lockout;
+    expression->RhsOwner = VMVariableScope::Literal;
+    expression->RhsData = 3;
+    instruction.Operand = std::move(expression);
+    auto callbackFrame = std::make_shared<VMStackFrame>();
+    callbackFrame->Caller = &actor;
+    callbackFrame->Callee = &actor;
+    callbackFrame->Routine = &callback;
+    actor.TS1SchedulerState = 0x90015;
+    targetFrame->Args = {200, 99};
+    check(actor.Thread->RunTS1SynchronousCall(callbackFrame) &&
+          actor.Thread->Stack.back() == targetFrame && targetFrame->Args[0] == 21 &&
+          actor.TS1SchedulerState == 0x9fffe,
+          "synchronous callback must wake the saved Sleep below its own frame");
+    actor.TS1SchedulerState = 0x900a3;
+    vm.TS1 = false;
+    check(VMMemory::GetVariable(&access, VMVariableScope::StackObject, lockout) == 3 &&
+          actor.TS1SchedulerState == 0x900a3, "non-TS1 lockout access must leave its scheduling alone");
+    vm.TS1 = true;
     actor.TS1SchedulerState=0x800a3;actor.Reset(&context);
     check(actor.TS1SchedulerState==0x8ffff,"deliberate Reset clears the delay without enabling a dormant actor");
     // Exercise the production whole-entity dispatch seam, not just its helper.
@@ -163,6 +429,8 @@ int main(){try{
     actor.TS1SchedulerState=0x10001;vm.InternalTick();check(actor.visits==0&&actor.TS1SchedulerDelay()==0,"delay one skips the whole visit even after decrementing to zero");
     vm.InternalTick();check(actor.visits==1,"the next ordinary dispatch invokes the virtual Tick");
     actor.TS1SchedulerState=0x80001;vm.TS1=false;vm.InternalTick();check(actor.visits==2&&actor.TS1SchedulerState==0x80001,"non-TS1 dispatch retains its existing policy");
-    vm.Entities.clear();restrictedOwnerContracts(vm,context,object);
+    vm.Entities.clear();restrictedOwnerContracts(vm,context,object);rearmHeadlineContracts(vm,context,object);
+    countdownSoundContracts(vm,context,object);
+    liveSlotSweep(object);
     printf("original scheduler checks=%d failures=0\n",checks);return 0;
 }catch(const std::exception& e){fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

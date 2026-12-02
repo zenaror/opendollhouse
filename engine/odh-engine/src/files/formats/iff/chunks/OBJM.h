@@ -254,6 +254,10 @@ private:
         std::vector<uint8_t> Data;
     };
     std::vector<CompressedData> CompressedObjectInstances;
+public:
+    // Stock public-editor actors retired before construction. The next save
+    // needs their former GUIDs, even if a new object reuses the same ID.
+    std::map<int32_t, uint32_t> ClassicAbsentPublicActors;
     void ReadHeuristic(const std::vector<uint8_t>& body);
 };
 

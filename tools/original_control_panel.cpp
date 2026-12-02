@@ -262,12 +262,11 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
     // Opaque backing under the transparent edge of UniversalBack. It ends
     // at authored x220, adjoining PanelBack at its original pixel size. Draw it first
     // so it cannot cover UniversalBack's teal curve and button surrounds.
-    if(const auto* backing=art_.find("cpanel\\backgrounds\\backpatch.bmp"))
-        backdrop(*backing,{static_cast<int>(std::lround(168*l.scale)),l.base.y,
-            static_cast<int>(std::lround(52*l.scale)),l.base.height});
-    // PanelBack's authored rounded corner must cover the backing overlap.
-    // Reversing these layers exposes BackPatch's straight right edge as a tip.
     if(state.details_visible){
+        if(const auto* backing=art_.find("cpanel\\backgrounds\\backpatch.bmp"))
+            backdrop(*backing,{static_cast<int>(std::lround(168*l.scale)),l.base.y,
+                static_cast<int>(std::lround(52*l.scale)),l.base.height});
+        // Let the panel's rounded corner cover the join to the left controls.
         const auto& panel_back=at("cpanel\\backgrounds\\panelback.bmp");
         backdrop(panel_back,l.panel_background);
         // Extend the backing's last column on wider windows.
@@ -282,7 +281,9 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
     if(universal)backdrop(*universal,l.left_patch);
     // UniversalBack supplies the base, not LivePatch's white curve and grey
     // connector. The authored live overlay starts seven pixels to its right.
-    if(mode==OriginalPanelMode::live||mode==OriginalPanelMode::options)patch("cpanel\\backgrounds\\livepatch.bmp",153,7);
+    if(mode==OriginalPanelMode::live||mode==OriginalPanelMode::options){
+        if(state.details_visible || !universal)patch("cpanel\\backgrounds\\livepatch.bmp",153,7);
+    }
     else if(!universal&&mode==OriginalPanelMode::buy)patch("cpanel\\backgrounds\\buypatch.bmp",148);
     else if(!universal)patch("cpanel\\backgrounds\\buildpatch.bmp",132);
     const auto visual=[&](const std::string& key,const BuyUiRect& box,unsigned base){

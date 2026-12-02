@@ -88,6 +88,7 @@ private:
     uint8_t GetCutEdges(int x, int y) const;
     FSO::Content::Wall* GetPattern(uint16_t id);
     FSO::Content::WallStyle* GetStyle(uint16_t id);
+    void DrawLoweredOpening(uint16_t styleID, int side, WorldState& world);
     Utils::_2DSprite* GetWallSprite(FSO::Content::Wall* pattern, FSO::Content::WallStyle* style, int rotation, bool down, WorldState& world);
     Utils::_2DSprite* GetFloorSprite(FSO::Content::Floor* pattern, int rotation, WorldState& world, uint8_t cut);
     static JunctionFlags RotateJunction(WorldRotation rot, JunctionFlags input);

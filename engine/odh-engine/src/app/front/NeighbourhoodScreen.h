@@ -63,6 +63,7 @@ public:
         _HasMap = false;
 #ifndef __3DS__
         _Original.reset();
+        _DesktopMapCanvas = Canvas();
 #endif
     }
     int SelectedHouse() const;
@@ -86,6 +87,8 @@ private:
 #ifndef __3DS__
     struct DesktopPresentation;
     std::shared_ptr<DesktopPresentation> _Original;
+    Canvas _DesktopMapCanvas;
+    int _DesktopMapX = 0, _DesktopMapY = 0;
     void PrepareDesktopPresentation();
     void FrameDesktop(const AppInput&,Canvas&,double dtMs=0);
 #endif

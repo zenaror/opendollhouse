@@ -76,6 +76,37 @@ int main(){
   verify(run(kind,edge,nextTick,recursive,false,true,state),"TS1 state"+std::to_string(state)+" kind"+std::to_string(int(kind))+" edge"+std::to_string(edge)+(nextTick?" next-tick":" immediate")+(recursive?" recursive":" direct")+" preserves result/yield and pending queue");
  }
  vm.TS1=true;
+ {
+  VMThread thread(&context,nullptr,8);
+  VMRoutine caller, idle, check, interaction;
+  for (auto* routine : {&caller,&idle,&check,&interaction}) routine->Instructions.resize(1);
+  caller.Locals=1;
+  check.Locals=1;
+  interaction.Arguments=1;
+  interaction.Locals=3;
+  auto add=[&](VMRoutine& routine) {
+      auto frame=std::make_shared<VMStackFrame>();
+      frame->Routine=&routine;
+      thread.Push(frame);
+      return frame;
+  };
+  auto mainFrame=add(caller);
+  mainFrame->Locals[0]=17;
+  add(caller);
+  add(caller);
+  add(idle);
+  // Checks sit above a sentinel. Their stack-object word lies in the padding
+  // of the narrower next frame and becomes a local of a later scripted call.
+  thread.Stack.push_back(std::make_shared<VMStackFrame>());
+  add(check)->StackObjectRawID=296;
+  thread.DropFrames(4);
+  add(check)->Locals[0]=19;
+  thread.DropFrames(4);
+  const auto action=add(interaction);
+  verify(action->Locals==std::vector<int16_t>({0,296,1}) && mainFrame->Locals[0]==17,
+      "TS1 reuses declared stack words through a sentinel and a padded intermediate call");
+  verify(action->Locals.size()==3 && action->Args.empty(),"TS1 scratch preserves declared local and native argument bank sizes");
+ }
  {VMThread thread(&context,nullptr,16);VMRoutine routine;routine.Instructions.resize(1);auto frame=std::make_shared<VMStackFrame>();frame->Routine=&routine;frame->Thread=&thread;thread.Stack={frame};thread.MoveToInstruction(frame.get(),254,true);verify(thread.Stack.empty()&&!thread.ContinueExecution,"root return stops after empty stack");}
  {VMThread thread(&context,nullptr,16);VMRoutine routine;routine.Instructions.resize(2);auto frame=std::make_shared<VMStackFrame>();frame->Routine=&routine;frame->Thread=&thread;thread.Stack={frame};thread.MoveToInstruction(frame.get(),1,false);verify(frame->InstructionPointer==1&&!thread.ContinueExecution,"next tick default branch yields");thread.ThreadBreak=VMThreadBreakMode::Pause;thread.MoveToInstruction(frame.get(),1,true);verify(!thread.ContinueExecution,"debug pause remains paused");}
  std::cout<<cases<<" cases; "<<failures<<" failures\n";return failures?3:0;

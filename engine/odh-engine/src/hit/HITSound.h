@@ -25,8 +25,33 @@ enum class HITVolumeGroup
     AMBIENCE = 3
 };
 
+struct TS1SoundPosition {
+    int X = 0, Y = 0;
+    int Width = 0, Height = 0;
+    int Zoom = 3;
+    bool DifferentFloor = false;
+
+    bool SameProjection(const TS1SoundPosition& other) const {
+        return X == other.X && Y == other.Y && Width == other.Width && Height == other.Height &&
+               Zoom == other.Zoom;
+    }
+};
+
 class HITSound : public std::enable_shared_from_this<HITSound>
 {
+    struct Owner {
+        int Id;
+        TS1SoundPosition Position;
+    };
+    std::vector<Owner> Owners;
+    const FSO::Files::HIT::Track* PositionTrack = nullptr;
+    bool SourceControlsDirty = false;
+    bool TS1SourceActive = false;
+
+protected:
+    void UpdateTS1SourceControls();
+    bool HasTS1SourcePosition() const { return TS1SourceActive; }
+
 public:
     bool VolumeSet = false;
     float Volume = 1;
@@ -48,8 +73,6 @@ public:
     HITVM* VM = nullptr;
 
     bool EverHadOwners = false; //if we never had owners, don't kill the thread. (ui sounds)
-    std::vector<int> Owners;
-
     bool Dead = false;
 
     std::string Name; // TS1(sims): the event that started this sound (logs, VMSoundEntry matching)
@@ -83,21 +106,28 @@ public:
     void AddOwner(int id)
     {
         EverHadOwners = true;
-        Owners.push_back(id);
+        Owners.push_back({id, {}});
     }
 
     float GetVolFactor();
 
     void RemoveOwner(int id)
     {
-        auto it = std::find(Owners.begin(), Owners.end(), id);
-        if (it != Owners.end()) Owners.erase(it); // List.Remove: first occurrence
+        auto it = std::find_if(Owners.begin(), Owners.end(), [id](const Owner& owner) { return owner.Id == id; });
+        if (it != Owners.end()) {
+            Owners.erase(it);
+            SourceControlsDirty = true;
+        }
     }
 
     bool AlreadyOwns(int id) const
     {
-        return std::find(Owners.begin(), Owners.end(), id) != Owners.end();
+        return std::any_of(Owners.begin(), Owners.end(), [id](const Owner& owner) { return owner.Id == id; });
     }
+
+    bool HasOwners() const { return !Owners.empty(); }
+    void ClearOwners() { Owners.clear(); SourceControlsDirty = true; }
+    void SetTS1SoundPosition(int id, const TS1SoundPosition& position);
 
     virtual void Pause() = 0;
 

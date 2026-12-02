@@ -165,9 +165,6 @@ public:
     int16_t GetHouseOfNeighbor(Neighbour* neigh);
     /// Zoning of a lot: 0 residential, 1 community (LotZoning.iff / MasterLotZoning.iff). Unknown lots: 0.
     int16_t GetZoning(int16_t houseNumber);
-    /// "Set to Next: Closest House" — next house number after `current` in order of increasing distance
-    /// from `fromHouse` on the neighbourhood map (LotLocations.iff). -1 when the list is exhausted.
-    int16_t SetToNextClosestHouse(int16_t fromHouse, int16_t current);
     /// Character iff path for a neighbour (UserData/Characters/<Name>.iff), "" if absent.
     std::string FindCharacterFile(const std::string& neighbourName);
     /// Registers every neighbour's character iff (User*.iff) with WorldObjects so their GUIDs create avatars.
@@ -202,7 +199,6 @@ public:
     int GetMagicoinsForFamily(const FAMI& family);
     // In authored FAMI order; one first type-7 coin stack per distinct neighbour.
     std::vector<std::pair<int16_t, size_t>> FamilyMagiCoinStacks(const FAMI& family);
-    std::unordered_map<int16_t, std::pair<int32_t, int32_t>> LotPositions; // house -> neighbourhood screen position
     /// TS1(sims): every map of LotLocations.iff by STR# id (1 original neighbourhood, 2 Hot Date downtown,
     /// 3 Vacation island, 4 Unleashed Old Town (incl. the home lots' positions on that map), 5 Studio Town,
     /// 7 Magic Town; 6 = "Filter Bar Settings", not a map). Each entry: (house, x, y) in neighbourhood screen pixels.

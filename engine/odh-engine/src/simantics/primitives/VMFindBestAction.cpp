@@ -144,7 +144,8 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
     auto& interactionCurve = child ? global->InteractionScoreChild : global->InteractionScore;
     if (interactionCurve.size() < 9) return VMPrimitiveExitCode::GOTO_FALSE; // no Global.iff curves
 
-    auto isStray = caller->IsPet() && context->VM()->TS1 && caller->GetPersonData(VMPersonDataVariable::GreetStatus) == 0 && caller->GetPersonData(VMPersonDataVariable::PersonType) == 1;
+    const bool stray = caller->IsPet() && personType == 1 &&
+        caller->GetPersonData(VMPersonDataVariable::GreetStatus) == 0;
 
     // === HAPPY CALCULATION ===
 
@@ -191,14 +192,14 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
         // has it as a TODO. Without it Sims re-choose the interaction they just finished or failed.
         if (obj->GetValue(VMStackObjectVariable::LockoutCount) > 0) continue;
 
-        if (isStray) {
-            if (gobj != nullptr) continue;
-            //determine if the object is indoors
-            auto roomID = context->VM()->Context->GetObjectRoom(obj);
-            roomID = (uint16_t)std::max(0, std::min((int)context->VM()->Context->RoomInfo.size() - 1, (int)roomID));
-            auto& room = context->VM()->Context->RoomInfo[roomID];
-            auto outside = room.Room.IsOutside;
-            if (!outside) continue;
+        if (stray) {
+            // Keep the room restriction for an uninvited pet. Within that
+            // area, the authored permissions and checks also apply to props.
+            auto* vmContext = context->VM()->Context;
+            const auto& rooms = vmContext->RoomInfo;
+            if (!vmContext->Architecture() || rooms.empty()) continue;
+            const auto targetRoom = std::min<size_t>(vmContext->GetObjectRoom(obj), rooms.size()-1);
+            if (!rooms[targetRoom].Room.IsOutside) continue;
         }
         auto pos2 = obj->Position();
         auto distance = (float)std::sqrt(std::pow(pos1.x - pos2.x, 2) + std::pow(pos1.y - pos2.y, 2) + std::pow((pos1.Level - pos2.Level) * 320, 2.0)) / 16.0f;

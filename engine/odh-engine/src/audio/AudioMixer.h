@@ -33,7 +33,8 @@ public:
     int Play(SoundBufferPtr buf, float volume, float pan, bool loop, int group, float pitch = 1.0f,
              GainCurve curve = GainCurve::Linear);
     /// Plays a stream (decoded in chunks while mixing). Takes ownership.
-    int PlayStream(std::unique_ptr<AudioStream> stream, float volume, float pan, bool loop, int group);
+    int PlayStream(std::unique_ptr<AudioStream> stream, float volume, float pan, bool loop, int group,
+                   GainCurve curve = GainCurve::Linear);
 
     void Stop(int voice);            // fades out over ~2 ms (no click) and frees the voice
     void FadeHitMusicSlow(int voice); // retail HIT FadeAndKillTrackSlow envelope

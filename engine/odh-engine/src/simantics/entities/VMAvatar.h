@@ -25,6 +25,7 @@ namespace FSO { namespace HIT { class HITThread; } }
 namespace FSO { namespace SimAntics {
 namespace Entities { class VMTS1MotiveDecay; }
 namespace Engine { class VMStackFrame; }
+namespace Primitives { class VMAnimateSim; }
 
 enum class VMAvatarType : uint8_t { Adult, Child, Cat, Dog };
 
@@ -106,7 +107,7 @@ public:
         Engine::Routing::TS1MotionKind kind,
         const std::vector<Engine::Routing::TS1MotionPoint>& path);
     bool OwnsTS1MotionRequest(const Engine::VMStackFrame* owner) const;
-    int PollTS1MotionRequest(uint64_t token);
+    int PollTS1MotionRequest(uint64_t token, VMPlacementResult* rejectedPlacement = nullptr);
     bool StopTS1MotionRequest(uint64_t token);
     void DetachTS1MotionRequest(uint64_t token);
     void UpdateTS1ModelMotion();
@@ -204,7 +205,9 @@ public:
     void UpdateTS1BackgroundAnimation();
     void UpdateTS1CarryAnimation();
     void DispatchTS1AnimationEvents(Model::VMAnimationState* state,
-        int32_t previousTime, int32_t eventTime, bool allowSound);
+        int32_t previousTime, int32_t eventTime, bool allowSound,
+        std::vector<int32_t>* classicPoseEvents = nullptr);
+    void QueueClassicTS1PoseEvents();
     bool PrepareTS1AnimationBindings(Model::VMAnimationState& state);
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp, bool allowSound, Model::VMAnimationState* eventOwner);
     void UserLeaveLot();
@@ -250,7 +253,9 @@ private:
     bool TS1FreshPersonTick = false; // synchronous Tick(0) argument; never model clock/persistent state
     void UpdateHeadSeek();
     void ApplyHeadSeek(float fraction);
+    void ApplyTS1LegacyTerminalPose(float totalWeight);
     friend class FSO::SimAntics::Engine::Utils::InteractionCheckpointCodec;
+    friend class Primitives::VMAnimateSim;
     std::string m_Message = "";
     std::array<Model::VMMotiveChange, 16> MotiveChanges;
     std::unique_ptr<Entities::VMTS1MotiveDecay> MotiveDecay;
@@ -270,6 +275,10 @@ private:
     void ApplyBodyDemographics(FSO::Files::Formats::IFF::Chunks::STR* data, bool ts1);
     FSO::Files::Formats::IFF::Chunks::STR* BodyStrings = nullptr;
     VMAvatarType AvatarType = VMAvatarType::Adult;
+
+    // Display the last frame after the classic-save adapter releases its
+    // completed opcode. This state does not own a running or saved action.
+    std::shared_ptr<Model::VMAnimationState> TS1LegacyTerminalPose;
 
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp);
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp, bool allowSound);

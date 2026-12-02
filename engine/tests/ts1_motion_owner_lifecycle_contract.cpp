@@ -3,6 +3,7 @@
 // before its parent can request another motion. No model tick or game assets.
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMPrimitiveRegistration.h"
+#include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/VM.h"
@@ -83,6 +84,25 @@ void parentAndCheckPreservation() {
     VMThread other(&f.Context,f.Actor.get(),4);other.DetachTS1FrameMotion(parent.get());
     check(f.Actor->TS1ModelMotion.Token==token,"a different thread cannot detach this avatar's owning frame");
 }
+void routeExitResetsPreference() {
+    using FSO::SimAntics::Model::VMStackObjectVariable;
+    constexpr auto preference = VMStackObjectVariable::RoutePrefference;
+    for (const auto result : {VMPrimitiveExitCode::RETURN_TRUE, VMPrimitiveExitCode::RETURN_FALSE}) {
+        Fixture f;
+        f.Actor->SetValue(preference, 1);
+        auto route = std::make_shared<VMRoutingFrame>();
+        route->Caller = f.Actor.get();
+        route->Thread = f.Actor->Thread.get();
+        f.Actor->Thread->Stack.push_back(route);
+        f.Actor->Thread->Pop(result);
+        check(f.Actor->GetValue(preference)==0,"a finished route restores ordinary stop and facing");
+    }
+    Fixture f;
+    f.Actor->SetValue(preference, 1);
+    f.Actor->Thread->Stack.push_back(f.frame());
+    f.Actor->Thread->Pop(VMPrimitiveExitCode::RETURN_TRUE);
+    check(f.Actor->GetValue(preference)==1,"an ordinary subroutine return preserves the route preference");
+}
 void destructiveUnwinds() {
     {
         Fixture f;auto owner=f.frame();owner->SpecialResult=VMSpecialResult::Interaction;f.start(owner);
@@ -105,7 +125,7 @@ void destructiveUnwinds() {
 }
 }
 int main() {
-    try { popAndImmediateReuse();parentAndCheckPreservation();destructiveUnwinds();
+    try { popAndImmediateReuse();parentAndCheckPreservation();routeExitResetsPreference();destructiveUnwinds();
         std::cout << checks << " model-owner lifecycle checks passed\n";return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n';return 1; }
 }

@@ -106,11 +106,15 @@ int main(){try{
  const std::array<Box,3> asymBefore{box(a),box(b),box(c)};const std::array<LotTilePos,3> asymPose{a.Position(),b.Position(),c.Position()};
  const std::array<Model::Routing::VMObstacle*,3> asymPointers{a.Footprint.get(),b.Footprint.get(),c.Footprint.get()};
  blockAt(LotTilePos(128,138,1));
+ a.SetValue(VMStackObjectVariable::PrimitiveResult,1);
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_FALSE,"real blocker of a child rejects coherent asymmetric translation");
  check(a.Position()==asymPose[0]&&b.Position()==asymPose[1]&&c.Position()==asymPose[2]&&box(a)==asymBefore[0]&&box(b)==asymBefore[1]&&box(c)==asymBefore[2],"blocked asymmetric translation returns positions and mask bounds unchanged");
  check(a.Footprint.get()==asymPointers[0]&&b.Footprint.get()==asymPointers[1]&&c.Footprint.get()==asymPointers[2],"blocked asymmetric translation restores original footprint objects");
- check(a.GetValue(VMStackObjectVariable::PrimitiveResultID)==blocker.ObjectID,"real blocker identity reaches normal Snap failure consumer");unblock();
+ check(a.GetValue(VMStackObjectVariable::PrimitiveResult)==0&&
+       a.GetValue(VMStackObjectVariable::PrimitiveResultID)==blocker.ObjectID,"ordinary collision reports the blocker without retaining a prior move-aside result");unblock();
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE,"coherent asymmetric translation succeeds after blocker removed");
+ check(a.GetValue(VMStackObjectVariable::PrimitiveResult)==0&&a.GetValue(VMStackObjectVariable::PrimitiveResultID)==blocker.ObjectID,
+       "successful TS1 snap clears the result while retaining the previous blocker");
  const auto asymDelta=a.Position()-asymPose[0];check(box(a)==shifted(asymBefore[0],asymDelta)&&box(b)==shifted(asymBefore[1],asymDelta)&&box(c)==shifted(asymBefore[2],asymDelta),"successful asymmetric translation preserves complete mask geometry");
  check(group.ChangePosition(LotTilePos(128,128,1),Direction::NORTH,&ctx).Status==VMPlacementError::Success,"restore authored NORTH orientation for pending-rotation regression");
  const std::array<Box,3> pendingFeet{box(a),box(b),box(c)};const std::array<LotTilePos,3> pendingPose{a.Position(),b.Position(),c.Position()};

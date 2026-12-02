@@ -17,6 +17,7 @@
 #include "files/formats/iff/IffFieldEncode.h"
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include "files/formats/iff/chunks/ODHI.h"
+#include "files/formats/iff/chunks/ODSE.h"
 #include "files/formats/iff/chunks/ODMP.h"
 #include "files/formats/iff/chunks/OBJT.h"
 #include "files/formats/iff/chunks/ARRY.h"
@@ -201,6 +202,10 @@ static void samePoseFootprint() {
     FSO::Content::GameObject object; object.OBJ=&definition; object.GUID=definition.GUID; object.Resource=&resource;
     VMAvatar actor(&object); Entities::VMMultitileGroup group;actor.MultitileGroup=&group;group.AddObject(&actor);
     vm.AddEntity(&actor);actor.Thread=std::make_unique<VMThread>(&ctx,&actor,16);
+    VMAvatar removedTail(&object);
+    vm.PendingIDsByGUID[definition.GUID]=9;
+    vm.AddEntity(&removedTail);
+    vm.RemoveEntity(&removedTail);
     const LotTilePos pose(64,64,1);actor.Position(pose);actor.Direction(Direction::NORTH);
     ctx.TS1CommitPhysicalPlacement(&actor,ctx.TS1PhysicalRequest(&actor,nullptr,-1));
     actor.SetPersonData(VMPersonDataVariable::FootprintExtension,8);actor.RefreshTS1Footprint();
@@ -229,8 +234,10 @@ static void samePoseFootprint() {
     if(!saver.BuildHouse(sourcePath.string(),bytes))throw std::runtime_error("synthetic lot save: "+saver.Error);
     IffRawFile saved;need(saved.Parse(bytes,&error),"decode saved IFF");
     auto rawObjm=saved.Find("ObjM",1);auto rawOdhi=saved.Find("ODHI",1);
-    need(rawObjm&&rawOdhi&&rawOdhi->Data[0]==VMTS1InteractionCheckpoint::CurrentVersion,
-         "bound save emitted ObjM and the current native checkpoint");
+    need(rawObjm&&rawOdhi&&rawOdhi->Data[0]==24,
+         "bound save without a directional request emitted ObjM and the compatible checkpoint");
+    auto rawExtent=saved.Find("ODSE",1);
+    need(rawExtent && rawExtent->Data.size()==10, "save emitted the optional trailing-slot extent");
     st::Reader savedTypesInput(saved.Find("objt",0)->Data);OBJT savedTypes;savedTypes.Read(nullptr,savedTypesInput);
     auto objm=new OBJM();objm->ChunkID=1;objm->ChunkProcessed=true;st::Reader objmInput(rawObjm->Data);objm->Read(nullptr,objmInput);
     need(objm->Prepare([&](uint16_t id){OBJMResource result;for(auto& t:savedTypes.Entries)if(t.TypeID==id){result.OBJT=&t;result.OBJD=&definition;}return result;}),"decode actual saved classic object");
@@ -239,6 +246,8 @@ static void samePoseFootprint() {
         stored.Footprint.MinX==61&&stored.Footprint.MinY==61&&stored.Footprint.MaxX==67&&stored.Footprint.MaxY==67,
         "classic store publishes shrunk rectangle at unchanged pose and preserves unknown data");
     IffFile house;house.AddChunk(objm);
+    auto extent=new ODSE();extent->ChunkID=1;extent->ChunkProcessed=true;
+    st::Reader extentInput(rawExtent->Data,st::Endian::Big);extent->Read(&house,extentInput);house.AddChunk(extent);
     // Restore the complete saved architecture root channel rather than asking
     // native continuation to infer source tile roots from physical pointers.
     for(uint16_t id:{uint16_t(3),uint16_t(103)})if(auto* raw=saved.Find("Arry",id)){
@@ -251,7 +260,22 @@ static void samePoseFootprint() {
     reopenedCtx.RebuildEnvironmentGeometry();
     VMAvatar loaded(&object);Entities::VMMultitileGroup loadedGroup;loaded.MultitileGroup=&loadedGroup;loadedGroup.AddObject(&loaded);reopened.AddEntity(&loaded);
     loaded.Thread=std::make_unique<VMThread>(&reopenedCtx,&loaded,16);loaded.Position(pose);loaded.Direction(Direction::NORTH);loaded.RestoreTS1Footprint(61,53,67,67);
+    const auto signature=extent->ObjmSignature;
+    extent->ObjmSignature^=1;
     VMTS1InteractionCheckpoint::Restore(reopened,house);
+    auto legacyRegistry=reopened.Sandbox();
+    need(legacyRegistry->TS1ObjectTableExtent==loaded.ObjectID,"stale extent cannot expand a rewritten graph");
+    reopened.SandboxRestore(std::move(legacyRegistry));
+    extent->ObjmSignature=signature;
+    extent->Extent=0;
+    const auto beforeReject=loaded.Thread.get();
+    rejects([&]{VMTS1InteractionCheckpoint::Restore(reopened,house);},"matching invalid extent accepted");
+    need(loaded.Thread.get()==beforeReject,"invalid extent partially published the VM");
+    extent->Extent=9;
+    VMTS1InteractionCheckpoint::Restore(reopened,house);
+    auto registry=reopened.Sandbox();
+    need(registry->TS1ObjectTableExtent==9,"native save restored the trailing-slot extent");
+    reopened.SandboxRestore(std::move(registry));
     need(loaded.Position()==pose&&loaded.Direction()==Direction::NORTH&&loaded.GetPersonData(VMPersonDataVariable::FootprintExtension)==0&&
          loaded.Footprint&&loaded.Footprint->x1==61&&loaded.Footprint->y1==61&&loaded.Footprint->x2==67&&loaded.Footprint->y2==67,
          "bound native restore reinstates exact saved cache without movement");

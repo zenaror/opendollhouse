@@ -12,6 +12,7 @@
 #include "core/io.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMTS1Travel.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -176,21 +177,11 @@ VMPrimitiveExitCode VMTS1InventoryOperations::Execute(VMStackFrame* context, VMP
         }
         case VMTS1InventoryMode::Temp0NeighborAsAutofollow:
         case VMTS1InventoryMode::Temp0NeighborAsFollowHome: {
-            // FIX(sims): FreeSO looked the existing entry up with GUID 0/1 but adds it as GUID 10/11 ("sim data"
-            // slots read back by Generic Sims Call 19/20), and replaced it with `count` instead of temp 0. Here the
-            // same slot is found and replaced with the neighbour id in temp 0.
-            uint32_t slot = (operand->Mode == VMTS1InventoryMode::Temp0NeighborAsAutofollow) ? 10u : 11u;
-            inventory = &neighbourhood->InitInventoryForNID(neighbour);
-            //if we have an existing item replace it
-            InventoryItem* aitem = nullptr;
-            for (auto& x : *inventory) if (x.GUID == slot && x.Type == 2) { aitem = &x; break; }
-
-            if (aitem == nullptr) {
-                InventoryItem n; n.Count = (uint16_t)context->Thread->TempRegisters[0]; n.GUID = slot; n.Type = 2;
-                inventory->push_back(n);
-            } else
-                aitem->Count = (uint16_t)context->Thread->TempRegisters[0];
-            return VMPrimitiveExitCode::GOTO_TRUE;
+            using Engine::Utils::VMTS1Travel;
+            const auto trip = operand->Mode == VMTS1InventoryMode::Temp0NeighborAsAutofollow
+                ? VMTS1Travel::CompanionTrip::Outward : VMTS1Travel::CompanionTrip::Home;
+            return VMTS1Travel::SetCompanion(neighbour, context->Thread->TempRegisters[0], trip)
+                ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE;
         }
         default:
             return VMPrimitiveExitCode::GOTO_TRUE;

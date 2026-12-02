@@ -242,7 +242,6 @@ std::vector<std::string> LotLocationFiles(const TS1NeighborhoodProvider& provide
 // (2: Hot Date downtown, 3: Vacation island, 4: Unleashed neighbourhood). Later tables add their lots.
 void TS1NeighborhoodProvider::LoadLotLocations()
 {
-    LotPositions.clear();
     LotMaps.clear();
     // A neighbourhood may predate an expansion. Preserve each user table,
     // supplementing missing tables from installed expansion metadata.
@@ -266,8 +265,6 @@ void TS1NeighborhoodProvider::LoadLotLocations()
             if (split.size() < 3 || split[0].empty()) continue;
             int16_t house = (int16_t)atoi(split[0].c_str());
             LotMaps[id].push_back(std::make_tuple(house, atoi(split[1].c_str()), atoi(split[2].c_str())));
-            if (LotPositions.find(house) != LotPositions.end()) continue;
-            LotPositions[house] = std::make_pair(atoi(split[1].c_str()), atoi(split[2].c_str()));
         }
     }
 }
@@ -564,28 +561,6 @@ int16_t TS1NeighborhoodProvider::GetZoning(int16_t houseNumber)
     // TS1(sims): FreeSO VMGenericTS1Call ReturnZoningTypeOfLotInTemp0 — lots missing from the zoning tables
     // (downtown, vacation, studio town) are community lots; Studio Town lots (81-89) answer 2.
     return (int16_t)((houseNumber >= 81 && houseNumber <= 89) ? 2 : 1);
-}
-
-int16_t TS1NeighborhoodProvider::SetToNextClosestHouse(int16_t fromHouse, int16_t current)
-{
-    auto from = LotPositions.find(fromHouse);
-    std::vector<std::pair<int64_t, int16_t>> order; // (squared distance, house)
-    for (auto& kv : LotPositions) {
-        if (kv.first == fromHouse) continue;
-        if (GetZoning(kv.first) != 0) continue; // only residential lots have neighbours living in them
-        int64_t d = 0;
-        if (from != LotPositions.end()) {
-            int64_t dx = kv.second.first - from->second.first, dy = kv.second.second - from->second.second;
-            d = dx * dx + dy * dy;
-        }
-        order.push_back(std::make_pair(d, kv.first));
-    }
-    std::sort(order.begin(), order.end());
-    if (current <= 0) return order.empty() ? (int16_t)-1 : order[0].second;
-    for (size_t i = 0; i < order.size(); i++) {
-        if (order[i].second == current) return (i + 1 < order.size()) ? order[i + 1].second : (int16_t)-1;
-    }
-    return -1;
 }
 
 std::string TS1NeighborhoodProvider::FindCharacterFile(const std::string& neighbourName)

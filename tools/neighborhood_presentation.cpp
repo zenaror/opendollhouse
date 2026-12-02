@@ -388,6 +388,7 @@ namespace {
 struct MapControl {size_t target;odh::UiBitmapRect box;const char* art;std::string caption;bool enabled;bool selected=false;};
 std::vector<MapControl> map_controls(const PreparedNeighborhoodMap& map,const NeighborhoodMapPresentation& view,
                                      const std::string& cancel,std::uint8_t language){
+    if(view.picking_destination)return {};
     const bool normal=!view.managing&&!view.rezoning;
     std::vector<MapControl> controls;
     if(map.mode==1||map.mode==4||map.mode==7)
@@ -417,13 +418,35 @@ std::vector<MapControl> map_controls(const PreparedNeighborhoodMap& map,const Ne
 }
 }
 std::optional<std::size_t> NeighborhoodMapPresentation::target_at(const PreparedNeighborhoodMap& map,int x,int y)const{
-    if(logo_button.contains(x,y))return managing||rezoning?std::nullopt:std::optional<size_t>{14};
+    if(!picking_destination&&logo_button.contains(x,y))
+        return managing||rezoning?std::nullopt:std::optional<size_t>{14};
     for(const auto& control:map_controls(map,*this,{},map.language))
         if(control.box.contains(x,y))return control.enabled?std::optional<size_t>{control.target}:std::nullopt;
     if(y<52)return {};
     if(const auto house=pick_map_lot(map,x,y))return 100+*house;
     return {};
 }
+static void draw_tutorial_guide(odh::RasterFrame& frame, const PreparedNeighborhoodMap& map) {
+    for (const auto& marker : map.markers) {
+        if (!marker.file_exists || std::find(map.tutorial_houses.begin(), map.tutorial_houses.end(),
+            marker.location.house) == map.tutorial_houses.end()) continue;
+        const int center = marker.location.x;
+        const int top = marker.location.y - 32;
+        for (int row = 0; row < 22; ++row) {
+            const int y = top + row;
+            if (y < 52 || y >= int(frame.height)) continue;
+            const int half_width = row < 10 ? 4 : (21 - row) * 10 / 11;
+            for (int x = std::max(0, center - half_width);
+                 x <= std::min(int(frame.width) - 1, center + half_width); ++x) {
+                const bool rim = row == 0 || std::abs(x - center) == half_width;
+                frame.pixels[std::size_t(y) * frame.width + x] =
+                    rim ? std::array<std::uint8_t,4>{85, 24, 27, 255}
+                        : std::array<std::uint8_t,4>{229, 50, 44, 255};
+            }
+        }
+    }
+}
+
 odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap& map,const OriginalUiArt* art,
     const std::string& localized_cancel,std::uint8_t language,unsigned neighborhood_number,
     const NeighborhoodHoverTextProvider& hover_text,const NeighborhoodPortraitProvider& portraits,
@@ -448,12 +471,31 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
             paint(step,1);paint(step+1,float(cycle-step));
         }
         for(const auto& image:map.foreground)image.draw(frame,0,0,1);
-        if(rezoning)for(const auto& house:map.houses){
+        if (show_tutorial_guide) draw_tutorial_guide(frame, map);
+        if (picking_destination) for (const auto& center : destination_markers) {
+            constexpr int radius = 7;
+            for (int y = std::max(52, center[1] - radius); y <= std::min(int(frame.height) - 1, center[1] + radius); ++y) {
+                for (int x = std::max(0, center[0] - radius); x <= std::min(int(frame.width) - 1, center[0] + radius); ++x) {
+                    const int dx = x - center[0], dy = y - center[1];
+                    const int distance = dx * dx + dy * dy;
+                    if (distance > radius * radius) continue;
+                    auto& pixel = frame.pixels[std::size_t(y) * frame.width + x];
+                    if (distance <= 9) pixel = {50, 205, 222, 255};
+                    else if (distance >= 36) pixel = {240, 245, 255, 255};
+                    else pixel = {22, 30, 62, 255};
+                }
+            }
+        }
+        const bool show_community_bounds = picking_destination && (map.mode == 1 || map.mode == 4);
+        if(rezoning || show_community_bounds)for(const auto& house:map.houses){
             const auto marker=std::find_if(map.markers.begin(),map.markers.end(),[&](const auto& m){return m.location.house==house.house;});
             if(marker==map.markers.end()||!marker->file_exists)continue;
             const auto zone=community.find(house.house);
-            const std::array<uint8_t,4> color=marker->occupied?std::array<uint8_t,4>{255,0,0,255}:
-                zone!=community.end()&&zone->second?std::array<uint8_t,4>{0,0,255,255}:std::array<uint8_t,4>{0,255,0,255};
+            const bool public_lot = zone != community.end() && zone->second;
+            if (show_community_bounds && !public_lot) continue;
+            const std::array<uint8_t,4> color=show_community_bounds ? std::array<uint8_t,4>{75,120,205,255} :
+                marker->occupied?std::array<uint8_t,4>{255,0,0,255}:
+                public_lot?std::array<uint8_t,4>{0,0,255,255}:std::array<uint8_t,4>{0,255,0,255};
             // The saved thumbnail contains the isometric terrain diamond below
             // its building; keep the authored bounds instead of fixed markers.
             const auto& box=house.closed_box;const int w=box.width;
@@ -467,7 +509,7 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
             }
         }
         ui_image(frame,art,map.mode==1||map.mode==4?"NghUI/banner_neighborhood.bmp":"NghUI/banner_downtown.bmp",{0,0,800,52});
-        ui_image(frame,art,"NghUI/TheSimsLogo.bmp",{5,0,70,52});
+        if(!picking_destination)ui_image(frame,art,"NghUI/TheSimsLogo.bmp",{5,0,70,52});
         if(hovered_lot&&pointer&&(*pointer)[1]>=52){
             const auto found=std::find_if(map.effective_families.begin(),map.effective_families.end(),[&](const auto& f){return f.family.house_number==*hovered_lot;});
             const auto* family=found==map.effective_families.end()?nullptr:&*found;
@@ -509,9 +551,10 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
         // The far-right original icon is the Internet/update control, not a
         // return/quit action. Keep its authored appearance without routing it
         // to an unrelated local action.
-        ui_image(frame,art,"NghUI/InetBtn.bmp",{761,0,39,52},4);
+        if(!picking_destination)ui_image(frame,art,"NghUI/InetBtn.bmp",{761,0,39,52},4);
 #ifdef ODH_HAVE_LINUX_TEXT_RENDERER
-        if(map.mode==1||map.mode==4)ui_caption(frame,{126,6,20,24},std::to_string(neighborhood_number),language);
+        if(!picking_destination&&(map.mode==1||map.mode==4))
+            ui_caption(frame,{126,6,20,24},std::to_string(neighborhood_number),language);
 #endif
         return frame;
 }

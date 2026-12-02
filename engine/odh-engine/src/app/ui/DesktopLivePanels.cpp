@@ -497,16 +497,14 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
         popup.identity=identity;popup.open=true;
         odh_host::CatalogInfoContent content;content.name=*info.title;content.description=*info.description;
         odh::BitmapImage icon;
-        if(info.icon_row)if(const auto strip=UIGraphics::Get().Image("CPanel/Backgrounds/JobIconMultiPopup.bmp")){
-            if(strip->Height%22==0&&*info.icon_row<22){
-                icon.width=strip->Width;icon.height=strip->Height/22;icon.bit_count=32;icon.pixels.resize(size_t(icon.width)*icon.height);
-                for(unsigned y=0;y<icon.height;++y)for(unsigned x=0;x<icon.width;++x){
-                    const auto p=strip->Px[size_t(y+*info.icon_row*icon.height)*strip->Width+x];
-                    const bool key=(p&0xFFFFFF)==0xFF00FF;
-                    icon.pixels[size_t(y)*icon.width+x]={uint8_t(p),uint8_t(p>>8),uint8_t(p>>16),uint8_t(key?0:p>>24)};
-                }
-                content.icon=&icon;content.icon_rgba=true;
+        if(info.icon_row)if(const auto* picture=UIGraphics::Get().CareerPopupIcon(*info.icon_row)){
+            icon.width=picture->Width;icon.height=picture->Height;icon.bit_count=32;icon.pixels.resize(picture->Px.size());
+            for(size_t i=0;i<picture->Px.size();++i){
+                const auto p=picture->Px[i];
+                const bool key=(p&0xFFFFFF)==0xFF00FF;
+                icon.pixels[i]={uint8_t(p),uint8_t(p>>8),uint8_t(p>>16),uint8_t(key?0:p>>24)};
             }
+            content.icon=&icon;content.icon_rgba=true;
         }
         content.text_only_live=!content.icon;
         const auto measure=odh_host::catalog_info_text_measure(assets.language,true,common.scale);

@@ -431,7 +431,8 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
             style.background = {0, 0, 0, 0};
             return style;
         };
-        (void)odh_host::draw_text_overlay(frame, original::UIString(Message), language, label(question));
+        if (!Message.empty())
+            (void)odh_host::draw_text_overlay(frame, original::UIString(Message), language, label(question));
         for (size_t i = 0; i < details.Fields.size(); ++i) {
             auto display = details.Values[i];
             if (details.Focus == int(i)) display.insert(details.Cursor, "|");
@@ -461,6 +462,10 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
                     details.FirstTitleByte = fits == offsets.end() ? details.Cursor : *fits;
                 }
                 display.erase(0, details.FirstTitleByte);
+            }
+            if (display.empty()) {
+                if (i == 1) details.FirstDescriptionLine = details.MaxDescriptionLine = 0;
+                continue;
             }
             const auto result = odh_host::draw_text_overlay(frame, display, language, style);
             if (i == 1) {

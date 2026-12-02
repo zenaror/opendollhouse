@@ -5,6 +5,7 @@
  */
 // FSO.SimAntics.Entities.VMMultitileGroup
 #include "simantics/entities/VMMultitileGroup.h"
+#include <exception>
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/VMContext.h"
@@ -85,6 +86,16 @@ VMPlacementResult VMMultitileGroup::ChangePositionForUser(const LotTilePos& pos,
     return ChangePositionInternal(pos, direction, context, false, &settle, keepSupport);
 }
 
+VMPlacementResult VMMultitileGroup::RestoreBuildPlacement(const std::vector<BuildPlacement>& placements, VMContext* context,
+                                                          const std::function<void()>& settle, bool replayHistory) {
+    if (placements.empty() || placements.size() != Objects.size() ||
+        std::any_of(placements.begin(), placements.end(), [](const auto& entry) {
+            return entry.Position == LotTilePos::OUT_OF_WORLD;
+        })) return VMPlacementResult(VMPlacementError::CantFindSlot);
+    return ChangePositionInternal(placements.front().Position, placements.front().Facing,
+                                  context, false, &settle, false, &placements, replayHistory);
+}
+
 bool VMMultitileGroup::CanTranslate() const {
     if (Objects.empty()) return false;
     for (auto part : Objects) {
@@ -107,7 +118,10 @@ VMPlacementResult VMMultitileGroup::Translate(const LotTilePos& delta, VMContext
     return ChangePositionInternal(base->Position() + delta, base->Direction(), context, true);
 }
 
-VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos, Direction direction, VMContext* context, bool translate, const std::function<void()>* settle, bool keepSupport) {
+VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos, Direction direction, VMContext* context, bool translate, const std::function<void()>* settle, bool keepSupport, const std::vector<BuildPlacement>* restoring, bool replayHistory) {
+    if (std::any_of(Objects.begin(), Objects.end(), [](const VMEntity* object) {
+            return object->TS1BuildSalePending();
+        })) return VMPlacementResult(VMPlacementError::CantFindSlot);
     if (context->Architecture() == nullptr)
         return VMPlacementResult(VMPlacementError::Success);
     if (pos.Level > context->Architecture()->Stories) return VMPlacementResult(VMPlacementError::NotAllowedOnFloor);
@@ -142,6 +156,11 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
         std::vector<LotTilePos> targetPositions(Objects.size());
         std::vector<Direction> targetDirections(Objects.size());
         for (size_t i = 0; i < Objects.size(); ++i) {
+            if (restoring) {
+                targetPositions[i] = (*restoring)[i].Position;
+                targetDirections[i] = (*restoring)[i].Facing;
+                continue;
+            }
             auto off = st::Transform(st::Vector3(Offsets[i].x, Offsets[i].y, 0) - leadOff, rotMat);
             targetPositions[i] = pos == LotTilePos::OUT_OF_WORLD ? LotTilePos::OUT_OF_WORLD
                 : translate ? pos + (Objects[i]->Position() - basePosition)
@@ -153,10 +172,16 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
         if (pos != LotTilePos::OUT_OF_WORLD) {
             for (size_t i = 0; i < Objects.size(); i++) {
                 auto sub = Objects[i];
-                places[i] = sub->PositionValid(targetPositions[i], targetDirections[i], context);
+                places[i] = sub->PositionValid(targetPositions[i], targetDirections[i], context,
+                                               false, nullptr, !replayHistory);
                 // An in-place turn must leave every existing support and slot intact.
                 if (keepSupport && places[i].Status == VMPlacementError::Success &&
                     (places[i].Object != OldContainers[i] || (OldContainers[i] && OldSlotNum[i] != 0)))
+                    places[i] = VMPlacementResult(VMPlacementError::CantFindSlot);
+                if (restoring && places[i].Status == VMPlacementError::Success &&
+                    (places[i].Object != (*restoring)[i].Support ||
+                        (places[i].Object && places[i].Object->GetSlot(0) &&
+                         places[i].Object->GetSlot(0) != sub)))
                     places[i] = VMPlacementResult(VMPlacementError::CantFindSlot);
                 if (places[i].Status != VMPlacementError::Success) {
                     //432a70 validates before committing any placement links.
@@ -180,6 +205,16 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
             }
         }
 
+        if (replayHistory && source) {
+            // Check every original placement link before removing any root
+            // from the old position. The solver already selected the slots.
+            for (size_t i = 0; i < Objects.size(); ++i) {
+                auto request = context->TS1PhysicalRequest(Objects[i], places[i].Object, 0);
+                request.Position = targetPositions[i];
+                context->TS1PreflightPhysicalPlacement(Objects[i], request);
+            }
+        }
+
         //verification success
         if(source)for(size_t i=0;i<Objects.size();++i) {
             oldFootprints[i]=std::move(Objects[i]->Footprint);
@@ -191,7 +226,29 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
             sub->SetIndivPosition(targetPositions[i], targetDirections[i], context, places[i]);
         }
         if (settle) (*settle)();
-        for (size_t i = 0; i < Objects.size(); i++) Objects[i]->PositionChange(context, false);
+        if (restoring) {
+            // A bad authored notification must not leave the other restored
+            // parts unregistered. Preserve the first error for the caller.
+            std::exception_ptr failure;
+            const auto restoredParts = Objects;
+            for (auto* part : restoredParts) {
+                if (part->Dead || part->MultitileGroup != this) continue;
+                try {
+                    if (replayHistory) {
+                        if (auto* object = dynamic_cast<VMGameObject*>(part))
+                            object->RestorePositionAfterUserPlacementFailure(context);
+                        else part->PositionChange(context, true);
+                    } else {
+                        part->PositionChange(context, false);
+                    }
+                } catch (...) {
+                    if (!failure) failure = std::current_exception();
+                }
+            }
+            if (failure) std::rethrow_exception(failure);
+        } else {
+            for (size_t i = 0; i < Objects.size(); i++) Objects[i]->PositionChange(context, false);
+        }
         return VMPlacementResult(VMPlacementError::Success);
     }
     return VMPlacementResult(VMPlacementError::Success);

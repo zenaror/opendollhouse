@@ -9,6 +9,7 @@
 #include "simantics/primitives/VMTS1Budget.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
+#include "simantics/engine/VMTS1MotiveEffects.h"
 #include "simantics/engine/VMTS1PersonDataState.h"
 #include "simantics/engine/VMTS1Outfits.h"
 #include "simantics/engine/VMSuitProvider.h"
@@ -89,6 +90,182 @@ void VMTS1Travel::RemoveSimData(int16_t neighbour, uint32_t slot)
     auto inv = (prov == nullptr) ? nullptr : prov->GetInventoryByNID(neighbour);
     if (inv == nullptr) return;
     inv->erase(std::remove_if(inv->begin(), inv->end(), [&](const InventoryItem& x) { return x.Type == (int32_t)SIMDATA_TYPE && x.GUID == slot; }), inv->end());
+}
+
+namespace {
+int CompanionType(VMTS1Travel::CompanionTrip trip)
+{
+    return trip == VMTS1Travel::CompanionTrip::Outward ? 1 : 3;
+}
+
+uint32_t LegacyCompanionSlot(VMTS1Travel::CompanionTrip trip)
+{
+    return trip == VMTS1Travel::CompanionTrip::Outward ? 10 : 11;
+}
+
+bool IsCompanion(FSO::Content::TS1::TS1NeighborhoodProvider& provider, const InventoryItem& item,
+                 VMTS1Travel::CompanionTrip trip)
+{
+    int16_t neighbour = 0;
+    return item.Type == CompanionType(trip) && item.Count > 0 &&
+           provider.GetNeighborIDForGUID(item.GUID, neighbour);
+}
+
+bool HasNativeCompanionContext(FSO::Content::TS1::TS1NeighborhoodProvider& provider, int16_t traveller)
+{
+    const auto& state = provider.GameState;
+    if (state.ResumeClassicVisit || !state.ActiveFamily) return false;
+    const auto* person = provider.GetNeighborByID(traveller);
+    if (!person) return false;
+    const auto saved = state.SavedVisits.find(int16_t(state.ActiveFamily->ChunkID));
+    return saved != state.SavedVisits.end() && saved->second.Caller == person->GUID &&
+           state.DowntownSimGUID == person->GUID && state.VisitingHouse == saved->second.House &&
+           state.ActiveFamily->ClassicVisitHouse() == 0;
+}
+
+auto FindLegacyCompanion(FSO::Content::TS1::TS1NeighborhoodProvider& provider, int16_t traveller,
+                         std::vector<InventoryItem>& inventory, VMTS1Travel::CompanionTrip trip)
+{
+    // Older OpenDollhouse builds stored a neighbour ID in type 2, sharing
+    // slots with DVD fame. Slot 12 was never a native companion marker.
+    if (HasTS1ArrivalFameLevel(inventory) || !HasNativeCompanionContext(provider, traveller))
+        return inventory.end();
+    const auto slot = LegacyCompanionSlot(trip);
+    return std::find_if(inventory.begin(), inventory.end(),
+        [slot](const auto& item) { return item.Type == 2 && item.GUID == slot; });
+}
+
+void PromoteLegacyHomeCompanion(FSO::Content::TS1::TS1NeighborhoodProvider& provider, int16_t traveller)
+{
+    constexpr auto trip = VMTS1Travel::CompanionTrip::Home;
+    auto* inventory = provider.GetInventoryByNID(traveller);
+    if (!inventory || std::any_of(inventory->begin(), inventory->end(),
+        [&](const auto& item) { return IsCompanion(provider, item, trip); })) return;
+
+    const auto legacy = FindLegacyCompanion(provider, traveller, *inventory, trip);
+    if (legacy == inventory->end()) return;
+    const auto companion = int16_t(legacy->Count);
+    const auto* neighbour = companion != traveller ? provider.GetNeighborByID(companion) : nullptr;
+    if (!neighbour || !neighbour->GUID) return;
+
+    legacy->Type = CompanionType(trip);
+    legacy->GUID = neighbour->GUID;
+    legacy->Count = 1;
+}
+
+uint32_t CompanionGUID(FSO::Content::TS1::TS1NeighborhoodProvider& provider, int16_t traveller,
+                       VMTS1Travel::CompanionTrip trip, bool consume)
+{
+    auto* inventory = provider.GetInventoryByNID(traveller);
+    if (!inventory) return 0;
+    const auto marker = std::find_if(inventory->begin(), inventory->end(),
+        [&](const auto& item) { return IsCompanion(provider, item, trip); });
+    if (marker != inventory->end()) {
+        const auto guid = marker->GUID;
+        if (consume && --marker->Count == 0) inventory->erase(marker);
+        return guid;
+    }
+    const auto legacy = FindLegacyCompanion(provider, traveller, *inventory, trip);
+    if (legacy == inventory->end()) return 0;
+    const auto* neighbour = provider.GetNeighborByID(int16_t(legacy->Count));
+    const auto guid = neighbour ? neighbour->GUID : 0;
+    if (consume) VMTS1Travel::RemoveSimData(traveller, LegacyCompanionSlot(trip));
+    return guid;
+}
+
+VMAvatar* FindLivePerson(VM* vm, uint32_t guid)
+{
+    for (auto* entity : vm->Entities) {
+        auto* avatar = dynamic_cast<VMAvatar*>(entity);
+        if (avatar && !avatar->Dead && !avatar->GhostImage && avatar->Object->OBJ->GUID == guid)
+            return avatar;
+    }
+    return nullptr;
+}
+} // namespace
+
+bool VMTS1Travel::SetCompanion(int16_t traveller, int16_t companion, CompanionTrip trip)
+{
+    auto* provider = VMTS1Neighbourhood::Provider();
+    const auto* target = provider && companion != traveller ? provider->GetNeighborByID(companion) : nullptr;
+    if (!target || !target->GUID) return false;
+    auto& inventory = provider->InitInventoryForNID(traveller);
+    if (!HasTS1ArrivalFameLevel(inventory) && HasNativeCompanionContext(*provider, traveller))
+        RemoveSimData(traveller, LegacyCompanionSlot(trip));
+    inventory.erase(std::remove_if(inventory.begin(), inventory.end(), [&](const auto& item) {
+        return IsCompanion(*provider, item, trip);
+    }), inventory.end());
+    InventoryItem marker;
+    marker.Type = CompanionType(trip);
+    marker.GUID = target->GUID;
+    marker.Count = 1;
+    inventory.push_back(marker);
+    return true;
+}
+
+VMAvatar* VMTS1Travel::SpawnCompanion(VM* vm, int16_t traveller, CompanionTrip trip)
+{
+    auto* provider = VMTS1Neighbourhood::Provider();
+    const auto guid = provider ? CompanionGUID(*provider, traveller, trip, true) : 0;
+    if (!guid) return nullptr;
+    if (auto* avatar = FindLivePerson(vm, guid)) return avatar;
+    return CreatePerson(vm, guid);
+}
+
+void VMTS1Travel::BindClassicVacationOutfits(VM& vm, const std::vector<uint32_t>& travellers)
+{
+    auto* provider = VMTS1Neighbourhood::Provider();
+    if (!provider) return;
+    const auto house = vm.GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE);
+    if (!IsVacationLot(house)) return;
+    // VacationPhonePlugin 4128 dresses the family before departure.
+    const uint16_t expectedOutfit = house < 43 ? 17 : (house >= 46 && house < 49 ? 2 : 0);
+    if (!expectedOutfit) return;
+    const bool pending = std::any_of(vm.Entities.begin(), vm.Entities.end(), [](const auto* entity) {
+        if (entity->Dead || entity->Object->OBJ->GUID != 0x7465CB76u || !entity->Thread) return false;
+        // This is the restored family marker at entry to its arrival
+        // program, before any household member is processed by Call 21.
+        return std::any_of(entity->Thread->Stack.begin(), entity->Thread->Stack.end(), [&](const auto& frame) {
+            return frame && frame->Caller == entity && frame->CodeOwner &&
+                frame->CodeOwner->GUID == 0x7465CB76u && frame->Routine &&
+                frame->Routine->ID == 4128 && frame->InstructionPointer == 0;
+        });
+    });
+    if (!pending) return;
+    for (const auto guid : travellers) {
+        auto* avatar = FindLivePerson(&vm, guid);
+        if (!avatar) continue;
+        const auto nid = avatar->GetPersonData(VMPersonDataVariable::NeighborId);
+        const auto* neighbour = provider->GetNeighborByID(nid);
+        if (!neighbour || neighbour->GUID != guid) continue;
+        if (auto* items = provider->GetInventoryByNID(nid))
+            BindTS1ClassicVacationOutfit(*items, expectedOutfit);
+    }
+}
+
+bool VMTS1Travel::RestoreArrivalEffects(VMAvatar& traveller, bool fromVacationFamilyArrival)
+{
+    auto* provider = VMTS1Neighbourhood::Provider();
+    const auto nid = traveller.GetPersonData(VMPersonDataVariable::NeighborId);
+    auto* items = provider ? provider->GetInventoryByNID(nid) : nullptr;
+    if (!items) return false;
+
+    bool hasMotives = false;
+    ApplyTS1ArrivalEffects(*items, [&](uint32_t slot, int16_t value) {
+        if (slot < 7) {
+            traveller.SetMotiveData(SimDataMotives[slot], value);
+            hasMotives = true;
+        } else if (slot == 9 || slot == TS1ClassicVacationOutfitKey) {
+            traveller.SetPersonData(VMPersonDataVariable::CurrentOutfit, value);
+            // The original appearance reacts to the saved suit. The classic
+            // family marker has no separate body-change instruction.
+            if (slot == TS1ClassicVacationOutfitKey) WearCurrentOutfit(&traveller);
+        } else {
+            static constexpr int fameFields[] = {80, 82, 81};
+            traveller.SetPersonData(VMPersonDataVariable(fameFields[slot - 10]), value);
+        }
+    }, fromVacationFamilyArrival);
+    return hasMotives;
 }
 
 void VMTS1Travel::Signal(VM* vm, int32_t evt, int32_t value)
@@ -303,10 +480,23 @@ bool VMTS1Travel::RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMSt
     const int16_t here = vm->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE);
     const int16_t destination = lotId == -1 && family && family->HouseNumber > 0
         ? family->HouseNumber : ResolveLot(lotId);
-    if (destination <= 0 || destination == here) return false;
+    auto& crossData = prov->GameState;
+    if (destination <= 0) return false;
+    if (destination == here) {
+        if (!vm->TS1 || lotId != here || !family || family->HouseNumber == here ||
+            crossData.ActiveFamily != family || crossData.VisitingHouse != here ||
+            !origin || !origin->Thread || !caller ||
+            origin->Thread != caller->Thread.get() || origin->Thread->IsCheck)
+            return false;
+        const auto action = origin->Thread->ActiveAction();
+        if (!origin->ActionTree || origin->Caller != caller || !action || !action->Callee ||
+            action->Callee->Dead || !action->Callee->Object || !origin->CodeOwner || !origin->Routine ||
+            origin->CodeOwner->GUID != action->Callee->Object->GUID ||
+            !IsMagicPortalRevisit(here, vm->GetGlobalValue(34), action->Callee->Object->GUID, origin->Routine->ID))
+            return false;
+    }
     SaveFamilySpells(vm); // TS1(sims): Makin' Magic spellbook travels with the family
     //-1 is this family's home lot
-    auto& crossData = prov->GameState;
     crossData.ActiveFamily = family;
     crossData.DowntownSimGUID = (caller != nullptr) ? caller->Object->OBJ->GUID : 0;
     // The phone and portal trees pass the destination in Temp 0 and the
@@ -344,9 +534,21 @@ bool VMTS1Travel::RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMSt
             for (auto person : people) dispatch.party.push_back(person->Object->OBJ->GUID);
         }
     }
+    if (caller && crossData.LotTransitInfo == 0) {
+        const auto nid = caller->GetPersonData(VMPersonDataVariable::NeighborId);
+        const auto trip = lotId == -1 ? CompanionTrip::Home : CompanionTrip::Outward;
+        const auto guid = CompanionGUID(*prov, nid, trip, false);
+        if (auto* companion = guid ? FindLivePerson(vm, guid) : nullptr; companion && companion != caller) {
+            const auto companionNID = companion->GetPersonData(VMPersonDataVariable::NeighborId);
+            for (uint32_t m = 0; m < 7; ++m)
+                SaveSimData(companionNID, m, companion->GetMotiveData(SimDataMotives[m]));
+            VMTS1Neighbourhood::SavePersistentData(companion);
+        }
+    }
     int pi = 0;
     for (auto person : people) {
         auto nid = person->GetPersonData(VMPersonDataVariable::NeighborId);
+        RemoveSimData(nid, TS1ClassicVacationOutfitKey);
         for (int m = 0; m < 7; m++) SaveSimData(nid, (uint32_t)m, person->GetMotiveData(SimDataMotives[m]));
         if (crossData.LotTransitInfo > 1 && family != nullptr) SaveSimData(nid, SLOT_FAMILY_SIZE, (int16_t)family->FamilyGUIDs.size());
         if (pi++ == 0) {
@@ -435,6 +637,21 @@ bool VMTS1Travel::HasPendingVacationArrival(const VMAvatar& traveller) {
     return std::any_of(stack.begin(), stack.end(), [&](const auto& frame) {
         return frame && frame->Caller == &traveller && frame->Routine == action->ActionRoutine &&
             frame->CodeOwner == action->CodeOwner && frame->InstructionPointer == (caller ? 2 : 5);
+    });
+}
+
+static bool HasPendingDowntownCompanionArrival(const VMAvatar& traveller)
+{
+    if (traveller.Dead || !traveller.Thread) return false;
+    const auto action = traveller.Thread->ActiveAction();
+    if (!action || action->Cancelled || !action->CodeOwner || !action->ActionRoutine ||
+        action->CodeOwner->GUID != 0xA6F31853u || action->ActionRoutine->ID != 4100)
+        return false;
+    // PC 3 is the saved success edge of Call 17. This phone action
+    // restores the caller, runs Call 20 at PC 14, then applies the guest's effects.
+    return std::any_of(traveller.Thread->Stack.begin(), traveller.Thread->Stack.end(), [&](const auto& frame) {
+        return frame && frame->Caller == &traveller && frame->Routine == action->ActionRoutine &&
+            frame->CodeOwner == action->CodeOwner && frame->InstructionPointer == 3;
     });
 }
 
@@ -578,28 +795,31 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
                     clock->Hours = hh; clock->Minutes = mm;
                     vm->SetGlobalValue(0, hh); vm->SetGlobalValue(5, mm);
                 }
-                RemoveSimData(nid, SLOT_HOURS); RemoveSimData(nid, SLOT_MINUTES); RemoveSimData(nid, SLOT_FAMILY_SIZE);
+                RemoveSimData(nid, SLOT_HOURS); RemoveSimData(nid, SLOT_MINUTES);
                 // FIX(sims): the vacation hotel key (token 0x3AC022D6) is handed back by every traveller. The phone
                 // plugin's 'Spawn Vacation Purchases' ('Clear Hotel Keys') only runs for the Sim who made the trip,
                 // so the rest of the family kept their keys after coming home.
-                if (auto inv = prov->GetInventoryByNID(nid))
+                if (auto inv = prov->GetInventoryByNID(nid)) {
+                    if (!HasTS1ArrivalFameLevel(*inv)) RemoveSimData(nid, SLOT_FAMILY_SIZE);
                     inv->erase(std::remove_if(inv->begin(), inv->end(), [](const FSO::Files::Formats::IFF::Chunks::InventoryItem& x) { return x.GUID == 0x3AC022D6; }), inv->end());
+                }
                 if (any && log) { snprintf(buf, sizeof buf, "  %s: travel motives restored", a->Name().c_str()); log->push_back(buf); }
             }
-            if (returning && !scriptedReturn) {
+            const bool scriptedCompanionReturn = returning && IsDowntownLot(gs.VisitingHouse) &&
+                HasPendingDowntownCompanionArrival(*returning);
+            // The authored arrival spawns the guest after the travel context
+            // is cleared. Preserve the bound legacy identity until that call.
+            if (scriptedCompanionReturn)
+                PromoteLegacyHomeCompanion(*prov, returning->GetPersonData(VMPersonDataVariable::NeighborId));
+            if (returning && !scriptedReturn && !scriptedCompanionReturn) {
                 // Older snapshots may have no authored Call 20 to bring the date home.
-                auto nid = returning->GetPersonData(VMPersonDataVariable::NeighborId);
-                bool found = false;
-                auto dateNid = GetSimData(nid, SLOT_FOLLOWHOME, &found);
-                auto neigh = found ? VMTS1Neighbourhood::GetNeighbor(dateNid) : nullptr;
-                if (neigh != nullptr) {
-                    auto date = CreatePerson(vm, neigh->GUID);
-                    if (date != nullptr) {
+                const auto nid = returning->GetPersonData(VMPersonDataVariable::NeighborId);
+                if (auto* date = SpawnCompanion(vm, nid, CompanionTrip::Home)) {
+                    if (RestoreArrivalEffects(*date)) date->SnapshotMotiveData();
+                    if (date->Position() == LotTilePos::OUT_OF_WORLD)
                         Primitives::VMFindLocationFor::FindLocationFor(date, returning, vm->Context);
-                        if (log) { snprintf(buf, sizeof buf, "  date %s came home with %s", date->Name().c_str(), returning->Name().c_str()); log->push_back(buf); }
-                    }
+                    if (log) { snprintf(buf, sizeof buf, "  date %s came home with %s", date->Name().c_str(), returning->Name().c_str()); log->push_back(buf); }
                 }
-                RemoveSimData(nid, SLOT_FOLLOWHOME);
             }
             if (returning) SelectSim(vm, returning);
             // FIX(sims): what the family bought on the trip (Vacation souvenirs/postcards, Downtown/Studio/Magic Town

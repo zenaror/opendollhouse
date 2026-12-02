@@ -61,6 +61,7 @@ struct PreparedNeighborhoodMap {
     unsigned visual_mode=1;
     std::vector<NeighborhoodOverlay> foreground;
     std::vector<NeighborhoodMapAnimation> animations;
+    std::vector<std::uint16_t> tutorial_houses;
 
 };
 
@@ -120,6 +121,9 @@ struct NeighborhoodMapPresentation {
     bool rezoning=false,can_rezone=false;
     std::map<std::uint16_t,bool> community;
     bool previous_available=false,next_available=false;
+    bool show_tutorial_guide=false;
+    bool picking_destination=false;
+    std::vector<std::array<int,2>> destination_markers;
     ScreenPointer activation;
     struct RoofTransition {float value=0,start=0,target=0;double elapsed_ms=500;};
     std::map<std::uint16_t,RoofTransition> roofs;

@@ -151,11 +151,11 @@ VMPrimitiveExitCode FindUnfilteredTS1Function(VMStackFrame& context, size_t entr
 
 VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, VMPrimitiveOperand* args) {
     auto operand = static_cast<VMFindBestObjectForFunctionOperand*>(args);
-    // Dining and gardening use the DVD's unfiltered search. In particular,
-    // a dining check belongs to one table part, even while another part of
-    // that same table is in use. The authored check owns that decision.
+    // DVD 44f2ff uses the same unfiltered search for disposal, washing,
+    // dining and gardening. The authored entry check decides availability.
     const auto function = operand->Function;
-    if (context->VM()->TS1 && (function == 7 || function == 12) && (operand->Flags & 0x0f) == 0)
+    if (context->VM()->TS1 && (function == 3 || function == 6 || function == 7 || function == 12) &&
+        (operand->Flags & 0x0f) == 0)
         return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function], ScoreVar[function]);
 
     auto& entities = context->VM()->Entities;
