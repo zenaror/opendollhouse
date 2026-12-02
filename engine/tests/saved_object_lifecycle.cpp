@@ -29,7 +29,7 @@ static int checks=0;
 static void check(bool ok,const char* s){if(!ok)throw std::runtime_error(s);++checks;printf("PASS %s\n",s);}
 // Access the real saved-field and containment consumer without a production hook.
 template<class T,typename T::Type M>struct Access{friend typename T::Type field(T){return M;}};
-struct RestoreField{using Type=void(VMWorldActivator::*)(OBJM*);friend Type field(RestoreField);};
+struct RestoreField{using Type=void(VMWorldActivator::*)(OBJM*, bool);friend Type field(RestoreField);};
 template struct Access<RestoreField,&VMWorldActivator::RestoreSavedState>;
 using Op=Primitives::VMExpressionOperator;
 static BHAVInstruction expr(int index,int value,Op op,int yes,int no=255){BHAVInstruction i;i.Opcode=2;i.TruePointer=yes;i.FalsePointer=no;Primitives::VMExpressionOperand a;a.LhsOwner=Scope::MyObjectAttributes;a.LhsData=index;a.RhsOwner=Scope::Literal;a.RhsData=value;a.Operator=op;a.Write(i.Operand.data());return i;}
@@ -57,7 +57,7 @@ int main(){try{
  check(saved->GetAttribute(0)==0&&saved->Contained.size()==2&&saved->PersistID==10,"saved setup retains slots/identity without authored Init");
  auto child=make(11);child->PrepareForRestore(&ctx);saved->Position(FSO::LotView::Model::LotTilePos(64,64,1));child->Position(saved->Position());auto typ=type(def.GUID);auto childType=type(childDef.GUID);OBJM snapshot;snapshot.Decoded=true;
  auto record=[&](int id,int parent,int slot){auto& m=snapshot.ObjectData[id];m.Instance=std::make_shared<OBJMInstance>();auto& s=*m.Instance;s.OBJT=id==11?&childType:&typ;s.Attributes.assign(9,0);s.Attributes[0]=42;s.Attributes[8]=1;s.ObjectData.resize(OBJMInstance::ObjectDataCount);s.ObjectData[int(VMStackObjectVariable::ObjectId)]=id;s.ObjectData[int(VMStackObjectVariable::Flags)]=int16_t(VMEntityFlags::HasZeroExtent);s.ObjectData[int(VMStackObjectVariable::PlacementFlags)]=int16_t(VMPlacementFlags::OnTerrain);s.ObjectData[int(VMStackObjectVariable::MovementFlags)]=5;s.ObjectData[int(VMStackObjectVariable::FlagField2)]=64;s.ObjectData[int(VMStackObjectVariable::SlotCount)]=2;s.ObjectData[int(VMStackObjectVariable::Category)]=7;m.ContainerID=parent;m.ContainerSlot=slot;};
- record(10,0,0);record(11,10,1);VMWorldActivator activator(&vm,nullptr);(activator.*field(RestoreField{}))(&snapshot);
+ record(10,0,0);record(11,10,1);VMWorldActivator activator(&vm,nullptr);(activator.*field(RestoreField{}))(&snapshot, true);
  check(saved->GetAttribute(0)==42&&saved->GetAttribute(8)==1,"real restore consumer preserves saved attributes");
  check(saved->GetValue(VMStackObjectVariable::Flags)==int16_t(VMEntityFlags::HasZeroExtent)&&saved->GetValue(VMStackObjectVariable::PlacementFlags)==int16_t(VMPlacementFlags::OnTerrain)&&saved->GetValue(VMStackObjectVariable::MovementFlags)==5&&saved->GetValue(VMStackObjectVariable::FlagField2)==64&&saved->GetValue(VMStackObjectVariable::SlotCount)==2,"saved collision/placement/movement/slot policies precede publication");
  check(child->Container==saved&&child->ContainerSlot==1&&saved->GetSlot(1)==child,"actual restore binds saved child slot");
@@ -69,7 +69,7 @@ int main(){try{
  auto actor=static_cast<VMAvatar*>(vm.OwnEntity(new VMAvatar(&object)));auto actorGroup=vm.OwnGroup(new Entities::VMMultitileGroup());actor->ObjectID=40;actor->MultitileGroup=actorGroup;actorGroup->AddObject(actor);vm.Entities.push_back(actor);(vm.*field(ObjectsField{}))[40]=actor;actor->PrepareForRestore(&ctx);
  IffFile globalsIff;FSO::Content::GameGlobalResource globalsResource(&globalsIff,nullptr);FSO::Content::GameGlobal globals;globals.Resource=&globalsResource;ctx.Globals=&globals;
  record(40,0,0);auto& person=snapshot.ObjectData.at(40).Instance->PersonData;snapshot.ObjectData.at(40).Instance->HasPersonData=true;person.PersonData.resize(101);person.PersonData[int(VMPersonDataVariable::Priority)]=100;person.PersonData[int(VMPersonDataVariable::NonInterruptable)]=1;person.PersonData[int(VMPersonDataVariable::Posture)]=1;person.PersonData[int(VMPersonDataVariable::BodySkill)]=321;person.PersonData[int(VMPersonDataVariable::RenderDisplayFlags)]=7;person.PersonData[int(VMPersonDataVariable::MoneyAmmountOverHead)]=999;person.MotiveData[int(VMMotive::Hunger)]=73;person.MotiveData[int(VMMotive::SleepState)]=1;
- (activator.*field(RestoreField{}))(&snapshot);
+ (activator.*field(RestoreField{}))(&snapshot, true);
  check(actor->GetPersonData(VMPersonDataVariable::Priority)==100&&actor->GetPersonData(VMPersonDataVariable::NonInterruptable)==1&&actor->GetMotiveData(VMMotive::SleepState)==1,"full snapshot state remains intact before an explicit C2 restart");
  check(actor->GetPersonData(VMPersonDataVariable::RenderDisplayFlags)==7&&actor->GetPersonData(VMPersonDataVariable::MoneyAmmountOverHead)==999&&!actor->Headline,"bulk saved-person installation preserves display word and emits no money headline");
  // Real classic format sizes differ from the 101-word runtime/ODHI bank.

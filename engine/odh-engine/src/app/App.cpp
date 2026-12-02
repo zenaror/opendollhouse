@@ -201,7 +201,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
 #endif
     if (!_Lot) {
         _Lot.reset(new LotScreen(_Session.get(), &_Str, &Top, &UI(), _Cfg.Desktop));
-        _Lot->Build->RestoreDesktopTerrainState(_DesktopTerrainAction, _DesktopTerrainCategory);
+        _Lot->Build->LoadDesktopSelection(_DesktopBuildSelection);
         _Lot->Log = &Log;
         _Lot->NowMs = [this]() { return Now(); };
         _Lot->ThumbInterval = _Cfg.ThumbInterval;
@@ -331,8 +331,8 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
                 if (_TravelPending || s.VM()->Departure.caller || blockingDialog()) break;
                 if (_Cfg.VMBudgetMs > 0 && (Now() - t0) > _Cfg.VMBudgetMs) break;
             }
-            // Reuse the existing presentation interpolator between owner
-            // passes. It changes no script events or simulation clock.
+            // Present the sampled pose with fractional world movement
+            // between owner passes.
             if (!s.VM()->TS1RestrictedDispatch()) for (auto obj : s.VM()->Entities) {
                 auto avatar = dynamic_cast<VMAvatar*>(obj);
                 if (avatar && !avatar->Dead) avatar->FractionalAnim(_TS1Cadence.Fraction());

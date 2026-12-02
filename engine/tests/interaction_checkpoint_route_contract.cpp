@@ -1034,6 +1034,28 @@ int main(){try{
        generatedRouteRestored.Slot->Rsflags==SLOTFlags::NORTH&&
        generatedRouteRestored.Slot->Gradient==3.0f/16.0f&&!generatedRouteRestored.TS1SourceLocomotion,
        "ODHI13 route codec roundtrips generated relative-position slot provenance");
+ {
+  const bool previousTS1=vm.TS1;
+  vm.TS1=true;
+  VMRoutingFrame turning;
+  turning.Target=&live;
+  turning.State=VMRoutingFrameState::BEGIN_TURN;
+  turning.TS1OriginalGraphRouting=true;
+  turning.TS1SharedModelRouting=true;
+  configureRelativeSlot(turning,SLOTRoutingPolicy::Authored);
+  const auto clean=writeRouteVersion(turning,32);
+  turning.InvalidateTS1LiveRoute();
+  VMRoutingFrame refreshed;
+  const auto version=VMTS1InteractionCheckpoint::LiveRouteRefreshVersion;
+  check(readRouteVersion(writeRouteVersion(turning,version),refreshed,version) &&
+        refreshed.TS1LiveReplanPending() && refreshed.State==turning.State && refreshed.Target==&live,
+        "current continuation retains a pending live route refresh during a turn");
+  rejects([&]{writeRouteVersion(turning,32);},
+          "an older continuation cannot silently discard a pending live route refresh");
+  check(readRouteVersion(clean,refreshed,32) && !refreshed.TS1LiveReplanPending(),
+        "an older continuation restores the route with no pending live refresh");
+  vm.TS1=previousTS1;
+ }
  // The policy byte follows the serialized SLOTItem; an empty route then ends
  // with hasWalk, hasChoices, hasGoal and the 32-bit blocker count.
  check(generatedRouteBytes.size()>=8,"ODHI13 route contains the expected policy suffix");

@@ -34,7 +34,6 @@ public:
     int32_t TS1Timestamp = 0;
     int32_t TS1EventCursor = 0;
     bool TS1InterpolatePose = true; // derived from the last drawing interval
-    bool TS1SampleHasElapsed = false; // a fresh or repeated sample can still interpolate its keys
     // Original instance+14 and+58 are separate: normal script clips have
     // priority1 but do not claim/mask the bones they bind.
     int32_t TS1CompositionPriority = 1;
@@ -79,7 +78,6 @@ public:
         TS1Clock = true;
         TS1Timestamp = timestamp;
         TS1InterpolatePose = true;
-        TS1SampleHasElapsed = false;
         TS1BindingPreviousEventTime = 0;
         TS1BindingSkeleton = nullptr;
         TS1BindingAnimation = nullptr;
@@ -96,7 +94,6 @@ public:
         const uint32_t bits = uint32_t(timestamp) - uint32_t(TS1Timestamp);
         const int64_t delta = bits <= 0x7fffffff ? int64_t(bits) : int64_t(bits) - 0x100000000LL;
         TS1Timestamp = timestamp;
-        TS1SampleHasElapsed = delta != 0;
         if (!Anim || Anim->NumFrames() == 0 || Anim->Motions.empty()) return false;
         const float duration = std::abs(Speed) > 1e-6f ? std::abs(Anim->Duration / Speed) : 0.f;
         // At the default key stride, the DVD samples a single key if the

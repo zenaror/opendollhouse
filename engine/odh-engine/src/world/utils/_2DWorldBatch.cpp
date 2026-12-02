@@ -20,6 +20,28 @@ namespace FSO { namespace LotView { namespace Utils {
 using FSO::Files::Formats::IFF::Chunks::SPRFrame;
 using FSO::Files::Formats::IFF::Chunks::SPR2Frame;
 
+static int JunctionColumnDepth(uint8_t index, int column, int halfWidth, double step, int bias) {
+    int tableIndex;
+    switch (index) {
+        case 230: tableIndex = halfWidth + column; break;
+        case 204: tableIndex = halfWidth - 1 + column; break;
+        case 179:
+        case 153: tableIndex = 2 * halfWidth + column; bias = 0; break;
+        case 128:
+        case 77: return bias / 2;
+        case 102:
+        case 51: return bias;
+        default: return MosaicDepth::Unknown;
+    }
+    // The class plane selects a position in the mirrored column profile.
+    const int period = 2 * halfWidth;
+    const int phase = tableIndex % period;
+    const int offset = std::min(phase, period - phase);
+    const bool edge = (halfWidth == 64 && phase >= period - 2) ||
+        (halfWidth == 32 && phase == period - 1);
+    return bias + int(offset * step) + edge;
+}
+
 _2DWorldBatch::_2DWorldBatch() {}
 
 void _2DWorldBatch::OffsetTile(const st::Vector3& tileOffset) {
@@ -269,22 +291,53 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
         replayLayer != uint8_t(MosaicDepth::Layer::CachedObjects) &&
         sprite->OriginalFractionalObject && !sprite->PlacementRejected &&
         mode == _2DBatchRenderMode::Z_BUFFER && zt && px->Palette;
+    const bool blendOriginalCoverage = originalFractional ||
+        (!roomBuf && !OBJIDMode && !replayLayer && sprite->OriginalFractionalPond);
     const auto local = sprite->WorldPosition;
-    const bool spriteDepth = capture && zt && mode == _2DBatchRenderMode::Z_BUFFER &&
+    const bool lowWallReplay = replayLayer == uint8_t(MosaicDepth::Layer::CachedDownRightWalls);
+    // Wall junctions use Z_BUFFER, but the wall batch's inherited object ID
+    // does not make them authored object sprites.
+    const bool spriteDepth = !lowWallReplay && capture && zt && mode == _2DBatchRenderMode::Z_BUFFER &&
         local.X == 0 && local.Y == 0 && local.Z == 0 && !sprite->PlacementRejected &&
         capture->IsAuthoredObject(sprite->ObjectID);
     const int sourceBase = spriteDepth ? capture->SpriteBase(sprite->AbsoluteWorldPosition) : MosaicDepth::Unknown;
     int wallAnchor = 0, wallBase = 0;
     int wallWidth = 0, wallOrigin = 0;
     double wallStep = 0;
-    if (replayLayer == uint8_t(MosaicDepth::Layer::CachedWalls) &&
-        sprite->MosaicStraightWall && !sprite->FlipHorizontally && !sprite->FlipVertically &&
+    const bool raisedWallReplay = replayLayer == uint8_t(MosaicDepth::Layer::CachedWalls);
+    const bool leftReturn = lowWallReplay && sprite->MosaicFace == MosaicWallFace::LoweredLeftReturn;
+    const int firstWallColumn = leftReturn ? 0 : 1;
+    const bool leftWall = leftReturn ||
+        (raisedWallReplay && sprite->MosaicFace == MosaicWallFace::RaisedLeft);
+    const bool rightWall = (raisedWallReplay && sprite->MosaicFace == MosaicWallFace::RaisedRight) ||
+        (lowWallReplay && sprite->MosaicFace == MosaicWallFace::LoweredRight);
+    if ((leftWall || rightWall) &&
+        !sprite->FlipHorizontally && !sprite->FlipVertically &&
         sprite->SpatialFrame.Width == (8 << capture->Zoom) &&
         capture->Base(sprite->AbsoluteWorldPosition + st::Vector3(1.5f,0,1.5f), wallAnchor, wallBase)) {
         wallWidth = sprite->SpatialFrame.Width;
         wallOrigin = sprite->SpatialFrameScreen.X - int(Scroll.X);
         wallStep = MosaicDepth::SqrtSix * MosaicDepth::Scale / wallWidth;
     }
+    const auto* junctionClasses = lowWallReplay && sprite->MosaicFace == MosaicWallFace::LoweredJunction
+        ? sprite->Mask : nullptr;
+    int junctionAnchor = 0, junctionBase = 0, junctionTop = 0, junctionHalfWidth = 0;
+    double junctionStep = 0;
+    if (junctionClasses && junctionClasses->Index && junctionClasses->Alpha &&
+        !sprite->FlipHorizontally && !sprite->FlipVertically) {
+        static const st::Vector3 forward[] = {{3,0,0},{0,0,-3},{-3,0,0},{0,0,3}};
+        constexpr int topOffsets[] = {6,12,23};
+        const auto plane = sprite->AbsoluteWorldPosition + forward[capture->Rotation] -
+            st::Vector3(0,.9f,0);
+        const int width = 8 << capture->Zoom;
+        if (junctionClasses->Width == 2 * width && dst.Width == junctionClasses->Width &&
+            dst.Height == junctionClasses->Height && capture->Base(plane, junctionAnchor, junctionBase)) {
+            junctionHalfWidth = width;
+            junctionTop = junctionAnchor - width - topOffsets[capture->Zoom - 1];
+            junctionStep = MosaicDepth::SqrtSix * MosaicDepth::Scale / width;
+        }
+    }
+    const int junctionBias = MosaicDepth::OldRound(junctionHalfWidth * junctionStep);
     if (!replayLayer && visual && sprite->SpatialSurface) fb.HasSpatialSurface = true;
     // At most two immutable authored views per sprite. Pixel coordinates stay
     // in the unflipped full raster through source crops and viewport clipping.
@@ -338,6 +391,8 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
     for (int32_t y = cy0; y < cy1; y++) {
         int32_t iy = y - sy0;
         const int wallRow = wallWidth ? wallBase + MosaicDepth::OldRound((y - wallAnchor) * wallStep / 2) : 0;
+        const int junctionRow = junctionHalfWidth
+            ? junctionBase + MosaicDepth::OldRound((y - junctionAnchor) * junctionStep / 2) : 0;
         const int py = DIRECT ? (sprite->FlipVertically ? src.Y + src.Height - 1 - iy : src.Y + iy)
                               : RowPx[(size_t)iy];
         size_t poff = (size_t)py * pw;
@@ -383,11 +438,21 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
                         int code = MosaicDepth::SpriteCode(sourceBase,z);
                         if (wallWidth) {
                             const int column = x - wallOrigin;
-                            // Straight faces add their column depth to the row.
-                            // Edge fragments use the ordinary scene depth.
-                            if (column > 0 && column < wallWidth) {
-                                const int wallCode = wallRow + int(column * wallStep);
+                            // The left return draws its first source column with a zero term.
+                            if (column >= firstWallColumn && column < wallWidth) {
+                                const int depthColumn = rightWall ? wallWidth - column : column;
+                                const int wallCode = wallRow + int(depthColumn * wallStep);
                                 if (wallCode >= 0 && wallCode <= UINT16_MAX) code = wallCode;
+                            }
+                        }
+                        if (junctionHalfWidth && y >= junctionTop && y - junctionTop < junctionClasses->Height) {
+                            const size_t sample = size_t(y - junctionTop) * junctionClasses->Width + ix;
+                            if (junctionClasses->Alpha[sample]) {
+                                const int column = JunctionColumnDepth(junctionClasses->Index[sample], ix,
+                                    junctionHalfWidth, junctionStep, junctionBias);
+                                const int depth = junctionRow + column;
+                                if (column != MosaicDepth::Unknown && depth >= 0 && depth <= UINT16_MAX)
+                                    code = depth;
                             }
                         }
                         capture->Codes[pos] = code;
@@ -466,7 +531,7 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
                 crow[x] = Framebuffer::Pack((uint8_t)r, (uint8_t)g, (uint8_t)b, 255);
             } else {
                 uint32_t dc = crow[x];
-                if (originalFractional && (dc >> 24) == 255) {
+                if (blendOriginalCoverage && (dc >> 24) == 255) {
                     const auto source = Framebuffer::Pack(uint8_t(r), uint8_t(g), uint8_t(b), 255);
                     crow[x] = BlendTS1Sprite(source, dc, uint8_t(a));
                     continue;

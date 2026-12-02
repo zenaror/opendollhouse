@@ -126,8 +126,10 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
         return VMPlacementResult(VMPlacementError::Success);
     if (pos.Level > context->Architecture()->Stories) return VMPlacementResult(VMPlacementError::NotAllowedOnFloor);
 
-    const bool source=context->VM && context->VM->TS1 &&
+    const bool classic = context->VM && context->VM->TS1;
+    const bool source=classic &&
         std::all_of(Objects.begin(),Objects.end(),[](VMEntity* object){return !object->GhostImage;});
+    const bool validateWholeGroup = classic && !restoring && !keepSupport;
     std::vector<VMEntity*> OldContainers(Objects.size());
     std::vector<int16_t> OldSlotNum(Objects.size());
     // Preserve the actual published masks, not copies recomputed from a facing
@@ -170,6 +172,7 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
 
         //TODO: optimize so we don't have to recalculate all of this
         if (pos != LotTilePos::OUT_OF_WORLD) {
+            VMPlacementResult failure;
             for (size_t i = 0; i < Objects.size(); i++) {
                 auto sub = Objects[i];
                 places[i] = sub->PositionValid(targetPositions[i], targetDirections[i], context,
@@ -183,11 +186,24 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
                         (places[i].Object && places[i].Object->GetSlot(0) &&
                          places[i].Object->GetSlot(0) != sub)))
                     places[i] = VMPlacementResult(VMPlacementError::CantFindSlot);
-                if (places[i].Status != VMPlacementError::Success) {
-                    //432a70 validates before committing any placement links.
-                    //A rejected source move must retain its old source0 order.
-                    if(source)return places[i];
-                    //go back to where we started: we're no longer out of world.
+                const auto& placement = places[i];
+                if (placement.Status == VMPlacementError::Success) continue;
+                if (failure.Status == VMPlacementError::Success) {
+                    failure = placement;
+                } else if (placement.Status == VMPlacementError::MustPlaceOnPool ||
+                           placement.Status == VMPlacementError::MustBeOnFirstLevel) {
+                    failure.Status = placement.Status;
+                }
+                // The original group query (422aee) keeps the placement error
+                // and the last collision pointer as separate results.
+                if (placement.Status == VMPlacementError::CantIntersectOtherObjects && placement.Object)
+                    failure.Object = placement.Object;
+                if (!validateWholeGroup) break;
+            }
+            if (failure.Status != VMPlacementError::Success) {
+                // Classic real objects are still linked in their original
+                // order. Only previews and non-classic moves were unplaced.
+                if (!source) {
                     for (size_t j = 0; j < Objects.size(); j++) {
                         //need to restore slot we were in
                         if (OldContainers[j] != nullptr) {
@@ -200,8 +216,8 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
                     }
                     for (size_t j = 0; j < Objects.size(); ++j)
                         Objects[j]->Footprint = std::move(oldFootprints[j]);
-                    return places[i];
                 }
+                return failure;
             }
         }
 

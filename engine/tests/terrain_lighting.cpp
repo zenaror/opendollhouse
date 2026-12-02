@@ -131,6 +131,13 @@ static void CheckBladeVectors() {
         Check(hash==hashes[detail][zoom-1]);
         Check(pool.FinalRandomState==finalState[detail][zoom-1]);
     }
+    for(int detail=1;detail<=2;++detail) {
+        pool.Reset(3,detail,true);
+        Check(pool.MaximumLength==1);
+        Check(pool.FinalRandomState==finalState[detail][0]);
+        for(const auto& band:pool.Bands)
+            for(const auto& sample:band) Check(sample.Length==1);
+    }
     const auto seeds=TerrainBladeTileSeeds(48);
     const uint16_t firstSeeds[8]={5521,16605,33174,28690,20704,3225,49131,65394};
     for(int y=0;y<8;++y) Check(seeds[std::size_t(y)*48]==firstSeeds[y]);
@@ -154,6 +161,102 @@ static void CheckBladeVectors() {
     Check(farDry.first==75 && farDry.second);
     Check(SelectTerrainBlades(TerrainBladePool{},0,0).Pool==nullptr);
 }
+
+static void CheckSandRamps(const TerrainPalette& grass) {
+    // Golden packed ramps from the DVD setter's dry endpoints, evaluated
+    // with the same independent finite interpolation as the grass oracle.
+    const TerrainRampEndpoints dryColors[] = {SandDayDryColors, SandNonDayDryColors};
+    const uint64_t expected[] = {0x4450511469c27fecull, 0x4f29158b547d588eull};
+    for(int phase=0;phase<2;++phase) {
+        const TerrainPalette sand(dryColors[phase]);
+        uint64_t hash=14695981039346656037ull;
+        for(int g=0;g<32;++g) for(int s=TerrainPalette::MinShade;s<128;++s) {
+            const uint16_t color=TerrainRamp565(g,s,dryColors[phase]);
+            Check(sand.Color(g,s)==TerrainPresent565(color));
+            hash=(hash^uint8_t(color))*1099511628211ull;
+            hash=(hash^uint8_t(color>>8))*1099511628211ull;
+        }
+        Check(hash==expected[phase]);
+        for(int s=TerrainPalette::MinShade;s<128;++s) Check(sand.Color(31,s)==grass.Color(31,s));
+        Check(sand.Selected==grass.Selected);
+        Check(sand.Rejected==grass.Rejected);
+    }
+}
+
+static void CheckSnowRamps(const TerrainPalette& grass) {
+    const TerrainRampEndpoints lushColors[] = {SnowDayColors, SnowNonDayColors};
+    const uint64_t expected[] = {0x0582f3e7a34b3952ull, 0xc8b3e897627d539dull};
+    for(int phase=0;phase<2;++phase) {
+        const TerrainPalette snow(GrassDryColors,lushColors[phase],SnowAcceptedColors);
+        uint64_t hash=14695981039346656037ull;
+        for(int g=0;g<32;++g) for(int s=TerrainPalette::MinShade;s<128;++s) {
+            const uint16_t color=TerrainRamp565(g,s,GrassDryColors,lushColors[phase]);
+            Check(snow.Color(g,s)==TerrainPresent565(color));
+            hash=(hash^uint8_t(color))*1099511628211ull;
+            hash=(hash^uint8_t(color>>8))*1099511628211ull;
+        }
+        Check(hash==expected[phase]);
+        for(int s=TerrainPalette::MinShade;s<128;++s) {
+            Check(snow.Color(0,s)==grass.Color(0,s));
+            Check(snow.Selected[s-TerrainPalette::MinShade]==0xff000000u);
+        }
+        Check(snow.Rejected==grass.Rejected);
+    }
+}
+
+static void CheckAutumnRamps(const TerrainPalette& grass) {
+    const TerrainPalette autumn(AutumnDryColors,AutumnLushColors,AutumnAcceptedColors);
+    uint64_t hash=14695981039346656037ull;
+    uint64_t acceptedHash=hash;
+    for(int g=0;g<32;++g) for(int s=TerrainPalette::MinShade;s<128;++s) {
+        const uint16_t color=TerrainRamp565(g,s,AutumnDryColors,AutumnLushColors);
+        Check(autumn.Color(g,s)==TerrainPresent565(color));
+        hash=(hash^uint8_t(color))*1099511628211ull;
+        hash=(hash^uint8_t(color>>8))*1099511628211ull;
+    }
+    for(const uint32_t pixel:autumn.Selected) {
+        const uint16_t color=TerrainRGB565({int(pixel&255),int(pixel>>8&255),int(pixel>>16&255)});
+        acceptedHash=(acceptedHash^uint8_t(color))*1099511628211ull;
+        acceptedHash=(acceptedHash^uint8_t(color>>8))*1099511628211ull;
+    }
+    Check(hash==0x7c7bed0e4e440071ull);
+    Check(acceptedHash==0x9b2758417236ec92ull);
+    Check(autumn.Rejected==grass.Rejected);
+}
+
+static void CheckDarkTerrain() {
+    const TerrainPalette dark(DarkGrassDryColors,DarkGrassLushColors,
+        DarkGrassAcceptedColors,DarkGrassRejectedColors);
+    const auto add565=[](uint64_t hash,uint32_t pixel) {
+        const auto color=TerrainRGB565({int(pixel&255),int(pixel>>8&255),int(pixel>>16&255)});
+        hash=(hash^uint8_t(color))*1099511628211ull;
+        return (hash^uint8_t(color>>8))*1099511628211ull;
+    };
+    uint64_t terrain=14695981039346656037ull, accepted=terrain, rejected=terrain;
+    for(int g=0;g<32;++g) for(int s=TerrainPalette::MinShade;s<128;++s)
+        terrain=add565(terrain,dark.Color(g,s));
+    for(const auto pixel:dark.Selected) accepted=add565(accepted,pixel);
+    for(const auto pixel:dark.Rejected) rejected=add565(rejected,pixel);
+    Check(terrain==0xb3dd87ea60d5da91ull);
+    Check(accepted==0xf0ec143e0cba82e7ull);
+    Check(rejected==0xa384aae15be403acull);
+
+    const int slopes[7]={0,1,-1,3,-3,-5,5};
+    const int shades[4][7]={
+        {13,2,31,7,74,102,28},
+        {27,10,50,1,93,116,13},
+        {44,22,70,1,109,125,4},
+        {27,10,50,1,93,116,13}
+    };
+    for(int p=0;p<4;++p) {
+        const TerrainNormals normals(p,TerrainSunPath::DarkGrass);
+        for(int i=0;i<7;++i) {
+            const TerrainCorners plane{{0,0,-slopes[i],-slopes[i]}};
+            Check(normals.Vertex(plane,plane,plane,plane)==shades[p][i]);
+        }
+    }
+}
+
 int main() {
     CheckCameraBinding();
     CheckCameraShadeFixture();
@@ -193,6 +296,10 @@ int main() {
     Check(random.Next()==uint32_t(first>>16));
     Check(random.State==uint32_t(first));
     const TerrainPalette palette;
+    CheckSandRamps(palette);
+    CheckSnowRamps(palette);
+    CheckAutumnRamps(palette);
+    CheckDarkTerrain();
     // Independently read from the owned DVD renderer's active g16/s13 ramp.
     const uint32_t capturedLanes[8]={0xff396d6bu,0xff397173u,0xff396d6bu,0xff397173u,
         0xff397173u,0xff396d6bu,0xff397173u,0xff396d6bu};

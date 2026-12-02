@@ -68,6 +68,7 @@ public:
     bool VisualLightingDirty = true;
     bool ObjectShadowsDirty = true;
     void PrepareObjectShadows();
+    void InvalidateTS1LiveRoutes();
     int VisualLightingPeriod = -1;
     uint64_t VisualLightingRefreshes = 0;
     uint64_t VisualGeometryVersion = 1;

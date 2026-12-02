@@ -63,6 +63,7 @@ int main(){try{
  IFF::Chunks::OBJD definition;FSO::Content::GameObject obj;obj.OBJ=&definition;obj.Resource=&resource;
  VMContext context(nullptr);VM vm(&context,nullptr);vm.TS1=true;
  VMAvatar actor(&obj);actor.ObjectID=1;actor.Thread=std::make_unique<VMThread>(&context,&actor,8);
+ actor.TS1ExternalAnimationClock=true;
  VMGameObject target(&obj,nullptr);target.ObjectID=2;
  // Authenticate by the real VM's lookup, no fake target callback.
  vm.ObjectsById[1]=&actor;vm.ObjectsById[2]=&target;
@@ -168,5 +169,71 @@ int main(){try{
  IFF::Chunks::DGRP group;group.Images.emplace_back(&group);group.Images[0].Direction=4;group.Images[0].Zoom=3;
  group.Images[0].Sprites.emplace_back(&group);group.Images[0].Sprites[0].SpriteOffset.Y=-90;object.DGRP=&group;auto high=object.GetLookTarget();
  require(low&&high&&close(low->Y,3.4f)&&close(high->Y,4.5f),"object look target uses canonical sprite top rather than camera height");
- vm.ObjectsById.clear();actor.Thread.reset();std::printf("%d native head seek contracts; no game assets, simulation clock or saves\n",checks);return 0;
+
+ actor.TS1ExternalAnimationClock=false;
+ actor.Avatar=std::make_unique<VB::SimAvatar>(skeleton.get());
+ static_cast<LV::Components::AvatarComponent*>(actor.WorldUI.get())->Avatar=actor.Avatar.get();
+ target.WorldUI=std::make_unique<LV::Components::ObjectComponent>(nullptr);
+ actor.Position(LV::Model::LotTilePos(160,160,1));
+ target.Position(LV::Model::LotTilePos(192,144,1));
+ require(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE,"ordinary original look request arms the controller");
+ actor.SetPersonData(VMPersonDataVariable::HeadSeekTimeout,2);
+ auto& original=actor.Avatar->TS1HeadSeek;
+ original.HeadDirection=2;
+ context.Clock->Ticks=100;
+ actor.PublishAnimationPose(0,true);
+ auto* originalHead=actor.Avatar->Skeleton->GetBone("HEAD");
+ const auto q=VB::Quaternion(std::sin(-.2f*3.14159265358979323846f/8),0,0,
+                             std::cos(.2f*3.14159265358979323846f/8));
+ const auto drawn=actor.Avatar->SkelBones()[originalHead->Index];
+ require(close(original.Yaw,.2f)&&same(originalHead->Rotation,VB::Quaternion::Identity())&&
+         sameMatrix(originalHead->AbsoluteMatrix,posedHead(*actor.Avatar,VB::Quaternion::Identity()))&&
+         sameMatrix(drawn,posedHead(*actor.Avatar,q)),
+         "original sample clamps the turn, publishes its matrix and restores the animated rotation");
+ actor.FractionalAnim(.9f);
+ actor.PublishAnimationPose(.4f,true);
+ require(close(original.Yaw,.2f)&&actor.GetPersonData(VMPersonDataVariable::HeadSeekTimeout)==1&&
+         sameMatrix(drawn,actor.Avatar->SkelBones()[originalHead->Index]),
+         "repeat draw and same-clock resample reuse the angle without spending timeout");
+ ++context.Clock->Ticks;
+ actor.PublishAnimationPose(0,true);
+ require(actor.GetPersonData(VMPersonDataVariable::HeadSeekState)==8&&close(original.Yaw,.16f),
+         "original timeout switches to state eight and decays the turn");
+ primitive.Execute(&frame,&operand);
+ target.Position(LV::Model::LotTilePos(192,144,2));
+ ++context.Clock->Ticks;
+ actor.PublishAnimationPose(0,true);
+ require(actor.GetPersonData(VMPersonDataVariable::HeadSeekObject)==0&&
+         actor.GetPersonData(VMPersonDataVariable::HeadSeekState)==16,"original drops targets on a different floor");
+ primitive.Execute(&frame,&operand);
+ vm.ObjectsById.erase(2);
+ ++context.Clock->Ticks;
+ actor.PublishAnimationPose(0,true);
+ require(actor.GetPersonData(VMPersonDataVariable::HeadSeekObject)==0&&
+         actor.GetPersonData(VMPersonDataVariable::HeadSeekState)==16,"original drops targets removed from the lot");
+ VMAvatar partner(&obj);
+ partner.ObjectID=3;
+ partner.Thread=std::make_unique<VMThread>(&context,&partner,8);
+ partner.Avatar=std::make_unique<VB::SimAvatar>(skeleton.get());
+ auto partnerVisual=std::make_unique<LV::Components::AvatarComponent>();
+ partnerVisual->Avatar=partner.Avatar.get();
+ partner.WorldUI=std::move(partnerVisual);
+ partner.Position(LV::Model::LotTilePos(192,144,1));
+ partner.VisualPosition(st::Vector3(12,9,0));
+ partner.Velocity=st::Vector3(.35f,-.2f,0);
+ vm.ObjectsById[3]=&partner;
+ frame.StackObject=&partner;
+ primitive.Execute(&frame,&operand);
+ partner.FractionalAnim(.15f);
+ actor.PublishAnimationPose(0,true);
+ const auto targetAtFirstDraw=original.Target;
+ const auto bearingAtFirstDraw=original.TargetDirection;
+ const auto firstDisplay=partner.VisualPosition();
+ partner.FractionalAnim(.85f);
+ actor.PublishAnimationPose(0,true);
+ require(!close(firstDisplay.X,partner.VisualPosition().X)&&
+         close(targetAtFirstDraw.X,original.Target.X)&&close(targetAtFirstDraw.Z,original.Target.Z)&&
+         close(bearingAtFirstDraw,original.TargetDirection),
+         "head aim at a moving Sim uses its model position between display passes");
+ vm.ObjectsById.clear();actor.Thread.reset();std::printf("%d native head seek contracts; no game assets or saves\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

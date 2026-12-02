@@ -300,6 +300,13 @@ void MosaicFragmentOrder() {
         Check(capture.Codes[0]==MosaicDepth::Unknown,"object re-emission preserves accepted tie order");
         Check(target.Depth==originalDepth && target.Color==originalColor,"object re-emission must not paint the target");
     }
+    capture.Layers[0] = MosaicDepth::Layer::CachedDownRightWalls;
+    capture.Codes[0] = expected;
+    batch.Begin(&camera);
+    submit(true,_2DBatchRenderMode::Z_BUFFER);
+    batch.End(&capture,uint8_t(MosaicDepth::Layer::CachedDownRightWalls));
+    Check(capture.Codes[0] == MosaicDepth::Unknown,"wall junction must not inherit an authored object's mosaic depth");
+    Check(target.Depth == originalDepth && target.Color == originalColor,"wall re-emission must not paint the target");
     paint(true);
     color.A=2;
     batch.Begin(&camera);

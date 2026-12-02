@@ -123,6 +123,7 @@ private:
     uint64_t RenderVisualGeneration = 0, RenderVisualGeometry = 0;
     bool RenderVisualEnabled = false;
     int RenderTerrainPeriod = -1, RenderTerrainDetail = -1;
+    bool RenderPondAntialiasing = false;
     st::Rectangle TerrainWorldView; // last physical viewport in world pixels, independent of cache origin
     Utils::TS1LightMap SpatialMasks;
     uint64_t RenderSpatialGeneration = 0, RenderIntensityGeneration = 0, RenderMaskGeneration = 0;

@@ -147,10 +147,7 @@ void App::UnloadLot() {
     }
 #endif
     _PendingLotDetails.reset();
-    if (_Lot && _Cfg.Desktop) {
-        _DesktopTerrainAction = _Lot->Build->DesktopTerrainAction();
-        _DesktopTerrainCategory = _Lot->Build->CurrentTool == UIBuildMode::Tool::Terrain;
-    }
+    if (_Lot && _Cfg.Desktop) _DesktopBuildSelection = _Lot->Build->CaptureDesktopSelection();
     _Lot.reset();
     _Session.reset();
     front::FrontLotUnloaded();
@@ -179,7 +176,7 @@ void App::ApplyPlaySettings() {
     if (_Front->IsDesktop()) if (auto world = _Session->World()) {
         world->DrawAvatarShadows = st.Shadows;
         world->State.OriginalObjectShadows = st.Shadows;
-        world->State.OriginalSpriteAntialiasing = !st.HandheldGraphics;
+        world->State.OriginalSpriteAntialiasing = st.AntiAlias && !st.HandheldGraphics;
         if (world->State.ObjectLighting != st.Lighting) {
             world->State.ObjectLighting = st.Lighting;
             if(auto blueprint=world->GetBlueprint())blueprint->Damage.push_back(

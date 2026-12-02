@@ -1347,22 +1347,30 @@ void VMThread::Pop(VMPrimitiveExitCode result, uint16_t terminalPC) {
     auto discardResult = Stack.back()->SpecialResult;
     if (Context->VM->TS1 && !IsCheck && Stack.back()->IsRoutingFrame()) {
         const auto frame = std::static_pointer_cast<VMRoutingFrame>(Stack.back());
-        if (frame->Caller &&
-            (result == VMPrimitiveExitCode::RETURN_TRUE || result == VMPrimitiveExitCode::RETURN_FALSE)) {
+        const bool routeFinished = result == VMPrimitiveExitCode::RETURN_TRUE ||
+            result == VMPrimitiveExitCode::RETURN_FALSE;
+        if (frame->Caller && routeFinished) {
             // DVD 0045ba02 clears the temporary no-stop preference on route
             // exit, after the final motion and before the next authored step.
             frame->Caller->SetValue(VMStackObjectVariable::RoutePrefference, 0);
         }
         frame->CancelTS1PassageRequest();
         const auto action = ActiveAction();
-        if (action && action->InteractionNumber == 3 && frame->IsTS1MoveAsideRouteTo(action->Callee)) {
+        const auto* marker = action ? dynamic_cast<const VMGameObject*>(action->Callee) : nullptr;
+        // DVD 0045ba07 completes the matching wait when a route under
+        // the blocker’s action ends, including a child route to a door.
+        if (routeFinished && marker && !marker->Dead && marker->TS1MoveAsideSlot &&
+            action->InteractionNumber == VMRoutingFrame::SHOO_INTERACTION &&
+            (frame->TS1OriginalGraphRouting || frame->IsTS1MoveAsideRouteTo(marker))) {
             for (auto* entity : Context->VM->Entities) {
                 auto* person = dynamic_cast<VMAvatar*>(entity);
                 if (!person || person == Entity || !person->Thread) continue;
-                for (const auto& frame : person->Thread->Stack)
-                    if (frame->IsRoutingFrame()) static_cast<VMRoutingFrame*>(frame.get())
-                        ->FinishTS1PassageRequest(Entity, action->Callee, action->UID,
-                                                  result == VMPrimitiveExitCode::RETURN_TRUE);
+                for (auto waiter = person->Thread->Stack.rbegin(); waiter != person->Thread->Stack.rend(); ++waiter) {
+                    if (!(*waiter)->IsRoutingFrame()) continue;
+                    static_cast<VMRoutingFrame*>(waiter->get())->FinishTS1PassageRequest(
+                        Entity, action->Callee, action->UID, result == VMPrimitiveExitCode::RETURN_TRUE);
+                    if (frame->TS1OriginalGraphRouting) break;
+                }
             }
         }
     }

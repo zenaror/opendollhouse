@@ -57,8 +57,14 @@ public:
     std::vector<SubTool> SubTools;
     int SubSelection = -1;
     bool SelectSub(int index);
-    int DesktopTerrainAction() const { return _DesktopTerrainSelection; }
-    void RestoreDesktopTerrainState(int action, bool terrainCategory);
+    struct DesktopSelection {
+        Tool Category = Tool::Hand;
+        std::array<uint64_t, size_t(Tool::Count)> Items{};
+        int TerrainAction = -1;
+        int RoofPage = 0;
+    };
+    DesktopSelection CaptureDesktopSelection() const;
+    void LoadDesktopSelection(const DesktopSelection& selection);
     /// Roof tool: pitch (TS1 HOUS: 0.4 shallow, 0.6 medium, 1.0 steep, 0 flat) and style (GameData/Roofs/*.bmp)
     void SetRoof(float pitch, int style);
 
@@ -68,7 +74,7 @@ private:
     bool _DesktopPreviewActive = false;
     bool _ArmCatalogSelection = false;
     bool _RevealCatalogSelection = false;
-    std::array<const UICatalogElement*, size_t(Tool::Count)> _DesktopCatalogSelections{};
+    std::array<uint64_t, size_t(Tool::Count)> _DesktopCatalogSelections{};
     int _DesktopTerrainSelection = -1; // Authored tool ID, independent of catalog order.
     int _LastTileX = -9999, _LastTileY = -9999;
     bool _TapPlaceArmed = false;

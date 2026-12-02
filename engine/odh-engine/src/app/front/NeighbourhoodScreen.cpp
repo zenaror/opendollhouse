@@ -457,7 +457,7 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     if(_FE->RequestedLot>=0||_FE->CurrentState()==FrontEnd::State::SubScreen)return;
     // A completed action can replace the entire map. Resolve its owner again.
     if(_Original.get()!=&p){FrameDesktop(AppInput(),top);return;}
-    if(Picker.Open)view.pointer.reset();
+    if (Picker.Open || Dialog.Open) view.pointer.reset();
     const auto* moving_family=_Mode==Mode::MoveIn?M.Family(_MovingFamily):nullptr;
     // Rollover includes affordability and remaining funds. Reusing a family id
     // after its budget changes must not reuse the former price explanation.

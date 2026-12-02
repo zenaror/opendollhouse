@@ -12,6 +12,8 @@
 #include "world/utils/TextureGenerator.h"
 #include "content/ContentManager.h"
 #include "files/formats/iff/chunks/SPR2.h"
+#include <algorithm>
+#include <array>
 
 namespace FSO { namespace LotView { namespace Components {
 
@@ -37,6 +39,35 @@ const st::Point FloorComponent::PoolDirections[8] = {
 
 static inline bool Has(PoolSegments a, PoolSegments b) { return ((int)a & (int)b) > 0; }
 static inline st::Point RectCenter(const st::Rectangle& r) { return st::Point(r.X + r.Width / 2, r.Y + r.Height / 2); }
+
+static constexpr int PondSpriteLift(WorldZoom zoom) {
+    return zoom == WorldZoom::Near ? 4 : 1;
+}
+
+static Texture2D* PondDepthTexture(WorldZoom zoom) {
+    struct DepthPlanes {
+        std::array<std::array<uint8_t, 64>, 3> Rows{};
+        std::array<Texture2D, 3> Textures{};
+
+        DepthPlanes() {
+            const auto& floorDepth = TextureGenerator::GetWallZBuffer();
+            for (int i = 0; i < 3; ++i) {
+                const auto& source = floorDepth[14 - i]; // Far, Medium, Near
+                const int lift = PondSpriteLift(WorldZoom(i + 1));
+                auto& rows = Rows[i];
+                // The raised sprite still covers the original ground plane.
+                // Depth is constant across a row, so a one-column texture suffices.
+                for (int y = 0; y < source.Height; ++y)
+                    rows[y] = source.Alpha8[size_t(std::max(0, y - lift)) * source.Width];
+                Textures[i].Width = 1;
+                Textures[i].Height = source.Height;
+                Textures[i].Alpha8 = rows.data();
+            }
+        }
+    };
+    static DepthPlanes planes;
+    return &planes.Textures[int(zoom) - 1];
+}
 
 void FloorComponent::Draw(WorldState& world) {
     if (ArchZBuffers == nullptr) ArchZBuffers = &TextureGenerator::GetWallZBuffer();
@@ -69,7 +100,8 @@ void FloorComponent::Draw(WorldState& world) {
                         if (height) groundHeight = (*height * 10) * blueprint->TerrainFactor;
                     }
                     st::Vector3 tilePosition(x, y, (level - 1) * 2.95f + groundHeight);
-                    const auto pixelOrigin = comp.Pattern == 65534
+                    const bool pond = comp.Pattern == 65534;
+                    const auto pixelOrigin = pond
                         ? Utils::ArchitecturePixelOrigin(world, tilePosition)
                         : world.WorldSpace.GetScreenFromTile(tilePosition);
                     world._2D->OffsetPixel(pixelOrigin);
@@ -77,27 +109,33 @@ void FloorComponent::Draw(WorldState& world) {
                     world._2D->LightingPosition(x + .5f, y + .5f, level, blueprint->LightingSegments(x, y, level));
 
                     if (comp.Pattern > 65533 || poolRim) {
-                        //determine adjacent pool tiles
-                        int poolAdj = 0;
-                        for (int i = 0; !poolRim && i < 8; i++) {
-                            auto testTile = st::Point(x, y) + PoolDirections[i];
-                            const bool pondBorder = comp.Pattern == 65534 &&
-                                (testTile.X <= 0 || testTile.X >= blueprint->Width - 1 ||
-                                 testTile.Y <= 0 || testTile.Y >= blueprint->Height - 1);
-                            const bool onLot = testTile.X >= 0 && testTile.X < blueprint->Width &&
-                                               testTile.Y >= 0 && testTile.Y < blueprint->Height;
-                            if (pondBorder || (onLot && blueprint->GetFloor((int16_t)testTile.X, (int16_t)testTile.Y, level).Pattern == comp.Pattern))
-                                poolAdj |= 1 << i;
-                        }
-
-                        auto adj = RotatePoolSegs((PoolSegments)poolAdj, (int)world.Rotation());
-
-                        //get and draw the base tile
+                        const auto* shapes = blueprint->TerrainPondShapes;
+                        const int stored = pond && level == 1 && shapes && cell < shapes->size()
+                            ? (*shapes)[cell] : -1;
+                        const int rotation = int(world.Rotation());
+                        PoolSegments adj{};
                         int spriteNum = 0;
-                        if (Has(adj, PoolSegments::TopRight)) spriteNum |= 1;
-                        if (Has(adj, PoolSegments::TopLeft)) spriteNum |= 2;
-                        if (Has(adj, PoolSegments::BottomLeft)) spriteNum |= 4;
-                        if (Has(adj, PoolSegments::BottomRight)) spriteNum |= 8;
+                        if (stored >= 0 && stored < 16) {
+                            // The four authored pond connections rotate with the camera.
+                            spriteNum = ((stored >> rotation) | (stored << (4 - rotation))) & 15;
+                        } else if (!poolRim) {
+                            int neighbors = 0;
+                            for (int i = 0; i < 8; ++i) {
+                                const auto tile = st::Point(x, y) + PoolDirections[i];
+                                const bool pondBorder = pond &&
+                                    (tile.X <= 0 || tile.X >= blueprint->Width - 1 ||
+                                     tile.Y <= 0 || tile.Y >= blueprint->Height - 1);
+                                const bool onLot = tile.X >= 0 && tile.X < blueprint->Width &&
+                                                   tile.Y >= 0 && tile.Y < blueprint->Height;
+                                if (pondBorder || (onLot && blueprint->GetFloor(tile.X, tile.Y, level).Pattern == comp.Pattern))
+                                    neighbors |= 1 << i;
+                            }
+                            adj = RotatePoolSegs(PoolSegments(neighbors), rotation);
+                            if (Has(adj, PoolSegments::TopRight)) spriteNum |= 1;
+                            if (Has(adj, PoolSegments::TopLeft)) spriteNum |= 2;
+                            if (Has(adj, PoolSegments::BottomLeft)) spriteNum |= 4;
+                            if (Has(adj, PoolSegments::BottomRight)) spriteNum |= 8;
+                        }
 
                         auto _Sprite = world._2D->NewSprite(_2DBatchRenderMode::Z_BUFFER);
 
@@ -131,11 +169,20 @@ void FloorComponent::Draw(WorldState& world) {
                         if (sprite == nullptr || (size_t)frameNum >= sprite->Frames.size()) continue;
 
                         auto* frame = sprite->Frames[(size_t)frameNum].get();
-                        _Sprite->Pixel = (comp.Pattern == 65534) ? GetWaterTexture(frame)
-                                                                  : world._2D->GetTexture(frame);
+                        const bool smooth = pond && world.OriginalSpriteAntialiasing;
+                        _Sprite->Pixel = pond ? GetWaterTexture(frame, smooth) : world._2D->GetTexture(frame);
                         if (_Sprite->Pixel == nullptr) continue;
-                        if (comp.Pattern != 65534)
+                        if (pond) {
+                            _Sprite->OriginalFractionalPond = smooth &&
+                                frame->ZBufferData.size() == size_t(frame->Width) * frame->Height;
+                            // The original pond starts just left of the row's
+                            // half-width and uses a zoom-specific vertical bias.
+                            _Sprite->DestRect.X -= world.Zoom() == WorldZoom::Medium ? 1 : 2;
+                            _Sprite->DestRect.Y -= PondSpriteLift(world.Zoom());
+                            _Sprite->Depth = PondDepthTexture(world.Zoom());
+                        } else {
                             _Sprite->DestRect.X = Utils::FloorFrameX(world.WorldSpace, frame->Position.X);
+                        }
                         _Sprite->SrcRect = st::Rectangle(0, 0, _Sprite->Pixel->Width, _Sprite->Pixel->Height);
                         _Sprite->Room = room;
                         world._2D->Draw(_Sprite);
@@ -196,22 +243,34 @@ void FloorComponent::Draw(WorldState& world) {
     }
 }
 
-Texture2D* FloorComponent::GetWaterTexture(void* framePtr) {
+Texture2D* FloorComponent::GetWaterTexture(void* framePtr, bool smooth) {
     auto frame = (FSO::Files::Formats::IFF::Chunks::SPR2Frame*)framePtr;
     if (frame == nullptr) return nullptr;
-    auto it = WaterTextures.find(frame);
-    if (it != WaterTextures.end()) return &it->second->Tex;
+    auto& cached = WaterTextures[frame];
+    if (cached && cached->Smooth == smooth) return &cached->Tex;
     frame->DecodeIfRequired();
-    std::unique_ptr<KeyedTexture> k(new KeyedTexture());
-    k->Data = frame->ExpandColors(); // FIX(sims): palettised frames (see SPR2.h)
-    for (size_t i = 0; i < k->Data.size() && i < frame->PalData.size(); i++)
-        if (frame->PalData[i] == frame->TransparentColorIndex) k->Data[i] = st::Color(0, 0, 0, 0);
-    k->Tex.Width = frame->Width;
-    k->Tex.Height = frame->Height;
-    k->Tex.Data = k->Data.empty() ? nullptr : k->Data.data();
-    auto res = &k->Tex;
-    WaterTextures[frame] = std::move(k);
-    return res;
+    auto texture = std::make_unique<PondTexture>();
+    texture->Data = frame->ExpandColors();
+    texture->Smooth = smooth;
+    if (frame->ZBufferData.size() == texture->Data.size()) {
+        // Pond SPR2 uses the z byte for five-bit coverage. Skipped
+        // runs have zero alpha even though the decoder fills their z byte.
+        for (size_t i = 0; i < texture->Data.size(); ++i) {
+            auto& alpha = texture->Data[i].A;
+            const auto coverage = frame->ZBufferData[i] >> 3;
+            if (!alpha || coverage == 0) alpha = 0;
+            else alpha = smooth && coverage < 31 ? uint8_t(coverage << 3) : 255;
+        }
+    } else {
+        // Retain palette-key transparency for frames without a coverage plane.
+        for (size_t i = 0; i < texture->Data.size() && i < frame->PalData.size(); ++i)
+            if (frame->PalData[i] == frame->TransparentColorIndex) texture->Data[i].A = 0;
+    }
+    texture->Tex.Width = frame->Width;
+    texture->Tex.Height = frame->Height;
+    texture->Tex.Data = texture->Data.empty() ? nullptr : texture->Data.data();
+    cached = std::move(texture);
+    return &cached->Tex;
 }
 
 _2DSprite* FloorComponent::GetAirSprite(WorldState& world) {

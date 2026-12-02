@@ -21,6 +21,7 @@
 #include "simantics/VMContext.h"
 #include "common/utils/DirectionUtils.h"
 #include "content/ContentManager.h"
+#include "vitaboy/AvatarRenderer.h"
 #include "vitaboy/content/TS1AvatarProvider.h" // HOOK(vitaboy)
 #include <cmath>
 #include <cstdlib>
@@ -356,8 +357,10 @@ void VMAvatar::AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture) {
     }
     if (const auto& background = TS1BackgroundAnimationState) {
         const auto posture = GetPersonData(VMPersonDataVariable::Posture);
-        const int code = TS1PostureAnimationCode(posture);
-        if (!allowPassivePosture || TS1BackgroundPosture != posture || code < 0 ||
+        const int code = TS1PostureAnimationCode(TS1BackgroundPosture);
+        // A successful stand can start a route in the same script update.
+        // Its passive seated loop is refreshed in the following model update.
+        if (!allowPassivePosture || TS1PostureAnimationCode(posture) < 0 || code < 0 ||
             size_t(code) >= WalkAnimations.size() || !background->Anim ||
             background->Anim->Name != WalkAnimations[code] ||
             !background->TS1Clock || !background->Loop || background->TS1ScriptAnimation ||
@@ -1218,6 +1221,7 @@ void VMAvatar::SubmitSourceVars(FSO::HIT::HITThread* thread, int16_t objectID) {
 }
 
 void VMAvatar::Tick() {
+    if (TS1VisualPassBaseValid && UseWorld && WorldUI) WorldUI->Position = TS1VisualPassBase;
     TS1VisualPassBaseValid = false;
     if (Thread && Thread->Context) Thread->Context->ObserveVisualActor(this);
     Velocity = st::Vector3(0, 0, 0);
@@ -1270,10 +1274,14 @@ void VMAvatar::Tick() {
             ? (TS1ModelMotion.Kind == Engine::Routing::TS1MotionKind::None
                 ? TS1AnimationController.ModelState : TS1ModelMotion.ModelState)
             : (CurrentAnimationState() && CurrentAnimationState()->TS1ScriptAnimation ? 0 : 3);
-        for (auto frame = Thread->Stack.rbegin(); TS1ModelMotion.Kind == Engine::Routing::TS1MotionKind::None
-            && frame != Thread->Stack.rend(); ++frame) {
-            if (auto route = dynamic_cast<Engine::VMRoutingFrame*>(frame->get())) {
-                if (route->UsesTS1SourceLocomotion()) {
+        // A pending route can wait below the script that gets the Sim out of
+        // a chair. The original model uses that script's state for its rate.
+        const bool scriptedMotion = TS1AnimationController.OriginalLifecycle &&
+            TS1AnimationController.ScriptActive && modelState == 0;
+        if (TS1ModelMotion.Kind == Engine::Routing::TS1MotionKind::None && !scriptedMotion) {
+            for (auto frame = Thread->Stack.rbegin(); frame != Thread->Stack.rend(); ++frame) {
+                if (auto* route = dynamic_cast<Engine::VMRoutingFrame*>(frame->get());
+                    route && route->UsesTS1SourceLocomotion()) {
                     modelState = route->TS1MotionModelState();
                     break;
                 }
@@ -1285,7 +1293,7 @@ void VMAvatar::Tick() {
     }
     AdvanceAnimations();
 
-    UpdateHeadSeek();
+    if (!UsesOriginalHeadSeek()) UpdateHeadSeek();
 
     if (avatar->CarryAnimationState != nullptr && !avatar->CarryAnimationState->TS1Clock) {
         auto& carry = avatar->CarryAnimationState;
@@ -1304,8 +1312,7 @@ void VMAvatar::Tick() {
 
     // Native VM.Update publishes this full-tick pose directly to Draw. Apply
     // only the overlay here: FractionalAnim also interpolates world position.
-    ApplyHeadSeek(0.f);
-    avatar->Avatar->ReloadSkeleton();
+    PublishAnimationPose(0.f, true);
 
     PersonData[(int)VMPersonDataVariable::TickCounter]++;
     if (KillTimeout > -1) {
@@ -1475,8 +1482,7 @@ void VMAvatar::SampleTS1AnimationPose() {
     // The lot view can sample the source clock without running the person's
     // update. There is no elapsed legacy frame or locomotion step.
     AdvanceAnimationChannels(true, true);
-    ApplyHeadSeek(Avatar->HeadSeek.last_fraction);
-    Avatar->ReloadSkeleton();
+    PublishAnimationPose(Avatar->HeadSeek.last_fraction, true);
 }
 
 void VMAvatar::AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly) {
@@ -1506,7 +1512,6 @@ void VMAvatar::AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly) {
                 //597c54 samples the clock but skips phase and event history
                 // when none of the resource's bones bind to this skeleton.
                 state->TS1Timestamp=TS1AnimationTimestamp();
-                state->TS1SampleHasElapsed=false;
                 continue;
             }
             if (original || !state->EndReached || state->Loop) {
@@ -1670,6 +1675,115 @@ void VMAvatar::ApplyHeadSeek(float fraction) {
         std::min(1.f,(head.weight+effect)/15.f));
 }
 
+bool VMAvatar::UsesOriginalHeadSeek() const {
+    return Thread && Thread->Context && Thread->Context->VM->TS1 &&
+        !TS1ExternalAnimationClock;
+}
+
+void VMAvatar::PublishAnimationPose(float fraction, bool sampleModel) {
+    using namespace FSO::Vitaboy;
+    if (!UsesOriginalHeadSeek()) {
+        ApplyHeadSeek(fraction);
+        Avatar->ReloadSkeleton();
+        return;
+    }
+
+    auto& look = Avatar->TS1HeadSeek;
+    auto& state = PersonData[int(VMPersonDataVariable::HeadSeekState)];
+    const auto timestamp = TS1AnimationTimestamp();
+    const bool advance = sampleModel && (!look.Sampled || look.Timestamp != timestamp);
+    if (advance) {
+        look.Timestamp = timestamp;
+        look.Sampled = true;
+        auto& timeout = PersonData[int(VMPersonDataVariable::HeadSeekTimeout)];
+        if (timeout > 0 && --timeout == 0) state = 8;
+        if (state & 1) {
+            float delta = look.HeadDirection - look.TargetDirection;
+            if (delta < -4.f) delta += 8.f;
+            if (delta >= 4.f) delta -= 8.f;
+            const float yaw = look.Yaw + std::clamp(delta, -.2f, .2f);
+            look.Yaw = std::clamp(yaw, -1.5f, 1.5f);
+            if (look.Yaw != yaw) {
+                const auto limit = PersonData[int(VMPersonDataVariable::HeadSeekLimitAction)];
+                if (limit == 0) state = 5;
+                if (limit == 1) state = 4;
+            }
+        } else {
+            look.Yaw = float(look.Yaw * .8);
+        }
+        if (std::abs(look.Yaw) < .01f) look.Yaw = 0.f;
+    }
+
+    const bool acquire = sampleModel && (state & 1);
+    auto* head = (look.Yaw != 0.f || acquire) && Avatar->Skeleton
+        ? Avatar->Skeleton->GetBone("HEAD") : nullptr;
+    const auto base = head ? head->Rotation : Quaternion::Identity();
+    constexpr float radiansPerOctant = float(M_PI / 4.0);
+    const bool poseHead = head && look.Yaw != 0.f;
+    if (poseHead) {
+        const float length = std::sqrt(base.X*base.X + base.Y*base.Y + base.Z*base.Z + base.W*base.W);
+        const auto q = length > 0.f ? Quaternion(base.X/length, base.Y/length, base.Z/length, base.W/length)
+                                     : Quaternion::Identity();
+        const auto basis = Matrix::CreateFromQuaternion(q);
+        const float baseAngle = std::atan2(-basis.M23, basis.M22);
+        float correction = look.Yaw * radiansPerOctant;
+        const float requested = baseAngle + correction;
+        if (requested < -1.2f || requested > 1.2f)
+            correction = std::clamp(requested, -1.2f, 1.2f) - baseAngle;
+        const float sine = std::sin(-.5f * correction), cosine = std::cos(.5f * correction);
+        head->Rotation = Quaternion(q.X*cosine + q.W*sine, q.Y*cosine + q.Z*sine,
+                                    q.Z*cosine - q.Y*sine, q.W*cosine - q.X*sine);
+    }
+    const auto posedWorld = [](VMAvatar& sim, const Bone& bone) {
+        const auto* avatar = sim.AvaUI();
+        // Another Sim may still have the previous frame's interpolated position.
+        const auto position = sim.TS1VisualPassBaseValid ? sim.TS1VisualPassBase : avatar->Position;
+        const auto origin = WorldCamera::GetWorldFromTile(avatar->DrawPositionAt(position));
+        return bone.AbsoluteMatrix * Matrix::CreateRotationY(float(M_PI - sim.RadianDirection())) *
+            Matrix::CreateTranslation(origin);
+    };
+    Avatar->ReloadSkeleton();
+    const bool sampleWorld = acquire && head && UseWorld && WorldUI;
+    const auto headWorld = sampleWorld ? posedWorld(*this, *head) : Matrix::Identity();
+    if (poseHead) {
+        // The draw palette keeps the look. Restore the animated head and
+        // its transforms before another Sim queries this skeleton.
+        head->Rotation = base;
+        const auto* parent = Avatar->Skeleton->GetBone(head->ParentName);
+        Avatar->Skeleton->ComputeBonePositions(head, parent ? parent->AbsoluteMatrix : Matrix::Identity());
+    }
+
+    if (acquire && head) {
+        auto& targetID = PersonData[int(VMPersonDataVariable::HeadSeekObject)];
+        auto* target = targetID ? Thread->Context->VM->GetObjectById(targetID) : nullptr;
+        // Top and its forward marker are attached to HEAD. For a prop the
+        // reference bearing uses the horizontal logical position.
+        const Vector3 topOffset(-.8f, 0, 0);
+        if (auto* person = sampleWorld ? dynamic_cast<VMAvatar*>(target) : nullptr) {
+            const auto* targetHead = person->Avatar && person->Avatar->Skeleton
+                ? person->Avatar->Skeleton->GetBone("HEAD") : nullptr;
+            if (targetHead && person->WorldUI) look.Target = Transform(topOffset, posedWorld(*person, *targetHead));
+        } else if (sampleWorld && target) {
+            const auto position = target->Position();
+            look.Target = Vector3(position.x * (3.f / 16.f), 0, position.y * (3.f / 16.f));
+        }
+        if (targetID && (!target || target->Position().Level != Position().Level)) {
+            targetID = 0;
+            state = 16;
+        }
+        if (!sampleWorld) return;
+        const auto eye = Transform(topOffset, headWorld);
+        const auto updateDirection = [eye](const Vector3& point, float& bearing) {
+            const auto offset = point - eye;
+            if (offset.X == 0 && offset.Z == 0) return;
+            bearing = std::atan2(offset.X, -offset.Z) / radiansPerOctant;
+            if (bearing < 0.f) bearing += 8.f;
+        };
+        updateDirection(Transform(Vector3(-.8f, 0, 100.f), headWorld), look.HeadDirection);
+        updateDirection(look.Target, look.TargetDirection);
+    }
+}
+
 void VMAvatar::FractionalAnim(float fraction) {
     auto avatar = this;
     const bool holdLegacyEnd = Thread && Thread->Context && Thread->Context->VM->TS1 &&
@@ -1693,20 +1807,14 @@ void VMAvatar::FractionalAnim(float fraction) {
         if (!state) continue;
         totalWeight += state->Weight;
         if (state->TS1Clock) {
-            float visualFrame = state->TS1PoseFrame();
-            if (state->TS1InterpolatePose && state->TS1SampleHasElapsed &&
-                (!state->EndReached || state->Loop) && state->Anim->Duration > 0.f) {
-                const float change = fraction * float(TS1RawAnimationClock ? 42 : 50) * state->Speed / state->Anim->Duration;
-                float phase = state->TS1Phase;
-                phase += state->PlayingBackwards ? -change : change;
-                if (state->Loop && (phase < 0.f || phase > 1.f)) phase -= std::floor(phase);
-                else phase = std::clamp(phase, 0.f, 1.f);
-                visualFrame = state->BoundTS1PoseFrame(phase * state->Anim->NumFrames());
-            }
+            // The DVD redraws with the last published model timestamp. Its
+            // sampled phase may lie between asset keys. The display fraction
+            // still applies to the world position and the head-seek overlay.
+            const float pose = state->TS1PoseFrame();
             // The foreground still owns its final pose until the simulation
             // replaces it. Reapply it after the posture loop on every draw.
-            FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim, int(visualFrame),
-                state->TS1InterpolatePose ? std::fmod(visualFrame, 1.f) : -1.f, state->Weight, state->Loop,
+            FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim, int(pose),
+                state->TS1InterpolatePose ? std::fmod(pose, 1.f) : -1.f, state->Weight, state->Loop,
                 state->TS1RootTranslationMode, state->TS1RootRotationMode);
             continue;
         }
@@ -1721,9 +1829,7 @@ void VMAvatar::FractionalAnim(float fraction) {
             FSO::Vitaboy::Animator::RenderFrame(avatar->Avatar.get(), state->Anim, (int)visualFrame, std::fmod(visualFrame, 1.0f), state->Weight / totalWeight);
         }
     }
-    ApplyHeadSeek(fraction); // after all ordinary/carry channels, before absolute matrices
-
-    avatar->Avatar->ReloadSkeleton();
+    PublishAnimationPose(fraction, false);
     if (Thread && Thread->Context && Thread->Context->VM->TS1) {
         if (!TS1VisualPassBaseValid) {
             TS1VisualPassBase = VisualPosition();

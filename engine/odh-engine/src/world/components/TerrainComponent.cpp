@@ -59,7 +59,12 @@ void TerrainComponent::SetTS1HouseNumber(int32_t houseNumber) {
         case 99: ttype = TerrainType::TS1Cloud; break;
         default: break;
     }
-    LightType = (ttype == TerrainType::SAND) ? TerrainType::GRASS : ttype;
+    const auto lightType = ttype==TerrainType::SAND ? TerrainType::GRASS : ttype;
+    if (LightType!=lightType || DarkType!=ttype) {
+        OriginalShadePeriod=-1;
+        if (Blueprint) Blueprint->SignalFloorChange();
+    }
+    LightType = lightType;
     DarkType = ttype;
     UpdateLotType();
     TerrainDirty = true;
@@ -106,8 +111,13 @@ void TerrainComponent::SetOriginalSource(const std::vector<uint8_t>& heightQuads
     if(Blueprint) Blueprint->SignalFloorChange();
 }
 
-bool TerrainComponent::HasOriginalDetailSource(int32_t liveWidth) const {
-    if (LightType!=TerrainType::GRASS || DarkType!=TerrainType::GRASS ||
+bool TerrainComponent::HasOriginalDetailSource(int32_t liveWidth, bool includeThemed) const {
+    const bool supported = (LightType==TerrainType::GRASS &&
+        (DarkType==TerrainType::GRASS || (includeThemed && DarkType==TerrainType::SAND))) ||
+        (includeThemed && LightType==DarkType &&
+            (DarkType==TerrainType::SNOW || DarkType==TerrainType::TS1AutumnGrass ||
+                DarkType==TerrainType::TS1DarkGrass));
+    if (!supported ||
         HeightWidth<=0 || liveWidth<HeightWidth || liveWidth>64 || GrassWidth!=HeightWidth ||
         OriginalStorageWidth<liveWidth || OriginalStorageWidth>64) return false;
     const auto liveCells=size_t(HeightWidth)*HeightWidth;
@@ -344,7 +354,9 @@ bool TerrainComponent::BuildOriginalShades(int period,int rotation,int sourceWid
     if (OriginalShadePeriod==period && OriginalShadeRotation==rotation &&
         OriginalShadeSourceWidth==sourceWidth) return true;
     using namespace FSO::Common::TS1;
-    const TerrainNormals normals(period);
+    const auto sunPath = DarkType==TerrainType::TS1DarkGrass
+        ? TerrainSunPath::DarkGrass : TerrainSunPath::Ordinary;
+    const TerrainNormals normals(period,sunPath);
     TerrainRandom random;
     OriginalShades.assign(size_t(sourceWidth)*sourceWidth,0);
     const auto corners = [&](int x,int y) {
@@ -396,11 +408,15 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
     LastStats = RasterStats();
     LastOriginalStripHeight = 0;
     if (Blueprint == nullptr) return;
-    // Ordinary DVD grass uses its own indexed source ramp in every camera.
-    // Save pictures select the original DAY period and HIGH detail too.
-    // Other terrain types retain their established path.
+    // The original terrain themes share the indexed strip raster.
+    // Save pictures select the original DAY period too.
+    const bool ordinaryGrass = LightType==TerrainType::GRASS && DarkType==TerrainType::GRASS;
+    const bool themed = DarkType!=TerrainType::GRASS &&
+        HasOriginalDetailSource(Blueprint->Width, true);
+    const bool sand = themed && DarkType==TerrainType::SAND;
+    const bool snow = themed && DarkType==TerrainType::SNOW;
     const bool original =
-        LightType==TerrainType::GRASS && DarkType==TerrainType::GRASS &&
+        (ordinaryGrass || themed) &&
         GrassWidth==HeightWidth && GrassState.size()==size_t(GrassWidth)*GrassWidth &&
         BuildOriginalShades(world.TerrainPeriod,int(world.Rotation()),Blueprint->Width);
     const bool grain = !world.SimpleTerrain || world.RenderingThumbnail;
@@ -413,8 +429,9 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
     const int detail = world.SimpleTerrain ? 0 : world.TerrainDetail;
     const bool originalBlades = original && detail>0 && detail<=2 && zoom>=1 && zoom<=3;
     if(originalBlades) {
-        if(OriginalBladePool.Detail!=detail || OriginalBladePool.Zoom!=zoom)
-            OriginalBladePool.Reset(zoom,detail);
+        const int length = zoom==3 && !snow ? 4 : 1;
+        if(OriginalBladePool.Detail!=detail || OriginalBladePool.Zoom!=zoom || OriginalBladePool.MaximumLength!=length)
+            OriginalBladePool.Reset(zoom,detail,snow);
         if(OriginalBladeSeedWidth!=Blueprint->Width) {
             OriginalBladeSeeds=FSO::Common::TS1::TerrainBladeTileSeeds(Blueprint->Width);
             OriginalBladeSeedWidth=Blueprint->Width;
@@ -482,10 +499,29 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
     float cx0 = (float)std::max<int32_t>(0, target.ClipX0), cy0 = (float)std::max<int32_t>(0, target.ClipY0);
     float cx1 = (float)std::min(target.Width, target.ClipX1), cy1 = (float)std::min(target.Height, target.ClipY1);
     const auto* grassTexture = grain ? &Blades : nullptr;
-    const FSO::Common::TS1::TerrainPalette* originalPalette = nullptr;
-    if (original) {
-        static const FSO::Common::TS1::TerrainPalette palette;
-        originalPalette = &palette;
+    using Common::TS1::TerrainPalette;
+    const TerrainPalette* originalPalette = nullptr;
+    if (original && snow) {
+        static const TerrainPalette day(Common::TS1::GrassDryColors,Common::TS1::SnowDayColors,
+            Common::TS1::SnowAcceptedColors);
+        static const TerrainPalette nonDay(Common::TS1::GrassDryColors,Common::TS1::SnowNonDayColors,
+            Common::TS1::SnowAcceptedColors);
+        originalPalette = world.TerrainPeriod==0 ? &day : &nonDay;
+    } else if (original && sand) {
+        static const TerrainPalette day(Common::TS1::SandDayDryColors);
+        static const TerrainPalette nonDay(Common::TS1::SandNonDayDryColors);
+        originalPalette = world.TerrainPeriod==0 ? &day : &nonDay;
+    } else if (original && DarkType==TerrainType::TS1AutumnGrass) {
+        static const TerrainPalette autumn(Common::TS1::AutumnDryColors,Common::TS1::AutumnLushColors,
+            Common::TS1::AutumnAcceptedColors);
+        originalPalette = &autumn;
+    } else if (original && DarkType==TerrainType::TS1DarkGrass) {
+        static const TerrainPalette dark(Common::TS1::DarkGrassDryColors,Common::TS1::DarkGrassLushColors,
+            Common::TS1::DarkGrassAcceptedColors,Common::TS1::DarkGrassRejectedColors);
+        originalPalette = &dark;
+    } else if (original) {
+        static const TerrainPalette grass;
+        originalPalette = &grass;
     }
     // The vertex colors are normalized for the grass texture's neutral value (200).
     constexpr uint32_t flatGrass = 0xffc8c8c8u;
@@ -528,14 +564,17 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
                 sourceTop=std::min(sourceTop,firstY);
                 sourceBottom=std::max(sourceBottom,firstY+span);
             }
-            const int bladeMargin=originalBlades && zoom==3 ? 3 : 0;
+            const int bladeMargin=originalBlades ? OriginalBladePool.MaximumLength-1 : 0;
             if(maxX<cx0 || sourceBottom<cy0 || minX>=cx1 || sourceTop-bladeMargin>=cy1) continue;
             const auto* sourceClip=world.TerrainSourceClip.Width>0 ? &world.TerrainSourceClip : nullptr;
             FSO::Common::TS1::TerrainBladeSelection blades;
-            // Ordinary no-floor grass is the bounded source admission here.
-            // Split floors and alternate environment selectors stay separate.
-            const bool noFloor=Blueprint->Floors && !Blueprint->Floors->empty() &&
-                tile<(*Blueprint->Floors)[0].size() && (*Blueprint->Floors)[0][tile].Pattern==0;
+            // Grass is painted underneath pond coverage, including blades
+            // visible through the water's clear and partially covered pixels.
+            bool grassSurface = false;
+            if (Blueprint->Floors && !Blueprint->Floors->empty() && tile < (*Blueprint->Floors)[0].size()) {
+                const auto pattern = (*Blueprint->Floors)[0][tile].Pattern;
+                grassSurface = pattern == 0 || pattern == 65534;
+            }
             const auto* rim = Blueprint->TerrainPoolRim;
             const bool poolClear = !rim || tile >= rim->size() || (*rim)[tile] == 0;
             const auto q=FSO::Common::TS1::TerrainCameraTileForWorld({{x,y}},Blueprint->Width,rotation);
@@ -544,7 +583,7 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
             auto selection=TerrainSelectionColor::None;
             if (!world.RenderingThumbnail && SelectionArea.Contains(x,y))
                 selection=SelectionRejected ? TerrainSelectionColor::Rejected : TerrainSelectionColor::Accepted;
-            if(selection==TerrainSelectionColor::None && originalBlades && noFloor && poolClear && q[0]>=0 && q[1]>=0 &&
+            if(selection==TerrainSelectionColor::None && originalBlades && grassSurface && poolClear && q[0]>=0 && q[1]>=0 &&
                 q[0]<OriginalBladeSeedWidth && q[1]<OriginalBladeSeedWidth && seed<OriginalBladeSeeds.size())
                 blades=FSO::Common::TS1::SelectTerrainBlades(OriginalBladePool,
                     OriginalBladeSeeds[seed],OriginalGrassSample(x,y));

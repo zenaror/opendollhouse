@@ -67,6 +67,7 @@ public:
     std::unordered_map<uint16_t, FSO::Content::WallStyle*> WallStyleCache;
 
     void Draw(WorldState& world) override;
+    void Draw(WorldState& world, bool captureLoweredJunctions);
 
 private:
     std::vector<uint8_t> UpJunctions;   // JunctionFlags

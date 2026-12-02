@@ -13,7 +13,7 @@ namespace FSO::LotView {
 
 class MosaicDepth {
 public:
-    enum class Layer : uint8_t { Other, CachedWalls, CachedObjects, ResolvedObjects };
+    enum class Layer : uint8_t { Other, CachedWalls, CachedObjects, ResolvedObjects, CachedDownRightWalls };
     static constexpr int Unknown = -1;
 
     static constexpr double SqrtSix = 2.449489742783178;

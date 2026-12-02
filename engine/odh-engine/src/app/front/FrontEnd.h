@@ -37,6 +37,7 @@ namespace simapp { namespace front {
 /// Options the player sets (TS1 options panel, STR#145), saved in <SaveRoot>/sims_options.txt.
 struct FrontSettings {
     // Graphics Options
+    bool AntiAlias = true;
     bool Shadows = true, Lighting = true, InterfaceEffects = true;
     int TerrainDetail = 2, CharacterDetail = 2;  // 0 low, 1 med, 2 high
     // An explicit detail command also reapplies existing materials when its

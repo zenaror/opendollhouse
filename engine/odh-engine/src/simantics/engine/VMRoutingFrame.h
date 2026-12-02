@@ -120,6 +120,8 @@ public:
     bool InitRoutes(FSO::Files::Formats::IFF::Chunks::SLOTItem* slot, VMEntity* target);
     bool InitRoutes(const std::vector<VMFindLocationResult>& choices); //returns false if we can't find a single route
     void InvalidateRoomRoute();
+    void InvalidateTS1LiveRoute();
+    bool TS1LiveReplanPending() const { return ReplanOnLiveReturn; }
     void SoftFail(Model::Routing::VMRouteFailCode code, VMEntity* blocker);
     VMPrimitiveExitCode Tick();
     bool HasTS1TargetLossStop() const;
@@ -175,6 +177,7 @@ private:
     FSO::LotView::Model::LotTilePos CurrentWaypoint = FSO::LotView::Model::LotTilePos::OUT_OF_WORLD;
 
     bool RoomRouteInvalid = false;
+    bool ReplanOnLiveReturn = false;
     FSO::Files::Formats::IFF::Chunks::SLOTItem* Slot = nullptr;
     VMEntity* Target = nullptr;
     struct TS1PassageWait {

@@ -45,6 +45,7 @@ void VMArchitecture::SyncBlueprint() {
     WorldUI->WallsAt = &WallsAt;
     WorldUI->Floors = &Floors;
     WorldUI->TerrainPoolRim = &TS1PoolRim;
+    WorldUI->TerrainPondShapes = &TS1WaterTiles;
     WorldUI->Supported = &Supported;
 }
 
@@ -265,6 +266,7 @@ int32_t VMArchitecture::SimulateCommands(std::vector<VMArchitectureCommand>& com
         auto oldWallsAt = WallsAt;
         auto oldFloors = Floors;
         auto oldPoolRim = TS1PoolRim;
+        VisTS1WaterTiles = TS1WaterTiles;
         const bool oldPoolRimDirty = PoolRimDirty;
         bool terrainWasDirty = TerrainDirty;
         TerrainDirty = false;
@@ -296,6 +298,7 @@ int32_t VMArchitecture::SimulateCommands(std::vector<VMArchitectureCommand>& com
             WorldUI->WallsAt = &VisWallsAt;
             WorldUI->Floors = &VisFloors;
             WorldUI->TerrainPoolRim = &VisTS1PoolRim;
+            WorldUI->TerrainPondShapes = &VisTS1WaterTiles;
         } else SyncBlueprint();
     }
     return cost;
@@ -334,10 +337,7 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 break;
             }
             case VMArchitectureCommandType::WALL_DELETE: {
-                auto dwCount = VMArchitectureTools::EraseWall(this, st::Point(com.x, com.y), com.x2, com.y2, com.pattern, com.style, com.level);
-                if (dwCount > 0) {
-                    cost -= 7 * dwCount;
-                }
+                cost -= VMArchitectureTools::EraseWall(this, st::Point(com.x, com.y), com.x2, com.y2, com.level);
                 break;
             }
             case VMArchitectureCommandType::WALL_RECT: {
@@ -355,7 +355,10 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 auto pfCount = VMArchitectureTools::WallPatternFill(this, st::Point(com.x, com.y), com.pattern, com.level);
                 if (pfCount.Total > 0) {
                     MarkCommittedWallChange();
-                    cost -= pfCount.Cost - pfCount.Cost / 5;
+                    if (Context->VM->TS1) {
+                        // Only erasing wallpaper pays back its value, rounded per face.
+                        if (com.pattern == 0) cost -= pfCount.TS1WallpaperEraseRefund();
+                    } else cost -= pfCount.Cost - pfCount.Cost / 5;
                     cost += (pattern == nullptr) ? 0 : pattern->Price * pfCount.Total;
                 }
                 break;
@@ -366,7 +369,9 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 auto dot = VMArchitectureTools::WallPatternDot(this, st::Point(com.x, com.y), com.pattern, com.x2, com.y2, com.level);
                 pdVal = com.pattern;
                 if (dot.Total > -1) {
-                    cost -= dot.Cost - dot.Cost / 5;
+                    if (Context->VM->TS1) {
+                        if (com.pattern == 0) cost -= dot.TS1WallpaperEraseRefund();
+                    } else cost -= dot.Cost - dot.Cost / 5;
                     cost += (pdpattern == nullptr) ? 0 : pdpattern->Price;
                     pdCount++;
                 }
@@ -719,14 +724,15 @@ uint8_t VMArchitecture::TS1PoolLayerValue(int x, int y) const {
 
 void VMArchitecture::SetTS1PondCell(int x, int y, bool wet) {
     // Loaded ARRY10 is authoritative. Only the edited cell and the bits
-    // connecting its cardinal neighbors are affected by a committed stroke.
-    if (TS1WaterTiles.size() != Floors[0].size()) return;
+    // connecting its cardinal neighbors are affected by a stroke.
+    auto& water = RealMode ? TS1WaterTiles : VisTS1WaterTiles;
+    if (water.size() != Floors[0].size()) return;
     constexpr int dx[] = {0, -1, 0, 1}, dy[] = {-1, 0, 1, 0};
     int mask = 0;
     for (int edge = 0; edge < 4; ++edge) {
         const int nx = x + dx[edge], ny = y + dy[edge];
         if (nx < 0 || nx >= Width || ny < 0 || ny >= Height) continue;
-        auto& neighbor = TS1WaterTiles[size_t(ny) * Width + nx];
+        auto& neighbor = water[size_t(ny) * Width + nx];
         if (neighbor == -1) continue;
         const int opposite = 1 << ((edge + 2) % 4);
         if (wet) {
@@ -736,7 +742,7 @@ void VMArchitecture::SetTS1PondCell(int x, int y, bool wet) {
             neighbor = int8_t(neighbor & ~opposite);
         }
     }
-    TS1WaterTiles[size_t(y) * Width + x] = wet ? int8_t(mask) : int8_t(-1);
+    water[size_t(y) * Width + x] = wet ? int8_t(mask) : int8_t(-1);
 }
 
 bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const FloorTile& floor,
@@ -762,6 +768,8 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
     if (ts1 && level == 1 && changed) {
         if (previous == UINT16_MAX || floor.Pattern == UINT16_MAX) PoolRimDirty = true;
         if (floor.Pattern != 0 && offset < TS1PoolRim.size()) TS1PoolRim[offset] = 0;
+        if ((previous == 65534) != (floor.Pattern == 65534))
+            SetTS1PondCell(tileX, tileY, floor.Pattern == 65534);
     }
     if (RealMode && ts1) {
         auto& present = TS1FloorPresent[level - 1];
@@ -775,8 +783,6 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
             present[offset] = floor.Pattern != 0;
         }
         if (level == 1) {
-            if ((previous == 65534) != (floor.Pattern == 65534))
-                SetTS1PondCell(tileX, tileY, floor.Pattern == 65534);
             if (floor.Pattern >= 65534 && previous < 65534) {
                 if (TS1WaterUnderlay.size() != Floors[0].size()) TS1WaterUnderlay.resize(Floors[0].size());
                 TS1WaterUnderlay[offset] = previous;

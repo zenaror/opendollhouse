@@ -261,6 +261,8 @@ private:
     bool TS1FreshPersonTick = false; // synchronous Tick(0) argument; never model clock/persistent state
     void UpdateHeadSeek();
     void ApplyHeadSeek(float fraction);
+    bool UsesOriginalHeadSeek() const;
+    void PublishAnimationPose(float fraction, bool sampleModel);
     bool CanApplyTS1LegacyTerminalPose(bool fractional) const;
     void ApplyTS1LegacyTerminalPose(float totalWeight);
     friend class FSO::SimAntics::Engine::Utils::InteractionCheckpointCodec;

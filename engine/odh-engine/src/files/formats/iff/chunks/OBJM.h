@@ -96,6 +96,7 @@ struct OBJMPerson {
     // name;priority;speed (1/1000ths);frame;weight? (1/1000ths);loop;unk;unk
     std::string Animation, CarryAnimation, BaseAnimation;
     OBJMRoutingState RoutingState = OBJMRoutingState::None;
+    // Head and target bearings, turn offset, classic X/Y/Z target, then three other model floats.
     float FirstFloats[9] = {};
     float MotiveDataOld[16] = {};
     float MotiveData[16] = {};

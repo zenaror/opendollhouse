@@ -272,8 +272,11 @@ void PoseOrder() {
     f.BackgroundState->AdvanceTS1Clock(f.BackgroundState->TS1Timestamp+50);
     f.BackgroundState->TS1Phase=.25f;
     f.BackgroundState->SyncTS1Frame();
-    f.Actor->FractionalAnim(.5f);
-    check(std::abs(bone->Translation.X-5.5f)<.001f,"a wrapped background loop still interpolates");
+    for (const float fraction : {.5f, .75f, .25f, 0.f}) {
+        f.Actor->FractionalAnim(fraction);
+        check(bone->Translation.X == 5 && f.BackgroundState->TS1Phase == .25f,
+              "each display frame keeps the sampled background pose with interpolation between its keys");
+    }
     f.BackgroundState->AdvanceTS1Clock(f.BackgroundState->TS1Timestamp);
     f.Actor->FractionalAnim(.75f);
     check(bone->Translation.X == 5 && f.BackgroundState->TS1Phase == .25f,

@@ -80,7 +80,7 @@ struct BuildWallEdit {
 
 inline std::optional<BuildWallEdit> DiffBuildWallStory(const BuildWallSnapshot& before,
                                                       const BuildWallSnapshot& after,
-                                                      bool floorPaintOnly) {
+                                                      bool floorPaintOnly, bool wallLineOnly) {
     using FSO::LotView::Model::WallSegments;
     if (before.Story != after.Story || before.Cells.size() != after.Cells.size()) return {};
     BuildWallEdit edit{before.Story, {}, {}, {}, before.HasLogicalLeft,
@@ -89,6 +89,9 @@ inline std::optional<BuildWallEdit> DiffBuildWallStory(const BuildWallSnapshot& 
         return wall.ObjSetTLStyle || wall.ObjSetTRStyle || wall.TopLeftDoor ||
                wall.TopRightDoor || wall.OccupiedWalls != 0;
     };
+    const auto isDiagonal = [](WallSegments segments) {
+        return segments == WallSegments::HorizontalDiag || segments == WallSegments::VerticalDiag;
+    };
     for (size_t i = 0; i < before.Cells.size(); ++i) {
         const auto& a = before.Cells[i];
         const auto& b = after.Cells[i];
@@ -96,20 +99,26 @@ inline std::optional<BuildWallEdit> DiffBuildWallStory(const BuildWallSnapshot& 
         bool topology = WallBuildTopology(a) != WallBuildTopology(b);
         if (((a.Tile.Segments | b.Tile.Segments) & WallSegments::AnyDiag) != 0) {
             const auto segments = a.Tile.Segments;
-            if (!floorPaintOnly || segments != b.Tile.Segments ||
-                (segments != WallSegments::HorizontalDiag && segments != WallSegments::VerticalDiag) ||
-                a.Tile.TopLeftStyle >= 65534 || b.Tile.TopLeftStyle >= 65534 ||
-                a.Tile.TopLeftPattern >= 65534 || b.Tile.TopLeftPattern >= 65534 ||
-                a.Tile.TopRightPattern != b.Tile.TopRightPattern ||
-                a.Tile.BottomLeftPattern != b.Tile.BottomLeftPattern ||
-                a.Tile.BottomRightPattern != b.Tile.BottomRightPattern) return {};
-            // On a diagonal, TopLeftStyle and TopLeftPattern are the two
-            // floors. SetWall can also mirror the first into LogicalLeft.
-            auto comparison = b;
-            comparison.Tile.TopLeftStyle = a.Tile.TopLeftStyle;
-            comparison.LogicalLeft = a.LogicalLeft;
-            if (WallBuildTopology(a) != WallBuildTopology(comparison)) return {};
-            topology = false;
+            const auto nextSegments = b.Tile.Segments;
+            if (floorPaintOnly) {
+                if (segments != nextSegments || !isDiagonal(segments) ||
+                    a.Tile.TopLeftStyle >= 65534 || b.Tile.TopLeftStyle >= 65534 ||
+                    a.Tile.TopLeftPattern >= 65534 || b.Tile.TopLeftPattern >= 65534 ||
+                    a.Tile.TopRightPattern != b.Tile.TopRightPattern ||
+                    a.Tile.BottomLeftPattern != b.Tile.BottomLeftPattern ||
+                    a.Tile.BottomRightPattern != b.Tile.BottomRightPattern) return {};
+                // On a diagonal, TopLeftStyle and TopLeftPattern are the two
+                // floors. SetWall can also mirror the first into LogicalLeft.
+                auto comparison = b;
+                comparison.Tile.TopLeftStyle = a.Tile.TopLeftStyle;
+                comparison.LogicalLeft = a.LogicalLeft;
+                if (WallBuildTopology(a) != WallBuildTopology(comparison)) return {};
+                topology = false;
+            } else if (!wallLineOnly ||
+                       !((segments == 0 && isDiagonal(nextSegments)) ||
+                         (isDiagonal(segments) && nextSegments == 0))) {
+                return {};
+            }
         }
         // Geometry through an object-bearing tile can require object/support
         // history. Ordinary wallpaper on the same wall remains supported.

@@ -22,6 +22,7 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/primitives/VMLookTowards.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/model/Routing/VMRouteFailCode.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
@@ -499,6 +500,142 @@ void PassageWaitPreservesIncomingInteraction() {
     }
 }
 
+void PortalChildNotifiesPassageWaiter() {
+    for (const bool success : {true, false}) {
+        for (const bool matchingTicket : {true, false}) {
+            Fixture f;
+            Probe blocker(&f.Object);
+            f.Machine.AddEntity(&blocker);
+            blocker.Thread = std::make_unique<VMThread>(&f.Context, &blocker, 16);
+            VMGameObject marker(&f.Object, nullptr);
+            marker.TS1MoveAsideSlot = std::make_unique<IFF::Chunks::SLOTItem>();
+            VMGameObject door(&f.Object, nullptr);
+
+            auto action = std::make_shared<VMQueuedAction>();
+            action->Callee = &marker;
+            action->InteractionNumber = VMRoutingFrame::SHOO_INTERACTION;
+            action->UID = 47;
+            blocker.Thread->Queue = {action};
+            blocker.Thread->ActiveQueueBlock = 0;
+
+            VMRoutine portal;
+            portal.Instructions.resize(2);
+            portal.Instructions[0].TruePointer = portal.Instructions[0].FalsePointer = 1;
+            auto caller = std::make_shared<VMStackFrame>();
+            caller->Routine = &portal;
+            caller->Thread = blocker.Thread.get();
+            caller->Caller = caller->Callee = &blocker;
+            auto child = std::make_shared<VMRoutingFrame>();
+            child->Thread = blocker.Thread.get();
+            child->Caller = child->Callee = &blocker;
+            child->Target = &door;
+            blocker.Thread->Stack = {caller, child};
+
+            f.Route->Retries = 4;
+            f.Route->PassageWait = VMRoutingFrame::TS1PassageWait{
+                &blocker, &marker, f.Context.Clock->Ticks, uint16_t(matchingTicket ? 47 : 48),
+                f.Actor->Position()};
+            blocker.Thread->Pop(success ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE);
+            const bool notified = f.Route->PassageWait && !f.Route->PassageWait->Blocker;
+            const auto retries = f.Route->Retries;
+            const bool actionContinues = blocker.Thread->ActiveAction() == action &&
+                blocker.Thread->Stack.size() == 1 && caller->InstructionPointer == 1;
+            f.Route->PassageWait.reset();
+            f.Machine.RemoveEntity(&blocker);
+
+            Check(notified == matchingTicket, "a finished portal child only releases the matching passage ticket");
+            Check(retries == (matchingTicket && success ? VMRoutingFrame::MAX_RETRIES : 4),
+                  "only successful route completion restores the requester's retries");
+            Check(actionContinues, "notifying the waiter does not end the move-aside action");
+        }
+    }
+}
+
+void BeginTurnUsesIncomingModelRate() {
+    Fixture f;
+    auto& actor = *f.Actor;
+    auto& route = *f.Route;
+    actor.TS1AnimationController.OriginalLifecycle = true;
+    actor.TS1AnimationController.OriginalLocomotion = true;
+    actor.TS1AnimationController.MotionStepKnown = false;
+    actor.SetTS1MotionModelState(3);
+    actor.SetValue(VMStackObjectVariable::WalkStyle, 1);
+    actor.RadianDirection(0.f);
+    route.TargetDirection = float(M_PI);
+    route.TS1SourceLocomotion = true;
+    route.TS1SourceModelRouting = true;
+    route.TS1SharedModelRouting = true;
+
+    route.BeginWalk();
+    Check(route.State == VMRoutingFrameState::BEGIN_TURN &&
+          actor.TS1ModelMotion.ModelState == 4, "the first route segment must enter a standing turn");
+    f.Step();
+    Check(Near(actor.TS1MotionRate, 1.4f) && Near(actor.CurrentAnimationState()->Speed, 1.4f),
+          "entering the turn uses the standing rate for that update");
+    f.Step();
+    Check(Near(actor.TS1MotionRate, 1.6f) && Near(actor.CurrentAnimationState()->Speed, 1.6f),
+          "the existing turn accelerates on the next update");
+}
+
+void FinishedPortalMotionCanFaceItsDestination() {
+    for (bool noStop : {false, true}) {
+        Fixture f;
+        auto& actor = *f.Actor;
+        auto& route = *f.Route;
+        VMRoutingFrame parent;
+        parent.State = VMRoutingFrameState::ROOM_PORTAL;
+        parent.PortalTurns = 1;
+        route.ParentRoute = &parent;
+        route.TS1SourceLocomotion = true;
+        route.TS1SourceModelRouting = true;
+        route.TS1OriginalGraphRouting = true;
+        route.TS1SharedModelRouting = true;
+        route.CurRoute->RadianDirection = float(M_PI / 4.0);
+        actor.RadianDirection(0.f);
+        actor.TS1AnimationController.OriginalLifecycle = true;
+        actor.TS1AnimationController.OriginalLocomotion = true;
+        actor.SetValue(VMStackObjectVariable::RoutePrefference, noStop);
+        actor.TS1ModelMotion.Status = -1;
+        actor.TS1ModelMotion.ModelUpdating = true;
+        const auto start = actor.Position();
+
+        Check(route.EndWalk() == noStop, "only the stop branch waits for the final facing turn");
+        Check(actor.Position() == start && parent.PortalTurns == 1,
+              "final facing must preserve published position and the parent portal count");
+        if (!noStop) {
+            const auto* clip = actor.CurrentAnimationState();
+            Check(route.State == VMRoutingFrameState::END_TURN && clip &&
+                  clip != f.Foreground.get() && Near(clip->TS1Phase, 0.f),
+                  "the model must start a standing turn after the stop window");
+        }
+    }
+}
+
+void RejectedChairEndsSelectedRoute() {
+    using FSO::SimAntics::Model::Routing::VMRouteFailCode;
+    for (const auto childError : {VMRouteFailCode::Success, VMRouteFailCode::DestChairOccupied}) {
+        Fixture f;
+        auto& actor = *f.Actor;
+        auto& route = *f.Route;
+        VMGameObject chair(&f.Object, nullptr);
+        route.State = VMRoutingFrameState::INITIAL;
+        route.TS1OriginalGraphRouting = true;
+        route.AttemptedChair = true;
+        route.CallFailureTrees = false;
+        route.CurRoute->Chair = &chair;
+        route.Choices = std::make_unique<std::vector<VMFindLocationResult>>(1);
+        actor.Thread->LastStackExitCode = VMPrimitiveExitCode::RETURN_FALSE;
+        actor.SetPersonData(VMPersonDataVariable::RouteResult, static_cast<int16_t>(childError));
+
+        Check(route.TickCore() == VMPrimitiveExitCode::CONTINUE &&
+              route.State == VMRoutingFrameState::FAILED && route.Choices->size() == 1,
+              "a rejected selected chair ends routing without selecting another goal");
+        const auto expected = childError == VMRouteFailCode::Success ? VMRouteFailCode::CantSit : childError;
+        Check(actor.GetPersonData(VMPersonDataVariable::RouteResult) == static_cast<int16_t>(expected),
+              "chair rejection preserves the child's route error or reports CantSit");
+    }
+}
+
 void CancellationWaitsForProtectedRouteTurn() {
     Fixture f;
     f.Machine.GlobalState.assign(38, 0);
@@ -551,4 +688,4 @@ void CancellationWaitsForProtectedRouteTurn() {
 }
 
 }
-int main(){try{VM::UseWorld(false);Admission();ThresholdAdmission();RealConsumer(true);RealConsumer(false);FinalSegmentKeepsItsGait();ClassicTerminalGait();ClassicRelativeRouteHeading();FullPathReadyPoll();BeginPublishedHeading();SharedBodyConsumer();CollisionAndOrdinaryWindow();StandReplansFromCurrentPosition();PassageWaitPreservesIncomingInteraction();CancellationWaitsForProtectedRouteTurn();std::cout<<"PASS portal terminal controls: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);Admission();ThresholdAdmission();RealConsumer(true);RealConsumer(false);FinalSegmentKeepsItsGait();ClassicTerminalGait();ClassicRelativeRouteHeading();FullPathReadyPoll();BeginPublishedHeading();SharedBodyConsumer();CollisionAndOrdinaryWindow();StandReplansFromCurrentPosition();PassageWaitPreservesIncomingInteraction();PortalChildNotifiesPassageWaiter();BeginTurnUsesIncomingModelRate();FinishedPortalMotionCanFaceItsDestination();RejectedChairEndsSelectedRoute();CancellationWaitsForProtectedRouteTurn();std::cout<<"PASS portal terminal controls: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

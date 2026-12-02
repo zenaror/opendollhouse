@@ -137,8 +137,13 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
     if (operand->Mode() == 0 || operand->Mode() == 3) //Play and Wait
     {
         auto& controller = avatar->TS1AnimationController;
-        /** Are we starting the animation or progressing it? **/
-        if (avatar->CurrentAnimationState() == nullptr || avatar->CurrentAnimationState()->Anim != animation)
+        auto* current = avatar->CurrentAnimationState();
+        // A classic save can retain the stopped pose from an earlier
+        // invocation while an authored wait is on the stack. An inactive
+        // script must start a fresh clip even when it names the same asset.
+        const bool heldPose = originalClock && current && current->TS1Clock &&
+            !current->TS1ScriptAnimation && !current->Loop && current->EndReached && current->Speed == 0.f;
+        if (!current || current->Anim != animation || heldPose)
         {
             /** Start it **/
             if (originalClock) {
@@ -161,7 +166,7 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
         }
         else
         {
-            auto cAnim = avatar->CurrentAnimationState();
+            auto* cAnim = current;
             if (originalClock && controller.ClassicPoseEventsPending && !controller.Events.empty()) {
                 const auto event = controller.Events.front();
                 controller.Events.erase(controller.Events.begin());

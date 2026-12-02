@@ -55,6 +55,9 @@ public:
     // Original routing consumes the signed ARRY10 channel independently of
     // pool masks and the per-story ARRY8/108 flags without renderer sentinels.
     std::vector<int8_t> TS1WaterTiles;
+    const std::vector<int8_t>& TS1BuildPondTiles() const {
+        return RealMode ? TS1WaterTiles : VisTS1WaterTiles;
+    }
     std::vector<std::vector<uint8_t>> TS1TileFlags;
     std::vector<std::vector<uint16_t>> TS1WallStyleTopLeft, TS1WallStyleTopRight;
 
@@ -141,6 +144,7 @@ private:
     bool Redraw;
     bool PoolRimDirty = false;
     std::vector<uint8_t> VisTS1PoolRim;
+    std::vector<int8_t> VisTS1WaterTiles;
     void RefreshTS1PoolRim();
     static const st::Color m_TimeColors[12];
     static const st::Point SupportSpread[4];

@@ -53,6 +53,8 @@ public:
     static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit = false,
                                     bool restoredNativeCheckpoint = false,
                                     FSO::Files::Formats::IFF::IffFile* sourceHouse = nullptr);
+    static void PrepareTS1CommunityPhoneForRezone(FSO::SimAntics::VM& vm, bool community);
+    static void RestoreTS1CommunityEditorPhone(FSO::SimAntics::VM& vm);
     static void RunTS1EditorTransientUnplacement(FSO::SimAntics::VM* vm);
 
     std::vector<FloorTile> DecodeFloors(const std::vector<uint8_t>& data);
@@ -89,5 +91,5 @@ private:
     void InitWorldComponent(FSO::LotView::Components::WorldComponent* component);
     /// TS1(sims): restore the saved per-object state decoded from OBJM (FreeSO OBJMInstance): attributes, object
     /// data, dynamic sprite flags, relationships, containment, and for persons person data, motives and position.
-    void RestoreSavedState(FSO::Files::Formats::IFF::Chunks::OBJM* objm);
+    void RestoreSavedState(FSO::Files::Formats::IFF::Chunks::OBJM* objm, bool restoreHeadLook);
 };

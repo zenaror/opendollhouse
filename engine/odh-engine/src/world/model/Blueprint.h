@@ -89,6 +89,8 @@ public:
     std::vector<ObjectShadowCaster> ObjectShadows;
     // The dry rim suppresses decorative grass even where no floor is drawn.
     const std::vector<uint8_t>* TerrainPoolRim = nullptr;
+    // Ground-story pond variants from the same view as Floors.
+    const std::vector<int8_t>* TerrainPondShapes = nullptr;
     st::Rectangle BuildableArea;
     st::Rectangle TargetBuildableArea;
 

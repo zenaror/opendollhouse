@@ -11,6 +11,7 @@
 #include "world/utils/_2DWorldBatch.h"
 #include "world/utils/TextureGenerator.h"
 #include "content/ContentManager.h"
+#include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/SPR.h"
 #include "files/formats/iff/chunks/SPR2.h"
 #include <cstring>
@@ -125,6 +126,10 @@ static bool HorizontalDiagonalInView(WallSegments segments, WorldRotation rotati
 }
 
 void WallComponent::Draw(WorldState& world) {
+    Draw(world, false);
+}
+
+void WallComponent::Draw(WorldState& world, bool captureLoweredJunctions) {
     InitJunctionMap();
     if (WallZBuffers == nullptr) WallZBuffers = &TextureGenerator::GetWallZBuffer();
     auto& Z = *WallZBuffers;
@@ -134,6 +139,8 @@ void WallComponent::Draw(WorldState& world) {
     auto floorContent = FSO::Content::Content::Get()->WorldFloors.get();
     auto rotation = world.Rotation();
     auto zoom = world.Zoom();
+    auto* junctionClasses = captureLoweredJunctions && wallContent->Globals()
+        ? wallContent->Globals()->Get<SPR>(uint16_t(6143 + int(zoom))) : nullptr;
     const bool drawLoweredOpenings = world.BuildMode() > 1 && !world.ShowWallOpenings();
 
     //draw walls
@@ -185,8 +192,9 @@ void WallComponent::Draw(WorldState& world) {
                         auto tlStyle = GetStyle(styleID);
 
                         auto _Sprite = GetWallSprite(tlPattern, tlStyle, 0, down, world);
-                        _Sprite->MosaicStraightWall = myCuts.TLCut == WallCut::Up && styleID == 1 &&
-                            !comp.TopLeftDoor && _Sprite->SpatialFrameExact;
+                        if (myCuts.TLCut == WallCut::Up && styleID == 1 &&
+                            !comp.TopLeftDoor && _Sprite->SpatialFrameExact)
+                            _Sprite->MosaicFace = MosaicWallFace::RaisedLeft;
                         if (_Sprite->Pixel != nullptr) {
                             world._2D->Draw(_Sprite);
 
@@ -315,6 +323,12 @@ void WallComponent::Draw(WorldState& world) {
                         auto trStyle = GetStyle(styleID);
 
                         auto _Sprite = GetWallSprite(trPattern, trStyle, 1, down, world);
+                        if (styleID == 1 && !comp.TopRightDoor && _Sprite->SpatialFrameExact) {
+                            if (myCuts.TRCut == WallCut::Up)
+                                _Sprite->MosaicFace = MosaicWallFace::RaisedRight;
+                            else if (myCuts.TRCut == WallCut::Down)
+                                _Sprite->MosaicFace = MosaicWallFace::LoweredRight;
+                        }
                         if (_Sprite->Pixel != nullptr) {
                             world._2D->Draw(_Sprite);
 
@@ -411,6 +425,54 @@ void WallComponent::Draw(WorldState& world) {
                             }
                         }
                     }
+
+                    // A lowered fixed doorway leaves a short return of the adjoining solid wall.
+                    const auto drawDoorReturn = [&](int side) {
+                        const bool left = side == 0;
+                        const auto segment = left ? WallSegments::TopLeft : WallSegments::TopRight;
+                        if (!HasSeg(comp.Segments, segment)) return;
+                        const auto adjoiningTile = tilePosition + RotateOffset(rotation,
+                            left ? st::Vector3(0,-1,0) : st::Vector3(-1,0,0));
+                        const auto returnTile = tilePosition + RotateOffset(rotation,
+                            left ? st::Vector3(-1,0,0) : st::Vector3(0,-1,0));
+                        if (!OffsetValid(adjoiningTile) || !OffsetValid(returnTile)) return;
+                        const auto ax = int16_t(adjoiningTile.X), ay = int16_t(adjoiningTile.Y);
+                        const auto adjoining = RotateWall(rotation, blueprint->GetWall(ax, ay, level), ax, ay, level);
+                        const auto style = left ? adjoining.TopLeftStyle : adjoining.TopRightStyle;
+                        if (!HasSeg(adjoining.Segments, segment) || style != 1 ||
+                            (left ? adjoining.TopLeftDoor : adjoining.TopRightDoor)) return;
+                        const auto adjoiningCuts = RotateCuts(rotation,
+                            Cuts[size_t(ax + ay * blueprint->Width)], ax, ay);
+                        if ((left ? adjoiningCuts.TLCut : adjoiningCuts.TRCut) != WallCut::Down) return;
+
+                        const int otherSide = 1 - side;
+                        const auto paper = left ? adjoining.TopLeftPattern : adjoining.TopRightPattern;
+                        auto* face = GetWallSprite(GetPattern(paper), GetStyle(1), otherSide, true, world);
+                        if (!face->Pixel || !face->Mask || !face->SpatialFrameExact) return;
+                        const int width = 3 << (int(zoom) - 1);
+                        if (left) {
+                            face->SrcRect.X += face->SrcRect.Width - width;
+                            face->DestRect.X += face->DestRect.Width - width;
+                        }
+                        face->SrcRect.Width = face->DestRect.Width = width;
+                        face->MosaicFace = left ? MosaicWallFace::LoweredRight : MosaicWallFace::LoweredLeftReturn;
+                        world._2D->OffsetPixel(world.WorldSpace.GetScreenFromTile(returnTile));
+                        world._2D->OffsetTile(returnTile);
+                        world._2D->Draw(face);
+                        // The return keeps the doorway's ambient light. Its lamp offsets
+                        // come from the tile where the opposite face was placed.
+                        face->SpatialX = int(returnTile.X);
+                        face->SpatialY = int(returnTile.Y);
+                        world._2D->OffsetPixel(world.WorldSpace.GetScreenFromTile(tilePosition));
+                        world._2D->OffsetTile(tilePosition);
+                    };
+                    const auto fixedDoor = [](uint16_t style) {
+                        return style == 3 || style == 5 || style == 6 || style == 15 || style == 23;
+                    };
+                    if (myCuts.TLCut == WallCut::Down && comp.TopLeftDoor && fixedDoor(comp.ObjSetTLStyle))
+                        drawDoorReturn(0);
+                    if (myCuts.TRCut == WallCut::Down && comp.TopRightDoor && fixedDoor(comp.ObjSetTRStyle))
+                        drawDoorReturn(1);
 
                     // Construction retains an outline of an opening after the wall lowers.
                     if (drawLoweredOpenings) {
@@ -542,7 +604,8 @@ void WallComponent::Draw(WorldState& world) {
 
                 uint8_t flags;
                 float yOff;
-                if (UpJunctions[(size_t)off] == 0) {
+                const bool lowered = UpJunctions[(size_t)off] == 0;
+                if (lowered) {
                     flags = DownJunctions[(size_t)off];
                     yOff = 0.3f + (level - 1) * 2.95f + blueprint->GetAltitude(x, y);
                 } else {
@@ -583,6 +646,18 @@ void WallComponent::Draw(WorldState& world) {
                         _Sprite->Pixel = world._2D->GetTexture(sprite->Frames[(size_t)frame].get());
                         _Sprite->SrcRect = st::Rectangle(0, 0, _Sprite->Pixel->Width, _Sprite->Pixel->Height);
                         _Sprite->Room = 1;
+                        const bool loweredStraightEnd = lowered && level == 1 &&
+                            (flags & uint8_t(JunctionFlags::AllDiag)) == 0 &&
+                            (flags & (flags - 1)) == 0;
+                        if (loweredStraightEnd)
+                            _Sprite->DestRect.Y += Utils::LoweredWallEndOffset(level, zoom);
+                        // A lowered straight wall end uses the class plane at
+                        // the same frame index as its visible junction sprite.
+                        if (junctionClasses && loweredStraightEnd &&
+                            size_t(frame) < junctionClasses->Frames.size()) {
+                            _Sprite->Mask = world._2D->GetTexture(junctionClasses->Frames[size_t(frame)].get());
+                            _Sprite->MosaicFace = MosaicWallFace::LoweredJunction;
+                        }
                         world._2D->Draw(_Sprite, true);
                     }
                 }

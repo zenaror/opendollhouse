@@ -49,10 +49,10 @@ int main(){try{
         front::OriginalVolumeStep(-5)==0&&front::OriginalVolumeStep(105)==10,"legacy percentages use bounded nearest original step");
     {std::ofstream f(source);f<<"Shadows=0\nLighting=0\nInterfaceEffects=0\nTerrainDetail=1\nCharacterDetail=0\nSoundVolume=31\nMusicVolume=62\nVoxVolume=93\nFreeWill=0\nAutonomyLevel=2\nAutoCentering=0\nEdgeScrolling=1\nQuickTips=0\nAutoSnapshot=0\nLivePIP=1\n";}
     const auto legacyPortable=dir/"old-handheld.txt";
-    {std::ofstream f(legacyPortable);f<<"Shadows=1\nLighting=1\nInterfaceEffects=1\nTerrainDetail=2\nCharacterDetail=2\nMusicVolume=27\n";}
+    {std::ofstream f(legacyPortable);f<<"AntiAlias=1\nShadows=1\nLighting=1\nInterfaceEffects=1\nTerrainDetail=2\nCharacterDetail=2\nMusicVolume=27\n";}
     front::FrontSettings handheld;
     handheld.Load(legacyPortable.string(),true);
-    need(handheld.HandheldGraphics&&!handheld.Shadows&&!handheld.Lighting&&!handheld.InterfaceEffects&&
+    need(handheld.HandheldGraphics&&!handheld.AntiAlias&&!handheld.Shadows&&!handheld.Lighting&&!handheld.InterfaceEffects&&
          handheld.TerrainDetail==0&&handheld.CharacterDetail==0&&handheld.MusicVolume==27,"old handheld graphics migrate independently of other options");
     handheld.Shadows=true;
     handheld.Save(legacyPortable.string());
@@ -61,7 +61,7 @@ int main(){try{
     need(reopenedHandheld.Shadows&&reopenedHandheld.TerrainDetail==0,"handheld player's new shadow choice survives restart");
     front::FrontSettings freshHandheld;
     freshHandheld.Load((dir/"nonexistent").string(),true);
-    need(!freshHandheld.Shadows&&!freshHandheld.Lighting&&!freshHandheld.InterfaceEffects&&
+    need(!freshHandheld.AntiAlias&&!freshHandheld.Shadows&&!freshHandheld.Lighting&&!freshHandheld.InterfaceEffects&&
          freshHandheld.TerrainDetail==0&&freshHandheld.CharacterDetail==0,"low handheld profile applies on first boot");
     const auto malformed=dir/"malformed.txt";
     {std::ofstream f(malformed);f<<"SoundVolume=-12\nMusicVolume=777\nVoxVolume=60\nTerrainDetail=-2\nCharacterDetail=99\nAutonomyLevel=7\n";}
@@ -83,6 +83,9 @@ int main(){try{
         !st.AutoSnapshot&&st.LivePIP&&portable.Help.empty(),
         "unsupported portable commands should preserve loaded preferences");
     const auto snapshot=CaptureDesktopOptions(st,true,false);
+    need(st.AntiAlias&&snapshot.state.values[size_t(Id::anti_alias)]==1&&
+         !snapshot.capabilities[size_t(Id::anti_alias)],
+         "old desktop profiles keep antialiasing on while the hidden setting stays unavailable");
     need(snapshot.state.values[size_t(Id::sound_effects)]==3&&snapshot.state.values[size_t(Id::music)]==6&&
         snapshot.state.values[size_t(Id::voices)]==9&&snapshot.state.values[size_t(Id::free_will)]==0,"producer reads real loaded native settings");
     need(!snapshot.state.values[size_t(Id::background_simulation)]&&
@@ -90,7 +93,7 @@ int main(){try{
     need(!snapshot.capabilities[size_t(Id::shadows)]&&!snapshot.capabilities[size_t(Id::lighting)]&&
         snapshot.capabilities[size_t(Id::music)]&&snapshot.capabilities[size_t(Id::free_will)]&&snapshot.capabilities[size_t(Id::edge_scrolling)],"capabilities require real selected consumers");
     st.Save((dir/"before.txt").string());const auto before=read(dir/"before.txt");
-    for(const auto id:{Id::shadows,Id::lighting,Id::terrain_detail,Id::auto_center,Id::quick_tips,Id::auto_snapshot,Id::live_pip,Id::background_simulation})
+    for(const auto id:{Id::anti_alias,Id::shadows,Id::lighting,Id::terrain_detail,Id::auto_center,Id::quick_tips,Id::auto_snapshot,Id::live_pip,Id::background_simulation})
         need(!ApplyDesktopOption(st,{id,1},snapshot.capabilities),"unavailable control refuses state mutation");
     st.Save((dir/"refused.txt").string());need(read(dir/"refused.txt")==before,"refusals preserve all persisted preferences and schema");
     need(ApplyDesktopOption(st,{Id::export_html,0},snapshot.capabilities)&&!st.ExportHTML,
@@ -153,7 +156,18 @@ int main(){try{
     app._Front->SettingsChanged=[&](const front::FrontSettings&){app.ApplyPlaySettings();};
     need(world.DrawAvatarShadows&&!graphics.Shadows,"fixture separates default World from loaded preference");
     app.ApplyPlaySettings(); // Same boundary invoked after each successful lot load.
-    need(!world.DrawAvatarShadows,"loaded desktop preference reaches the current World");
+    need(!world.DrawAvatarShadows&&world.State.OriginalSpriteAntialiasing,
+        "loaded desktop preferences reach the current World");
+    graphics.AntiAlias=false;
+    app._Front->SaveSettings();
+    front::FrontSettings antialiasReopened;
+    antialiasReopened.Load((dir/"sims_options.txt").string());
+    need(!world.State.OriginalSpriteAntialiasing&&!antialiasReopened.AntiAlias,
+        "disabling antialiasing reaches the World and survives cold preference load");
+    graphics.AntiAlias=true;
+    app._Front->SaveSettings();
+    need(world.State.OriginalSpriteAntialiasing,
+        "reenabling antialiasing reaches the same World");
     const auto graphicsSnapshot=CaptureDesktopOptions(graphics,false,{},&world);
     need(graphicsSnapshot.capabilities[size_t(Id::shadows)]&&
         graphicsSnapshot.capabilities[size_t(Id::lighting)]&&

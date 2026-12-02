@@ -43,11 +43,13 @@ public:
 
 private:
     std::vector<Utils::Texture2D>* ArchZBuffers = nullptr;
-    /// TS1 water tiles (floors.iff SPR2 0x800-0x80F) mark the area outside the water diamond with the palette's
-    /// transparent colour but draw it with the "solid" pixel command; keyed copies with that colour cleared.
-    struct KeyedTexture { std::vector<st::Color> Data; Utils::Texture2D Tex; };
-    std::unordered_map<const void*, std::unique_ptr<KeyedTexture>> WaterTextures;
-    Utils::Texture2D* GetWaterTexture(void* frame);
+    struct PondTexture {
+        std::vector<st::Color> Data;
+        Utils::Texture2D Tex;
+        bool Smooth = false;
+    };
+    std::unordered_map<const void*, std::unique_ptr<PondTexture>> WaterTextures;
+    Utils::Texture2D* GetWaterTexture(void* frame, bool smooth);
     static const st::Point PoolDirections[8];
 
     Utils::_2DSprite* GetAirSprite(WorldState& world);

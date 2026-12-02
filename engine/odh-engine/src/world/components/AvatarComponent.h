@@ -32,11 +32,13 @@ public:
     /// The VM clears bit 2 for male Sims.
     int32_t CensorFlags = 0;
 
-    st::Vector3 DrawPosition() override {
+    st::Vector3 DrawPosition() override { return DrawPositionAt(Position); }
+
+    st::Vector3 DrawPositionAt(const st::Vector3& position) const {
         if (Container == nullptr) {
             // FreeSO AvatarComponent: AltitudeOff = InterpAltitude(_Position) (avatar positions are tile centres)
-            if (AltitudeSource == nullptr) return Position;
-            return st::Vector3(Position.X, Position.Y, Position.Z + AltitudeAt(Position, 0.0f));
+            if (AltitudeSource == nullptr) return position;
+            return st::Vector3(position.X, position.Y, position.Z + AltitudeAt(position, 0.0f));
         }
         return Container->GetSLOTPosition(ContainerSlot) + st::Vector3(0.5f, 0.5f, IsPet ? 0.0f : -1.4f);
     }

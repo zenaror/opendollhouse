@@ -539,6 +539,7 @@ void LotScreen::SetMode(Mode m) {
     TopTip.clear(); // FIX(sims) QA2: a buy-mode placement error ("Must place on a table or surface") stayed over live/options mode
     bool wasBuildBuy = CurrentMode == Mode::Buy || CurrentMode == Mode::Build;
     CurrentMode = m;
+    if (m == Mode::Live && S->VM() && S->VM()->TS1) S->Context()->InvalidateTS1LiveRoutes();
     if (PCOptionsNavigation && Desktop && m == Mode::Options) CutReproject = true;
     if (Desktop && !S->CanEnterLive())
         _EditorPauseLabelUntil = Time + EditorPauseLabelDurationMs;
@@ -1271,7 +1272,10 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         // as the pointer returns to the lot. Motion never places the item.
         if(Buy->DesktopQueryVisible && in.TouchX>=0 && in.TouchY>=0) {
             const auto catalog=odh_host::original_control_panel_layout(Top->Width,Top->Height).base;
-            if(!catalog.contains(in.TouchX,in.TouchY) && !Buy->DesktopQueryRect.Contains(in.TouchX,in.TouchY))
+            // A construction tool takes over as soon as the pointer returns to the lot.
+            const bool usingBuildTool = CurrentMode == Mode::Build && Build->Control;
+            const bool readingPopup = !usingBuildTool && Buy->DesktopQueryRect.Contains(in.TouchX,in.TouchY);
+            if(!catalog.contains(in.TouchX,in.TouchY) && !readingPopup)
                 Buy->DesktopQueryVisible=false;
         }
         if(!Buy->DesktopQueryVisible)OriginalPCUI::Get().ClearCatalogInfo();

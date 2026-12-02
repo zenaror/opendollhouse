@@ -48,6 +48,12 @@ public:
     // constructors do: a world head pose never becomes a portrait's bind pose.
     odh::AvatarHeadSeekSnapshot HeadSeek;
     bool HeadSeekPoseValid = false;
+    struct TS1HeadSeekState {
+        int32_t Timestamp = 0;
+        bool Sampled = false;
+        float HeadDirection = 0, TargetDirection = 0, Yaw = 0;
+        Vector3 Target;
+    } TS1HeadSeek;
     /// <summary>
     /// Creates a new instance of SimAvatar.
     /// </summary>

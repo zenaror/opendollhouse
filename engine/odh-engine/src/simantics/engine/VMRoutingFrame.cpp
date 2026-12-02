@@ -135,6 +135,13 @@ void VMRoutingFrame::InvalidateRoomRoute() {
     RoomRouteInvalid = true;
 }
 
+void VMRoutingFrame::InvalidateTS1LiveRoute() {
+    if (TS1OriginalGraphRouting && TS1SharedModelRouting && Slot && Target &&
+        (State == VMRoutingFrameState::BEGIN_TURN || State == VMRoutingFrameState::END_TURN ||
+         State == VMRoutingFrameState::WALKING || State == VMRoutingFrameState::TURN_ONLY))
+        ReplanOnLiveReturn = true;
+}
+
 void VMRoutingFrame::SoftFail(VMRouteFailCode code, VMEntity* blocker) {
     auto found = VMRouteFailCode::NoValidGoals;
     while (found != VMRouteFailCode::Success && Choices != nullptr && Choices->size() > 0) {
@@ -155,6 +162,7 @@ bool VMRoutingFrame::IntersectsOurDestination(const VMFindLocationResult& target
 }
 
 void VMRoutingFrame::HardFail(VMRouteFailCode code, VMEntity* blocker, bool allowFeedback) {
+    ReplanOnLiveReturn = false;
     State = VMRoutingFrameState::FAILED;
     TS1MoveAsideWaiting = false;
     CancelTS1PassageRequest();
@@ -792,6 +800,7 @@ static bool TS1RouteMadeProgress(const LotTilePos& position, const Routing::TS1M
 
 bool VMRoutingFrame::ReplanTS1FromCurrentPosition() {
     if (!Slot || !Target) return false;
+    ReplanOnLiveReturn = false;
     // Re-enter slot planning from the last accepted position. The old
     // destination choices can be stale after a collision.
     WalkTo.reset();
@@ -926,6 +935,20 @@ VMPrimitiveExitCode VMRoutingFrame::Tick() {
             || State == VMRoutingFrameState::STAND_FUNC || State == VMRoutingFrameState::FAILED;
         const bool invalidated = RoomRouteInvalid && State != VMRoutingFrameState::BEGIN_TURN
             && State != VMRoutingFrameState::END_TURN;
+        if (ReplanOnLiveReturn && !planner && !invalidated && !cancelled &&
+            Slot && Target && !Target->Dead && !Thread->TS1ShouldNotifyIdle()) {
+            if (State == VMRoutingFrameState::BEGIN_TURN && (model.Status == 1 || model.Status == -1))
+                return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+            // A turn already in progress finishes before the route is rebuilt.
+            // A turn that just ended still owns the old path until its first step.
+            const bool atPathStart = State == VMRoutingFrameState::WALKING &&
+                model.PathCursor == 0 && !model.Path.empty() && MoveFrames == 0;
+            if (!atPathStart && !avatar->StopTS1MotionRequest(model.Token))
+                return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+            avatar->DetachTS1MotionRequest(model.Token);
+            if (ReplanTS1FromCurrentPosition()) return TickCore();
+            ReplanOnLiveReturn = false;
+        }
         const bool originalLocomotion = avatar->UsesTS1OriginalLocomotion();
         const bool classicDryWalk = !originalLocomotion && State == VMRoutingFrameState::WALKING
             && !InPool() && !avatar->GetPersonData(VMPersonDataVariable::IsSwimming);
@@ -1320,9 +1343,12 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
             // but does not begin physical movement.
             if (VM()->TS1 && Slot && !AttemptedChair && WalkTo == nullptr) {
                 if (!AttemptWalk()) {
-                    // The original weighted search has already considered all
-                    // goals. Retry for passage once before reporting failure.
-                    if (State == VMRoutingFrameState::INITIAL && Target &&
+                    // The DVD retries the full set of goals after waiting for
+                    // passage. A failed retry ends the route and releases its
+                    // outstanding request (45b262, 45b3e9, 45ba92).
+                    if (TS1OriginalGraphRouting && IsTS1PassageReplanning()) {
+                        HardFail(VMRouteFailCode::NoPath, nullptr);
+                    } else if (State == VMRoutingFrameState::INITIAL && Target &&
                         TS1OriginalGraphRouting && !OwnedSlot && CallFailureTrees &&
                         !Thread->IsCheck && Retries == MAX_RETRIES &&
                         avatar->GetFlag(VMEntityFlags::CanWalk) &&
@@ -1352,10 +1378,15 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                     }
                 } else {
                     if (Thread->LastStackExitCode == VMPrimitiveExitCode::RETURN_TRUE) return CompleteRoute();
-                    else {
+                    if (VM()->TS1 && TS1OriginalGraphRouting) {
+                        // DVD 45b566 ends the route if the selected chair's
+                        // entry fails. The caller decides what to try next.
+                        const auto code = avatar->GetPersonData(VMPersonDataVariable::RouteResult);
+                        HardFail(code ? static_cast<VMRouteFailCode>(code) : VMRouteFailCode::CantSit, nullptr);
+                    } else {
                         SoftFail(VMRouteFailCode::CantSit, nullptr);
-                        return VMPrimitiveExitCode::CONTINUE;
                     }
+                    return VMPrimitiveExitCode::CONTINUE;
                 }
             }
 
@@ -1431,7 +1462,7 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                         && avatar->TS1MotionX == motion.Path.front().X
                         && avatar->TS1MotionY == motion.Path.front().Y;
                     const auto* clip = avatar->CurrentAnimationState();
-                    if (atPathStart && clip && avatar->Animations.size() == 1 && clip->TS1Clock
+                    if (atPathStart && !ReplanOnLiveReturn && clip && avatar->Animations.size() == 1 && clip->TS1Clock
                         && !clip->Loop && !clip->TS1ScriptAnimation
                         && !Thread->IsCheck && !avatar->TS1ExternalAnimationClock
                         && TS1OriginalGraphRouting && TS1SharedModelRouting && UsesTS1SourceTurning()
@@ -1455,6 +1486,7 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                         avatar->Animations = std::move(previous);
                     }
                     StartWalkAnimation();
+                    if (ReplanOnLiveReturn) return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
                     return VMPrimitiveExitCode::CONTINUE;
                 } else {
                     if (!CurRoute->FaceAnywhere) avatar->RadianDirection(CurRoute->RadianDirection);
@@ -2298,6 +2330,13 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
                     return;
                 }
             }
+            if (sourceStart && !avatar->TS1ModelMotion.ModelUpdating) {
+                // The DVD updates the rate before the model enters the turn.
+                // This route can start the turn during script dispatch.
+                const auto stateBeforeTurn = avatar->TS1ModelMotion.Kind == Routing::TS1MotionKind::None
+                    ? avatar->TS1AnimationController.ModelState : avatar->TS1ModelMotion.ModelState;
+                avatar->UpdateTS1MotionRate(stateBeforeTurn);
+            }
             if (Turn(sourceStart ? difference * eighthTurn : directionDiff)) {
                 State = VMRoutingFrameState::BEGIN_TURN;
                 return;
@@ -2370,10 +2409,17 @@ bool VMRoutingFrame::EndWalk() { //returns true if we should exit immediately.
     // The final turn subtracts the DVD model's headings in eighth-turn units.
     // Subtracting radians first can move an exact boundary past the cutoff.
     constexpr double eighthTurn = M_PI / 4.0;
-    const auto directionDiff = UsesTS1SourceTurning()
+    const bool sourceTurning = UsesTS1SourceTurning();
+    const auto directionDiff = sourceTurning
         ? (Routing::TS1ModelHeadingUnits(TargetDirection) - Routing::TS1ModelHeadingUnits(WalkDirection)) * eighthTurn
         : DirectionUtils::Difference(WalkDirection, TargetDirection);
-    if (!CurRoute->FaceAnywhere && CanPortalTurn() && Turn(directionDiff)) {
+    const auto& motion = avatar->TS1ModelMotion;
+    // The DVD model can turn after consuming its stop window while the
+    // parent script is still waiting for the portal route to finish.
+    const bool sourceFinalFacing = sourceTurning && TS1OriginalGraphRouting && TS1SharedModelRouting &&
+        avatar->UsesTS1OriginalLocomotion() && avatar->OwnsTS1MotionRequest(this) &&
+        motion.ModelUpdating && motion.Status == -1;
+    if (!CurRoute->FaceAnywhere && (sourceFinalFacing || CanPortalTurn()) && Turn(directionDiff)) {
         State = VMRoutingFrameState::END_TURN;
     } else {
         if (!CurRoute->FaceAnywhere) avatar->RadianDirection(CurRoute->RadianDirection);

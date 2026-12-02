@@ -499,6 +499,51 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
     vm->CreateTS1SelectionObjects();
 }
 
+namespace {
+constexpr uint32_t PhoneAdder = 0x90ce2a28;
+constexpr uint32_t NeighborhoodPhone = 0x8613a26a;
+}
+
+void VMWorldActivator::PrepareTS1CommunityPhoneForRezone(FSO::SimAntics::VM& vm, bool community) {
+    const auto entities = vm.Entities;
+    for (auto* entity : entities) {
+        if (entity->Dead || entity->GhostImage) continue;
+        const auto guid = entity->Object->OBJ->GUID;
+        if (community && (guid == PhoneAdder || guid == NeighborhoodPhone)) {
+            // Start the utility again from its installed definition when the
+            // converted community editor opens.
+            entity->MultitileGroup->Delete(vm.Context);
+        } else if (!community && guid == NeighborhoodPhone &&
+                   entity->Position() != LotTilePos::OUT_OF_WORLD) {
+            // The residential conversion keeps the instance off the lot.
+            entity->UnplaceTS1(vm.Context);
+        }
+    }
+}
+
+void VMWorldActivator::RestoreTS1CommunityEditorPhone(FSO::SimAntics::VM& vm) {
+    const auto& entries = FSO::Content::Content::Get()->WorldObjects->Entries;
+    if (!entries.count(PhoneAdder) || !entries.count(NeighborhoodPhone)) return;
+    // Demolition snapshots can omit global controllers. Preserve a saved
+    // controller's thread and any phone already present on the property.
+    if (std::any_of(vm.Entities.begin(), vm.Entities.end(), [](const auto* entity) {
+            if (!entity || entity->Dead || entity->GhostImage || !entity->Object) return false;
+            const auto* definition = entity->MasterDefinition ? entity->MasterDefinition : entity->Object->OBJ;
+            return definition && (definition->GUID == PhoneAdder || definition->GUID == NeighborhoodPhone);
+        })) return;
+
+    auto* group = vm.Context->CreateObjectInstance(PhoneAdder, LotTilePos::OUT_OF_WORLD, Direction::NORTH, false);
+    auto* controller = group ? group->BaseObject() : nullptr;
+    if (!controller || !controller->Thread) return;
+
+    // Let the installed controller's initial three- and five-tick waits
+    // elapse before exposing the editor, without stepping the paused lot.
+    constexpr int startupVisits = 8;
+    for (int i = 0; i < startupVisits && !controller->Dead; ++i) {
+        if (controller->TS1AdmitSchedulerTick()) controller->Thread->RunTS1FreshTick();
+    }
+}
+
 void VMWorldActivator::RunTS1EditorTransientUnplacement(FSO::SimAntics::VM* vm) {
     if (!vm || !vm->TS1) return;
     // DVD 445d17 visits the object-ID table after load. For non-persons,
@@ -942,6 +987,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     // The complete body and its exact ObjM identity domain are validated by
     // Restore before publishing execution state; a malformed v7 must fail load.
     bool completeNativeSnapshot = false;
+    bool restoreHeadLook = !hasCheckpoint;
     if (hasCheckpoint) {
         const auto snapshots = iff->List<ODHI>();
         if (snapshots.size() != 1 || snapshots.front()->ChunkID != 1)
@@ -952,6 +998,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
             if (!objm->Decoded || header.u32() != objm->SourceSignature)
                 throw std::runtime_error("Interaction checkpoint: ObjM changed since capture");
             completeNativeSnapshot = true;
+            restoreHeadLook = snapshotVersion >= Engine::Utils::VMTS1InteractionCheckpoint::HeadLookProjectionVersion;
         }
     }
     const auto orderedControllers = content->WorldObjects->ControllerObjects.empty()
@@ -1226,7 +1273,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     const bool restoreSaved = objm->Decoded && !getenv("WA_NO_RESTORE");
     if (VM->TS1 && !restoreSaved) VM->EstablishTS1ObjectManagerOrderFromClassic(*objm);
     if (restoreSaved) {
-        RestoreSavedState(objm);
+        RestoreSavedState(objm, restoreHeadLook);
         VM->ReservedObjectIDs.clear();
         // Only absent controllers are new instances; their normal init can now
         // inspect the complete saved state, slots and spatial publication.
@@ -1347,7 +1394,7 @@ static void RestoreClassicAvatarDress(VMAvatar& avatar, const OBJMPerson& person
 
 // Restore exact persistent object fields and containment before publishing any
 // consumer. Classic stacks are converted afterwards; ODHI keeps full state.
-void VMWorldActivator::RestoreSavedState(OBJM* objm) {
+void VMWorldActivator::RestoreSavedState(OBJM* objm, bool restoreHeadLook) {
     LastRestore = RestoreStats();
     const auto* importedGUIDs = objm->ChunkParent ? objm->ChunkParent->Get<GTAB>(1) : nullptr;
     auto* hood = FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::Provider();
@@ -1442,10 +1489,21 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
         // FinishRestore sets the wardrobe defaults. The saved display outfit
         // and already-mounted animation accessories belong to the instance.
         const auto* instance = saved.second.Instance.get();
-        if (VM->TS1 && !hasCheckpoint && instance && instance->HasPersonData && instance->OBJT &&
+        if (VM->TS1 && instance && instance->HasPersonData && instance->OBJT &&
             instance->OBJT->GUID == entity->Object->OBJ->GUID) {
-            if (auto* avatar = dynamic_cast<VMAvatar*>(entity))
-                RestoreClassicAvatarDress(*avatar, instance->PersonData, classicVacation);
+            if (auto* avatar = dynamic_cast<VMAvatar*>(entity)) {
+                if (!hasCheckpoint) RestoreClassicAvatarDress(*avatar, instance->PersonData, classicVacation);
+                if (restoreHeadLook && avatar->Avatar) {
+                    const auto* values = instance->PersonData.FirstFloats;
+                    if (std::all_of(values, values + 6, [](float value) { return std::isfinite(value); })) {
+                        auto& look = avatar->Avatar->TS1HeadSeek;
+                        look.HeadDirection = std::clamp(values[0], 0.f, 8.f);
+                        look.TargetDirection = std::clamp(values[1], 0.f, 8.f);
+                        look.Yaw = std::clamp(values[2], -1.5f, 1.5f);
+                        look.Target = {values[5], values[4], values[3]};
+                    }
+                }
+            }
         }
     }
     std::set<VMEntity*> detached;

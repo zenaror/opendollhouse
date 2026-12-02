@@ -1252,7 +1252,18 @@ bool VMTS1LotSaver::BuildHouseSnapshot(const std::string& sourcePath, const std:
                 p.AnimEventCount = 0; p.Engaged = 0; p.RoutingState = OBJMRoutingState::None; p.RoutingFrameCount = 0;
                 p.LastInteraction = OBJMInteraction();
             }
-            if (VM->TS1) ProjectClassicAnimations(*ava, p);
+            if (VM->TS1) {
+                ProjectClassicAnimations(*ava, p);
+                if (ava->Avatar) {
+                    const auto& look = ava->Avatar->TS1HeadSeek;
+                    p.FirstFloats[0] = look.HeadDirection;
+                    p.FirstFloats[1] = look.TargetDirection;
+                    p.FirstFloats[2] = look.Yaw;
+                    p.FirstFloats[3] = look.Target.Z;
+                    p.FirstFloats[4] = look.Target.Y;
+                    p.FirstFloats[5] = look.Target.X;
+                }
+            }
             p.RoutingFrameCount = int32_t(routePlan.ClassicRecordCount);
             if (routePlan.ClassicTargetLossPending ||
                 (VM->TS1 && ava->TS1RouteMotionTail &&

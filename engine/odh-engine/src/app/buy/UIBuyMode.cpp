@@ -215,7 +215,7 @@ void UIBuyMode::Refresh(bool keepPreview) {
             Current.clear();
         }
     }
-    if (L->Desktop) cat.OrderDesktopBuyTies(Current);
+    if (L->Desktop) cat.OrderDesktopTies(Current);
     Page = DesktopCatalogControls && L->Desktop && Category >= 0 && Subsort >= 0 && Subsort < 8
         ? _DesktopPages[Category][Subsort] : 0;
     if (!L->Desktop) _Pages = 1;
@@ -325,12 +325,13 @@ int UIBuyMode::DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std
 }
 
 
-void UIBuyMode::DrawDesktopPages(LotScreen* L, Canvas& c, const Rect& grid, int page, int pages) {
+std::array<Rect, 2> UIBuyMode::DrawDesktopPages(LotScreen* L, Canvas& c, const Rect& grid, int page, int pages) {
     const Rect left(grid.X-14,grid.Y+22,9,49), right(grid.X+(grid.W/45)*45,grid.Y+22,9,49);
     UIGraphics::Get().DrawButtonFit(c,"cpanel/Buttons/ScrollLeft.BMP",L->ArtState(left,"prev",false,page<=0),left);
     UIGraphics::Get().DrawButtonFit(c,"cpanel/Buttons/ScrollRight.BMP",L->ArtState(right,"next",false,page+1>=pages),right);
     if(page>0)L->Hit(left,"prev");
     if(page+1<pages)L->Hit(right,"next");
+    return {left, right};
 }
 
 void UIBuyMode::DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool canPlace) {
@@ -1014,21 +1015,31 @@ void UIBuyMode::DrawTop(Canvas& top) {
         bool sell = H.Holding->IsBought();
         int price = sell ? H.SaleValue(L->S->VM()->GetObjectById(H.Holding->MoveTarget)) : H.Holding->Price;
         if (!L->Desktop || DesktopQueryVisible) DrawQueryPanel(L, top, e, price, sell);
-        const auto error = H.Holding->CanPlace;
+        const bool upperStoryPlant = L->Desktop && !sell && L->CurrentMode == LotScreen::Mode::Build &&
+                                     L->Build->CurrentTool == UIBuildMode::Tool::Plant &&
+                                     L->S->World()->State.Level() > 1;
+        // The plant tool explains a rejected upper-story position during the press.
+        auto error = H.Holding->CanPlace;
+        if (upperStoryPlant && error != VMPlacementError::Success)
+            error = VMPlacementError::MustBeOnFirstLevel;
         const bool unsupported = error == VMPlacementError::HeightNotAllowed;
-        const bool pressing = _DesktopPressStarted && L->P.Held && !L->P.Up;
+        const bool pressing = _DesktopPressStarted && (L->P.Down || L->P.Held) && !L->P.Up;
         const bool collision = error == VMPlacementError::CantIntersectOtherObjects;
-        // The desktop DVD shows the unsupported-height explanation only while pressed.
+        const bool pressOnly = unsupported || upperStoryPlant;
+        // The desktop DVD shows these placement explanations only while pressed.
         // A furniture collision keeps the red preview and footprint without scene text.
         if (error != VMPlacementError::Success &&
-            (!L->Desktop || (L->P.Active && !collision && (!unsupported || pressing)))) {
+            (!L->Desktop || (L->P.Active && !collision && (!pressOnly || pressing)))) {
             std::string err = GameText::Get().PlacementError((int)error);
             int w = TextWidth(FontId::Bold, err) + 10;
             const bool besidePointer = L->Desktop && unsupported;
-            int x = std::max(2, std::min(top.Width - w - 2, L->CursorX + (besidePointer ? 12 : -w / 2)));
-            int y = std::max(2, std::min(top.Height - 17, L->CursorY + (besidePointer ? 12 : -40)));
+            const int offsetX = upperStoryPlant ? 17 : (besidePointer ? 12 : -w / 2);
+            const int offsetY = upperStoryPlant ? -5 : (besidePointer ? 12 : -40);
+            int x = std::max(2, std::min(top.Width - w - 2, L->CursorX + offsetX));
+            int y = std::max(2, std::min(top.Height - 17, L->CursorY + offsetY));
             top.FillRoundRect(x, y, w, 17, 4, RGBA(255, 255, 210, 235));
-            DrawText(top, FontId::Bold, x + 5, y + 2, err, RGBA(170, 0, 0));
+            if (upperStoryPlant) top.StrokeRoundRect(x, y, w, 17, 4, RGBA(0, 0, 0, 200));
+            DrawText(top, FontId::Bold, x + 5, y + 2, err, upperStoryPlant ? RGBA(0, 0, 0) : RGBA(170, 0, 0));
         }
     } else if (!L->Desktop) {
         DrawText(top, FontId::Bold, 6, 4, GameText::Get().UI(138, 11, "Buy Mode"), RGBA(255, 255, 255));

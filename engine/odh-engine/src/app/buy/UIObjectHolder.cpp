@@ -630,11 +630,13 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     if (!Session->CanAfford(price)) return false;
     const auto type = ClassicBuildType(*vm, *Holding->Group->BaseObject());
 #if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
-    constexpr bool fireplace = false;
+    constexpr bool plant = false, fireplace = false;
 #else
+    const bool plant = type == 4;
     const bool fireplace = type == 5;
 #endif
-    const bool retainPlacement = type == 1 || type == 2 || fireplace;
+    const bool verifyUnchangedArchitecture = plant || fireplace;
+    const bool retainPlacement = type == 1 || type == 2 || verifyUnchangedArchitecture;
     const bool staircase = type == 3;
     const auto history = (retainPlacement || staircase) ? Session->BeginBuildObjectEdit() : LotSession::BuildObjectHistory::Unavailable;
     if (history == LotSession::BuildObjectHistory::Blocked) return false;
@@ -644,7 +646,7 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     const auto beforeSpent = Session->ArchitectureSpent;
     const auto objects = recordPlacement ? vm->Entities : std::vector<VMEntity*>{};
     const auto pending = recordPlacement ? CaptureBuildPendingRemovals(*vm) : std::nullopt;
-    const auto beforeRevision = recordPlacement && fireplace ? vm->Context->Architecture()->CommittedRevision() : 0;
+    const auto beforeRevision = recordPlacement && verifyUnchangedArchitecture ? vm->Context->Architecture()->CommittedRevision() : 0;
     // TryPlace
     auto group = vm->Context->CreateObjectInstance(GUID, LotTilePos(x, y, level), dir, false, true);
     if (group == nullptr) return false;
@@ -676,7 +678,7 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     // Custom objects can combine with neighbors or edit the lot in their scripts.
     const bool standalonePlacement = pending && CaptureBuildPendingRemovals(*vm) == pending &&
         Session->Budget() == beforeBudget && Session->ArchitectureSpent == beforeSpent &&
-        (!fireplace || beforeRevision == placementRevision) &&
+        (!verifyUnchangedArchitecture || beforeRevision == placementRevision) &&
         vm->Context->Architecture()->CommittedRevision() == placementRevision &&
         vm->Entities.size() == objects.size() + group->Objects.size() &&
         std::all_of(objects.begin(), objects.end(), [&](const auto* object) {

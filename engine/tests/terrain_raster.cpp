@@ -155,6 +155,7 @@ static void BladeStrokes(const TerrainPalette& p) {
     auto corners=MakeCorners(3,flat);
     for (auto& v:corners) { v.u=16; v.v=110; }
     TerrainBladePool pool;
+    pool.MaximumLength=4;
     const TerrainBladeSample sample{0,4,2,0.0f,60};
     // The source predecessor interval excludes the sentinel record.
     for (int band : {0,31}) pool.Bands[band]={sample,{10,4,0,0.0f,0}};

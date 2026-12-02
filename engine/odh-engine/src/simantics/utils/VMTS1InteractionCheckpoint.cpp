@@ -1005,8 +1005,13 @@ public:
                         IsClassicContainedTerminalPose(person, thread, candidate.avatar->Container,
                                                        candidate.avatar->ObjectID))
                         candidate.terminalPose = std::move(currentAnimation);
-                    else if (currentAnimation)
+                    else if (currentAnimation) {
+                        // The classic engagement latch owns this foreground.
+                        // Accumulate the model's hurry rate while the loaded
+                        // clip still plays at its separately saved speed.
+                        currentAnimation->TS1ScriptAnimation = !candidate.reset && person.Engaged == 1;
                         candidate.animations.push_back(std::move(currentAnimation));
+                    }
                     candidate.background = animation(person.BaseAnimation, 0, timestamp);
                     candidate.carry = animation(person.CarryAnimation, 0, timestamp);
                     // The original actor constructor clears its decay stamp;
@@ -1308,6 +1313,9 @@ public:
 
     void roomRoute(VMRoutingFrame& r) {
         io.value(r.RoomRouteInvalid);
+        if (version >= VMTS1InteractionCheckpoint::LiveRouteRefreshVersion) io.value(r.ReplanOnLiveReturn);
+        else if (io.in) r.ReplanOnLiveReturn = false;
+        else Require(!r.ReplanOnLiveReturn, "live route refresh requires checkpoint version33");
         bool current = r.CurrentPortal.ObjectID != 0;
         io.value(current);
         if (current) portal(r.CurrentPortal);
@@ -1481,6 +1489,11 @@ public:
                 if (io.in) s.RoutingPolicy = FSO::Files::Formats::IFF::Chunks::SLOTRoutingPolicy::Authored;
             }
         }
+        if (r.ReplanOnLiveReturn)
+            Require(vm.TS1 && r.Target && r.Slot && r.TS1OriginalGraphRouting && r.TS1SharedModelRouting &&
+                    (r.State == VMRoutingFrameState::BEGIN_TURN || r.State == VMRoutingFrameState::WALKING ||
+                     r.State == VMRoutingFrameState::TURN_ONLY || r.State == VMRoutingFrameState::END_TURN),
+                    "live route refresh lacks its active route");
         bool hasWalk = bool(r.WalkTo); io.value(hasWalk);
         if (hasWalk) {
             if (io.in) r.WalkTo = std::make_shared<std::list<st::Point>>();
@@ -2957,6 +2970,12 @@ uint32_t VMTS1InteractionCheckpoint::SaveVersion(const VM& vm) {
     for (const auto* entity : vm.Entities) {
         if (!entity || entity->Dead || entity->GhostImage) continue;
         if (const auto* avatar = dynamic_cast<const VMAvatar*>(entity)) {
+            if (vm.TS1 && avatar->Avatar) {
+                const auto& look = avatar->Avatar->TS1HeadSeek;
+                if (look.Yaw != 0.f || look.HeadDirection != 0.f || look.TargetDirection != 0.f ||
+                    look.Target.X != 0.f || look.Target.Y != 0.f || look.Target.Z != 0.f)
+                    version = std::max<uint32_t>(version, HeadLookProjectionVersion);
+            }
             const auto hasRootModes = [](const auto& clip) {
                 return clip && clip->HasTS1RootCompositionModes();
             };
@@ -2976,6 +2995,7 @@ uint32_t VMTS1InteractionCheckpoint::SaveVersion(const VM& vm) {
             if (route->IsTS1PassageReplanning()) version = std::max<uint32_t>(version, 29u);
             else if (route->HasTS1PassageWait()) version = std::max<uint32_t>(version, 26u);
             if (route->TS1MoveAsideWaiting) version = std::max<uint32_t>(version, 25u);
+            if (route->TS1LiveReplanPending()) return LiveRouteRefreshVersion;
         }
     }
     return version;
@@ -3727,7 +3747,6 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
                     classicClip.substr(0, nameEnd) != clip->Anim->Name)
                     return false;
                 clip->TS1Timestamp = timestamp;
-                clip->TS1SampleHasElapsed = false;
                 return true;
             };
             const auto modelState = avatar.modelMotion.Kind == Routing::TS1MotionKind::None

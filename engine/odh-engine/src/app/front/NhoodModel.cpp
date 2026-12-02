@@ -1173,7 +1173,7 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
     // Pin the writable house preimage before load/render progress callbacks.
     if (!Transaction::Capture(UserDir, house, 2, {}, change, error)) return false;
     std::string log;
-    if (!PrepareBulldozedLot(house, change.After, error, log)) return false;
+    if (!PrepareRezonedLot(house, community, change.After, error, log)) return false;
     changes.push_back(std::move(change));
     if (!PrepareLotZoning(UserDir, house, community, change, error)) return false;
     changes.push_back(std::move(change));

@@ -17,6 +17,8 @@ enum class _2DBatchRenderMode {
     WALL
 };
 
+enum class MosaicWallFace : uint8_t { None, RaisedLeft, RaisedRight, LoweredRight, LoweredJunction, LoweredLeftReturn };
+
 /// STUB(3ds): stand-in for XNA Texture2D. A view onto already decoded sprite data (no copy):
 /// Data = colour texels (SPR#/SPR2 PixelData), Alpha8 = single channel texels (SPR2 ZBufferData or a
 /// generated wall/floor z-buffer). The renderer samples them exactly like the point samplers of 2DWorldBatch.fx.
@@ -63,12 +65,13 @@ public:
     st::Rectangle SpatialFrame;
     int32_t SpatialReferenceTop = 0;
     bool SpatialFrameExact = false;
-    bool MosaicStraightWall = false;
+    MosaicWallFace MosaicFace = MosaicWallFace::None;
     int16_t SpatialX = 0, SpatialY = 0, SpatialStory = 0;
     st::Point SpatialFrameScreen;
     int32_t SpatialReferenceScreenY = 0;
     bool PlacementRejected = false; // render-only feedback; tile cursors keep their authored colors
     bool OriginalFractionalObject = false;
+    bool OriginalFractionalPond = false;
 
     st::Rectangle SrcRect;
     st::Rectangle DestRect;
@@ -94,10 +97,11 @@ public:
         LogicalHalf = -1;
         SpatialSurface = 0;
         SpatialFrameExact = false;
-        MosaicStraightWall = false;
+        MosaicFace = MosaicWallFace::None;
         SpatialX = SpatialY = SpatialStory = 0;
         PlacementRejected = false;
         OriginalFractionalObject = false;
+        OriginalFractionalPond = false;
 
         //rects are written always by sprite drawer
         FlipHorizontally = false;

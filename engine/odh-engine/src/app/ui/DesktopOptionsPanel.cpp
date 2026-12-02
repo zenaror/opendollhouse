@@ -56,6 +56,7 @@ bool ShowsDesktopFreeWill(int house, std::optional<int16_t> zoning) {
 DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool audio,std::optional<bool> live_free_will,const FSO::LotView::World* graphics_world,bool host_focus_events){
     DesktopOptionsSnapshot out;
     const auto set=[&](Id id,int value){out.state.values[index(id)]=value;};
+    set(Id::anti_alias,graphics_world?graphics_world->State.OriginalSpriteAntialiasing:st.AntiAlias);
     set(Id::shadows,graphics_world?graphics_world->DrawAvatarShadows:st.Shadows);set(Id::lighting,graphics_world?graphics_world->State.ObjectLighting:st.Lighting);set(Id::interface_effects,st.InterfaceEffects);
     set(Id::terrain_detail,st.TerrainDetail);set(Id::character_detail,st.CharacterDetail);
     set(Id::sound_effects,front::OriginalVolumeStep(st.SoundVolume));set(Id::music,front::OriginalVolumeStep(st.MusicVolume));set(Id::voices,front::OriginalVolumeStep(st.VoxVolume));
@@ -78,7 +79,7 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     const auto* blueprint=graphics_world?graphics_world->GetBlueprint():nullptr;
     out.capabilities[index(Id::terrain_detail)]=!st.HandheldGraphics && blueprint &&
         blueprint->TerrainFactor>0 && blueprint->Width<=64 && blueprint->Terrain &&
-        blueprint->Terrain->HasOriginalDetailSource(blueprint->Width);
+        blueprint->Terrain->HasOriginalDetailSource(blueprint->Width, true);
     // Other stored preferences remain visible but unavailable until their actual
     // native consumer is recovered; this does not classify them as C1 or accepted.
     return out;

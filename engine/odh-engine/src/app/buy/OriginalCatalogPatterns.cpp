@@ -62,7 +62,8 @@ bool HasExtension(const std::string& name, const char* extension) {
     return name.size() > 4 && name.compare(name.size() - 4, 4, extension) == 0;
 }
 
-bool AppendKey(STR& table, int nameIndex, int priceIndex, PatternList& output) {
+bool AppendKey(STR& table, int nameIndex, int priceIndex, PatternList& output,
+               uint16_t floorId = 0) {
     std::string name;
     std::string amount;
     if (!table.TryGetString(nameIndex, {}, name) || !table.TryGetString(priceIndex, {}, amount))
@@ -71,7 +72,7 @@ bool AppendKey(STR& table, int nameIndex, int priceIndex, PatternList& output) {
     const long long value = std::strtoll(amount.c_str(), &end, 10);
     if (end == amount.c_str() || value < 0 || value > std::numeric_limits<int32_t>::max())
         return false;
-    output.push_back({static_cast<int32_t>(value), std::move(name)});
+    output.push_back({static_cast<int32_t>(value), std::move(name), floorId});
     return true;
 }
 
@@ -84,13 +85,13 @@ bool AppendTools(IffFile& build, uint16_t tableId, PatternList& output) {
 }
 
 template<class EntryMap>
-bool AppendGlobalPatterns(const EntryMap& entries, STR* table, PatternList& output) {
+bool AppendGlobalPatterns(const EntryMap& entries, STR* table, PatternList& output, bool isFloor) {
     if (!table) return false;
     for (uint16_t id = 1; id < 256; ++id) {
         const auto pattern = entries.find(id);
         if (pattern == entries.end() || pattern->second.FileName != "global") continue;
         const int offset = (id - 1) * 3;
-        if (!AppendKey(*table, offset + 1, offset, output)) return false;
+        if (!AppendKey(*table, offset + 1, offset, output, isFloor ? id : 0)) return false;
     }
     return !output.empty();
 }
@@ -100,14 +101,17 @@ struct DynamicPatterns {
     PatternList& Output;
     std::unordered_set<std::string> Seen;
     const char* Extension;
+    bool IsFloor;
 
     bool Append(const std::string& member, IffFile& iff) {
         auto stem = Files::BaseNameNoExt(member);
-        if (!Names.count(stem) || !Seen.insert(std::move(stem)).second) return false;
+        const auto id = Names.find(stem);
+        if (id == Names.end() || !Seen.insert(std::move(stem)).second) return false;
         // The provider's text cache cleans embedded whitespace. The sorter uses
         // the authored name bytes, so read the STR# directly.
         auto* table = iff.Get<STR>(0);
-        return table && AppendKey(*table, 0, 1, Output);
+        const uint16_t floorId = IsFloor ? id->second : 0;
+        return table && AppendKey(*table, 0, 1, Output, floorId);
     }
 
     bool Complete() const { return Seen.size() == Names.size(); }
@@ -166,8 +170,8 @@ bool ReadLoosePatterns(const std::string& directory, DynamicPatterns& patterns) 
 }
 
 bool ReadDynamicPatterns(const Content& content, PatternList& floors, PatternList& wallpapers) {
-    DynamicPatterns floor{content.WorldFloors->DynamicFloorFromID, floors, {}, ".flr"};
-    DynamicPatterns wall{content.WorldWalls->DynamicWallFromID, wallpapers, {}, ".wll"};
+    DynamicPatterns floor{content.WorldFloors->DynamicFloorFromID, floors, {}, ".flr", true};
+    DynamicPatterns wall{content.WorldWalls->DynamicWallFromID, wallpapers, {}, ".wll", false};
     const auto& provider = *content.WorldObjects;
     std::unordered_map<std::string, const WorldObjectProvider::Archive*> archives;
     for (const auto& archive : provider.Archives)
@@ -197,8 +201,8 @@ bool ReadOriginalCatalogPatterns(std::vector<OriginalCatalogPatternKey>& output)
         auto build = IffFile::OpenReadOnly(buildPath);
         PatternList prefix;
         PatternList wallpaper;
-        if (!AppendGlobalPatterns(content->WorldFloors->Entries, build->Get<STR>(130), prefix) ||
-            !AppendGlobalPatterns(content->WorldWalls->Entries, build->Get<STR>(131), wallpaper) ||
+        if (!AppendGlobalPatterns(content->WorldFloors->Entries, build->Get<STR>(130), prefix, true) ||
+            !AppendGlobalPatterns(content->WorldWalls->Entries, build->Get<STR>(131), wallpaper, false) ||
             !ReadDynamicPatterns(*content, prefix, wallpaper) ||
             !AppendTools(*build, 128, prefix) || !AppendTools(*build, 129, prefix))
             return false;

@@ -48,6 +48,9 @@ struct UICatalogElement {
     int16_t Ratings[7] = { 0 }; // OBJD RatingHunger..RatingRoom (catalogue info, UIText STR# 160)
     uint16_t SkillFlags = 0;    // OBJD RatingSkillFlags
 
+    uint64_t Key() const {
+        return Special == SpecialType::None ? GUID : (uint64_t(Special) << 32) | ResID;
+    }
     const char* PoolToolArt() const;
 };
 
@@ -74,7 +77,7 @@ public:
     std::vector<const UICatalogElement*> ByRoom(int index) const;
     std::vector<const UICatalogElement*> ByResidentialCategory(int index, bool byRoom, uint8_t& subfilters) const;
     std::vector<const UICatalogElement*> ByPublicCategory(int index) const;
-    void OrderDesktopBuyTies(std::vector<const UICatalogElement*>& items) const;
+    void OrderDesktopTies(std::vector<const UICatalogElement*>& items) const;
     // Build mode
     std::vector<const UICatalogElement*> ByBuildType(int buildModeType, bool originalOrder = false) const;
     std::vector<const UICatalogElement*> Wallpapers(bool originalOrder = false) const;
@@ -102,9 +105,9 @@ private:
     std::vector<uint64_t> _DetailOrder;
     mutable std::map<uint32_t, std::string> _SortNames;
     mutable uint8_t _SortLanguage = 0;
-    mutable uint8_t _BuyRankLanguage = 0;
-    mutable bool _BuyRankAttempted = false;
-    mutable std::unordered_map<uint32_t, size_t> _BuyRanks;
+    mutable uint8_t _DesktopRankLanguage = 0;
+    mutable bool _DesktopRankAttempted = false;
+    mutable std::unordered_map<uint64_t, size_t> _DesktopRanks;
     void SortBuildByPrice(std::vector<const UICatalogElement*>& items) const;
     void Scan(bool standalone);
     bool LoadCache(const std::string& path);

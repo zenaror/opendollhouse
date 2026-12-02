@@ -146,10 +146,16 @@ bool UIBuildMode::DesktopTerrainTool() const {
     return DesktopBuildControls && L->Desktop && CurrentTool == Tool::Terrain;
 }
 
-void UIBuildMode::RestoreDesktopTerrainState(int action, bool terrainCategory) {
+UIBuildMode::DesktopSelection UIBuildMode::CaptureDesktopSelection() const {
+    return {CurrentTool, _DesktopCatalogSelections, _DesktopTerrainSelection, _RoofPage};
+}
+
+void UIBuildMode::LoadDesktopSelection(const DesktopSelection& selection) {
     if (!DesktopBuildControls || !L->Desktop) return;
-    _DesktopTerrainSelection = action;
-    if (terrainCategory) CurrentTool = Tool::Terrain;
+    CurrentTool = selection.Category;
+    _DesktopCatalogSelections = selection.Items;
+    _DesktopTerrainSelection = selection.TerrainAction;
+    _RoofPage = selection.RoofPage;
 }
 
 bool UIBuildMode::DesktopCatalogTool() const {
@@ -171,9 +177,11 @@ void UIBuildMode::RestoreDesktopSelection() {
     }
     if (!DesktopCatalogTool() || Current.empty()) return;
     auto& remembered = _DesktopCatalogSelections[size_t(CurrentTool)];
-    const auto found = std::find(Current.begin(), Current.end(), remembered);
+    const auto found = std::find_if(Current.begin(), Current.end(), [remembered](const auto* entry) {
+        return entry->Key() == remembered;
+    });
     Selection = found == Current.end() ? 0 : int(found - Current.begin());
-    remembered = Current[size_t(Selection)];
+    remembered = Current[size_t(Selection)]->Key();
     _ArmCatalogSelection = true;
     _RevealCatalogSelection = true;
 }
@@ -244,7 +252,7 @@ void UIBuildMode::Refresh() {
         }
         // Opening the catalogue preserves the current view. Applying a roof
         // choice below selects Roof view, as in the DVD.
-        _RoofPage = 0;
+        if (!originalOrder) _RoofPage = 0;
     }
     Page = 0;
     Selection = -1;
@@ -319,7 +327,7 @@ bool UIBuildMode::Select(int index, bool automatic) {
         }
     }
     _ActiveElement = e;
-    if (DesktopCatalogTool()) _DesktopCatalogSelections[size_t(CurrentTool)] = e;
+    if (DesktopCatalogTool()) _DesktopCatalogSelections[size_t(CurrentTool)] = e->Key();
     if (L->Log) *L->Log += "build: selected " + UICatalog::Get().GetDetails(*e).Name + "\n";
     return !quoteOnly;
 }
@@ -381,7 +389,8 @@ bool UIBuildMode::Tap(const std::string& id) {
         if (t == CurrentTool && (DesktopTerrainTool() || DesktopCatalogTool())) {
             if (!L->Holder->Holding && !Control && !_ArmCatalogSelection) RestoreDesktopSelection();
         } else {
-            SetTool(t == CurrentTool && t != Tool::Hand ? Tool::None : t);
+            const bool staysOpen = t == Tool::Hand || (DesktopBuildControls && L->Desktop && t == Tool::Roof);
+            SetTool(t == CurrentTool && !staysOpen ? Tool::None : t);
         }
         return true;
     }
@@ -568,11 +577,8 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
                 c.Line(x + side * 7, y - 2, x + side * 2, y + 3, ink);
             }
             if (enabled) L->Hit(r, id);
-            using namespace FSO::Files::Formats::IFF::Chunks;
-            const bool ptBr = STR::DefaultLangCode == STRLangCode::Portuguese;
-            const char* label = redo ? (ptBr ? "Refazer" : "Redo")
-                                    : (ptBr ? "Desfazer" : "Undo");
-            L->OfferDesktopHover(label, id, "build-history", redo, r);
+            const auto label = GameText::Get().UI(139, redo ? 13 : 12, redo ? "Redo Last" : "Undo Last");
+            L->OfferDesktopHover(DesktopBuildLabel(label), id, "build-history", redo, r);
         }
         // Keep native tool art at its original aspect ratio; the world remains the mouse's only placement view.
         for(int k=0;k<12;++k) {
@@ -596,7 +602,14 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
                 _RevealCatalogSelection = false;
             }
             _Pages=UIBuyMode::DrawCatalogPage(L,c,grid,Current,Page,Selection,"bitem",L->S->HasFamilyBudget()?L->S->Budget():-1);
-            UIBuyMode::DrawDesktopPages(L,c,grid,Page,_Pages);
+            const auto [previous, next] = UIBuyMode::DrawDesktopPages(L, c, grid, Page, _Pages);
+            const auto context = "build-catalog-pages:" + std::to_string(int(CurrentTool));
+            if (Page > 0)
+                L->OfferDesktopHover(DesktopBuildLabel(GameText::Get().UI(139, 14, "Previous Page")),
+                                     "build-prev", context, Page, previous);
+            if (Page + 1 < _Pages)
+                L->OfferDesktopHover(DesktopBuildLabel(GameText::Get().UI(139, 15, "Next Page")),
+                                     "build-next", context, Page, next);
         }
         return;
     }

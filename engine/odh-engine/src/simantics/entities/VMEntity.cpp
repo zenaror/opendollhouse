@@ -692,14 +692,20 @@ int16_t VMEntity::GetValue(VMStackObjectVariable var) {
     {
         case VMStackObjectVariable::ObjectId:
             return ObjectID;
-        case VMStackObjectVariable::Direction:
-            switch (this->Direction()) {
+        case VMStackObjectVariable::Direction: {
+            const auto facing = this->Direction();
+            switch (facing) {
                 case DirectionT::WEST: return 6;
                 case DirectionT::SOUTH: return 4;
                 case DirectionT::EAST: return 2;
                 case DirectionT::NORTH: return 0;
-                default: return 0;
+                default: break;
             }
+            if (Thread && Thread->Context && Thread->Context->VM && Thread->Context->VM->TS1)
+                for (int16_t heading = 1; heading < 8; heading += 2)
+                    if (facing == DirectionT(1 << heading)) return heading;
+            return 0;
+        }
         case VMStackObjectVariable::ParentId:
             if (Thread && Thread->Context && Thread->Context->VM && Thread->Context->VM->TS1)
                 return ObjectData[(int)var];
@@ -763,16 +769,12 @@ bool VMEntity::SetValue(VMStackObjectVariable var, int16_t value) {
             return true;
         }
         case VMStackObjectVariable::Direction:
-            value = (int16_t)(((int32_t)value + 65536) % 8);
-            switch (value) {
-                case 6: Direction(DirectionT::WEST); return true;
-                case 4: Direction(DirectionT::SOUTH); return true;
-                case 2: Direction(DirectionT::EAST); return true;
-                case 0: Direction(DirectionT::NORTH); return true;
-                default:
-                    return true;
-                    //throw new Exception("Diagonal Set Not Implemented!");
-            }
+            value = int16_t(uint16_t(value) & 7);
+            // TS1 expressions can write an odd heading, then read it back
+            // in another instruction when rounding to a cardinal direction.
+            if (!(value & 1) || (Thread && Thread->Context && Thread->Context->VM && Thread->Context->VM->TS1))
+                Direction(DirectionT(1 << value));
+            return true;
         case VMStackObjectVariable::Hidden:
             if (UseWorld && WorldUI) WorldUI->Visible = value == 0;
             break;
@@ -916,6 +918,11 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
                                          bool allowIntersectionScripts) {
     if (pos == LotTilePos::OUT_OF_WORLD) return VMPlacementResult();
     else if (context->IsOutOfBounds(pos)) return VMPlacementResult(VMPlacementError::LocationOutOfBounds);
+
+    // The original checks the pool-only flag before the wall and ground tests.
+    if (pos.Level > 1 && context->VM && context->VM->TS1 &&
+        (static_cast<VMPlacementFlags>(GetValue(VMStackObjectVariable::PlacementFlags)) & VMPlacementFlags::RequirePool) > 0)
+        return VMPlacementResult(VMPlacementError::MustBeOnFirstLevel);
 
     //TODO: speedup with exit early checks
     //TODO: corner checks (wtf uses this)

@@ -457,9 +457,16 @@ void UICatalog::Sort(std::vector<const UICatalogElement*>& v) const {
 
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
 namespace {
-using CatalogOrder = std::vector<OriginalCatalogObjectKey>;
+struct CatalogKey {
+    uint64_t Identity;
+    int32_t Price;
+    std::string Name;
+};
 
-bool CatalogKeyLess(const OriginalCatalogObjectKey& lhs, const OriginalCatalogObjectKey& rhs) {
+using CatalogOrder = std::vector<CatalogKey>;
+constexpr uint64_t FloorIdentity = uint64_t(UICatalogElement::SpecialType::Floor) << 32;
+
+bool CatalogKeyLess(const CatalogKey& lhs, const CatalogKey& rhs) {
     if (lhs.Price != rhs.Price) return lhs.Price < rhs.Price;
     return lhs.Name < rhs.Name;
 }
@@ -467,7 +474,7 @@ bool CatalogKeyLess(const OriginalCatalogObjectKey& lhs, const OriginalCatalogOb
 // The original heap descends through the right child on equal keys. A generic
 // heap gives the same ordering by key but can place equal objects differently.
 void AdjustCatalogHeap(CatalogOrder& rows, size_t start, size_t size, size_t hole,
-                       OriginalCatalogObjectKey saved) {
+                       CatalogKey saved) {
     const size_t top = hole;
     size_t right = 2 * hole + 2;
     while (right < size) {
@@ -501,8 +508,8 @@ void SortCatalogHeap(CatalogOrder& rows, size_t first, size_t last) {
     }
 }
 
-const OriginalCatalogObjectKey& CatalogMedian(const OriginalCatalogObjectKey& first,
-        const OriginalCatalogObjectKey& middle, const OriginalCatalogObjectKey& last) {
+const CatalogKey& CatalogMedian(const CatalogKey& first,
+        const CatalogKey& middle, const CatalogKey& last) {
     if (CatalogKeyLess(first, middle)) {
         if (CatalogKeyLess(middle, last)) return middle;
         return CatalogKeyLess(first, last) ? last : first;
@@ -549,16 +556,16 @@ void SortCatalogOrder(CatalogOrder& rows) {
 } // namespace
 #endif
 
-void UICatalog::OrderDesktopBuyTies(std::vector<const UICatalogElement*>& items) const {
+void UICatalog::OrderDesktopTies(std::vector<const UICatalogElement*>& items) const {
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
     using FSO::Files::Formats::IFF::Chunks::STR;
     const auto language = uint8_t(STR::DefaultLangCode);
-    if (_BuyRankLanguage != language) {
-        _BuyRankLanguage = language;
-        _BuyRankAttempted = false;
-        _BuyRanks.clear();
+    if (_DesktopRankLanguage != language) {
+        _DesktopRankLanguage = language;
+        _DesktopRankAttempted = false;
+        _DesktopRanks.clear();
     }
-    if (_BuyRankAttempted && _BuyRanks.empty()) return;
+    if (_DesktopRankAttempted && _DesktopRanks.empty()) return;
 
     // Items arrive sorted by price and raw name. Most views contain no exact
     // ties. Defer the full metadata read until a visible tie can change order.
@@ -567,32 +574,35 @@ void UICatalog::OrderDesktopBuyTies(std::vector<const UICatalogElement*>& items)
         while (last != items.end() && (*first)->Price == (*last)->Price &&
                SortName(**first) == SortName(**last)) ++last;
         if (std::distance(first, last) > 1) {
-            if (!_BuyRankAttempted) {
-                _BuyRankAttempted = true;
+            if (!_DesktopRankAttempted) {
+                _DesktopRankAttempted = true;
                 const auto started = std::chrono::steady_clock::now();
                 std::vector<OriginalCatalogPatternKey> patterns;
-                CatalogOrder objects;
+                std::vector<OriginalCatalogObjectKey> objects;
                 if (!ReadOriginalCatalogPatterns(patterns) || !ReadOriginalCatalogObjects(objects))
                     return;
                 CatalogOrder order;
                 order.reserve(patterns.size() + objects.size());
-                for (auto& entry : patterns) order.push_back({0, entry.Price, std::move(entry.Name)});
-                std::move(objects.begin(), objects.end(), std::back_inserter(order));
+                for (auto& entry : patterns)
+                    order.push_back({entry.FloorId ? FloorIdentity | entry.FloorId : 0,
+                                     entry.Price, std::move(entry.Name)});
+                for (auto& entry : objects)
+                    order.push_back({entry.Guid, entry.Price, std::move(entry.Name)});
                 SortCatalogOrder(order);
-                _BuyRanks.reserve(objects.size());
+                _DesktopRanks.reserve(order.size());
                 for (size_t i = 0; i < order.size(); ++i) {
-                    if (order[i].Guid) _BuyRanks.emplace(order[i].Guid, i);
+                    if (order[i].Identity) _DesktopRanks.emplace(order[i].Identity, i);
                 }
                 const double ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - started).count();
-                printf("[catalog] desktop buy order lang=%u patterns=%zu objects=%zu ms=%.1f\n",
-                       unsigned(language), patterns.size(), _BuyRanks.size(), ms);
+                printf("[catalog] desktop catalog order lang=%u patterns=%zu objects=%zu ms=%.1f\n",
+                       unsigned(language), patterns.size(), objects.size(), ms);
             }
             if (std::all_of(first, last, [this](const auto* entry) {
-                    return _BuyRanks.count(entry->GUID) != 0;
+                    return _DesktopRanks.count(entry->Key()) != 0;
                 })) {
                 std::stable_sort(first, last, [this](const auto* a, const auto* b) {
-                    return _BuyRanks.at(a->GUID) < _BuyRanks.at(b->GUID);
+                    return _DesktopRanks.at(a->Key()) < _DesktopRanks.at(b->Key());
                 });
             }
         }
@@ -688,8 +698,13 @@ std::vector<const UICatalogElement*> UICatalog::Wallpapers(bool originalOrder) c
 std::vector<const UICatalogElement*> UICatalog::Floors(bool originalOrder) const {
     std::vector<const UICatalogElement*> r;
     for (auto& e : _Specials) if (e.Special == UICatalogElement::SpecialType::Floor) r.push_back(&e);
-    if (originalOrder) SortBuildByPrice(r);
-    else SortByPrice(r);
+    if (originalOrder) {
+        Sort(r);
+        OrderDesktopTies(r);
+        SortBuildItems(r, [](const auto& entry) { return entry.Price; });
+    } else {
+        SortByPrice(r);
+    }
     return r;
 }
 
@@ -852,7 +867,7 @@ static void PreparedCatalogIcon(std::uint32_t guid, Canvas& icon) {
 #endif
 
 const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
-    uint64_t key = (e.Special == UICatalogElement::SpecialType::None) ? (uint64_t)e.GUID : (((uint64_t)e.Special << 32) | e.ResID);
+    const auto key = e.Key();
     auto it = _Details.find(key);
     if (it != _Details.end()) return it->second;
     Details& d = _Details[key];

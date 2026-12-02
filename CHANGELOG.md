@@ -13,6 +13,15 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- Sand and snow on Vacation lots darken from dusk through dawn. The desktop
+  Terrain Detail option also adjusts the detail drawn on these surfaces.
+- Autumn ground in Magic Town responds to the day cycle and the desktop
+  Terrain Detail setting.
+- Dark grass in Magic Town follows its own day-cycle shading and supports
+  the desktop Terrain Detail setting.
+- On desktop, Build Mode remembers the selected tool and material when
+  returning from the neighborhood or opening another lot. The roof
+  catalog keeps its current page when reselected.
 - The neighborhood music follows the selected game language. US English
   uses the US playlist and other languages use the international playlist.
 - Quitting from a saved home asks for confirmation. Playing or making further
@@ -81,6 +90,12 @@ Notable changes for players and contributors, following
 - Sims can reach the public phone from inside the Studio Town venue when the route passes through several rooms.
 - Radios and other lot sounds follow the original game's zoom, floor and stereo balance.
 - Sims keep their final pose between idle animations, avoiding a visible flicker.
+- Character animations draw at the last model update, keeping their pose
+  consistent across display frames between simulation updates.
+- Sims turn their heads toward objects as in the DVD game. Look targets
+  are released when the object disappears or moves to another floor.
+- Looking at a moving Sim uses their simulation position independently of frame rate.
+- Sims turn before setting off when they stand up to walk in another direction.
 - The phone contact list hides Sims from the caller's own household and
   lists neighbors according to the original game's household rules.
 - The Studio Town travel map keeps its music through loading and fades into Live mode.
@@ -183,6 +198,37 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Lots converted to community use open with their public phone when the
+  expansion is installed. Converting back to residential clears it from the
+  lot.
+- In desktop Build Mode, floor tiles with the same name and price follow the
+  original catalog order. Undo, Redo and the page arrows use the installed
+  language for their tooltips.
+- Placement checks every piece of an object. Buy and Build show the pool
+  placement requirement when it applies, and rejected moves leave all
+  pieces in place.
+- Corrected the placement of pond water at all three zoom levels.
+- Pond banks use the original coverage and follow the desktop sprite
+  antialiasing preference.
+- Ponds draw the shoreline shapes stored in the lot. Build Mode previews
+  connect new pond tiles before the edit is applied.
+- Walls in front of a pond draw over its bank.
+
+- Desktop construction tools respond on the first press after returning to
+  the lot. Applying wallpaper charges the material price, and removing it
+  refunds the original amount for each face.
+- Removing a wall or fence refunds part of the installed structure's price.
+  The selected brush and any wallpaper on the wall do not affect the refund.
+- Walls and fences snap along the intended direction and charge for the
+  segments between the snapped endpoints, including diagonal drags. Undo and
+  Redo also work when adding or removing diagonal segments.
+- Desktop map dialogs clear the lot hover card and restore the regular map
+  thumbnail while the dialog is open.
+
+- In desktop Build Mode, rejected plant placements upstairs explain that
+  the plant needs ground level while the mouse button is held. Successful
+  garden plant purchases can be undone and redone with their cost.
+
 - The desktop tutorial uses an animated arrow for its guide targets. The
   Relationships hint shows the neutral portrait of the Sim selected by the
   lesson. Its arrow follows the Relationships tab and the page's final slot
@@ -235,6 +281,12 @@ Notable changes for players and contributors, following
 - Wall tops at medium zoom cover the floor correctly along the top edge.
 
 - Wall cutaways can update when the mouse moves over the Buy and Build panels.
+- Straight walls occlude the shower mosaic more accurately on desktop. Wall
+  junctions stay aligned with their adjoining walls at distant zoom.
+- Lowered straight wall ends align at close zoom and use the junction depth
+  when occluding the shower mosaic on desktop.
+- The adjoining wall trim stays visible when a fixed doorway lowers. The trim
+  uses local lamp light on the wall side of the doorway.
 
 - Resuming a saved vacation from the neighborhood fades out the map music.
 

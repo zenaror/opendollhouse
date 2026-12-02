@@ -62,7 +62,7 @@ public:
     bool DesktopQueryUnaffordable = false;
     const UICatalogElement* DesktopQueryItem = nullptr;
     Rect DesktopQueryRect;
-    static void DrawDesktopPages(LotScreen* L, Canvas& c, const Rect& grid, int page, int pages);
+    static std::array<Rect, 2> DrawDesktopPages(LotScreen* L, Canvas& c, const Rect& grid, int page, int pages);
 
 private:
     Rect _GridRect;

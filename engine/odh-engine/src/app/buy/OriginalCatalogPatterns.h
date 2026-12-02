@@ -14,6 +14,7 @@ namespace simapp {
 struct OriginalCatalogPatternKey {
     int32_t Price;
     std::string Name;
+    uint16_t FloorId = 0; // Native provider identity for floor entries.
 };
 
 // Reconstruct the non-object prefix of the original global catalog. On failure

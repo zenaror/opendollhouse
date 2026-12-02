@@ -132,6 +132,15 @@ void VMContext::WallsChanged(FSO::SimAntics::VMArchitecture* /*caller*/) {
     }
 }
 
+void VMContext::InvalidateTS1LiveRoutes() {
+    for (auto* person : SetToNextCache->TS1Persons) {
+        if (!person->Thread || person->Dead || person->GhostImage) continue;
+        for (const auto& frame : person->Thread->Stack)
+            if (frame && frame->IsRoutingFrame())
+                static_cast<Engine::VMRoutingFrame&>(*frame).InvalidateTS1LiveRoute();
+    }
+}
+
 ObjectComponent* VMContext::MakeObjectComponent(FSO::Content::GameObject* obj) {
     // if (UseWorld) return World.MakeObjectComponent(obj);
     return new ObjectComponent(obj);

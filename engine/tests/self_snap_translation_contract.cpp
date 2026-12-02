@@ -26,6 +26,130 @@ static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);
 using Box=std::array<int,4>;
 static Box box(VMEntity& e){check(e.Footprint!=nullptr,"fixture has a real nonzero collision footprint");auto f=e.Footprint.get();return {f->x1,f->y1,f->x2,f->y2};}
 static Box shifted(Box b,LotTilePos delta){return {b[0]+delta.x,b[1]+delta.y,b[2]+delta.x,b[3]+delta.y};}
+
+static void CheckGroupPlacementFailures() {
+    VMContext context(nullptr);
+    VM vm(&context, nullptr);
+    vm.TS1 = true;
+    auto architecture = std::make_unique<VMArchitecture>(16, 16, nullptr, &context);
+    architecture->Rooms[0].Map.assign(256, 0);
+    architecture->Rooms[1].Map.assign(256, 0);
+    context.Architecture(std::move(architecture));
+    context.RoomInfo.resize(1);
+    context.RebuildEnvironmentGeometry();
+
+    IffFile iff;
+    FSO::Content::GameObjectResource resource(&iff, nullptr, nullptr, "group-placement-fixture", true);
+    auto slots = new Chunks::SLOT();
+    slots->ChunkID = 128;
+    slots->ChunkProcessed = true;
+    slots->Slots[3].resize(1);
+    slots->Slots[3][0].Type = 3;
+    slots->Slots[3][0].Offset = st::Vector3(0, -32, 0);
+    iff.AddChunk(slots);
+    Chunks::OBJD definition;
+    definition.SlotID = 128;
+    FSO::Content::GameObject object;
+    object.OBJ = &definition;
+    object.Resource = &resource;
+
+    VMGameObject lead(&object, nullptr), first(&object, nullptr), last(&object, nullptr), tail(&object, nullptr);
+    VMGameObject firstBlocker(&object, nullptr), lastBlocker(&object, nullptr);
+    Entities::VMMultitileGroup moving, firstObstacle, lastObstacle;
+    moving.MultiTile = true;
+    moving.AddDynamicObject(&lead, LotTilePos());
+    moving.AddDynamicObject(&first, LotTilePos(16, 0, 0));
+    moving.AddDynamicObject(&last, LotTilePos(32, 0, 0));
+    moving.AddDynamicObject(&tail, LotTilePos(48, 0, 0));
+    firstObstacle.AddDynamicObject(&firstBlocker, LotTilePos());
+    lastObstacle.AddDynamicObject(&lastBlocker, LotTilePos());
+    firstBlocker.MultitileGroup = &firstObstacle;
+    lastBlocker.MultitileGroup = &lastObstacle;
+
+    for (auto* part : moving.Objects) {
+        part->MultitileGroup = &moving;
+        part->SetValue(VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::OnTerrain));
+        part->SetValue(VMStackObjectVariable::AllowedHeightFlags, 1);
+        vm.AddEntity(part);
+    }
+    const LotTilePos origin(88, 120, 1);
+    const LotTilePos destination(88, 88, 1);
+    check(moving.ChangePosition(origin, Direction::NORTH, &context).Status == VMPlacementError::Success,
+        "place the whole test object away from the blockers");
+
+    const auto positionBlocker = [&](VMGameObject& blocker, const LotTilePos& position) {
+        vm.AddEntity(&blocker);
+        blocker.Position(position);
+        blocker.Footprint = blocker.GetObstacle(position, Direction::NORTH);
+        context.RoomInfo[0].Entities.push_back(&blocker);
+    };
+    positionBlocker(firstBlocker, LotTilePos(104, 88, 1));
+    positionBlocker(lastBlocker, LotTilePos(120, 88, 1));
+    const std::array positions{lead.Position(), first.Position(), last.Position(), tail.Position()};
+    const std::array footprints{lead.Footprint.get(), first.Footprint.get(), last.Footprint.get(), tail.Footprint.get()};
+    const auto unchanged = [&] {
+        for (size_t index = 0; index < moving.Objects.size(); ++index)
+            if (moving.Objects[index]->Position() != positions[index] ||
+                moving.Objects[index]->Footprint.get() != footprints[index]) return false;
+        return true;
+    };
+
+    VMThread thread(&context, &lead, 8);
+    VMStackFrame frame;
+    frame.Caller = frame.Callee = frame.StackObject = &lead;
+    frame.Thread = &thread;
+    Primitives::VMSnap snap;
+    Primitives::VMSnapOperand operand;
+    operand.Mode = Primitives::VMSnapSlotScope::Literal;
+    check(snap.Execute(&frame, &operand) == VMPrimitiveExitCode::GOTO_FALSE &&
+        lead.GetValue(VMStackObjectVariable::PrimitiveResult) == 0 &&
+        lead.GetValue(VMStackObjectVariable::PrimitiveResultID) == lastBlocker.ObjectID,
+        "Snap reports the last rejecting part's blocker, including after a clear final part");
+    check(unchanged(), "a rejected Snap preserves every published position and footprint");
+
+    int settleCalls = 0;
+    const auto settle = [&] { ++settleCalls; };
+    tail.SetValue(VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::RequireWater));
+    auto refused = moving.ChangePositionForUser(destination, Direction::NORTH, &context, settle);
+    check(refused.Status == VMPlacementError::CantIntersectOtherObjects && refused.Object == &lastBlocker,
+        "an ordinary later failure preserves the first status and last blocker");
+
+    tail.SetValue(VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::RequirePool));
+    refused = moving.ChangePositionForUser(destination, Direction::NORTH, &context, settle);
+    check(refused.Status == VMPlacementError::MustPlaceOnPool && refused.Object == &lastBlocker,
+        "a later pool requirement takes priority without erasing the blocker");
+    check(unchanged() && settleCalls == 0, "a refused user move neither changes the group nor calls its commit hook");
+    check(tail.PositionValid(LotTilePos(136, 88, 2), Direction::NORTH, &context).Status ==
+        VMPlacementError::MustBeOnFirstLevel, "pool-only pieces require the ground floor in TS1");
+
+    VMGameObject previewLead(&object, nullptr), previewTail(&object, nullptr);
+    Entities::VMMultitileGroup preview;
+    preview.MultiTile = true;
+    preview.AddDynamicObject(&previewLead, LotTilePos());
+    preview.AddDynamicObject(&previewTail, LotTilePos(16, 0, 0));
+    for (auto* part : preview.Objects) {
+        part->MultitileGroup = &preview;
+        part->GhostImage = true;
+        part->Position(LotTilePos::OUT_OF_WORLD);
+        part->SetValue(VMStackObjectVariable::AllowedHeightFlags, 1);
+    }
+    previewLead.SetValue(VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::OnTerrain));
+    previewTail.SetValue(VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::RequirePool));
+    const auto previewResult = preview.ChangePosition(LotTilePos(104, 88, 1), Direction::NORTH, &context);
+    check(previewResult.Status == VMPlacementError::MustPlaceOnPool && previewResult.Object == &firstBlocker &&
+        previewLead.Position() == LotTilePos::OUT_OF_WORLD && previewTail.Position() == LotTilePos::OUT_OF_WORLD,
+        "a Buy or Build preview reports the pool requirement and preserves the live lot");
+    check(unchanged(), "a failed preview leaves the placed group's geometry intact");
+
+    tail.SetValue(VMStackObjectVariable::PlacementFlags, int16_t(VMPlacementFlags::OnTerrain));
+    auto& present = context.RoomInfo[0].Entities;
+    present.erase(std::remove(present.begin(), present.end(), &firstBlocker), present.end());
+    present.erase(std::remove(present.begin(), present.end(), &lastBlocker), present.end());
+    check(moving.ChangePositionForUser(destination, Direction::NORTH, &context, settle).Status ==
+        VMPlacementError::Success && settleCalls == 1 && tail.Position() == LotTilePos(136, 88, 1),
+        "a clear user move commits all parts and calls its hook once");
+}
+
 int main(){try{
  VM::UseWorld(false);VMContext ctx(nullptr);VM vm(&ctx,nullptr);vm.TS1=true;
  ctx.Architecture(std::make_unique<VMArchitecture>(16,16,nullptr,&ctx));ctx.Architecture()->Rooms[0].Map.assign(256,0);ctx.RoomInfo.resize(1);
@@ -143,5 +267,6 @@ int main(){try{
  check(box(a)==pendingFeet[0]&&box(b)==pendingFeet[1]&&box(c)==pendingFeet[2]&&a.Footprint.get()==pendingPointers[0]&&b.Footprint.get()==pendingPointers[1]&&c.Footprint.get()==pendingPointers[2],"rejected ordinary rotation does not silently rebuild EAST collision masks");unblock();
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE,"unblocked pending rotation retains ordinary placement success");
  check(a.Direction()==Direction::EAST&&b.Direction()==Direction::EAST&&c.Direction()==Direction::EAST&&group.CanTranslate(),"ordinary rotation commits facing and refreshed collision geometry together");
+ CheckGroupPlacementFailures();
  std::puts("self-snap translation contract passed");return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"self-snap translation contract: %s\n",e.what());return 1;}}

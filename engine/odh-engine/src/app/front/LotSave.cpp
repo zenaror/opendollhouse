@@ -1041,7 +1041,8 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveI
 
 static bool StripEmbeddedHousehold(std::vector<uint8_t>& bytes, std::string& error);
 
-static bool BuildBulldozedLot(int houseNumber, std::vector<uint8_t>* prepared, std::string& error, std::string& log) {
+static bool BuildBulldozedLot(int houseNumber, std::vector<uint8_t>* prepared, std::string& error,
+                              std::string& log, std::optional<bool> communityZone = std::nullopt) {
     auto content = FSO::Content::Content::Get();
     auto hood = content ? content->Neighborhood.get() : nullptr;
     if (!hood) { error = "no neighbourhood"; return false; }
@@ -1056,6 +1057,7 @@ static bool BuildBulldozedLot(int houseNumber, std::vector<uint8_t>* prepared, s
     auto vm = s->VM();
     FSO::SimAntics::Utils::VMLotDemolitionScope preparation(vm);
     FSO::SimAntics::Primitives::VMTS1Budget::LoadState(vm, 0, {});
+    if (communityZone.has_value()) VMWorldActivator::PrepareTS1CommunityPhoneForRezone(*vm, *communityZone);
     auto ctx = s->Context();
     auto arch = ctx->Architecture();
     using FSO::SimAntics::VMMovementFlags;
@@ -1137,6 +1139,12 @@ bool BulldozeLot(int houseNumber, std::string& error, std::string& log) {
 bool PrepareBulldozedLot(int houseNumber, std::vector<uint8_t>& bytes, std::string& error, std::string& log) {
     bytes.clear();
     return BuildBulldozedLot(houseNumber, &bytes, error, log);
+}
+
+bool PrepareRezonedLot(int houseNumber, bool community, std::vector<uint8_t>& bytes,
+                       std::string& error, std::string& log) {
+    bytes.clear();
+    return BuildBulldozedLot(houseNumber, &bytes, error, log, community);
 }
 
 static bool StripEmbeddedHousehold(std::vector<uint8_t>& bytes, std::string& error) {

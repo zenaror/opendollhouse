@@ -739,6 +739,8 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         // Vacant homes enter editor mode after the load callbacks. Their
         // expansion controllers see the ordinary lot state during startup.
         if (IsLotEditor() && !IsPublicEditor()) _VM->SetGlobalValue(32, 1);
+        if (_VM->TS1 && hasCheckpoint && !travel && IsPublicEditor() && area == front::Area::Neighbourhood)
+            VMWorldActivator::RestoreTS1CommunityEditorPhone(*_VM);
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         if (!travel && IsLotEditor()) VMWorldActivator::RunTS1EditorTransientUnplacement(_VM.get());
 #endif
@@ -1349,9 +1351,12 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
                 return (command.Type == Type::FLOOR_RECT || command.Type == Type::FLOOR_FILL) &&
                     command.pattern < 65534;
             });
+            const bool wallLineOnly = std::all_of(commands.begin(), commands.end(), [](const auto& command) {
+                return command.Type == Type::WALL_LINE || command.Type == Type::WALL_DELETE;
+            });
             for (const auto& before : beforeWalls) {
                 auto wall = Utils::DiffBuildWallStory(before, Utils::CaptureBuildWallStory(*arch, before.Story),
-                                                      floorPaintOnly);
+                                                      floorPaintOnly, wallLineOnly);
                 if (!wall) {
                     supported = false;
                     break;

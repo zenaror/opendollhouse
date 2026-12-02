@@ -52,6 +52,16 @@ const st::Point UIWallPlacer::DirUnits[8] = {
 
 static double PosMod(double x, double m) { double r = std::fmod(x, m); return r < 0 ? r + m : r; }
 
+static int TS1WallDragDirection(st::Point delta) {
+    const auto x = std::abs(int64_t(delta.X));
+    const auto y = std::abs(int64_t(delta.Y));
+    // The original picks a cardinal direction at the one-third boundary.
+    if (x >= 3 * y) return delta.X < 0 ? 4 : 0;
+    if (y >= 3 * x) return delta.Y < 0 ? 6 : 2;
+    if (delta.Y > 0) return delta.X < 0 ? 3 : 1;
+    return delta.X < 0 ? 5 : 7;
+}
+
 UIWallPlacer::UIWallPlacer(LotSession* session, const std::vector<int>& parameters) : Session(session) {
     Pattern = (uint16_t)parameters[0];
     Style = (uint16_t)parameters[1];
@@ -145,8 +155,16 @@ void UIWallPlacer::Update(LotControlState& state, bool scrolled) {
     cmds.clear();
     if (Drawing) {
         auto diff = cursor - StartPosition;
-        DrawLength = (int)std::round(std::sqrt((double)(diff.X * diff.X + diff.Y * diff.Y)));
-        DrawDir = (int)PosMod(std::round(std::atan2((double)diff.Y, (double)diff.X) / (M_PI / 4)), 8);
+        if (Session->VM()->TS1) {
+            DrawDir = TS1WallDragDirection(diff);
+            const auto& step = DirUnits[DrawDir];
+            const int projected = diff.X * step.X + diff.Y * step.Y;
+            // Each diagonal crosses both axes. A half step rounds forward.
+            DrawLength = (DrawDir & 1) ? (projected + 1) / 2 : projected;
+        } else {
+            DrawLength = (int)std::round(std::sqrt((double)(diff.X * diff.X + diff.Y * diff.Y)));
+            DrawDir = (int)PosMod(std::round(std::atan2((double)diff.Y, (double)diff.X) / (M_PI / 4)), 8);
+        }
 
         VMArchitectureCommand c;
         c.level = World->State.Level(); c.pattern = DrawPattern; c.style = DrawStyle;

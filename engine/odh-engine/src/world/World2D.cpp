@@ -278,6 +278,8 @@ void World2D::PreDraw(WorldState& state) {
         ? Blueprint->Terrain->BuildSelectionRevision() : 0;
     auto redrawFloor = terrainSelection != LastTerrainSelectionRevision;
     LastTerrainSelectionRevision = terrainSelection;
+    redrawFloor |= state.OriginalSpriteAntialiasing != RenderPondAntialiasing;
+    RenderPondAntialiasing = state.OriginalSpriteAntialiasing;
     auto redrawWall = false;
 
     auto recacheWalls = false;
@@ -709,7 +711,7 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
         const float spriteTop = projection.CadgeBaseLine - projection.TilePxHeightHalf +
             (state.Zoom() == WorldZoom::Medium ? 0 : 1);
         include(upper.X, upper.Y + spriteTop, lower.X + projection.CadgeWidth,
-                lower.Y + spriteTop + projection.TilePxHeight);
+                lower.Y + spriteTop + projection.TilePxHeight + Utils::LoweredWallEndOffset(level, state.Zoom()));
     };
     for (const int offset : (*Blueprint->WallsAt)[size_t(level - 1)]) {
         if (offset < 0 || size_t(offset) >= cut.size()) continue;
@@ -1187,10 +1189,11 @@ void World2D::CaptureMosaicDepth(WorldState& state, Framebuffer& target, MosaicD
     // won. Replay only the clipped mosaic area in the original wall order.
     const auto& walls = StaticWall.Buffer;
     bool replayWalls = false;
-    // Mixed-height and lowered views can change which face supplies the
-    // visible fragment. Use the straight-wall depth only with all walls up.
-    if (!state.DrawRoofs && !state.DynamicCutaway && Blueprint->Walls && Blueprint->WallsAt &&
-        std::none_of(Blueprint->Cutaway.begin(), Blueprint->Cutaway.end(), [](bool cut) { return cut; })) {
+    // The high-wall and lowered-face formulas have separate validated scopes.
+    const bool allWallsUp = !state.DynamicCutaway &&
+        std::none_of(Blueprint->Cutaway.begin(), Blueprint->Cutaway.end(), [](bool cut) { return cut; });
+    const auto wallLayer = allWallsUp ? Layer::CachedWalls : Layer::CachedDownRightWalls;
+    if (!state.DrawRoofs && Blueprint->Walls && Blueprint->WallsAt) {
         for (int y = area.Top(); y < area.Bottom(); ++y) {
             const int cy = y + offset.Y;
             if (cy < 0 || cy >= walls.Height) continue;
@@ -1201,7 +1204,7 @@ void World2D::CaptureMosaicDepth(WorldState& state, Framebuffer& target, MosaicD
                 const size_t pos = size_t(cy) * walls.Width + cx;
                 if (layer == Layer::Other && (walls.Color[pos] >> 24) >= 3 &&
                     walls.Depth[pos] == target.Depth[size_t(y) * target.Width + x]) {
-                    layer = Layer::CachedWalls;
+                    layer = wallLayer;
                     replayWalls = true;
                 }
             }
@@ -1209,8 +1212,8 @@ void World2D::CaptureMosaicDepth(WorldState& state, Framebuffer& target, MosaicD
     }
     if (replayWalls) {
         batch->Begin(state.Camera());
-        Blueprint->WallComp->Draw(state);
-        batch->End(&capture, uint8_t(Layer::CachedWalls));
+        Blueprint->WallComp->Draw(state, !allWallsUp);
+        batch->End(&capture, uint8_t(wallLayer));
     }
 
     if (!ResolveAllObjects) {

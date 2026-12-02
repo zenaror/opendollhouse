@@ -2,6 +2,7 @@
 // Actual opcode44 with synthetic assets: model-owned admission, FIFO and terminal state.
 #include "simantics/primitives/VMAnimateSim.h"
 #include "simantics/primitives/VMChangeSuitOrAccessory.h"
+#include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/entities/VMAvatar.h"
@@ -413,6 +414,47 @@ void SharedOwnedModel() {
     check(f.Execute()==VMPrimitiveExitCode::GOTO_TRUE&&state.ModelState==3&&f.Actor->TS1ModelMotion.ModelState==3,
         "script completion restores posture state in both native representations of source model190");
 }
+
+void StandUsesScriptMotionRate() {
+    for (const auto [hurryable, run] : {std::pair{true, true}, {true, false}, {false, true}}) {
+        Fixture f;
+        auto& actor = *f.Actor;
+        actor.TS1AnimationController.ModelState = 3;
+        actor.TS1AnimationController.ScriptActive = 0;
+        actor.SetValue(VMStackObjectVariable::WalkStyle, run);
+        actor.TS1MotionRate = 1.4f;
+
+        auto route = std::make_shared<VMRoutingFrame>();
+        route->State = VMRoutingFrameState::STAND_FUNC;
+        route->Caller = route->Callee = &actor;
+        route->Thread = actor.Thread.get();
+
+        VMRoutine stand;
+        stand.Instructions.resize(1);
+        auto operand = std::make_unique<VMAnimateSimOperand>();
+        operand->AnimationID = 1;
+        operand->Source = Scopes::VMAnimationScope::Object;
+        operand->Flags = hurryable ? 64 : 0;
+        stand.Instructions[0].Opcode = 44;
+        stand.Instructions[0].Operand = std::move(operand);
+        auto child = std::make_shared<VMStackFrame>(f.Frame);
+        child->Routine = &stand;
+        actor.Thread->Stack = {route, child};
+
+        for (const float runningRate : {1.6f, 1.8f}) {
+            actor.Tick();
+            const auto* clip = actor.CurrentAnimationState();
+            const auto rate = run ? runningRate : 1.4f;
+            check(actor.TS1AnimationController.ModelState == 0 &&
+                  actor.Thread->Stack.size() == 2 && clip && clip != f.Foreground.get(),
+                  "stand routes must wait behind the newly admitted foreground script");
+            check(std::abs(actor.TS1MotionRate - rate) < 0.00001f &&
+                  std::abs(clip->Speed - (hurryable ? rate : 1.f)) < 0.00001f,
+                  "the script state owns the model rate while standing up from the chair");
+            ++f.Context.Clock->Ticks;
+        }
+    }
+}
 void LegacyStillInFlight() {
     Fixture f;auto& state=f.Actor->TS1AnimationController;
     state.OriginalLifecycle=false;state.Events={77777};
@@ -488,9 +530,52 @@ void LegacyTerminalEvents() {
             "legacy natural completion does not fabricate events for negative counts");
     }
 }
+void LegacyFrozenPoseStartsNewInvocation() {
+    Fixture fixture;
+    auto& actor = *fixture.Actor;
+    actor.TS1AnimationController.OriginalLifecycle = false;
+    actor.TS1AnimationController.ScriptActive = 0;
+    auto& held = *fixture.Foreground;
+    held.TS1ScriptAnimation = false;
+    held.Speed = 0.f;
+    held.TS1Phase = 1.f;
+    held.EndReached = true;
+
+    check(fixture.Execute() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+          "a saved inactive pose cannot complete a new call to the same animation");
+    const auto* started = actor.CurrentAnimationState();
+    check(started && started != &held && started->Anim == fixture.A &&
+          started->TS1ScriptAnimation && !started->EndReached && started->TS1Phase == 0.f,
+          "the script owns a fresh first frame when it replaces the held pose");
+}
+void StandingRouteWithPassiveSeatedLoop() {
+    Fixture f;
+    auto& actor = *f.Actor;
+    actor.TS1AnimationController.OriginalLifecycle = false;
+    actor.TS1AnimationController.OriginalLocomotion = false;
+    actor.TS1AnimationController.ScriptActive = 0;
+    actor.Animations.clear();
+    actor.CarryAnimationState.reset();
+    actor.TS1BackgroundPosture = 1;
+    actor.WalkAnimations[1] = f.B->Name;
+    f.Background->Loop = true;
+    f.Background->TS1CompositionPriority = -10;
+    actor.SetPersonData(VMPersonDataVariable::Posture, 0);
+
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    check(!actor.UsesTS1OriginalLocomotion(), "authored seated background still blocks adoption");
+    f.Background->TS1ScriptAnimation = false;
+    actor.AdoptTS1AnimationControllerWhenIdle();
+    check(!actor.UsesTS1OriginalLocomotion(), "passive channels still require route admission");
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    check(actor.UsesTS1OriginalLocomotion() && actor.TS1BackgroundAnimationState == f.Background,
+          "standing route can adopt before sampling the new passive background");
+}
 }
 int main(){try{
     const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
     VM::UseWorld(false);RemoveClassicAccessory();Admission();ForegroundTransfer();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();ParameterAnimationBank();PairedForegroundAnimationBank();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
+    LegacyFrozenPoseStartsNewInvocation();
+    StandingRouteWithPassiveSeatedLoop();StandUsesScriptMotionRate();
     std::printf("PASS %d TS1 script animation controls\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

@@ -20,11 +20,12 @@ struct TerrainBladeSample {
 };
 struct TerrainBladePool {
     std::array<std::vector<TerrainBladeSample>,32> Bands;
-    int Detail=-1, Zoom=-1, Budget=0;
+    int Detail=-1, Zoom=-1, Budget=0, MaximumLength=1;
     uint32_t FinalRandomState=0;
-    void Reset(int zoom,int detail) {
+    void Reset(int zoom,int detail,bool singlePixel=false) {
         for(auto& band:Bands) band.clear();
         Zoom=zoom; Detail=detail; Budget=0;
+        MaximumLength=zoom==3 && !singlePixel ? 4 : 1;
         if(zoom<1 || zoom>3 || detail<0 || detail>2) return;
         constexpr int maximum[3]={0,800,1200};
         Budget=std::max(4*maximum[detail],500);
@@ -45,7 +46,7 @@ struct TerrainBladePool {
             int delta=int(random.Next()%31);
             if(random.Next()&1) delta=-delta;
             sample.ShadeDelta=30+delta;
-            sample.Length=zoom==3?4:1;
+            sample.Length=MaximumLength;
             if(sample.Length>1) sample.Length-=int(random.Next()%unsigned(sample.Length/2));
             Bands[std::size_t(band)].push_back(sample);
         }

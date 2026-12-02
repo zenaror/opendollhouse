@@ -27,6 +27,7 @@
 #include "app/PieMenu.h"
 #include "app/UIStrings.h"
 #include "app/LotScreen.h"
+#include "app/build/UIBuildMode.h"
 #include "app/ui/UICheatConsole.h"
 #include "common/TS1/TS1DispatchCadence.h"
 
@@ -204,8 +205,7 @@ private:
     // live: the lot UI (live / buy / build / options modes) is LotScreen (src/app/LotScreen.h)
     std::unique_ptr<LotSession> _Session;
     std::unique_ptr<LotScreen> _Lot;
-    int _DesktopTerrainAction = -1;
-    bool _DesktopTerrainCategory = false;
+    UIBuildMode::DesktopSelection _DesktopBuildSelection;
     // sound (App::AudioFrame, src/audio/README.md)
     void AudioFrame(double dtMs);
     Mode _AudioMode = Mode::Boot;

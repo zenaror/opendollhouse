@@ -42,6 +42,7 @@ bool CompleteOptionsWrite(const std::vector<uint8_t>& bytes) {
 
 void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
     HandheldGraphics = handheldGraphics;
+    AntiAlias = !HandheldGraphics;
     if (HandheldGraphics) {
         EdgeScrolling = false;
         Shadows = Lighting = InterfaceEffects = false;
@@ -62,6 +63,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         if (sscanf(line, "%63[^=]=%d", key, &v) != 2) continue;
         std::string k = key;
         if (k == "HandheldGraphicsVersion") versionedHandheldGraphics = v >= 1;
+        else if (k == "AntiAlias") AntiAlias = v != 0;
         else if (k == "Shadows") Shadows = v != 0;
         else if (k == "Lighting") Lighting = v != 0;
         else if (k == "InterfaceEffects") InterfaceEffects = v != 0;
@@ -93,7 +95,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         // An old options file serialized PC quality values even for controls
         // this host never exposed. Start those profiles with the low preset.
         if (!versionedHandheldGraphics) Shadows = false;
-        Lighting = InterfaceEffects = false;
+        AntiAlias = Lighting = InterfaceEffects = false;
         TerrainDetail = CharacterDetail = 0;
     }
 }
@@ -103,6 +105,7 @@ void FrontSettings::Save(const std::string& path) const {
     if (!f) return;
     fputs(OptionsHeader, f);
     if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=1\n");
+    else fprintf(f, "AntiAlias=%d\n", AntiAlias);
     fprintf(f, "Shadows=%d\nLighting=%d\nInterfaceEffects=%d\nTerrainDetail=%d\nCharacterDetail=%d\n", Shadows, Lighting, InterfaceEffects, TerrainDetail, CharacterDetail);
     fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);
     fprintf(f, "AutoCentering=%d\nFreeWill=%d\nEdgeScrolling=%d\nQuickTips=%d\nAutoSnapshot=%d\nLivePIP=%d\nAutonomyLevel=%d\n", AutoCentering, FreeWill, EdgeScrolling, QuickTips, AutoSnapshot, LivePIP, AutonomyLevel);

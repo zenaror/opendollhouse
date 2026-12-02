@@ -14,6 +14,28 @@ namespace FSO { namespace Common { namespace TS1 {
 // normal lookup and six-plane shading follow 004c496a/004a499b. Transcendental
 // library implementations need not reproduce every original x87 slope bit.
 struct TerrainRGB { int R, G, B; };
+struct TerrainRampEndpoints { TerrainRGB Lit, Shade; };
+constexpr TerrainRampEndpoints GrassDryColors{{157,117,65},{81,60,18}};
+constexpr TerrainRampEndpoints GrassLushColors{{80,116,59},{14,53,8}};
+constexpr TerrainRampEndpoints TerrainAcceptedColors{{20,213,37},{0,20,0}};
+constexpr TerrainRampEndpoints TerrainRejectedColors{{254,36,46},{20,0,0}};
+// The DVD sand setter (0049e3a0) changes the dry end of the ramp at dusk
+// and uses the same dry colors for dusk, night and dawn.
+constexpr TerrainRampEndpoints SandDayDryColors{{220,210,170},{189,179,139}};
+constexpr TerrainRampEndpoints SandNonDayDryColors{{120,110,70},{89,79,39}};
+// Snow changes the other end of the same ramp (DVD 0049e421).
+constexpr TerrainRampEndpoints SnowDayColors{{230,240,255},{161,180,210}};
+constexpr TerrainRampEndpoints SnowNonDayColors{{130,140,155},{110,110,130}};
+constexpr TerrainRampEndpoints SnowAcceptedColors{};
+// The autumn setter (DVD 0049e56a) keeps these endpoints in every period.
+constexpr TerrainRampEndpoints AutumnDryColors{{117,75,40},{58,38,14}};
+constexpr TerrainRampEndpoints AutumnLushColors{{144,122,56},{104,60,32}};
+constexpr TerrainRampEndpoints AutumnAcceptedColors{{180,120,50},{80,40,25}};
+// The dark terrain setter (DVD 0049e4ff) has its own build selection colors.
+constexpr TerrainRampEndpoints DarkGrassDryColors{{90,72,43},{71,70,15}};
+constexpr TerrainRampEndpoints DarkGrassLushColors{{80,92,72},{14,24,10}};
+constexpr TerrainRampEndpoints DarkGrassAcceptedColors{{90,100,90},{24,26,24}};
+constexpr TerrainRampEndpoints DarkGrassRejectedColors{{46,48,48},{20,22,20}};
 inline TerrainRGB TerrainLerp(TerrainRGB a, TerrainRGB b, float t) {
     return {std::clamp(int(double(a.R) + double(b.R-a.R)*t),0,255),
         std::clamp(int(double(a.G) + double(b.G-a.G)*t),0,255),
@@ -22,10 +44,11 @@ inline TerrainRGB TerrainLerp(TerrainRGB a, TerrainRGB b, float t) {
 inline uint16_t TerrainRGB565(TerrainRGB c) {
     return uint16_t(((c.R>>3)<<11)|((c.G>>2)<<5)|(c.B>>3));
 }
-inline uint16_t TerrainRamp565(int grass, int shade) {
+inline uint16_t TerrainRamp565(int grass, int shade, TerrainRampEndpoints dry = GrassDryColors,
+                               TerrainRampEndpoints lush = GrassLushColors) {
     const float g = std::clamp(grass,0,31) / 31.0f;
-    const auto lit = TerrainLerp({157,117,65},{80,116,59},g);
-    const auto dark = TerrainLerp({81,60,18},{14,53,8},g);
+    const auto lit = TerrainLerp(dry.Lit,lush.Lit,g);
+    const auto dark = TerrainLerp(dry.Shade,lush.Shade,g);
     return TerrainRGB565(TerrainLerp(lit,dark,shade/128.0f));
 }
 inline uint32_t TerrainPresent565(uint16_t c) {
@@ -41,15 +64,18 @@ struct TerrainPalette {
     static constexpr int MinShade=-8, Shades=136;
     std::array<uint32_t,32*Shades> Colors{};
     std::array<uint32_t,Shades> Selected{}, Rejected{};
-    TerrainPalette() {
+    explicit TerrainPalette(TerrainRampEndpoints dry = GrassDryColors,
+            TerrainRampEndpoints lush = GrassLushColors,
+            TerrainRampEndpoints accepted = TerrainAcceptedColors,
+            TerrainRampEndpoints rejected = TerrainRejectedColors) {
         for(int g=0;g<32;++g) for(int s=MinShade;s<128;++s)
-            Colors[std::size_t(g*Shades+s-MinShade)]=TerrainPresent565(TerrainRamp565(g,s));
-        // The PC grass terrain's build-selection ramps use the same shade
+            Colors[std::size_t(g*Shades+s-MinShade)]=TerrainPresent565(TerrainRamp565(g,s,dry,lush));
+        // Build-selection ramps use the same shade
         // interpolation and 565 conversion as the normal grass ramp.
         for(int s=MinShade;s<128;++s) {
             const float shade=s/128.0f;
-            Selected[s-MinShade]=TerrainPresent565(TerrainRGB565(TerrainLerp({20,213,37},{0,20,0},shade)));
-            Rejected[s-MinShade]=TerrainPresent565(TerrainRGB565(TerrainLerp({254,36,46},{20,0,0},shade)));
+            Selected[s-MinShade]=TerrainPresent565(TerrainRGB565(TerrainLerp(accepted.Lit,accepted.Shade,shade)));
+            Rejected[s-MinShade]=TerrainPresent565(TerrainRGB565(TerrainLerp(rejected.Lit,rejected.Shade,shade)));
         }
     }
     uint32_t DitherColor(int grass,int sourceShade,int lane,
@@ -145,11 +171,16 @@ inline TerrainCorners TerrainRotateCorners(const TerrainCorners& canonical,int r
 inline int TerrainCenterHeight(const TerrainCorners& corners) {
     return int(std::floor((corners[1] + corners[3]) * 0.5f + 0.5f));
 }
+enum class TerrainSunPath { Ordinary, DarkGrass };
+
 struct TerrainNormals {
     std::array<float,121> Values{};
-    explicit TerrainNormals(int period) {
+    explicit TerrainNormals(int period,TerrainSunPath sunPath=TerrainSunPath::Ordinary) {
         const float pi=3.1415927410125732421875f;
-        const float theta=float(double(pi)*(period==0?.1:period==2?.3:.2));
+        const double fraction = sunPath==TerrainSunPath::DarkGrass
+            ? (period==0?.1:period==2?.2:.15)
+            : (period==0?.1:period==2?.3:.2);
+        const float theta=float(double(pi)*fraction);
         float lx=float(std::sin(double(theta))),lz=float(std::cos(double(theta)));
         const double norm=std::sqrt(double(lx)*lx+double(lz)*lz);
         lx=float(lx/norm); lz=float(lz/norm);

@@ -39,6 +39,8 @@ bool PersistTutorialCompletion(const LotSession& session, std::string& error);
 bool BulldozeLot(int houseNumber, std::string& error, std::string& log);
 /// Prepare the same demolition without saving, spawning a family or replaying actions.
 bool PrepareBulldozedLot(int houseNumber, std::vector<uint8_t>& bytes, std::string& error, std::string& log);
+bool PrepareRezonedLot(int houseNumber, bool community, std::vector<uint8_t>& bytes,
+                       std::string& error, std::string& log);
 /// Prepare the property left after an eviction without writing it or changing the neighborhood.
 bool PrepareVacatedLot(int houseNumber, std::vector<uint8_t>& bytes, std::string& error, std::string& log);
 /// Prepare a native lot after retiring visitors, without updating the live neighbourhood.

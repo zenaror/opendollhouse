@@ -14,7 +14,10 @@ namespace Engine { namespace Utils {
 struct TS1Departure;
 class VMTS1InteractionCheckpoint {
 public:
-    static constexpr uint32_t CurrentVersion = 31;
+    // From this version, the bound ObjM carries the current head-look pose.
+    static constexpr uint32_t HeadLookProjectionVersion = 32;
+    static constexpr uint32_t LiveRouteRefreshVersion = 33;
+    static constexpr uint32_t CurrentVersion = LiveRouteRefreshVersion;
     static uint32_t SaveVersion(const VM& vm);
     static void PresentDialogs(VM& vm);
     static void RestoreClassic(VM& vm, Files::Formats::IFF::IffFile& house);

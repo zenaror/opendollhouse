@@ -6,6 +6,7 @@
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/translator/VMRoutine.h"
+#include "simantics/primitives/VMExpression.h"
 #include "simantics/primitives/VMGotoRelativePosition.h"
 #include "simantics/primitives/VMSleep.h"
 #include "simantics/VM.h"
@@ -18,6 +19,7 @@
 #include "common/TS1/TS1Random.h"
 #include "content/ContentManager.h"
 #include "content/WorldFloorProvider.h"
+#include "world/model/Blueprint.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -69,9 +71,9 @@ struct Fixture {
     std::unique_ptr<VMGameObject> Target,WallObject;
     std::vector<uint8_t> PackedHeights=std::vector<uint8_t>(64u*64u*4u,0);
     static constexpr int Width=8,Center=72;
-    Fixture() {
+    explicit Fixture(FSO::LotView::Model::Blueprint* blueprint = nullptr) {
         Machine.TS1=true;
-        Context.Architecture(std::make_unique<VMArchitecture>(Width,Width,nullptr,&Context));
+        Context.Architecture(std::make_unique<VMArchitecture>(Width,Width,blueprint,&Context));
         // The FreeSO routing map deliberately has a different ID. The source
         // contract consults the canonical room map for candidate admission/cap.
         Context.Architecture()->Rooms[0].Map.assign(Width*Width,0);
@@ -154,7 +156,8 @@ static void waterSupport() {
 }
 
 static void editedPondSupport() {
-    Fixture f;
+    FSO::LotView::Model::Blueprint view(Fixture::Width, Fixture::Width);
+    Fixture f(&view);
     auto& arch = *f.Context.Architecture();
     arch.TS1WaterTiles.assign(Fixture::Width * Fixture::Width, -1);
     const auto position = f.Target->Position();
@@ -175,9 +178,21 @@ static void editedPondSupport() {
     arch.SimulateCommands(commands, true, true);
     check(arch.VisFloors[0][east].Pattern == 65534 && arch.TS1WaterTiles[east] == -1 &&
           arch.GetFloor(x + 1, y, 1).Pattern == 0, "pond preview does not publish water to routing");
+    check(view.TerrainPondShapes != &arch.TS1WaterTiles && view.TerrainPondShapes->at(east) == 0,
+          "the renderer sees the preview's isolated pond");
+    std::vector<VMArchitectureCommand> empty;
+    arch.SimulateCommands(empty, true, true);
+    check(view.TerrainPondShapes == &arch.TS1WaterTiles, "discarding the preview restores the saved pond layer");
 
     check(arch.SetFloor(x, y, 1, {65534}, true) && arch.TS1WaterTiles[cell] == 0,
           "committing an isolated pond publishes its zero mask");
+    arch.TS1WaterTiles[cell] = 4;
+    arch.SimulateCommands(commands, true, true);
+    check(view.TerrainPondShapes->at(cell) == 12 && view.TerrainPondShapes->at(east) == 2 &&
+          arch.TS1WaterTiles[cell] == 4 && arch.TS1WaterTiles[east] == -1,
+          "the preview connects its new pond without rebuilding other authored edges");
+    arch.SimulateCommands(empty, true, true);
+    arch.TS1WaterTiles[cell] = 0;
     auto point = authored(0);
     check(f.find(point).empty(), "fresh pond without a support blocks the walking goal");
     f.Target->SetValue(VMStackObjectVariable::Flags, 0x1010);
@@ -484,8 +499,45 @@ static void scoresAndReduction() {
             "actual authored reduction preserves zero-score holes and draw order");
 }
 
+static void expressionPreservesRouteHeading() {
+    Fixture f;
+    f.WallObject->Direction(Direction::EAST);
+    VMStackFrame frame;
+    frame.Caller = f.Target.get();
+    frame.Thread = f.Target->Thread.get();
+    frame.StackObject = f.WallObject.get();
+
+    VMExpression primitive;
+    VMExpressionOperand expression;
+    expression.LhsOwner = Scopes::VMVariableScope::MyObject;
+    expression.LhsData = int16_t(VMStackObjectVariable::Direction);
+    expression.Operator = VMExpressionOperator::Assign;
+    expression.RhsOwner = Scopes::VMVariableScope::StackObject;
+    expression.RhsData = int16_t(VMStackObjectVariable::Direction);
+    check(primitive.Execute(&frame, &expression) == VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Target->Direction() == Direction::EAST, "object inherits heading from the expression source");
+
+    // A resource rounds a heading down to a cardinal direction with two
+    // expressions. The quotient is a readable heading between those writes.
+    expression.RhsOwner = Scopes::VMVariableScope::Literal;
+    expression.RhsData = 2;
+    expression.Operator = VMExpressionOperator::DivEquals;
+    check(primitive.Execute(&frame, &expression) == VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Target->GetValue(VMStackObjectVariable::Direction) == 1,
+          "script reads the intermediate diagonal heading after division");
+    expression.Operator = VMExpressionOperator::MulEquals;
+    check(primitive.Execute(&frame, &expression) == VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Target->Direction() == Direction::EAST, "multiplication restores the cardinal heading");
+
+    auto slot = authored(0xff, 16, 16);
+    const auto goals = f.find(slot);
+    check(!goals.empty() && goals.front().Position == LotTilePos(Fixture::Center + 16, Fixture::Center, 1),
+          "slot enumeration starts east after the heading expressions");
+}
+
 int main() {
     try { waterSupport();editedPondSupport();pointAndMetadata();admissionRows();chairs();currentChairCompletion();groupAndPreferred();sourceHierarchyConsumers();scoresAndReduction();
+        expressionPreservesRouteHeading();
         std::cout << "TS1 authored SLOT consumer: " << checks << " checks passed\n";return 0;
     } catch (const std::exception& error) {
         std::cerr << "TS1 authored SLOT consumer failed: " << error.what() << "\n";return 1;

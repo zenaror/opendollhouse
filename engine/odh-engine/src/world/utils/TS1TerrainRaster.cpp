@@ -71,7 +71,7 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
     if (!(left < x1 && left+8*strips > x0)) return;
     const int leftX = int(left);
     const int growth = h[1]-h[3]+4;
-    const int bladeReach = blades && blades->Pool && blades->Count > 0 ? (zoom == 3 ? 4 : 1) : 0;
+    const int bladeReach = blades && blades->Pool && blades->Count > 0 ? blades->Pool->MaximumLength : 0;
     auto* receivers = fb.TerrainShadowReceivers.empty() ? nullptr : fb.TerrainShadowReceivers.data();
     int drawn = 0;
     for (int side : {0,2}) {

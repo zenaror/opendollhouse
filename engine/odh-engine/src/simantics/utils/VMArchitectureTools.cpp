@@ -92,16 +92,25 @@ int32_t VMArchitectureTools::DrawWall(VMArchitecture* target, Point pos, int32_t
     return totalWalls;
 }
 
-int32_t VMArchitectureTools::EraseWall(VMArchitecture* target, Point pos, int32_t length, int32_t direction, uint16_t /*pattern*/, uint16_t /*style*/, int8_t level) {
+int32_t VMArchitectureTools::EraseWall(VMArchitecture* target, Point pos, int32_t length, int32_t direction, int8_t level) {
     if (!VerifyEraseWall(target, pos, length, direction, level)) return 0;
 
-    int totalWalls = 0;
+    const auto* vm = target->Context->VM;
+    auto* wallStyles = vm->TS1 ? FSO::Content::Content::Get()->WorldWalls.get() : nullptr;
+    const auto segment = WLMainSeg[direction];
+    int refund = 0;
     pos += WLStartOff[direction];
     bool diagCheck = (direction % 2 == 1);
     for (int i = 0; i < length; i++) {
         auto wall = target->GetWall((int16_t)pos.X, (int16_t)pos.Y, level);
-        if ((wall.Segments & WLMainSeg[direction]) > 0) totalWalls++;
-        wall.Segments &= ~WLMainSeg[direction];
+        if ((wall.Segments & segment) > 0) {
+            if (wallStyles) {
+                const auto style = segment == WallSegments::TopLeft ? wall.TopLeftStyle : wall.TopRightStyle;
+                const auto* installed = wallStyles->GetWallStyle(style == 255 ? 1 : style);
+                if (installed && installed->Price > 0) refund += int32_t(int64_t(installed->Price) * 4 / 5);
+            } else refund += 7;
+        }
+        wall.Segments &= ~segment;
         target->SetWall((int16_t)pos.X, (int16_t)pos.Y, level, wall);
 
         if (!diagCheck) {
@@ -113,7 +122,7 @@ int32_t VMArchitectureTools::EraseWall(VMArchitecture* target, Point pos, int32_
         }
         pos += WLStep[direction];
     }
-    return totalWalls;
+    return refund;
 }
 
 bool VMArchitectureTools::VerifyEraseWall(VMArchitecture* target, Point pos, int32_t length, int32_t direction, int8_t level) {
@@ -492,6 +501,7 @@ static bool CanAddWater(VMArchitecture& arch, const st::Rectangle& rect, uint16_
     const int endX = rect.X + rect.Width, endY = rect.Y + rect.Height;
     std::array<int, 4> anchor;
     const bool pool = pattern == UINT16_MAX;
+    const auto& pondTiles = arch.TS1BuildPondTiles();
     const int height = arch.Terrain->GetTS1HeightQuad(rect.X, rect.Y, anchor)
         ? anchor[0] : arch.GetTerrainHeight(rect.X, rect.Y) / 10;
     constexpr int dx[] = {0, 0, -1, 1}, dy[] = {-1, 1, 0, 0};
@@ -501,7 +511,7 @@ static bool CanAddWater(VMArchitecture& arch, const st::Rectangle& rect, uint16_
         if (arch.OutsideClip(x, y, 1)) return false;
         const auto offset = arch.GetOffset(x, y);
         if (pool) {
-            if ((offset < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[offset] != -1) ||
+            if ((offset < pondTiles.size() && pondTiles[offset] != -1) ||
                 arch.GetFloor(x, y, 1).Pattern == 65534) return false;
         } else if (arch.TS1PoolLayerValue(x, y) <= 16 ||
                    (offset < arch.TS1PoolTiles.size() && arch.TS1PoolTiles[offset])) return false;
@@ -523,7 +533,7 @@ static bool CanAddWater(VMArchitecture& arch, const st::Rectangle& rect, uint16_
             if ((walls & edges[i]) == 0) continue;
             const int nx = x + dx[i], ny = y + dy[i];
             const auto neighbor = arch.GetOffset(nx, ny);
-            const bool pond = !pool && neighbor < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[neighbor] != -1;
+            const bool pond = !pool && neighbor < pondTiles.size() && pondTiles[neighbor] != -1;
             if ((nx >= rect.X && nx <= endX && ny >= rect.Y && ny <= endY) || pond ||
                 arch.GetFloor(nx, ny, 1).Pattern == pattern) return false;
         }
@@ -643,11 +653,12 @@ std::optional<Point> LevelObstructingTile(const VMArchitecture& arch, Point came
     // The vertex lattice has one more point per side than the tile lattice.
     // The PC tests the four adjacent tiles in this camera-relative order.
     const Point adjacent[]{{0, 0}, {-1, 0}, {-1, -1}, {0, -1}};
+    const auto& pondTiles = arch.TS1BuildPondTiles();
     for (const auto offset : adjacent) {
         const auto tile = Rotate(cameraVertex + offset, inverse);
         if (tile.X < 0 || tile.Y < 0 || tile.X >= arch.Width || tile.Y >= arch.Height) return tile;
         const auto index = size_t(tile.Y) * arch.Width + tile.X;
-        if ((index < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[index] != -1) ||
+        if ((index < pondTiles.size() && pondTiles[index] != -1) ||
             arch.TS1PoolLayerValue(tile.X, tile.Y) <= 16) return tile;
         for (size_t story = 0; story < std::min(size_t(2), arch.Floors.size()); ++story) {
             if (arch.Floors[story][index].Pattern != 0 || int(arch.Walls[story][index].Segments) != 0)
@@ -945,6 +956,7 @@ void PatternReplaceCount::Add(uint16_t id) {
     int value = (FloorMode) ? GetFloorPrice(id) : GetPatternPrice(id);
     Cost += value;
     Total++;
+    if (!FloorMode) WallpaperRefund += int32_t(int64_t(value) * 4 / 5);
     // Split flooring can be erased, but only whole floor tiles have a
     // sell-back value in TS1. Water keeps its separate valuation.
     if (FloorMode && id >= 65534) WaterCost += value;
