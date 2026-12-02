@@ -79,6 +79,7 @@ public:
     int8_t HeldResult = -1;
     // Consumed only in the sweep that pushed this route.
     bool TS1ImmediateFailure = false;
+    bool TS1CompletedInCurrentChair = false;
     int16_t TS1PendingFootprint = 0;
     bool TS1PendingFootprintKnown = false;
     // Restored pre-15 routes retain their previous integer movement contract.
@@ -100,7 +101,9 @@ public:
     bool HasTS1MoveAsideSlot() const;
     bool IsTS1MoveAsideRouteTo(const VMEntity* destination) const;
     bool HasTS1PassageWait() const { return PassageWait.has_value(); }
+    bool IsTS1PassageReplanning() const { return PassageWait && PassageWait->Replanning; }
     void FinishTS1PassageRequest(VMEntity* blocker, VMEntity* destination, uint16_t actionUID, bool success);
+    bool ReferencesTS1Object(const VMEntity& object) const;
     void ForgetTS1PassageObject(VMEntity* object);
     void CancelTS1PassageRequest();
     int TS1MotionModelState();
@@ -118,6 +121,9 @@ public:
     void InvalidateRoomRoute();
     void SoftFail(Model::Routing::VMRouteFailCode code, VMEntity* blocker);
     VMPrimitiveExitCode Tick();
+    bool HasTS1TargetLossStop() const;
+    static bool IsTS1UnplacedRouteTarget(FSO::LotView::Model::LotTilePos position);
+    static constexpr int32_t TS1LostTargetState = 20;
     VMPrimitiveExitCode AdvanceTS1Model();
     void WalkInterrupt(int32_t waitTime);
     void ForgetAvatar(VMAvatar* avatar) { AvatarsToConsider.erase(avatar); }
@@ -157,7 +163,9 @@ private:
 
     int16_t WalkStyle();
     int TS1GaitModelState();
-    bool InPool();
+    bool InPool() const;
+    bool CanRetainTS1WalkAfterTargetLoss() const;
+    bool IsTS1WalkWithLostTarget(const VMThread& thread, bool targetOutside) const;
 
     std::unordered_set<Model::VMRoomPortal> IgnoredRooms;
     std::unordered_set<VMAvatar*> AvatarsToConsider;
@@ -174,6 +182,7 @@ private:
         int64_t Started = 0;
         uint16_t ActionUID = 0;
         FSO::LotView::Model::LotTilePos Position;
+        bool Replanning = false;
         bool PendingOn(const VMThread* thread) const;
     };
     std::optional<TS1PassageWait> PassageWait;
@@ -199,6 +208,7 @@ private:
     bool BeginTS1PassageWait(VMAvatar& blocker, VMEntity& destination);
     bool PushTS1PassageAction(const char* name, VMEntity* stackObject);
     VMPrimitiveExitCode TickTS1PassageWait();
+    void ReplanAfterTS1PassageWait(bool pending);
     VMRoutingFrame* GetParentFrame();
     bool CanPortalTurn();
     void BeginWalk();

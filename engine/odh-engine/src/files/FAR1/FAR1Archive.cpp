@@ -6,6 +6,7 @@
 // Translated from FreeSims sims.files/FAR1/FAR1Archive.cs
 #include "files/FAR1/FAR1Archive.h"
 #include "files/FilePool.h"
+#include "files/Hash.h"
 #include <cstring>
 #include <stdexcept>
 
@@ -48,6 +49,7 @@ FAR1Archive::FAR1Archive(const std::string& Path, bool v1b)
     size_t p = 0;
     auto need = [&](size_t n) { if (p + n > man.size()) throw std::runtime_error("FAR1: read past end (" + Path + ")"); };
     need(4);
+    m_LayoutSignature = Hash::CalculateHash(man, -1, Hash::CalculateHash(hdr, sizeof hdr));
     m_NumFiles = RdU32(&man[p]); p += 4;
     m_Entries.reserve(m_NumFiles < 100000 ? m_NumFiles : 0);
     for (uint32_t i = 0; i < m_NumFiles; i++)

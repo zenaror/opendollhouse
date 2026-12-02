@@ -62,6 +62,7 @@
 #include "files/formats/iff/chunks/BMP.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "world/World.h"
+#include "world/components/AvatarComponent.h"
 #include "world/model/Blueprint.h"
 #include <algorithm>
 #ifndef __3DS__
@@ -335,10 +336,15 @@ LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* b
     }
     _LastBudget = S->Budget();
     CurrentMode = DefaultMode();
-    DesktopBuyCollapsed = Desktop && S->IsPublicEditor();
     if (S->World()) S->World()->State.BuildMode(CurrentMode==Mode::Build?2:CurrentMode==Mode::Buy?1:0);
     if (CurrentMode == Mode::Live) Live->Activate();
-    else { Speed = 0; Buy->Activate(); }
+    else {
+        Speed = 0;
+        Buy->Activate();
+        // Old Town opens on its primary Buy categories, including lots converted from homes.
+        DesktopBuyCollapsed = Desktop && S->IsPublicEditor() &&
+                              UICatalog::Get().Type != CatalogType::Community;
+    }
 }
 
 LotScreen::~LotScreen() {
@@ -566,7 +572,7 @@ uint64_t LotScreen::OriginalRawSpeedRevision() const {
 
 int LotScreen::EffectiveSpeed() const {
     if (!S->CanEnterLive()) return 0;
-    for (auto& d : S->Dialogs) if (d.Block) return 0; // TS1 pauses while a dialog waits for an answer
+    if (!S->Dialogs.empty() && S->Dialogs.front().Block) return 0;
     if (CurrentMode != Mode::Live) return 0;            // TS1: time stands still in buy/build/options
     return Speed;
 }
@@ -822,6 +828,17 @@ const Canvas* LotScreen::FaceFor(VMAvatar* a, int frame) {
 
 void LotScreen::MoneyPopup(int amount, VMEntity* at) {
     if (amount == 0) return;
+    if (Desktop && CurrentMode == Mode::Build && S->VM()->TS1 && P.Active && amount < 0 && at) {
+        const auto* definition = at->MasterDefinition ? at->MasterDefinition : at->Object->OBJ;
+        if (definition && definition->BuildModeType == 3) {
+            // The stair purchase notice uses the net charge after the floor credit.
+            const auto price = UIUCP::Money(-amount);
+            const int halfWidth = (TextWidth(FontId::Bold, price) + 10) / 2;
+            ShowTopTip(price, P.X + 17 + halfWidth, P.Y - 5, RGBA(0, 0, 0), 500);
+            _LastBudget = S->Budget();
+            return;
+        }
+    }
     if (at == nullptr) at = S->SelectedSim();
     Popup p;
     p.Amount = amount; p.Start = Time; p.X = -1; p.Y = -1;
@@ -844,27 +861,7 @@ void LotScreen::MoneyPopupAt(int amount, int topX, int topY) {
     _LastBudget = S->Budget();
 }
 
-// Live-mode overhead amounts are explicitly requested by the object's behavior.
-void LotScreen::PollMoneyHeadlines() {
-    for (auto e : S->VM()->Entities) {
-        auto av = dynamic_cast<VMAvatar*>(e);
-        if (av == nullptr) continue;
-        auto& previous = _MoneyHeadlineSerial[av->ObjectID];
-        if (previous == av->MoneyHeadlineSerial) continue;
-        previous = av->MoneyHeadlineSerial;
-        int amount = av->MoneyHeadlineValue;
-        if (amount == 0 || av->WorldUI == nullptr) continue;
-        auto pos = av->WorldUI->DrawPosition();
-        float lift = (av->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::PersonsAge) < 18) ? 1.7f : 2.3f;
-        if (_Popups.size() >= 6) continue;
-        Popup p;
-        p.Amount = amount; p.Start = Time; p.X = pos.X; p.Y = pos.Y; p.Z = pos.Z; p.Lift = lift; p.Head = true;
-        _Popups.push_back(p);
-    }
-}
-
 void LotScreen::TrackBudget() {
-    PollMoneyHeadlines();
     int b = S->Budget();
     if (_LastBudget < 0) { _LastBudget = b; return; }
     if (b != _LastBudget) {
@@ -1061,6 +1058,8 @@ void LotScreen::HandleButtons(const AppInput& in) {
             break;
         case C::Live: HandleTap("mode_live"); break;
         case C::Buy:
+            if (!S->CanEditLot()) break;
+            Buy->ResetDesktopPages();
             if (CurrentMode == Mode::Buy && !DesktopBuyCollapsed)
                 Buy->Tap(Buy->RoomCategories ? "sort_function" : "sort_room");
             else SetMode(Mode::Buy);
@@ -1234,6 +1233,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
     }
 
     if (Desktop) {
+        P.Shift = in.DesktopShift;
         if (in.MouseRightDown) { Pie.Close(); PieTarget = nullptr; }
 #ifndef __3DS__
         const bool popupOwnsRightPress = in.MouseRightDown && CurrentMode == Mode::Live && Live->_DesktopCareer.popup.open;
@@ -1700,6 +1700,26 @@ void LotScreen::DrawHeadlines(Canvas& scene) {
     }
 }
 
+void LotScreen::DrawMoneyHeadlines() {
+    const auto* world = S->World();
+    const int zoom = static_cast<int>(world->ViewZoom());
+    const int offset = (175 >> (3 - zoom)) + (zoom == 1 ? 4 : 0);
+    const int scale = S->SceneScale();
+    for (auto* entity : S->VM()->Context->SetToNextCache->Avatars) {
+        const auto* avatar = static_cast<const FSO::LotView::Components::AvatarComponent*>(entity->WorldUI.get());
+        if (!avatar || !avatar->Visible || !avatar->Avatar || entity->Dead || avatar->Level > world->State.Level()) continue;
+        const int amount = static_cast<const VMAvatar*>(entity)->ActiveMoneyHeadline();
+        if (amount == 0) continue;
+        float x, y;
+        if (!S->EntityScreenPos(entity, x, y, 0)) continue;
+        const auto headline = original::FormatMoneyHeadline(amount, true, 255);
+        const int width = TextWidth(FontId::Title, headline.text);
+        DrawTextShadow(*Top, FontId::Title, static_cast<int>(x * scale) - width / 2,
+            static_cast<int>(y * scale) - offset - LineHeight(FontId::Title) / 2,
+            headline.text, headline.color, RGBA(0, 0, 0));
+    }
+}
+
 void LotScreen::DrawPopups() {
     auto world = S->World();
     for (size_t i = 0; i < _Popups.size();) {
@@ -1708,12 +1728,12 @@ void LotScreen::DrawPopups() {
         if (t >= 1.0) { _Popups.erase(_Popups.begin() + (long)i); continue; }
         float x = Top->Width / 2.0f, y = Top->Height / 2.0f;
         if (p.X > -100) {
-            auto sp = TileToScreen(*world, st::Vector3(p.X, p.Y, (p.Head ? p.Z : (world->State.Level() - 1) * 2.95f / 3.0f) + p.Lift));
+            auto sp = TileToScreen(*world, st::Vector3(p.X, p.Y, (world->State.Level() - 1) * 2.95f / 3.0f + 1.6f));
             x = sp.X * S->SceneScale(); y = sp.Y * S->SceneScale();
         } else if (p.SX >= 0) { x = (float)p.SX; y = (float)p.SY; }
         y -= (float)(t * 36.0);
         const int alpha = t < 0.7 ? 255 : int(255 * (1.0 - t) / 0.3);
-        const auto headline = original::FormatMoneyHeadline(p.Amount, p.Head, alpha);
+        const auto headline = original::FormatMoneyHeadline(p.Amount, false, alpha);
         const int w = TextWidth(FontId::Title, headline.text);
         int tx = std::max(2, std::min(Top->Width - w - 2, (int)x - w / 2)); // FIX(sims) QA2: never cut off at the screen edge
         DrawTextShadow(*Top, FontId::Title, tx, (int)y, headline.text, headline.color, RGBA(0, 0, 0, alpha * 3 / 4));
@@ -1813,6 +1833,7 @@ void LotScreen::DrawTop() {
         DrawLotScene(*Top);
     }
     if (CurrentMode == Mode::Live) DrawQueueTop(s.SelectedSim());
+    DrawMoneyHeadlines();
     DrawPopups();
     PanelOf(this)->DrawTop(*Top);
     if (!TopTip.empty() && Time < TopTipUntil) {

@@ -11,6 +11,7 @@
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/utils/VMTS1ObjectGroups.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMTS1WaterSupport.h"
@@ -21,6 +22,7 @@
 #include "simantics/VMArchitecture.h"
 #include "simantics/primitives/VMFindLocationFor.h" // FIX(sims) QA4
 #include "common/utils/DirectionUtils.h"
+#include "world/utils/TriangleRaster.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -274,10 +276,16 @@ void VMEntity::TickSounds() {
             auto dp = WorldUI->DrawPosition();
             if (!(dp.X < -2043 && dp.Y < -2043)) { // not out of world
                 if (dynamic_cast<VMGameObject*>(this) != nullptr) dp = st::Vector3(dp.X + 0.5f, dp.Y + 0.5f, dp.Z);
-                scrPos = worldSpace.GetScreenFromTile(dp) + worldSpace.GetScreenOffset();
+                const auto tilePixel = worldSpace.GetScreenFromTile(dp);
+                const auto offset = worldSpace.GetScreenOffset();
+                scrPos = tilePixel + offset;
                 if (ts1) {
+                    // Place the sound in the displayed lot, including the
+                    // rotation and sprite margins that the scene adds to scroll.
+                    const auto origin = LotView::Utils::TileProjectionOrigin(worldState, {-offset.X, -offset.Y});
+                    const auto soundPixel = tilePixel + origin;
                     const int scale = world->PresentationScale;
-                    ts1Position = {int(scrPos.X * scale), int(scrPos.Y * scale),
+                    ts1Position = {int(soundPixel.X * scale), int(soundPixel.Y * scale),
                         int(worldSpace.WorldPxWidth * scale), int(worldSpace.WorldPxHeight * scale),
                         int(world->ViewZoom()), Position().Level != worldState.Level()};
                 }
@@ -888,6 +896,12 @@ void VMEntity::PushUserInteraction(int32_t interaction, VMEntity* caller, VMCont
     if (action != nullptr) caller->Thread->EnqueueAction(action);
 }
 
+// A required wall can also host a nonexclusive fitting (for example, a
+// toilet). Only the separate exclusivity bit reserves its wall segment.
+static bool TS1ReservesWall(const VMEntity& entity) {
+    return (entity.ObjectData[int(VMStackObjectVariable::ExclusivePlacementFlags)] & 2) != 0;
+}
+
 VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT direction, VMContext* context) {
     return PositionValid(pos, direction, context, false);
 }
@@ -915,7 +929,7 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
         // source hierarchy or changing the live architecture on rejection.
         for(auto* part:sourceGroup->Objects) {
             const auto own=part->Position();
-            if(part->Container || own.Level!=pos.Level || own.TileX()!=pos.TileX() || own.TileY()!=pos.TileY())continue;
+            if(!TS1ReservesWall(*part) || part->Container || own.Level!=pos.Level || own.TileX()!=pos.TileX() || own.TileY()!=pos.TileY())continue;
             const auto node=context->VM->Context->TS1HierarchyNodes.find(part->ObjectID);
             if(node==context->VM->Context->TS1HierarchyNodes.end() || node->second.NeedsPlacement)continue;
             const int rotate=(8-(DirectionToWallOff(part->Direction())+1))%4;
@@ -926,7 +940,8 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
 
     if (dynamic_cast<VMGameObject*>(this) != nullptr) //needs special handling for avatar eventually
     {
-        VMPlacementError wallValid = WallChangeValid(wall, direction, true);
+        const bool checkUnused = !context->VM || !context->VM->TS1 || TS1ReservesWall(*this);
+        VMPlacementError wallValid = WallChangeValid(wall, direction, checkUnused);
         if (wallValid != VMPlacementError::Success) return VMPlacementResult(wallValid);
     }
 
@@ -1035,6 +1050,7 @@ void VMEntity::SetWallUse(VMArchitecture* arch, bool set) {
 
     if (UseWorld && WorldUI) ((FSO::LotView::Components::ObjectComponent*)WorldUI.get())->AdjacentWall = (WallSegments)rotPart;
 
+    if (arch->Context && arch->Context->VM && arch->Context->VM->TS1 && !TS1ReservesWall(*this)) return;
     if (set) wall.OccupiedWalls |= (WallSegments)rotPart;
     else wall.OccupiedWalls &= (WallSegments)~rotPart;
 
@@ -1051,6 +1067,7 @@ void VMEntity::PublishTS1UnplacedPose(VMContext* context, size_t& remaining) {
     Footprint.reset();
     //433c6a returns signed -5 for these out-of-interior coordinates.
     SetValue(VMStackObjectVariable::Room,-5);
+    context->VM->DetachTS1SelectionFrom(*this);
     const size_t extent=context->TS1SourceVectorExtent(this);
     for (size_t slot=1;slot<extent;++slot)
         if (auto* child=context->TS1SourceSlot(this,int(slot)))
@@ -1086,6 +1103,7 @@ void VMEntity::DeleteTS1(VMContext* context) {
         explicit DeletionScope(bool& flag):Flag(flag){Flag=true;}
         ~DeletionScope(){Flag=false;}
     } deleting(TS1FinalDeleting);
+    context->VM->DetachTS1SelectionFrom(*this);
     for (auto& thread:SoundThreads)
         if (thread.Sound) thread.Sound->RemoveOwner(ObjectID);
     SoundThreads.clear();
@@ -1284,31 +1302,88 @@ void VMEntity::SetWallStyle(int32_t side, VMArchitecture* arch, uint16_t value) 
     }
 }
 
-void VMEntity::UpdateDynamicMultitile(VMContext* context) {
-    //check adjacent tiles for objects of this type and add them to our multitile group
-    //also build adjacency flags for use by the Dynamic Multitile Update entry point
+static void RefreshDynamicMultitile(VMEntity& member, VMContext* context, bool mergeGroups) {
+    // Creating tiles can merge nearby groups. Removing a tile only
+    // refreshes adjacency within the remaining group.
     int flags = 0;
-    auto entities = context->VM->Entities; //copy: Combine mutates groups
-    for (auto ent : entities) {
-        if (ent == this) continue;
-        auto diff = ent->Position() - Position();
-        if (ent->Object->OBJ->GUID == this->Object->OBJ->GUID && std::abs(diff.TileX()) < 2 && std::abs(diff.TileY()) < 2) {
-            if (ent->MultitileGroup != MultitileGroup) {
-                auto oldObjects = ent->MultitileGroup->Objects;
-                MultitileGroup->Combine(ent->MultitileGroup);
-                for (auto obj : oldObjects) obj->UpdateDynamicMultitile(context);
-            }
-
-            auto direction = DirectionUtils::Normalize(std::atan2((double)(ent->Position().x - Position().x), (double)(Position().y - ent->Position().y)));
-            auto result = (int)std::nearbyint((DirectionUtils::PosMod(direction, M_PI * 2) / M_PI) * 4);
-
-            auto dirDiff = (int)DirectionUtils::PosMod(result - DirectionToWallOff(Direction()) * 2, 8);
-
-            flags |= 1 << dirDiff;
+    const auto entities = mergeGroups ? context->VM->Entities : member.MultitileGroup->Objects;
+    for (auto* other : entities) {
+        if (other == &member || other->Dead) continue;
+        const auto here = other->Position();
+        const auto position = member.Position();
+        if (!mergeGroups) {
+            const int dx = int(here.TileX()) - position.TileX();
+            const int dy = int(here.TileY()) - position.TileY();
+            if (other->MultitileGroup != member.MultitileGroup || here.Level != position.Level ||
+                here.x < 0 || here.y < 0 || std::abs(dx) > 1 || std::abs(dy) > 1 ||
+                (dx == 0 && dy == 0)) continue;
+            constexpr int notches[3][3] = {{7, 0, 1}, {6, -1, 2}, {5, 4, 3}};
+            int facing = 0;
+            for (unsigned bit = unsigned(member.Direction()) & 0xffu; bit > 1; bit >>= 1) ++facing;
+            flags |= 1 << ((notches[dy + 1][dx + 1] - facing + 8) % 8);
+            continue;
         }
+
+        const auto delta = here - position;
+        if (other->Object->OBJ->GUID != member.Object->OBJ->GUID ||
+            std::abs(delta.TileX()) >= 2 || std::abs(delta.TileY()) >= 2) continue;
+        if (other->MultitileGroup != member.MultitileGroup) {
+            const auto combined = other->MultitileGroup->Objects;
+            member.MultitileGroup->Combine(other->MultitileGroup);
+            for (auto* joined : combined) joined->UpdateDynamicMultitile(context);
+        }
+        const double direction = DirectionUtils::Normalize(std::atan2(
+            double(here.x - position.x), double(position.y - here.y)));
+        const int notch = int(std::nearbyint(DirectionUtils::PosMod(direction, M_PI * 2) / M_PI * 4));
+        const int relative = int(DirectionUtils::PosMod(notch - member.DirectionToWallOff(member.Direction()) * 2, 8));
+        flags |= 1 << relative;
     }
-    std::vector<int16_t> args = { (int16_t)flags, 0, 0, 0 };
-    ExecuteEntryPoint(8, context, true, nullptr, &args);
+    std::vector<int16_t> args = {int16_t(flags), 0, 0, 0};
+    member.ExecuteEntryPoint(8, context, true, nullptr, &args);
+}
+
+bool Utils::DetachTS1DynamicMultitile(VMEntity& member, VMContext* context) {
+    if (member.GhostImage || !member.Object || !member.Object->OBJ || member.Object->OBJ->MasterID == 0 ||
+        member.EntryPoints.size() <= 8 || member.EntryPoints[8].ActionFunction == 0 || !member.MultitileGroup)
+        return false;
+    auto* previous = member.MultitileGroup;
+    const auto placed = [](const VMEntity& part) {
+        const auto position = part.Position();
+        return !part.Dead && position.x >= 0 && position.y >= 0 && position.Level > 0;
+    };
+    if (previous->Objects.size() <= 1) {
+        if (placed(member)) RefreshDynamicMultitile(member, context, false);
+        return true;
+    }
+
+    const auto survivors = previous->Objects;
+    const bool detachedRoot = previous->BaseObject() == &member;
+    auto* detached = context->VM->OwnGroup(new Entities::VMMultitileGroup());
+    detached->Name = previous->Name;
+    detached->MultiTile = previous->MultiTile;
+    detached->Price = previous->Price;
+    detached->SalePrice = previous->SalePrice;
+    detached->AddDynamicObject(&member, LotTilePos());
+    previous->RemoveObject(&member);
+    member.MultitileGroup = detached;
+    if (detachedRoot) {
+        const auto root = std::find(previous->Objects.begin(), previous->Objects.end(), previous->BaseObject());
+        const auto origin = previous->Offsets[root - previous->Objects.begin()];
+        for (auto& offset : previous->Offsets) offset = offset - origin;
+    }
+
+    // 42349d refreshes the surviving chain, then the detached member,
+    // before the caller unplaces or destroys that member.
+    for (auto* survivor : survivors)
+        if (survivor != &member && survivor->MultitileGroup == previous && placed(*survivor))
+            RefreshDynamicMultitile(*survivor, context, false);
+    if (placed(member) && member.MultitileGroup == detached)
+        RefreshDynamicMultitile(member, context, false);
+    return true;
+}
+
+void VMEntity::UpdateDynamicMultitile(VMContext* context) {
+    RefreshDynamicMultitile(*this, context, true);
 }
 
 }}

@@ -382,7 +382,11 @@ int ResGraphics::Const(const std::string& name) const {
     return it == _Consts.end() ? -1 : it->second;
 }
 
-std::string ResGraphics::PathFor(int id) const {
+std::string ResGraphics::PathFor(int id, int language) const {
+    if (language > 0) {
+        const auto localized = _LocalizedPaths.find({id, language});
+        if (localized != _LocalizedPaths.end()) return localized->second;
+    }
     auto it = _Paths.find(id);
     return it == _Paths.end() ? std::string() : it->second;
 }

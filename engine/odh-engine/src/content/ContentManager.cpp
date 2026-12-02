@@ -6,6 +6,8 @@
 // FSO.Content — see ContentManager.h
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "content/ContentManager.h"
+#include "files/Hash.h"
+#include "files/TS1DirectoryOrder.h"
 #include "content/TS1GlobalDefinition.h"
 #include "content/WorldContentFiles.h"
 #include "files/FilePool.h"
@@ -24,6 +26,7 @@
 #include <cstring>
 #include <algorithm>
 #include <stdexcept>
+#include <tuple>
 #include <sys/stat.h>
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <filesystem>
@@ -205,26 +208,53 @@ void WorldObjectProvider::Init(bool withSprites) {
 
 #endif
 
+    FSO::Files::Hash archiveLayout;
+    archiveLayout.Init();
+    std::vector<std::vector<const std::string*>> manifestNames;
     for (auto& path : FarFiles) {
         if (!InstallFileExists(path)) continue;
         Archive arch;
         arch.Path = path;
         try {
             arch.Far.reset(new FAR1Archive(path, false));
+            std::vector<const std::string*> members;
+            members.reserve(arch.Far->GetAllFarEntries().size());
             for (auto& entry : arch.Far->GetAllFarEntries()) {
-                arch.EntriesByName[ToLowerInvariant(entry.Filename)] = entry;
+                const auto member = arch.EntriesByName.insert_or_assign(ToLowerInvariant(entry.Filename), entry).first;
+                members.push_back(&member->second.Filename);
             }
+            manifestNames.push_back(std::move(members));
             arch.Far->DropManifest(); // TS1(sims): EntriesByName is the index (saves ~2 MB with every archive)
         } catch (...) {
             continue; //unreadable archive
         }
+        const auto relativePath = RelativeToInstall(path);
+        archiveLayout.Update(reinterpret_cast<const uint8_t*>(relativePath.c_str()),
+                             static_cast<int32_t>(relativePath.size() + 1));
+        const uint32_t signature = arch.Far->LayoutSignature();
+        const uint8_t signatureBytes[] = {
+            static_cast<uint8_t>(signature), static_cast<uint8_t>(signature >> 8),
+            static_cast<uint8_t>(signature >> 16), static_cast<uint8_t>(signature >> 24)
+        };
+        archiveLayout.Update(signatureBytes, sizeof signatureBytes);
         Archives.push_back(std::move(arch));
     }
 
+    ArchiveLayout = archiveLayout.Digest();
     std::string cachePath = ContentManager->CacheDir + "/objects.cache";
-    if (!LoadCache(cachePath)) {
-        ScanArchives();
-        SaveCache(cachePath);
+    const auto archiveStamp = ArchiveStamp();
+    const auto scanWithOrder = [&](ArchiveScanMode mode) {
+        std::vector<std::vector<std::string>> manifests(manifestNames.size());
+        for (size_t i = 0; i < manifestNames.size(); ++i) {
+            auto& names = manifests[i];
+            names.reserve(manifestNames[i].size());
+            for (const auto* name : manifestNames[i]) names.push_back(FSO::Files::TS1VirtualPath(*name));
+        }
+        return ScanArchives(mode, manifests);
+    };
+    if (!LoadCache(cachePath, archiveStamp)) {
+        ArchiveDefinitions = scanWithOrder(ArchiveScanMode::Index);
+        SaveCache(cachePath, archiveStamp);
     }
 
     // The disk cache records unpatched winners only. Once OBJD changes, it
@@ -233,7 +263,7 @@ void WorldObjectProvider::Init(bool withSprites) {
     // the existing loose override pass below. Do not persist this overlay.
     if (!PIFFRegistry::GetOBJDRewriteNames().empty()) {
         Entries.clear();
-        ScanArchives(true);
+        scanWithOrder(ArchiveScanMode::ApplyPatches);
     }
     ArchiveObjectCount = Entries.size();
     ReplacedArchiveEntries.clear();
@@ -328,30 +358,127 @@ void WorldObjectProvider::RebuildIndexes() {
         if (kv.second.GlobalSimObject) ControllerObjects.push_back((uint32_t)kv.first);
         if (kv.second.Person) PersonGUIDs.insert((uint32_t)kv.first);
     }
-    std::sort(ControllerObjects.begin(), ControllerObjects.end());
+    std::sort(ControllerObjects.begin(), ControllerObjects.end(), [&](uint32_t left, uint32_t right) {
+        const auto key = [&](uint32_t guid) {
+            const auto order = Entries.at(guid).ControllerOrder;
+            return std::tuple{order < 0, order, guid};
+        };
+        return key(left) < key(right);
+    });
 }
 
 /// Scans every .iff in every archive for OBJD chunks. Slow, so the result is cached on disk.
 /// TS1(sims): reads only each file's resource map and its OBJD chunks (IffFile::ReadFromFile "OBJD": ~20 KB
 /// instead of the whole file; ~680 MB -> ~25 MB with the Complete Collection), in archive order so the SD card reads
 /// forward. ScanProgress (if set) gets (files done, files total) for the loading screen.
-void WorldObjectProvider::ScanArchives(bool applyPatches) {
+static void HashDefinitionNumber(FSO::Files::Hash& hash, uint32_t value) {
+    const uint8_t bytes[] = {
+        uint8_t(value), uint8_t(value >> 8), uint8_t(value >> 16), uint8_t(value >> 24)
+    };
+    hash.Update(bytes, sizeof bytes);
+}
+
+// Asset lookup retains its own override rules. This sequence governs only the
+// creation of global objects whose definitions are already in the index.
+static std::vector<size_t> TS1ObjectArchiveRanks(const WorldObjectProvider& provider, const std::string& install) {
+    using FSO::Files::TS1OrderedInstallDirectory;
+    using FSO::Files::TS1VirtualPath;
+    std::vector<size_t> ranks(provider.Archives.size(), provider.Archives.size());
+    std::unordered_map<std::string, size_t> byPath;
+    for (size_t i = 0; i < provider.Archives.size(); ++i)
+        byPath.emplace(TS1VirtualPath(provider.RelativeToInstall(provider.Archives[i].Path)), i);
+    size_t rank = 0;
+    const auto registerArchive = [&](const std::string& path) {
+        const auto found = byPath.find(TS1VirtualPath(path));
+        if (found != byPath.end() && ranks[found->second] == ranks.size())
+            ranks[found->second] = rank++;
+    };
+    registerArchive("GameData/Objects/Objects.far");
+    if (FSO::Files::InstallDirExists(install + "/Downloads")) {
+        for (const auto& entry : TS1OrderedInstallDirectory(install + "/Downloads")) {
+            const auto path = "Downloads/" + entry.Name;
+            if (entry.IsDir) {
+                for (const auto& child : TS1OrderedInstallDirectory(install + "/" + path))
+                    if (!child.IsDir) registerArchive(path + "/" + child.Name);
+            } else {
+                registerArchive(path);
+            }
+        }
+    }
+    constexpr const char* expansions[] = {
+        "ExpansionPack/ExpansionPack.far", "ExpansionPack2/ExpansionPack2.far",
+        "ExpansionPack3/ExpansionPack3.far", "ExpansionPack4/ExpansionPack4.far",
+        "Deluxe/Deluxe.far", "ExpansionPack5/ExpansionPack5.far", "ExpansionPack6/ExpansionPack6.far",
+        "ExpansionShared/ExpansionShared.far", "ExpansionPack7/ExpansionPack7.far"
+    };
+    for (const auto* path : expansions) registerArchive(path);
+    for (auto& archiveRank : ranks)
+        if (archiveRank == ranks.size()) archiveRank = rank++;
+    return ranks;
+}
+
+static uint32_t TS1ControllerArchiveSignature(const WorldObjectProvider& provider, const std::string& install) {
+    FSO::Files::Hash order;
+    order.Init();
+    for (const auto rank : TS1ObjectArchiveRanks(provider, install))
+        HashDefinitionNumber(order, static_cast<uint32_t>(rank));
+    return order.Digest();
+}
+
+uint32_t WorldObjectProvider::ScanArchives(ArchiveScanMode mode, const std::vector<std::vector<std::string>>& manifests) {
+    const bool verify = mode == ArchiveScanMode::Verify;
+    const bool applyPatches = mode == ArchiveScanMode::ApplyPatches;
+    const auto archiveRanks = verify ? std::vector<size_t>() : TS1ObjectArchiveRanks(*this, ContentManager->SimsCompleteDir);
+    std::vector<std::tuple<size_t, size_t, size_t, uint32_t>> orderedControllers;
+    FSO::Files::Hash definitions;
+    definitions.Init();
     size_t total = 0, done = 0;
     for (auto& arch : Archives) for (auto& kv : arch.EntriesByName) if (EndsWith(kv.first, ".iff")) total++;
     for (size_t fi = 0; fi < Archives.size(); fi++) {
         auto& arch = Archives[fi];
+        std::unordered_map<std::string, size_t> memberRanks;
+        if (!verify)
+            for (const auto& name : FSO::Files::TS1FarMemberOrder(manifests.at(fi)))
+                memberRanks.emplace(name, memberRanks.size());
         std::vector<const FarEntry*> files;
         for (auto& kv : arch.EntriesByName) if (EndsWith(kv.first, ".iff")) files.push_back(&kv.second);
         std::sort(files.begin(), files.end(), [](const FarEntry* a, const FarEntry* b) { return a->DataOffset < b->DataOffset; });
         for (auto* fe : files) {
             done++;
-            if (ScanProgress && (done % 16 == 0 || done == total)) ScanProgress(done, total);
+            if (!verify && ScanProgress && (done % 16 == 0 || done == total)) ScanProgress(done, total);
             IffFile iff;
             const bool patched = applyPatches && PIFFRegistry::GetPIFFs(fe->Filename) != nullptr;
+            if (!applyPatches) {
+                HashDefinitionNumber(definitions, uint32_t(fi));
+                HashDefinitionNumber(definitions, uint32_t(fe->DataOffset));
+            }
             try {
                 iff.ReadFromFile(arch.Path, fe->DataOffset, (uint32_t)fe->DataLength, true, patched ? nullptr : "OBJD");
                 if (patched) iff.SetFilename(fe->Filename);
-            } catch (...) { if (patched) throw; continue; }
+            } catch (...) {
+                if (patched) throw;
+                if (!applyPatches) HashDefinitionNumber(definitions, UINT32_MAX);
+                continue;
+            }
+            if (!applyPatches) {
+                // List<OBJD> consumes the raw bytes. Hash the same mapped data
+                // before parsing it, including order and chunk boundaries.
+                const auto chunks = iff.SilentListAll();
+                const auto isDefinition = [](const auto* chunk) { return chunk->ChunkType == "OBJD"; };
+                HashDefinitionNumber(definitions, uint32_t(std::count_if(chunks.begin(), chunks.end(), isDefinition)));
+                for (const auto* chunk : chunks) {
+                    if (!isDefinition(chunk)) continue;
+                    HashDefinitionNumber(definitions, chunk->ChunkID);
+                    HashDefinitionNumber(definitions, chunk->ChunkFlags);
+                    HashDefinitionNumber(definitions, uint32_t(chunk->ChunkLabel.size()));
+                    definitions.Update(reinterpret_cast<const uint8_t*>(chunk->ChunkLabel.data()),
+                                       int32_t(chunk->ChunkLabel.size()));
+                    HashDefinitionNumber(definitions, uint32_t(chunk->ChunkData.size()));
+                    if (!chunk->ChunkData.empty())
+                        definitions.Update(chunk->ChunkData, int32_t(chunk->ChunkData.size()));
+                }
+            }
+            if (verify) continue;
             std::vector<Chunks::OBJD*> objs;
             try { objs = iff.List<Chunks::OBJD>(); }
             catch (std::exception& e) {
@@ -359,7 +486,8 @@ void WorldObjectProvider::ScanArchives(bool applyPatches) {
                 fprintf(stderr, "[content] OBJD parse failed in %s: %s (file skipped)\n", fe->Filename.c_str(), e.what());
                 continue;
             }
-            for (auto* obj : objs) {
+            for (size_t index = 0; index < objs.size(); ++index) {
+                const auto* obj = objs[index];
                 if (Entries.find(obj->GUID) != Entries.end()) continue; //first archive wins (base game before expansions)
                 GameObjectReference ref;
                 ref.ID = obj->GUID;
@@ -371,12 +499,20 @@ void WorldObjectProvider::ScanArchives(bool applyPatches) {
                 ref.EpObject = (fi != 0);
                 ref.FarIndex = (int32_t)fi;
                 // DVD Sims.exe 0x442bdf global-definition candidate rule.
-                ref.GlobalSimObject = IsTS1GlobalDefinition(*obj);
+                ref.GlobalSimObject = !obj->Disabled && IsTS1GlobalDefinition(*obj);
                 ref.Person = obj->ObjectType == Chunks::OBJDType::Person;
                 Entries[obj->GUID] = ref;
+                if (ref.GlobalSimObject) {
+                    const auto member = FSO::Files::TS1VirtualPath(fe->Filename);
+                    orderedControllers.emplace_back(archiveRanks[fi], memberRanks.at(member), index, obj->GUID);
+                }
             }
         }
     }
+    std::sort(orderedControllers.begin(), orderedControllers.end());
+    for (size_t rank = 0; rank < orderedControllers.size(); ++rank)
+        Entries.at(std::get<3>(orderedControllers[rank])).ControllerOrder = static_cast<int32_t>(rank);
+    return definitions.Digest();
 }
 
 // TS1(sims): "<install>/ExpansionPack/ExpansionPack.far" -> "ExpansionPack/ExpansionPack.far"
@@ -387,12 +523,42 @@ std::string WorldObjectProvider::RelativeToInstall(const std::string& path) cons
     return path;
 }
 
-bool WorldObjectProvider::LoadCache(const std::string& path) {
+uint64_t WorldObjectProvider::ArchiveStamp() const {
+    // Local filesystem identity is the quick check, not the reusable content
+    // key. A copied installation can have different inode and timestamps.
+    uint64_t stamp = 14695981039346656037ULL;
+    const auto mix = [&stamp](uint64_t value) { stamp = (stamp ^ value) * 1099511628211ULL; };
+    for (const auto& archive : Archives) {
+        struct stat info {};
+        if (stat(archive.Path.c_str(), &info) != 0) return 0;
+        if (info.st_ino == 0 && info.st_mtime == 0 && info.st_ctime == 0) return 0;
+        mix(info.st_dev);
+        mix(info.st_ino);
+        mix(info.st_size);
+        mix(info.st_mtime);
+        mix(info.st_ctime);
+#if defined(__APPLE__)
+        mix(info.st_mtimespec.tv_nsec);
+        mix(info.st_ctimespec.tv_nsec);
+#elif defined(__linux__) && !defined(__SWITCH__) && !defined(__vita__)
+        mix(info.st_mtim.tv_nsec);
+        mix(info.st_ctim.tv_nsec);
+#endif
+    }
+    return stamp;
+}
+
+bool WorldObjectProvider::LoadCache(const std::string& path, uint64_t stamp) {
     std::vector<uint8_t> bytes;
-    if (!ReadAllBytes(path, bytes)) return false;
+    if (!ReadAllBytes(path, bytes) || bytes.empty() || bytes.back() != '\n') return false;
     std::string text(bytes.begin(), bytes.end());
     size_t pos = 0;
     bool headerOk = false;
+    unsigned rowCount = 0;
+    unsigned definitionDigest = 0;
+    unsigned long long cachedStamp = 0;
+    std::unordered_set<int32_t> controllerRanks;
+    decltype(Entries) cachedEntries;
     while (pos < text.size()) {
         size_t nl = text.find('\n', pos);
         if (nl == std::string::npos) nl = text.size();
@@ -401,16 +567,12 @@ bool WorldObjectProvider::LoadCache(const std::string& path) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
         if (!headerOk) {
-            //header: "STOC4 <archive count>" and the archive paths must match the ones we opened.
-            // TS1(sims): STOC2 adds a flags column (1 = global sim object, 2 = person); STOC1 caches are rebuilt.
-            // STOC3 encoded the previous global-definition predicate. STOC4
-            // stores archive paths relative to the install (the same cache works on
-            // the host and on the SD card, see src/tools/simcache.cpp) and is
-            // required so old candidate flags are discarded before any rows
-            // are loaded.
-            if (line.rfind("STOC4 ", 0) != 0) return false;
-            size_t count = (size_t)atoi(line.c_str() + 6);
-            if (count != Archives.size()) return false;
+            unsigned count = 0, layout = 0, controllerOrderSignature = 0;
+            if (std::sscanf(line.c_str(), "STOC7 %u %x %u %x %llx %x",
+                            &count, &layout, &rowCount, &definitionDigest, &cachedStamp, &controllerOrderSignature) != 6 ||
+                count != Archives.size() || layout != ArchiveLayout || rowCount == 0 ||
+                controllerOrderSignature != TS1ControllerArchiveSignature(*this, ContentManager->SimsCompleteDir))
+                return false;
             for (size_t i = 0; i < count; i++) {
                 size_t nl2 = text.find('\n', pos);
                 if (nl2 == std::string::npos) return false;
@@ -422,7 +584,7 @@ bool WorldObjectProvider::LoadCache(const std::string& path) {
             headerOk = true;
             continue;
         }
-        //guid \t far \t filename \t group \t subindex \t name
+        // GUID, FAR index, member name, group, subindex, flags, controller rank, label.
         std::vector<std::string> cols;
         size_t s = 0;
         while (true) {
@@ -431,7 +593,7 @@ bool WorldObjectProvider::LoadCache(const std::string& path) {
             if (t == std::string::npos) break;
             s = t + 1;
         }
-        if (cols.size() < 7) continue;
+        if (cols.size() < 8 || cachedEntries.size() >= rowCount) return false;
         GameObjectReference ref;
         ref.ID = (uint64_t)strtoull(cols[0].c_str(), nullptr, 16);
         ref.FarIndex = atoi(cols[1].c_str());
@@ -441,25 +603,43 @@ bool WorldObjectProvider::LoadCache(const std::string& path) {
         int flags = atoi(cols[5].c_str());
         ref.GlobalSimObject = (flags & 1) != 0;
         ref.Person = (flags & 2) != 0;
-        ref.Name = cols[6];
-        for (size_t c = 7; c < cols.size(); c++) ref.Name += "\t" + cols[c];
+        char* rankEnd = nullptr;
+        const auto order = strtol(cols[6].c_str(), &rankEnd, 10);
+        if (rankEnd == cols[6].c_str() || *rankEnd || order < -1 ||
+            order > std::numeric_limits<int32_t>::max() || (order >= 0 && unsigned(order) >= rowCount) ||
+            ref.GlobalSimObject != (order >= 0) ||
+            (order >= 0 && !controllerRanks.insert(static_cast<int32_t>(order)).second)) return false;
+        ref.ControllerOrder = static_cast<int32_t>(order);
+        ref.Name = cols[7];
+        for (size_t c = 8; c < cols.size(); c++) ref.Name += "\t" + cols[c];
         ref.Source = GameObjectSource::Far;
         ref.EpObject = ref.FarIndex != 0;
-        Entries[ref.ID] = ref;
+        if (ref.FarIndex < 0 || static_cast<size_t>(ref.FarIndex) >= Archives.size() ||
+            !Archives[ref.FarIndex].EntriesByName.count(ToLowerInvariant(ref.FileName) + ".iff") ||
+            !cachedEntries.emplace(ref.ID, std::move(ref)).second) return false;
     }
-    return headerOk && !Entries.empty();
+    if (!headerOk || cachedEntries.size() != rowCount) return false;
+    const bool needsVerification = stamp == 0 || cachedStamp != stamp;
+    if (needsVerification && ScanArchives(ArchiveScanMode::Verify) != definitionDigest) return false;
+    ArchiveDefinitions = definitionDigest;
+    Entries = std::move(cachedEntries);
+    if (needsVerification && stamp != 0) SaveCache(path, stamp);
+    return true;
 }
 
-void WorldObjectProvider::SaveCache(const std::string& path) {
+void WorldObjectProvider::SaveCache(const std::string& path, uint64_t stamp) {
     FILE* f = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: a cut objects.cache = missing objects
     if (!f) return;
-    fprintf(f, "STOC4 %u\n", (unsigned)Archives.size());
+    fprintf(f, "STOC7 %u %08x %u %08x %016llx %08x\n", (unsigned)Archives.size(),
+            (unsigned)ArchiveLayout, (unsigned)Entries.size(), (unsigned)ArchiveDefinitions,
+            (unsigned long long)stamp, TS1ControllerArchiveSignature(*this, ContentManager->SimsCompleteDir));
     for (auto& a : Archives) fprintf(f, "%s\n", RelativeToInstall(a.Path).c_str());
     for (auto& kv : Entries) {
         auto& r = kv.second;
         if (r.Source != GameObjectSource::Far) continue;
         int flags = (r.GlobalSimObject ? 1 : 0) | (r.Person ? 2 : 0);
-        fprintf(f, "%llX\t%d\t%s\t%d\t%d\t%d\t%s\n", (unsigned long long)r.ID, (int)r.FarIndex, r.FileName.c_str(), (int)r.Group, (int)r.SubIndex, flags, r.Name.c_str());
+        fprintf(f, "%llX\t%d\t%s\t%d\t%d\t%d\t%d\t%s\n", (unsigned long long)r.ID, (int)r.FarIndex,
+                r.FileName.c_str(), (int)r.Group, (int)r.SubIndex, flags, (int)r.ControllerOrder, r.Name.c_str());
     }
     FSO::Files::SafeFile::EndWrite(path, f);
 }

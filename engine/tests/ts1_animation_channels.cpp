@@ -253,6 +253,34 @@ void PoseOrder() {
     f.BackgroundState->TS1Phase=.25f;
     f.Actor->FractionalAnim(.5f);
     check(std::abs(bone->Translation.X-5.5f)<.001f,"a wrapped background loop still interpolates");
+
+    // Same opcode path as the seated Novato clips after a classic house load.
+    f.Seed();
+    f.Actor->TS1AnimationController.OriginalLifecycle=false;
+    f.Actor->SetPersonData(VMPersonDataVariable::Posture,1);
+    f.Actor->CarryAnimationState.reset();
+    configure(f.Background,1);
+    auto* restored=FSO::Content::Content::Get()->AvatarAnimations->Get("fixture-channel-play.anim");
+    configure(*restored,7);
+    f.ForegroundState->Anim=restored;
+    f.ForegroundState->EndReached=true;
+    f.ForegroundState->TS1Phase=1.f;
+    f.ForegroundState->EventQueue.clear();
+    check(f.Execute(0,1)==VMPrimitiveExitCode::GOTO_TRUE && !f.Actor->CurrentAnimationState(),
+        "completed seated opcode releases simulation ownership immediately");
+    for (int tick=0;tick<2;++tick,++f.Context.Clock->Ticks) {
+        f.Actor->AdvanceAnimations(false);
+        check(bone->Translation.X==7,"restored seated foreground holds its last pose for two updates");
+        f.Actor->FractionalAnim(.5f);
+        check(bone->Translation.X==7,"restored seated foreground holds its last pose between updates");
+    }
+    f.Actor->FractionalAnim(.5f);
+    check(bone->Translation.X==7,"the second published update preserves the interpolated pose");
+    ++f.Context.Clock->Ticks;
+    f.Actor->FractionalAnim(.5f);
+    check(bone->Translation.X==1,"an actor that misses an update cannot keep the expired pose");
+    f.Actor->AdvanceAnimations(false);
+    check(bone->Translation.X==1,"the seated background takes over after the held updates");
 }
 void ClassicResumeInterrupt() {
     Fixture f;

@@ -142,15 +142,16 @@ void draw_map_houses(odh::RasterFrame& frame,const PreparedNeighborhoodMap& map,
 }
 void NeighborhoodMapPresentation::advance(const PreparedNeighborhoodMap& map,double elapsed_ms){
     if(!std::isfinite(elapsed_ms)||elapsed_ms<0)return;
+    constexpr double roof_fade_ms = 300.0;
     time_ms+=elapsed_ms;
     const auto hovered=pointer&&(*pointer)[1]>=52?pick_map_lot(map,(*pointer)[0],(*pointer)[1]):std::nullopt;
     for(const auto& house:map.houses){
         auto& transition=roofs[house.house];const float target=hovered==house.house&&house.open?1.0f:0.0f;
         if(target!=transition.target){transition.start=transition.value;transition.target=target;transition.elapsed_ms=0;}
-        // The fixed Simitone reference tweens AlphaTime for half a second in
-        // both directions. Time belongs to the frame producer, never draw calls.
-        transition.elapsed_ms=std::min(500.0,transition.elapsed_ms+elapsed_ms);
-        transition.value=transition.start+(transition.target-transition.start)*float(transition.elapsed_ms/500.0);
+        // DVD hover-in, hover-out and mid-fade reversal all interpolate
+        // from the current opacity over 300 ms.
+        transition.elapsed_ms=std::min(roof_fade_ms,transition.elapsed_ms+elapsed_ms);
+        transition.value=transition.start+(transition.target-transition.start)*float(transition.elapsed_ms/roof_fade_ms);
     }
 }
 
@@ -396,7 +397,7 @@ std::vector<MapControl> map_controls(const PreparedNeighborhoodMap& map,const Ne
     if(map.mode==1||map.mode==4){
         controls.push_back({11,previous_neighborhood,"NghUI/Previous.bmp","‹",normal&&view.previous_available});
         controls.push_back({12,next_neighborhood,"NghUI/Next.bmp","›",normal&&view.next_available});
-        controls.push_back({13,import_button,"NghUI/Import.bmp",language==14?"Importar":"Import",normal&&view.allow_import});
+        controls.push_back({13,import_button,"NghUI/Import.bmp",language==14?"Importar":"Import",normal&&(view.allow_family_import||view.allow_lot_import)});
         controls.push_back({10,manage_button,"NghUI/Bulldoze.bmp",language==14?"Despejar":"Evict",view.can_manage&&!view.rezoning,view.managing});
         controls.push_back({15,rezone_button,"NghUI/Rezone.bmp",language==14?"Zona":"Zone",view.can_rezone&&!view.managing,view.rezoning});
         const std::array<const char*,4> pt{"Centro","Férias","Estúdio","Magia"},en{"Downtown","Vacation","Studio","Magic"};
@@ -411,8 +412,7 @@ std::vector<MapControl> map_controls(const PreparedNeighborhoodMap& map,const Ne
         const char* import=map.mode==2?"Downtown/Import.bmp":map.mode==3?"VIsland/Import.bmp":map.mode==5?"Studiotown/import.bmp":"Magicland/Import.bmp";
         controls.push_back({1,{325,0,50,52},home,language==14?"Voltar":"Back",normal});
         controls.push_back({10,{375,0,50,52},bulldoze,language==14?"Demolir":"Bulldoze",view.can_manage&&!view.rezoning,view.managing});
-        // The Magic Town inbox accepts its own household archives.
-        const bool can_import = map.mode==7 && normal && view.allow_import;
+        const bool can_import = normal && (view.allow_lot_import || (map.mode==7 && view.allow_family_import));
         controls.push_back({13,{425,0,50,52},import,language==14?"Importar lote":"Import lot",can_import});
     }
     return controls;

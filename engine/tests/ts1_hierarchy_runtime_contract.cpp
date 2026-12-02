@@ -300,6 +300,7 @@ static void OwnWallReservationQuery(){
  object->SetValue(Model::VMStackObjectVariable::AllowedHeightFlags,1);
  object->SetValue(Model::VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));
  object->SetValue(Model::VMStackObjectVariable::WallPlacementFlags,int16_t(WallPlacementFlags::WallRequiredInFront));
+ object->SetValue(Model::VMStackObjectVariable::ExclusivePlacementFlags,2);
  auto* arch=f.Context.Architecture();auto wall=arch->GetWall(1,1,1);wall.Segments=FSO::LotView::Model::WallSegments(15);wall.TopLeftStyle=wall.TopRightStyle=1;arch->SetWall(1,1,1,wall);
  object->SetWallUse(arch,true);const auto own=arch->GetWall(1,1,1);Need(int(own.OccupiedWalls)!=0,"own-wall reservation fixture was not published");
  auto foreign=own;arch->SetWall(2,1,1,foreign);
@@ -310,6 +311,7 @@ static void OwnWallReservationQuery(){
  foreignGroup.AddObject(neighbor);
  neighbor->Direction(FSO::LotView::Model::Direction::EAST);
  neighbor->SetValue(Model::VMStackObjectVariable::WallPlacementFlags,int16_t(WallPlacementFlags::WallRequiredInFront));
+ neighbor->SetValue(Model::VMStackObjectVariable::ExclusivePlacementFlags,2);
  f.Put(neighbor);
  neighbor->SetWallUse(arch,true);
  Need(arch->GetWall(1,1,1).OccupiedWalls!=own.OccupiedWalls,"neighbor did not reserve its own wall segment");
@@ -326,6 +328,7 @@ static void OwnWallReservationQuery(){
  preview.SetValue(Model::VMStackObjectVariable::AllowedHeightFlags,1);
  preview.SetValue(Model::VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));
  preview.SetValue(Model::VMStackObjectVariable::WallPlacementFlags,int16_t(WallPlacementFlags::WallRequiredInFront));
+ preview.SetValue(Model::VMStackObjectVariable::ExclusivePlacementFlags,2);
  Need(preview.PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::Success,
       "move preview treated its own wall reservation as foreign");
  Need(preview.PositionValid(object->Position(),neighbor->Direction(),&f.Context).Status==Model::VMPlacementError::MustBeAgainstUnusedWall,
@@ -334,6 +337,25 @@ static void OwnWallReservationQuery(){
  Need(preview.PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::MustBeAgainstUnusedWall,
       "new object preview ignored an occupied wall");
  Need(f.Snapshot()==graph&&walls()==architecture,"wall placement queries mutated hierarchy or live architecture");
+ preview.SetValue(Model::VMStackObjectVariable::ExclusivePlacementFlags,0);
+ Need(preview.PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::Success,
+      "a wall-required fitting can share an exclusive object's wall");
+ // A fitting on the same side neither adds nor clears the exclusive
+ // reservation. Use the live neighbor rather than a ghost for publication.
+ neighbor->SetWallUse(arch,false);
+ neighbor->Direction(object->Direction());
+ neighbor->SetValue(Model::VMStackObjectVariable::ExclusivePlacementFlags,0);
+ neighbor->SetWallUse(arch,true);
+ neighbor->SetWallUse(arch,false);
+ Need(arch->GetWall(1,1,1).OccupiedWalls==own.OccupiedWalls,
+      "removing a nonexclusive fitting cleared its neighbor's reservation");
+ arch->SetWall(1,1,1,wall);
+ neighbor->SetWallUse(arch,true);
+ Need(arch->GetWall(1,1,1).OccupiedWalls==0,
+      "a nonexclusive fitting reserved a required wall");
+ preview.SetValue(Model::VMStackObjectVariable::ExclusivePlacementFlags,2);
+ Need(preview.PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::Success,
+      "an exclusive item can use a wall shared by a nonexclusive fitting");
 }
 static void PreservedViewExtent(){
  Fixture f;auto* owner=f.Make(2);auto* child=f.Make();f.Put(owner);f.Put(child,owner,0);const auto source=f.Context.TS1CaptureHierarchy();

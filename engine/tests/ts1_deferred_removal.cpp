@@ -9,6 +9,7 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/primitives/VMRemoveObjectInstance.h"
+#include "simantics/primitives/VMFindLocationFor.h"
 #include "simantics/utils/VMTS1InteractionCheckpoint.h"
 #include "simantics/utils/VMTS1LotSaver.h"
 #include "files/formats/iff/IffRawFile.h"
@@ -181,4 +182,58 @@ static void keepTileSuccessorWhenMarkerExpires() {
          "final removal lost the promoted tile head");
 }
 
-int main(){try{VM::UseWorld(false);ordinaryBoundary();isolatedSandbox();identityAndGroup();failedDrainBlocksPublication();preservedImmediatePaths();replaceContainedTargetBeforeDrain();keepTileSuccessorWhenMarkerExpires();std::cout<<"PASS TS1 deferred removal: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+static void separateDynamicMultitileMember() {
+    using FSO::LotView::Model::LotTilePos;
+    for (bool unplaceFirst : {false, true}) {
+        Fixture f;
+        f.Def.MasterID = 1;
+        f.Context.SpatialLights.Initialize(8, 8);
+        f.Context.SpatialTileHeads[0].assign(64, 0);
+        f.Context.SpatialTileHeads[1].assign(64, 0);
+        f.BGroup.RemoveObject(f.B.get());
+        f.CGroup.RemoveObject(f.C.get());
+        f.B->MultitileGroup = &f.AGroup;
+        f.C->MultitileGroup = &f.AGroup;
+        f.AGroup.MultiTile = true;
+        f.AGroup.AddDynamicObject(f.B.get(), LotTilePos(16, 0, 0));
+        f.AGroup.AddDynamicObject(f.C.get(), LotTilePos(32, 0, 0));
+        int tile = 2;
+        for (auto* member : {f.A.get(), f.B.get(), f.C.get()}) {
+            member->EntryPoints.resize(9);
+            member->EntryPoints[8].ActionFunction = 4104;
+            member->Position(LotTilePos::FromBigTile(tile++, 2, 1));
+            f.Context.TS1CommitPhysicalPlacement(member, f.Context.TS1PhysicalRequest(member, nullptr, -1));
+        }
+        auto* target = unplaceFirst ? f.B.get() : f.A.get();
+        const int16_t targetID = target->ObjectID;
+        auto frame = f.frame(target);
+        if (unplaceFirst) {
+            VMFindLocationFor handler;
+            VMFindLocationForOperand operand;
+            operand.Mode = 1;
+            need(handler.Execute(frame.get(), &operand) == VMPrimitiveExitCode::GOTO_TRUE,
+                 "moving a dynamic member off the lot did not continue");
+            need(target->Position() == LotTilePos(-16, -16, 1) && !target->Dead &&
+                 f.Machine.GetObjectById(targetID) == target && target->MultitileGroup->MultiTile,
+                 "off-lot move must keep the selected member alive for the cleanup script");
+            need(f.A->Position() == LotTilePos::FromBigTile(2, 2, 1) &&
+                 f.C->Position() == LotTilePos::FromBigTile(4, 2, 1) &&
+                 f.AGroup.Objects == std::vector<VMEntity*>{f.A.get(), f.C.get()},
+                 "off-lot move took surviving members along");
+        }
+        need(f.request(frame.get()) == VMPrimitiveExitCode::GOTO_TRUE,
+             "dynamic cleanup request did not continue");
+        f.Machine.InternalTick();
+        auto* survivor = unplaceFirst ? f.A.get() : f.B.get();
+        need(target->Dead && !f.Machine.GetObjectById(targetID) &&
+             !survivor->Dead && !f.C->Dead &&
+             f.AGroup.Objects == std::vector<VMEntity*>{survivor, f.C.get()},
+             "draining the selected tile also removed dynamic neighbors");
+        need(survivor->Position() == LotTilePos::FromBigTile(unplaceFirst ? 2 : 3, 2, 1) &&
+             f.C->Position() == LotTilePos::FromBigTile(4, 2, 1) &&
+             f.AGroup.Offsets == std::vector<LotTilePos>{LotTilePos(), LotTilePos(unplaceFirst ? 32 : 16, 0, 0)},
+             "survivors lost their coordinates or the replacement root");
+    }
+}
+
+int main(){try{VM::UseWorld(false);ordinaryBoundary();isolatedSandbox();identityAndGroup();failedDrainBlocksPublication();preservedImmediatePaths();replaceContainedTargetBeforeDrain();keepTileSuccessorWhenMarkerExpires();separateDynamicMultitileMember();std::cout<<"PASS TS1 deferred removal: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

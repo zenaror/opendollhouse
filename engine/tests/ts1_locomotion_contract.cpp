@@ -162,6 +162,22 @@ int main() { try {
             near(turn.Residual,turn.Difference-turn.AuthoredTurn),
             "source signed turn boundaries select authored clip and residual");
     }
+    constexpr double radiansPerUnit = M_PI / 4.0;
+    for (int current = 0; current < 8; ++current) {
+        for (int target = 0; target < 8; ++target) {
+            const float published = current * static_cast<float>(radiansPerUnit);
+            const float destination = static_cast<float>(target * radiansPerUnit);
+            const float difference = TS1ModelHeadingUnits(destination) - TS1ModelHeadingUnits(published);
+            const auto turn = TS1SelectTurn(difference, 1.4f, 0);
+            const auto original = TS1SelectTurn(float(target - current), 1.4f, 0);
+            check(difference == float(target - current) && turn.ClipCode == original.ClipCode &&
+                turn.Residual == original.Residual, "compass round trip preserves DVD turn thresholds");
+        }
+    }
+    const auto outside = std::nextafter(3.0f, 4.0f);
+    const auto nearCompass = TS1ModelHeadingUnits(double(outside) * radiansPerUnit);
+    check(TS1SelectTurn(nearCompass, 1.4f, 0).ClipCode == 4,
+        "fractional heading just outside the three-unit cutoff keeps its 180-degree turn");
     check(!TS1SelectTurn(0.17f,1.4f,0).Animate && TS1SelectTurn(0.18f,1.4f,0).Animate,
         "source in-place turn threshold depends on model rate");
     check(TS1SelectTurn(0.1f,1.4f,2).Animate,

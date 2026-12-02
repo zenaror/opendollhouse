@@ -155,6 +155,23 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
     }
 
     const auto search = operand->SearchType();
+    if (vm.TS1 && search == VMSetToNextSearchType::PartOfAMultipartTile) {
+        VMEntity* next = nullptr;
+        if (Pointer && Pointer->Object && Pointer->Object->OBJ &&
+            Pointer->Object->OBJ->IsMultiTile() && Pointer->MultitileGroup) {
+            const auto& parts = Pointer->MultitileGroup->Objects;
+            auto current = std::find(parts.begin(), parts.end(), Pointer);
+            if (parts.size() > 1 && current != parts.end()) {
+                // Members are linked in registration order, with the last
+                // member continuing at the root of the group.
+                ++current;
+                next = current == parts.end() ? parts.front() : *current;
+            }
+        }
+        VMMemory::SetVariable(context, operand->TargetOwner, operand->TargetData,
+                              next ? next->ObjectID : 0);
+        return next ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE;
+    }
     if (vm.TS1 && search == VMSetToNextSearchType::ObjectAdjacentToObjectInLocal) {
         if (operand->Local >= context->Locals.size())
             throw VMSimanticsException("Set To Next: adjacent anchor local is out of range", context);

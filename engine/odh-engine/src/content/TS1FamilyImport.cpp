@@ -1281,7 +1281,8 @@ static bool ValidateHouse(const std::vector<RawIffChunk>& property, int destinat
 // their saved object aliases, and the previous resident's refund together.
 static bool PublishFamily(const std::string& userDir, const TS1FamFile& family,
         int destination, int expectedResident, bool tutorial, std::vector<RawIffChunk> property,
-        TS1FamilyImport::Result& result, std::string& error) {
+        TS1FamilyImport::Result& result, std::string& error, bool discardTutorialChanges = false,
+        uint32_t restoredTutorialResident = 0) {
     using Transaction = FSO::Files::LotRezoneTransaction;
     const auto reject = [&](const char* message) { error = message; return false; };
     auto* content = Content::Get();
@@ -1361,13 +1362,55 @@ static bool PublishFamily(const std::string& userDir, const TS1FamFile& family,
             provider->FamilyAway(int16_t(occupant->ID)))))
         return reject("The house ownership changed or its family is away");
     if (occupant) {
-        if (liveOccupant->Budget != LE32(occupant->Data,20) ||
-            liveOccupant->NetWorth != LE32(occupant->Data,24) ||
-            liveOccupant->FamilyGUIDs.size() != size_t(LE32(occupant->Data,36)))
+        const auto savedCount = size_t(LE32(occupant->Data, 36));
+        const auto& liveMembers = liveOccupant->FamilyGUIDs;
+        // A canceled tutorial can have a durable one-person roster from an
+        // earlier Save. Carry only the resident just restored by its script
+        // into the evicted family, without saving other live changes.
+        const bool restoreMember = tutorial && restoredTutorialResident &&
+            savedCount == 1 && liveMembers.size() == 2 &&
+            liveMembers[0] != restoredTutorialResident && liveMembers[1] == restoredTutorialResident &&
+            neighbours.DefaultNeighbourByGUID.count(restoredTutorialResident);
+        const bool financesChanged = liveOccupant->Budget != LE32(occupant->Data, 20) ||
+            liveOccupant->NetWorth != LE32(occupant->Data, 24);
+        // Reset with "No" refunds the last saved cash and property value.
+        if ((financesChanged && !(tutorial && discardTutorialChanges)) ||
+            (liveMembers.size() != savedCount && !restoreMember))
             return reject("The resident household changed before import");
-        for (size_t i=0;i<liveOccupant->FamilyGUIDs.size();++i)
-            if (liveOccupant->FamilyGUIDs[i] != uint32_t(LE32(occupant->Data,40+i*4)))
+        for (size_t i = 0; i < savedCount; ++i)
+            if (liveMembers[i] != uint32_t(LE32(occupant->Data, 40 + i * 4)))
                 return reject("The resident household members changed before import");
+        if (restoreMember) {
+            const auto id = neighbours.DefaultNeighbourByGUID.at(restoredTutorialResident);
+            const auto found = neighbours.NeighbourByID.find(id);
+            constexpr size_t familyField = TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER;
+            if (id <= 0 || found == neighbours.NeighbourByID.end() || !found->second ||
+                found->second->GUID != restoredTutorialResident || found->second->PersonData.size() <= familyField)
+                return reject("Cannot match the restored tutorial resident to their saved character");
+            auto& assignment = found->second->PersonData[familyField];
+            if (assignment != 0 && assignment != priorFamily)
+                return reject("The restored tutorial resident belongs to another family");
+            for (auto& other : saved) {
+                if (other.Type != "FAMI" || &other == occupant) continue;
+                auto count = size_t(LE32(other.Data, 36));
+                for (size_t i = 0; i < count;) {
+                    const size_t member = 40 + i * 4;
+                    if (uint32_t(LE32(other.Data, member)) != restoredTutorialResident) {
+                        ++i;
+                        continue;
+                    }
+                    // Family zero is the tutorial's temporary holding roster.
+                    if (other.ID != 0 || LE32(other.Data, 12) != 0 || LE32(other.Data, 16) != -1)
+                        return reject("The restored tutorial resident belongs to another family");
+                    other.Data.erase(other.Data.begin() + member, other.Data.begin() + member + 4);
+                    SetLE32(other.Data, 36, int32_t(--count));
+                }
+            }
+            assignment = priorFamily;
+            occupant->Data.insert(occupant->Data.begin() + 44, 4, 0);
+            SetLE32(occupant->Data, 44, int32_t(restoredTutorialResident));
+            SetLE32(occupant->Data, 36, 2);
+        }
         const auto propertyValue = LE32(occupant->Data, 24);
         const int64_t refund = int64_t(LE32(occupant->Data, 20)) + propertyValue;
         if (propertyValue < 0 || refund < std::numeric_limits<int32_t>::min() ||
@@ -1617,7 +1660,7 @@ static bool PublishFamily(const std::string& userDir, const TS1FamFile& family,
 }
 
 bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::string& tutorialPath,
-        std::string& error) {
+        std::string& error, bool discardChanges, uint32_t restoredResident) {
     std::vector<uint8_t> source;
     std::vector<RawIffChunk> property;
     TS1FamFile family;
@@ -1629,7 +1672,7 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
         return false;
     }
     Result result;
-    return PublishFamily(userDir, family, 7, -1, true, std::move(property), result, error);
+    return PublishFamily(userDir, family, 7, -1, true, std::move(property), result, error, discardChanges, restoredResident);
 }
 
 TS1FamilyImport::Result TS1FamilyImport::ImportToHouse(const std::string& userDir,

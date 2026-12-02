@@ -66,7 +66,6 @@
 #include "app/front/FrontStrings.h"
 #include "simantics/model/VMStackObjectVariable.h"
 #include "files/formats/iff/chunks/OBJD.h"
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -286,6 +285,10 @@ bool LotSession::OpenHouse(int houseNumber, bool travel, std::string& error) {
     return true;
 }
 
+bool LotSession::CanEditLot() const {
+    return _AllowsLotEditing && (!_VM || _VM->TS1CanBuildBuy());
+}
+
 bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std::string& error,
                                      bool travel, bool firstHomeEntry) {
     if (!_House) { error = "No house file was opened"; return false; }
@@ -298,10 +301,14 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     const auto resident = hood ? hood->GetFamilyForHouse(int16_t(houseNumber)) : nullptr;
     const bool publicLot = hood && hood->GetZoning(int16_t(houseNumber)) != 0;
     _AllowsLive = LotOpeningAllowsLive(travel, publicLot, resident && !resident->FamilyGUIDs.empty());
+    // Older saves lack the controller's lock owners. Keep the travel guard
+    // through arrival and when reopening a visit from one of those saves.
     _AllowsLotEditing = !(travel && publicLot);
     _PublicEditor = publicLot && !_AllowsLive;
     _VisitingNeighbourhoodCommunity = travel && publicLot &&
         front::FrontEnd::AreaOfHouse(houseNumber) == front::Area::Neighbourhood;
+    const bool startingNeighbourhoodVisit = _VisitingNeighbourhoodCommunity && hood &&
+        !hood->GameState.ResumeVisit && !hood->GameState.ResumeClassicVisit;
     const bool hasCheckpoint = _House->HasChunkType<FSO::Files::Formats::IFF::Chunks::ODHI>();
     _LotEdited = false;
     _DisplayWidth = viewW;
@@ -367,13 +374,8 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         }
         d.IconID = info.Icon ? info.Icon->ObjectID : 0;
         d.IconMode = (static_cast<int>(info.Operand.Flags) >> 1) & 7;
-        if (d.IconMode == 4 && info.IconName.compare(0, 4, "job ") == 0) {
-            const char* begin = info.IconName.data() + 4;
-            const char* end = info.IconName.data() + info.IconName.size();
-            int row;
-            const auto parsed = std::from_chars(begin, end, row);
-            if (parsed.ec == std::errc{} && parsed.ptr == end && row >= 0) d.CareerIconRow = row;
-        }
+        d.IconNeighborGUID = info.IconNeighborGUID;
+        if (d.IconMode == 4) d.IconDescriptor = info.IconName;
         d.IndexedIconBMP = info.IndexedIconBMP;
         if (d.Type == 9 && info.Caller && !info.Caller->Dead && info.Caller->Thread) {
             // Keep the initiating thread even if an object raised the offer.
@@ -600,16 +602,17 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         if (idx < 0) { bool first = Family.empty(); Family.push_back(av); idx = (int)Family.size() - 1; if (first) CenterOn(av); }
         Selected = idx;
     };
+    const bool residentialReopen = !travel && !publicLot && _AllowsLive && !firstHomeEntry;
     bool classicRestored = false;
     bool interactionRestored = departureCheckpoint;
     const auto restoreInteractions = [&] {
         if (interactionRestored) return;
         if (hasCheckpoint) {
             using Checkpoint = Engine::Utils::VMTS1InteractionCheckpoint;
-            const auto motiveClock = !travel && !publicLot && _AllowsLive && !firstHomeEntry
-                ? Checkpoint::MotiveClock::ResidentialReopen
-                : Checkpoint::MotiveClock::Snapshot;
-            Checkpoint::Restore(*_VM, *_House, false, false, nullptr, false, motiveClock);
+            const auto restoreMode = residentialReopen
+                ? Checkpoint::RestoreMode::ResidentialReopen
+                : Checkpoint::RestoreMode::Snapshot;
+            Checkpoint::Restore(*_VM, *_House, false, false, nullptr, false, restoreMode);
             _VM->ApplyTS1FreeWillPreference(_FreeWillPreference);
         } else {
             auto* savedObjects = _House->Get<FSO::Files::Formats::IFF::Chunks::OBJM>(1);
@@ -681,6 +684,10 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
 
     try { restoreInteractions(); }
     catch (const std::exception& e) { error = e.what(); return false; }
+    // The selected opening owns editor mode. Restore may have loaded global
+    // 32 from an older snapshot, but public lot Load routines need to see
+    // editor mode before they decide whether to lock Buy and Build.
+    if (IsPublicEditor()) _VM->SetGlobalValue(32, 1);
     if (!travel && !publicLot && classicRestored)
         Engine::Utils::VMTS1Travel::RestoreClassicStudioArrivalFame(Family);
     if (!travel && !publicLot)
@@ -714,8 +721,14 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         // A committed Magic portal revisit will go straight through the
         // frontend handoff. A source-lot Load callback can overwrite G34
         // before that handoff saves the already accepted departure again.
-        if (!departure.caller || departure.source != departure.destination)
+        if (!departure.caller || departure.source != departure.destination) {
+            if (residentialReopen && hasCheckpoint && !departureCheckpoint)
+                VMWorldActivator::RestoreTS1ResidentialControllers(*_VM, *_House);
             VMWorldActivator::RunTS1LoadCallbacks(_VM.get(), resumingDowntownVisit, hasCheckpoint, _House.get());
+        }
+        // Vacant homes enter editor mode after the load callbacks. Their
+        // expansion controllers see the ordinary lot state during startup.
+        if (IsLotEditor() && !IsPublicEditor()) _VM->SetGlobalValue(32, 1);
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         if (!travel && IsLotEditor()) VMWorldActivator::RunTS1EditorTransientUnplacement(_VM.get());
 #endif
@@ -757,7 +770,33 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     }
     UpdateCutaway();
 
-    if (!Family.empty()) Select(0);
+    using Engine::Utils::VMTS1Neighbourhood;
+    if (!Family.empty()) {
+        const auto* selected = _VM->GetObjectById(_VM->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON));
+        const auto found = std::find(Family.begin(), Family.end(), selected);
+        Select(found == Family.end() ? 0 : int(found - Family.begin()));
+    }
+    if (startingNeighbourhoodVisit && !_VM->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON)) {
+        const auto& trip = hood->GameState;
+        const auto* family = trip.ActiveFamily;
+        if (family && family->HouseNumber != houseNumber &&
+            Engine::Utils::VMTS1Travel::IsWholeFamilyTransit(trip.LotTransitInfo) &&
+            std::find(family->RuntimeSubset.begin(), family->RuntimeSubset.end(), trip.DowntownSimGUID)
+                != family->RuntimeSubset.end()) {
+            // The arrival code has already placed this household. Give the
+            // original party check its selected caller before autonomy runs.
+            // The arrival marker still owns selection events and camera focus.
+            for (auto* entity : _VM->Entities) {
+                auto* caller = dynamic_cast<VMAvatar*>(entity);
+                if (caller && !caller->Dead && !caller->GhostImage &&
+                    caller->Object->OBJ->GUID == trip.DowntownSimGUID &&
+                    caller->Position() != LotTilePos::OUT_OF_WORLD) {
+                    _VM->SetGlobalValue(VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON, caller->ObjectID);
+                    break;
+                }
+            }
+        }
+    }
     if (!travel && (hasCheckpoint || classicRestored)) RecoverCanceledTutorial();
     if (hasCheckpoint && !travel && !departureCheckpoint && _AllowsLive && !firstHomeEntry)
         RestoreIdleAnimationInterrupts(Family);
@@ -765,12 +804,17 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         try { Engine::Utils::VMTS1InteractionCheckpoint::PresentDialogs(*_VM); }
         catch (const std::exception& e) { error = e.what(); return false; }
     }
-    // settle: a few ticks so the Sims have their pose/outfit before the first frame
-    // Restored classic frames, like native checkpoints, must reach the caller
-    // before any simulation tick. Only newly initialized fallback lots settle.
-    if (!hasCheckpoint && !classicRestored) Update(4);
-    if (classicVacationArrival && classicRestored)
-        Engine::Utils::VMTS1Travel::BindClassicVacationOutfits(*_VM, hood->GameState.ActiveFamily->RuntimeSubset);
+    if (!hasCheckpoint && !classicRestored) {
+        Update(4);
+    } else {
+        if (classicVacationArrival && classicRestored)
+            Engine::Utils::VMTS1Travel::BindClassicVacationOutfits(*_VM, hood->GameState.ActiveFamily->RuntimeSubset);
+        // A paused load can render before the first animation tick. Evaluate
+        // the saved pose after outfits are installed, without advancing it.
+        if (_VM->TS1) for (auto* entity : _VM->Entities)
+            if (auto* avatar = dynamic_cast<VMAvatar*>(entity); avatar && !avatar->Dead && avatar->Avatar)
+                avatar->FractionalAnim(0.f);
+    }
     _SavedSimulationTick = _Ctx->Clock->Ticks;
     _SavedArchitectureRevision = arch->CommittedRevision();
     return true;
@@ -800,7 +844,7 @@ void LotSession::Select(int index) {
     if (index < 0 || index >= (int)Family.size()) return;
     Selected = index;
     // TS1 global 3 "Selected Person ID" (Behavior.iff STR#129), as VMTS1FamilyLoader sets it
-    if (_VM && _VM->GlobalState.size() > 3) _VM->GlobalState[3] = Family[(size_t)index]->ObjectID;
+    if (_VM && _VM->GlobalState.size() > 3) _VM->SetGlobalValue(3, Family[(size_t)index]->ObjectID);
 }
 
 int LotSession::IndexOfFamily(VMEntity* e) const {
@@ -858,6 +902,7 @@ void LotSession::Update(int n, bool originalOwnerPass) {
     // An editor cannot run ordinary life, but source-independent controllers
     // still receive the restricted owner passes used by the original editor.
     if (!CanEnterLive() && !(originalOwnerPass && _VM && _VM->TS1RestrictedDispatch())) return;
+    RememberDeferredTutorialResident();
     for (int i = 0; i < n; i++) {
         const auto priorSelectedGUID = SelectedFamilyGUID();
         const int priorSelectedIndex = Selected;
@@ -1368,6 +1413,23 @@ bool LotSession::PetChoiceCurrent(const PendingDialog& dialog) const {
            source->Thread->Stack.back()->StackObject == pet;
 }
 
+static bool IsVacantEditorNotice(const VMEntity& caller, uint8_t type) {
+    const auto& stack = caller.Thread->Stack;
+    if (stack.empty() || !stack.back()->Routine || stack.back()->Routine->ID != 4119 ||
+        !stack.back()->CodeOwner) return false;
+    switch (stack.back()->CodeOwner->GUID) {
+        case 0x8963d7c1: return type == 1; // Help System: enable/disable help.
+        case 0xf9edb066: // Downtown
+        case 0x48eead1c: // Vacation
+        case 0x69347d77: // Old Town
+        case 0x96149594: // Studio Town
+        case 0xd557147b: // Magic Town
+            return type == 0;
+        default:
+            return false;
+    }
+}
+
 void LotSession::RespondDialog(int code, const std::string& text) {
     if (Dialogs.empty()) return;
     if (Dialogs.front().Type == 9) {
@@ -1435,7 +1497,11 @@ void LotSession::RespondDialog(int code, const std::string& text) {
     state->Responded = true;
     state->ResponseCode = (uint8_t)code;
     state->ResponseText = text;
-    MarkLotEdited();
+    // The Help System and expansion introductions can update neighborhood
+    // settings without changing the vacant property. An explicit save still
+    // persists their script state.
+    if (!_VM->TS1 || !IsLotEditor() || IsPublicEditor() || !IsVacantEditorNotice(*caller, d.Type))
+        MarkLotEdited();
 }
 
 void LotSession::Draw() {
@@ -1606,6 +1672,7 @@ void LotSession::ChangeLevel(int dir, bool allowEmpty) {
 }
 
 static constexpr uint32_t TutorialControllerGUID = 0xc3249a1d;
+static constexpr size_t TutorialDeferredResidentAttribute = 4;
 static VMEntity* FindTutorialController(const VM& vm) {
     for (auto* entity : vm.Entities)
         if (entity && !entity->Dead && entity->Object && entity->Object->OBJ &&
@@ -1626,10 +1693,9 @@ void LotSession::RecoverCanceledTutorial() {
     // Let the tutorial's own cancellation restore that resident before any
     // dialog or tick can resume the obsolete lesson.
     using Engine::Utils::VMTS1Neighbourhood;
-    constexpr size_t deferredResidentAttribute = 4;
     const auto& attributes = controller->AttributeData();
-    if (attributes.size() <= deferredResidentAttribute) return;
-    const auto* resident = VMTS1Neighbourhood::GetNeighbor(attributes[deferredResidentAttribute]);
+    if (attributes.size() <= TutorialDeferredResidentAttribute) return;
+    const auto* resident = VMTS1Neighbourhood::GetNeighbor(attributes[TutorialDeferredResidentAttribute]);
     const auto* household = VMTS1Neighbourhood::CurrentFamily(_VM.get());
     auto* neighborhood = VMTS1Neighbourhood::Provider();
     if (!resident || !resident->GUID || !household || !neighborhood ||
@@ -1664,8 +1730,20 @@ void LotSession::StartTutorial() {
         _Ctx->CreateObjectInstance(TutorialControllerGUID, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true);
 }
 
+void LotSession::RememberDeferredTutorialResident() {
+    if (_DeferredTutorialResident || !_VM->HasTS1Tutorial() || Family.size() != 1) return;
+    const auto* controller = FindTutorialController(*_VM);
+    if (!_VM->IsTS1TutorialController(controller) ||
+        controller->AttributeData().size() <= TutorialDeferredResidentAttribute) return;
+    const auto id = controller->AttributeData()[TutorialDeferredResidentAttribute];
+    if (id <= 0) return;
+    const auto* resident = Engine::Utils::VMTS1Neighbourhood::GetNeighbor(id);
+    if (resident) _DeferredTutorialResident = resident->GUID;
+}
+
 bool LotSession::CancelTutorial() {
     if (!_VM || !_VM->HasTS1Tutorial()) return false;
+    RememberDeferredTutorialResident();
     const auto selection = SelectedFamilyGUID();
     const int selectedIndex = Selected;
     const auto controllerID = _VM->CancelTS1Tutorial();

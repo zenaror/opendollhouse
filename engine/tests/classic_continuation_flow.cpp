@@ -14,7 +14,7 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/entities/VMAvatar.h"
-#include "simantics/utils/VMTS1InteractionCheckpoint.h"
+#include "simantics/utils/VMTS1LotSaver.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/OBJM.h"
 #include "files/formats/iff/chunks/OBJT.h"
@@ -106,11 +106,25 @@ static std::map<int,First> verifyClassic(LotSession& session,Report& report){
  report.raw("classic_instances",std::to_string(objm->ObjectData.size()));report.raw("classic_frames_compared",std::to_string(frames));report.raw("classic_actions_compared",std::to_string(queues));report.raw("classic_uses_compared",std::to_string(uses));report.raw("classic_pre_tick_match","true");return watched;
 }
 static void click(App& app,int x,int y){AppInput i;i.DesktopPointer=true;i.TouchX=x;i.TouchY=y;i.TouchDown=i.Touching=true;app.Frame(i,0);i.TouchDown=i.Touching=false;i.TouchUp=true;app.Frame(i,0);}
-static void load(App& app,int house){app.Front()->FinishBootNow();app.Speed=0;app.Frame(AppInput{},0);int x=0,y=0;require(app.ScriptHousePos(house,x,y),"house absent");click(app,x,y);for(int i=0;i<240&&!app.Session()&&app.CurrentMode()!=App::Mode::Error;++i)app.Frame(AppInput{},0);require(app.Session()&&app.CurrentMode()==App::Mode::Live,"App lot load failed: "+app.Log);require(app.Session()->Updates==0,"load advanced simulation before inspection");}
+static void load(App& app,int house){app.Front()->FinishBootNow();app.SetHostFocused(false);app.Speed=0;app.Frame(AppInput{},0);int x=0,y=0;require(app.ScriptHousePos(house,x,y),"house absent");click(app,x,y);for(int i=0;i<240&&!app.Session()&&app.CurrentMode()!=App::Mode::Error;++i)app.Frame(AppInput{},0);require(app.Session()&&app.CurrentMode()==App::Mode::Live,"App lot load failed: "+app.Log);require(app.Session()->Updates==0,"load advanced simulation before inspection");app.SetHostFocused(true);}
 // Compare the production codec's capture of the LIVE VM, not merely the bytes
 // loaded from disk. Ignore ONLY the ObjM file signature at bytes4..7; saving
 // rewrites that classic envelope. Version and every execution field remain exact.
-static std::vector<uint8_t> liveExecution(LotSession& session){IffRawFile raw;std::string error;require(raw.Load(session.LoadedHousePath,&error),error);Engine::Utils::VMTS1InteractionCheckpoint::Capture(*session.VM(),raw,false);auto chunk=raw.Find("ODHI",1);require(chunk&&chunk->Data.size()>8,"live capture missing execution state");auto bytes=chunk->Data;std::fill(bytes.begin()+4,bytes.begin()+8,0);return bytes;}
+static std::vector<uint8_t> liveExecution(LotSession& session) {
+    VMTS1LotSaver saver(session.VM());
+    std::vector<uint8_t> house;
+    const bool captured = saver.BuildHouse(session.LoadedHousePath, house);
+    require(captured, saver.Error);
+    IffRawFile raw;
+    std::string error;
+    const bool parsed = raw.Parse(house, &error);
+    require(parsed, error);
+    const auto chunk = raw.Find("ODHI", 1);
+    require(chunk && chunk->Data.size() > 8, "live capture missing execution state");
+    auto bytes = chunk->Data;
+    std::fill(bytes.begin() + 4, bytes.begin() + 8, 0);
+    return bytes;
+}
 static std::vector<uint8_t> read(const fs::path& path){std::ifstream in(path,std::ios::binary);require(bool(in),"cannot read expected state");return {std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};}
 static void write(const fs::path& path,const std::vector<uint8_t>& bytes){std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());require(bool(out),"cannot write expected state");}
 static void advance(App& app,int wanted,std::map<int,First>& watched,Report& report){
@@ -167,7 +181,7 @@ int main(int argc,char** argv){Report report;fs::path output;try{
  const fs::path state=argv[7];if(mode!="inspect")require(!inside(fs::weakly_canonical(state),data)&&!inside(fs::weakly_canonical(state),save),"state artifact belongs outside DATA/SAVE");
  const int house=std::stoi(argv[5]),updates=argc==9?std::stoi(argv[8]):600;require(updates>0&&updates<=36000,"updates must be1..36000");
  report.text("mode",mode);report.text("scope","asset-backed App consumer; no preparation setters; only known cooking notices receive normal UI OK; fresh requires separate invocation");
- App app;App::Config cfg;cfg.Desktop=true;cfg.SkipIntro=true;cfg.VMBudgetMs=0;cfg.LanguageCode=1;cfg.DataRoot=data.string();cfg.SaveRoot=save.string();cfg.CacheDir=cache.string();require(app.Init(cfg),"App init failed");load(app,house);
+ App app;App::Config cfg;cfg.Desktop=true;cfg.HostFocusEvents=true;cfg.SkipIntro=true;cfg.VMBudgetMs=0;cfg.LanguageCode=1;cfg.DataRoot=data.string();cfg.SaveRoot=save.string();cfg.CacheDir=cache.string();require(app.Init(cfg),"App init failed");load(app,house);
  auto session=app.Session();report.text("loaded_house",session->LoadedHousePath);report.raw("pre_tick_updates",std::to_string(session->Updates));report.raw("before",persons(*session));report.raw("before_budget",std::to_string(session->Budget()));
  auto watched=mode=="fresh"?std::map<int,First>{}:verifyClassic(*session,report);
  if(mode=="inspect"){report.text("status","PASS_INSPECT_ONLY");report.text("limit","No forward execution, Save or fresh acceptance from this mode.");}

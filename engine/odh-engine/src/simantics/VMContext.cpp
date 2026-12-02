@@ -23,6 +23,7 @@
 #include "content/TS1NeighbourProvider.h"
 #include <random>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -68,7 +69,8 @@ VMContext::VMContext(FSO::LotView::World* world, VMContext* oldContext, bool con
     std::random_device rd;
     RandomSeed = ((uint64_t)rd() << 32) ^ (uint64_t)rd(); //when resuming state, this should be set.
     if (RandomSeed == 0) RandomSeed = 0x2545F4914F6CDD1DULL;
-    if (consumeDebugSeed && DebugSeed != 0) RandomSeed = DebugSeed++ * 2654435761ULL + 1; // FIX(sims) QA: repeatable host runs
+    _UsesDebugSeed = consumeDebugSeed && DebugSeed != 0;
+    if (_UsesDebugSeed) RandomSeed = DebugSeed++ * 2654435761ULL + 1;
     TS1SimulationRandomSeed = RandomSeed;
     Clock->TicksPerMinute = 30; //1 minute per irl second
 
@@ -88,6 +90,17 @@ VMContext::~VMContext() {}
 
 /// Returns a random number between 0 and less than the specified maximum.
 uint64_t VMContext::DebugSeed = 0; // FIX(sims) QA
+
+void VMContext::ReseedTS1RandomFromClock() {
+    const auto timeSeed = [] {
+        using namespace std::chrono;
+        return static_cast<uint32_t>(duration_cast<milliseconds>(
+            steady_clock::now().time_since_epoch()).count());
+    };
+    // The DVD reads the dispatcher seed first and then the shared seed.
+    TS1SimulationRandomSeed = timeSeed();
+    RandomSeed = timeSeed();
+}
 
 uint64_t VMContext::NextRandom(uint64_t max) {
     if (max == 0) return 0;

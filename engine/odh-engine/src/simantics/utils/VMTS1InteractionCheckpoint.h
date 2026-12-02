@@ -14,7 +14,7 @@ namespace Engine { namespace Utils {
 struct TS1Departure;
 class VMTS1InteractionCheckpoint {
 public:
-    static constexpr uint32_t CurrentVersion = 28;
+    static constexpr uint32_t CurrentVersion = 30;
     static uint32_t SaveVersion(const VM& vm);
     static void PresentDialogs(VM& vm);
     static void RestoreClassic(VM& vm, Files::Formats::IFF::IffFile& house);
@@ -42,11 +42,11 @@ public:
                                          const std::vector<uint32_t>& guids);
     /// Retire only verified visitors in a detached, strictly restored lot.
     static void RetireNativeVisitors(VM& vm, const std::vector<uint32_t>& guids);
-    enum class MotiveClock { Snapshot, ResidentialReopen };
+    enum class RestoreMode { Snapshot, ResidentialReopen };
     static void Restore(VM& vm, Files::Formats::IFF::IffFile& house, bool resumeDispatch = false,
                         bool validateOnly = false, int32_t* legacyPurse = nullptr,
                         bool previewUnpublishedPortals = false,
-                        MotiveClock motiveClock = MotiveClock::Snapshot);
+                        RestoreMode mode = RestoreMode::Snapshot);
 };
 }}
 }}

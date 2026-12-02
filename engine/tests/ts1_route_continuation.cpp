@@ -19,6 +19,9 @@
 #include "simantics/engine/TS1RouteContinuation.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
+#include "simantics/entities/VMGameObject.h"
+#include "content/ContentManager.h"
+#include "files/formats/iff/IffFile.h"
 #include "simantics/primitives/VMGotoRoutingSlot.h"
 #include "simantics/primitives/VMGotoRelativePosition.h"
 #include <cstdio>
@@ -81,6 +84,76 @@ int main() {try {
   f.Thread.TS1RouteDefaultsKnown=false;check(!f.Thread.TryResumeTS1Route(f.Owner.get(),ignored),"old native unknown provenance bypasses helper");
   f.Thread.TS1RouteDefaultsCount=0;f.Thread.TS1RouteDefaultsKnown=true;f.route();
   check(!f.Thread.TryResumeTS1Route(f.Owner.get(),ignored),"suspended parent cannot consume native child as placeholder");
+ }
+ {
+  Fixture lost(45);
+  FSO::Files::Formats::IFF::Chunks::OBJD definition;
+  FSO::Files::Formats::IFF::IffFile iff;
+  FSO::Content::GameObjectResource resource(&iff,nullptr,nullptr,"route fixture",true);
+  FSO::Content::GameObject object;
+  object.OBJ=&definition;
+  object.Resource=&resource;
+  VMGameObject target(&object,nullptr);
+  target.Position({-16,-16,1});
+  lost.Owner->StackObject=&target;
+  lost.Owner->PrimitiveState=VMRoutingFrame::TS1LostTargetState;
+  lost.Thread.TS1RouteDefaultsCount=1;
+  const auto result=lost.execute();
+  check(result==VMPrimitiveExitCode::GOTO_FALSE && lost.Thread.TS1RouteDefaultsCount==0,
+        "lost target consumes its saved descriptor and reports failure in this visit");
+  lost.Thread.HandleResult(lost.Owner.get(),&lost.Routine.Instructions[0],result);
+  check(lost.Owner->InstructionPointer==2 && lost.Owner->PrimitiveState==0,
+        "lost target follows its authored false branch");
+  for (unsigned opcode : {27u, 45u}) {
+   Fixture valid(opcode);
+   valid.Owner->StackObject=&target;
+   target.Position({16,16,1});
+   valid.Owner->PrimitiveState=VMRoutingFrame::TS1LostTargetState;
+   valid.Thread.TS1RouteDefaultsCount=1;
+   check(valid.execute()==VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+         "ordinary restored targets keep the retry boundary");
+  }
+ }
+ for (uint8_t terminal : {254, 255}) {
+  Fixture call(45);
+  call.Routine.Locals=1;
+  call.Owner->Locals={11};
+  int tracedPC=-1;
+  call.Machine.OnTraceFrameReturn=[&](auto* f,int){tracedPC=f->InstructionPointer;};
+  // A following routine with two locals at the same arena depth reuses its
+  // former child's two header words after the first call has returned.
+  auto child=std::make_shared<VMStackFrame>();
+  child->Routine=&call.Routine;
+  call.Thread.Stack={call.Owner,child};
+  call.Thread.MoveToInstruction(child.get(),terminal,true);
+  check(tracedPC==0,"return trace observes the issuing instruction");
+  check(call.Thread.TS1CallWords && (*call.Thread.TS1CallWords)[13]==terminal,
+        "the retired child header contains the terminal PC for reuse");
+ }
+ {
+  Fixture nested(27);
+  nested.Owner->PrimitiveState=0;
+  auto portal=nested.route();
+  portal->State=VMRoutingFrameState::ROOM_PORTAL;
+  auto approach=std::make_shared<VMStackFrame>();
+  approach->Routine=&nested.Routine;
+  approach->Thread=&nested.Thread;
+  nested.Thread.Stack.push_back(approach);
+  auto walking=nested.route();
+  walking->State=VMRoutingFrameState::WALKING;
+  auto projected=BuildTS1RouteSavePlan(nested.Thread,true,true);
+  check(projected.ClassicRecordCount==2 && projected.ClassicFrames.size()==2 &&
+        projected.ClassicPrimitiveState(nested.Owner.get())==2 &&
+        projected.ClassicPrimitiveState(approach.get())==3,
+        "classic nested portal projects both authored retry states");
+  check(projected.NativeFrames.size()==4 && projected.PrimitiveState(nested.Owner.get())==0 &&
+        projected.PrimitiveState(approach.get())==0 && nested.Owner->PrimitiveState==0 &&
+        approach->PrimitiveState==0,
+        "classic retry states cannot overwrite the retained native graph");
+  walking->HeldResult=int8_t(VMPrimitiveExitCode::RETURN_FALSE);
+  projected=BuildTS1RouteSavePlan(nested.Thread,true,true);
+  check(projected.ClassicPrimitiveState(approach.get())==0,
+        "held native completion has no inferred classic retry state");
  }
  Fixture f(45);f.Owner->PrimitiveState=0;
  auto route=f.route();auto plan=BuildTS1RouteSavePlan(f.Thread,true);

@@ -22,7 +22,23 @@ static void ArmedBuildReturn(char** argv){
     app.Frame(press,0);press.TouchDown=press.Touching=false;press.TouchUp=true;app.Frame(press,0);
     for(int frame=0;frame<100 && app.CurrentMode()!=simapp::App::Mode::Live;++frame)app.Frame({},0);
     Require(app.CurrentMode()==simapp::App::Mode::Live&&app.Lot()&&app.Session(),"fixture house did not become live");
-    auto& lot=*app.Lot();lot.CurrentMode=simapp::LotScreen::Mode::Build;
+    auto& lot=*app.Lot();
+    lot.SetMode(simapp::LotScreen::Mode::Build);
+    for (int i = 0; i < 12 && lot.HasModalSimDialog(); ++i) {
+        const auto& dialog = app.Session()->Dialogs.front();
+        Require(app.ScriptButtonPos(dialog.HasNo ? "simdlg1" : "simdlg0", x, y),
+                "fixture dialog has no dismiss button");
+        simapp::AppInput click;
+        click.DesktopPointer = true;
+        click.TouchX = x;
+        click.TouchY = y;
+        click.TouchDown = click.Touching = true;
+        app.Frame(click, 15);
+        click.TouchDown = click.Touching = false;
+        click.TouchUp = true;
+        app.Frame(click, 15);
+    }
+    Require(!lot.HasModalSimDialog(), "fixture entry left a dialog open");
     lot.Build->CurrentTool=simapp::UIBuildMode::Tool::Floor;lot.Build->Selection=37;
     lot.Build->Control=std::make_unique<simapp::UIFloorPainter>(app.Session(),std::vector<int>{1});
     const auto* selected=lot.Build->Control.get();
@@ -41,8 +57,71 @@ static void ArmedBuildReturn(char** argv){
     Require(app.Session()->Budget()==budget,"cancel or hover committed a build transaction");
     lot.Build->Control->Release();lot.Build->Control.reset();
     std::puts("PASS armed real Build cancellation, active return, preserved selection and budget");
+
+    auto sendMode = [&](simapp::DesktopCommand command, bool held = false) {
+        simapp::AppInput input;
+        input.DesktopAction = command;
+        input.DesktopPointer = true;
+        input.TouchX = 420;
+        input.TouchY = 320;
+        input.Touching = held;
+        app.Frame(input, 15);
+    };
+    lot.Build->SetTool(simapp::UIBuildMode::Tool::Floor);
+    Require(lot.Build->Current.size() >= 2, "fixture floor catalogue has no second entry");
+    const auto* rememberedFloor = lot.Build->Current[1];
+    Require(lot.Build->Select(1, true), "cannot select the second floor");
+    lot.P = {};
+    lot.P.Active = lot.P.Down = lot.P.Held = true;
+    lot.P.X = 200;
+    lot.P.Y = 200;
+    lot.Build->PointerUpdate();
+    lot.P.Down = false;
+    lot.P.X = 400;
+    lot.P.Y = 300;
+    lot.Build->PointerUpdate();
+    armed = false;
+    for (const auto& cmd : arch->Commands) armed = armed || cmd.x2 > 0 || cmd.y2 > 0;
+    Require(armed, "selected floor did not start a preview before the mode change");
+
+    const auto committed = arch->CommittedRevision();
+    sendMode(simapp::DesktopCommand::Options, true);
+    Require(lot.CurrentMode == simapp::LotScreen::Mode::Options &&
+            !lot.Build->Control && arch->Commands.empty(), "F5 must discard the active stroke");
+    sendMode(simapp::DesktopCommand::Build, true);
+    Require(lot.CurrentMode == simapp::LotScreen::Mode::Build, "F3 did not reopen Build");
+
+    lot.P = {};
+    lot.P.Active = true;
+    lot.P.X = 420;
+    lot.P.Y = 320;
+    lot.Build->PointerUpdate();
+    const auto selection = lot.Build->Selection;
+    Require(selection >= 0 && size_t(selection) < lot.Build->Current.size() &&
+            lot.Build->Current[size_t(selection)] == rememberedFloor,
+            "returning through F3 changed the remembered floor");
+    Require(dynamic_cast<simapp::UIFloorPainter*>(lot.Build->Control.get()) && !arch->Commands.empty(),
+            "returning through F3 did not arm the remembered floor");
+    for (const auto& cmd : arch->Commands)
+        Require(cmd.x2 == 0 && cmd.y2 == 0, "F3 restored a stroke instead of a fresh floor tool");
+
+    lot.P.Up = true;
+    lot.Build->PointerUpdate();
+    Require(arch->CommittedRevision() == committed && app.Session()->Budget() == budget &&
+            !app.Session()->CanChangeBuildHistory(false),
+            "releasing the previous stroke after F3 must not commit construction");
+    lot.Build->Control->Release();
+    lot.Build->Control.reset();
+    std::puts("PASS F5 cancels the old stroke and F3 restores the remembered floor ready for a new click");
 }
 int main(int argc,char** argv){try{
+    // Protected data needs a fresh process, before the no-data case
+    // initializes the shared catalog against its synthetic session.
+    if (argc == 5) {
+        ArmedBuildReturn(argv);
+        return 0;
+    }
+    Require(argc==1,"usage: [DATA_ROOT SAVE_ROOT CACHE_ROOT HOUSE]");
     // Exercise actual LotScreen routing and actual holder consumers, with an
     // empty session: no game data, simulation, purchase, placement or save.
     simapp::LotSession session;simapp::UIStrings strings;
@@ -74,7 +153,5 @@ int main(int argc,char** argv){try{
                 "cancel must not become Escape, a mode action or a departure");
     }
     std::puts("PASS actual LotScreen cancellation routing to Buy/Options and holder without action");
-    if(argc==5)ArmedBuildReturn(argv);
-    else Require(argc==1,"usage: [DATA_ROOT SAVE_ROOT CACHE_ROOT HOUSE]");
     return 0;
 }catch(const std::exception& error){std::fprintf(stderr,"cancellation routing: %s\n",error.what());return 1;}}

@@ -24,6 +24,7 @@ marked in the code (`TS1(sims)`, `FIX(sims)`, `STUB(3ds)`) and listed in `src/*/
 | Component | Where | Licence |
 |---|---|---|
 | **minimp3** by lieff — <https://github.com/lieff/minimp3> | `src/third_party/minimp3/` | CC0 1.0 (public domain dedication), see `src/third_party/minimp3/LICENSE` |
+| **stb_image_write** by Sean Barrett and contributors — [upstream revision 6b5799b](https://github.com/nothings/stb/tree/6b5799bae8a1fe3792691ef4b72ae26434c3e799) | `src/third_party/stb/` | MIT, see `LICENSES/MIT-stb-image-write.txt` |
 | **xxHash32** — xxHashSharp by Seok-Ju Yun (<https://github.com/noricube/xxHashSharp>), after the C original by Yann Collet; came in via FreeSims `sims.files/Hash.cs` | `src/files/Hash.h`, `src/files/Hash.cpp` | BSD 2-Clause (notice kept in both files) |
 | **Inter** typeface by The Inter Project Authors — <https://github.com/rsms/inter> | glyph bitmaps generated into `src/app/FontData.h` by `src/app/tools/genfont.py` | SIL Open Font License 1.1, see [LICENSES/OFL-1.1-Inter.txt](LICENSES/OFL-1.1-Inter.txt) |
 

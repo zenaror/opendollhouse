@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "app/ui/OriginalMoneyHeadline.h"
+#include "app/ui/UIUCP.h"
+#include "files/formats/iff/chunks/STR.h"
 #include <cstdint>
 #include <limits>
 #include <iostream>
@@ -24,5 +26,18 @@ int main() {
     }
     if (FormatMoneyHeadline(-20035, true, alpha).color != simapp::RGBA(255, 0, 255, alpha) ||
         FormatMoneyHeadline(-10035, true, alpha).color != simapp::RGBA(255, 203, 23, alpha)) return 1;
+
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    using simapp::UIUCP;
+    STR::DefaultLangCode = STRLangCode::EnglishUS;
+    const std::string sectionSign(1, '\xA7');
+    if (UIUCP::Money(1200) != sectionSign + "1,200" || Simoleons(1200) != sectionSign + "1,200")
+        return 1;
+    STR::DefaultLangCode = STRLangCode::Portuguese;
+    if (UIUCP::Money(1200) != sectionSign + "1.200" ||
+        Simoleons(1354) != sectionSign + "1.354" ||
+        FormatMoneyHeadline(-1188, false, alpha).text != "-" + sectionSign + "1.188" ||
+        UIUCP::Money(std::numeric_limits<std::int32_t>::min()) != "-" + sectionSign + "2.147.483.648")
+        return 1;
     return 0;
 }

@@ -795,14 +795,6 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
         if (vacation && restoreVacationArrival) restoreVacationArrival();
         if (log) for (auto& l : loader.Log) log->push_back(l);
         if (travelling) {
-            // The DVD resumes the saved home clock after visits to these areas.
-            const auto savedVisit = gs.SavedVisits.find(int16_t(family->ChunkID));
-            const bool oldTownCommunity = gs.VisitingHouse >= 50 && gs.VisitingHouse <= 80 &&
-                (prov->GetZoning(gs.VisitingHouse) != 0 ||
-                 (savedVisit != gs.SavedVisits.end() && savedVisit->second.House == gs.VisitingHouse &&
-                  prov->HasSavedHomeReturn(savedVisit->first)));
-            const bool resumeHomeClock = UsesTransferredVisitTime(gs.VisitingHouse) ||
-                vacation || oldTownCommunity;
             // Apply the returning travellers' state to the saved home lot.
             VMAvatar* returning = nullptr;
             for (auto a : result) if (a->Object->OBJ->GUID == gs.DowntownSimGUID) returning = a;
@@ -831,18 +823,9 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
                 // Incoming scalar SimData wins over the home lot snapshot.
                 // Start its next decay window without inventing a food gain.
                 if (any) a->SnapshotMotiveData();
-                bool fh = false, fm = false;
-                auto hh = GetSimData(nid, SLOT_HOURS, &fh), mm = GetSimData(nid, SLOT_MINUTES, &fm);
-                if (!resumeHomeClock && fh && fm) {
-                    // "Get Downtown Time From SO's Inventory": time at home moves on to when the Sim left
-                    auto clock = vm->Context->Clock.get();
-                    if (gs.TravelDay > 0) { // FIX(sims): continue from the date the travellers left the other lot
-                        clock->DayOfMonth = gs.TravelDay; clock->Month = gs.TravelMonth; clock->Year = gs.TravelYear;
-                    }
-                    else if (hh * 60 + mm < clock->Hours * 60 + clock->Minutes) clock->DayOfMonth++;
-                    clock->Hours = hh; clock->Minutes = mm;
-                    vm->SetGlobalValue(0, hh); vm->SetGlobalValue(5, mm);
-                }
+                // The DVD's occupied-home loader keeps the residential
+                // SIMI clock. Only an unoccupied destination can apply
+                // the hours and minutes brought in by the travellers.
                 RemoveSimData(nid, SLOT_HOURS); RemoveSimData(nid, SLOT_MINUTES);
                 // FIX(sims): the vacation hotel key (token 0x3AC022D6) is handed back by every traveller. The phone
                 // plugin's 'Spawn Vacation Purchases' ('Clear Hotel Keys') only runs for the Sim who made the trip,

@@ -21,6 +21,7 @@
 #include "files/formats/iff/IffRawFile.h"
 #include "app/LotSession.h"
 #include "app/front/FrontStrings.h"
+#include "app/front/FrontEnd.h"
 #include "app/front/ResGraphics.h"
 #include "app/Font.h"
 #include "content/ContentManager.h"
@@ -518,6 +519,38 @@ static bool PrepareLotDescription(const std::string& path, uint16_t id, uint8_t 
     }
 }
 
+static bool PrepareLotZoning(const std::string& userDir, int house, bool community,
+                             FSO::Files::LotRezoneTransaction::Change& change, std::string& error) {
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    if (!Transaction::Capture(userDir, house, 3, {}, change, error)) return false;
+    IffRawFile zoning;
+    if (change.Existed ? !zoning.Parse(change.Before, &error) :
+            !zoning.Load(ReadNeighbourhoodPath(userDir, "LotZoning.iff"), &error)) return false;
+    auto raw = zoning.Find("STR#", 1);
+    if (!raw) {error="The zoning file has no authoritative table";return false;}
+    STR table;
+    try {st::Reader reader(raw->Data);table.Read(nullptr,reader);} catch (const std::exception& e) {error=e.what();return false;}
+    const auto us = STRLangCode::EnglishUS;
+    const std::string prefix=std::to_string(house)+",";
+    int match=-1;
+    for(int i=0;i<table.Length(us);++i){
+        auto row=table.GetString(i,us);auto comma=row.find(',');
+        if(comma==std::string::npos)continue;
+        int id=0;auto parsed=std::from_chars(row.data(),row.data()+comma,id);
+        if(parsed.ec==std::errc()&&parsed.ptr==row.data()+comma&&id==house){
+            if(match>=0){error="The zoning table has duplicate lot entries";return false;}match=i;
+        }
+    }
+    const auto value=prefix+(community?"Community":"Residential");
+    if(match>=0)table.SetString(match,value,us);
+    else {STRItem row;row.LanguageCode=1;row.Value=value;table.AppendString(row,us);}
+    st::Writer writer(st::Endian::Little);
+    if(!table.Write(nullptr,writer)){error="Cannot serialize the zoning table";return false;}
+    raw->Data=writer.ToArray();
+    change.After = zoning.Write();
+    return true;
+}
+
 #ifndef __3DS__
 std::pair<std::string, std::string> NhoodModel::LotDetails(int house) const {
     auto* provider = Prov();
@@ -560,6 +593,80 @@ bool NhoodModel::PrepareLotDetails(int house, const std::string& name,
     return PrepareLotDescription(provider->FindUserOrTemplate(relative), uint16_t(2000 + house),
         original::TextLanguage(), {original::UTF8ToLegacy(name), original::UTF8ToLegacy(desc)},
         {name == current.first, desc == current.second}, true, bytes, error);
+}
+
+bool NhoodModel::CanImportEditorLot(int house, bool residential) const {
+    auto* provider = Prov();
+    const auto target = std::find_if(Lots.begin(), Lots.end(),
+        [house](const LotInfo& lot) { return lot.House == house; });
+    if (!provider || provider->UserPath != UserDir || !provider->HasPrivateNeighbourhood() ||
+        CurrentArea != FrontEnd::AreaOfHouse(house) || Dirty || target == Lots.end() ||
+        provider->GetFamilyForHouse(int16_t(house))) return false;
+    if (CurrentArea != Area::Neighbourhood && (residential || !target->Community)) return false;
+    const auto& visits = provider->GameState.SavedVisits;
+    return std::none_of(visits.begin(), visits.end(), [house](const auto& visit) {
+        return visit.second.House == house || visit.second.Home == house;
+    });
+}
+
+bool NhoodModel::ImportEditorLot(int house, bool residential, const std::array<std::string, 2>& details,
+                                   const std::vector<uint8_t>& archive, std::string& error) {
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    if (!CanImportEditorLot(house, residential)) {
+        error = "This lot is unavailable for import.";
+        return false;
+    }
+    try {
+        if (!FSO::Files::SafeFile::HouseIffValidator()(archive)) {
+            error = "The archive is not a complete lot.";
+            return false;
+        }
+        FSO::Files::Formats::IFF::IffFile property;
+        property.Read(archive);
+        const auto* simi = property.Get<SIMI>(1);
+        if (!simi || simi->GlobalData.size() <= 10 || simi->GlobalData[10] != house) {
+            error = "The archive does not match the destination lot.";
+            return false;
+        }
+    } catch (const std::exception& failure) {
+        error = failure.what();
+        return false;
+    }
+
+    if (!Transaction::Recover(UserDir, error)) return false;
+    Transaction::Change neighborhood, property, description;
+    if (!Transaction::Capture(UserDir, house, 1, {}, neighborhood, error) ||
+        !Transaction::Capture(UserDir, house, 2, archive, property, error) ||
+        !Transaction::Capture(UserDir, house, 4, {}, description, error)) return false;
+    if (!neighborhood.Existed) {
+        error = "The private neighborhood save is missing.";
+        return false;
+    }
+    // The map may have been open while another writer updated this save.
+    // Check the exact preimage that the transaction will validate and publish.
+    IffFile savedNeighborhood;
+    savedNeighborhood.Read(neighborhood.Before);
+    for (const auto* household : savedNeighborhood.List<FAMI>()) {
+        if (household && (household->HouseNumber == house || household->ClassicVisitHouse() == house)) {
+            error = "The destination is occupied or has a saved visit.";
+            return false;
+        }
+    }
+    neighborhood.After = neighborhood.Before;
+    const auto relative = Transaction::LotDescriptionRelative(house);
+    if (!PrepareLotDescription(Prov()->FindUserOrTemplate(relative), uint16_t(2000 + house),
+            original::TextLanguage(), details, {}, true, description.After, error,
+            description.Existed ? &description.Before : nullptr)) return false;
+    std::vector<Transaction::Change> changes;
+    changes.push_back(std::move(neighborhood));
+    changes.push_back(std::move(property));
+    if (!description.After.empty()) changes.push_back(std::move(description));
+    if (CurrentArea == Area::Neighbourhood && (Prov()->GetZoning(int16_t(house)) == 0) != residential) {
+        Transaction::Change zoning;
+        if (!PrepareLotZoning(UserDir, house, !residential, zoning, error)) return false;
+        changes.push_back(std::move(zoning));
+    }
+    return Transaction::Commit(UserDir, house, changes, error);
 }
 
 void NhoodModel::CompleteEditorSave(int house, bool descriptionChanged) {
@@ -1006,14 +1113,14 @@ bool NhoodModel::CanResetTutorial() const {
     return !occupant || !FamilyAway(int16_t(occupant->ChunkID));
 }
 
-bool NhoodModel::ResetTutorial(std::string& error) {
+bool NhoodModel::ResetTutorial(std::string& error, bool discardChanges, uint32_t restoredResident) {
     auto* provider = Prov();
     if (!CanResetTutorial() || !provider->HasPrivateNeighbourhood()) {
         error = "This neighbourhood cannot reset the tutorial";
         return false;
     }
     try {
-        return FSO::Content::TS1::TS1FamilyImport::ResetTutorial(UserDir, _TutorialTemplate, error);
+        return FSO::Content::TS1::TS1FamilyImport::ResetTutorial(UserDir, _TutorialTemplate, error, discardChanges, restoredResident);
     } catch (const std::exception& e) {
         error = e.what();
         return false;
@@ -1066,31 +1173,7 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
     std::string log;
     if (!PrepareBulldozedLot(house, change.After, error, log)) return false;
     changes.push_back(std::move(change));
-    IffRawFile zoning;
-    const auto zoningPath = ReadNeighbourhoodPath(UserDir, "LotZoning.iff");
-    if (!zoning.Load(zoningPath, &error)) return false;
-    auto raw = zoning.Find("STR#", 1);
-    if (!raw) {error="The zoning file has no authoritative table";return false;}
-    STR table;
-    try {st::Reader reader(raw->Data);table.Read(nullptr,reader);} catch (const std::exception& e) {error=e.what();return false;}
-    const auto us = STRLangCode::EnglishUS;
-    const std::string prefix=std::to_string(house)+",";
-    int match=-1;
-    for(int i=0;i<table.Length(us);++i){
-        auto row=table.GetString(i,us);auto comma=row.find(',');
-        if(comma==std::string::npos)continue;
-        int id=0;auto parsed=std::from_chars(row.data(),row.data()+comma,id);
-        if(parsed.ec==std::errc()&&parsed.ptr==row.data()+comma&&id==house){
-            if(match>=0){error="The zoning table has duplicate lot entries";return false;}match=i;
-        }
-    }
-    const auto value=prefix+(community?"Community":"Residential");
-    if(match>=0)table.SetString(match,value,us);
-    else {STRItem row;row.LanguageCode=1;row.Value=value;table.AppendString(row,us);}
-    st::Writer writer(st::Endian::Little);
-    if(!table.Write(nullptr,writer)){error="Cannot serialize the zoning table";return false;}
-    raw->Data=writer.ToArray();
-    if(!Transaction::Capture(UserDir,house,3,zoning.Write(),change,error))return false;
+    if (!PrepareLotZoning(UserDir, house, community, change, error)) return false;
     changes.push_back(std::move(change));
     if(!Transaction::Commit(UserDir,house,changes,error))return false;
     // No progress/render callbacks between durable commit and this mirror update.

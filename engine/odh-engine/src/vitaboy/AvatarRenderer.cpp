@@ -120,6 +120,7 @@ Vector2 WorldCamera::ScreenFromTile(const Vector3& tile) const {
 namespace {
 
 struct ScreenVert { float x, y, z; };
+enum class RasterColor { Tint, OriginalTexture, OriginalLit };
 
 struct RasterTarget {
     Framebuffer* fb;
@@ -133,12 +134,26 @@ struct RasterTarget {
     float zLo = 0.0f, zHi = 1.0f; // clip range of the stored depth
 };
 
-template<bool Gouraud>
+template<unsigned Bits>
+uint8_t ExpandColorChannel(unsigned value) {
+    const unsigned code = value >> (8 - Bits);
+    return uint8_t((code << (8 - Bits)) | (code >> (2 * Bits - 8)));
+}
+
+template<unsigned Bits>
+uint8_t LightOriginalChannel(unsigned texel, float factor) {
+    const auto source = ExpandColorChannel<Bits>(texel);
+    const auto lit = unsigned(source * std::clamp(factor, 0.f, 1.f) + .5f);
+    return ExpandColorChannel<Bits>(lit);
+}
+
+template<RasterColor Color>
 void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0, const ScreenVert& c0,
                     const Vector2& ta0, const Vector2& tb0, const Vector2& tc0,
                     const FSO::Common::TS1::AvatarRGB* ca=nullptr,
                     const FSO::Common::TS1::AvatarRGB* cb=nullptr,
                     const FSO::Common::TS1::AvatarRGB* cc=nullptr) {
+    constexpr bool Gouraud = Color == RasterColor::OriginalLit;
     // signed area in screen space (y down). Positive = clockwise on screen.
     float area = (b0.x - a0.x) * (c0.y - a0.y) - (b0.y - a0.y) * (c0.x - a0.x);
     if (area == 0) return;
@@ -221,9 +236,15 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
                 else col = 0xFF808080u;
                 uint8_t* p = prow + x * 4;
                 if constexpr(Gouraud) {
-                    p[0]=uint8_t((col&255)*std::clamp(red,0.f,1.f));
-                    p[1]=uint8_t(((col>>8)&255)*std::clamp(green,0.f,1.f));
-                    p[2]=uint8_t(((col>>16)&255)*std::clamp(blue,0.f,1.f));
+                    // Opaque PC lot materials sample a 565 texel before
+                    // modulation. Round the lit channel before repacking it.
+                    p[0] = LightOriginalChannel<5>(col & 255, red);
+                    p[1] = LightOriginalChannel<6>((col >> 8) & 255, green);
+                    p[2] = LightOriginalChannel<5>((col >> 16) & 255, blue);
+                } else if constexpr (Color == RasterColor::OriginalTexture) {
+                    p[0] = ExpandColorChannel<5>(col & 255);
+                    p[1] = ExpandColorChannel<6>((col >> 8) & 255);
+                    p[2] = ExpandColorChannel<5>((col >> 16) & 255);
                 } else {
                 p[0] = (uint8_t)(((col & 255) * tr) >> 8);
                 p[1] = (uint8_t)((((col >> 8) & 255) * tg) >> 8);
@@ -348,8 +369,12 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
             if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nv || i1 >= nv || i2 >= nv) continue;
             result.Triangles++;
             if(visible) {
-                if(gouraud) RasterTriangle<true>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate,&factors[i0],&factors[i1],&factors[i2]);
-                else RasterTriangle<false>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate);
+                if (gouraud)
+                    RasterTriangle<RasterColor::OriginalLit>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate,&factors[i0],&factors[i1],&factors[i2]);
+                else if (haveRig && textureOnly)
+                    RasterTriangle<RasterColor::OriginalTexture>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate);
+                else
+                    RasterTriangle<RasterColor::Tint>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate);
             }
         }
     }

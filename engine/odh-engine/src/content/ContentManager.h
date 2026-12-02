@@ -151,6 +151,7 @@ public:
     // runtime bootstrap still owns creation and context behavior.
     bool GlobalSimObject = false;
     bool Person = false;    // OBJD.ObjectType == Person
+    int32_t ControllerOrder = -1; // DVD registration order of an archived global
 };
 
 /// Provides access to object (*.iff, *.otf) data in FAR1 archives.
@@ -190,12 +191,14 @@ public:
     // The on-disk buy catalogue describes the archives alone, including definitions
     // currently replaced by a loose file. Only replaced archive references need a copy.
     size_t ArchiveObjectCount = 0;
+    uint32_t ArchiveLayoutSignature() const { return ArchiveLayout; }
+    uint32_t ArchiveDefinitionSignature() const { return ArchiveDefinitions; }
     std::unordered_map<uint64_t, GameObjectReference> ReplacedArchiveEntries;
     /// TS1(sims): progress of the first-boot object scan (files done, files total).
     std::function<void(size_t, size_t)> ScanProgress;
 
     // TS1(sims): FreeSO AbstractObjectProvider.ControllerObjects / TS1ObjectProvider.PersonGUIDs,
-    // rebuilt from Entries by Init (sorted by GUID so lots create them in a stable order).
+    // Rebuilt from Entries, retaining the desktop game's order for archived globals.
     std::vector<uint32_t> ControllerObjects;
     std::unordered_set<uint32_t> PersonGUIDs;
     void RebuildIndexes();
@@ -221,12 +224,16 @@ private:
     std::vector<std::unique_ptr<IffFile>> OwnedIffs;
     std::vector<std::unique_ptr<OTFFile>> OwnedOtfs;
 
-    bool LoadCache(const std::string& path);
+    uint32_t ArchiveLayout = 0;
+    uint32_t ArchiveDefinitions = 0;
+    uint64_t ArchiveStamp() const;
+    bool LoadCache(const std::string& path, uint64_t stamp);
 public:
     std::string RelativeToInstall(const std::string& path) const; // TS1(sims): also keys avatars.cache
 private:
-    void SaveCache(const std::string& path);
-    void ScanArchives(bool applyPatches = false);
+    void SaveCache(const std::string& path, uint64_t stamp);
+    enum class ArchiveScanMode { Index, Verify, ApplyPatches };
+    uint32_t ScanArchives(ArchiveScanMode mode, const std::vector<std::vector<std::string>>& manifests = {});
     IffFile* LoadIffFromArchives(const std::string& name, int32_t preferredFar);
     OTFFile* LoadOtfFromArchives(const std::string& name);
 };

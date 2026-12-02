@@ -26,11 +26,12 @@ private:
     int Instance = 0; // C#: SoundEffectInstance -> mixer voice
 
     bool IsMusic = false;
+    bool IsScore = false; // BoxX kSetMusicMode background track
+    bool IsDowntownLounge = false;
     bool IsTV = false;        // TS1(sims): TV clips come from the sound archives, music from Music/
     float TrackVolume = 1.0f; // TS1(sims): the station track's volume (TVs 750/1024, radios 900/1024)
 
     int FadeOut = -1;
-    int FadeLength = 0;
     bool SlowMusicFade = false;
     bool FinishAtSongEnd = false;
 
@@ -48,7 +49,7 @@ private:
     std::string CleanPath(const std::string& path);
 
 public:
-    void Fade(int ticks = 0);
+    void Fade();
     void FadeMusicSlow();
     void FinishSong(bool finish) { FinishAtSongEnd = finish; }
     bool Fading() const { return FadeOut != -1 || SlowMusicFade; }
@@ -61,6 +62,7 @@ private:
 
 public:
     bool PlayNext();
+    void DiscardRadioTrack();
 
     void Pause() override;
     void Resume() override;

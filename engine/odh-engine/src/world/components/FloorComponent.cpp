@@ -252,23 +252,23 @@ _2DSprite* FloorComponent::GetFloorSprite(FSO::Content::Floor* pattern, int rota
     if (pattern == nullptr) return _Sprite;
     auto& Z = *ArchZBuffers;
     SPR2* sprite = nullptr;
-    bool vertFlip = world.Rotation() == WorldRotation::TopRight || world.Rotation() == WorldRotation::BottomRight;
-    int bufOff = (vertFlip) ? 3 : 0;
+    // The ordinary TS1 floor blit reads the authored sprite in screen order
+    // at each camera angle, with depth advancing in the same row direction.
     switch (world.Zoom()) {
         case WorldZoom::Far:
             sprite = pattern->Far;
             _Sprite->DestRect = FLOORDEST_FAR;
-            _Sprite->Depth = &Z[(size_t)(14 + bufOff)];
+            _Sprite->Depth = &Z[14];
             break;
         case WorldZoom::Medium:
             sprite = pattern->Medium;
             _Sprite->DestRect = FLOORDEST_MED;
-            _Sprite->Depth = &Z[(size_t)(13 + bufOff)];
+            _Sprite->Depth = &Z[13];
             break;
         case WorldZoom::Near:
             sprite = pattern->Near;
             _Sprite->DestRect = FLOORDEST_NEAR;
-            _Sprite->Depth = &Z[(size_t)(12 + bufOff)];
+            _Sprite->Depth = &Z[12];
             break;
     }
     if (sprite != nullptr && (size_t)rotation < sprite->Frames.size()) {
@@ -280,9 +280,6 @@ _2DSprite* FloorComponent::GetFloorSprite(FSO::Content::Floor* pattern, int rota
         _Sprite->SpatialFrame = _Sprite->DestRect;
         _Sprite->SpatialFrameExact = frame->Position.Y == 0 &&
             _Sprite->DestRect.Width == _Sprite->Pixel->Width && _Sprite->DestRect.Height == _Sprite->Pixel->Height;
-
-        if (vertFlip) _Sprite->FlipVertically = true;
-        if ((int)world.Rotation() > 1) _Sprite->FlipHorizontally = true;
     }
     return _Sprite;
 }

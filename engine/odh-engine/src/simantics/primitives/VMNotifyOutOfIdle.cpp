@@ -21,9 +21,9 @@ VMPrimitiveExitCode VMNotifyOutOfIdle::Execute(VMStackFrame* context, VMPrimitiv
     if (context->VM()->TS1) {
         const auto target = context->StackObject;
         // A target can leave the native lot before this notification runs.
-        if (!target || !target->Thread || target->Thread->Stack.empty())
+        if (!target || !target->Thread)
             return VMPrimitiveExitCode::GOTO_TRUE;
-        const auto& frame = target->Thread->Stack.back();
+        auto* frame = target->Thread->TS1OrdinaryTopFrame();
         if (!frame || !frame->Routine || frame->InstructionPointer >= frame->Routine->Instructions.size())
             return VMPrimitiveExitCode::GOTO_TRUE;
         const auto opcode = frame->GetCurrentInstruction().Opcode & 0x7fff;

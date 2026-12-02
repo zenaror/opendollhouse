@@ -121,7 +121,8 @@ public:
                                             const std::vector<uint8_t>& neighbourhood,
                                             PreparedExport& out, std::string& error);
     /// Publish a fresh tutorial family and its saved house together.
-    static bool ResetTutorial(const std::string& userDir, const std::string& tutorialPath, std::string& error);
+    static bool ResetTutorial(const std::string& userDir, const std::string& tutorialPath,
+                              std::string& error, bool discardChanges, uint32_t restoredResident);
     // Consume only explicit per-neighbourhood installer work. Preserve each
     // completed source as .applied. An exact installed-template receipt may
     // repair its byte-identical installer lot; deleted/moved/edited state wins.

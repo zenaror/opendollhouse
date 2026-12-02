@@ -42,6 +42,7 @@ std::array<uint8_t,3> ExpandLotPictureRGB(uint16_t word,LotPictureFormat format)
 //004ba98d: horizontal then vertical, cubic support, reflected edge indices,
 // key mass threshold and format quantization after EACH axis.
 LotPictureSurface ResizeLotPicture(const LotPictureSurface& source,float scaleX,float scaleY);
+LotPictureSurface ResizeLotPictureTo(const LotPictureSurface& source,int width,int height);
 // Preserve literal trim margins even for an all-key surface. The encoder/caller
 // owns invalid/empty crop handling; no invented zero-size convention here.
 LotPictureTrim TrimLotPicture(const LotPictureSurface& source);

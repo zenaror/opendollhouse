@@ -114,6 +114,7 @@ UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {
         }
         if (L->CurrentMode != LotScreen::Mode::Buy ||
             (!L->S->IsPublicEditor() && !L->S->HasFamilyBudget())) return;
+        if (!L->P.Shift && !placed.CatalogAutoRepeat) return;
         int index = Selection;
         const UICatalogElement* item = nullptr;
         auto& catalog = UICatalog::Get();
@@ -126,7 +127,8 @@ UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {
             index = -1;
         }
         // Affordability here is for the next copy, after payment settled.
-        if (item && L->S->CanAfford(int(item->Price))) SelectItem(item, index, false);
+        if (item && L->S->CanAfford(int(item->Price)) && SelectItem(item, index, false))
+            L->Holder->Holding->CatalogAutoRepeat = placed.CatalogAutoRepeat;
     };
 }
 
@@ -141,7 +143,6 @@ void UIBuyMode::Activate() {
         RoomCategories = false;
         Category = -1;
         Subsort = -1;
-        _ResidentialPages.fill(0);
     }
     Refresh();
 }
@@ -201,8 +202,9 @@ void UIBuyMode::Refresh(bool keepPreview) {
             Current.clear();
         }
     }
-    Page = residentialDesktop && Category >= 0 && Subsort >= 0
-        ? _ResidentialPages[Subsort] : 0;
+    if (L->Desktop) cat.OrderDesktopBuyTies(Current);
+    Page = DesktopCatalogControls && L->Desktop && Category >= 0 && Subsort >= 0 && Subsort < 8
+        ? _DesktopPages[Category][Subsort] : 0;
     Selection = -1;
     if (keepPreview && L->Holder->Holding) {
         const auto guid = L->Holder->Holding->GUID;
@@ -367,6 +369,10 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
 #ifndef __3DS__
     if (L->Desktop) {
         odh_host::CatalogInfoContent content;
+        if (e->Special == UICatalogElement::SpecialType::PoolTool) {
+            content.brush_picture = e->ResID == 65535 ? odh_host::CatalogBrushPicture::Pool
+                                                       : odh_host::CatalogBrushPicture::Water;
+        }
         content.unaffordable=unaffordable;
         content.name=d.NameUTF8;content.description=d.DescriptionUTF8;
         content.price=original::LegacyToUTF8(UIUCP::Money(price),1);
@@ -497,9 +503,17 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
         // PC catalog observations in tools/buy_mode_view.cpp: original frames, two rows, no price labels.
         const auto* publicArt = GetPublicCatalogArt(UICatalog::Get().Type);
         auto drawCategory = [&](const Rect& rect, const std::string& art, const std::string& id,
-                                std::string label, bool selected = false, bool disabled = false) {
-            UIGraphics::Get().DrawButtonFit(c, "cpanel/Catalog/" + art, L->ArtState(rect, id, selected, disabled), rect);
-            if (!disabled) L->Hit(rect, id);
+                                std::string label, bool selected = false, bool disabled = false,
+                                bool textFallback = false) {
+            const auto state = L->ArtState(rect, id, selected, disabled);
+            if (!UIGraphics::Get().DrawButtonFit(c, "cpanel/Catalog/" + art, state, rect) && textFallback) {
+                const auto background = !disabled && state != ButtonState::Normal
+                    ? theme::ButtonHi : theme::ButtonBg;
+                c.FillRoundRect(rect, 4, background);
+                DrawTextCentered(c, FontId::Small, rect, Ellipsize(FontId::Small, label, rect.W - 5),
+                    disabled ? theme::TextDim : theme::TextBright);
+            }
+            L->Hit(rect, id); // An empty filter can still dismiss a held object.
 #ifndef __3DS__
             label=original::LegacyToUTF8(label);
 #endif
@@ -527,30 +541,31 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
             }
         } else if (DesktopCatalogControls && Category >= 0) {
             auto& text = GameText::Get();
-            const auto drawFilter = [&](int index, const std::string& id, const std::string& label,
-                                        bool selected, bool enabled) {
-                const Rect rect(a.X + 5 + (index % 3) * 62, a.Y + 4 + (index / 3) * 30, 59, 25);
-                const auto background = selected ? theme::ButtonHi :
-                    enabled && L->DesktopButtonHovered(rect) ? theme::ButtonHi : theme::ButtonBg;
-                c.FillRoundRect(rect, 4, background);
-                DrawTextCentered(c, FontId::Small, rect, Ellipsize(FontId::Small, label, rect.W - 5),
-                    enabled ? theme::TextBright : theme::TextDim);
-                L->Hit(rect, id);
-#ifndef __3DS__
-                L->OfferDesktopHover(original::LegacyToUTF8(label), id,
-                    "buy-residential-filter:" + std::to_string(RoomCategories) + ":" + std::to_string(Category),
-                    uint64_t(Subsort + 1), rect);
-#endif
-            };
-            drawFilter(0, "catalog_back", text.UI(210, 0, "Back"), false, true);
+            constexpr const char* roomBack[] = {"BackRLiving.bmp", "BackRDining.bmp", "BackRBedroom.bmp", "BackRStudy.bmp",
+                "BackRKitchen.bmp", "BackRBathroom.bmp", "BackROutside.bmp", "BackRMisc.bmp"};
+            constexpr const char* functionBack[] = {"BackFSeating.bmp", "BackFSurfaces.bmp", "BackFDecorative.bmp", "BackFElectronics.bmp",
+                "BackFAppliances.bmp", "BackFPlumbing.bmp", "BackFLighting.bmp", "BackFMisc.bmp"};
+            constexpr const char* moreArt[] = {"Miscellaneous/BuySubSortPets.bmp", "Miscellaneous/BuySubSortMagic.bmp",
+                "BuySubSortOther.bmp", "BuySubSortAll.bmp"};
+            constexpr const char* moreLabel[] = {"Pets", "Magic", "Other", "All"};
+            drawCategory(Rect(a.X + 1, a.Y + 36, 33, 26),
+                std::string("BackButtons/") + (RoomCategories ? roomBack : functionBack)[Category],
+                "catalog_back", text.UI(210, 0, "Back"), false, false, true);
             for (int i = 0; i < 8; ++i) {
                 const bool enabled = (_ResidentialSubfilters & (1u << i)) != 0;
                 if (!RoomCategories && (i == 4 || i == 5) && Category != 7) continue;
-                const char* expansionLabel[] = {"Pets", "Magic", "Other", "All"};
                 const auto label = RoomCategories ? text.UI(150, 8 + i, FunctionNames[i]) :
                     i < 4 ? text.UI(200 + Category, i, FunctionNames[Category]) :
-                    text.UI(210, i < 6 ? i - 1 : i - 5, expansionLabel[i - 4]);
-                drawFilter(1 + i, "sub" + std::to_string(i), label, Subsort == i, enabled);
+                    text.UI(210, i < 6 ? i - 1 : i - 5, moreLabel[i - 4]);
+                std::string art = "SubSortIcons/";
+                if (RoomCategories)
+                    art += std::string("RoomSubsort/BuySubSortRoom") + (i == 7 ? "Misc" : FunctionNames[i]) + ".bmp";
+                else if (i < 4)
+                    art += std::string(SubsortFolder[Category]) + "/" + SubsortFile[i];
+                else
+                    art += moreArt[i - 4];
+                const Rect rect(a.X + 38 + (i % 4) * 36, a.Y + 7 + (i / 4) * 42, 34, 36);
+                drawCategory(rect, art, "sub" + std::to_string(i), label, Subsort == i, !enabled, true);
             }
         } else {
             constexpr int portableOrder[] = {0, 1, 4, 3, 5, 2, 7, 6};
@@ -686,6 +701,11 @@ bool UIBuyMode::SelectItem(const UICatalogElement* item, int index, bool describ
     auto group = vm->Context->CreateObjectInstance(item->GUID, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true, true);
     if (group == nullptr || group->Objects.empty()) { if (L->Log) *L->Log += "buy: could not create object\n"; return false; }
     L->Holder->SetSelected(group, (int)item->Price, item->GUID);
+    if (L->Desktop && L->Holder->Holding && vm->TS1 && vm->GetGlobalValue(26) == 0) {
+        const auto* object = group->BaseObject();
+        const auto* definition = object->MasterDefinition ? object->MasterDefinition : object->Object->OBJ;
+        L->Holder->Holding->CatalogAutoRepeat = definition->TS1CatalogAutoRepeat();
+    }
     Selection = index;
     DesktopQueryVisible = L->Desktop && describe;
     DesktopQueryUnaffordable=false;DesktopQueryItem=item;
@@ -706,6 +726,7 @@ bool UIBuyMode::Tap(const std::string& id) {
     const bool residentialDesktop = DesktopCatalogControls && L->Desktop && !publicDesktop;
     const bool downtownDesktop = DesktopCatalogControls && L->Desktop && catalogType == CatalogType::Downtown;
     const bool repeatedPointerClick = id == "active_buy_pointer";
+    if (DesktopCatalogControls && L->Desktop && repeatedPointerClick) ResetDesktopPages();
     if (publicDesktop && repeatedPointerClick) {
         if (downtownDesktop && Category >= 0) {
             Category = -1;
@@ -727,7 +748,6 @@ bool UIBuyMode::Tap(const std::string& id) {
             RoomCategories = room;
             Category = -1;
             Subsort = -1;
-            _ResidentialPages.fill(0);
             Refresh(residentialDesktop && repeatedPointerClick);
         }
         return true;
@@ -736,7 +756,6 @@ bool UIBuyMode::Tap(const std::string& id) {
         if (Category >= 0) {
             Category = -1;
             Subsort = -1;
-            _ResidentialPages.fill(0);
             Refresh(residentialDesktop && !RoomCategories);
         }
         return true;
@@ -746,7 +765,6 @@ bool UIBuyMode::Tap(const std::string& id) {
         if (category < 0 || category >= (publicDesktop ? 5 : 8)) return false;
         Category = category;
         Subsort = -1;
-        _ResidentialPages.fill(0);
         Refresh(residentialDesktop && RoomCategories);
         return true;
     }
@@ -754,10 +772,15 @@ bool UIBuyMode::Tap(const std::string& id) {
         const int function = atoi(id.c_str() + 3);
         if ((!residentialDesktop && !publicDesktop) || (publicDesktop && function >= 0 && function < 8 &&
             (_PublicFunctions & UICatalog::FunctionBits[function]))) {
-            Subsort = function; Refresh();
-        } else if (residentialDesktop && function >= 0 && function < 8 && Subsort != function) {
-            if (_ResidentialSubfilters & (1u << function)) {
-                if (Category >= 0 && Subsort >= 0) _ResidentialPages[Subsort] = Page;
+            if (publicDesktop && DesktopCatalogControls) {
+                if (Subsort == function) return true;
+                if (Category >= 0 && Subsort >= 0) _DesktopPages[Category][Subsort] = Page;
+            }
+            Subsort = function;
+            Refresh();
+        } else if ((residentialDesktop || publicDesktop) && function >= 0 && function < 8 && Subsort != function) {
+            if (residentialDesktop && (_ResidentialSubfilters & (1u << function))) {
+                if (Category >= 0 && Subsort >= 0) _DesktopPages[Category][Subsort] = Page;
                 Subsort = function;
                 Refresh();
             } else {
@@ -771,8 +794,9 @@ bool UIBuyMode::Tap(const std::string& id) {
     if (id == "prev" || id == "next") {
         const int target = Page + (id == "prev" ? -1 : 1);
         if (target >= 0 && target < _Pages) {
-            if (residentialDesktop && Category >= 0 && Subsort >= 0)
-                _ResidentialPages[Subsort] = Page;
+            // The original commits the outgoing page before advancing the arrow.
+            if (DesktopCatalogControls && L->Desktop && Category >= 0 && Subsort >= 0)
+                _DesktopPages[Category][Subsort] = Page;
             Page = target;
             DesktopQueryVisible = false;
         }

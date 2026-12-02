@@ -41,7 +41,14 @@ inline odh_host::TextOverlayResult PaintDialog(Canvas& canvas, const odh::Dialog
     auto page=odh_host::draw_vm_dialog_tile(tile,state,language,first_line,appearance,layout,canvas.Height<240);
     for(int row=0;row<layout.height;++row){
         const auto offset=std::size_t(layout.y+row)*canvas.Width+layout.x;
-        detail::Export(tile.pixels.data()+std::size_t(row)*tile.width,canvas.Px.data()+offset,tile.width);
+        const auto* src=tile.pixels.data()+std::size_t(row)*tile.width;
+        auto* dst=canvas.Px.data()+offset;
+        if (appearance.tutorial_card || appearance.tutorial_hint) {
+            // The original composites the complete tutorial card at about 80%
+            // opacity, including the illustration and the text.
+            for (std::uint32_t x=0;x<tile.width;++x)
+                Canvas::BlendPx(dst[x],RGBA(src[x][0],src[x][1],src[x][2],204));
+        } else detail::Export(src,dst,tile.width);
     }
     return page;
 }

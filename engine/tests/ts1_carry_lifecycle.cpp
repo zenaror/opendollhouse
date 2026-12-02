@@ -168,11 +168,40 @@ void LegacyGuards() {
     f.Actor->CarryAnimationState=f.Sentinel;f.Actor->Thread.reset();f.Update();
     check(f.Actor->CarryAnimationState==f.Sentinel,"no-thread preview does not run original carry selection");
 }
+
+void RestoredCarryAtRouteStart() {
+    Fixture fixture;
+    auto& actor = *fixture.Actor;
+    actor.TS1AnimationController.OriginalLifecycle = false;
+    actor.TS1AnimationController.OriginalLocomotion = false;
+    actor.Animations.clear();
+    actor.TS1BackgroundAnimationState.reset();
+    actor.StartTS1Animation(fixture.Sentinel);
+    fixture.Sentinel->TS1CompositionPriority = 10;
+    fixture.Sentinel->TS1Phase = .4f;
+
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    check(!actor.UsesTS1OriginalLocomotion(), "ordinary saved carry cannot be classified as a custom loop");
+    fixture.Sentinel->Loop = true;
+    fixture.Sentinel->EventQueue.push_back(17);
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    check(!actor.UsesTS1OriginalLocomotion(), "pending carry callback keeps the classic adapter");
+    fixture.Sentinel->EventQueue.clear();
+    actor.AdoptTS1AnimationControllerWhenIdle();
+    check(!actor.UsesTS1OriginalLocomotion(), "carry does not change default admission outside a fresh route");
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    fixture.Update();
+    check(actor.UsesTS1OriginalLocomotion() && actor.TS1AnimationController.CarryKind == 6,
+        "fresh route uses the original locomotion controller with a restored custom carry loop");
+    check(actor.CarryAnimationState == fixture.Sentinel && fixture.Sentinel->TS1Phase == .4f,
+        "adoption retains the exact carry pose and its playback phase");
+}
 }
 int main() {
     try {
         const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
         VM::UseWorld(false);DefaultSelection();CustomAndSuppressed();BoundsAndMissingClip();LegacyGuards();
+        RestoredCarryAtRouteStart();
         std::printf("PASS %d TS1 carry lifecycle controls\n",checks);return 0;
     } catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}
 }

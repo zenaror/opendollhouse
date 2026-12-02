@@ -5,8 +5,16 @@ Notable changes for players and contributors, following
 
 ## Unreleased
 
+### Added
+
+- Desktop Play Options can export an offline HTML report when saving an
+  occupied home. The report includes household members and lot pictures
+  and is saved under `Web Pages` in the active neighborhood.
+
 ### Changed
 
+- The neighborhood music follows the selected game language. US English
+  uses the US playlist and other languages use the international playlist.
 - Quitting from a saved home asks for confirmation. Playing or making further
   changes brings back the prompt to save before quitting.
 - Magic Town can import households from `.MTF` archives, including their
@@ -49,6 +57,8 @@ Notable changes for players and contributors, following
 - Sims recalculate their approach after getting out of a chair, avoiding an
   extra turn before they start walking.
 - Sims keep walking through doorways after loading an original save.
+- Sims can retry a blocked doorway without an extra pause for each failed approach.
+- Sims can wait for a busy cooking appliance before heating a meal.
 - Sims finish their shift when the carpool drives away, including affected saves
   made while a Sim was still at work.
 - Newspaper job offers show the icon for the advertised career.
@@ -152,8 +162,8 @@ Notable changes for players and contributors, following
   operations, including small gains near the decision threshold. Checks that
   change an action's effects remain supported; other differences in autonomous
   behavior remain under review.
-- Entering a residential house from the map fades out the map music instead
-  of restarting the opening music. The fade timing is still being compared.
+- Entering a residential house uses the game's gradual neighborhood fade.
+  The fade continues after the lot appears and ends without starting a new score.
 - Autonomous choices use the original lottery among the best eligible actions,
   with the group size affected by Logic. The selected game data supplies the
   tuning values. Other differences in autonomous behavior remain under review.
@@ -163,6 +173,25 @@ Notable changes for players and contributors, following
   starts, helping identify unexpected songs during screen and mode changes.
 
 ### Fixed
+
+- The Novato tutorial shows the phone and Career button illustrations in
+  their lessons. Tutorial confirmations leave the scene visible behind them.
+
+- Desktop tutorial hints show the portrait of the Sim named in the lesson.
+  Use the minimize control to fold a hint and the question mark to reopen it.
+  Hints that guide an action stay open without an OK button.
+
+- Desktop Play Options remain usable while a tutorial hint is open,
+  including the Reset Tutorial button.
+
+- The desktop Build catalog shows details for unaffordable items. With enough
+  funds, selecting an object makes its placement preview available. Brushes stay
+  available for edits that cost nothing or return money.
+- The Pool and Water tools display their full illustrations in the desktop
+  Build catalog.
+
+- Sims and pets resume walking after a turn when they are already slowing
+  to stop, keeping their position consistent for nearby Sims.
 
 - In an occupied home, you can place another copy of a catalog item after
   buying it.

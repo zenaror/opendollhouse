@@ -503,12 +503,13 @@ bool TS1NeighborhoodProvider::HasSavedHomeReturn(int16_t familyNumber) {
     if (entry == GameState.SavedVisits.end() || !family || family->ClassicVisitHouse()) return false;
     const auto& visit = entry->second;
     const bool downtown = VMTS1Travel::IsDowntownLot(visit.House);
-    // A completed Old Town trip still counts after the former destination is rezoned.
-    const bool oldTown = visit.House >= 50 && visit.House <= 80;
+    // Old Town includes lots converted from residential addresses. Use the
+    // verified departure below even if the former destination was rezoned.
+    const bool oldTown = (visit.House >= 1 && visit.House <= 20) || (visit.House >= 50 && visit.House <= 80);
     const bool studioTown = VMTS1Travel::IsStudioTownLot(visit.House);
     const bool magicTown = VMTS1Travel::IsMagicTownVisitLot(visit.House);
-    if (visit.Home != family->HouseNumber || visit.Home <= 0 || !HasPrivateNeighbourhood() ||
-        (!downtown && !oldTown && !studioTown && !magicTown)) return false;
+    if (visit.Home != family->HouseNumber || visit.Home <= 0 || visit.Home == visit.House ||
+        !HasPrivateNeighbourhood() || (!downtown && !oldTown && !studioTown && !magicTown)) return false;
     const auto path = visit.SnapshotPath(UserPath, familyNumber);
     if (FSO::Files::SafeFile::HasLeftover(path)) return false;
     try {

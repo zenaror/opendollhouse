@@ -135,6 +135,8 @@ public:
 
     /// Returns a random number between 0 and less than the specified maximum.
     uint64_t NextRandom(uint64_t max);
+    bool UsesDebugSeed() const { return _UsesDebugSeed; }
+    void ReseedTS1RandomFromClock();
 
     FSO::LotView::Components::ObjectComponent* MakeObjectComponent(FSO::Content::GameObject* obj);
     bool IsUserOutOfBounds(const FSO::LotView::Model::LotTilePos& pos);
@@ -192,6 +194,7 @@ public:
     void AddPrimitive(Engine::VMPrimitiveRegistration* primitive) { AddPrimitive(std::unique_ptr<Engine::VMPrimitiveRegistration>(primitive)); }
 
 private:
+    bool _UsesDebugSeed = false;
     Entities::VMMultitileGroup* CreateObjectInstanceImpl(uint32_t guid,
         const FSO::LotView::Model::LotTilePos& pos, std::optional<FSO::LotView::Model::Direction> direction,
         int16_t mainStackObj, int16_t mainParam, bool ghostImage, bool ts1, int16_t facingObjectId);

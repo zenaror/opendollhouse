@@ -65,12 +65,18 @@ int VMRoutingFrame::TS1GaitModelState() {
     // An existing foreground can also prevent switching to the run gait.
     const auto state = avatar.TS1AnimationController.ModelState;
     if (state == 10) return 10;
-    if (state == 9 && WalkTo && WalkTo->empty()) return 9;
+    if (WalkTo && WalkTo->empty()) {
+        if (state == 9) return 9;
+        // A turn can finish inside the stop window. The standing model
+        // enters the walking loop before taking its next terminal step.
+        if (state == 3 && avatar.TS1AnimationController.MotionForegroundTransfer &&
+            avatar.TS1ModelMotion.StopDeadline > 0) return 9;
+    }
     const auto* clip = avatar.CurrentAnimationState();
     return clip && clip->TS1ScriptInterruptible == 0 ? 9 : 10;
 }
 
-bool VMRoutingFrame::InPool() {
+bool VMRoutingFrame::InPool() const {
     return IsPoolForLocomotion(*VM()->Context, Caller->Position());
 }
 
@@ -701,8 +707,15 @@ int VMRoutingFrame::TS1MotionModelState() {
         return avatar->TS1AnimationController.ModelState;
     switch (State) {
         case VMRoutingFrameState::BEGIN_TURN:
-        case VMRoutingFrameState::END_TURN:
-        case VMRoutingFrameState::TURN_ONLY: return 4;
+        case VMRoutingFrameState::END_TURN: return 4;
+        case VMRoutingFrameState::TURN_ONLY:
+            // The rate update precedes the final turn, so an owned
+            // terminal anchor still reports its gait, including after
+            // reconstruction from a classic save.
+            if (TS1OriginalGraphRouting && TS1SharedModelRouting &&
+                avatar->OwnsTS1MotionRequest(this))
+                return TS1GaitModelState();
+            return 4;
         case VMRoutingFrameState::WALKING:
         case VMRoutingFrameState::SHOOED: {
             const int gait = TS1GaitModelState();
@@ -752,7 +765,17 @@ bool VMRoutingFrame::StartTS1RouteMotion(VMAvatar& avatar) {
         path.push_back({int32_t(goal.x + std::sin(heading) * 16), int32_t(goal.y - std::cos(heading) * 16)});
     }
 
-    return avatar.StartTS1MotionRequest(this, Routing::TS1MotionKind::Route, path) != 0;
+    if (!avatar.StartTS1MotionRequest(this, Routing::TS1MotionKind::Route, path)) return false;
+    if (TS1OriginalGraphRouting && State == VMRoutingFrameState::TURN_ONLY && Slot &&
+        Slot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition && !InPool() &&
+        !avatar.GetPersonData(VMPersonDataVariable::IsSwimming)) {
+        // The model starts a fresh route from the published eight-way
+        // heading. A preceding body turn can leave a fractional heading
+        // even when a classic save supplied no movement step history.
+        avatar.Direction(avatar.Direction());
+        avatar.TS1ModelMotion.TargetHeading = avatar.RadianDirection();
+    }
+    return true;
 }
 
 static bool TS1RouteModelAllowsIdle(const VMAvatar& avatar);
@@ -778,11 +801,85 @@ bool VMRoutingFrame::ReplanTS1FromCurrentPosition() {
     return true;
 }
 
+bool VMRoutingFrame::IsTS1UnplacedRouteTarget(LotTilePos position) {
+    return position == LotTilePos::OUT_OF_WORLD || position == LotTilePos(-16, -16, 1);
+}
+
+bool VMRoutingFrame::IsTS1WalkWithLostTarget(const VMThread& thread, bool targetOutside) const {
+    const auto& stack = thread.Stack;
+    if (!targetOutside || stack.size() < 2 || stack.back().get() != this)
+        return false;
+    const auto& owner = *stack[stack.size() - 2];
+    return TS1OriginalGraphRouting && TS1SharedModelRouting && UsesTS1SourceLookahead() && !thread.IsCheck &&
+        State == VMRoutingFrameState::WALKING && !ParentRoute && !PassageWait && !TS1MoveAsideWaiting &&
+        WaitTime == 0 && HeldResult == -1 && WalkTo && CurRoute && !CurRoute->Chair && !RoomRouteInvalid &&
+        !owner.IsRoutingFrame() && owner.Routine && owner.StackObject == Target && owner.Thread == &thread &&
+        owner.InstructionPointer < owner.Routine->Instructions.size() && owner.Routine->Instructions[owner.InstructionPointer].Opcode == 45;
+}
+
+bool VMRoutingFrame::CanRetainTS1WalkAfterTargetLoss() const {
+    auto* avatar = static_cast<VMAvatar*>(Caller);
+    if (!Thread || !avatar ||
+        !IsTS1WalkWithLostTarget(*Thread, Target && IsTS1UnplacedRouteTarget(Target->Position())))
+        return false;
+    const auto& model = avatar->TS1ModelMotion;
+    return !InPool() && avatar->UsesTS1OriginalLocomotion() && avatar->TS1MotionPositionKnown &&
+        avatar->TS1AnimationController.ScriptActive == 0 && model.Status == 1 &&
+        avatar->GetValue(VMStackObjectVariable::RoutePrefference) == 0 &&
+        model.PendingCollisionStatus == -1 && model.PendingFailureCode == -1 &&
+        std::none_of(avatar->Animations.begin(), avatar->Animations.end(),
+            [](const auto& animation) { return animation && animation->TS1ScriptAnimation; });
+}
+
+bool VMRoutingFrame::HasTS1TargetLossStop() const {
+    if (!CanRetainTS1WalkAfterTargetLoss()) return false;
+    const auto& avatar = *static_cast<const VMAvatar*>(Caller);
+    const auto& model = avatar.TS1ModelMotion;
+    return avatar.OwnsTS1MotionRequest(this) && model.StopRequested && model.ModelState == 9;
+}
+
 VMPrimitiveExitCode VMRoutingFrame::Tick() {
-    if (PassageWait) return TickCore();
+    if (IsTS1PassageReplanning()) {
+        const auto* blocker = PassageWait->Blocker;
+        if (!blocker || !PassageWait->PendingOn(blocker->Thread.get())) PassageWait.reset();
+    }
+    if (PassageWait && !PassageWait->Replanning) return TickCore();
     auto avatar = static_cast<VMAvatar*>(Caller);
     if (TS1SharedModelRouting && avatar->OwnsTS1MotionRequest(this)) {
         auto& model = avatar->TS1ModelMotion;
+        // Keep the current geometry without keeping the abandoned action alive.
+        if (CanRetainTS1WalkAfterTargetLoss()) {
+            if (!model.StopRequested) {
+                avatar->StopTS1MotionRequest(model.Token);
+                return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+            }
+            auto tail = std::make_shared<VMRoutingFrame>();
+            tail->Caller = Caller;
+            tail->Thread = Thread;
+            tail->State = State;
+            tail->TS1SourceLocomotion = TS1SourceLocomotion;
+            tail->TS1SourceModelRouting = TS1SourceModelRouting;
+            tail->TS1OriginalGraphRouting = TS1OriginalGraphRouting;
+            tail->TS1SharedModelRouting = TS1SharedModelRouting;
+            tail->WalkTo = std::move(WalkTo);
+            tail->CurRoute = std::move(CurRoute);
+            tail->PreviousPosition = PreviousPosition;
+            tail->CurrentWaypoint = CurrentWaypoint;
+            tail->WalkDirection = WalkDirection;
+            tail->TargetDirection = TargetDirection;
+            tail->MoveTotalFrames = MoveTotalFrames;
+            tail->MoveFrames = MoveFrames;
+            tail->Velocity = Velocity;
+            tail->TurnFrames = TurnFrames;
+            tail->TurnTweak = TurnTweak;
+            avatar->TS1RouteMotionTail = std::move(tail);
+            model.OwnerFrame = -1;
+            model.OwnerCaller = model.OwnerCallee = 0;
+            model.OwnerCodeGUID = model.OwnerRoutine = model.OwnerPC = 0;
+            TS1MotionToken = 0;
+            model.StopRequested = false;
+            return VMPrimitiveExitCode::RETURN_FALSE;
+        }
         if (model.PendingCollisionStatus >= 0) {
             const auto status = model.PendingCollisionStatus;
             auto blocker = VM()->GetObjectById(model.PendingCollisionObject);
@@ -825,12 +922,17 @@ VMPrimitiveExitCode VMRoutingFrame::Tick() {
             || State == VMRoutingFrameState::STAND_FUNC || State == VMRoutingFrameState::FAILED;
         const bool invalidated = RoomRouteInvalid && State != VMRoutingFrameState::BEGIN_TURN
             && State != VMRoutingFrameState::END_TURN;
+        const bool originalLocomotion = avatar->UsesTS1OriginalLocomotion();
+        const bool classicDryWalk = !originalLocomotion && State == VMRoutingFrameState::WALKING
+            && !InPool() && !avatar->GetPersonData(VMPersonDataVariable::IsSwimming);
         const bool sourceMotion = !planner && !invalidated && !Thread->IsCheck && TS1OriginalGraphRouting
-            && UsesTS1SourceLookahead() && avatar->UsesTS1OriginalLocomotion();
+            && UsesTS1SourceLookahead() && (originalLocomotion || classicDryWalk);
         // The interpreter requests an authored route stop only when the
         // current animation allows it, then waits for the model to finish.
         if (sourceMotion && !maximum && (model.StopRequested ||
-            (Thread->TS1ShouldNotifyIdle() && TS1RouteModelAllowsIdle(*avatar)))) {
+            (Thread->TS1ShouldNotifyIdle() && (classicDryWalk
+                ? !avatar->CurrentAnimationState() || model.ForegroundInterruptible != 0
+                : TS1RouteModelAllowsIdle(*avatar))))) {
             const auto token = model.Token;
             if (!avatar->StopTS1MotionRequest(token)) return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
             avatar->DetachTS1MotionRequest(token);
@@ -951,7 +1053,8 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
     // through its normal failure path before Main can reach its authored AllowPush.
     // Ordinary queued work and action/check trees retain their existing scheduling.
     const auto nextAction = Thread->Queue.empty() ? nullptr : Thread->Queue.front();
-    const bool maximumMainHandoff = VM()->TS1 && !Thread->IsCheck && !ActionTree
+    const bool retainedMovement = avatar->TS1RouteMotionTail.get() == this;
+    const bool maximumMainHandoff = !retainedMovement && VM()->TS1 && !Thread->IsCheck && !ActionTree
         && ParentRoute == nullptr && Thread->ActiveQueueBlock == -1
         && nextAction != nullptr && !nextAction->Cancelled && nextAction->Callee != nullptr
         && !nextAction->Callee->Dead && nextAction->Mode == VMQueueMode::Normal
@@ -965,20 +1068,28 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
     const bool sourceInitialPortal = State == VMRoutingFrameState::INITIAL &&
         VM()->TS1 && TS1OriginalGraphRouting && Slot && Target && !Rooms.empty() &&
         !Thread->IsCheck && avatar->UsesTS1OriginalLocomotion() && avatar->GetFlag(VMEntityFlags::CanWalk);
-    if (sourceInitialPortal && !maximumMainHandoff && Thread->TS1ShouldNotifyIdle() && TS1RouteModelAllowsIdle(*avatar)) {
+    // Authored same-room slots check idle notification before probing destinations.
+    const bool sourceInitialSlot = State == VMRoutingFrameState::INITIAL &&
+        VM()->TS1 && TS1OriginalGraphRouting && Slot && Target && !OwnedSlot &&
+        !Thread->IsCheck && avatar->GetFlag(VMEntityFlags::CanWalk) &&
+        ((avatar->GetPersonData(VMPersonDataVariable::IsGhost) & 1) ||
+            avatar->GetValue(VMStackObjectVariable::Room) ==
+                Target->GetValue(VMStackObjectVariable::Room));
+    if ((sourceInitialPortal || sourceInitialSlot) && !maximumMainHandoff &&
+        Thread->TS1ShouldNotifyIdle() && TS1RouteModelAllowsIdle(*avatar)) {
         TS1ImmediateFailure = true;
         HardFail(VMRouteFailCode::Interrupted, nullptr);
         return VMPrimitiveExitCode::CONTINUE;
     }
     if (State != VMRoutingFrameState::FAILED
-        && (maximumMainHandoff || (!sourceModelUpdating && !sourceInitialPortal &&
+        && (maximumMainHandoff || (!retainedMovement && !sourceModelUpdating && !sourceInitialPortal &&
             avatar->GetFlag(VMEntityFlags::InteractionCanceled)))
         && avatar->GetPersonData(VMPersonDataVariable::NonInterruptable) == 0) {
         HardFail(VMRouteFailCode::Interrupted, nullptr);
         return VMPrimitiveExitCode::CONTINUE;
     }
 
-    if (PassageWait) return TickTS1PassageWait();
+    if (PassageWait && !PassageWait->Replanning) return TickTS1PassageWait();
     if (WaitTime > 0) {
         if (Velocity > 0) Velocity--;
 
@@ -1183,7 +1294,10 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                 }
                 if (CurRoute && CurRoute->Chair == currentChair) {
                     avatar->SetPersonData(VMPersonDataVariable::RouteEntryFlags, int16_t(CurRoute->RouteEntryFlags));
-                    return CompleteRoute();
+                    const auto result = CompleteRoute();
+                    // DVD 45b34f enters and retires arrival state 8 in this visit.
+                    TS1CompletedInCurrentChair = result == VMPrimitiveExitCode::RETURN_TRUE;
+                    return result;
                 }
                 State = VMRoutingFrameState::STAND_FUNC;
                 if (!PushEntryPoint(27, currentChair, chairExit))
@@ -1305,6 +1419,37 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                     State = VMRoutingFrameState::WALKING;
                     WalkDirection = TargetDirection;
                     avatar->RadianDirection((float)TargetDirection);
+                    // After the initial portal turn, a classic controller
+                    // can hand off to the original gait selector if its
+                    // remaining animation channels are already passive.
+                    const auto& motion = avatar->TS1ModelMotion;
+                    const bool atPathStart = motion.PathCursor == 0 && !motion.Path.empty()
+                        && avatar->TS1MotionX == motion.Path.front().X
+                        && avatar->TS1MotionY == motion.Path.front().Y;
+                    const auto* clip = avatar->CurrentAnimationState();
+                    if (atPathStart && clip && avatar->Animations.size() == 1 && clip->TS1Clock
+                        && !clip->Loop && !clip->TS1ScriptAnimation
+                        && !Thread->IsCheck && !avatar->TS1ExternalAnimationClock
+                        && TS1OriginalGraphRouting && TS1SharedModelRouting && UsesTS1SourceTurning()
+                        && !avatar->TS1AnimationController.OriginalLifecycle
+                        && !avatar->TS1AnimationController.MotionTransitionKnown
+                        && !InPool() && !avatar->GetPersonData(VMPersonDataVariable::IsSwimming)
+                        && avatar->GetPersonData(VMPersonDataVariable::Posture) == 0 && !avatar->Container
+                        && avatar->OwnsTS1MotionRequest(this) && motion.ModelUpdating
+                        && ParentRoute && ParentRoute->State == VMRoutingFrameState::ROOM_PORTAL
+                        && Target && ParentRoute->CurrentPortal.ObjectID == Target->ObjectID
+                        && Slot && Slot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition
+                        && Thread->TS1RouteDefaultsKnown && Thread->TS1RouteDefaultsCount == 0) {
+                        auto previous = std::move(avatar->Animations);
+                        avatar->Animations.clear();
+                        avatar->AdoptTS1AnimationControllerWhenIdle(true);
+                        if (avatar->UsesTS1OriginalLocomotion()) {
+                            avatar->ClearTS1MotionAnimation();
+                            avatar->TS1AnimationController.MotionForegroundTransfer = 1;
+                            return VMPrimitiveExitCode::CONTINUE;
+                        }
+                        avatar->Animations = std::move(previous);
+                    }
                     StartWalkAnimation();
                     return VMPrimitiveExitCode::CONTINUE;
                 } else {
@@ -1423,16 +1568,21 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                 const bool original = TS1SharedModelRouting && avatar->UsesTS1OriginalLocomotion();
                 auto animation = avatar->CurrentAnimationState();
                 auto& locomotionNames = InPool() ? avatar->SwimAnimations : avatar->WalkAnimations;
-                const auto& locomotionName = locomotionNames[TS1GaitModelState() == 10 ? 21 : 20];
+                const size_t gaitCode = TS1GaitModelState() == 10 ? 21 : 20;
+                const auto& locomotionName = locomotionNames[gaitCode];
                 auto locomotion = original || !animation || (sourceWalkStop && animation->Anim->Name != locomotionName)
                     ? FSO::Content::Content::Get()->AvatarAnimations->Get(locomotionName + ".anim")
                     : animation->Anim;
                 if (!locomotion) throw std::runtime_error("Missing TS1 locomotion resource");
                 auto aim = Point(CurrentWaypoint.x, CurrentWaypoint.y);
                 if (UsesTS1SourceLookahead()) {
-                    // Source model initializer 00588351 / virtual120=00588f0b
-                    // derives this radius from the chosen walk/run Distance.
-                    const float radius = locomotion->Distance * 0.5f * (16.0f / 3.0f);
+                    // DVD 58e6cf chooses the search radius from WalkStyle,
+                    // even when the foreground still uses the walking gait.
+                    const size_t lookaheadCode = original && Caller->GetValue(VMStackObjectVariable::WalkStyle) != 0
+                        ? 21 : original ? 20 : gaitCode;
+                    const auto* lookahead = lookaheadCode == gaitCode ? locomotion
+                        : FSO::Content::Content::Get()->AvatarAnimations->Get(locomotionNames[lookaheadCode] + ".anim");
+                    const float radius = (lookahead ? lookahead : locomotion)->Distance * 0.5f * (16.0f / 3.0f);
                     const bool stillApproaching = !WalkTo->empty();
                     aim = TS1Lookahead(motionX, motionY, radius);
                     // The look-ahead can reach the last segment during this
@@ -1848,11 +1998,11 @@ bool VMRoutingFrame::BeginTS1PassageWait(VMAvatar& blocker, VMEntity& destinatio
     for (const auto& action : queue) {
         if (!action || action->Cancelled || action->Callee != &destination ||
             action->InteractionNumber != SHOO_INTERACTION) continue;
-        if (!PushTS1PassageAction(TS1PassageAskAnimation, &blocker)) {
-            if (State != VMRoutingFrameState::WALKING) blocker.Thread->CancelAction(action->UID);
-            return false;
-        }
         PassageWait = TS1PassageWait{&blocker, &destination, VM()->Context->Clock->Ticks, action->UID, Caller->Position()};
+        // The accepted request survives a missing ask animation; DVD
+        // 45b676/45b68a replan immediately if that animation cannot start.
+        if (!PushTS1PassageAction(TS1PassageAskAnimation, &blocker))
+            ReplanAfterTS1PassageWait(true);
         return true;
     }
     return false;
@@ -1861,18 +2011,26 @@ bool VMRoutingFrame::BeginTS1PassageWait(VMAvatar& blocker, VMEntity& destinatio
 void VMRoutingFrame::FinishTS1PassageRequest(VMEntity* blocker, VMEntity* destination, uint16_t actionUID, bool success) {
     if (PassageWait && PassageWait->Blocker == blocker && PassageWait->Destination == destination &&
         PassageWait->ActionUID == actionUID) {
-        *PassageWait = {};
+        if (PassageWait->Replanning) PassageWait.reset();
+        else *PassageWait = {};
         if (success) Retries = MAX_RETRIES;
     }
 }
 
+bool VMRoutingFrame::ReferencesTS1Object(const VMEntity& object) const {
+    return Target == &object ||
+        (PassageWait && (PassageWait->Blocker == &object || PassageWait->Destination == &object));
+}
+
 void VMRoutingFrame::ForgetTS1PassageObject(VMEntity* object) {
-    if (PassageWait && (PassageWait->Blocker == object || PassageWait->Destination == object))
-        *PassageWait = {};
+    if (PassageWait && (PassageWait->Blocker == object || PassageWait->Destination == object)) {
+        if (PassageWait->Replanning) PassageWait.reset();
+        else *PassageWait = {};
+    }
 }
 
 bool VMRoutingFrame::TS1PassageWait::PendingOn(const VMThread* thread) const {
-    if (!thread) return false;
+    if (!thread || !Blocker || Blocker->Dead || !Destination || Destination->Dead) return false;
     return std::any_of(thread->Queue.begin(), thread->Queue.end(), [&](const auto& action) {
         return action && !action->Cancelled && action->UID == ActionUID &&
             action->Callee == Destination && action->InteractionNumber == SHOO_INTERACTION &&
@@ -1893,46 +2051,44 @@ void VMRoutingFrame::CancelTS1PassageRequest() {
 
 VMPrimitiveExitCode VMRoutingFrame::TickTS1PassageWait() {
     const auto request = *PassageWait;
-    if (request.Blocker && !request.Blocker->Dead && request.Blocker->Thread &&
-        request.Destination && !request.Destination->Dead) {
-        if (request.PendingOn(request.Blocker->Thread.get())) {
-            if (VM()->Context->Clock->Ticks - request.Started < 100) {
-                if (Thread->TS1ShouldNotifyIdle()) {
-                    // The wait tree would return immediately on notification.
-                    // Let the clip advance until the pending action can interrupt.
-                    if (!TS1RouteModelAllowsIdle(static_cast<const VMAvatar&>(*Caller)))
-                        return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
-                    HardFail(VMRouteFailCode::Interrupted, nullptr);
-                    return VMPrimitiveExitCode::CONTINUE;
-                }
-                if (PushTS1PassageAction("route waiting animation", Caller)) return VMPrimitiveExitCode::CONTINUE;
-
-                const auto pos = Caller->Position();
-                const int64_t dx = int64_t(pos.x) - request.Position.x;
-                const int64_t dy = int64_t(pos.y) - request.Position.y;
-                if (pos.Level == request.Position.Level && dx*dx + dy*dy <= 64) {
-                    CancelTS1PassageRequest();
-                    SoftFail(VMRouteFailCode::NoPath, request.Blocker);
-                    return VMPrimitiveExitCode::CONTINUE;
-                }
+    const bool pending = request.Blocker && request.PendingOn(request.Blocker->Thread.get());
+    if (pending) {
+        if (VM()->Context->Clock->Ticks - request.Started < 100) {
+            if (Thread->TS1ShouldNotifyIdle()) {
+                // The wait tree would return immediately on notification.
+                // Let the clip advance until the pending action can interrupt.
+                if (!TS1RouteModelAllowsIdle(static_cast<const VMAvatar&>(*Caller)))
+                    return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+                HardFail(VMRouteFailCode::Interrupted, nullptr);
+                return VMPrimitiveExitCode::CONTINUE;
             }
-            // On timeout the DVD returns through route state 6 to planning,
-            // even if the requester stayed still. Keep the remaining retries.
-            CancelTS1PassageRequest();
+            if (PushTS1PassageAction("route waiting animation", Caller)) return VMPrimitiveExitCode::CONTINUE;
         }
     }
-    PassageWait.reset();
+    ReplanAfterTS1PassageWait(pending);
+    return VMPrimitiveExitCode::CONTINUE;
+}
+
+void VMRoutingFrame::ReplanAfterTS1PassageWait(bool pending) {
+    // Completion or route exit still owns the outstanding request.
+    if (pending) PassageWait->Replanning = true;
+    else PassageWait.reset();
     // The path selected before the request may no longer lead around the Sim.
     // Rebuild destinations from the original slot and the current scene.
     Choices.reset();
     CurRoute.reset();
     RoomRouteInvalid = true;
     State = VMRoutingFrameState::INITIAL;
-    return VMPrimitiveExitCode::CONTINUE;
 }
 
 bool VMRoutingFrame::CanShooAvatar(VMAvatar* avatar) {
     if (VM()->TS1 && (Thread->IsCheck || !avatar->Thread)) return false;
+    const auto hasOutstandingPassage = [](const VMRoutingFrame* route) {
+        if (!route || !route->PassageWait || !route->PassageWait->Blocker) return false;
+        const auto& passage = *route->PassageWait;
+        return !passage.Replanning || passage.PendingOn(passage.Blocker->Thread.get());
+    };
+    if (hasOutstandingPassage(this)) return false;
     VMRoutingFrame* topRoute = nullptr;
     //look for top frame
     if (avatar->Thread != nullptr) {
@@ -1945,7 +2101,7 @@ bool VMRoutingFrame::CanShooAvatar(VMAvatar* avatar) {
         }
     }
 
-    if (topRoute && topRoute->PassageWait && topRoute->PassageWait->Blocker) return false;
+    if (hasOutstandingPassage(topRoute)) return false;
 
     //check both the top route frame its parent for ones postponed by shooing,
     //as the top frame will most likely be walking as part of the shoo, and the postponed frame will be the parent.
@@ -2022,7 +2178,11 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
             // then use the same start and turn transitions as a new action.
             const bool relativeRoute = actionRoute && IsOutermostRoute()
                 && Slot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition;
-            if (avatar->IsPet() || idleRoute || carryingRoute || relativeRoute) {
+            // An ordinary authored slot action can also begin after all of
+            // the imported animation channels have drained.
+            const bool authoredSlot = actionRoute && IsOutermostRoute() && !OwnedSlot
+                && Slot->RoutingPolicy == SLOTRoutingPolicy::Authored;
+            if (avatar->IsPet() || idleRoute || carryingRoute || relativeRoute || authoredSlot) {
                 avatar->AdoptTS1AnimationControllerWhenIdle(true);
             }
         }
@@ -2039,6 +2199,7 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
             WalkDirection = avatar->RadianDirection();
             directionDiff = DirectionUtils::Difference(WalkDirection, TargetDirection);
         }
+        bool terminalApproach = WalkTo && WalkTo->empty();
         if (sourceStart && WalkTo && !WalkTo->empty()
             && PreviousPosition != LotTilePos::OUT_OF_WORLD && CurrentWaypoint != LotTilePos::OUT_OF_WORLD) {
             // The initial turn uses the same rounded segment sample as the
@@ -2062,6 +2223,7 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
                         for (auto next = WalkTo->begin(); next != WalkTo->end() && !sample.Found; ++next) {
                             const auto& end = *next;
                             if (std::next(next) == WalkTo->end()) {
+                                terminalApproach = true;
                                 sample = {true, CurRoute->Position.x, CurRoute->Position.y};
                                 break;
                             }
@@ -2094,21 +2256,32 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
             !avatar->GetPersonData(VMPersonDataVariable::IsSwimming) &&
             Caller->GetValue(VMStackObjectVariable::RoutePrefference) == 0;
         if (hardStart && (difference >= threshold || difference <= -threshold)) {
-            // A direct final segment can open its stop window before steering.
-            // A finished foreground still contributes its phase and duration.
-            // Read it before Turn replaces it with the steering animation.
+            // If lookahead reaches the final segment, evaluate the stop
+            // window before the turn replaces the preceding gait.
             const auto* foreground = avatar->CurrentAnimationState();
             const bool ended = foreground && foreground->EndReached && !foreground->Loop && foreground->Anim;
-            if (sourceStart && dryStopRoute && Slot && Target && CurRoute && WalkTo && WalkTo->empty() &&
-                (!foreground || ended) && avatar->TS1ModelMotion.Kind == Routing::TS1MotionKind::None) {
+            const auto motionCode = avatar->TS1AnimationController.MotionCode;
+            const bool interruptibleGait = foreground && foreground->Anim && !foreground->TS1ScriptAnimation &&
+                foreground->TS1ScriptInterruptible != 0 && (motionCode == 20 || motionCode == 21);
+            if (sourceStart && dryStopRoute && Slot && Target && CurRoute && terminalApproach &&
+                (!foreground || ended || interruptibleGait) && avatar->TS1ModelMotion.Kind == Routing::TS1MotionKind::None) {
                 if (StartTS1RouteMotion(*avatar)) {
                     const float dx = CurRoute->Position.x - avatar->TS1MotionX;
                     const float dy = CurRoute->Position.y - avatar->TS1MotionY;
-                    Routing::TS1StepStopWindow(avatar->TS1ModelMotion, std::sqrt(dx * dx + dy * dy),
+                    if (interruptibleGait)
+                        avatar->TS1ModelMotion.ForegroundInterruptible = foreground->TS1ScriptInterruptible;
+                    const auto stop = Routing::TS1StepStopWindow(avatar->TS1ModelMotion, std::sqrt(dx * dx + dy * dy),
                         foreground ? foreground->TS1Phase : 0.f, foreground != nullptr, ended,
                         foreground ? foreground->Speed : 0.f, foreground ? foreground->Anim->Duration : 0.f,
                         avatar->TS1MotionRate, WalkStyle(), false, avatar->TS1AnimationTimestamp(),
                         foreground ? foreground->Weight : 1.f);
+                    if (stop == Routing::TS1StopWindowStep::Created && !WalkTo->empty()) {
+                        // The request already owns the complete path. Advance
+                        // its cursor without changing the prepared heading.
+                        const auto heading = TargetDirection;
+                        while (AdvanceWaypoint()) {}
+                        TargetDirection = heading;
+                    }
                 } else if (State == VMRoutingFrameState::FAILED) {
                     return;
                 }
@@ -2182,7 +2355,12 @@ bool VMRoutingFrame::EndWalk() { //returns true if we should exit immediately.
         && avatar->TS1AnimationController.MotionStepKnown
         && Caller->GetValue(VMStackObjectVariable::RoutePrefference) != 0) return true;
 
-    auto directionDiff = DirectionUtils::Difference(Caller->RadianDirection(), TargetDirection);
+    // The final turn subtracts the DVD model's headings in eighth-turn units.
+    // Subtracting radians first can move an exact boundary past the cutoff.
+    constexpr double eighthTurn = M_PI / 4.0;
+    const auto directionDiff = UsesTS1SourceTurning()
+        ? (Routing::TS1ModelHeadingUnits(TargetDirection) - Routing::TS1ModelHeadingUnits(WalkDirection)) * eighthTurn
+        : DirectionUtils::Difference(WalkDirection, TargetDirection);
     if (!CurRoute->FaceAnywhere && CanPortalTurn() && Turn(directionDiff)) {
         State = VMRoutingFrameState::END_TURN;
     } else {

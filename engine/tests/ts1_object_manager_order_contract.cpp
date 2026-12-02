@@ -7,6 +7,8 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/primitives/VMSetToNext.h"
 #include "simantics/entities/VMGameObject.h"
+#include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/utils/VMTS1ObjectGroups.h"
 #include "simantics/model/VMStackObjectVariable.h"
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include <algorithm>
@@ -176,6 +178,75 @@ void CategorySearch() {
     setCursor(20);
     advance(15,VMPrimitiveExitCode::GOTO_TRUE);
 }
+void GroupSuccessors() {
+    using namespace Engine;
+    using FSO::LotView::Model::LotTilePos;
+    using Entities::VMMultitileGroup;
+
+    Fixture f;
+    f.Machine.TS1 = true;
+    f.Definition.MasterID = 1;
+    auto type = Type();
+    auto saved = f.Classic({23, 15, 22, 21, 20});
+    for (const auto id : saved.RecordOrder) {
+        auto* member = f.Birth(id);
+        member->Position(LotTilePos::OUT_OF_WORLD);
+        member->MultitileGroup = f.Machine.OwnGroup(new VMMultitileGroup());
+        member->MultitileGroup->AddObject(member);
+        auto& instance = saved.ObjectData.at(id).Instance;
+        instance = std::make_shared<OBJMInstance>();
+        instance->OBJT = &type;
+        instance->ObjectData.resize(OBJMInstance::ObjectDataCount);
+        instance->HasMultitileData = id != 15;
+        instance->MultitileData.MultitileParentID = id > 20 ? 20 : 0;
+        instance->MultitileData.GroupX = id - 20;
+    }
+    Check(FSO::SimAntics::Utils::VMTS1ObjectGroups::Restore(&f.Machine, saved, {}) == 2,
+          "classic group and singleton were not both restored");
+
+    auto* root = f.Machine.GetObjectById(20);
+    auto* group = root->MultitileGroup;
+    std::vector<int16_t> order;
+    for (size_t i = 0; i < group->Objects.size(); ++i) {
+        const auto id = group->Objects[i]->ObjectID;
+        order.push_back(id);
+        Check(group->Offsets[i].x == (id - 20) * 16 + 8,
+              "restored member lost its offset");
+    }
+    Check(order == std::vector<int16_t>{20, 23, 22, 21},
+          "compressed sibling order did not survive group restoration");
+
+    VMThread thread(&f.Context, root, 16);
+    VMStackFrame frame;
+    frame.Thread = &thread;
+    frame.Caller = frame.Callee = root;
+    frame.Locals = {20};
+    Primitives::VMSetToNext primitive;
+    Primitives::VMSetToNextOperand operand;
+    operand.SearchType(Primitives::VMSetToNextSearchType::PartOfAMultipartTile);
+    operand.TargetOwner = Scopes::VMVariableScope::Local;
+    const auto advance = [&](int16_t expected, VMPrimitiveExitCode result) {
+        Check(primitive.Execute(&frame, &operand) == result && frame.Locals[0] == expected,
+              "multitile search returned a different member or failure cursor");
+    };
+    for (const auto id : {23, 22, 21, 20})
+        advance(id, VMPrimitiveExitCode::GOTO_TRUE);
+    for (const auto id : {0, 15, 99}) {
+        frame.Locals[0] = id;
+        advance(0, VMPrimitiveExitCode::GOTO_FALSE);
+    }
+    group->MultiTile = false;
+    frame.Locals[0] = 23;
+    advance(22, VMPrimitiveExitCode::GOTO_TRUE);
+    group->RemoveObject(root);
+    frame.Locals[0] = 21;
+    advance(23, VMPrimitiveExitCode::GOTO_TRUE);
+    frame.Locals[0] = 20;
+    advance(0, VMPrimitiveExitCode::GOTO_FALSE);
+    f.Definition.MasterID = 0;
+    frame.Locals[0] = 23;
+    advance(0, VMPrimitiveExitCode::GOTO_FALSE);
+}
 void Unknown(){
     Fixture f;f.Birth(20);f.Birth(4);auto saved=f.Classic({20});
     Check(!f.Machine.EstablishTS1ObjectManagerOrderFromClassic(saved)&&!f.Machine.TS1ObjectManagerOrderKnown&&f.Machine.TS1ObjectManagerOrder.empty(),"unknown extra births gained provenance from ID order");
@@ -198,4 +269,4 @@ void RecordOrder(){
     Check(decode(objects,{})&&objects.RecordOrder.empty()&&objects.ObjectData.empty(),"empty snapshot retained stale manager order");
 }
 }
-int main(){try{VM::UseWorld(false);Lifecycle();GeneralSearch();CategorySearch();Unknown();RecordOrder();std::printf("PASS TS1 object manager order: %d checks\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}
+int main(){try{VM::UseWorld(false);Lifecycle();GeneralSearch();CategorySearch();GroupSuccessors();Unknown();RecordOrder();std::printf("PASS TS1 object manager order: %d checks\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

@@ -702,8 +702,8 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
     const auto includeJunction = [&](int x, int y) {
         if (x >= width || y >= height) return;
         const float floor = story + Blueprint->GetAltitude(x, y);
-        const auto upper = Utils::ArchitecturePixelOrigin(state, st::Vector3(x - 0.5f, y - 0.5f, floor + 2.95f));
-        const auto lower = Utils::ArchitecturePixelOrigin(state, st::Vector3(x - 0.5f, y - 0.5f, floor + 0.3f));
+        const auto upper = Utils::JunctionPixelOrigin(state, st::Vector3(x - 0.5f, y - 0.5f, floor + 2.95f));
+        const auto lower = Utils::JunctionPixelOrigin(state, st::Vector3(x - 0.5f, y - 0.5f, floor + 0.3f));
         // Medium junctions start one row above the shared wall offset.
         const float spriteTop = projection.CadgeBaseLine - projection.TilePxHeightHalf +
             (state.Zoom() == WorldZoom::Medium ? 0 : 1);

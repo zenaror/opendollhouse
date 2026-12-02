@@ -53,6 +53,7 @@ struct FrontSettings {
     // Play Options
     bool AutoCentering = true, FreeWill = true, EdgeScrolling = true, QuickTips = true, AutoSnapshot = true, LivePIP = true;
     bool BackgroundSimulation = false;
+    bool ExportHTML = true;
     int AutonomyLevel = 3;                       // TS1(sims): 0 (none) .. 3 (full) for the family Sims
     // TS1(sims): 3DS
     bool PlayIntro = true;

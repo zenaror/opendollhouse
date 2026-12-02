@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -180,6 +181,19 @@ struct OBJMInstance {
     void Read(uint32_t version, IffFieldEncode& iop, const std::function<OBJMResource(int16_t)>& idToOBJD);
 };
 
+// Compressed manager data after the object-record list. Version 0x34
+// introduced one lock entry for every outstanding Build/Buy disable call.
+inline constexpr uint32_t OBJMBuildBuyLockVersion = 0x34;
+struct OBJMManagerTail {
+    int16_t Reference = 0;
+    std::vector<int16_t> BuildBuyLocks;
+    std::string Text;
+    std::optional<uint8_t> Padding;
+
+    // Reader positioned immediately after the last object record.
+    static std::optional<OBJMManagerTail> Read(st::Reader& input);
+};
+
 class OBJM : public IffChunk
 {
 public:
@@ -225,6 +239,7 @@ public:
     std::map<int32_t, MappedObject> ObjectData; //std::map: stable element addresses
     // Actual compressed record order; meaningful only when Decoded is true.
     std::vector<int32_t> RecordOrder;
+    std::vector<int16_t> BuildBuyLocks; // ordered saved object IDs; duplicates are meaningful
     // A classic save can refer to visitors no longer present in its roster.
     // These replacements exist only in the current loaded lot.
     struct ClassicGuestReplacement {

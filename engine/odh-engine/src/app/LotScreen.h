@@ -157,7 +157,7 @@ public:
     // shown, the stylus position while it touches the lot in the touch view; CutFollow false = keep the last cut.
     bool CutFollow = true; int CutX = TOP_W / 2, CutY = TOP_H / 2;
     bool CutReproject = false;
-    struct Pointer { bool Active = false, Down = false, Held = false, Up = false, Click = false, FromTouch = false; int X = 0, Y = 0; };
+    struct Pointer { bool Active = false, Down = false, Held = false, Up = false, Click = false, FromTouch = false, Shift = false; int X = 0, Y = 0; };
     Pointer P;
 
     // money pop-ups ("+§50" floating up, TS1)
@@ -215,10 +215,8 @@ private:
     }
     std::optional<st::Point> DesktopCameraViewport() const;
     std::string TutorialHighlight;
-    struct Popup { int Amount; float X, Y; double Start; float Lift = 1.6f; bool Head = false; float Z = 0; int SX = -1, SY = -1; };
+    struct Popup { int Amount; float X, Y; double Start; int SX = -1, SY = -1; };
     std::vector<Popup> _Popups;
-    std::map<int16_t, uint32_t> _MoneyHeadlineSerial; // VMAvatar::MoneyHeadlineSerial last seen, per Sim
-    void PollMoneyHeadlines();
     int _LastBudget = -1;
     bool _BudgetExplained = false;
     std::map<uint64_t, std::unique_ptr<Canvas>> _Icons;
@@ -240,6 +238,7 @@ private:
     void DrawLotScene(Canvas& scene);
     void DrawHeadlines(Canvas& scene);
     void DrawPopups();
+    void DrawMoneyHeadlines();
     void DrawCursor();
     void TrackBudget();
     void DrawCheatOverlays(); // TS1(sims): tile_info, route_balloons, draw_routes

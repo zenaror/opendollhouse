@@ -85,13 +85,22 @@ int main(){try{
     const auto snapshot=CaptureDesktopOptions(st,true,false);
     need(snapshot.state.values[size_t(Id::sound_effects)]==3&&snapshot.state.values[size_t(Id::music)]==6&&
         snapshot.state.values[size_t(Id::voices)]==9&&snapshot.state.values[size_t(Id::free_will)]==0,"producer reads real loaded native settings");
-    need(!snapshot.state.values[size_t(Id::background_simulation)]&&!snapshot.state.values[size_t(Id::export_html)],"missing native preferences are not invented");
+    need(!snapshot.state.values[size_t(Id::background_simulation)]&&
+        snapshot.state.values[size_t(Id::export_html)]==1,"HTML defaults on for an older profile");
     need(!snapshot.capabilities[size_t(Id::shadows)]&&!snapshot.capabilities[size_t(Id::lighting)]&&
         snapshot.capabilities[size_t(Id::music)]&&snapshot.capabilities[size_t(Id::free_will)]&&snapshot.capabilities[size_t(Id::edge_scrolling)],"capabilities require real selected consumers");
     st.Save((dir/"before.txt").string());const auto before=read(dir/"before.txt");
-    for(const auto id:{Id::shadows,Id::lighting,Id::terrain_detail,Id::auto_center,Id::quick_tips,Id::auto_snapshot,Id::live_pip,Id::background_simulation,Id::export_html})
+    for(const auto id:{Id::shadows,Id::lighting,Id::terrain_detail,Id::auto_center,Id::quick_tips,Id::auto_snapshot,Id::live_pip,Id::background_simulation})
         need(!ApplyDesktopOption(st,{id,1},snapshot.capabilities),"unavailable control refuses state mutation");
     st.Save((dir/"refused.txt").string());need(read(dir/"refused.txt")==before,"refusals preserve all persisted preferences and schema");
+    need(ApplyDesktopOption(st,{Id::export_html,0},snapshot.capabilities)&&!st.ExportHTML,
+        "export option changes the actual save preference");
+    st.Save((dir/"html-off.txt").string());
+    simapp::front::FrontSettings htmlRestored;
+    htmlRestored.Load((dir/"html-off.txt").string());
+    need(!htmlRestored.ExportHTML,"disabled HTML preference survives restart");
+    need(!ApplyDesktopOption(st,{Id::export_html,2},snapshot.capabilities)&&!st.ExportHTML,
+        "malformed HTML command preserves the preference");
     need(ApplyDesktopOption(st,{Id::music,7},snapshot.capabilities)&&ApplyDesktopOption(st,{Id::free_will,1},snapshot.capabilities),"authorized native settings edits apply");
     need(st.SoundVolume==31&&st.VoxVolume==93&&st.AutonomyLevel==2&&!st.Shadows&&!st.AutoCentering&&st.EdgeScrolling,
         "volume and desktop FreeWill edits preserve other native preferences");
@@ -244,8 +253,7 @@ int main(){try{
     auto terrainOptions=CaptureDesktopOptions(graphics,false,{},&world);
     need(terrainOptions.capabilities[size_t(Id::terrain_detail)],"source-bound terrain detail is editable before first draw");
     need(!terrainOptions.capabilities[size_t(Id::auto_snapshot)]&&
-         !terrainOptions.capabilities[size_t(Id::live_pip)]&&
-         !terrainOptions.capabilities[size_t(Id::export_html)],"terrain wiring exposed unsupported services");
+         !terrainOptions.capabilities[size_t(Id::live_pip)],"terrain wiring exposed unsupported services");
     terrain.LightType=TerrainType::SAND;
     need(!CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::terrain_detail)],"non-GRASS fallback falsely offered original source detail");
     terrain.LightType=TerrainType::GRASS;

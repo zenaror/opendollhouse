@@ -6,6 +6,10 @@
 // sims app — see UICatalog.h (FreeSims UI/Controls/Catalog/UICatalog.cs + FreeSO TS1ObjectProvider catalogue)
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "app/buy/UICatalog.h"
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+#include "app/buy/OriginalCatalogObjects.h"
+#include "app/buy/OriginalCatalogPatterns.h"
+#endif
 #ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalPCUI.h"
@@ -27,6 +31,7 @@
 #include "files/formats/iff/chunks/SPR.h"
 #include "files/formats/iff/chunks/SPR2.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -211,14 +216,18 @@ void UICatalog::Scan(bool standalone) {
     }
 }
 
-static const char* CACHE_MAGIC = "STCAT4";
+static const char* CACHE_MAGIC = "STCAT6";
 
 bool UICatalog::LoadCache(const std::string& path) {
     FILE* fp = fopen(path.c_str(), "rb");
     if (!fp) return false;
     auto content = Content::Get();
-    char magic[16] = { 0 }; unsigned known = 0, count = 0;
-    bool ok = fscanf(fp, "%15s %u %u\n", magic, &known, &count) == 3 && strcmp(magic, CACHE_MAGIC) == 0
+    char magic[16] = { 0 };
+    unsigned known = 0, count = 0, layout = 0, definitions = 0;
+    bool ok = fscanf(fp, "%15s %u %u %x %x\n", magic, &known, &count, &layout, &definitions) == 5
+              && strcmp(magic, CACHE_MAGIC) == 0
+              && layout == content->WorldObjects->ArchiveLayoutSignature()
+              && definitions == content->WorldObjects->ArchiveDefinitionSignature()
               && known == (unsigned)content->WorldObjects->ArchiveObjectCount && count <= known;
     if (ok) {
         char line[1024];
@@ -254,7 +263,10 @@ void UICatalog::SaveCache(const std::string& path) {
     FILE* fp = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: a cut cache must not be read as a short catalogue
     if (!fp) return;
     auto content = Content::Get();
-    fprintf(fp, "%s %u %u\n", CACHE_MAGIC, (unsigned)content->WorldObjects->ArchiveObjectCount, (unsigned)_Objects.size());
+    fprintf(fp, "%s %u %u %08x %08x\n", CACHE_MAGIC,
+            (unsigned)content->WorldObjects->ArchiveObjectCount, (unsigned)_Objects.size(),
+            (unsigned)content->WorldObjects->ArchiveLayoutSignature(),
+            (unsigned)content->WorldObjects->ArchiveDefinitionSignature());
     for (auto& e : _Objects) {
         std::string name = e.Name;
         for (auto& ch : name) if (ch == '\t' || ch == '\n' || ch == '\r') ch = ' ';
@@ -443,6 +455,154 @@ void UICatalog::Sort(std::vector<const UICatalogElement*>& v) const {
     }
 }
 
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+namespace {
+using CatalogOrder = std::vector<OriginalCatalogObjectKey>;
+
+bool CatalogKeyLess(const OriginalCatalogObjectKey& lhs, const OriginalCatalogObjectKey& rhs) {
+    if (lhs.Price != rhs.Price) return lhs.Price < rhs.Price;
+    return lhs.Name < rhs.Name;
+}
+
+// The original heap descends through the right child on equal keys. A generic
+// heap gives the same ordering by key but can place equal objects differently.
+void AdjustCatalogHeap(CatalogOrder& rows, size_t start, size_t size, size_t hole,
+                       OriginalCatalogObjectKey saved) {
+    const size_t top = hole;
+    size_t right = 2 * hole + 2;
+    while (right < size) {
+        const size_t child = CatalogKeyLess(rows[start + right], rows[start + right - 1])
+            ? right - 1 : right;
+        rows[start + hole] = std::move(rows[start + child]);
+        hole = child;
+        right = 2 * hole + 2;
+    }
+    if (right == size) {
+        rows[start + hole] = std::move(rows[start + right - 1]);
+        hole = right - 1;
+    }
+    while (hole > top) {
+        const size_t parent = (hole - 1) / 2;
+        if (!CatalogKeyLess(rows[start + parent], saved)) break;
+        rows[start + hole] = std::move(rows[start + parent]);
+        hole = parent;
+    }
+    rows[start + hole] = std::move(saved);
+}
+
+void SortCatalogHeap(CatalogOrder& rows, size_t first, size_t last) {
+    const size_t count = last - first;
+    for (size_t i = count / 2; i > 0; --i)
+        AdjustCatalogHeap(rows, first, count, i - 1, std::move(rows[first + i - 1]));
+    for (size_t remaining = count - 1; remaining > 0; --remaining) {
+        auto saved = std::move(rows[first + remaining]);
+        rows[first + remaining] = std::move(rows[first]);
+        AdjustCatalogHeap(rows, first, remaining, 0, std::move(saved));
+    }
+}
+
+const OriginalCatalogObjectKey& CatalogMedian(const OriginalCatalogObjectKey& first,
+        const OriginalCatalogObjectKey& middle, const OriginalCatalogObjectKey& last) {
+    if (CatalogKeyLess(first, middle)) {
+        if (CatalogKeyLess(middle, last)) return middle;
+        return CatalogKeyLess(first, last) ? last : first;
+    }
+    if (CatalogKeyLess(first, last)) return first;
+    return CatalogKeyLess(middle, last) ? last : middle;
+}
+
+void PartitionCatalogOrder(CatalogOrder& rows, size_t first, size_t last, unsigned depth) {
+    while (last - first > 16) {
+        if (depth == 0) {
+            SortCatalogHeap(rows, first, last);
+            return;
+        }
+        --depth;
+        const auto pivot = CatalogMedian(rows[first], rows[first + (last - first) / 2], rows[last - 1]);
+        size_t left = first;
+        size_t right = last;
+        for (;;) {
+            while (CatalogKeyLess(rows[left], pivot)) ++left;
+            do { --right; } while (CatalogKeyLess(pivot, rows[right]));
+            if (left >= right) break;
+            std::swap(rows[left++], rows[right]);
+        }
+        PartitionCatalogOrder(rows, left, last, depth);
+        last = left;
+    }
+}
+
+void SortCatalogOrder(CatalogOrder& rows) {
+    unsigned depth = 0;
+    for (size_t count = rows.size(); count > 1; count /= 2) depth += 2;
+    PartitionCatalogOrder(rows, 0, rows.size(), depth);
+    for (size_t i = 1; i < rows.size(); ++i) {
+        auto item = std::move(rows[i]);
+        size_t hole = i;
+        while (hole > 0 && CatalogKeyLess(item, rows[hole - 1])) {
+            rows[hole] = std::move(rows[hole - 1]);
+            --hole;
+        }
+        rows[hole] = std::move(item);
+    }
+}
+} // namespace
+#endif
+
+void UICatalog::OrderDesktopBuyTies(std::vector<const UICatalogElement*>& items) const {
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    const auto language = uint8_t(STR::DefaultLangCode);
+    if (_BuyRankLanguage != language) {
+        _BuyRankLanguage = language;
+        _BuyRankAttempted = false;
+        _BuyRanks.clear();
+    }
+    if (_BuyRankAttempted && _BuyRanks.empty()) return;
+
+    // Items arrive sorted by price and raw name. Most views contain no exact
+    // ties. Defer the full metadata read until a visible tie can change order.
+    for (auto first = items.begin(); first != items.end();) {
+        auto last = std::next(first);
+        while (last != items.end() && (*first)->Price == (*last)->Price &&
+               SortName(**first) == SortName(**last)) ++last;
+        if (std::distance(first, last) > 1) {
+            if (!_BuyRankAttempted) {
+                _BuyRankAttempted = true;
+                const auto started = std::chrono::steady_clock::now();
+                std::vector<OriginalCatalogPatternKey> patterns;
+                CatalogOrder objects;
+                if (!ReadOriginalCatalogPatterns(patterns) || !ReadOriginalCatalogObjects(objects))
+                    return;
+                CatalogOrder order;
+                order.reserve(patterns.size() + objects.size());
+                for (auto& entry : patterns) order.push_back({0, entry.Price, std::move(entry.Name)});
+                std::move(objects.begin(), objects.end(), std::back_inserter(order));
+                SortCatalogOrder(order);
+                _BuyRanks.reserve(objects.size());
+                for (size_t i = 0; i < order.size(); ++i) {
+                    if (order[i].Guid) _BuyRanks.emplace(order[i].Guid, i);
+                }
+                const double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - started).count();
+                printf("[catalog] desktop buy order lang=%u patterns=%zu objects=%zu ms=%.1f\n",
+                       unsigned(language), patterns.size(), _BuyRanks.size(), ms);
+            }
+            if (std::all_of(first, last, [this](const auto* entry) {
+                    return _BuyRanks.count(entry->GUID) != 0;
+                })) {
+                std::stable_sort(first, last, [this](const auto* a, const auto* b) {
+                    return _BuyRanks.at(a->GUID) < _BuyRanks.at(b->GUID);
+                });
+            }
+        }
+        first = last;
+    }
+#else
+    (void)items;
+#endif
+}
+
 std::vector<const UICatalogElement*> UICatalog::ByFunction(int index, int subsort) const {
     std::vector<const UICatalogElement*> r;
     if (index < 0 || index > 7) return r;
@@ -602,13 +762,18 @@ static void IconFromSPR2(FSO::Files::Formats::IFF::Chunks::SPR2* spr, Canvas& ou
     for (size_t i = 0; i < out.Px.size(); i++) out.Px[i] = f->ColorAt(i).PackedValue(); // FIX(sims): palettised frames
 }
 
-static bool DecodeCatalogArtwork(FSO::Files::Formats::IFF::Chunks::BMP* bmp, Canvas& normal, Canvas& active, bool requireStrip = false) {
+static bool DecodeCatalogArtwork(FSO::Files::Formats::IFF::Chunks::BMP* bmp, Canvas& normal, Canvas& active, bool objectStrip = false) {
     normal = Canvas(); active = Canvas();
     if (!bmp || !UIGraphics::DecodeBMP(bmp->GetData(), normal) || normal.Px.empty()) return false;
-    // A mislabeled catalog reference may use another authored Catalog chunk,
-    // but only its established normal/active button strip can be recovered.
-    if (requireStrip && (normal.Height > 48 ||
-        (normal.Width != 2 * normal.Height && normal.Width != 4 * normal.Height))) {
+#ifdef __3DS__
+    // The 3DS can use an alternate authored strip when it has no compositor.
+    const bool validStrip = normal.Height <= 48 &&
+                            (normal.Width == 2 * normal.Height || normal.Width == 4 * normal.Height);
+#else
+    // Renderable object rows accept the indexed normal/active strip at this size.
+    const bool validStrip = normal.Width == 74 && normal.Height == 37;
+#endif
+    if (objectStrip && !validStrip) {
         normal = Canvas(); return false;
     }
     // catalogue icons also key on their corner colour (App IconFor)
@@ -633,6 +798,7 @@ static bool DecodeCatalogArtwork(FSO::Files::Formats::IFF::Chunks::BMP* bmp, Can
     return true;
 }
 
+#ifdef __3DS__
 static bool IsCatalogLabel(const std::string& label) {
     const auto first = label.find_first_not_of(" \t\r\n");
     const auto last = label.find_last_not_of(" \t\r\n");
@@ -663,24 +829,24 @@ static bool DecodeUniqueAuthoredCatalog(FSO::Files::Formats::IFF::IffFile* resou
     } catch (...) { return false; }
 }
 
-#ifndef __3DS__
+#else
 static void PreparedCatalogIcon(std::uint32_t guid, Canvas& icon) {
     const auto result=OriginalPCUI::BuildCatalogThumbnail(guid);
     if(result.status!=odh_host::CatalogObjectThumbnailStatus::ready)return;
     const auto& image=result.image;
     if(!image.width||!image.height||image.pixels.size()!=std::size_t(image.width)*image.height)return;
-    // Retain only a small grid image in the existing bounded Details cache.
-    // Preserve transparent pixels and the source aspect ratio; the popup owns
-    // its separate full-size result, not this per-item grid presentation.
-    const unsigned side=std::max(image.width,image.height);
-    const unsigned target=std::min(37U,side); // Never enlarge a small authored sprite.
-    const unsigned w=std::max(1U,image.width*target/side),h=std::max(1U,image.height*target/side);
-    icon.Resize(int(w),int(h));
-    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
-        const unsigned sx=std::min(image.width-1,((2*x+1)*image.width)/(2*w));
-        const unsigned sy=std::min(image.height-1,((2*y+1)*image.height)/(2*h));
-        const auto& p=image.pixels[std::size_t(sy)*image.width+sx];
-        icon.Px[std::size_t(y)*w+x]=RGBA(p[0],p[1],p[2],p[3]);
+    // Fit the composed sprite into the cell, preserving its aspect ratio.
+    // Small thumbnails keep their original pixel size.
+    const unsigned side = std::max(image.width, image.height);
+    const unsigned target = std::min(37U, side);
+    const unsigned w = std::max(1U, image.width * target / side);
+    const unsigned h = std::max(1U, image.height * target / side);
+    icon.Resize(int(w), int(h));
+    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+        const unsigned sx = ((2 * x + 1) * image.width) / (2 * w);
+        const unsigned sy = ((2 * y + 1) * image.height) / (2 * h);
+        const auto& p = image.pixels[std::size_t(sy) * image.width + sx];
+        icon.Px[std::size_t(y) * w + x] = RGBA(p[0], p[1], p[2], p[3]);
     }
 }
 #endif
@@ -742,11 +908,11 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
 #endif
             Chunks::BMP* bmp = nullptr;
             try { bmp = resource->Get<Chunks::BMP>(strings); } catch (...) { bmp = nullptr; }
-            if (bmp) DecodeCatalogArtwork(bmp, d.Icon, d.IconActive);
 #ifndef __3DS__
-            else if(!DecodeUniqueAuthoredCatalog(resource->MainIff(), d.Icon, d.IconActive))
-                PreparedCatalogIcon(e.GUID,d.Icon);
+            if (!DecodeCatalogArtwork(bmp, d.Icon, d.IconActive, true))
+                PreparedCatalogIcon(e.GUID, d.Icon);
 #else
+            if (bmp) DecodeCatalogArtwork(bmp, d.Icon, d.IconActive);
             else DecodeUniqueAuthoredCatalog(resource->MainIff(), d.Icon, d.IconActive);
 #endif
             break;

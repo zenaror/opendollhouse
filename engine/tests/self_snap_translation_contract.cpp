@@ -92,6 +92,23 @@ int main(){try{
  target.SetValue(VMStackObjectVariable::Flags,int16_t(VMEntityFlags::HasZeroExtent));target.SetValue(VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));target.SetValue(VMStackObjectVariable::AllowedHeightFlags,1);
  frame.Caller=&target;frame.StackObject=&target;slot.Offset=st::Vector3(0,-6,0);target.Direction(Direction::NORTH);auto pt=target.Position();
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE&&target.Position()==pt+LotTilePos(0,-6,0),"single-part object self-snap unchanged");
+ // The original Snap checks the center tile before ordinary placement.
+ const std::array<LotTilePos,4> inside{{{112,20,1},{20,112,1},{112,236,1},{236,112,1}}};
+ const std::array<LotTilePos,4> displacements{{{0,-6,0},{-6,0,0},{0,6,0},{6,0,0}}};
+ for(size_t i=0;i<inside.size();++i){
+  const auto& delta=displacements[i];
+  target.Position(inside[i]);
+  target.SetValue(VMStackObjectVariable::PrimitiveResultID,123);
+  slot.Offset=st::Vector3(delta.x,delta.y,0);
+  slot.Rsflags=static_cast<Chunks::SLOTFlags>(0);
+  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_FALSE&&target.Position()==inside[i]&&
+        target.GetValue(VMStackObjectVariable::PrimitiveResult)==2&&target.GetValue(VMStackObjectVariable::PrimitiveResultID)==0,
+        "Snap reports the border and leaves its position and blocker state intact");
+  slot.Rsflags=Chunks::SLOTFlags::IgnoreRooms;
+  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE&&target.Position()==inside[i]+delta,
+        "IgnoreRooms bypasses the interior guard but still uses ordinary placement");
+ }
+ slot.Rsflags=static_cast<Chunks::SLOTFlags>(0);slot.Offset=st::Vector3(0,-6,0);
  VMAvatar avatar(&object);Entities::VMMultitileGroup ag;ag.AddDynamicObject(&avatar,LotTilePos());avatar.MultitileGroup=&ag;vm.AddEntity(&avatar);avatar.Position(LotTilePos(112,112,1));avatar.Direction(Direction::NORTH);avatar.SetValue(VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));frame.Caller=&avatar;frame.StackObject=&avatar;
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE&&avatar.Position()==LotTilePos(112,106,1),"avatar self-snap unchanged");
  // Asymmetric masks exercise the distinction between facing and physical shape.

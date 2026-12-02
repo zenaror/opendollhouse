@@ -145,6 +145,7 @@ public:
     /// action/temporary state stays live; prepared execution frames are restored.
     bool RunTS1SynchronousCall(std::shared_ptr<VMStackFrame> frame);
     bool RunTS1Load(std::shared_ptr<VMStackFrame> frame);
+    VMStackFrame* TS1OrdinaryTopFrame() const;
     bool TS1ImmediateCallRunning() const { return TS1SynchronousActive; }
     bool TS1InitializerRunning() const { return TS1InitializerActive; }
     bool TS1SynchronousCallRunning() const { return TS1SynchronousActive || TS1FreshTickActive; }
@@ -172,7 +173,7 @@ public:
     void ExecuteSubRoutine(VMStackFrame* frame, FSO::Files::Formats::IFF::Chunks::BHAV* bhav, FSO::Content::GameObject* codeOwner, const Primitives::VMSubRoutineOperand& args);
 
     void Breakpoint(VMStackFrame* frame);
-    void Pop(VMPrimitiveExitCode result);
+    void Pop(VMPrimitiveExitCode result, uint16_t terminalPC = UINT16_MAX);
     bool Push(std::shared_ptr<VMStackFrame> frame); // C# (FreeSO) returns false for empty routines
 
     /// Add an item to the action queue

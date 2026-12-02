@@ -21,6 +21,7 @@ public:
     uint32_t DefaultsCount = 0;
     uint32_t ClassicRecordCount = 0;
     bool LeafProjected = false;
+    bool ClassicTargetLossPending = false;
     std::vector<std::shared_ptr<VMStackFrame>> NativeFrames;
     std::vector<VMStackFrame*> ClassicFrames;
 
@@ -29,6 +30,10 @@ public:
         if (found == primitiveStates.end()) throw std::runtime_error("TS1 route projection: foreign frame");
         return frame == projectedOwner ? 1 : found->second;
     }
+    int32_t ClassicPrimitiveState(const VMStackFrame* frame) const {
+        const auto found = classicRouteStates.find(frame);
+        return found == classicRouteStates.end() ? PrimitiveState(frame) : found->second;
+    }
     int32_t NativeDepth(int32_t liveDepth) const { return Depth(liveDepth, nativeDepth); }
     int32_t ClassicDepth(int32_t liveDepth) const { return Depth(liveDepth, classicDepth); }
 
@@ -36,6 +41,7 @@ private:
     friend TS1RouteSavePlan BuildTS1RouteSavePlan(const VMThread&, bool, bool, bool);
     const VMStackFrame* projectedOwner = nullptr;
     std::unordered_map<const VMStackFrame*, int32_t> primitiveStates;
+    std::unordered_map<const VMStackFrame*, int32_t> classicRouteStates;
     std::vector<int32_t> nativeDepth, classicDepth;
     int32_t Depth(int32_t liveDepth, const std::vector<int32_t>& map) const {
         if (liveDepth <= 0 || size_t(liveDepth) > map.size() || map[size_t(liveDepth-1)] <= 0)
@@ -57,7 +63,18 @@ inline TS1RouteSavePlan BuildTS1RouteSavePlan(const VMThread& thread, bool ts1,
     plan.DefaultsCount = plan.DefaultsKnown ? thread.TS1RouteDefaultsCount : 0;
     size_t routes = 0;
     bool ownsMotion = false, hasMoveAside = false;
-    for (const auto& frame : thread.Stack) {
+    const auto ownsAuthoredRoute = [&](const VMStackFrame& owner, const VMRoutingFrame& route) {
+        return !owner.IsRoutingFrame() && owner.Routine &&
+            owner.InstructionPointer < owner.Routine->Instructions.size() &&
+            (owner.Routine->Instructions[owner.InstructionPointer].Opcode == 27 ||
+             owner.Routine->Instructions[owner.InstructionPointer].Opcode == 45) &&
+            owner.Thread == &thread && route.Thread == &thread &&
+            owner.Routine == route.Routine && owner.Caller == route.Caller &&
+            owner.Callee == route.Callee && owner.CodeOwner == route.CodeOwner &&
+            owner.StackObjectID() == route.StackObjectID();
+    };
+    for (size_t i = 0; i < thread.Stack.size(); ++i) {
+        const auto& frame = thread.Stack[i];
         if (!frame) throw std::runtime_error("TS1 route projection: null frame");
         if (!frame->Routine) throw std::runtime_error("TS1 route projection: missing frame routine");
         if (!plan.primitiveStates.emplace(frame.get(), frame->PrimitiveState).second)
@@ -67,6 +84,18 @@ inline TS1RouteSavePlan BuildTS1RouteSavePlan(const VMThread& thread, bool ts1,
             const auto* route = static_cast<const VMRoutingFrame*>(frame.get());
             hasMoveAside |= preserveMoveAside &&
                 (route->HasTS1MoveAsideSlot() || route->TS1MoveAsideWaiting || route->HasTS1PassageWait());
+            if (ts1 && i && route->TS1OriginalGraphRouting && route->TS1SharedModelRouting &&
+                route->HeldResult == -1 && ownsAuthoredRoute(*thread.Stack[i-1], *route)) {
+                // The DVD writes a default record for each nested route. A
+                // nonzero authored state lets it consume that record at retry.
+                // The suspended portal and movement-poll states are distinct.
+                if (route->State == VMRoutingFrameState::ROOM_PORTAL)
+                    plan.classicRouteStates.emplace(thread.Stack[i-1].get(), 2);
+                else if (route->State == VMRoutingFrameState::WALKING) {
+                    plan.ClassicTargetLossPending = route->HasTS1TargetLossStop();
+                    plan.classicRouteStates.emplace(thread.Stack[i-1].get(), plan.ClassicTargetLossPending ? VMRoutingFrame::TS1LostTargetState : 3);
+                }
+            }
         }
         ownsMotion |= frame->TS1MotionToken != 0;
     }
@@ -79,14 +108,7 @@ inline TS1RouteSavePlan BuildTS1RouteSavePlan(const VMThread& thread, bool ts1,
     if (eligible) {
         const auto& owner = thread.Stack[thread.Stack.size()-2];
         const auto* route = static_cast<const VMRoutingFrame*>(thread.Stack.back().get());
-        eligible = !owner->IsRoutingFrame() && owner->Routine &&
-            owner->InstructionPointer < owner->Routine->Instructions.size() &&
-            (owner->Routine->Instructions[owner->InstructionPointer].Opcode == 27 ||
-             owner->Routine->Instructions[owner->InstructionPointer].Opcode == 45) &&
-            owner->Thread == &thread && route->Thread == &thread &&
-            owner->Routine == route->Routine && owner->Caller == route->Caller &&
-            owner->Callee == route->Callee && owner->CodeOwner == route->CodeOwner &&
-            owner->StackObjectID() == route->StackObjectID() &&
+        eligible = ownsAuthoredRoute(*owner, *route) &&
             route->SpecialResult == VMSpecialResult::Normal &&
             route->State != VMRoutingFrameState::FAILED && route->HeldResult == -1;
         // No use may end at, beyond, or move across the removed descriptor.

@@ -20,6 +20,7 @@ public:
     void DrawPauseLabel(Canvas&,const std::string& rawCaption);
     void DrawPortrait(Canvas&,odh::UiBitmapRect,bool selected,FSO::SimAntics::VMAvatar*);
     const Canvas* Face(FSO::SimAntics::VMAvatar*,int frame=0);
+    const Canvas* DefinitionFace(FSO::Content::GameObject*);
     // Queue identities and layout need no decoded UI artwork.
     static std::vector<odh_host::QueueTile> QueueTiles(FSO::SimAntics::VMAvatar*,int width,int height);
     void DrawQueue(Canvas&,FSO::SimAntics::VMAvatar*);

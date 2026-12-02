@@ -70,7 +70,7 @@ bool HITTVOn::Tick()
     {
         FadeOut--;
         if (Instance != 0 && mixer != nullptr) {
-            const float gain = FadeLength ? float(FadeOut) / FadeLength : std::max(0.0f, (FadeOut - 60) / 120.0f);
+            const float gain = std::max(0.0f, (FadeOut - 60) / 120.0f);
             mixer->SetVolumePan(Instance, gain * CurrentVolume(), 0.0f);
         }
         if (FadeOut == 0)
@@ -96,7 +96,7 @@ bool HITTVOn::Tick()
     return true;
 }
 
-HITTVOn::HITTVOn(uint32_t TrackID, HITVM* vm)
+HITTVOn::HITTVOn(uint32_t TrackID, HITVM* vm) : IsDowntownLounge(TrackID == 65537)
 {
     this->VM = vm;
     // C#: Station = the 4 characters of TrackID ("KCOU"), looked up in StationPaths.
@@ -116,9 +116,8 @@ HITTVOn::HITTVOn(uint32_t TrackID, HITVM* vm)
     if (trk != nullptr && trk->Volume > 0) TrackVolume = std::min(1.0f, trk->Volume / 1024.0f);
 }
 
-HITTVOn::HITTVOn(uint32_t id, HITVM* vm, bool IDMode)
+HITTVOn::HITTVOn(uint32_t id, HITVM* vm, bool IDMode) : IsScore(IDMode)
 {
-    (void)IDMode;
     this->VM = vm;
     Station = "";
 
@@ -139,10 +138,9 @@ std::string HITTVOn::CleanPath(const std::string& path)
     return IsTV ? Text::ToLower(path) : path;
 }
 
-void HITTVOn::Fade(int ticks)
+void HITTVOn::Fade()
 {
-    if (ticks > 0) { FadeLength = ticks; FadeOut = ticks; }
-    else if (FadeOut == -1) FadeOut = 60 * 3;
+    if (FadeOut == -1) FadeOut = 60 * 3;
 }
 
 void HITTVOn::FadeMusicSlow()
@@ -178,6 +176,11 @@ void HITTVOn::LoadStation(const std::string& path)
         auto files = content->ListMusic(path);
         IsMusic = true;
 
+        if (IsDowntownLounge) {
+            Sounds = std::move(files);
+            return;
+        }
+
         for (auto& file : files)
         {
             Sounds.insert(Sounds.begin() + HITVM::NextRandom((int)Sounds.size() + 1), file);
@@ -200,14 +203,30 @@ bool HITTVOn::PlayNext()
     auto mixer = VM != nullptr ? VM->Mixer : nullptr;
     if (mixer == nullptr) return false;
     KillLast();
-    auto sound = Sounds[0];
-    Sounds.erase(Sounds.begin());
-    if (IsMusic) Sounds.insert(Sounds.begin() + (Sounds.size() + (size_t)HITVM::NextRandom(1)), sound); //put back at end, with a little bit of shuffle.
-    else Sounds.push_back(sound); // TV: the show order repeats
+    std::string sound;
+    if (IsDowntownLounge) {
+        // The original list holds back half its entries in a recent-use FIFO.
+        auto& history = VM->DowntownLoungeHistory;
+        const auto historyLimit = Sounds.size() / 2;
+        while (history.size() > historyLimit) history.pop_front();
+
+        std::vector<const std::string*> choices;
+        for (const auto& sample : Sounds) {
+            if (std::find(history.begin(), history.end(), sample) == history.end())
+                choices.push_back(&sample);
+        }
+        sound = *choices[HITVM::NextRandom(static_cast<int>(choices.size()))];
+        history.push_back(sound);
+        if (history.size() > historyLimit) history.pop_front();
+    } else {
+        sound = Sounds.front();
+        Sounds.erase(Sounds.begin());
+        Sounds.push_back(sound);
+    }
 
     NowPlaying = sound;
     if (VM->EventLog) VM->EventLog(Name, std::string(IsMusic ? "music " : "tv ") + sound);
-    const auto curve = HasTS1SourcePosition()
+    const auto curve = IsScore || HasTS1SourcePosition()
         ? simaudio::AudioMixer::GainCurve::Hit : simaudio::AudioMixer::GainCurve::Linear;
 
     if (IsMusic)
@@ -241,7 +260,16 @@ bool HITTVOn::PlayNext()
 void HITTVOn::Pause()
 {
     Paused = true;
-    if (Instance != 0 && VM != nullptr && VM->Mixer != nullptr) VM->Mixer->SetPaused(Instance, true);
+    // The original lounge channel ends its current sample when paused.
+    if (IsDowntownLounge) KillLast();
+    else if (Instance != 0 && VM != nullptr && VM->Mixer != nullptr) VM->Mixer->SetPaused(Instance, true);
+}
+
+void HITTVOn::DiscardRadioTrack()
+{
+    // In the DVD Options panel the radio falls silent and returns with a
+    // different track on the same station. Leave the station playlist intact.
+    if (IsMusic && !IsScore && !IsTV && !IsDowntownLounge) KillLast();
 }
 
 void HITTVOn::Resume()

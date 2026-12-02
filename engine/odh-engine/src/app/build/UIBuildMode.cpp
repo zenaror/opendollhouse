@@ -108,7 +108,8 @@ void UIBuildMode::Activate() {
     auto content = FSO::Content::Content::Get();
     if (!UICatalog::Get().Ready() && content) UICatalog::Get().Init(content->CacheDir.empty() ? content->SimsCompleteDir : content->CacheDir);
     Refresh();
-    RestoreDesktopSelection(false);
+    // Re-entering Build restores the chosen catalog item as a fresh tool.
+    RestoreDesktopSelection();
 }
 
 void UIBuildMode::Deactivate() {
@@ -138,11 +139,17 @@ void UIBuildMode::SetTool(Tool t) {
     CurrentTool = t;
     L->S->World()->State.ShowWallOpenings(t == Tool::Door || t == Tool::Window);
     Refresh();
-    if (DesktopBuildControls && L->Desktop && t == Tool::Terrain && !SubTools.empty()) {
-        SelectSub(0); // The PC Terrain category opens with Raise already active.
-    } else {
-        RestoreDesktopSelection(true);
-    }
+    RestoreDesktopSelection();
+}
+
+bool UIBuildMode::DesktopTerrainTool() const {
+    return DesktopBuildControls && L->Desktop && CurrentTool == Tool::Terrain;
+}
+
+void UIBuildMode::RestoreDesktopTerrainState(int action, bool terrainCategory) {
+    if (!DesktopBuildControls || !L->Desktop) return;
+    _DesktopTerrainSelection = action;
+    if (terrainCategory) CurrentTool = Tool::Terrain;
 }
 
 bool UIBuildMode::DesktopCatalogTool() const {
@@ -152,16 +159,22 @@ bool UIBuildMode::DesktopCatalogTool() const {
          CurrentTool == Tool::Wallpaper || CurrentTool == Tool::Floor || CurrentTool == Tool::Pool);
 }
 
-void UIBuildMode::RestoreDesktopSelection(bool armPreview) {
+void UIBuildMode::RestoreDesktopSelection() {
     _ArmCatalogSelection = false;
     _RevealCatalogSelection = false;
+    if (DesktopTerrainTool() && !SubTools.empty()) {
+        const auto found = std::find_if(SubTools.begin(), SubTools.end(), [&](const auto& tool) {
+            return tool.Id == _DesktopTerrainSelection;
+        });
+        SelectSub(found == SubTools.end() ? 0 : int(found - SubTools.begin()));
+        return;
+    }
     if (!DesktopCatalogTool() || Current.empty()) return;
     auto& remembered = _DesktopCatalogSelections[size_t(CurrentTool)];
-    if (!remembered && !armPreview) return;
     const auto found = std::find(Current.begin(), Current.end(), remembered);
     Selection = found == Current.end() ? 0 : int(found - Current.begin());
     remembered = Current[size_t(Selection)];
-    _ArmCatalogSelection = armPreview;
+    _ArmCatalogSelection = true;
     _RevealCatalogSelection = true;
 }
 
@@ -201,6 +214,18 @@ void UIBuildMode::Refresh() {
         sub("cpanel/Build/TerrainLevelIcon.BMP", "cpanel/Build/PopupTerrainLevel.bmp", "Shared/cursors/SimsLevel.cur", 128, 2, "Level Terrain", 2);
         if (UIGraphics::Get().Image("cpanel/HDBuild/TerrainGrassIcon.BMP"))   // Hot Date grass tool
             sub("cpanel/HDBuild/TerrainGrassIcon.BMP", "cpanel/HDBuild/popupGrass.bmp", "Shared/cursors/SimsPlace.cur", 128, 3, "Grass", 3);
+        if (originalOrder) {
+            // The PC Terrain category retains the global price/name order.
+            // Compare the authored string bytes before converting for display.
+            std::stable_sort(SubTools.begin(), SubTools.end(), [](const auto& a, const auto& b) {
+                if (a.Price != b.Price) return a.Price < b.Price;
+                return a.Name < b.Name;
+            });
+        }
+    } else if (CurrentTool == Tool::Hand && originalOrder) {
+        sub("cpanel/Build/HandIcon.bmp", "cpanel/Build/PopupHand.bmp",
+            "Shared/cursors/hand.cur", 132, 0, "Hand Tool", 0);
+        SubSelection = 0;
     } else if (CurrentTool == Tool::Pool && !originalOrder) {
         sub("cpanel/Build/PoolToolIcon.bmp", "cpanel/Build/PopupPool.BMP", "Shared/cursors/water.cur", 133, 0, "Pool Tool", 65535);
         if (UIGraphics::Get().Image("cpanel/HDBuild/WaterToolIcon.bmp"))      // Hot Date water tool (ponds)
@@ -245,13 +270,21 @@ std::string UIBuildMode::CursorArt() const {
 bool UIBuildMode::Select(int index, bool automatic) {
     _ArmCatalogSelection = false;
     if (index < 0 || index >= (int)Current.size()) return false;
-    auto e = Current[(size_t)index];
-    // PC openings can be previewed before paying. The floor tool can also
-    // remove existing flooring for a refund, regardless of the selected price.
-    const bool checkFundsOnEdit = DesktopBuildControls && L->Desktop &&
-        (CurrentTool == Tool::Door || CurrentTool == Tool::Window || CurrentTool == Tool::Floor);
-    if (!automatic && !checkFundsOnEdit && e->Special != UICatalogElement::SpecialType::PoolTool &&
-        !L->S->CanAfford((int)e->Price)) {
+    const auto* e = Current[(size_t)index];
+    const auto prepareQueryArt = [&]() {
+#ifndef __3DS__
+        if (L->Buy->DesktopQueryVisible) {
+            const auto diagnostic = OriginalPCUI::Get().PrepareCatalogThumbnail(e->GUID);
+            if (L->Log && !diagnostic.empty()) *L->Log += "catalog thumbnail: " + diagnostic + "\n";
+        }
+#endif
+    };
+    const bool desktop = DesktopBuildControls && L->Desktop;
+    const bool unaffordable = !L->S->CanAfford(int(e->Price));
+    // On PC a brush stays available for edits with zero or negative cost.
+    // Object cards remain readable, but a purchase preview needs funds.
+    const bool quoteOnly = desktop && unaffordable && e->Special == UICatalogElement::SpecialType::None;
+    if (!desktop && !automatic && unaffordable && e->Special != UICatalogElement::SpecialType::PoolTool) {
         PlayUISound(UISounds::Error);
         L->ShowTopTip(GameText::Get().PlacementError((int)VMPlacementError::InsufficientFunds), 200, 100, RGBA(170, 0, 0));
         return false;
@@ -273,20 +306,20 @@ bool UIBuildMode::Select(int index, bool automatic) {
             Control.reset(new UIFloorPainter(L->S, { (int)e->ResID }));
             break;
         default: {
-            auto group = L->S->VM()->Context->CreateObjectInstance(e->GUID, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true, true);
-            if (group == nullptr || group->Objects.empty()) { Selection = -1; return false; }
-            L->Holder->SetSelected(group, (int)e->Price, e->GUID);
-#ifndef __3DS__
-            if(L->Buy->DesktopQueryVisible){const auto diagnostic=OriginalPCUI::Get().PrepareCatalogThumbnail(e->GUID);if(L->Log&&!diagnostic.empty())*L->Log+="catalog thumbnail: "+diagnostic+"\n";}
-#endif
-            L->Holder->Update(L->CursorX, L->CursorY, false);
+            if (!quoteOnly) {
+                auto group = L->S->VM()->Context->CreateObjectInstance(e->GUID, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true, true);
+                if (group == nullptr || group->Objects.empty()) { Selection = -1; return false; }
+                L->Holder->SetSelected(group, (int)e->Price, e->GUID);
+                L->Holder->Update(L->CursorX, L->CursorY, false);
+            }
+            prepareQueryArt();
             break;
         }
     }
     _ActiveElement = e;
     if (DesktopCatalogTool()) _DesktopCatalogSelections[size_t(CurrentTool)] = e;
     if (L->Log) *L->Log += "build: selected " + UICatalog::Get().GetDetails(*e).Name + "\n";
-    return true;
+    return !quoteOnly;
 }
 
 bool UIBuildMode::SelectSub(int index) {
@@ -302,6 +335,7 @@ bool UIBuildMode::SelectSub(int index) {
     SubSelection = index;
     auto& t = SubTools[(size_t)index];
     if (CurrentTool == Tool::Terrain) {
+        if (DesktopTerrainTool()) _DesktopTerrainSelection = t.Id;
         const double* desktopClock = nullptr;
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         if (L->Desktop) desktopClock = &L->Time;
@@ -346,15 +380,22 @@ bool UIBuildMode::Tap(const std::string& id) {
     if (id == "roofnext") { _RoofPage++; return true; }
     if (id.rfind("tool", 0) == 0) {
         Tool t = (Tool)atoi(id.c_str() + 4);
-        if (t == CurrentTool && DesktopCatalogTool()) {
-            if (!L->Holder->Holding && !Control && !_ArmCatalogSelection) RestoreDesktopSelection(true);
+        if (t == CurrentTool && (DesktopTerrainTool() || DesktopCatalogTool())) {
+            if (!L->Holder->Holding && !Control && !_ArmCatalogSelection) RestoreDesktopSelection();
         } else {
             SetTool(t == CurrentTool && t != Tool::Hand ? Tool::None : t);
         }
         return true;
     }
-    if (id == "prev") { if (Page > 0) Page--; UICatalog::Get().TrimDetails(); return true; }
-    if (id == "next") { if (Page + 1 < _Pages) Page++; UICatalog::Get().TrimDetails(); return true; }
+    if (id == "prev" || id == "next") {
+        const int page = Page + (id == "prev" ? -1 : 1);
+        if (page >= 0 && page < _Pages) {
+            Page = page;
+            L->Buy->DesktopQueryVisible = false;
+        }
+        UICatalog::Get().TrimDetails();
+        return true;
+    }
     if (id.rfind("bitem", 0) == 0) { Select(atoi(id.c_str() + 5)); return true; }
     if (id == "draw_erase") { Erase = !Erase; return true; }
     if (id == "draw_shift") { Shift = !Shift; return true; }
@@ -375,6 +416,8 @@ bool UIBuildMode::Buttons(const AppInput& in) {
         if (auto terrain = dynamic_cast<UITerrainTool*>(Control.get())) terrain->ObserveDesktopCtrl(Erase);
         if(H.Holding) { const bool result=L->Buy->Buttons(in); if(!H.Holding)Selection=-1; return result; }
         if(in.MouseRightDown || (in.Down & BTN_B)) {
+            if (DesktopTerrainTool() && Control && in.TextCancel && !in.MouseRightDown && !_WasHeld)
+                return true; // Escape leaves an idle terrain tool selected on PC.
             if (_ArmCatalogSelection) {
                 _ArmCatalogSelection = false;
                 Selection = SubSelection = -1;
@@ -491,7 +534,6 @@ void UIBuildMode::PointerUpdate() {
     }
     if (L->Desktop) {
         L->Buy->PointerUpdate();
-        L->Buy->DesktopQueryVisible = false;
         return;
     }
     if (P.Click) {
@@ -511,19 +553,22 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         if (UIBuyMode::DrawDesktopHeldSalePanel(L, c, a, true)) return;
         for (bool redo : {false, true}) {
             const char* id = redo ? "build_redo" : "build_undo";
-            const Rect r(a.X + 7, a.Y + (redo ? 54 : 16), 32, 24);
+            const char* art = redo ? "cpanel/buttons/redo.bmp" : "cpanel/buttons/undo.bmp";
+            const Rect r(a.X + 11, a.Y + (redo ? 53 : 21), 30, 24);
             const auto& held = L->Holder->Holding;
             const bool enabled = !_WasHeld && (!held || !held->IsBought()) && L->S->CanChangeBuildHistory(redo);
-            const uint32_t ink = enabled ? theme::TextBright : theme::TextDim;
-            const uint32_t background = enabled && L->DesktopButtonHovered(r)
-                ? theme::ButtonHi : theme::ButtonBg;
-            c.FillRoundRect(r, 5, background);
-            const int x = r.X + r.W / 2, y = r.Y + r.H / 2, side = redo ? 1 : -1;
-            c.Line(x + side * 7, y - 2, x - side * 2, y - 2, ink);
-            c.Line(x - side * 2, y - 2, x - side * 6, y + 1, ink);
-            c.Line(x - side * 6, y + 1, x - side * 6, y + 4, ink);
-            c.Line(x + side * 7, y - 2, x + side * 2, y - 7, ink);
-            c.Line(x + side * 7, y - 2, x + side * 2, y + 3, ink);
+            if (!UIGraphics::Get().DrawButton(c, art, L->ArtState(r, id, false, !enabled), r)) {
+                const uint32_t ink = enabled ? theme::TextBright : theme::TextDim;
+                const uint32_t background = enabled && L->DesktopButtonHovered(r)
+                    ? theme::ButtonHi : theme::ButtonBg;
+                c.FillRoundRect(r, 5, background);
+                const int x = r.X + r.W / 2, y = r.Y + r.H / 2, side = redo ? 1 : -1;
+                c.Line(x + side * 7, y - 2, x - side * 2, y - 2, ink);
+                c.Line(x - side * 2, y - 2, x - side * 6, y + 1, ink);
+                c.Line(x - side * 6, y + 1, x - side * 6, y + 4, ink);
+                c.Line(x + side * 7, y - 2, x + side * 2, y - 7, ink);
+                c.Line(x + side * 7, y - 2, x + side * 2, y + 3, ink);
+            }
             if (enabled) L->Hit(r, id);
             using namespace FSO::Files::Formats::IFF::Chunks;
             const bool ptBr = STR::DefaultLangCode == STRLangCode::Portuguese;
@@ -544,7 +589,8 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
                 "build-tools:"+std::to_string(int(CurrentTool)),uint64_t(CurrentTool),r);
         }
         const Rect grid(a.X+300,a.Y+3,std::max(45,a.W-310),93);
-        if(CurrentTool==Tool::Terrain || (CurrentTool==Tool::Pool && !DesktopCatalogTool())) DrawSubTools(c,grid);
+        if(CurrentTool==Tool::Terrain || CurrentTool==Tool::Hand ||
+            (CurrentTool==Tool::Pool && !DesktopCatalogTool())) DrawSubTools(c, grid);
         else if(CurrentTool==Tool::Roof)DrawRoofPanel(c,grid);
         else {
             if (_RevealCatalogSelection) {
@@ -840,6 +886,11 @@ void UIBuildMode::DrawTerrainMarkers(Canvas& top) {
 
 void UIBuildMode::DrawTop(Canvas& top) {
     if (L->Holder->Holding) { L->Buy->DrawTop(top); return; }
+    if (_ActiveElement && (L->Desktop ? L->Buy->DesktopQueryVisible : bool(Control))) {
+        const int price = int(_ActiveElement->Price);
+        const bool unaffordable = L->Desktop && !L->S->CanAfford(price);
+        UIBuyMode::DrawQueryPanel(L, top, _ActiveElement, price, false, unaffordable);
+    }
     if (Control) {
         // cost tooltip at the cursor (C# UIState.Tooltip)
         if (!ControlState.Tooltip.empty()) {
@@ -851,7 +902,6 @@ void UIBuildMode::DrawTop(Canvas& top) {
             const bool redText = ControlState.TooltipError && (!terrain || !terrain->DesktopLevel());
             DrawText(top, FontId::Bold, x + 5, y + 2, ControlState.Tooltip, redText ? RGBA(170, 0, 0) : RGBA(0, 0, 0));
         }
-        if (_ActiveElement && (!L->Desktop || L->Buy->DesktopQueryVisible)) UIBuyMode::DrawQueryPanel(L, top, _ActiveElement, (int)_ActiveElement->Price, false);
         DrawTerrainMarkers(top);
         if (!_ActiveElement && SubSelection >= 0 && SubSelection < (int)SubTools.size()) {
             // TS1(sims): the sub-tool's popup picture + Build.iff description (TS1 catalogue popups)

@@ -24,7 +24,7 @@ namespace FSO { namespace SimAntics { namespace Engine { namespace Utils { class
 namespace FSO { namespace HIT { class HITThread; } }
 namespace FSO { namespace SimAntics {
 namespace Entities { class VMTS1MotiveDecay; }
-namespace Engine { class VMStackFrame; }
+namespace Engine { class VMStackFrame; class VMRoutingFrame; }
 namespace Primitives { class VMAnimateSim; }
 
 enum class VMAvatarType : uint8_t { Adult, Child, Cat, Dog };
@@ -99,6 +99,8 @@ public:
     void EndTS1ReachAnimation();
     void UpdateTS1MotionRate(int modelState);
     Engine::Routing::TS1MotionRequest TS1ModelMotion;
+    // Movement can outlive the interaction that requested it.
+    std::shared_ptr<Engine::VMRoutingFrame> TS1RouteMotionTail;
     // Reconstructable setup cache, never active ownership or saved model state.
     Engine::Routing::TS1MotionRequest TS1StopProfileCache;
     const FSO::Vitaboy::Animation* TS1StopProfileAnimationSource = nullptr;
@@ -172,12 +174,9 @@ public:
     static void SubmitSourceVars(FSO::HIT::HITThread* thread, int16_t objectID);
 
     bool IsPet();
-    /// FreeSO VMAvatar.ShowMoneyHeadline: the amount floating over the Sim's head (person data MoneyAmmountOverHead,
-    /// expression scope MoneyOverHead32Bit). STUB(3ds): instead of a Money headline renderer the UI polls these
-    /// (MoneyHeadlineSerial changes on every call) and draws the TS1 "+§n" text over the head.
-    void ShowMoneyHeadline(int32_t value) { MoneyHeadlineValue = value; MoneyHeadlineSerial++; }
-    int32_t MoneyHeadlineValue = 0;
-    uint32_t MoneyHeadlineSerial = 0;
+    // Transient presentation state for MoneyAmmountOverHead and MoneyOverHead32Bit.
+    void ShowMoneyHeadline(int32_t value);
+    int32_t ActiveMoneyHeadline() const;
     bool IsDog();
     bool IsCat();
 
@@ -212,6 +211,7 @@ public:
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp, bool allowSound, Model::VMAnimationState* eventOwner);
     void UserLeaveLot();
     void FractionalAnim(float fraction);
+    const Model::VMAnimationState* TS1ContainedTerminalPoseForSave() const;
     void TS1PhysicalHandChanged(VMEntity* previous);
 
     virtual int16_t GetPersonData(Model::VMPersonDataVariable variable);
@@ -250,9 +250,12 @@ public:
     void* GetIcon(void* gd, int32_t store) override; // STUB(3ds)
 
 private:
+    int32_t MoneyHeadlineValue = 0;
+    int64_t MoneyHeadlineStartTick = 0;
     bool TS1FreshPersonTick = false; // synchronous Tick(0) argument; never model clock/persistent state
     void UpdateHeadSeek();
     void ApplyHeadSeek(float fraction);
+    bool CanApplyTS1LegacyTerminalPose(bool fractional) const;
     void ApplyTS1LegacyTerminalPose(float totalWeight);
     friend class FSO::SimAntics::Engine::Utils::InteractionCheckpointCodec;
     friend class Primitives::VMAnimateSim;
@@ -279,6 +282,8 @@ private:
     // Display the last frame after the classic-save adapter releases its
     // completed opcode. This state does not own a running or saved action.
     std::shared_ptr<Model::VMAnimationState> TS1LegacyTerminalPose;
+    int16_t TS1LegacyTerminalPosture = 0;
+    int64_t TS1LegacyTerminalTick = 0;
 
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp);
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp, bool allowSound);

@@ -19,6 +19,7 @@
 // them; the top screen's view is outlined on it); top screen = the map at its native 1:1 scale around the
 // selected lot, with the popup and tooltips (a close-up "monitor" of the neighbourhood).
 #pragma once
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -129,7 +130,12 @@ private:
     int LotAtBottom(int x, int y) const;
     void Activate(int lotIndex);
 #ifndef __3DS__
+    void AdvanceImportQueue();
+    void ConfirmQueuedEditorLotImport(const std::string& path);
     void ConfirmQueuedFamilyImport(const std::string& path);
+    struct ImportEntry { std::string Path; bool Family; };
+    std::deque<ImportEntry> _ImportQueue;
+    bool _MagicFamilyPlaced = false;
     int _ImportPreviewHouse = -1;
 #endif
     void TryMoveIn(int16_t family, int house);

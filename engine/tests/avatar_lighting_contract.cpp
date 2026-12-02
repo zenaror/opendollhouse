@@ -131,13 +131,23 @@ int main() {try {
     Check(drawn.Pixels>0);
     int low=255,high=0;
     for(size_t i=0;i<pixels.size();i+=4)if(pixels[i+3]) {
-        Check(pixels[i]>=39&&pixels[i]<=160);
+        Check(pixels[i]>=41&&pixels[i]<=165);
         low=std::min(low,int(pixels[i]));high=std::max(high,int(pixels[i]));
     }
     Check(high-low>20); // actual raster has a Gouraud gradient, not uniform tint
+    lighting.Ambient={{.62f,.62f,.62f}};
+    lighting.Count=0;
+    std::fill(pixels.begin(),pixels.end(),0);
+    DrawAvatar(framebuffer,z,camera,actor,{0,0,0},float(M_PI),options);
+    for(size_t i=0;i<pixels.size();i+=4)if(pixels[i+3]) {
+        // Red reaches the next 565 code only when the expanded texel is
+        // lit and rounded before conversion, as in the DVD capture.
+        Check(pixels[i]==132 && pixels[i+1]==60 && pixels[i+2]==24 && pixels[i+3]==255);
+    }
     actor.Bindings[0]->OriginalMaterial.Mode=0;
     std::fill(pixels.begin(),pixels.end(),0);
     DrawAvatar(framebuffer,z,camera,actor,{0,0,0},float(M_PI),options);
-    for(size_t i=0;i<pixels.size();i+=4)if(pixels[i+3])Check(pixels[i]==200);
+    for(size_t i=0;i<pixels.size();i+=4)if(pixels[i+3])
+        Check(pixels[i]==206 && pixels[i+1]==101 && pixels[i+2]==49 && pixels[i+3]==255);
     std::puts("avatar lighting contract passed");return 0;
 } catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}

@@ -74,7 +74,9 @@ public:
     // Buy-mode ghost feedback only; never saved or applied to the real object.
     void SetPlacementRejected(bool rejected);
     void SetPlacementPreviewHidden(bool hidden);
-    bool VisibleForRendering() const { return Visible && !_PlacementPreviewHidden; }
+    // A separate lot overlay can draw an object that remains visible to the VM.
+    bool DrawnByLotOverlay = false;
+    bool VisibleForRendering() const { return Visible && !_PlacementPreviewHidden && !DrawnByLotOverlay; }
     bool PlacementRejected() const { return dgrp.PlacementRejected; }
     bool AuthoredTS1Object = false;
     bool HasPartialAlpha(WorldState& world);

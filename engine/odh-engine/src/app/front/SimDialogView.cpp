@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <chrono>
 #include <charconv>
+#include <cctype>
 #include "content/TS1PersonalText.h"
 #include "content/ContentManager.h"
 #include "simantics/model/VMPersonDataVariable.h"
@@ -36,6 +37,7 @@
 #include "app/ui/UIGraphics.h"
 #ifndef __3DS__
 #include "linux_vm_dialog.hpp"
+#include "original_button_state.hpp"
 #include "phonebook_candidates.hpp"
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalPCUI.h"
@@ -45,6 +47,12 @@
 #endif
 
 namespace simapp { namespace front {
+
+static void LoadHelpButton(const FSO::SimAntics::VMEntity* caller, uint16_t resourceId, Canvas& icon) {
+    if (!caller || !caller->Object || !caller->Object->Resource) return;
+    if (auto bmp = caller->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(resourceId))
+        UIGraphics::DecodeBMP(bmp->GetData(), icon);
+}
 
 void SimDialogView::Layout(LotSession& s) {
     auto& d = s.Dialogs.front();
@@ -543,9 +551,29 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
 }
 
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
-    if (s.Dialogs.empty() || IsLotSelection(s.Dialogs.front().Type)) return false;
-    if (_DesktopWidth && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
+    if (s.Dialogs.empty()) {
+        if (in.PointerCancelled || !_SituationHelpTarget || !s.VM() ||
+            _SituationHelpTarget != s.VM()->TS1TutorialHelpTarget()) {
+            _SituationHelpPressed = false;
+            return false;
+        }
+        const bool hit = _SituationHelpRect.Contains(in.TouchX, in.TouchY);
+        if (in.TouchDown) _SituationHelpPressed = hit;
+        const bool consumed = _SituationHelpPressed;
+        if (in.TouchUp) {
+            _SituationHelpPressed = false;
+            if (hit && consumed && s.VM()->ShowTS1TutorialSituation()) FrontSound("ui_click");
+        }
+        return consumed;
+    }
+    if (IsLotSelection(s.Dialogs.front().Type)) return false;
+    if (_DesktopWidth && s.Dialogs.front().Type == 4 && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
         // A lesson can be folded without replying to its VM prompt.
+        if (in.WheelY && _DesktopMaxFirstLine && _DesktopTutorialCard.W &&
+            _DesktopTutorialCard.Contains(in.TouchX,in.TouchY)) {
+            _DesktopFirstLine=std::clamp(_DesktopFirstLine-in.WheelY*3,0,_DesktopMaxFirstLine);
+            return true;
+        }
         if (in.PointerCancelled) _DesktopTutorialTogglePressed = false;
         const bool toggle = _DesktopTutorialToggle.W &&
             _DesktopTutorialToggle.Contains(in.TouchX,in.TouchY);
@@ -557,12 +585,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         }
         if (_DesktopTutorialTogglePressed || (toggle && (in.TouchDown || in.TouchUp || in.Touching)))
             return true;
-        if (s.Dialogs.front().Type == 4 && !_DesktopHelpOpen) return false;
-        // The lot owns Escape even when the mouse is over the hint.
-        if (in.TextCancel && (in.Down & BTN_B) && !in.MouseRightDown) return false;
-        if (_DesktopPressed < 0 && std::none_of(_Btns.begin(), _Btns.end(), [&](const TextButton& button) {
-                return button.R.Contains(in.TouchX, in.TouchY);
-            })) return false;
+        return false; // The lesson advances through the lot controls, including Escape.
     }
     if (_DesktopWidth && s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block && !_DesktopHelpOpen && _DesktopHelpButton.Width) {
         const Rect button(_DesktopWidth - _DesktopHelpButton.Width, 0, _DesktopHelpButton.Width, _DesktopHelpButton.Height);
@@ -770,23 +793,50 @@ bool SimDialogView::UpdatePetChoice(LotSession& session, const AppInput& input) 
     return true;
 }
 
+#ifndef __3DS__
+static const Canvas* NamedDialogImage(std::string_view descriptor, LotScreen& lot, bool& catalog) {
+    const auto space = descriptor.find(' ');
+    if (space == std::string_view::npos) return nullptr;
+    std::string command(descriptor.substr(0, space));
+    std::transform(command.begin(), command.end(), command.begin(),
+        [](unsigned char c) { return char(std::tolower(c)); });
+    const auto value = descriptor.substr(space+1);
+    int32_t id;
+    const auto parsed = std::from_chars(value.data(), value.data()+value.size(), id);
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data()+value.size()) return nullptr;
+    auto& graphics = UIGraphics::Get();
+    if (command == "guid") {
+        catalog = true;
+        return lot.IconForGUID(static_cast<uint32_t>(id));
+    }
+    if (id < 0) return nullptr;
+    if (command == "job") return graphics.CareerPopupIcon(static_cast<unsigned>(id));
+    if (command == "gz" || command == "gzi") {
+        const auto path = ResGraphics::Get().PathFor(id, original::TextLanguage());
+        const auto* strip = path.empty() ? nullptr : graphics.Image(path);
+        if (!strip || command == "gzi") return strip;
+        if (strip->Width < 4 || strip->Width % 4 != 0) return nullptr;
+        const int width = strip->Width/4;
+        return graphics.Scaled(path, Rect(0,0,width,strip->Height), width,strip->Height);
+    }
+    return nullptr;
+}
+#endif
+
 bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     const auto& dialog=s.Dialogs.front();
     const auto& title=dialog.Title;const auto& message=dialog.Message;
     const bool foldableLesson = dialog.Type==4 && dialog.Tutorial && !dialog.Block;
     _DesktopTutorialToggle = Rect();
-    const auto identity=std::to_string(dialog.Type)+":"+std::to_string(dialog.Block)+":"+std::to_string(dialog.CallerID)+":"+std::to_string(dialog.IconID)+":"+std::to_string(dialog.TextUTF8)+":"+title+"\n"+message;
+    _DesktopTutorialCard = Rect();
+    const auto identity=std::to_string(dialog.Type)+":"+std::to_string(dialog.Block)+":"+std::to_string(dialog.CallerID)+":"+std::to_string(dialog.IconID)+":"+std::to_string(dialog.IconNeighborGUID)+":"+dialog.IconDescriptor+":"+std::to_string(dialog.TextUTF8)+":"+title+"\n"+message;
     if(identity!=_DesktopMessageIdentity) {
         _DesktopFirstLine=0;_DesktopInput.clear();_DesktopPressed=-1;_DesktopMessageIdentity=identity;
         _DesktopHelpOpen=false;_DesktopHelpButton=Canvas();_DesktopTutorialTogglePressed=false;
         if (dialog.Type == 4) {
             _DesktopHelpOpen = dialog.Block || dialog.Tutorial;
-            // The original question button is the initiating help object's own
-            // BMP500, not the unrelated small HelpButton strip in UIGraphics.
-            if (auto vm=s.VM()) if (auto caller=vm->GetObjectById(dialog.CallerID))
-                if (caller->Object && caller->Object->Resource)
-                    if (auto bmp=caller->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(500))
-                        UIGraphics::DecodeBMP(bmp->GetData(),_DesktopHelpButton);
+            if (auto vm = s.VM()) LoadHelpButton(vm->GetObjectById(dialog.CallerID),
+                foldableLesson ? 300 : 500, _DesktopHelpButton);
             // Missing/stale icon resources must never make a message inaccessible.
             if (!_DesktopHelpButton.Width) _DesktopHelpOpen=true;
         }
@@ -796,9 +846,9 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
         _Btns.clear();_Codes.clear();
         const int width=_DesktopHelpButton.Width ? _DesktopHelpButton.Width : 40;
         const int height=_DesktopHelpButton.Height ? _DesktopHelpButton.Height : 40;
-        _DesktopTutorialToggle=Rect(canvas.Width-width,0,width,height);
+        _DesktopTutorialToggle=Rect(canvas.Width-width-1,1,width,height);
         if (_DesktopHelpButton.Width)
-            canvas.Blit(_DesktopHelpButton.Px.data(),width,height,_DesktopTutorialToggle.X,0,true);
+            canvas.Blit(_DesktopHelpButton.Px.data(),width,height,_DesktopTutorialToggle.X,_DesktopTutorialToggle.Y,true);
         else {
             TextButton help;help.R=_DesktopTutorialToggle;help.Label="?";help.Draw(canvas);
         }
@@ -819,26 +869,40 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
             if(!_IndexedBytes.empty())DecodeImage(_IndexedBytes,_IndexedIcon,true);
         }
         if(_IndexedIcon.Width && _IndexedIcon.Height)illustration=&_IndexedIcon;
-    } else if (dialog.IconMode == 4 && dialog.CareerIconRow >= 0) {
-        illustration = UIGraphics::Get().CareerPopupIcon(unsigned(dialog.CareerIconRow));
-    } else if(dialog.IconMode==0 && dialog.IconID) {
-        if(auto entity=s.VM()->GetObjectById(dialog.IconID)) {
-            auto avatar=dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
-            const auto* icon=avatar ? lot.FaceFor(avatar,0) : lot.IconFor(entity);
-            if(icon && icon->Width && icon->Height) {
-                if(const auto* halo=UIGraphics::Get().Image("cpanel/SimStub.bmp")) {
-                    portrait=*halo;
-                    const Rect frame(portrait.Width/2-22,portrait.Height/2-22,45,45);
-                    UIGraphics::Get().DrawButton(portrait,"cpanel/People/PeopleTemplate.bmp",ButtonState::Normal,frame);
-                    // Opaque catalog thumbnails need clearance at the rounded corners.
-                    const float extent=avatar ? 41.f : 37.f;
-                    const float scale=std::min({1.f,extent/icon->Width,extent/icon->Height});
-                    const int w=std::max(1,int(icon->Width*scale)),h=std::max(1,int(icon->Height*scale));
-                    portrait.BlitScaled(icon->Px.data(),icon->Width,icon->Height,Rect(frame.X+(45-w)/2,frame.Y+(45-h)/2,w,h),true);
-                    illustration=&portrait;
-                } else illustration=icon;
+    } else {
+        bool catalog = false;
+        const Canvas* named = nullptr;
+#ifndef __3DS__
+        if (dialog.IconMode == 4) named = NamedDialogImage(dialog.IconDescriptor,lot,catalog);
+#endif
+        auto* entity = dialog.IconMode == 0 && dialog.IconID ? s.VM()->GetObjectById(dialog.IconID) : nullptr;
+        auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
+        const Canvas* icon = avatar ? lot.FaceFor(avatar,0) : entity ? lot.IconFor(entity) : catalog ? named : nullptr;
+        bool person = avatar != nullptr;
+#ifndef __3DS__
+        if (dialog.IconMode == 2 && dialog.IconNeighborGUID) {
+            // The NBRS definition can outlive or precede any simulated instance.
+            const auto content = FSO::Content::Content::Get();
+            if (content && content->WorldObjects) {
+                const auto definition = content->WorldObjects->Get(dialog.IconNeighborGUID,true);
+                icon = OriginalPCUI::Get().DefinitionFace(definition);
+                person = true;
             }
         }
+#endif
+        if(icon && icon->Width && icon->Height) {
+            if(const auto* halo=UIGraphics::Get().Image("cpanel/SimStub.bmp")) {
+                portrait=*halo;
+                const Rect frame(portrait.Width/2-22,portrait.Height/2-22,45,45);
+                UIGraphics::Get().DrawButton(portrait,"cpanel/People/PeopleTemplate.bmp",ButtonState::Normal,frame);
+                // Opaque catalog thumbnails need clearance at the rounded corners.
+                const float extent=person ? 41.f : 37.f;
+                const float scale=std::min({1.f,extent/icon->Width,extent/icon->Height});
+                const int w=std::max(1,int(icon->Width*scale)),h=std::max(1,int(icon->Height*scale));
+                portrait.BlitScaled(icon->Px.data(),icon->Width,icon->Height,Rect(frame.X+(45-w)/2,frame.Y+(45-h)/2,w,h),true);
+                illustration=&portrait;
+            } else illustration=icon;
+        } else illustration=named;
     }
 #ifndef __3DS__
     _DesktopWidth=canvas.Width;
@@ -846,11 +910,12 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     std::vector<std::string> labels;std::vector<int> codes;
     auto& strings=FrontStrings::Get();
     const auto text = [&](const std::string& bytes) { return original::DialogStringUTF8(bytes, dialog.TextUTF8); };
-    for(const auto& button:original::DialogButtonLabels(dialog.Type,text(dialog.Yes),text(dialog.No),text(dialog.Cancel),original::LegacyToUTF8(strings.Get(152,0,"OK")),original::LegacyToUTF8(strings.Get(152,2,"Yes")),original::LegacyToUTF8(strings.Get(152,3,"No")),original::LegacyToUTF8(strings.Get(152,1,"Cancel")))){labels.push_back(button.Label);codes.push_back(button.Code);}
+    if (!foldableLesson)
+        for(const auto& button:original::DialogButtonLabels(dialog.Type,text(dialog.Yes),text(dialog.No),text(dialog.Cancel),original::LegacyToUTF8(strings.Get(152,0,"OK")),original::LegacyToUTF8(strings.Get(152,2,"Yes")),original::LegacyToUTF8(strings.Get(152,3,"No")),original::LegacyToUTF8(strings.Get(152,1,"Cancel")))){labels.push_back(button.Label);codes.push_back(button.Code);}
     _DesktopType=dialog.Type==10?10:dialog.Type==4?4:dialog.Type==3?3:dialog.Type==2?2:dialog.Type==1?1:0;
     state.instruction.operands[5]=_DesktopType;
     state.prompt.title=text(dialog.Title);state.prompt.message=text(dialog.Message);
-    state.prompt.yes=labels[0];
+    if(!labels.empty())state.prompt.yes=labels[0];
     if(labels.size()>1)state.prompt.no=labels[1];
     if(labels.size()>2)state.prompt.cancel=labels[2];
     if(_DesktopType==10){
@@ -869,9 +934,11 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     }
     state.input=_DesktopInput;
     auto appearance=original::DialogAppearance();
+    appearance.tutorial_card=dialog.Tutorial&&_DesktopType==4;
     appearance.response_pointer=lot.DesktopPointerPosition(true);
     if(_DesktopPressed>=0)appearance.pressed_response=std::size_t(_DesktopPressed);
     appearance.center_title=true;appearance.phonebook_cancel_button=_DesktopType==10;appearance.tutorial_corner=_DesktopType==4;
+    appearance.tutorial_hint=foldableLesson;
     auto image=illustration?original::Bitmap(*illustration):odh::BitmapImage{};
     if(illustration)appearance.illustration=&image;
     const auto layout=odh_host::vm_message_dialog_layout(canvas.Width,canvas.Height,state,original::TextLanguage(),appearance);
@@ -879,14 +946,21 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     auto page=original::PaintDialog(canvas,state,original::TextLanguage(),_DesktopFirstLine,appearance,*layout);
     _DesktopMaxFirstLine=int(page.max_first_line);_DesktopFirstLine=int(page.first_line);
     if (foldableLesson) {
-        _DesktopTutorialToggle=Rect(canvas.Width-18,2,16,16);
-        TextButton fold;fold.R=_DesktopTutorialToggle;fold.Label="-";fold.Draw(canvas);
+        _DesktopTutorialCard=Rect(layout->x,layout->y,layout->width,layout->height);
+        _DesktopTutorialToggle=Rect(canvas.Width-18,6,12,11);
+        const auto pointer=lot.DesktopPointerPosition(true);
+        const bool hover=pointer&&_DesktopTutorialToggle.Contains((*pointer)[0],(*pointer)[1]);
+        const auto state=static_cast<ButtonState>(odh_host::original_button_frame(
+            true,false,hover,_DesktopTutorialTogglePressed));
+        if (!UIGraphics::Get().DrawButton(canvas,"Shared/Sys/MinimizeBox.bmp",state,_DesktopTutorialToggle)) {
+            TextButton fold;fold.R=_DesktopTutorialToggle;fold.Label="-";fold.Draw(canvas);
+        }
     }
     // Derive the input rectangles through the same original hit function used
     // by painting. Engine response codes remain attached to the existing ticket.
     _DesktopChoiceRects.clear();
     if(_DesktopType==10)for(size_t i=0;i<state.prompt.choices.size();++i)if(const auto r=odh_host::vm_dialog_choice_rect(*layout,state,i))_DesktopChoiceRects.push_back({i,Rect(r->x,r->y,r->width,r->height)});
-    const auto count=layout->response_count?layout->response_count:odh_host::vm_dialog_button_count(_DesktopType);
+    const auto count=layout->response_count;
     _Btns.resize(count);_Codes.resize(count);
     for(size_t i=0;i<count;++i){
         const auto r=odh_host::vm_dialog_button_rect(*layout,_DesktopType,i);
@@ -899,7 +973,33 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
 }
 
 bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bottom) {
-    if (s.Dialogs.empty() || IsLotSelection(s.Dialogs.front().Type)) return false;
+    const auto* helpTarget = &top == &bottom && s.Dialogs.empty() && s.VM()
+        ? s.VM()->TS1TutorialHelpTarget() : nullptr;
+    if (helpTarget != _SituationHelpTarget) {
+        _SituationHelpTarget = helpTarget;
+        _SituationHelpPressed = false;
+        _SituationHelpButton = Canvas();
+        // The registered controller supplies its button from BMP300 (DVD 0x4ffde2).
+        LoadHelpButton(helpTarget, 300, _SituationHelpButton);
+    }
+    _SituationHelpRect = Rect();
+    if (s.Dialogs.empty()) {
+        if (!helpTarget) return false;
+        const auto& icon = _SituationHelpButton;
+        const int width = icon.Width ? icon.Width : 40;
+        const int height = icon.Height ? icon.Height : 40;
+        _SituationHelpRect = Rect(top.Width - width, 0, width, height);
+        if (icon.Width) {
+            top.Blit(icon.Px.data(), width, height, _SituationHelpRect.X, 0, true);
+        } else {
+            TextButton help;
+            help.R = _SituationHelpRect;
+            help.Label = "?";
+            help.Draw(top);
+        }
+        return false;
+    }
+    if (IsLotSelection(s.Dialogs.front().Type)) return false;
     if (&top == &bottom && s.Dialogs.front().Type == 9) {
         return DrawPetChoice(s, top);
     }
@@ -973,6 +1073,11 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
 }
 
 bool SimDialogView::ButtonPos(int index, int& x, int& y) const {
+    if (index == 0 && _SituationHelpRect.W) {
+        x = _SituationHelpRect.X + _SituationHelpRect.W / 2;
+        y = _SituationHelpRect.Y + _SituationHelpRect.H / 2;
+        return true;
+    }
     if (index < 0 || index >= (int)_Btns.size()) return false;
     x = _Btns[(size_t)index].R.X + _Btns[(size_t)index].R.W / 2;
     y = _Btns[(size_t)index].R.Y + _Btns[(size_t)index].R.H / 2;

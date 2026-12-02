@@ -57,6 +57,8 @@ public:
     std::vector<SubTool> SubTools;
     int SubSelection = -1;
     bool SelectSub(int index);
+    int DesktopTerrainAction() const { return _DesktopTerrainSelection; }
+    void RestoreDesktopTerrainState(int action, bool terrainCategory);
     /// Roof tool: pitch (TS1 HOUS: 0.4 shallow, 0.6 medium, 1.0 steep, 0 flat) and style (GameData/Roofs/*.bmp)
     void SetRoof(float pitch, int style);
 
@@ -67,13 +69,15 @@ private:
     bool _ArmCatalogSelection = false;
     bool _RevealCatalogSelection = false;
     std::array<const UICatalogElement*, size_t(Tool::Count)> _DesktopCatalogSelections{};
+    int _DesktopTerrainSelection = -1; // Authored tool ID, independent of catalog order.
     int _LastTileX = -9999, _LastTileY = -9999;
     bool _TapPlaceArmed = false;
     const UICatalogElement* _ActiveElement = nullptr;
     void ReleaseControl();
     void Refresh();
+    bool DesktopTerrainTool() const;
     bool DesktopCatalogTool() const;
-    void RestoreDesktopSelection(bool armPreview);
+    void RestoreDesktopSelection();
     void DrawSubTools(Canvas& c, const Rect& grid);
     void DrawRoofPanel(Canvas& c, const Rect& grid);
     void DrawTerrainMarkers(Canvas& top);

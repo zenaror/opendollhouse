@@ -407,6 +407,59 @@ int main(){try{
         Require(f.actor->GetValue(VMStackObjectVariable::TreeTableEntry)==ids[index],"lottery result records the selected action with original tie order");
         content->Neighborhood.reset();
     });
+    Scenario("autonomy rotates its candidate sweep on an unregistered lot", [] {
+        Fixture f;
+        f.Add(0, 50, 9000, true);
+        using FSO::LotView::Model::LotTilePos;
+        auto simDefinition = f.definition;
+        simDefinition.ObjectType = OBJDType::SimType;
+        auto simObject = f.object;
+        simObject.OBJ = &simDefinition;
+        VMGameObject nearby(&f.object, nullptr), controller(&simObject, nullptr);
+        Entities::VMMultitileGroup nearbyGroup, controllerGroup;
+        nearby.ObjectID = 3;
+        controller.ObjectID = 4;
+        nearby.MultitileGroup = &nearbyGroup;
+        controller.MultitileGroup = &controllerGroup;
+        nearbyGroup.AddObject(&nearby);
+        controllerGroup.AddObject(&controller);
+        for (auto* object : {&nearby, &controller}) {
+            object->TreeTable = &f.table;
+            object->TreeTableStrings = &f.strings;
+            f.vm.Entities.push_back(object);
+        }
+        f.target->Position(LotTilePos(177, 64, 1)); // 7 tiles plus one subtile
+        nearby.Position(LotTilePos(176, 64, 1));    // boundary at exactly 7 tiles
+        controller.Position(LotTilePos(320, 64, 1));
+        f.vm.SetGlobalValue(10, 46);
+        std::vector<int> checked;
+        f.vm.OnTraceInstruction = [&](VMStackFrame* frame, uint16_t opcode, int) {
+            if (frame->Thread->IsCheck && opcode == 8) checked.push_back(frame->Callee->ObjectID);
+        };
+        const auto expect = [&](int tick, std::vector<int> targets) {
+            f.context.Clock->Ticks = tick;
+            checked.clear();
+            Require(f.Choose() == VMPrimitiveExitCode::GOTO_TRUE && checked == targets,
+                    "only targets in the DVD sweep run their authored checks");
+        };
+        expect(3, {2, 3, 4}); // (tick + actor ID) % 4 == 0
+        expect(4, {3, 4});
+        expect(5, {2, 4});
+        expect(6, {3});
+
+        auto* content = FSO::Content::Content::Get();
+        auto previous = std::move(content->Neighborhood);
+        struct Restore {
+            FSO::Content::Content& content;
+            std::unique_ptr<FSO::Content::TS1::TS1NeighborhoodProvider>& previous;
+            ~Restore() { content.Neighborhood = std::move(previous); }
+        } restore{*content, previous};
+        content->Neighborhood = std::make_unique<FSO::Content::TS1::TS1NeighborhoodProvider>(content, false);
+        for (int zoning : {0, 1}) {
+            content->Neighborhood->ZoningDictionary[46] = zoning;
+            expect(4, {2, 3, 4});
+        }
+    });
     Scenario("age-curves-and-sitting",[]{
         Fixture f;f.Add(0);
         // Original age zero follows the adult curve path; children are 1..17.
@@ -851,7 +904,7 @@ int main(){try{
         Require(energy.EffectRangeMaximum==13500,"check edits must leave the shared row intact");
         Require(f.actor->Thread->Queue.empty(),"the tested row must not enter the live queue");
     });
-    for (const uint16_t function : {3, 6}) Scenario("authored-cleanup-function-"+std::to_string(function),[=]{
+    for (const uint16_t function : {1, 3, 6}) Scenario("authored-object-function-"+std::to_string(function),[=]{
         Fixture f;
         f.vm.TS1=true;
         f.Add(0);
@@ -903,6 +956,59 @@ int main(){try{
         Require(action.Routine->ID==4096 && action.Callee==f.target.get() && action.StackObjectRawID==2 &&
                 action.Args==std::vector<int16_t>({0,2,0,14}) && f.order.empty(),
             "receiver action inherits temporaries without a second entry condition");
+    });
+    Scenario("cleaning-function-scores-dirt-and-discounts-distance",[]{
+        Fixture f;
+        f.vm.TS1=true;
+        f.Add(0);
+        auto& globals=*FSO::Content::Content::Get()->WorldObjectGlobals;
+        globals.Autonomy.FunctionalDistanceAttenuation=3.f;
+        VMGameObject alternative(&f.object,nullptr);
+        alternative.ObjectID=3;
+        alternative.Position(FSO::LotView::Model::LotTilePos(160,64,1));
+        VMFindBestObjectForFunctionOperand find;
+        find.Function=11;
+        const auto entry=VMFindBestObjectForFunction::FunctionToEntryPoint[find.Function];
+        f.target->EntryPoints.resize(entry+1);
+        alternative.EntryPoints.resize(entry+1);
+        f.target->EntryPoints[entry]={4200,4096};
+        alternative.EntryPoints[entry]={0,4096};
+        f.vm.Entities={f.target.get(),&alternative};
+        f.actor->Thread->IsCheck=true;
+
+        Require(VMFindBestObjectForFunction().Execute(&f.frame,&find)==VMPrimitiveExitCode::GOTO_FALSE &&
+                f.order.empty(), "clean objects are discarded before their checks run");
+
+        f.target->SetValue(VMStackObjectVariable::DirtyLevel,11);
+        alternative.SetValue(VMStackObjectVariable::DirtyLevel,18);
+        Require(VMFindBestObjectForFunction().Execute(&f.frame,&find)==VMPrimitiveExitCode::GOTO_TRUE &&
+                f.frame.StackObject==&alternative && f.frame.StackObjectRawID==3,
+            "six-tile candidate scores 9, ahead of the one-tile candidate's 8");
+
+        alternative.SetValue(VMStackObjectVariable::LockoutCount,1);
+        Require(VMFindBestObjectForFunction().Execute(&f.frame,&find)==VMPrimitiveExitCode::GOTO_TRUE &&
+                f.frame.StackObject==f.target.get() && f.frame.StackObjectRawID==2,
+            "a locked dirty object remains unavailable");
+    });
+    Scenario("repair-function-rejects-working-objects",[]{
+        Fixture f;
+        f.vm.TS1=true;
+        f.Add(0);
+        VMFindBestObjectForFunctionOperand find;
+        find.Function=14;
+        const auto entry=VMFindBestObjectForFunction::FunctionToEntryPoint[find.Function];
+        f.target->EntryPoints.resize(entry+1);
+        f.target->EntryPoints[entry]={4200,4096};
+        f.target->SetValue(VMStackObjectVariable::DirtyLevel,1000);
+        f.actor->Thread->IsCheck=true;
+
+        Require(VMFindBestObjectForFunction().Execute(&f.frame,&find)==VMPrimitiveExitCode::GOTO_FALSE &&
+                f.order.empty(), "a dirty but working fixture is unavailable for repair");
+
+        f.target->SetValue(VMStackObjectVariable::RepairState,50);
+        Require(VMFindBestObjectForFunction().Execute(&f.frame,&find)==VMPrimitiveExitCode::GOTO_TRUE &&
+                f.frame.StackObject==f.target.get() && f.frame.StackObjectRawID==2 &&
+                f.order==std::vector<int>{4200}, "a damaged fixture is eligible for repair");
     });
     Scenario("join-proxy-keeps-person-distance-and-normal-object-record",[]{
         JoinFixture f;Require(f.Run()==VMPrimitiveExitCode::GOTO_TRUE,"actual mixed chooser must select");

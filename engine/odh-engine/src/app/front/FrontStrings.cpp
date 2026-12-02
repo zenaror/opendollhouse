@@ -5,6 +5,7 @@
  */
 // sims front end — see FrontStrings.h
 #include "app/front/FrontStrings.h"
+#include "app/front/SimoleonFormat.h"
 #include "app/Font.h"
 #include "app/front/TS1Font.h"
 #include "files/formats/iff/IffFile.h"
@@ -22,7 +23,7 @@ FrontStrings& FrontStrings::Get() {
 }
 
 void FrontStrings::Load(const std::string& gameDataDir) {
-    static const int tables[] = { 128, 129, 131, 163, 132, 134, 143, 144, 145, 151, 152, 153, 154, 155, 169, 170, 171, 173, 174, 212, 213, 220, 221, 225, 250, 251, 260, 261 };
+    static const int tables[] = { 128, 129, 131, 163, 132, 133, 134, 143, 144, 145, 151, 152, 153, 154, 155, 169, 170, 171, 172, 173, 174, 212, 213, 220, 221, 225, 250, 251, 260, 261 };
     _Strings.clear();
     try {
         FSO::Files::Formats::IFF::IffFile iff(gameDataDir + "/UIText.iff");
@@ -65,16 +66,23 @@ std::string Format(const std::string& fmt, const std::vector<std::string>& args)
     return out;
 }
 
-std::string Simoleons(int v) {
+std::string FormatSimoleons(int v, char symbol) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    const char grouping = STR::DefaultLangCode == STRLangCode::Portuguese ? '.' : ',';
     const std::int64_t amount=v; // INT32_MIN is a valid signed saved balance.
-    std::string digits = std::to_string(amount < 0 ? -amount : amount), out;
-    int c = 0;
-    for (int i = (int)digits.size() - 1; i >= 0; i--) {
-        out.insert(out.begin(), digits[(size_t)i]);
-        if (++c % 3 == 0 && i > 0) out.insert(out.begin(), ',');
+    const auto digits = std::to_string(amount < 0 ? -amount : amount);
+    std::string out = v < 0 ? "-" : "";
+    out += symbol;
+    for (std::size_t i = 0; i < digits.size(); ++i) {
+        if (i && (digits.size() - i) % 3 == 0) out += grouping;
+        out += digits[i];
     }
+    return out;
+}
+
+std::string Simoleons(int v) {
     // the original font draws its Simoleon sign for '$'; the fallback font has the Latin-1 section sign
-    return std::string(v < 0 ? "-" : "") + (TS1FontsLoaded() ? "$" : "\xA7") + out;
+    return FormatSimoleons(v, TS1FontsLoaded() ? '$' : '\xA7');
 }
 
 }}

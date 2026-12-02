@@ -203,13 +203,16 @@ bool VMAvatar::TryTS1ShortMotion(float targetX, float targetY, float heading) {
 
 bool VMAvatar::TryTS1StopMotion() {
     auto& m = TS1ModelMotion; auto& c = TS1AnimationController;
-    if (!UsesTS1OriginalLocomotion() || !m.StopRequested || m.Status != 1) return false;
+    if (!m.StopRequested || m.Status != 1) return false;
+    const bool originalLocomotion = UsesTS1OriginalLocomotion();
+    const bool swimming = GetPersonData(VMPersonDataVariable::IsSwimming) != 0;
+    if (!originalLocomotion && (m.Kind != Engine::Routing::TS1MotionKind::Route || swimming)) return false;
     auto clip = CurrentAnimationState();
-    if (clip && clip->TS1ScriptInterruptible == 0) return false;
+    if (clip && (originalLocomotion ? clip->TS1ScriptInterruptible : m.ForegroundInterruptible) == 0) return false;
     m.Outcome = 3;
     // A dry gait publishes the interrupted status after its accepted step.
     // The walking pose remains until the route consumes that status.
-    if (!GetPersonData(VMPersonDataVariable::IsSwimming)) {
+    if (!swimming) {
         m.Status = 3;
         return true;
     }

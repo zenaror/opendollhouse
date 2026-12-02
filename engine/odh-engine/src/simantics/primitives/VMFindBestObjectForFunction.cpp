@@ -134,7 +134,11 @@ VMPrimitiveExitCode FindUnfilteredTS1Function(VMStackFrame& context, size_t entr
         }
         const auto score = caller->GetValue(VMStackObjectVariable::FunctionScore);
         if (score == 0 || candidate->Dead) continue;
-        const auto penalty = Round(attenuation * FunctionalDistance(*caller, *candidate));
+        auto distance = FunctionalDistance(*caller, *candidate);
+        // Cleaning discounts distances over one tile in the DVD.
+        if (scoreVariable == VMStackObjectVariable::DirtyLevel && distance > 1.f)
+            distance = Round(distance * 0.5f);
+        const auto penalty = Round(attenuation * distance);
         const auto weighted = std::max(1.f, Round(float(score) - penalty));
         if (weighted > bestScore) {
             bestScore = weighted;
@@ -151,12 +155,20 @@ VMPrimitiveExitCode FindUnfilteredTS1Function(VMStackFrame& context, size_t entr
 
 VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, VMPrimitiveOperand* args) {
     auto operand = static_cast<VMFindBestObjectForFunctionOperand*>(args);
-    // DVD 44f2ff uses the same unfiltered search for disposal, washing,
-    // dining and gardening. The authored entry check decides availability.
+    // DVD 44f2ff uses the same unfiltered search for cooking, disposal,
+    // washing, dining, cleaning, gardening and repair. Score zero excludes
+    // the object before its authored check is consulted.
     const auto function = operand->Function;
-    if (context->VM()->TS1 && (function == 3 || function == 6 || function == 7 || function == 12) &&
-        (operand->Flags & 0x0f) == 0)
-        return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function], ScoreVar[function]);
+    if (context->VM()->TS1 && (operand->Flags & 0x0f) == 0) {
+        if (function == 11)
+            return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function],
+                                            VMStackObjectVariable::DirtyLevel);
+        if (function == 14)
+            return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function],
+                                            VMStackObjectVariable::RepairState);
+        if (function == 1 || function == 3 || function == 6 || function == 7 || function == 12)
+            return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function], ScoreVar[function]);
+    }
 
     auto& entities = context->VM()->Entities;
 

@@ -20,6 +20,8 @@ int extent(std::string_view s,int width,float scale,const CatalogInfoTextMeasure
     // Real text hosts supply the same exact shaped metrics used for painting.
     (void)width;return std::max(1,int(std::lround(14*scale)));
 }
+constexpr auto PoolPopup = "CPanel/Build/PopupPool.BMP";
+constexpr auto WaterPopup = "CPanel/HDBuild/PopupWaterTool.bmp";
 }
 void draw_catalog_unaffordable_frame(odh::RasterFrame& frame,const odh::UiBitmapRect& panel,float scale){
     if(frame.pixels.size()!=std::size_t(frame.width)*frame.height || !std::isfinite(scale) || scale<=0)
@@ -102,7 +104,8 @@ bool CatalogInfoScrollState::consume(CatalogInfoScrollInput input,const CatalogI
     return true; // Even a clamped event belongs to the popup, never the camera.
 }
 CatalogInfoView::CatalogInfoView(const std::filesystem::path& root)
-    :art_(root,{"CPanel/Backgrounds/PopupInfo.bmp","CPanel/Backgrounds/PopupInfoTiles.bmp"}){}
+    :art_(root,{"CPanel/Backgrounds/PopupInfo.bmp","CPanel/Backgrounds/PopupInfoTiles.bmp"},
+          {PoolPopup,WaterPopup}){}
 void CatalogInfoView::draw(odh::RasterFrame& frame,const CatalogInfoContent& c,
         CatalogInfoTextPainter text,CatalogInfoTextMeasure measure,
         const CatalogInfoScrollState* scroll,CatalogInfoScrollPainter scroll_text,CatalogInfoHeadingPainter heading)const{
@@ -124,14 +127,14 @@ void CatalogInfoView::draw(odh::RasterFrame& frame,const CatalogInfoContent& c,
             const int w=std::min(12,xs[col+1]-x),h=std::min(12,ys[r+1]-y);
             odh::blit_color_keyed_bitmap(frame,tiles,{x,y,w,h},odh::UiBitmapRect{col*12,r*12,w,h},{255,0,255});
         }
-    const auto picture=[&](const odh::BitmapImage* source,const odh::UiBitmapRect& cell,bool rgba){
+    const auto picture=[&](const odh::BitmapImage* source,const odh::UiBitmapRect& cell,bool rgba,bool mayBeStrip=true){
         if(!source)return;
         const auto& icon=*source;
         if(!icon.width||!icon.height||icon.width>1024||icon.height>1024||icon.pixels.size()!=std::size_t(icon.width)*icon.height)
             throw odh::FormatError("catalog information icon invalid");
         // CatalogBMP may contain the normal and selected thumbnails side by
         // side. Use the same original normal-frame rule as the catalog itself.
-        const auto width=(!rgba&&icon.width>icon.height*1.1f&&icon.width!=127&&icon.width!=128)?icon.width/2:icon.width;
+        const auto width=(mayBeStrip&&!rgba&&icon.width>icon.height*1.1f&&icon.width!=127&&icon.width!=128)?icon.width/2:icon.width;
         const auto scale=c.live_help?double(hud.scale):
             std::min({1.,double(cell.width)/width,double(cell.height)/icon.height});
         const int w=std::max(1,int(width*scale)),h=std::max(1,int(icon.height*scale));
@@ -140,7 +143,19 @@ void CatalogInfoView::draw(odh::RasterFrame& frame,const CatalogInfoContent& c,
         if(rgba)odh::blit_rgba_bitmap(frame,icon,box,crop);
         else odh::blit_color_keyed_bitmap(frame,icon,box,crop,{255,0,255});
     };
-    picture(c.icon,l.icon,c.icon_rgba);
+    const odh::BitmapImage* brush = nullptr;
+    if (c.brush_picture == CatalogBrushPicture::Pool) brush = art_.find(PoolPopup);
+    if (c.brush_picture == CatalogBrushPicture::Water) brush = art_.find(WaterPopup);
+    if (brush) {
+        auto slot = l.icon;
+        // The DVD centers the 145-pixel tool illustration in the left slot,
+        // whose image starts eleven pixels from the panel at the base scale.
+        slot.x = l.panel.x + int(std::lround(11 * hud.scale));
+        slot.width = std::max(1, int(std::lround(145 * hud.scale)));
+        picture(brush,slot,false,/*mayBeStrip=*/false);
+    } else {
+        picture(c.icon,l.icon,c.icon_rgba);
+    }
     picture(c.right_icon,l.right_icon,true);
     if(c.unaffordable&&!c.text_only_live)draw_catalog_unaffordable_frame(frame,l.panel,hud.scale);
     if(text){

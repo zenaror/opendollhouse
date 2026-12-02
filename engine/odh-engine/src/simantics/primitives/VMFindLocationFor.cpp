@@ -14,6 +14,7 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/utils/VMTS1ObjectGroups.h"
 #include "simantics/model/VMPlacementError.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
@@ -178,10 +179,18 @@ VMPrimitiveExitCode VMFindLocationFor::Execute(VMStackFrame* context, VMPrimitiv
             return FindLocationFor(obj, reference, placementContext)
                 ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE;
         }
-        case 1:
-            //out of world
-            obj->SetPosition(LotTilePos::OUT_OF_WORLD, DirectionT::NORTH, context->VM()->Context);
+        case 1: {
+            auto* vm = context->VM();
+            if (vm->TS1 && FSO::SimAntics::Utils::DetachTS1DynamicMultitile(*obj, vm->Context)) {
+                // The dynamic object's unplace call invokes Pickup after
+                // separation, with only the selected instance remaining.
+                obj->ExecuteEntryPoint(10, vm->Context, true);
+                obj->UnplaceTS1(vm->Context);
+            } else {
+                obj->SetPosition(LotTilePos::OUT_OF_WORLD, DirectionT::NORTH, vm->Context);
+            }
             return VMPrimitiveExitCode::GOTO_TRUE;
+        }
         case 2: {
             //"smoke cloud" - halfway between callee and caller (is "caller" actually reference object?)
             auto smokePos = context->Callee->Position();

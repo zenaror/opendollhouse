@@ -14,7 +14,7 @@
 //   u32 pad (0) | u32 version (0x33..0x49) | "MjbO" | u8 compression (1)
 //   field encoded (object id, OBJT type id) pairs, terminated by id 0, then byte aligned
 //   per object (in table order): s32 offset of the end of this record | the record (field encoded, see OBJMInstance)
-//   tail (zeros, then 0xA3 fill in the shipped houses; kept byte for byte)
+//   manager tail: terminal s32 offset, compressed manager fields, and string
 #pragma once
 #include "files/formats/iff/chunks/OBJM.h"
 #include "files/formats/iff/IffFieldEncodeWriter.h"
@@ -71,7 +71,10 @@ struct OBJMRecordOut {
 /// Builds the chunk data. Records copied raw need their original offset parity (strings inside are padded relative
 /// to the offset base); when the parity differs, the record is re-encoded from `Instance` (which the caller then must
 /// provide) - see VMTS1LotSaver.
+/// A lock sequence supplied for a supported version replaces the manager lock
+/// entries. With no sequence, all tail bytes are preserved for raw round trips.
 std::vector<uint8_t> WriteOBJMChunk(uint32_t pad, uint32_t version, const std::vector<OBJMRecordOut>& records,
-                                    const std::vector<uint8_t>& tail);
+                                    const std::vector<uint8_t>& tail,
+                                    const std::vector<int16_t>* buildBuyLocks = nullptr);
 
 }}}}} // namespace FSO::Files::Formats::IFF::Chunks

@@ -5,17 +5,22 @@
  */
 // FSO.LotView.World (World/World.cs)
 #include "world/World.h"
+#include "world/utils/AvatarRasterOffset.h"
 #include "vitaboy/AvatarRenderer.h"
 #include "vitaboy/SimAvatar.h"
+#include "vitaboy/content/TS1AvatarProvider.h"
 #include "world/components/AvatarComponent.h"
 #include "world/utils/TriangleRaster.h"
+#include "common/TS1/TS1Random.h"
 #include "common/TS1/TS1AvatarSourceView.h"
+#include "common/TS1/TS1VisualLighting.h"
 #include "simantics/model/VMArchitectureTerrain.h"
 #include <cmath>
 #include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <array>
 
 namespace FSO { namespace LotView {
 
@@ -321,7 +326,7 @@ void World::DrawAvatarComponents(Framebuffer& target) {
     cam.PreciseZoom = 1.0f;
     // align with the 2D placement: GetScreenOffset() rounds the scroll; the 3D camera does not.
     // Object sprites hang off GetScreenFromTile(pos) + GetScreenOffset() + (CadgeWidth/2, CadgeBaseLine) - rotAdj,
-    // the camera puts the same point at (W/2,H/2) + GetScreenFromTile(pos - center). (+1,0): PosCenterOffsets.
+    // The camera puts the same point at (W/2,H/2) + GetScreenFromTile(pos - center).
     auto so = ws.GetScreenOffset();
     auto c = ws.GetScreenFromTile(State.CenterTile());
     st::Vector2 unrounded(-c.X + ws.WorldPxWidth / 2.0f - ws.CadgeWidth / 2.0f, -c.Y + ws.WorldPxHeight / 2.0f - ws.CadgeBaseLine);
@@ -331,7 +336,7 @@ void World::DrawAvatarComponents(Framebuffer& target) {
         case WorldRotation::BottomRight: unrounded.Y -= ws.TilePxHeightHalf; break;
         case WorldRotation::BottomLeft: unrounded.X += ws.TilePxWidthHalf; break;
     }
-    cam.PixelOffset = st::Vector2(so.X - unrounded.X + 1.0f, so.Y - unrounded.Y);
+    cam.PixelOffset = so - unrounded + AvatarRasterOffset(State);
 
     // ndc = a * depth + b. FSO_CPP: instead of converting the whole depth buffer to NDC and back (2 passes over the
     // frame), the avatar renderer writes depth * (1/a) - b/a, i.e. the world's own depth space.
@@ -342,6 +347,9 @@ void World::DrawAvatarComponents(Framebuffer& target) {
 
     FSO::Vitaboy::Framebuffer fb(target.Width, target.Height, reinterpret_cast<uint8_t*>(target.Color.data()));
     FSO::Vitaboy::ZBuffer zb(target.Width, target.Height, target.Depth.data());
+    using CensorRegion = std::pair<Components::AvatarComponent*, st::Rectangle>;
+    std::vector<CensorRegion> censorRegions;
+    const bool originalCensor = State.CharacterDetail >= 0 && !State.RenderingThumbnail;
     for (auto ava : Blueprint->Avatars) {
         if (ava == nullptr || ava->Avatar == nullptr || !ava->Visible) continue;
         if(State.CharacterDetail>=0) {
@@ -369,20 +377,131 @@ void World::DrawAvatarComponents(Framebuffer& target) {
             opt.OriginalLighting = &rig;
         auto r = FSO::Vitaboy::DrawAvatar(fb, zb, cam, *ava->Avatar, pos, ava->RadianDirection, opt);
         if (r.Pixels > 0) _2DWorld.MarkDynamic(r.MinX, r.MinY, r.MaxX + 1, r.MaxY + 1);
-        if (ava->CensorFlags != 0 && r.Pixels > 0) DrawCensor(target, ava, cam, r.MinX, r.MinY, r.MaxX, r.MaxY);
+        if (ava->CensorFlags != 0) {
+            if (originalCensor && r.TrianglesDrawn > 0)
+                censorRegions.emplace_back(ava, st::Rectangle(r.MinX, r.MinY, r.MaxX-r.MinX, r.MaxY-r.MinY));
+            else if (!originalCensor && r.Pixels > 0)
+                DrawCensor(target, ava, cam, r.MinX, r.MinY, r.MaxX, r.MaxY);
+        }
         if (getenv("WORLD_DEBUG")) printf("avatar #%d at %.2f,%.2f,%.2f: %d/%d tris, %d px, bounds %d,%d-%d,%d\n", ava->ObjectID, pos.X, pos.Y, pos.Z,
                                           r.TrianglesDrawn, r.Triangles, r.Pixels, r.MinX, r.MinY, r.MaxX, r.MaxY);
     }
+    // The PC overlay samples the finished world and all Sims at each pixel.
+    for (const auto& [actor, bounds] : censorRegions)
+        DrawCensor(target, actor, cam, bounds.X, bounds.Y, bounds.Right(), bounds.Bottom());
 }
 
-// TS1(sims): the censor mosaic. TS1 behaviours set person data CensorshipFlags (shower, bath, hot tub, changing
-// clothes...) and the game pixelates square areas of the screen over the flagged body parts (FreeSO keeps the flags,
-// VMCensorshipFlags, but never draws them). Each area is centred on the posed bone (Skeleton AbsolutePosition through
-// the avatar's world matrix, exactly as AvatarRenderer places it) and filled with block averages; skipped when the
-// bone is hidden behind something nearer (depth test at its pixel). Full body: the avatar's screen bounds.
+static st::Rectangle CensorMeshBounds(Components::AvatarComponent& actor,
+                                     const FSO::Vitaboy::Matrix& projection) {
+    using namespace FSO::Vitaboy;
+    auto& avatar = *actor.Avatar;
+    auto* content = FSO::Content::TS1::TS1AvatarContent::Get();
+    if (!avatar.Skeleton->RootBone || !content->EnsureInit()) return {};
+    auto* suit = content->BCF.GetAppearance(avatar.Skeleton->Name == "child" ? "child-censor" : "adult-censor");
+    if (!suit || suit->Type != 1) return {};
+
+    // A full-body flag selects all the authored censor volumes.
+    const auto mask = (actor.CensorFlags & 128) ? 127 : actor.CensorFlags;
+    const auto& bones = avatar.SkelBones();
+    float left = std::numeric_limits<float>::infinity(), top = left, right = -left, bottom = -left;
+    for (const auto& entry : suit->Bindings) {
+        const auto& binding = entry.RealBinding;
+        if (!entry.HasRealBinding || !(mask & binding.CensorFlags)) continue;
+        auto* mesh = content->AvatarMeshes.Get(binding.MeshName);
+        if (!mesh) return {};
+        mesh->Prepare(avatar.Skeleton->RootBone);
+        for (const auto& vertex : mesh->VertexBuffer) {
+            const size_t bone = size_t(vertex.Parameters.X);
+            if (bone >= bones.size()) continue;
+            auto p = Transform(vertex.Position, bones[bone]);
+            const size_t blend = size_t(vertex.Parameters.Y);
+            const float weight = vertex.Parameters.Z;
+            if (weight != 0 && blend < bones.size())
+                p = p * (1.0f-weight) + Transform(vertex.BvPosition, bones[blend]) * weight;
+            p = Transform(p, projection);
+            left = std::min(left, p.X); right = std::max(right, p.X);
+            top = std::min(top, p.Y); bottom = std::max(bottom, p.Y);
+        }
+    }
+    if (!(right > left && bottom > top)) return {};
+    // The authored censor bounds use integer pixel coordinates and an
+    // exclusive upper edge, independently of the avatar raster samples.
+    const int x = int(left), y = int(top);
+    return {x, y, int(right + 0.999)-x, int(bottom + 0.999)-y};
+}
+
+static void DrawDepthMosaic(Framebuffer& target, st::Rectangle rect, int block,
+                            float depthAtAnchor, float anchorY, float depthPerRow, uint64_t random) {
+    using namespace FSO::Common::TS1;
+    // The DVD repeats the first block's row-depth sequence in each block row.
+    std::array<float,8> rowDepths;
+    for (int row = 0; row < block; ++row)
+        rowDepths[row] = depthAtAnchor + (rect.Y + row - anchorY)*depthPerRow;
+    for (int by = rect.Y; by < rect.Bottom(); by += block) {
+        const int endY = std::min(by + block, rect.Bottom());
+        for (int bx = rect.X; bx < rect.Right(); bx += block) {
+            const int endX = std::min(bx + block, rect.Right());
+            unsigned red = 0, green = 0, blue = 0, count = 0;
+            for (int y = by; y < endY; ++y) for (int x = bx; x < endX; ++x) {
+                const size_t i = size_t(y)*target.Width + x;
+                if (!(target.Depth[i] > rowDepths[y-by])) continue;
+                const uint32_t value = target.Color[i];
+                // Sample the original surface precision before taking the mean.
+                red += value & 0xf8;
+                green += (value >> 8) & 0xfc;
+                blue += (value >> 16) & 0xf8;
+                ++count;
+            }
+            if (!count) continue;
+            const auto channel = [&](unsigned sum) {
+                return std::clamp(int(sum/count) + int(RandomStep(random)&15) - 8, 0, 255);
+            };
+            const int r = channel(red), g = channel(green), b = channel(blue);
+            const auto average = PresentVisual565(st::Color(r,g,b,255), 32);
+            const auto pixel = Framebuffer::Pack(average.R,average.G,average.B,average.A);
+            for (int y = by; y < endY; ++y) for (int x = bx; x < endX; ++x) {
+                const size_t i = size_t(y)*target.Width + x;
+                if (target.Depth[i] > rowDepths[y-by]) target.Color[i] = pixel;
+            }
+        }
+    }
+}
+
+// TS1 actions supply a part mask or a full-body flag. The desktop pass uses
+// authored bounds and scene depth. The handheld pass keeps its cheaper boxes.
 void World::DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, const FSO::Vitaboy::WorldCamera& cam, int minX, int minY, int maxX, int maxY) {
     auto skel = ava->Avatar->Skeleton;
     if (skel == nullptr) return;
+    const auto pos = ava->DrawPosition();
+    const auto origin = FSO::Vitaboy::WorldCamera::GetWorldFromTile(pos);
+    const auto world = FSO::Vitaboy::Matrix::CreateRotationY(float(M_PI-ava->RadianDirection)) *
+                       FSO::Vitaboy::Matrix::CreateTranslation(origin);
+    if (State.CharacterDetail >= 0 && !State.RenderingThumbnail) {
+        st::Rectangle bounds(minX,minY,maxX-minX,maxY-minY);
+        const int block = 1 << int(cam.Zoom);
+        const int pad = block/2;
+        auto censorCamera = cam;
+        censorCamera.PixelOffset = cam.PixelOffset - AvatarRasterOffset(State);
+        const auto parts = CensorMeshBounds(*ava, world*censorCamera.ViewProjectionViewport());
+        if (parts.Width > 0 && parts.Height > 0) {
+            // The effect viewport sits three pixels higher at the far zoom.
+            bounds = {parts.X, parts.Y - 3*pad, parts.Width, parts.Height};
+        }
+        const int left = std::max(0,bounds.X-pad), right = std::min(target.Width,bounds.Right()+pad);
+        const int top = std::max(0,bounds.Y+2*pad), bottom = std::min(target.Height,bounds.Bottom()+4*pad);
+        if (left >= right || top >= bottom) return;
+        const auto* pelvis = skel->GetBone("PELVIS");
+        const auto anchor = pelvis ? FSO::Vitaboy::Transform(pelvis->AbsolutePosition,world) : origin;
+        const auto screen = cam.ProjectWorld(anchor);
+        const auto above = anchor + st::Vector3(0,1,0);
+        const auto camera = State.Camera();
+        const float depth = camera->Depth(anchor);
+        const float slope = (camera->Depth(above)-depth)/(cam.ProjectWorld(above).Y-screen.Y);
+        _2DWorld.MarkDynamic(left,top,right,bottom);
+        DrawDepthMosaic(target,{left,top,right-left,bottom-top},block,depth,screen.Y,slope,
+                        uint64_t(State.AvatarLightClockMs) ^ uint64_t(ava->ObjectID));
+        return;
+    }
     float tpw = State.WorldSpace.TilePxWidth;
     int block = std::max(2, (int)(tpw / 10.0f));             // mosaic cell: ~3 / 6 / 12 px at far / medium / near
     auto mosaic = [&](int x0, int y0, int x1, int y1) {
@@ -406,9 +525,6 @@ void World::DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, co
         { 1, "PELVIS", 0.16f }, { 2, "SPINE2", 0.15f }, { 4, "HEAD", 0.13f },
         { 8, "L_HAND", 0.08f }, { 16, "R_HAND", 0.08f }, { 32, "L_FOOT", 0.08f }, { 64, "R_FOOT", 0.08f },
     };
-    auto pos = ava->DrawPosition();
-    auto world = FSO::Vitaboy::Matrix::CreateRotationY((float)(M_PI - ava->RadianDirection)) *
-                 FSO::Vitaboy::Matrix::CreateTranslation(FSO::Vitaboy::WorldCamera::GetWorldFromTile(pos));
     for (auto& p : parts) {
         if ((ava->CensorFlags & p.bit) == 0) continue;
         auto bone = skel->GetBone(p.bone);

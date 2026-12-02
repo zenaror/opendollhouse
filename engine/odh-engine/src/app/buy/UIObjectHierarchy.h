@@ -8,6 +8,8 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "world/components/ObjectComponent.h"
+#include <algorithm>
+#include <array>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -29,6 +31,17 @@ class UIObjectHierarchy {
         FSO::LotView::Components::EntityComponent* world=nullptr;bool visible=false;
     };
     std::vector<Part> parts_;
+    // Only populated by wall-opening history captures.
+    std::vector<std::array<uint16_t, 4>> openingWallState_;
+    static std::array<uint16_t, 4> OpeningWallState(Entity& part) {
+        using namespace FSO::SimAntics;
+        using Model::VMStackObjectVariable;
+        const auto openingFlags = uint16_t(VMEntityFlags2::ArchitectualWindow) | uint16_t(VMEntityFlags2::ArchitectualDoor);
+        return {uint16_t(part.GetValue(VMStackObjectVariable::WallPlacementFlags)),
+                uint16_t(part.GetValue(VMStackObjectVariable::FlagField2) & openingFlags),
+                uint16_t(part.GetValue(VMStackObjectVariable::ExclusivePlacementFlags) & 2),
+                part.Object->OBJ->WallStyle};
+    }
     std::unordered_map<Entity*,size_t> index_;
     std::vector<Group*> groups_,previews_; // root first; owned preview children only
     std::unordered_map<Group*,size_t> sizes_;
@@ -42,7 +55,13 @@ class UIObjectHierarchy {
         return Pos(int16_t(std::lround(origin.x+x*c-y*s)),int16_t(std::lround(origin.y+x*s+y*c)),int8_t(origin.Level+p.Level-origin_.Level));
     }
     Group* CopyCompleteGroup(Group* group,Context* ctx){
-        auto* copy=ctx->GhostCopyGroup(group);
+        // Authored groups created by AddObject have tile-aligned offsets.
+        // Saved or combined groups may have subtile offsets, so a copy built
+        // from the definition could never pass the exact layout check.
+        const bool tileAligned = std::all_of(group->Offsets.begin(), group->Offsets.end(), [](const Pos& offset) {
+            return offset.x % 16 == 0 && offset.y % 16 == 0;
+        });
+        auto* copy=tileAligned ? ctx->GhostCopyGroup(group) : nullptr;
         bool exact=copy&&copy->Objects.size()==group->Objects.size()&&copy->Offsets==group->Offsets;
         if(exact)for(size_t i=0;i<copy->Objects.size();++i)if(copy->Objects[i]->Object->GUID!=group->Objects[i]->Object->GUID){exact=false;break;}
         if(exact)return copy;
@@ -111,6 +130,8 @@ public:
             if(p.parent&&(vm->GetObjectById(p.parentID)!=p.parent||p.parent->GetSlot(p.slot)!=e))return false;
             for(int slot=0;slot<e->TotalSlots();++slot)if(auto* child=e->GetSlot(slot)){auto it=index_.find(child);if(it==index_.end()||parts_[it->second].parent!=e||parts_[it->second].slot!=slot)return false;}
         }
+        for (size_t i = 0; i < openingWallState_.size(); ++i)
+            if (OpeningWallState(*parts_[i].source) != openingWallState_[i]) return false;
         return true;
     }
     static std::shared_ptr<UIObjectHierarchy> CaptureBuildMove(Group* root, VM* vm) {
@@ -119,15 +140,21 @@ public:
         const auto* definition = base->MasterDefinition ? base->MasterDefinition :
             (base->Object ? base->Object->OBJ : nullptr);
         if (!definition) return {};
+        const bool opening = vm->TS1 && (definition->BuildModeType == 1 || definition->BuildModeType == 2);
         const bool staircase = vm->TS1 && definition->BuildModeType == 3;
         const bool furniture = definition->FunctionFlags &&
             (definition->BuildModeType == 0 || definition->BuildModeType == 0xffff);
-        if (!staircase && !furniture) return {};
+        if (!opening && !staircase && !furniture) return {};
         auto snapshot = std::make_shared<UIObjectHierarchy>();
         if (!snapshot->Capture(root, vm)) return {};
         for (const auto& part : snapshot->parts_) {
             if (part.position == Pos::OUT_OF_WORLD || part.source->EntryPoints[8].ActionFunction != 0)
                 return {};
+            if (opening) {
+                if (part.group != root || part.parent || part.source->EntryPoints[9].ActionFunction != 0)
+                    return {};
+                snapshot->openingWallState_.push_back(OpeningWallState(*part.source));
+            }
             if (part.group == root) {
                 if (part.parent && (part.slot != 0 || part.position != part.parent->Position())) return {};
             } else if (!part.parent || part.parent->MultitileGroup != root ||
@@ -138,8 +165,38 @@ public:
         return snapshot;
     }
 
-    bool ReplayBuildMove(VM* vm) const {
-        if (!SourcesCurrent(vm, false)) return false;
+    // This record names the destination. Its support must be available;
+    // only the source record can require the item to occupy its slot now.
+    bool CanReplaySupportTransferFrom(const UIObjectHierarchy& source, VM* vm) const {
+        if (!vm->TS1 || !root_ || root_ != source.root_ ||
+            parts_.size() != 1 || source.parts_.size() != 1) return false;
+        const auto& from = source.parts_.front();
+        const auto& to = parts_.front();
+        if (from.source != to.source || from.id != to.id || from.group != to.group ||
+            from.world != to.world || !from.parent || !to.parent || from.parent == to.parent ||
+            from.slot != 0 || to.slot != 0 || !source.SourcesCurrent(vm) ||
+            vm->GetObjectById(to.parentID) != to.parent) return false;
+        if (from.source->TS1BuildSalePending() || from.parent->Dead || from.parent->TS1BuildSalePending() ||
+            to.parent->Dead || to.parent->TS1BuildSalePending() || to.parent->Position() != to.position ||
+            from.parent->Position() != from.position || to.parent->TotalSlots() < 1 ||
+            to.parent->GetSlot(0)) return false;
+
+        const auto& nodes = vm->Context->TS1HierarchyNodes;
+        const auto itemSlots = nodes.find(from.id);
+        const auto oldSlots = nodes.find(from.parentID);
+        const auto newSlots = nodes.find(to.parentID);
+        return itemSlots != nodes.end() && !itemSlots->second.Slots.empty() &&
+            itemSlots->second.Slots[0] == 0 && // no other item shares the original source slot
+            oldSlots != nodes.end() && oldSlots->second.Slots.size() > 1 &&
+            oldSlots->second.Slots[1] == from.id &&
+            newSlots != nodes.end() && newSlots->second.Slots.size() > 1 &&
+            newSlots->second.Slots[1] == 0;
+    }
+
+    bool ReplayBuildMove(const UIObjectHierarchy& current, VM* vm, bool transfer) const {
+        if (!current.SourcesCurrent(vm) ||
+            (transfer ? !CanReplaySupportTransferFrom(current, vm) : !SourcesCurrent(vm, false)))
+            return false;
         auto* context = vm->Context;
         std::vector<Group::BuildPlacement> placement;
         placement.reserve(root_->Objects.size());
@@ -150,7 +207,7 @@ public:
         }
         bool committed = false;
         try {
-            for (const auto& part : parts_) {
+            for (const auto& part : current.parts_) {
                 const auto source = context->TS1ResolvePhysicalPlacement(part.source, false);
                 if (!source.Valid || source.ParentID != part.parentID ||
                     source.PhysicalSlot != (part.parent ? part.slot : -1)) return false;

@@ -112,10 +112,11 @@ struct OriginalPCUI::Impl {
         if(!image)throw odh::FormatError("original HUD portrait: "+portraits->diagnostic());
         return image;
     }
-    Faces& faces(Avatar* a){
-        const uint32_t guid=a->Object->GUID;
-        const auto body=body_input(a);
-        std::string input="hud-cell-v2:"+a->Object->Resource->Name;
+    Faces& faces(Avatar* a){return faces(a->Object);}
+    Faces& faces(FSO::Content::GameObject* object){
+        const uint32_t guid=object->GUID;
+        const auto body=body_input(object->Resource->Get<STR>(object->OBJ->BodyStringID));
+        std::string input="hud-cell-v2:"+object->Resource->Name;
         input+='\0';input+=body.avatar_type;
         for(const auto* part:{&body.body,&body.head,&body.hands[0],&body.hands[1],&body.hands[2],&body.hands[3],&body.hands[4],&body.hands[5]}){input+='\0';input+=*part;}
         auto found=characters.find(guid);
@@ -127,7 +128,7 @@ struct OriginalPCUI::Impl {
         Faces f;f.input=std::move(input);
         // The household bar needs only this resident's face strip. Other panels
         // request their own images when opened.
-        auto* iff=a->Object->Resource->MainIff();
+        auto* iff=object->Resource->MainIff();
         if(auto* strip=iff ? iff->Get<BMP>(2002) : nullptr){
             for(auto* chunk:iff->SilentListAll())
                 if(chunk!=strip && chunk->ChunkID==2002 && chunk->ChunkType==BMP::TYPE)
@@ -140,7 +141,7 @@ struct OriginalPCUI::Impl {
         // Expansion families may supply a small portrait but no three-frame
         // strip. The 3DS uses that authored portrait before rendering a new one.
         if (f.images.faces.empty() && iff && iff->Get<BMP>(2004)) {
-            const auto* thumb = avatar_icon(a);
+            const auto* thumb = authored_avatar_icon(object);
             if (thumb && thumb->width <= 35 && thumb->height <= 41) {
                 odh::BitmapImage cell{35,41,32,true,
                     std::vector<std::array<uint8_t,4>>(35*41, {0,0,0,0}),0};
@@ -166,7 +167,7 @@ struct OriginalPCUI::Impl {
 #endif
         if(!f.images.faces.empty()){
             for(const auto& face:f.images.faces)f.canvases.push_back(canvas(face));
-            last_source="authored BMP"+std::to_string(sourceId)+" guid="+std::to_string(guid)+" resource="+a->Object->Resource->Name;
+            last_source="authored BMP"+std::to_string(sourceId)+" guid="+std::to_string(guid)+" resource="+object->Resource->Name;
         }else{
             f.generated=*generated(body);f.canvases.push_back(canvas(*f.generated));
         }
@@ -189,17 +190,17 @@ struct OriginalPCUI::Impl {
         }catch(const odh::FormatError&){return nullptr;}
         return &*entry.image;
     }
-    const odh::BitmapImage* avatar_icon(Avatar* avatar){
+    const odh::BitmapImage* authored_avatar_icon(FSO::Content::GameObject* object){
         // Authored queue thumbnails are independent of BodySTR, other BMPs and
         // the availability of an outfit renderer. Never consult those first.
-        if(auto raw=avatar->Object->Resource->Get<BMP>(2004)){
+        if(auto raw=object->Resource->Get<BMP>(2004)){
             const auto& bytes=raw->GetData();
             if(bytes.size()>1024*1024)return nullptr;
-            auto found=avatar_icons.find(avatar->Object->GUID);
+            auto found=avatar_icons.find(object->GUID);
             if(found!=avatar_icons.end() && found->second.bytes==bytes)
                 return found->second.image?&*found->second.image:nullptr;
             if(avatar_icons.size()>=64)avatar_icons.erase(avatar_icons.begin());
-            auto& entry=avatar_icons[avatar->Object->GUID];entry.bytes=bytes;entry.image.reset();
+            auto& entry=avatar_icons[object->GUID];entry.bytes=bytes;entry.image.reset();
             try{
                 std::string data(reinterpret_cast<const char*>(bytes.data()),bytes.size());
                 std::istringstream stream(data,std::ios::binary);
@@ -208,6 +209,10 @@ struct OriginalPCUI::Impl {
             }catch(const odh::FormatError&){return nullptr;}
             return &*entry.image;
         }
+        return nullptr;
+    }
+    const odh::BitmapImage* avatar_icon(Avatar* avatar){
+        if(avatar->Object->Resource->Get<BMP>(2004))return authored_avatar_icon(avatar->Object);
         if(!avatar->Avatar || !avatar->Avatar->BaseSkeleton)return nullptr;
         odh_host::LiveAvatarPortraitInput input;
         input.skeleton=avatar->Avatar->BaseSkeleton->Name;
@@ -290,6 +295,11 @@ void OriginalPCUI::DrawPanel(Canvas& c,odh_host::OriginalPanelMode mode,const od
 #endif
 }
 const Canvas* OriginalPCUI::Face(Avatar* a,int frame){if(!a||!a->Object||!a->Object->Resource)return nullptr;auto& f=P->faces(a);return &f.canvases[std::clamp(frame,0,int(f.canvases.size())-1)];}
+const Canvas* OriginalPCUI::DefinitionFace(FSO::Content::GameObject* object){
+    if(!object||!object->Resource||!object->OBJ||
+       object->OBJ->ObjectType!=FSO::Files::Formats::IFF::Chunks::OBJDType::Person)return nullptr;
+    return &P->faces(object).canvases.front();
+}
 void OriginalPCUI::DrawPortrait(Canvas& c,odh::UiBitmapRect r,bool selected,Avatar* a){
     if(!a)return;
     auto& f=P->faces(a);
@@ -431,17 +441,29 @@ bool OriginalPCUI::IsControl(const std::string& id){
     static const std::set<std::string> ids={"speed0","speed1","speed2","speed3","rotate_left","rotate_right","zoom_in","zoom_out","walls_up","walls_down","level_up","level_down","walls_cut","roof","mode_options","tab_mood","tab_rel","tab_job","tab_pers","tab_interest","tab_house","tab_inv"};
     return ids.count(id)!=0;
 }
+template<class Render>
+static odh_host::CatalogObjectThumbnailResult FitAuthoredThumbnail(int width, int height, Render render) {
+    for (std::uint8_t zoom = 3; ; --zoom) {
+        auto result = render(zoom);
+        if (result.status != odh_host::CatalogObjectThumbnailStatus::ready || zoom == 1 ||
+            ((width - int(result.image.width)) / 2 > 2 && (height - int(result.image.height)) / 2 > 2))
+            return result;
+    }
+}
+
 odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildCatalogThumbnail(std::uint32_t guid){
-    return BuildCatalogThumbnail(guid,3,false);
+    // The catalog renders the object on a larger surface before reducing it
+    // to its grid cell. Fitting directly to the cell would select a tiny sprite.
+    return FitAuthoredThumbnail(200, 200, [guid](std::uint8_t zoom) {
+        return BuildCatalogThumbnail(guid, zoom, true);
+    });
 }
 odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildHelpThumbnail(std::uint32_t guid){
     // DVD0050fcbb has nominal168x127 picture slots;0043856d tests authored
     // zoom3→2→1 and requires >2px on each side. Never resize a near bitmap.
-    for(std::uint8_t zoom=3;;--zoom){
-        auto result=BuildCatalogThumbnail(guid,zoom,true);
-        if(result.status!=odh_host::CatalogObjectThumbnailStatus::ready || zoom==1 ||
-           ((168-int(result.image.width))/2>2 && (127-int(result.image.height))/2>2))return result;
-    }
+    return FitAuthoredThumbnail(168, 127, [guid](std::uint8_t zoom) {
+        return BuildCatalogThumbnail(guid, zoom, true);
+    });
 }
 odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildCatalogThumbnail(std::uint32_t guid,std::uint8_t zoom,bool authoredFront){
     odh_host::CatalogObjectThumbnailResult result;
@@ -496,8 +518,8 @@ odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildCatalogThumbnail(std::
             auto group=resolved->Resource->Get<C::DGRP>(part->BaseGraphicID);
             if(!group){if(!part->BaseGraphicID||!part->NumGraphics)continue;throw odh::FormatError("catalog initial DGRP unavailable");}
             if(!group->ChunkParent)throw odh::FormatError("catalog DGRP has no authenticated resource owner");
-            // Match preserved thumbnail: authored Graphic0, north, near zoom,
-            // rotation0, no dynamic sprite flags; never run object Init here.
+            // Use the opening graphic without running object Init or enabling
+            // dynamic layers that belong to a live object.
             auto image=group->GetImage(1,zoom,view/2);
             if(!image)throw odh::FormatError("catalog initial DGRP view unavailable");
             for(const auto& layer:image->Sprites){
@@ -551,7 +573,7 @@ odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildCatalogThumbnail(std::
 std::string OriginalPCUI::PrepareCatalogThumbnail(std::uint32_t guid){
     // Popup ownership stays local; grid requests never replace this selection.
     P->thumbnail_guid=guid;P->thumbnail={}; // Failure cannot retain an earlier selection.
-    P->thumbnail=BuildCatalogThumbnail(guid);
+    P->thumbnail=BuildCatalogThumbnail(guid,3,false);
     return P->thumbnail.status==odh_host::CatalogObjectThumbnailStatus::ready?std::string{}:P->thumbnail.detail;
 }
 const odh::BitmapImage* OriginalPCUI::CatalogThumbnail(std::uint32_t guid)const{

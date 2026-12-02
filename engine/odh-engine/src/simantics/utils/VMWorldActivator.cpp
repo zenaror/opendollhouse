@@ -17,6 +17,7 @@
 #include "simantics/utils/VMTS1FamilyLoader.h"
 #include "simantics/utils/VMTS1BehaviorVersion.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMSuitProvider.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/engine/VMTS1PersonDataState.h"
@@ -340,6 +341,38 @@ VMWorldActivator::VMWorldActivator(FSO::SimAntics::VM* vm, FSO::LotView::World* 
     World = world;
 }
 
+static void EnsureTS1Controller(FSO::SimAntics::VM& vm, uint32_t guid) {
+    const bool present = std::any_of(vm.Entities.begin(), vm.Entities.end(), [guid](const auto* entity) {
+        return !entity->Dead && !entity->GhostImage && entity->Object &&
+            (entity->Object->OBJ->GUID == guid || (entity->MasterDefinition && entity->MasterDefinition->GUID == guid));
+    });
+    if (!present) vm.Context->CreateObjectInstance(guid, LotTilePos::OUT_OF_WORLD, Direction::NORTH, false);
+}
+
+void VMWorldActivator::RestoreTS1ResidentialControllers(FSO::SimAntics::VM& vm, IffFile& house) {
+    if (!vm.TS1 || FSO::SimAntics::Utils::VMLotDemolitionScope::Active(&vm)) return;
+    const auto snapshots = house.List<ODHI>();
+    if (snapshots.empty()) return;
+    // The completed restore has validated this header and the exact graph.
+    // Earlier versions bootstrap missing definitions in LoadFromIff.
+    st::Reader header(snapshots.front()->Data);
+    if (header.u32() < 7) return;
+
+    // The DVD registers absent globals before the Load callbacks and removes
+    // unused instances during ordinary ticks. Do this after the native graph
+    // is restored so new instances cannot be mistaken for saved ones. These
+    // births occupy slots while the callbacks and selection decorations run.
+    const auto& indexed = FSO::Content::Content::Get()->WorldObjects->ControllerObjects;
+    if (indexed.empty()) {
+        for (const bool late : {false, true}) {
+            for (const auto guid : ControllerObjects)
+                if (IsLateController(guid) == late) EnsureTS1Controller(vm, guid);
+        }
+    } else {
+        for (const auto guid : indexed) EnsureTS1Controller(vm, guid);
+    }
+}
+
 void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit,
                                            bool restoredNativeCheckpoint, IffFile* sourceHouse) {
     if (!vm || !vm->TS1 || FSO::SimAntics::Utils::VMLotDemolitionScope::Active(vm)) return;
@@ -348,22 +381,22 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
         throw std::runtime_error("Original object load requires a known manager order");
     const auto* types = sourceHouse && !restoredNativeCheckpoint ? sourceHouse->Get<OBJT>(0) : nullptr;
     const auto* objects = types && types->Version > 0 ? sourceHouse->Get<OBJM>(1) : nullptr;
-    std::unordered_map<const OBJTEntry*, bool> changedActorTypes;
-    const auto actorCodeChanged = [&](const VMAvatar& actor) {
-        if (!objects || !objects->Decoded || !actor.Object || !actor.Object->OBJ || !actor.Object->Resource)
+    std::unordered_map<const OBJTEntry*, bool> changedTypes;
+    const auto codeChanged = [&](const VMEntity& entity, const OBJD& definition) {
+        if (!objects || !objects->Decoded || !entity.Object->Resource)
             return false;
-        const auto record = objects->ObjectData.find(actor.ObjectID);
+        const auto record = objects->ObjectData.find(entity.ObjectID);
         if (record == objects->ObjectData.end() || !record->second.Instance) return false;
         const auto* type = record->second.Instance->OBJT;
-        if (!type || type->GUID != actor.Object->OBJ->GUID || type->OBJDType != OBJDType::Person)
+        if (!type || type->GUID != definition.GUID || type->OBJDType != definition.ObjectType)
             return false;
-        const auto [cached, inserted] = changedActorTypes.try_emplace(type, false);
+        const auto [cached, inserted] = changedTypes.try_emplace(type, false);
         if (inserted) {
             const std::array<uint32_t, 2> saved{
                 uint32_t(type->InitTreeVersion) << 16 | type->Unknown1a,
                 uint32_t(type->MainTreeVersion) << 16 | type->Unknown2a
             };
-            cached->second = saved != FSO::SimAntics::Utils::ClassicEntryVersions(*actor.Object, vm->Context->Globals);
+            cached->second = saved != FSO::SimAntics::Utils::ClassicEntryVersions(*entity.Object, vm->Context->Globals);
         }
         return cached->second;
     };
@@ -371,8 +404,9 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
     // A callback-created head is not visited again as part of this pass.
     auto* current = vm->TS1ObjectManagerOrder.empty() ? nullptr : vm->TS1ObjectManagerOrder.front();
     while (current) {
-        if (current->Object && current->Object->OBJ &&
-            current->Object->OBJ->ObjectType != OBJDType::Person) {
+        const auto* definition = current->Object ? current->Object->OBJ : nullptr;
+        const auto* actor = dynamic_cast<VMAvatar*>(current);
+        if (definition && definition->ObjectType != OBJDType::Person) {
             constexpr uint32_t downtownArrivalMarker = 0xBC17335C;
             constexpr int arrivalPendingAttribute = 3;
             const auto guid = current->Object->OBJ->GUID;
@@ -400,14 +434,53 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
                 }
             }
         }
-        // The DVD skips ordinary Load for people. A changed Init or Main
-        // version instead retires their saved execution before running Init.
-        if (auto* actor = dynamic_cast<VMAvatar*>(current); actor && actorCodeChanged(*actor)) {
+        // Single, unplaced global controllers without Cleanup can reset in
+        // place. Placed objects and linked groups require a placement reset.
+        const bool unplacedController = definition && definition->ObjectType == OBJDType::SimType &&
+            definition->Global != 0 && definition->MasterID == 0 && definition->TS1EditorCleanup() == 0 &&
+            !current->Container && current->Position() == LotTilePos::OUT_OF_WORLD &&
+            current->EntryPoints[3].ActionFunction == 0 &&
+            std::none_of(current->Contained.begin(), current->Contained.end(), [](auto* object) { return object; });
+        if (definition && !current->Dead && current->Thread &&
+            (actor || unplacedController) && codeChanged(*current, *definition)) {
             for (auto* other : vm->Entities)
-                if (other != actor && other && other->Thread && dynamic_cast<VMAvatar*>(other))
-                    other->Thread->TS1ObjectUseTargetRemoved(actor);
-            actor->Reset(vm->Context);
-            actor->RunTS1InitEntry(vm->Context, false);
+                if (other != current && other && other->Thread && dynamic_cast<VMAvatar*>(other))
+                    other->Thread->TS1ObjectUseTargetRemoved(current);
+            if (unplacedController) {
+                // Reset(1) keeps the object's identity, age, price and slot count.
+                constexpr std::array preserved{
+                    VMStackObjectVariable::Room, VMStackObjectVariable::CurrentValue,
+                    VMStackObjectVariable::BirthYear, VMStackObjectVariable::BirthMonth,
+                    VMStackObjectVariable::BirthDay, VMStackObjectVariable::BirthHour,
+                    VMStackObjectVariable::BirthMinutes, VMStackObjectVariable::SlotCount
+                };
+                auto& data = current->ObjectData;
+                const auto previous = data;
+                if (current->GetValue(VMStackObjectVariable::Category) != 0)
+                    current->SetValue(VMStackObjectVariable::Category, 0);
+                std::fill_n(data.begin(), 72, 0);
+                for (const auto field : preserved)
+                    data[int(field)] = previous[int(field)];
+                data[int(VMStackObjectVariable::Direction)] = current->GetValue(VMStackObjectVariable::Direction);
+                data[int(VMStackObjectVariable::ObjectId)] = current->ObjectID;
+                data[int(VMStackObjectVariable::ObjectVersion)] = static_cast<int16_t>(definition->ObjectVersion);
+                for (size_t index = 0; index < current->AttributeData().size(); ++index)
+                    current->SetAttribute(static_cast<int>(index), 0);
+                current->Thread->TempRegisters.fill(0);
+                current->Thread->TempXL.fill(0);
+            }
+            current->Reset(vm->Context);
+            if (unplacedController) {
+                current->RunTS1InitEntry(vm->Context, true);
+                if (!current->Dead) {
+                    current->Thread->RunTS1FreshTick();
+                    current->TS1PublishSimIndependent();
+                    // The class reset clears the manager delay after the
+                    // immediate Main pass. A parked Sleep arms on its next visit.
+                    current->TS1SetSchedulerDelay(-1);
+                }
+            }
+            if (!current->Dead) current->RunTS1InitEntry(vm->Context, false);
         }
         // The source base post-load tail runs even for a missing Load routine
         // and for Person2, whose authored Load is skipped above.
@@ -423,6 +496,7 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
     // objects alive through the paused loaded screen, until the first sweep.
     vm->ValidateTS1ObjectManagerOrder();
     if (restoredNativeCheckpoint) vm->PreserveTS1LegacyWaitsAfterNativeLoad();
+    vm->CreateTS1SelectionObjects();
 }
 
 void VMWorldActivator::RunTS1EditorTransientUnplacement(FSO::SimAntics::VM* vm) {
@@ -535,11 +609,14 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     if (VM->TS1) {
         // DVD SIMI read overrides saved global 30 before object routines run.
         VM->ApplyTS1FreeWillPreference(VM->FreeWillEnabled);
-        // Residential classic saves carry the shared 32-bit RNG in GUID2.
-        // Native continuation metadata, if present, restores its full state later.
+        // The DVD keeps the saved pair at home and replaces both values from
+        // the clock on nonresidential lots before initializing objects.
+        // Native continuations restore their own RNG state.
         if (Engine::Utils::VMTS1Neighbourhood::IsResidentialLot(simi->GlobalData.at(10))) {
             VM->Context->RandomSeed = simi->SavedRandomState();
             VM->Context->TS1SimulationRandomSeed = simi->SavedSimulationRandomState();
+        } else if (!iff->HasChunkType<ODHI>() && !VM->Context->UsesDebugSeed()) {
+            VM->Context->ReseedTS1RandomFromClock();
         }
     }
     if (VM->TS1 && !legacyFinance) {
@@ -852,17 +929,16 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     auto content = FSO::Content::Content::Get();
     // DVD global-definition candidates have nonzero Global and type 7 or 12,
     // including gift tokens. Content supplies that classification. Keep the
-    // old fixed fallback only for callers without a populated TS1 index; the
-    // indexed GUID order is deterministic, not a proven original vector order.
+    // old fixed fallback only for callers without a populated TS1 index.
     std::unordered_set<uint32_t> controllers(ControllerObjects);
     if (!content->WorldObjects->ControllerObjects.empty())
         controllers = std::unordered_set<uint32_t>(content->WorldObjects->ControllerObjects.begin(), content->WorldObjects->ControllerObjects.end());
     // FIX(sims): created before the lot objects, as FreeSO (a phone's init links it to the Phone Line controller), except
     // the few whose init needs the lot's own objects (IsLateController), created after them below.
     const bool hasCheckpoint = iff->HasChunkType<ODHI>();
-    // v7 captures every live persistent instance. Missing controllers in that
-    // snapshot are absent by design; bootstrapping them would replay Init and
-    // resurrect discarded lifecycle state. Legacy/classic files still bootstrap.
+    // v7 captures every live persistent instance. Keep new controller births
+    // outside validation of that graph. Residential reopen bootstraps missing
+    // definitions after Restore; legacy/classic files still bootstrap here.
     // The complete body and its exact ObjM identity domain are validated by
     // Restore before publishing execution state; a malformed v7 must fail load.
     bool completeNativeSnapshot = false;
@@ -883,10 +959,10 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         : content->WorldObjects->ControllerObjects;
     std::map<uint32_t, std::vector<VMEntity*>> savedControllers;
     std::unordered_set<uint32_t> savedControllerResources;
-    auto initControllers = [&](bool late) {
+    auto initControllers = [&](std::optional<bool> late) {
         if (completeNativeSnapshot || FSO::SimAntics::Utils::VMLotDemolitionScope::Active(VM)) return;
         for (uint32_t guid : orderedControllers) {
-            if (IsLateController(guid) != late) continue;
+            if (late && IsLateController(guid) != *late) continue;
             auto saved = savedControllers.find(guid);
             if (saved != savedControllers.end()) {
                 continue; // exact saved controllers were prepared with the saved graph
@@ -895,11 +971,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
             // The DVD's global bootstrap is not filtered by lot zoning.
             // Authored Init/Main trees decide whether a controller acts here.
             // An earlier Init may already have created this definition.
-            const bool present = std::any_of(VM->Entities.begin(), VM->Entities.end(), [guid](VMEntity* entity) {
-                return !entity->Dead && !entity->GhostImage && entity->Object &&
-                    (entity->Object->OBJ->GUID == guid || (entity->MasterDefinition && entity->MasterDefinition->GUID == guid));
-            });
-            if (!present) VM->Context->CreateObjectInstance(guid, LotTilePos::OUT_OF_WORLD, Direction::NORTH, false);
+            EnsureTS1Controller(*VM, guid);
         }
     };
     std::vector<std::pair<VMEntity*, OBJM::MappedObject*>> ents;
@@ -1041,6 +1113,10 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
                 groupInput.ObjectData[part.id].Instance = part.mapped->Instance;
                 if (part.controller) savedControllers[part.controller].push_back(entity);
             }
+            for (const auto id : objm->RecordOrder) {
+                if (groupInput.ObjectData.count(id))
+                    groupInput.RecordOrder.push_back(id);
+            }
             FSO::SimAntics::Utils::VMTS1ObjectGroups::Restore(VM, groupInput, {});
             for (size_t i = first; i < ents.size(); ++i) {
                 auto entity = ents[i].first;
@@ -1154,8 +1230,14 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         VM->ReservedObjectIDs.clear();
         // Only absent controllers are new instances; their normal init can now
         // inspect the complete saved state, slots and spatial publication.
-        initControllers(false);
-        initControllers(true);
+        // Original 442bdf walks the definition order after the saved instances
+        // exist. No later phase is needed for the Vacation NPC controller.
+        if (content->WorldObjects->ControllerObjects.empty()) {
+            initControllers(false);
+            initControllers(true);
+        } else {
+            initControllers(std::nullopt);
+        }
     }
     // Optional private instance names: old houses without ODHN keep their
     // classic behavior. Reject duplicates or mismatches before applying any name.
@@ -1242,6 +1324,27 @@ static std::unordered_set<int16_t> MissingClassicDemolitionInstances(VM& vm, con
     return result;
 }
 
+static void RestoreClassicAvatarDress(VMAvatar& avatar, const OBJMPerson& person, bool vacation) {
+    auto* content = FSO::Content::Content::Get();
+    if (vacation) {
+        Engine::Utils::VMTS1Travel::WearCurrentOutfit(&avatar);
+    } else if (!person.Body.empty() && !person.BodyTex.empty()) {
+        const auto savedBody = person.Body + "," + person.BodyTex;
+        const auto& wardrobe = avatar.TS1Appearance.Raw;
+        using FSO::Content::ToLowerInvariant;
+        if ((wardrobe.size() < 2 || ToLowerInvariant(savedBody) != ToLowerInvariant(wardrobe[1])) &&
+            content->AvatarAppearances->Get(person.Body)) {
+            const auto outfit = Engine::VMSuitProvider::RegisterTS1Outfit(savedBody, wardrobe);
+            if (outfit) avatar.BodyOutfit(outfit);
+        }
+    }
+    for (const auto& accessory : person.Accessories) {
+        if (accessory.Name.empty() || !avatar.BoundAppearances.insert(accessory.Name).second) continue;
+        if (avatar.UseWorld && avatar.Avatar)
+            avatar.Avatar->AddAccessory(content->AvatarAppearances->Get(accessory.Name));
+    }
+}
+
 // Restore exact persistent object fields and containment before publishing any
 // consumer. Classic stacks are converted afterwards; ODHI keeps full state.
 void VMWorldActivator::RestoreSavedState(OBJM* objm) {
@@ -1262,6 +1365,15 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
         sourceHierarchy=std::make_unique<Engine::VMTS1HierarchyState>(
             Persistence::Stage(*VM,*objm,true,source,demolishedInstances));
         VM->EstablishTS1ObjectManagerOrderFromClassic(*objm,demolishedInstances);
+        VM->TS1BuildBuyLocks.clear();
+        for (const auto id : objm->BuildBuyLocks) {
+            const auto saved = objm->ObjectData.find(id);
+            auto* owner = VM->GetObjectById(id);
+            if (saved != objm->ObjectData.end() && !objm->ClassicGuestReplacements.count(id) &&
+                owner && !owner->Dead && !owner->GhostImage && owner->Object && owner->Object->OBJ &&
+                saved->second.GUID == owner->Object->OBJ->GUID)
+                VM->TS1BuildBuyLocks.push_back(id);
+        }
         hierarchyPublication=std::make_unique<Engine::Utils::VMTS1HierarchyPersistence::PublicationScope>(*ctx);
     }
     // Identity, pose and room are installed/derived by this loader. All other
@@ -1327,13 +1439,13 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
         auto entity = VM->GetObjectById(int16_t(saved.first));
         if (!entity || entity->Dead) continue;
         entity->FinishRestore(ctx);
-        // The classic person record owns the suit already worn at save time.
-        // A departure token may still be on disk after arrival consumed it.
+        // FinishRestore sets the wardrobe defaults. The saved display outfit
+        // and already-mounted animation accessories belong to the instance.
         const auto* instance = saved.second.Instance.get();
-        if (classicVacation && instance && instance->HasPersonData && instance->OBJT &&
+        if (VM->TS1 && !hasCheckpoint && instance && instance->HasPersonData && instance->OBJT &&
             instance->OBJT->GUID == entity->Object->OBJ->GUID) {
             if (auto* avatar = dynamic_cast<VMAvatar*>(entity))
-                Engine::Utils::VMTS1Travel::WearCurrentOutfit(avatar);
+                RestoreClassicAvatarDress(*avatar, instance->PersonData, classicVacation);
         }
     }
     std::set<VMEntity*> detached;

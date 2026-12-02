@@ -6,6 +6,7 @@
 // FSO.SimAntics.Engine.VMDialogHandler
 #include "simantics/engine/VMDialogHandler.h"
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMMemory.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -64,6 +65,11 @@ void VMDialogHandler::ShowDialog(VMStackFrame* context, VMDialogOperand* operand
     info.Icon = context->StackObject;
     info.Operand = *operand;
     const int iconMode = (static_cast<int>(operand->Flags) >> 1) & 7;
+    if (context->VM()->TS1 && iconMode == 2) {
+        // DVD 0x436399 interprets the saved stack ID as an NBRS ID in this mode.
+        const auto* neighbor = Utils::VMTS1Neighbourhood::GetNeighbor(context->StackObjectID());
+        if (neighbor && neighbor->Unknown1 == 1) info.IconNeighborGUID = neighbor->GUID;
+    }
     if (iconMode == 3 && source && source->ChunkParent) {
         // Original indexed illustrations use BMP_ 5000 + the icon operand in
         // the same private/global/semiglobal resource as the dialog strings.

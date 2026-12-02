@@ -115,5 +115,20 @@ int main() {
                 return 1;
             }
         }
+
+        VM vm(&context, nullptr);
+        vm.TS1 = true;
+        world.State.Zoom(scale == 2 ? WorldZoom::Medium : WorldZoom::Near);
+        sim.ObjectID = 37;
+        sound->AddOwner(sim.ObjectID);
+        const auto upperLeft = space.GetTileAtPosWithScroll({180.f / scale, 192.f / scale});
+        sim.WorldUI->Position = {upperLeft.X, upperLeft.Y, 0};
+        sim.TickSounds();
+        sound->Tick();
+        if (sound->Volume != 1.f || std::abs(sound->Pan + .3026f) > .002f) {
+            std::fprintf(stderr, "scale %d: sound must follow the displayed tile, got %.3f / %.3f\n",
+                         scale, sound->Volume, sound->Pan);
+            return 1;
+        }
     }
 }

@@ -242,6 +242,8 @@ set(ODH_ENGINE_SOURCES
   odh-engine/src/app/build/UIWallPlacer.cpp
   odh-engine/src/app/buy/UIBuyMode.cpp
   odh-engine/src/app/buy/UICatalog.cpp
+  odh-engine/src/app/buy/OriginalCatalogObjects.cpp
+  odh-engine/src/app/buy/OriginalCatalogPatterns.cpp
   odh-engine/src/app/buy/UIObjectHolder.cpp
   odh-engine/src/app/cas/CASArt.cpp
   odh-engine/src/app/cas/CASFamilyWriter.cpp

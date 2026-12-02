@@ -37,6 +37,7 @@ public:
     bool RoomCategories = false;
     int Category = -1;   // 0..7 (UI order), -1 = none open
     int Subsort = -1;    // Desktop filter index 0..7. Portable: -1 all, 0..3, 4 other.
+    void ResetDesktopPages() { _DesktopPages = {}; }
     int Page = 0;
     bool HandView = false;
 
@@ -71,7 +72,7 @@ private:
     bool _DesktopPressStarted = false;
     uint16_t _PublicFunctions = 0;
     uint8_t _ResidentialSubfilters = 0;
-    std::array<int, 8> _ResidentialPages{};
+    std::array<std::array<int, 8>, 8> _DesktopPages{};
     struct DesktopPickupPress {
         int X, Y;
         bool Rotating = false;

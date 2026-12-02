@@ -93,10 +93,11 @@ public:
     /// The house file path of this lot inside the user data folder the neighbourhood provider uses (never a template
     /// or the install): <UserPath>/Houses/HouseNN.iff. Empty without a neighbourhood.
     static std::string UserHousePath(int16_t houseNumber);
-    /// Recalculate residential property values from the saved lot and live
+    /// Recalculate property values from the saved lot and live
     /// objects. Use session spending only when the appraisal is unavailable.
     bool ReappraiseProperty = false;
     bool RecomputeDestinationFeatures = false;
+    bool WriteCurrentEdition = false;
     // Demolition and eviction can explicitly replace one or both totals.
     int32_t ArchitectureDelta = 0, ObjectsDelta = 0;
     int32_t SetArchitectureValue = -1, SetObjectsValue = -1;
@@ -104,6 +105,8 @@ public:
 private:
     bool BuildHouse(const std::string& sourcePath, const std::vector<uint8_t>* before,
                     std::vector<uint8_t>& out);
+    bool BuildHouseSnapshot(const std::string& sourcePath, const std::vector<uint8_t>* before,
+                            std::vector<uint8_t>& out);
     FSO::SimAntics::VM* VM;
     struct Picture { int32_t W = 0, H = 0; std::vector<uint8_t> RGB; };
     bool LegacyThumbnailHalf=false; // SetThumbnail-only compatibility for the headless tool.

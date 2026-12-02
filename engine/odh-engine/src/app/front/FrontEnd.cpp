@@ -77,6 +77,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         else if (k == "QuickTips") QuickTips = v != 0;
         else if (k == "AutoSnapshot") AutoSnapshot = v != 0;
         else if (k == "LivePIP") LivePIP = v != 0;
+        else if (k == "ExportHTML") ExportHTML = v != 0;
         else if (k == "AutonomyLevel") AutonomyLevel = v;
         else if (k == "PlayIntro") PlayIntro = v != 0;
         else if (k == "LastNeighbourhood") LastNeighbourhood = v;
@@ -106,6 +107,7 @@ void FrontSettings::Save(const std::string& path) const {
     fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);
     fprintf(f, "AutoCentering=%d\nFreeWill=%d\nEdgeScrolling=%d\nQuickTips=%d\nAutoSnapshot=%d\nLivePIP=%d\nAutonomyLevel=%d\n", AutoCentering, FreeWill, EdgeScrolling, QuickTips, AutoSnapshot, LivePIP, AutonomyLevel);
     fprintf(f, "BackgroundSimulation=%d\n", BackgroundSimulation);
+    fprintf(f, "ExportHTML=%d\n", ExportHTML);
     fprintf(f, "PlayIntro=%d\n%s%d\n", PlayIntro, LastNeighbourhoodKey, LastNeighbourhood);
     FSO::Files::SafeFile::EndWrite(path, f);
 }
@@ -430,6 +432,8 @@ void FrontEnd::BeginLotPick(int mapId, const std::string& title, std::function<v
     else if (mapId == 7) a = Area::MagicTown;
     if (!_Model.AreaAvailable(a)) { done(-1); return; }
     Log += "lot selection: map " + std::to_string(mapId) + "\n";
+    // The Downtown phone modal fades the current score before stopping lot sounds.
+    if (a == Area::Downtown && Music) Music("Fade");
     if (Sound) Sound("kill_all_objectsounds");
     _Nhood->BeginPick(a, title, [this, done](int house) {
         Log += "picked lot " + std::to_string(house) + "\n";

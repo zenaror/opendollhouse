@@ -137,7 +137,8 @@ void HITVM::Tick()
 
     if (NextMusic != nullptr)
     {
-        if (MusicEvent == nullptr || MusicEvent->Dead)
+        if (NextMusicDelayTicks > 0) --NextMusicDelayTicks;
+        if (NextMusicDelayTicks == 0 && (MusicEvent == nullptr || MusicEvent->Dead))
         {
             MusicEvent = NextMusic;
             Threads.push_back(NextMusic);
@@ -327,19 +328,30 @@ std::shared_ptr<HITSound> HITVM::PlaySoundEvent(std::string evt)
             thread->VolGroup = HITVolumeGroup::MUSIC;
             ActiveEvents[evt] = thread;
             if (NextMusic != nullptr) NextMusic->Kill();
+            NextMusicDelayTicks = 0;
             if (MusicEvent != nullptr) {
+                const auto& previous = MusicEvent->Name;
+                const bool studioPlaylistChange = !MusicEvent->Dead &&
+                    ((evt == "station_superstar" && previous == "music_superstar_transition") ||
+                     (evt == "music_superstar_transition" && previous == "station_superstar"));
                 const bool silence = evt == "bkground_live" || evt == "bkground_fade";
-                const bool expansionMap = MusicEvent->Name == "music_magictown" ||
-                                          MusicEvent->Name == "music_superstar_transition" ||
-                                          MusicEvent->Name == "station_dtnhood" ||
-                                          MusicEvent->Name == "station_dtbuy" ||
-                                          MusicEvent->Name == "station_vacation";
-                if (MusicEvent->FadingMusicSlow()) {
+                const bool mapMusic = previous == "bkground_nhood1" ||
+                                      previous == "music_magictown" ||
+                                      previous == "music_superstar_transition" ||
+                                      previous == "station_dtnhood" ||
+                                      previous == "station_dtbuy" ||
+                                      previous == "station_vacation";
+                if (studioPlaylistChange) {
+                    // DVD modes 13 and 14 replace the shared score after a 100 ms wait.
+                    // Schedule that wait in the audio update without stalling the lot.
+                    MusicEvent->Kill();
+                    NextMusicDelayTicks = 6;
+                } else if (MusicEvent->FadingMusicSlow()) {
                     // Fade followed by Live still requests silence.
                     if (!silence) MusicEvent->Kill();
                 } else if (!MusicEvent->Fading() &&
                            ((evt == "bkground_live" && MusicEvent->Name == "station_unleashed") ||
-                            (silence && expansionMap)))
+                            (silence && mapMusic)))
                     MusicEvent->FadeMusicSlow();
                 else if (!MusicEvent->Fading() && editMusic(evt) && editMusic(MusicEvent->Name))
                     MusicEvent->FinishSong(true);
@@ -534,6 +546,7 @@ void HITVM::KillAll(bool includeMusic)
     {
         if (NextMusic) NextMusic->Kill();
         NextMusic = nullptr;
+        NextMusicDelayTicks = 0;
         MusicEvent = nullptr;
     }
     FSCPlayers.clear();
@@ -574,10 +587,6 @@ void HITVM::NotePlayed(HITThread* thread, uint32_t patch)
         auto p = content ? content->GetPatch(patch, thread->ResGroup) : nullptr;
         EventLog(thread->Name, "note " + std::to_string(patch) + (p ? " " + p->Filename : std::string()));
     }
-}
-
-void HITVM::FadeMusic(int ticks) {
-    if (MusicEvent) MusicEvent->Fade(ticks);
 }
 
 std::string HITVM::MusicStation() const

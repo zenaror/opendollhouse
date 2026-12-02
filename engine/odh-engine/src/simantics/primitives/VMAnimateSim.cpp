@@ -16,6 +16,7 @@
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/model/VMAnimationState.h"
 #include "simantics/VM.h"
+#include "simantics/VMContext.h"
 #include "simantics/model/VMStackObjectVariable.h"
 #include "simantics/model/VMPersonDataVariable.h"
 #include "simantics/model/VMPersonDataVariable.h"
@@ -219,8 +220,11 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
                 // The DVD holds the terminal pose through the following
                 // authored wait. Keep that display without retaining the
                 // legacy adapter's opcode or replaying its events.
-                if (originalClock && cAnim->EndReached && !cAnim->Loop && cAnim->Weight > 0.f)
+                if (originalClock && cAnim->EndReached && !cAnim->Loop && cAnim->Weight > 0.f) {
                     avatar->TS1LegacyTerminalPose = avatar->Animations.front();
+                    avatar->TS1LegacyTerminalPosture = avatar->GetPersonData(VMPersonDataVariable::Posture);
+                    avatar->TS1LegacyTerminalTick = context->Thread->Context->Clock->Ticks;
+                }
                 avatar->Animations.clear();
                 return VMPrimitiveExitCode::GOTO_TRUE;
             }

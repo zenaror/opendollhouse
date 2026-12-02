@@ -16,17 +16,19 @@
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMActionCallback.h"
 #include "simantics/engine/VMSimanticsException.h"
+#include "simantics/primitives/VMBreakPoint.h"
 #include "simantics/engine/VMPrimitiveRegistration.h"
 #include "simantics/engine/VMDialogOperand.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
+#include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMDialogInfo.h"
 #include "simantics/model/TSOPlatform/VMTSOAvatarState.h"
 #include "simantics/model/TSOPlatform/VMTSOObjectState.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
-#include <algorithm>
+#include <array>
 #include <stdexcept>
 
 namespace FSO { namespace SimAntics { namespace Engine {
@@ -130,6 +132,11 @@ bool VMThread::TryResumeTS1Route(VMStackFrame* frame, VMPrimitiveExitCode& resul
     for (const auto& child : Stack) if (child->IsRoutingFrame()) return false;
     if (TS1RouteDefaultsCount != 0) {
         --TS1RouteDefaultsCount;
+        if (opcode == 45 && frame->PrimitiveState == VMRoutingFrame::TS1LostTargetState &&
+            (!frame->StackObject || VMRoutingFrame::IsTS1UnplacedRouteTarget(frame->StackObject->Position()))) {
+            result = VMPrimitiveExitCode::GOTO_FALSE;
+            return true;
+        }
         frame->PrimitiveState = 0;
         result = VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
     } else result = VMPrimitiveExitCode::GOTO_FALSE; // normal branch clears state
@@ -217,6 +224,18 @@ bool VMThread::RunTS1Initializer(std::shared_ptr<VMStackFrame> frame) {
 
 bool VMThread::RunTS1Load(std::shared_ptr<VMStackFrame> frame) {
     return RunTS1SynchronousCall(std::move(frame));
+}
+
+VMStackFrame* VMThread::TS1OrdinaryTopFrame() const {
+    auto boundary = Stack.end();
+    if (TS1ImmediateCallRunning()) {
+        // Synchronous callbacks park the ordinary frames below the first
+        // sentinel. Notifications still address the parked execution.
+        boundary = std::find_if(Stack.begin(), Stack.end(), [](const auto& frame) {
+            return frame && !frame->Routine && !frame->Caller && !frame->IsRoutingFrame();
+        });
+    }
+    return boundary == Stack.begin() ? nullptr : (boundary - 1)->get();
 }
 
 bool VMThread::RunTS1SynchronousCall(std::shared_ptr<VMStackFrame> frame) {
@@ -861,6 +880,61 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                 Entity->Reseted = true;
             }
         }
+    } catch (const Primitives::VMTS1Breakpoint&) {
+        if (!resetOnError) throw;
+        if (IsCheck) {
+            DropFrames();
+            LastStackExitCode = VMPrimitiveExitCode::RETURN_FALSE;
+            return;
+        }
+
+        const auto* group = Entity->MultitileGroup;
+        const auto recoverUnplacedObjects = [&](const auto& parts) {
+            using FSO::LotView::Model::LotTilePos;
+            const auto canReinitialize = [](const auto* part) {
+                return part && !part->Dead && !part->GhostImage && part->Thread &&
+                    !part->Thread->TS1SynchronousCallRunning() &&
+                    dynamic_cast<const VMGameObject*>(part) &&
+                    part->Position() == LotTilePos::OUT_OF_WORLD && !part->Container &&
+                    part->EntryPoints[3].ActionFunction == 0;
+            };
+            if (parts.empty() || !std::all_of(parts.begin(), parts.end(), canReinitialize))
+                return false;
+
+            // Without Cleanup, DVD 4320db/4231a8 clears each part's state
+            // and prepares each Main before calling any part's Init.
+            // Keep the current machine alive while this Tick unwinds.
+            for (auto* part : parts) {
+                for (size_t i = 0; i < part->AttributeData().size(); ++i)
+                    part->SetAttribute(int32_t(i), 0);
+                auto& thread = *part->Thread;
+                thread.TempRegisters.fill(0);
+                thread.TempXL.fill(0);
+                thread.DetachTS1StackMotion();
+                thread.DropFrames();
+                thread.TS1CallWords.reset();
+                thread.TS1CallBase = 0;
+                part->Reset(Context);
+            }
+            for (auto* part : parts) {
+                if (part->Dead || part->MultitileGroup != group) continue;
+                try {
+                    part->RunTS1InitEntry(Context, false);
+                } catch (const Primitives::VMTS1Breakpoint&) {
+                    // Init aborted. Its prepared Main can still run next visit.
+                } catch (const std::exception& error) {
+                    if (Context->VM->OnSimanticsException)
+                        Context->VM->OnSimanticsException(part, part, error.what());
+                }
+                if (!part->Dead) part->TS1PublishSimIndependent();
+            }
+            return true;
+        };
+        // Init can change group membership while publishing objects.
+        const bool reinitialized = group
+            ? recoverUnplacedObjects(std::vector<VMEntity*>(group->Objects))
+            : recoverUnplacedObjects(std::array<VMEntity*, 1>{Entity});
+        if (!reinitialized) Entity->Reset(Context);
     } catch (std::exception& e) {
         if (!resetOnError) throw; // isolated caller owns recovery; never start a gameplay reset
         if (Stack.size() == 0) return; //???
@@ -936,7 +1010,7 @@ void VMThread::NextInstruction() {
     if (currentFrame->IsRoutingFrame()) {
         auto rf = (VMRoutingFrame*)currentFrame.get();
         // Distinct authored failure branches can run in the original sweep.
-        // Keep the yield for successful routes and loops with an identical edge.
+        // Most successful routes and loops with an identical edge still yield.
         VMPrimitiveExitCode r;
         if (rf->HeldResult >= 0) {
             r = static_cast<VMPrimitiveExitCode>(rf->HeldResult);
@@ -955,8 +1029,19 @@ void VMThread::NextInstruction() {
                             rf->TS1OriginalGraphRouting && !rf->OwnedSlot;
                         const bool relative = rf->OwnedSlot &&
                             rf->OwnedSlot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition;
+                        // A rejected relative route inside a portal traversal
+                        // can return to the next authored alternative this visit.
+                        const bool portalRelative = instruction.Opcode == 27 && rf->TS1OriginalGraphRouting &&
+                            rf->ParentRoute && rf->ParentRoute->State == VMRoutingFrameState::ROOM_PORTAL;
+                        // The exact-position route can also reject in this visit
+                        // after the initial search cannot clear an occupied tile.
+                        const bool personBlockedRelative = relative && instruction.Opcode == 27 &&
+                            rf->TS1OriginalGraphRouting &&
+                            static_cast<VMAvatar*>(rf->Caller)->GetPersonData(VMPersonDataVariable::RouteResult) ==
+                                int16_t(Model::Routing::VMRouteFailCode::DestTileOccupiedPerson);
                         const bool rejectedQuietly = !rf->CallFailureTrees && (authoredSlot ||
-                            (relative && rf->OwnedSlot->MaxProximity > rf->OwnedSlot->MinProximity));
+                            (relative && (portalRelative || personBlockedRelative ||
+                                rf->OwnedSlot->MaxProximity > rf->OwnedSlot->MinProximity)));
                         // DVD 45c903 returns false immediately after the
                         // outer relative route's feedback has already returned.
                         const bool rejectedAfterFeedback = relative && instruction.Opcode == 27 &&
@@ -969,7 +1054,7 @@ void VMThread::NextInstruction() {
                                 (rejectedQuietly || rejectedAfterFeedback));
                     }
                 }
-                if (!takeFailureBranch) {
+                if (!takeFailureBranch && !rf->TS1CompletedInCurrentChair) {
                     rf->HeldResult = static_cast<int8_t>(r);
                     r = VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
                 }
@@ -1153,10 +1238,10 @@ void VMThread::MoveToInstruction(VMStackFrame* frame, uint8_t instruction, bool 
     ContinueExecution = continueExecution;
     switch (instruction) {
         case 255:
-            Pop(VMPrimitiveExitCode::RETURN_FALSE);
+            Pop(VMPrimitiveExitCode::RETURN_FALSE, instruction);
             break;
         case 254:
-            Pop(VMPrimitiveExitCode::RETURN_TRUE); break;
+            Pop(VMPrimitiveExitCode::RETURN_TRUE, instruction); break;
         case 253:
             // TS1(sims): FreeSO — attempt to continue along only path available (FreeSims popped with ERROR).
             if (frame->GetCurrentInstruction().TruePointer != 253) {
@@ -1193,7 +1278,7 @@ void VMThread::Breakpoint(VMStackFrame* frame) {
 // TS1(sims): FreeSO VMThread.Pop — the frame that ran an interaction (SpecialResult Interaction) ends that
 // interaction; the frame that pushed it continues next tick at the same instruction (C#: CONTINUE_NEXT_TICK, or
 // CONTINUE for run immediately). FreeSims detected a "context switch" and always removed Queue[0].
-void VMThread::Pop(VMPrimitiveExitCode result) {
+void VMThread::Pop(VMPrimitiveExitCode result, uint16_t terminalPC) {
     // Missing/invalid subroutines are interpreter faults in the DVD's
     // immediate runner, not an authored false result from Init.
     if (TS1SynchronousActive && result==VMPrimitiveExitCode::ERROR)
@@ -1246,6 +1331,10 @@ void VMThread::Pop(VMPrimitiveExitCode result) {
         }
     }
     DetachTS1FrameMotion(Stack.back().get());
+    // An authored return writes its terminal PC into the frame header. The
+    // next call can reuse those stack words as locals after the frame exits.
+    if (Context->VM->TS1 && terminalPC != UINT16_MAX)
+        Stack.back()->InstructionPointer = terminalPC;
     DropFrames(Stack.size() - 1);
     RetireTS1ObjectUse();
     LastStackExitCode = result;

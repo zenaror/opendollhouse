@@ -34,6 +34,7 @@
 namespace FSO { namespace SimAntics { namespace Primitives {
 using namespace FSO::SimAntics::Engine;
 using namespace FSO::SimAntics::Model;
+using FSO::Files::Formats::IFF::Chunks::OBJDType;
 using FSO::Files::Formats::IFF::Chunks::TTAB;
 using FSO::Files::Formats::IFF::Chunks::TTABInteraction;
 using FSO::Files::Formats::IFF::Chunks::TTABFlags;
@@ -172,13 +173,18 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
     // undefined. The native cache encodes residential/community as 0/1.
     const auto lot = context->VM()->GetGlobalValue(10);
     bool residential = lot == 0;
+    bool registeredLot = residential;
     if (lot != 0) {
         const auto hood = FSO::Content::Content::Get()->Neighborhood.get();
         if (hood) {
             const auto zone = hood->ZoningDictionary.find(lot);
-            residential = zone != hood->ZoningDictionary.end() && zone->second == 0;
+            registeredLot = zone != hood->ZoningDictionary.end();
+            residential = registeredLot && zone->second == 0;
         }
     }
+    // DVD 0045dfc4..0045e1cc rotates the candidate sweep on unregistered lots.
+    // Registered residential and community lots use an unrestricted sweep.
+    const auto sweep = registeredLot ? 0 : ((context->VM()->Context->Clock->Ticks + caller->ObjectID) & 3);
 
     // DVD421481 accumulates in this order, rounds each addition, then divides
     // once. Preweighting or replacing only changed terms changes the result.
@@ -232,6 +238,8 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
         }
         auto pos2 = obj->Position();
         auto distance = (float)std::sqrt(std::pow(pos1.x - pos2.x, 2) + std::pow(pos1.y - pos2.y, 2) + std::pow((pos1.Level - pos2.Level) * 320, 2.0)) / 16.0f;
+        if (sweep == 1 && distance > 7.0f && obj->Object->OBJ->ObjectType != OBJDType::SimType) continue;
+        if (sweep >= 2 && (obj->ObjectID & 1) != sweep - 2) continue;
         // DVD 004584fa tests bit9 of object data8 (Burning), not bit5
         // (Occupied). Occupancy/join eligibility belongs to the authored check.
         if (obj->GetFlag(VMEntityFlags::Burning)) continue;

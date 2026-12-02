@@ -204,8 +204,25 @@ static void moveAsideContinuationContract() {
  initialReader.route(initialRoute,nullptr);
  check(initialRoute.State==VMRoutingFrameState::INITIAL && !initialRoute.WalkTo &&
        initialRoute.PassageWait && initialRoute.PassageWait->Blocker==&blocker &&
-       initialRoute.PassageWait->ActionUID==73 && !initialInput.has_more(),
+       initialRoute.PassageWait->ActionUID==73 && !initialRoute.IsTS1PassageReplanning() && !initialInput.has_more(),
        "an initial request for passage survives without a path or any committed steps");
+ route->PassageWait->Replanning=true;
+ route->WaitTime=3;
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==29,
+       "a retained passage association during replanning selects version29");
+ rejects([&]{write(28);},"explicit v28 cannot restore the association as if its requester were still waiting");
+ st::Writer replanBytes(st::Endian::Little);Archive replanOut(replanBytes);
+ InteractionCheckpointCodec replanWriter(vm,replanOut,29);replanWriter.route(*route,nullptr);
+ const auto savedReplan=replanBytes.ToArray();st::Reader replanInput(savedReplan);Archive replanIn(replanInput);
+ InteractionCheckpointCodec replanReader(vm,replanIn,29);VMRoutingFrame replanRoute;replanReader.route(replanRoute,nullptr);
+ check(replanRoute.IsTS1PassageReplanning() && replanRoute.PassageWait->ActionUID==73 &&
+       replanRoute.PassageWait->Blocker==&blocker && replanRoute.WaitTime==3 && !replanInput.has_more(),
+       "the recipient and requester wait remain separate after restoring a replan");
+ replanRoute.FinishTS1PassageRequest(&blocker,&destination,73,true);
+ check(!replanRoute.HasTS1PassageWait() && replanRoute.WaitTime==3,
+       "completion after reload does not replace the current requester state");
+ route->PassageWait->Replanning=false;
+ route->WaitTime=0;
  std::map<int16_t, Record> stagedRecords;
  for (auto* entity : std::array<VMEntity*,2>{&blocker,&destination})
      stagedRecords[entity->ObjectID].preparedThread=std::make_unique<VMThread>(&ctx,entity,0);
@@ -998,9 +1015,12 @@ int main(){try{
  consumeHeldRoute(VMPrimitiveExitCode::RETURN_FALSE);
  check(standing.GetPersonData(PersonData::RoutingComplete)==1,"last failed route publishes the completion signal");
  // A fresh rejected nearby route takes its authored branch immediately.
- // Keep the yield for exact-position and common-successor retry loops.
+ // An occupied exact position can also take its fallback immediately.
+ // Other exact-position rejections and common-successor loops still yield.
+ using RouteFailure = Model::Routing::VMRouteFailCode;
  const auto rejectRelativeRoute = [&](Primitives::VMGotoRelativeLocation location,
-                                      uint8_t trueBranch, bool expectsYield) {
+                                      uint8_t trueBranch, bool expectsYield,
+                                      RouteFailure failure = RouteFailure::NoValidGoals) {
   Primitives::VMGotoRelativePositionOperand operand;
   operand.Location = location;
   operand.Direction = Primitives::VMGotoRelativeDirection::Facing;
@@ -1015,8 +1035,10 @@ int main(){try{
   auto caller = std::make_shared<VMStackFrame>();
   caller->Caller = caller->Callee = &standing;
   caller->Thread = &avatarThread;
+  mainRoutine.Instructions[0].Opcode = 27;
   mainRoutine.Instructions[0].TruePointer = trueBranch;
   caller->Routine = &mainRoutine;
+  standing.SetPersonData(PersonData::RouteResult, static_cast<int16_t>(failure));
   avatarThread.Stack = {caller, routeFrame};
   avatarThread.NextInstruction();
   if (expectsYield) {
@@ -1033,6 +1055,8 @@ int main(){try{
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::AnywhereNear, 1, false);
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::AnywhereNear, 2, true);
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 1, true);
+ rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 1, false, RouteFailure::DestTileOccupiedPerson);
+ rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 2, true, RouteFailure::DestTileOccupiedPerson);
  portalPreviewContract();
  passageAnimationLookupContract();
  moveAsideContinuationContract();

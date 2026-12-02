@@ -212,6 +212,40 @@ void FinalSegmentKeepsItsGait(){
  route.WalkTo->push_back({40,24});
  Check(route.TS1GaitModelState()==10,"an intermediate segment permits the running preference");
 }
+void ClassicTerminalGait() {
+ Fixture f;
+ auto& route = *f.Route;
+ auto& avatar = *f.Actor;
+ avatar.TS1AnimationController.OriginalLifecycle = false;
+ avatar.TS1AnimationController.OriginalLocomotion = false;
+ avatar.SetValue(VMStackObjectVariable::WalkStyle, 1);
+ route.State = VMRoutingFrameState::TURN_ONLY;
+ Check(route.TS1MotionModelState() == 10,
+  "a classic restored terminal anchor reports its run gait until the turn starts");
+ route.State = VMRoutingFrameState::END_TURN;
+ Check(route.TS1MotionModelState() == 4, "the active turn reports the turning model");
+}
+void ClassicRelativeRouteHeading() {
+ Fixture f;
+ auto& route = *f.Route;
+ auto& avatar = *f.Actor;
+ auto& controller = avatar.TS1AnimationController;
+ controller.OriginalLifecycle = controller.OriginalLocomotion = false;
+ controller.MotionStepKnown = false;
+ const float octant = float(M_PI / 4);
+ avatar.RadianDirection(5.0748f * octant);
+ FSO::Files::Formats::IFF::Chunks::SLOTItem slot;
+ slot.RoutingPolicy = FSO::Files::Formats::IFF::Chunks::SLOTRoutingPolicy::TS1RelativePosition;
+ slot.Facing = FSO::Files::Formats::IFF::Chunks::SLOTFacing::FaceAnywhere;
+ route.Slot = &slot;
+ route.State = VMRoutingFrameState::TURN_ONLY;
+ route.CurRoute->Position = avatar.Position();
+ route.CurrentWaypoint = avatar.Position();
+ Check(route.StartTS1RouteMotion(avatar), "a relative route claims the model at the current tile");
+ Check(Near(avatar.RadianDirection(), 5 * octant) &&
+  Near(avatar.TS1ModelMotion.TargetHeading, 5 * octant) && !controller.MotionStepKnown,
+  "model begins from the committed direction without fabricating a movement step");
+}
 void FullPathReadyPoll(){
  Fixture f;auto& a=*f.Actor;auto& m=a.TS1ModelMotion;
  m.Path={{24,24},{40,24},{40,40},{40,56}};m.PathCursor=1;m.Status=2;
@@ -336,9 +370,9 @@ void StandReplansFromCurrentPosition() {
 }
 
 void PassageWaitPreservesIncomingInteraction() {
-    enum class PassageCase { Waiting, MissingAnimation, NotifiedBlockedByClip, NotifiedCanExit, Expired };
-    for (const auto scenario : {PassageCase::Waiting, PassageCase::MissingAnimation, PassageCase::NotifiedBlockedByClip,
-                                PassageCase::NotifiedCanExit, PassageCase::Expired}) {
+    enum class PassageCase { Waiting, MissingAsk, MissingAnimation, NotifiedBlockedByClip, NotifiedCanExit, Expired, ActiveExpired };
+    for (const auto scenario : {PassageCase::Waiting, PassageCase::MissingAsk, PassageCase::MissingAnimation, PassageCase::NotifiedBlockedByClip,
+                                PassageCase::NotifiedCanExit, PassageCase::Expired, PassageCase::ActiveExpired}) {
         Fixture f;
         f.Machine.GlobalState.assign(38, 0);
         auto& actor = *f.Actor;
@@ -370,6 +404,26 @@ void PassageWaitPreservesIncomingInteraction() {
         moveAside->Mode = VMQueueMode::Normal;
         moveAside->InteractionNumber = route.SHOO_INTERACTION;
         blocker.Thread->Queue.push_back(moveAside);
+        if (scenario == PassageCase::MissingAsk) {
+            Check(route.BeginTS1PassageWait(blocker, destination) && route.IsTS1PassageReplanning(),
+                  "an accepted request without an ask animation must replan immediately");
+            Check(thread.Stack.size() == 1 && route.State == VMRoutingFrameState::INITIAL &&
+                  route.RoomRouteInvalid && !route.CurRoute,
+                  "the requester must discard its stale route without starting a child animation");
+            Probe other(&f.Object);
+            other.Thread = std::make_unique<VMThread>(&f.Context, &other, 16);
+            Check(blocker.Thread->Queue.size() == 1 && blocker.Thread->Queue.front() == moveAside &&
+                  !moveAside->Cancelled && !route.CanShooAvatar(&other),
+                  "the accepted request must survive and prevent a second request");
+            route.CancelTS1PassageRequest();
+            Check(blocker.Thread->Queue.empty(), "route cancellation must withdraw the retained request");
+            continue;
+        }
+        if (scenario == PassageCase::ActiveExpired) {
+            moveAside->Priority = 50;
+            blocker.Thread->ActiveQueueBlock = 0;
+            blocker.SetPersonData(VMPersonDataVariable::Priority, 49);
+        }
 
         auto response = std::make_shared<VMQueuedAction>();
         response->Priority = 2;
@@ -379,7 +433,8 @@ void PassageWaitPreservesIncomingInteraction() {
             f.Context.Clock->Ticks, moveAside->UID, actor.Position()};
         const int remainingRetries = 2;
         route.Retries = remainingRetries;
-        if (scenario == PassageCase::Expired) f.Context.Clock->Ticks += 100;
+        if (scenario == PassageCase::Expired || scenario == PassageCase::ActiveExpired)
+            f.Context.Clock->Ticks += 100;
 
         VMPrimitiveExitCode result;
         try {
@@ -389,6 +444,32 @@ void PassageWaitPreservesIncomingInteraction() {
             throw;
         }
         const bool hasWait = route.HasTS1PassageWait();
+        const bool replanning = route.IsTS1PassageReplanning();
+        if (replanning) {
+            Check(result == VMPrimitiveExitCode::CONTINUE && hasWait &&
+                  blocker.Thread->Queue.size() == 1 && blocker.Thread->Queue.front() == moveAside && !moveAside->Cancelled &&
+                  route.State == VMRoutingFrameState::INITIAL && route.RoomRouteInvalid &&
+                  !route.CurRoute && route.Retries == remainingRetries,
+                  "leaving the wait must replan with the outstanding recipient and remaining retries");
+            Probe anotherBlocker(&f.Object);
+            anotherBlocker.Thread = std::make_unique<VMThread>(&f.Context, &anotherBlocker, 16);
+            Check(!route.CanShooAvatar(&anotherBlocker), "a live request must prevent duplicate requests");
+            if (scenario == PassageCase::ActiveExpired) {
+                Check(blocker.GetPersonData(VMPersonDataVariable::Priority) == 49,
+                      "requester replan cannot reset an active recipient's priority");
+                route.State = VMRoutingFrameState::WALKING;
+                route.FinishTS1PassageRequest(&blocker, &destination, moveAside->UID, true);
+                Check(!route.HasTS1PassageWait() && route.State == VMRoutingFrameState::WALKING,
+                      "recipient completion must leave the requester's current plan in motion");
+            } else if (scenario == PassageCase::Expired) {
+                route.CancelTS1PassageRequest();
+                Check(blocker.Thread->Queue.empty(), "terminal route exit can withdraw the remaining request");
+            } else {
+                blocker.Thread->CancelAction(moveAside->UID);
+                Check(route.CanShooAvatar(&anotherBlocker),
+                      "a recipient removed from the queue must not block a new request");
+            }
+        }
         // The blocker and destination belong to this case, not to Fixture.
         route.PassageWait.reset();
         if (scenario == PassageCase::Waiting) {
@@ -398,21 +479,15 @@ void PassageWaitPreservesIncomingInteraction() {
                   "unnotified passage should still push the authored wait");
             continue;
         }
-        if (scenario == PassageCase::MissingAnimation) {
-            Check(result == VMPrimitiveExitCode::CONTINUE && !hasWait &&
-                  route.State == VMRoutingFrameState::FAILED && thread.Stack.size() == 1,
-                  "missing waiting animation exits the stalled route without running the reused ID");
+        if (scenario == PassageCase::MissingAnimation || scenario == PassageCase::Expired ||
+            scenario == PassageCase::ActiveExpired) {
+            Check(replanning && thread.Stack.size() == 1,
+                  "missing or expired waiting animation must return to planning");
             continue;
         }
         Check(thread.Queue.size() == 1 && thread.Queue.front() == response,
               "passage wait lost the incoming interaction");
-        if (scenario == PassageCase::Expired) {
-            Check(result == VMPrimitiveExitCode::CONTINUE && !hasWait && blocker.Thread->Queue.empty(),
-                  "the foreground gate must not hold a request past its deadline");
-            Check(route.State == VMRoutingFrameState::INITIAL && route.RoomRouteInvalid &&
-                  !route.CurRoute && route.Retries == remainingRetries,
-                  "an expired stationary request must replan with its remaining retries");
-        } else if (scenario == PassageCase::NotifiedCanExit) {
+        if (scenario == PassageCase::NotifiedCanExit) {
             Check(result == VMPrimitiveExitCode::CONTINUE && route.State == VMRoutingFrameState::FAILED &&
                   !hasWait && blocker.Thread->Queue.empty() && thread.Stack.size() == 1,
                   "interruptible passage wait must release the old request without pushing another wait");
@@ -476,4 +551,4 @@ void CancellationWaitsForProtectedRouteTurn() {
 }
 
 }
-int main(){try{VM::UseWorld(false);Admission();ThresholdAdmission();RealConsumer(true);RealConsumer(false);FinalSegmentKeepsItsGait();FullPathReadyPoll();BeginPublishedHeading();SharedBodyConsumer();CollisionAndOrdinaryWindow();StandReplansFromCurrentPosition();PassageWaitPreservesIncomingInteraction();CancellationWaitsForProtectedRouteTurn();std::cout<<"PASS portal terminal controls: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);Admission();ThresholdAdmission();RealConsumer(true);RealConsumer(false);FinalSegmentKeepsItsGait();ClassicTerminalGait();ClassicRelativeRouteHeading();FullPathReadyPoll();BeginPublishedHeading();SharedBodyConsumer();CollisionAndOrdinaryWindow();StandReplansFromCurrentPosition();PassageWaitPreservesIncomingInteraction();CancellationWaitsForProtectedRouteTurn();std::cout<<"PASS portal terminal controls: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

@@ -11,6 +11,7 @@
 // relationships, tsoep5, tsov2, tsov3 and turkey groups.
 #pragma once
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -60,7 +61,11 @@ public:
 private:
     std::shared_ptr<HITTVOn> MusicEvent;
     std::shared_ptr<HITTVOn> NextMusic;
+    int NextMusicDelayTicks = 0;
     std::weak_ptr<HITThread> MagicMapRiver;
+    // The Downtown lounge's HIT list outlives individual speaker players.
+    std::deque<std::string> DowntownLoungeHistory;
+    friend class HITTVOn;
     uint32_t AmbienceRandom = 1;
     uint32_t AmbienceMode = UINT32_MAX;
     bool AmbienceInhibited = false;
@@ -133,7 +138,6 @@ public:
     void NotePlayed(HITThread* thread, uint32_t patch);
     int ThreadCount() const { return (int)Threads.size(); }
     std::string MusicStation() const;
-    void FadeMusic(int ticks);
     int EventsPlayed = 0, NotesPlayed = 0;
 };
 

@@ -15,6 +15,7 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/VMContext.h"
 
 namespace FSO { namespace SimAntics { namespace Primitives {
 
@@ -30,13 +31,33 @@ VMPrimitiveExitCode VMGotoRelativePosition::Execute(VMStackFrame* context, VMPri
 
     if (context->Thread->IsCheck) return VMPrimitiveExitCode::GOTO_FALSE;
 
+    auto obj = context->StackObject;
     VMPrimitiveExitCode resumed;
-    if (context->Thread->TryResumeTS1Route(context, resumed)) return resumed;
+    if (context->Thread->TryResumeTS1Route(context, resumed)) {
+        // A classic portal approach retries with a fresh motion controller
+        // after the saved route placeholder has been consumed.
+        if (resumed == VMPrimitiveExitCode::CONTINUE_NEXT_TICK && obj && !obj->Dead &&
+            obj->Position() != LotTilePos::OUT_OF_WORLD && obj->MultitileGroup &&
+            obj->EntryPoints[15].ActionFunction && operand->Location == VMGotoRelativeLocation::OnTopOf &&
+            operand->Direction == VMGotoRelativeDirection::SameDirection && operand->NoFailureTrees()) {
+            auto* avatar = dynamic_cast<VMAvatar*>(context->Caller);
+            auto& world = *context->Thread->Context;
+            Model::VMRoomPortal edge;
+            if (avatar && !avatar->TS1ExternalAnimationClock && !avatar->Container &&
+                avatar->GetPersonData(Model::VMPersonDataVariable::Posture) == 0 &&
+                !avatar->GetPersonData(Model::VMPersonDataVariable::IsSwimming) &&
+                avatar->TS1ModelMotion.Kind == Engine::Routing::TS1MotionKind::None &&
+                !avatar->TS1AnimationController.MotionTransitionKnown &&
+                world.FindRoomPortal(obj, world.GetObjectRoom(obj), edge)) {
+                avatar->AdoptTS1AnimationControllerWhenIdle(true);
+            }
+        }
+        return resumed;
+    }
 
     const auto direction = static_cast<int32_t>(operand->Direction);
     if (direction < -2 || direction > 7) return VMPrimitiveExitCode::GOTO_FALSE;
 
-    auto obj = context->StackObject;
     if (obj == nullptr) return VMPrimitiveExitCode::GOTO_FALSE;
     // C#: var avatar = (VMAvatar)context.Caller; (unused, but the cast throws InvalidCastException for non-avatars)
     auto avatar = dynamic_cast<VMAvatar*>(context->Caller);

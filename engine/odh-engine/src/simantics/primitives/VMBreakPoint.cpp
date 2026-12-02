@@ -8,6 +8,8 @@
 #include <cstring>
 #include <algorithm>
 #include "core/io.h"
+#include "simantics/VM.h"
+#include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/engine/translator/VMRoutine.h"
@@ -18,7 +20,16 @@ using namespace FSO::SimAntics::Engine;
 using FSO::SimAntics::Engine::Scopes::VMVariableScope;
 
 VMPrimitiveExitCode VMBreakPoint::Execute(VMStackFrame* context, VMPrimitiveOperand* args) {
-    //todo: check condition
+    if (context->VM()->TS1) {
+        const auto& operand = *static_cast<VMBreakPointOperand*>(args);
+        // DVD 451e74 reads the scope and data; a nonzero value raises script error 62.
+        if (static_cast<uint16_t>(operand.Scope) > 38)
+            throw VMSimanticsException("Breakpoint scope is out of range", context);
+        if (Utils::VMMemory::GetVariable(context, operand.Scope, operand.Data) != 0)
+            throw VMTS1Breakpoint{};
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    }
+
     // FIX(sims): a breakpoint whose true branch is itself is Maxis' "stop here in the debugger" for a state the tree
     // cannot recover from (Unleashed Bunny Rabbit 'Sub - Setup for Move' when it cannot snap back). Looping on it only
     // reached the 500,000-primitive guard and the same object reset, a CPU hitch each time; reset at once instead.

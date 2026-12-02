@@ -69,7 +69,8 @@ struct PendingDialog {
     uint8_t Type = 0;      // VMDialogOperand.Type (TS1 5/7/8/11/13 = lot selection: answer with the house number)
     int16_t IconID = 0;    // VMDialogInfo.Icon (the object whose picture the TS1 dialog shows)
     uint8_t IconMode = 0; // 0 auto, 1 none, 2 neighbor, 3 indexed, 4 named
-    int CareerIconRow = -1;
+    uint32_t IconNeighborGUID = 0;
+    std::string IconDescriptor; // Expanded named illustration for mode 4.
     std::vector<uint8_t> IndexedIconBMP;
     // TS1(sims): the Clothing dialog (type 6): whose outfits (the Sim) and which outfit type (caller's temp 0)
     int16_t AvatarID = 0;
@@ -107,7 +108,7 @@ public:
 
     // Fixed for this opening, independent of later spawn/death roster changes.
     bool CanEnterLive() const { return _AllowsLive; }
-    bool CanEditLot() const { return _AllowsLotEditing; }
+    bool CanEditLot() const;
     int VisitLeaveTextTable() const;
     bool CanSaveFromOptions() const { return VisitLeaveTextTable() == 0; }
     bool HasFamilyBudget() const { return CanEnterLive(); }
@@ -185,6 +186,7 @@ public:
     void ScrollScreen(float dxPx, float dyPx); // moves the view by screen pixels
     void StartTutorial();
     bool CancelTutorial();
+    uint32_t DeferredTutorialResident() const { return _DeferredTutorialResident; }
     bool TutorialCompletionPending = false;
     bool RetryTutorialCompletionOnLeave = false;
     void CenterOn(FSO::SimAntics::VMEntity* e);
@@ -225,6 +227,8 @@ private:
     uint32_t SelectedFamilyGUID() const;
     void ReconcileFamily(uint32_t priorSelectedGUID, int priorSelectedIndex);
     void RecoverCanceledTutorial();
+    void RememberDeferredTutorialResident();
+    uint32_t _DeferredTutorialResident = 0;
     bool _PreparingDemolition = false;
     bool _AllowsLive = false;
     bool _AllowsLotEditing = true;

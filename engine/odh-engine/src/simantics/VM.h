@@ -30,6 +30,7 @@ class VMWorldActivator;
 namespace FSO { namespace SimAntics {
 class VMContext;
 class VMEntity;
+class VMAvatar;
 class VMPieMenuInteraction;
 namespace Engine { class VMStackFrame; class VMQueuedAction; class VMThread; namespace Utils { class VMTS1InteractionCheckpoint; } }
 class VMFreeWill;
@@ -60,6 +61,7 @@ public:
     bool TS1ObjectManagerOrderKnown = false;
     std::vector<VMEntity*> TS1ObjectManagerOrder;
     std::vector<VMTS1ObjectIdentity> TS1RemovedObjectIdentities;
+    std::vector<int16_t> TS1BuildBuyLocks;
     std::unordered_map<int16_t, Engine::VMTS1HierarchyNode> TS1HierarchyNodes;
     std::array<std::vector<int16_t>, 2> TS1TileHeads;
     bool TS1HierarchyPublication = false;
@@ -102,6 +104,11 @@ public:
     bool TS1ObjectManagerOrderKnown = false;
     std::vector<VMEntity*> TS1ObjectManagerOrder;
     void ValidateTS1ObjectManagerOrder() const;
+    void CreateTS1SelectionObjects();
+    bool HasTS1SelectionObjects() const;
+    void RemoveTS1SelectionObjects();
+    void RefreshTS1SelectionAttachment(const VMAvatar* moved = nullptr);
+    void DetachTS1SelectionFrom(const VMEntity& owner);
     bool EstablishTS1ObjectManagerOrderFromClassic(
         const FSO::Files::Formats::IFF::Chunks::OBJM& objects,
         const std::unordered_set<int16_t>& demolishedInstances={});
@@ -161,10 +168,15 @@ public:
     bool RegisterTS1Tutorial(VMEntity* controller);
     bool UnregisterTS1Tutorial(VMEntity* controller);
     bool HasTS1Tutorial() const { return TS1TutorialController != nullptr; }
+    const VMEntity* TS1TutorialHelpTarget() const;
+    bool ShowTS1TutorialSituation();
     bool IsTS1TutorialController(const VMEntity* entity) const { return entity && entity == TS1TutorialController; }
     void PollTS1Tutorial(const std::function<bool(int16_t event, int16_t data)>& isSatisfied);
     int16_t CancelTS1Tutorial();
-    bool TS1BuildBuyEnabled = true; // TS1(sims): Generic Sims Call 10/11 (FreeSO Architecture.BuildBuyEnabled)
+    // Generic Sims Call 10/11 adds or removes one lock owned by the executing object.
+    std::vector<int16_t> TS1BuildBuyLocks;
+    bool TS1CanBuildBuy() const { return TS1BuildBuyLocks.empty(); }
+    void SetTS1BuildBuyLock(const VMEntity* owner, bool locked);
 
     // TS1(sims): saved object ids. VMWorldActivator restores The Sims 1 house state (OBJM) with the ids the
     // objects had when the house was saved, because attributes, relationships and containers refer to those ids.
@@ -262,6 +274,8 @@ public:
     Entities::VMMultitileGroup* OwnGroup(Entities::VMMultitileGroup* group);
 
 private:
+    VMEntity* TS1SelectionCrystal = nullptr;
+    VMEntity* TS1DateCrystal = nullptr;
     VMEntity* TS1TutorialController = nullptr;
     bool RunTS1TutorialTree(VMEntity* controller, const char* name);
     std::unordered_map<int16_t, VMEntity*> ObjectsById;

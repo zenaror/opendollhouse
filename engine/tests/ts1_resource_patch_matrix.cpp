@@ -15,6 +15,7 @@
 #include "files/formats/iff/chunks/SPR2.h"
 #include "core/io.h"
 #include "files/FilePool.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -31,7 +32,22 @@ void bytes(const fs::path& p,const Bytes& b){fs::create_directories(p.parent_pat
 Bytes read(const fs::path& p){Bytes b;require(st::ReadAllBytes(p.string(),b),"read fixture");return b;}
 void text(const fs::path&p,const std::string&s){bytes(p,Bytes(s.begin(),s.end()));}
 IffRawFile raw(){IffRawFile f;f.Header=Bytes(64);std::string h="IFF FILE 2.5:TYPE FOLLOWED BY SIZE JAMIE DOORNBOS & MAXIS 1";std::copy(h.begin(),h.end(),f.Header.begin());f.HadRsmp=true;f.RsmpIndex=0;return f;}
-Bytes strings(const std::vector<std::string>& s){st::Writer w(st::Endian::Little);w.WriteInt16(-3);w.WriteUInt16(s.size());for(auto&x:s){w.WriteByte(1);w.WriteNullTerminatedString(x);w.WriteByte(0);}return w.ToArray();}
+Bytes strings(const std::vector<std::string>& english,
+              const std::vector<std::string>& portuguese = {}) {
+ st::Writer writer(st::Endian::Little);
+ writer.WriteInt16(-3);
+ writer.WriteUInt16(english.size() + portuguese.size());
+ auto write = [&](STRLangCode code, const std::vector<std::string>& entries) {
+  for (const auto& entry : entries) {
+   writer.WriteByte(uint8_t(code));
+   writer.WriteNullTerminatedString(entry);
+   writer.WriteByte(0);
+  }
+ };
+ write(STRLangCode::EnglishUS, english);
+ write(STRLangCode::Portuguese, portuguese);
+ return writer.ToArray();
+}
 Bytes obj(uint32_t guid,bool person=false,bool global=false){OBJD o;o.GUID=guid;o.ObjectType=person?OBJDType::Person:OBJDType::Normal;o.Global=global;o.SubIndex=-1;st::Writer w(st::Endian::Little);o.Write(nullptr,w);return w.ToArray();}
 Bytes career(const std::string& n){st::Writer w(st::Endian::Little);w.WriteUInt32(0);w.WriteUInt32(1);w.WriteUInt32(0);w.WriteByte(1);w.WriteNullTerminatedString(n);if(n.size()%2)w.WriteByte(0);w.WriteByte(0);return w.ToArray();}
 PIFFEntry replace(const std::string&t,uint16_t id,const Bytes&a,const Bytes&b,uint16_t target=0){PIFFEntry e;e.Type=t;e.ChunkID=id;e.NewChunkID=target?target:id;e.NewDataSize=b.size();e.ChunkLabel="selected";e.ChunkFlags=0x1234;e.Comment="entry comment";PIFFPatch rm;rm.Size=a.size();rm.Mode=PIFFPatchMode::Remove;PIFFPatch add;add.Size=b.size();add.Mode=PIFFPatchMode::Add;add.Data=b;e.Patches={rm,add};return e;}
@@ -110,8 +126,10 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
   PIFFRegistry::Init("");
  });
  test("extended-global-OTF-selected-consumer-unavailable-visible",[&]{auto data=root/"globals-data",dir=root/"globals-patches";auto f=raw();f.Set("STR#",0,base);far(data/"GameData/Global/Global.far",{{"global.iff",f.Write()}});patch(dir/"global.piff","global.iff",{replace("STR#",0,base,selected)});text(dir/"global.otf","<T i=\"1\"><K i=\"2\" v=\"33\"/></T>");auto c=Content::Get();c->SimsCompleteDir=data.string();c->BasePath=data.string();PIFFRegistry::Init(dir.string());c->WorldObjectGlobals->Init();auto g=c->WorldObjectGlobals->Get("global",true);require(g&&g->Resource->Iff->Get<STR>(0)->GetString(0)=="selected","global PIFF binding");require(g->Resource->Tuning->GetTable(1)->GetKey(2)->Value==33,"global OTF consumer");c->WorldObjectGlobals->Init();fs::remove(dir/"global.otf");rejects([&]{c->WorldObjectGlobals->Get("global",true);},"missing selected global OTF");});
- auto data=root/"data",cache=root/"cache",patches=root/"provider-patches";fs::create_directories(cache);auto a=raw();a.Set("OBJD",1,obj(100));auto b=raw();b.Set("OBJD",2,obj(100));b.Set("OBJD",4,obj(200,true,true));auto later=raw();later.Set("OBJD",9,obj(500));auto zeta=raw();zeta.Set("OBJD",8,obj(800));auto work=raw();work.Set("CARR",1,career("BaseCareer"));work.Set("STR#",1,strings({"Base career text"}));auto wall=raw();wall.Set("STR#",0,base);far(data/"GameData/Objects/Objects.far",{{"same.iff",a.Write()},{"zeta.iff",zeta.Write()}});far(data/"ExpansionPack/ExpansionPack.far",{{"same.iff",b.Write()},{"later.iff",later.Write()},{"work.iff",work.Write()},{"wall.wll",wall.Write()},{"floor.flr",wall.Write()}});
- patch(patches/"same.piff","same.iff",{remove("OBJD",1)},2,{donor("OBJD",3,obj(300)),donor("OBJD",5,obj(500)),donor("OBJD",6,obj(600))});patch(patches/"zeta.piff","zeta.iff",{},2,{donor("OBJD",6,obj(600))});patch(patches/"work.piff","work.iff",{remove("CARR",1),replace("STR#",1,strings({"Base career text"}),strings({"Selected career text"}))},2,{donor("CARR",2,career("SelectedCareer")),donor("STR#",2,strings({"Added career text"}))});patch(patches/"wall.piff","wall.wll",{replace("STR#",0,base,selected)});patch(patches/"floor.piff","floor.flr",{replace("STR#",0,base,selected)});text(patches/"same.otf","<T i=\"1\"><K i=\"2\" v=\"33\"/></T>");
+ auto data=root/"data",cache=root/"cache",patches=root/"provider-patches";fs::create_directories(cache);auto a=raw();a.Set("OBJD",1,obj(100));auto b=raw();b.Set("OBJD",2,obj(100));b.Set("OBJD",4,obj(200,true,true));auto later=raw();later.Set("OBJD",9,obj(500));auto zeta=raw();zeta.Set("OBJD",8,obj(800));auto work=raw();work.Set("CARR",1,career("BaseCareer"));work.Set("STR#",1,strings({"Base career text"}));const auto patternBase = strings({"base","10","base description"}, {"base PT","11","base description PT"});
+ const auto patternSelected = strings({"selected","23","selected description"}, {"selected PT","24","selected description PT"});
+ auto wall=raw();wall.Set("STR#",0,patternBase);far(data/"GameData/Objects/Objects.far",{{"same.iff",a.Write()},{"zeta.iff",zeta.Write()}});far(data/"ExpansionPack/ExpansionPack.far",{{"same.iff",b.Write()},{"later.iff",later.Write()},{"work.iff",work.Write()},{"wall.wll",wall.Write()},{"floor.flr",wall.Write()}});
+ patch(patches/"same.piff","same.iff",{remove("OBJD",1)},2,{donor("OBJD",3,obj(300)),donor("OBJD",5,obj(500)),donor("OBJD",6,obj(600))});patch(patches/"zeta.piff","zeta.iff",{},2,{donor("OBJD",6,obj(600))});patch(patches/"work.piff","work.iff",{remove("CARR",1),replace("STR#",1,strings({"Base career text"}),strings({"Selected career text"}))},2,{donor("CARR",2,career("SelectedCareer")),donor("STR#",2,strings({"Added career text"}))});patch(patches/"wall.piff","wall.wll",{replace("STR#",0,patternBase,patternSelected)});patch(patches/"floor.piff","floor.flr",{replace("STR#",0,patternBase,patternSelected)});text(patches/"same.otf","<T i=\"1\"><K i=\"2\" v=\"33\"/></T>");
  auto c=Content::Get();c->SimsCompleteDir=data.string();c->BasePath=data.string();c->CacheDir=cache.string();
  auto setup=[&](bool selectedPatches){PIFFRegistry::Init(selectedPatches?patches.string():"");c->WorldObjects->Init(false);};
  auto snapshot=[&]{std::string s;for(uint32_t id:{100,200,300,500,600,800}){auto i=c->WorldObjects->Entries.find(id);require(i!=c->WorldObjects->Entries.end(),"missing GUID "+std::to_string(id));auto o=c->WorldObjects->Get(id,true);require(o&&o->OBJ->GUID==id,"index/load mismatch");s+=std::to_string(id)+":"+std::to_string(i->second.FarIndex)+":"+i->second.FileName+";";}return s;};std::string cold;Bytes baseCache;
@@ -119,6 +137,36 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
  test("OBJD-warm-equivalence-base-cache-not-polluted",[&]{setup(true);require(snapshot()==cold,"cold/warm difference");require(read(cache/"objects.cache")==baseCache,"overlay persisted");});
  test("career-full-map-CARR-STR-add-remove-archive-and-loose",[&]{FSO::Content::TS1::TS1JobProvider jobs(c);jobs.Init();require(!jobs.GetJob(1)&&jobs.GetJob(2)&&jobs.GetJob(2)->Name=="SelectedCareer","career add remove");require(jobs.JobStrings(1)->GetString(0)=="Selected career text"&&jobs.JobStrings(2)->GetString(0)=="Added career text","career strings");bytes(root/"work.iff",work.Write());IffFile loose((root/"work.iff").string());require(!loose.Get<CARR>(1)&&loose.Get<CARR>(2)->Name=="SelectedCareer"&&loose.Get<STR>(2)->GetString(0)=="Added career text","loose/archive mismatch");});
  for(auto ext:{".wll",".flr"})test(std::string("wallfloor-cold-warm-overlay-clear-")+ext,[&]{auto coldList=TS1ExpansionContent::ListArchiveItems(c,ext);require(coldList.size()==1&&coldList[0].Name=="selected"&&coldList[0].Price==23,"cold overlay");auto cacheBytes=read(cache/(std::string("wallfloor")+std::string(ext).substr(1)+".cache"));auto warm=TS1ExpansionContent::ListArchiveItems(c,ext);require(warm[0].Name=="selected","warm overlay");auto iff=TS1ExpansionContent::LoadArchiveIff(c,TS1ExpansionContent::MakeReference(warm[0]));require(iff->Get<STR>(0)->GetString(0)==warm[0].Name,"lazy selected resource");iff.reset();PIFFRegistry::Init("");auto unselected=TS1ExpansionContent::ListArchiveItems(c,ext);require(unselected[0].Name=="base"&&unselected[0].Price==10,"clear restores base");require(read(cache/(std::string("wallfloor")+std::string(ext).substr(1)+".cache"))==cacheBytes,"base cache polluted");PIFFRegistry::Init(patches.string());});
+ for (const auto* ext : {".wll", ".flr"}) {
+  test(std::string("wallfloor-shared-cache-language-switch-") + ext, [&] {
+   const auto previous = STR::DefaultLangCode;
+   const auto path = cache / (std::string("wallfloor") + (ext + 1) + ".cache");
+   setup(false);
+   auto expect = [&](STRLangCode code, const char* name, int price, const char* description) {
+    STR::DefaultLangCode = code;
+    const auto items = TS1ExpansionContent::ListArchiveItems(c, ext);
+    require(items.size() == 1 && items[0].Name == name && items[0].Price == price &&
+            items[0].Description == description, "cache resolved strings for a different locale");
+   };
+   // Seed the old wire format with the other locale's metadata.
+   text(path, "STWF1 " + std::to_string(c->WorldObjects->Archives.size()) +
+        " 1\nfar:1:" + (ext[1] == 'w' ? "wall.wll" : "floor.flr") +
+        "\tbase PT\t11\tbase description PT\n");
+   expect(STRLangCode::EnglishUS, "base", 10, "base description");
+   const auto english = read(path);
+   expect(STRLangCode::Portuguese, "base PT", 11, "base description PT");
+   const auto portuguese = read(path);
+   require(english != portuguese, "locale has to replace the cached metadata");
+   PIFFRegistry::Init(patches.string());
+   expect(STRLangCode::Portuguese, "selected PT", 24, "selected description PT");
+   require(read(path) == portuguese, "selected patch polluted base cache");
+   PIFFRegistry::Init("");
+   expect(STRLangCode::EnglishUS, "base", 10, "base description");
+   require(read(path) == english, "round trip did not restore English base metadata");
+   STR::DefaultLangCode = previous;
+   PIFFRegistry::Init(patches.string());
+  });
+ }
  test("loose-index-final-load-override-new-GUID",[&]{auto loose=raw();loose.Set("OBJD",1,obj(500));bytes(data/"Downloads/loose.iff",loose.Write());patch(patches/"loose.piff","loose.iff",{},2,{donor("OBJD",2,obj(900))});setup(true);require(c->WorldObjects->Get(uint32_t(900),true)&&c->WorldObjects->Get(uint32_t(500),true),"loose selected added GUID");require(c->WorldObjects->Entries.at(500).Source==FSO::Content::GameObjectSource::Standalone,"loose override");});
  test("final-object-OTF-unavailable-visible-and-unrelated-negative",[&]{setup(true);fs::remove(patches/"same.otf");rejects([&]{c->WorldObjects->Get(uint32_t(300),true);},"missing selected object OTF");auto f=raw();f.Set("STR#",0,base);IffFile unrelated;unrelated.Read(f.Write());unrelated.SetFilename("unrelated.iff");require(unrelated.Get<STR>(0)->GetString(0)=="base","unrelated resource patched");});
  test("NPC costume and localized name, character file and patch", [&] {
@@ -251,6 +299,99 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
   require(onlyLoose.ByGUID(2001)&&onlyLoose.ByGUID(1001)&&!onlyLoose.ByGUID(1003),"loose-only overlay");
   require(read(cacheDir/"catalog.cache")==cacheBytes,"loose-only overlay changed base cache");
   checkBase(load({}));
+ });
+ test("catalog-archive-layout-invalidates-warm-cache",[&]{
+  const auto game=root/"layout-game", relocated=root/"layout-copy", cacheDir=root/"layout-cache";
+  const auto archivePath=fs::path("GameData/Objects/Objects.far");
+  fs::create_directories(cacheDir);
+  auto writeArchive=[&](const fs::path& installation,const std::string& member,uint32_t extraGuid,uint16_t price){
+   auto archive=raw();
+   auto definition=[&](uint32_t guid,uint16_t value){
+    OBJD object;
+    object.GUID=guid;
+    object.ObjectType=OBJDType::Normal;
+    object.NumGraphics=1;
+    object.Price=value;
+    object.FunctionFlags=1;
+    st::Writer payload(st::Endian::Little);
+    object.Write(nullptr,payload);
+    return payload.ToArray();
+   };
+   archive.Set("OBJD",1,definition(3000,price),"Chair");
+   archive.Set("OBJD",2,definition(extraGuid,100),"Desk");
+   far(installation/archivePath,{{member,archive.Write()}});
+  };
+  writeArchive(game,"first.iff",3001,50);
+  auto* provider=c->WorldObjects.get();
+  PIFFRegistry::Init("");
+  c->CacheDir=cacheDir.string();
+  bool scanned=false;
+  provider->ScanProgress=[&](size_t,size_t){scanned=true;};
+  auto load=[&](const fs::path& installation){
+   scanned=false;
+   c->SimsCompleteDir=installation.string();
+   c->BasePath=installation.string();
+   provider->Init(false);
+   simapp::UICatalog catalog;
+   catalog.Init(cacheDir.string());
+   return catalog;
+  };
+  auto initial=load(game);
+  require(scanned&&initial.ByGUID(3000)&&initial.ByGUID(3000)->Price==50,"cold synthetic catalog");
+  fs::create_directories((relocated/archivePath).parent_path());
+  fs::copy_file(game/archivePath,relocated/archivePath);
+  const auto catalogPath=cacheDir/"catalog.cache";
+  auto catalogCache=read(catalogPath);
+  const auto firstNewline=std::find(catalogCache.begin(),catalogCache.end(),'\n');
+  require(firstNewline!=catalogCache.end(),"complete catalog header");
+  catalogCache.insert(firstNewline,' ');
+  bytes(catalogPath,catalogCache);
+  auto readStart=FSO::Files::FilePool::Stats.BytesRead;
+  auto warm=load(relocated);
+  const auto relocationReads=FSO::Files::FilePool::Stats.BytesRead-readStart;
+  require(!scanned&&warm.ByGUID(3001),"relocated archives should reuse the index");
+  require(read(catalogPath)==catalogCache,"relocated archives should reuse the catalog cache");
+  const auto relocatedArchive=relocated/archivePath;
+  const auto relocatedTime=fs::last_write_time(relocatedArchive);
+  const auto relocatedSize=fs::file_size(relocatedArchive);
+  const auto layout=provider->Archives.front().Far->LayoutSignature();
+  const auto replacement=root/"layout-replacement";
+  FSO::Files::FilePool::Close(relocatedArchive.string());
+  writeArchive(replacement,"first.iff",3001,63);
+  fs::last_write_time(replacement/archivePath,relocatedTime);
+  fs::rename(replacement/archivePath,relocatedArchive);
+  require(fs::file_size(relocatedArchive)==relocatedSize,"price update must keep archive size");
+  require(fs::last_write_time(relocatedArchive)==relocatedTime,"price replacement must keep its timestamp");
+  auto repriced=load(relocated);
+  require(provider->Archives.front().Far->LayoutSignature()==layout,"price update must keep archive layout");
+  require(repriced.ByGUID(3000)&&repriced.ByGUID(3000)->Price==63,"same-layout price update must refresh buy price");
+  writeArchive(relocated,"first.iff",3002,63);
+  auto replacedDefinition=load(relocated);
+  require(provider->Archives.front().Far->LayoutSignature()==layout,"definition update must keep archive layout");
+  require(replacedDefinition.ByGUID(3002)&&!replacedDefinition.ByGUID(3001),"same-layout definition update must refresh buy membership");
+  readStart=FSO::Files::FilePool::Stats.BytesRead;
+  auto warmAgain=load(relocated);
+  const auto warmReads=FSO::Files::FilePool::Stats.BytesRead-readStart;
+  require(!scanned&&warmAgain.ByGUID(3002),"reopening unchanged replacement must reuse the index");
+  require(warmReads < relocationReads,"unchanged archive should skip payload verification");
+  std::cout<<"CACHE_READS relocated="<<relocationReads<<" unchanged="<<warmReads<<'\n';
+  const auto size=fs::file_size(game/archivePath);
+  FSO::Files::FilePool::Close((game/archivePath).string());
+  writeArchive(game,"other.iff",3003,75);
+  require(fs::file_size(game/archivePath)==size,"replacement must keep the size and object count");
+  auto replaced=load(game);
+  require(scanned&&provider->Entries.count(3003)&&!provider->Entries.count(3002),"changed archive must rebuild the object index");
+  require(replaced.ByGUID(3003)&&!replaced.ByGUID(3002),"changed archive must refresh buy membership");
+  require(replaced.ByGUID(3000)&&replaced.ByGUID(3000)->Price==75,"changed archive must refresh buy price");
+  const auto index=cacheDir/"objects.cache";
+  auto cached=read(index);
+  require(cached.size()>1&&cached.back()=='\n',"complete index");
+  cached.pop_back();
+  while(!cached.empty()&&cached.back()!='\n') cached.pop_back();
+  bytes(index,cached);
+  auto repaired=load(game);
+  require(scanned&&repaired.ByGUID(3003)&&repaired.ByGUID(3000),"truncated index must rebuild");
+  provider->ScanProgress=nullptr;
  });
  PIFFRegistry::Init("");std::cout<<"MATRIX_COMPLETE cases="<<cases<<" fixtures-only\n";return 0;
  }catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

@@ -118,6 +118,9 @@ public:
     std::pair<std::string, std::string> LotDetails(int house) const;
     bool PrepareLotDetails(int house, const std::string& name, const std::string& desc,
                                  std::vector<uint8_t>& bytes, std::string& error) const;
+    bool CanImportEditorLot(int house, bool residential) const;
+    bool ImportEditorLot(int house, bool residential, const std::array<std::string, 2>& details,
+                            const std::vector<uint8_t>& archive, std::string& error);
     void CompleteEditorSave(int house, bool descriptionChanged);
 #endif
 
@@ -140,7 +143,7 @@ public:
     bool CanResetTutorial() const;
     // The caller unloads any open lot and switches back to this neighbourhood
     // only after the four reset files have been committed together.
-    bool ResetTutorial(std::string& error);
+    bool ResetTutorial(std::string& error, bool discardChanges, uint32_t restoredResident);
     /// Convert a main-neighbourhood lot only after all UI confirmations.
     /// Publishes demolition, eviction, zoning and the description together.
     bool Rezone(int house, bool community, std::string& error);

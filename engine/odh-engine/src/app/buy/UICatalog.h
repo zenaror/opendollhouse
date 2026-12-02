@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "app/Canvas.h"
 #include "app/buy/CatalogContext.h"
@@ -73,6 +74,7 @@ public:
     std::vector<const UICatalogElement*> ByRoom(int index) const;
     std::vector<const UICatalogElement*> ByResidentialCategory(int index, bool byRoom, uint8_t& subfilters) const;
     std::vector<const UICatalogElement*> ByPublicCategory(int index) const;
+    void OrderDesktopBuyTies(std::vector<const UICatalogElement*>& items) const;
     // Build mode
     std::vector<const UICatalogElement*> ByBuildType(int buildModeType, bool originalOrder = false) const;
     std::vector<const UICatalogElement*> Wallpapers(bool originalOrder = false) const;
@@ -100,6 +102,9 @@ private:
     std::vector<uint64_t> _DetailOrder;
     mutable std::map<uint32_t, std::string> _SortNames;
     mutable uint8_t _SortLanguage = 0;
+    mutable uint8_t _BuyRankLanguage = 0;
+    mutable bool _BuyRankAttempted = false;
+    mutable std::unordered_map<uint32_t, size_t> _BuyRanks;
     void SortBuildByPrice(std::vector<const UICatalogElement*>& items) const;
     void Scan(bool standalone);
     bool LoadCache(const std::string& path);

@@ -128,12 +128,10 @@ VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS
        FamilyTutorialComplete = 8,
        ArchitectureTutorialComplete = 9, */
         case VMGenericTS1CallMode::DisableBuildBuy: //10
-            vm->TS1BuildBuyEnabled = false;
-            VMTS1Travel::Signal(vm, VMTS1Travel::EventBuildBuyChange, 0);
+            vm->SetTS1BuildBuyLock(context->Caller, true);
             break;
         case VMGenericTS1CallMode::EnableBuildBuy: //11
-            vm->TS1BuildBuyEnabled = true;
-            VMTS1Travel::Signal(vm, VMTS1Travel::EventBuildBuyChange, 1);
+            vm->SetTS1BuildBuyLock(context->Caller, false);
             break;
         case VMGenericTS1CallMode::MyRoutingFootprintEqualsTemp0: { //15
             auto avatar = AvatarCast(context->Caller, context);

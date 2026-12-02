@@ -8,6 +8,7 @@
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/FWAV.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/STR.h"
 #include "files/LoadProgress.h"
 #include "hit/HITTVOn.h"
 #include "hit/HITVM.h"
@@ -233,6 +234,33 @@ static void checkLoadingMusic(const std::filesystem::path& root) {
     std::filesystem::remove_all(root);
 }
 
+static void checkNeighborhoodMusic(const std::filesystem::path& root) {
+    using FSO::Content::Audio;
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    using FSO::Files::Formats::IFF::Chunks::STRLangCode;
+    const auto previous = STR::DefaultLangCode;
+    constexpr auto international = "Music/Modes/Nhood/";
+    constexpr auto american = "Music/Modes/NhoodUS/";
+    for (const char* dir : {international, american}) {
+        std::filesystem::create_directories(root / dir);
+        require(simaudio::WriteWavFile((root / dir / "song.wav").string(), *sample()), "neighborhood test track");
+    }
+    const auto check = [&](STRLangCode language, const char* expected) {
+        STR::DefaultLangCode = language;
+        const auto* content = Audio::Init(root.string());
+        require(content->MusicModes().at(3) == expected && content->MusicModes().at(8) == expected,
+                "map and family music use the selected language's playlist");
+        Audio::Shutdown();
+    };
+    check(STRLangCode::EnglishUS, american);
+    check(STRLangCode::EnglishUK, international);
+    check(STRLangCode::Portuguese, international);
+    std::filesystem::remove(root / international / "song.wav");
+    check(STRLangCode::Portuguese, american);
+    std::filesystem::remove(root / american / "song.wav");
+    STR::DefaultLangCode = previous;
+}
+
 // Tiny streams expose song-boundary behavior without waiting for retail tracks.
 static void checkEditingMusic(const std::filesystem::path& root) {
     using namespace simaudio;
@@ -240,17 +268,19 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     std::filesystem::create_directories(root / "SoundData");
     std::ofstream(root / "SoundData/test.hot") <<
         "[EventMappingEquate]\nkSetMusicMode=36\n[EventMapping]\nbkground_buy1=kSetMusicMode,1\nbkground_build=kSetMusicMode,2\nbkground_live=kSetMusicMode,0\nbkground_nhood1=kSetMusicMode,3\nbkground_fade=kSetMusicMode,9\nstation_unleashed=kSetMusicMode,12\nstation_superstar=kSetMusicMode,13\nmusic_superstar_transition=kSetMusicMode,14\nmusic_magictown=kSetMusicMode,15\n"
-        "station_dtnhood=kSetMusicMode,10\nstation_dtbuy=kSetMusicMode,10\nstation_ezexp=30,65537\n"
+        "station_dtnhood=kSetMusicMode,10\nstation_dtbuy=kSetMusicMode,10\nstation_ezexp=30,65537\nsetambience_downtown=52,2\n"
         "station_vacation=kSetMusicMode,11\nkill_all_objectsounds=105\n";
     auto track = std::make_shared<SoundBuffer>();
     track->Channels=1;track->Rate=48000;track->Samples.assign(48000,500);
-    for (const char* mode : {"Buy", "Build", "Nhood", "Superstar"}) {
+    for (const char* mode : {"Buy", "Build", "Superstar"}) {
         auto folder=root / "Music/Modes" / mode;
         std::filesystem::create_directories(folder);
         require(WriteWavFile((folder / "song1.wav").string(),*track),"editing test song");
 
     }
     track->Samples.assign(12 * track->Rate, 20000);
+    std::filesystem::create_directories(root / "Music/Modes/Nhood");
+    require(WriteWavFile((root / "Music/Modes/Nhood/map.wav").string(),*track),"neighborhood map song");
     std::filesystem::create_directories(root / "Music/Stations/Superstar");
     require(WriteWavFile((root / "Music/Stations/Superstar/map.wav").string(),*track),"Studio map song");
     std::filesystem::create_directories(root / "Music/Stations/UnlSpeak");
@@ -267,7 +297,10 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     const auto restaurantMusic = root / "Music/Stations/EZExp";
     std::filesystem::create_directories(restaurantMusic);
     track->Samples.assign(12 * track->Rate, -600);
-    require(WriteWavFile((restaurantMusic / "lounge.wav").string(), *track), "Downtown restaurant song");
+    for (int sample = 0; sample < 5; ++sample) {
+        const auto file = restaurantMusic / ("lounge" + std::to_string(sample) + ".wav");
+        require(WriteWavFile(file.string(), *track), "Downtown restaurant song");
+    }
     auto& audio=GameAudio::Get();
     GameAudio::Config config; config.DataRoot=root.string(); config.OutputRate=48000;
     config.MusicVolume = 1.0f;
@@ -277,8 +310,12 @@ static void checkEditingMusic(const std::filesystem::path& root) {
             stations.at(22901).Path == "Music/Stations/UnlSpeak/" &&
             stations.at(22902).Path == "Music/Stations/UnlSpeak/",
             "Old Town object stations match the DVD track registrations");
-    std::vector<std::string> starts;
-    audio.Log=[&](const std::string& event){if(event.find(": music-start ")!=std::string::npos)starts.push_back(event);};
+    std::vector<std::string> starts, downtownPickerCues;
+    audio.Log=[&](const std::string& event) {
+        if (event.find(": music-start ")!=std::string::npos) starts.push_back(event);
+        if (event.find(": 36 track ")!=std::string::npos || event.find(": 52 track ")!=std::string::npos)
+            downtownPickerCues.push_back(event.substr(0, event.find(':')));
+    };
     auto advance=[&](int milliseconds) {
         int16_t pcm[960];
         for(int elapsed=0;elapsed<milliseconds;elapsed+=10){audio.Update(10);audio.Mixer()->Mix(pcm,480);}
@@ -300,13 +337,16 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     audio.SetMusicMode(MusicMode::Neighborhood);advance(3200);
     const auto count=starts.size();
     require(count>0 && starts.back().find("bkground_nhood1:")==0,"map music starts");
-    audio.BeginResidentialLoad();advance(100);
+    audio.SetMusicMode(MusicMode::Fade);advance(100);
     require(audio.ActiveVoices()>0,"map music fades rather than ending at the click");
-    advance(600);
-    require(audio.ActiveVoices()==0 && starts.size()==count,"residential load fades without starting boot music");
+    audio.SetMusicMode(MusicMode::Live);advance(6600);
+    require(audio.ActiveVoices()==1 && starts.size()==count,
+            "Live keeps the outstanding map fade without introducing another song");
+    advance(150);
+    require(audio.ActiveVoices()==0 && starts.size()==count,"map fade ends on its original clock without boot music");
     audio.SetMusicMode(MusicMode::Neighborhood);advance(200);
     const auto beforeFailure=starts.size();
-    audio.BeginResidentialLoad();advance(100);
+    audio.SetMusicMode(MusicMode::Fade);advance(100);
     audio.SetMusicMode(MusicMode::Neighborhood);advance(700);
     require(starts.size()==beforeFailure+1 && audio.ActiveVoices()>0 &&
             starts.back().find("bkground_nhood1:")==0,
@@ -335,8 +375,8 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     require(middle >= 2010 && middle <= 2025, "Old Town midpoint is 19.93 dB down");
     audio.SetVolumes(1, 0.5f, 1);
     const int halfVolume = mixFor(64);
-    require(halfVolume >= 1005 && halfVolume <= 1015,
-            "lowering the music slider also quiets the Old Town fade");
+    require(halfVolume >= 630 && halfVolume <= 640,
+            "the live music slider acts on the raw Old Town fade level before decibel conversion");
     audio.SetVolumes(1, 1, 1);
     mixFor((342 - 170) * 960 - 129);
     require(audio.ActiveVoices() == 1, "Old Town station still plays just before the final tick");
@@ -362,6 +402,21 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     simapp::front::FrontMusic("MagicPicker");advance(100);
     simapp::front::FrontMusic("Live");advance(7000);
     require(audio.ActiveVoices()==0,"cancelling the Magic Town picker restores live audio");
+    audio.SetMusicEvent("station_superstar");advance(100);
+    require(starts.back().find("station_superstar:")==0 && mixFor(64)==500,
+            "Studio editor score is at unity with Music at 100%");
+    const auto editorTracks=starts.size();
+    simapp::front::FrontVolumes(100,30,100);
+    const int studioQuiet=mixFor(128);
+    require(studioQuiet>=44 && studioQuiet<=46,
+            "Studio score Music at 30% applies raw level 490 before decibel conversion");
+    simapp::front::FrontVolumes(100,0,100);
+    require(mixFor(128)==0 && audio.ActiveVoices()==1 && starts.size()==editorTracks,
+            "muting the Studio score keeps the same stream active");
+    simapp::front::FrontVolumes(100,100,100);
+    require(mixFor(128)==500 && starts.size()==editorTracks,
+            "restoring the Studio score does not restart the track");
+    simapp::front::FrontMusic("Live");advance(7000);
     simapp::front::FrontMusic("StudioPicker");advance(3200);
     require(starts.back().find("music_superstar_transition:")==0,
             "Studio visitor picker uses the Studio map track");
@@ -376,7 +431,11 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     simapp::front::FrontMusic("StudioPicker");advance(100);
     simapp::front::FrontMusic("Live");advance(7000);
     require(audio.ActiveVoices()==0,"cancelling the Studio picker restores live audio");
-    simapp::front::FrontMusic("DowntownPicker");advance(100);
+    downtownPickerCues.clear();
+    simapp::front::FrontMusic("DowntownPicker");
+    require(downtownPickerCues == std::vector<std::string>{"station_dtnhood", "setambience_downtown"},
+            "Downtown visitor picker starts the station before its ambient score");
+    advance(100);
     require(starts.back().find("station_dtnhood:")==0 && audio.NowPlaying()=="Music/Modes/dt_nhood/",
             "Downtown visitor picker plays its own score");
     auto speaker = FSO::HIT::HITVM::Get()->PlaySoundEvent("station_ezexp");
@@ -391,8 +450,35 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     advance(250);
     require(audio.ActiveVoices()==1 && starts.size()==downtownTracks && mixFor(64)==-600,
             "Downtown map fade finishes without interrupting or restarting the restaurant speaker");
+    const auto loungeFile = [](const auto& sound) {
+        return std::dynamic_pointer_cast<FSO::HIT::HITTVOn>(sound)->NowPlaying;
+    };
+    std::string secondLast = loungeFile(speaker);
+    require(!secondLast.empty(), "The first lounge player selected a file");
+    speaker->Pause();
+    advance(100);
+    require(audio.ActiveVoices() == 0, "Pausing the lounge stops the current sample");
+    speaker->Resume();
+    advance(100);
+    std::string last = loungeFile(speaker);
+    require(!last.empty() && last != secondLast && audio.ActiveVoices() == 1,
+            "The lounge starts a different track when resumed");
     audio.LeaveLot();advance(100);
     require(audio.ActiveVoices()==0, "Leaving Downtown releases the lot-owned speaker");
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        auto fresh = FSO::HIT::HITVM::Get()->PlaySoundEvent("station_ezexp");
+        require(fresh && fresh != speaker, "The restaurant creates a fresh speaker player");
+        fresh->AddOwner(21);
+        advance(100);
+        std::string chosen = loungeFile(fresh);
+        require(!chosen.empty() && chosen != last && chosen != secondLast,
+                "The fresh player excludes the last two lounge tracks");
+        secondLast = std::move(last);
+        last = std::move(chosen);
+        speaker = std::move(fresh);
+        audio.LeaveLot();
+        advance(100);
+    }
     audio.SetMusicEvent("station_dtbuy");advance(100);
     require(starts.back().find("station_dtbuy:")==0, "Downtown Buy shares the original mode ten station");
     const auto downtownBuyTracks = starts.size();
@@ -493,15 +579,22 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     audio.SetMusicMode(MusicMode::Neighborhood);advance(3200);
     require(starts.back().find("music_superstar_transition:")==0 &&
             audio.NowPlaying()=="Music/Stations/Superstar/","Studio map uses transition playlist");
-    audio.SetMusicMode(MusicMode::Buy);advance(3200);
+    const auto studioMapTracks = starts.size();
+    audio.SetMusicMode(MusicMode::Buy);advance(80);
+    require(starts.size()==studioMapTracks,"Studio editor waits for the score change");
+    advance(70);
     require(starts.back().find("station_superstar:")==0 &&
-            audio.NowPlaying()=="Music/Modes/Superstar/","Studio editor uses its own playlist");
+            audio.NowPlaying()=="Music/Modes/Superstar/" &&
+            starts.size()==studioMapTracks+1,"Studio editor replaces the map score without the ordinary fade");
     const auto studioTracks=starts.size();
     audio.SetMusicMode(MusicMode::Build);advance(100);
     require(starts.size()==studioTracks,"Studio Buy and Build preserve their shared song");
-    audio.SetMusicMode(MusicMode::Neighborhood);advance(3200);
+    audio.SetMusicMode(MusicMode::Neighborhood);advance(80);
+    require(starts.size()==studioTracks,"Studio map waits for the score change");
+    advance(70);
     require(starts.back().find("music_superstar_transition:")==0 &&
-            audio.NowPlaying()=="Music/Stations/Superstar/","returning to Studio map restores transition playlist");
+            audio.NowPlaying()=="Music/Stations/Superstar/" &&
+            starts.size()==studioTracks+1,"Studio map replaces the editor score without the ordinary fade");
     audio.Log={};audio.Shutdown();std::filesystem::remove_all(root);
 }
 
@@ -647,6 +740,7 @@ int main(int argc, char** argv) {
         mixer.StopAll();
         std::filesystem::remove(path);
         checkLoadingMusic(directory / "startup");
+        checkNeighborhoodMusic(directory / "neighborhood");
         checkEditingMusic(directory / "editing");
         checkAmbience(directory / "ambience");
         SDL_Quit();

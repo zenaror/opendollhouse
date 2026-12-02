@@ -76,8 +76,11 @@ std::vector<TS1ExpansionContent::ArchiveItem> TS1ExpansionContent::ListArchiveIt
     }
     if (result.empty()) return result;
 
-    // catalog strings: from the cache, else read every iff once and write the cache
-    std::string cachePath = content->CacheDir + "/wallfloor" + ext.substr(1) + ".cache";
+    // Validate the locale in the cache itself. A copied cache can have a
+    // current application stamp and still contain strings from another locale.
+    const std::string cachePath = content->CacheDir + "/wallfloor" + ext.substr(1) + ".cache";
+    const std::string expectedHeader = "STWF2 " + std::to_string(int(STR::DefaultLangCode)) +
+        " " + std::to_string(archives.size()) + " " + std::to_string(result.size());
     std::map<std::string, ArchiveItem*> byRef;
     for (auto& r : result) byRef[MakeReference(r)] = &r;
     bool cached = false;
@@ -86,8 +89,7 @@ std::vector<TS1ExpansionContent::ArchiveItem> TS1ExpansionContent::ListArchiveIt
         std::string text(bytes.begin(), bytes.end());
         size_t pos = text.find('\n');
         std::string header = text.substr(0, pos);
-        // header: "STWF1 <archives> <items>" — rebuilt when the install changes
-        if (pos != std::string::npos && header == "STWF1 " + std::to_string(archives.size()) + " " + std::to_string(result.size())) {
+        if (pos != std::string::npos && header == expectedHeader) {
             cached = true;
             pos++;
             while (pos < text.size()) {
@@ -127,7 +129,7 @@ std::vector<TS1ExpansionContent::ArchiveItem> TS1ExpansionContent::ListArchiveIt
             if (cat->Length() > 2) r.Description = Clean(cat->GetString(2));
         }
         if (FILE* f = FSO::Files::SafeFile::BeginWrite(cachePath)) { // FIX(sims) SAVE
-            fprintf(f, "STWF1 %u %u\n", (unsigned)archives.size(), (unsigned)result.size());
+            fprintf(f, "%s\n", expectedHeader.c_str());
             for (auto& r : result) fprintf(f, "%s\t%s\t%d\t%s\n", MakeReference(r).c_str(), r.Name.c_str(), (int)r.Price, r.Description.c_str());
             FSO::Files::SafeFile::EndWrite(cachePath, f);
         }

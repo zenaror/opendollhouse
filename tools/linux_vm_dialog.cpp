@@ -43,6 +43,14 @@ void draw_scroll_status(odh::RasterFrame& frame,const VmMessageDialogLayout& lay
 namespace {
 constexpr int choice_row_height=22;
 constexpr int content_margin=18;
+constexpr int tutorial_margin=22;
+constexpr int tutorial_hint_font=17;
+
+int message_offset(bool compact,bool hint,bool has_title){
+    if(compact)return has_title?26:6;
+    if(hint)return has_title?46:22;
+    return has_title?40:16;
+}
 
 struct IllustratedTextFlow {
     std::size_t prefix_bytes=0,prefix_draw_bytes=0;
@@ -114,7 +122,7 @@ odh::UiBitmapRect illustration_extent(int fw,int fh,const odh::DialogState& stat
     const auto max_width=std::min(appearance.tutorial_corner?563:520,fw-32),max_height=std::min(312,fh-32);
     constexpr int text_column_min=72,image_gap=12;
     const auto w=max_width-2*content_margin-image_gap-text_column_min;
-    const auto h=max_height-(compact?8:content_margin)-33-(compact?8:12)-8-
+    const auto h=max_height-(compact?8:content_margin)-(appearance.tutorial_hint?0:33)-(compact?8:12)-8-
         (state.instruction.operands[5]==3?36:0)-(rows?rows*choice_row_height+8:0);
     if(w<1||h<1)return {};
     const double scale=std::min({1.0,double(w)/image->width,double(h)/image->height});
@@ -124,39 +132,55 @@ odh::UiBitmapRect illustration_extent(int fw,int fh,const odh::DialogState& stat
 VmMessageDialogLayout content_layout(int fw,int fh,const odh::DialogState& state,
         std::uint8_t language,const VmDialogAppearance& appearance){
     const bool compact=fh<240;
-    const int fontsize=compact?11:(appearance.tutorial_corner?19:15);
+    const bool tutorial_card=appearance.tutorial_card||appearance.tutorial_hint;
+    const int fontsize=compact?11:tutorial_card?tutorial_hint_font:(appearance.tutorial_corner?19:15);
     const auto& title=state.prompt.title;const auto& message=state.prompt.message;
     if(title.size()>4096||message.size()>4096)throw std::invalid_argument("dialog text outside layout budget");
     const int rows=std::min<std::size_t>(4,state.prompt.choices.size());
-    const int count=state.instruction.operands[5]==10&&appearance.phonebook_cancel_button?2:static_cast<int>(vm_dialog_button_count(state.instruction.operands[5]));
+    const int count=appearance.tutorial_hint?0:
+        state.instruction.operands[5]==10&&appearance.phonebook_cancel_button?2:static_cast<int>(vm_dialog_button_count(state.instruction.operands[5]));
     const int button_w=count>1?104:92;
     const int max_w=std::min(appearance.tutorial_corner?563:520,fw-32);
-    const int controls_min_w=std::max(280,count*(button_w+16)+24);
-    const auto title_w=title.empty()?0:measure_text_overlay(title,language,fontsize).width;
-    const auto text_w=message.empty()?0:measure_text_overlay(message,language,fontsize).width;
+    const int margin=tutorial_card?tutorial_margin:content_margin;
+    const int controls_min_w=std::max(tutorial_card?260:280,count*(button_w+16)+24);
     auto illustration=illustration_extent(fw,fh,state,appearance);
     const int image_w=illustration.width?illustration.width+12:0;
-    const int min_w=std::min(max_w,std::max(controls_min_w,image_w+2*content_margin+76));
-    const int pref=std::max(title_w,std::min(480,text_w)*2/3+image_w)+2*content_margin;
-    const int width=appearance.tutorial_corner?max_w:std::clamp(pref,min_w,max_w);
-    const int body_w=std::max(20,width-2*content_margin-image_w-4);
-    int body_h=message.empty()?fontsize:measure_text_overlay(message,language,fontsize,body_w).height;
-    if(illustration.width&&!message.empty()){
-        const int message_top=title.empty()?(compact?6:16):(compact?26:40);
-        const int image_bottom=(compact?8:content_margin)+illustration.height;
-        body_h=illustrated_text_flow(message,language,fontsize,width-2*content_margin-image_w-2,
-            width-2*content_margin-2,image_bottom-message_top).total_height;
-    }
-    const int image_h=illustration.height;
+    const int image_top=compact?8:margin;
+    const int min_w=std::min(max_w,std::max(controls_min_w,image_w+2*margin+76));
     const bool input=state.instruction.operands[5]==3;
     const int title_h=title.empty()?0:(compact?22:28);
-    const int wanted=2*content_margin+33+10+std::max(title_h+body_h+8,image_h)
-        +(input?36:0)+(rows?rows*choice_row_height+8:0);
-    const int height=std::clamp(wanted,std::min(126,fh-32),std::min(312,fh-32));
+    const auto wanted_height=[&](int width){
+        const int column=width-2*margin-image_w-2;
+        const auto body_h=message.empty()?fontsize:illustration.width?
+            illustrated_text_flow(message,language,fontsize,column,width-2*margin-2,
+                image_top+illustration.height-message_offset(compact,tutorial_card,!title.empty())).total_height:
+            measure_text_overlay(message,language,fontsize,std::max(20,column-2)).height;
+        return 2*margin+(count?43:0)+std::max(title_h+body_h+8,illustration.height)
+            +(input?36:0)+(rows?rows*choice_row_height+8:0);
+    };
+    int width=max_w;
+    if(tutorial_card&&!compact){
+        // The DVD's observed lesson cards are about twice as wide as tall.
+        // Fit the localized text to that shape, within the available viewport.
+        int lo=min_w,hi=max_w;
+        while(lo<hi){
+            const int mid=lo+(hi-lo)/2;
+            if(mid>=2*wanted_height(mid))hi=mid;
+            else lo=mid+1;
+        }
+        width=lo;
+    }else if(!appearance.tutorial_corner){
+        const auto title_w=title.empty()?0:measure_text_overlay(title,language,fontsize).width;
+        const auto text_w=message.empty()?0:measure_text_overlay(message,language,fontsize).width;
+        const int pref=std::max(title_w,std::min(480,text_w)*2/3+image_w)+2*margin;
+        width=std::clamp(pref,min_w,max_w);
+    }
+    const int height=std::clamp(wanted_height(width),std::min(126,fh-32),std::min(312,fh-32));
     const int x=appearance.tutorial_corner?fw-width:(fw-width)/2,y=appearance.tutorial_corner?0:(fh-height)/2;
-    const int bw=std::min(button_w,(width-24)/count-8);
-    if(illustration.width){illustration.x=x+content_margin;illustration.y=y+(compact?8:content_margin);}
-    return {x,y,width,height,x+(width-bw)/2,y+height-(compact?8:12)-33,bw,33,illustration,uint8_t(count)};
+    const int bw=count?std::min(button_w,(width-24)/count-8):0;
+    if(illustration.width){illustration.x=x+margin;illustration.y=y+image_top;}
+    return {x,y,width,height,x+(width-bw)/2,y+height-(compact?8:12)-(count?33:0),bw,count?33:0,
+            illustration,uint8_t(count)};
 }
 }
 
@@ -164,7 +188,30 @@ std::optional<VmMessageDialogLayout> vm_message_dialog_layout(
         std::uint32_t fw,std::uint32_t fh,const odh::DialogState& state,
         std::uint8_t language,const VmDialogAppearance& appearance){
     if(fw<240||fh<160||fw>8192||fh>8192)return {};
-    return content_layout(static_cast<int>(fw),static_cast<int>(fh),state,language,appearance);
+    if(!appearance.tutorial_card&&!appearance.tutorial_hint)return content_layout(fw,fh,state,language,appearance);
+
+    struct TutorialLayout {
+        unsigned width,height,art_width,art_height;
+        std::uint8_t language,type;
+        std::size_t choices;
+        bool corner,hint;
+        std::string title,message;
+        VmMessageDialogLayout layout;
+    };
+    static thread_local std::optional<TutorialLayout> previous;
+    const auto* art=appearance.illustration;
+    const unsigned aw=art?art->width:0,ah=art?art->height:0;
+    const auto type=state.instruction.operands[5];
+    const auto choices=state.prompt.choices.size();
+    if(previous&&previous->width==fw&&previous->height==fh&&previous->art_width==aw&&previous->art_height==ah&&
+       previous->language==language&&previous->type==type&&previous->choices==choices&&
+       previous->corner==appearance.tutorial_corner&&previous->hint==appearance.tutorial_hint&&
+       previous->title==state.prompt.title&&
+       previous->message==state.prompt.message)return previous->layout;
+    const auto layout=content_layout(fw,fh,state,language,appearance);
+    previous=TutorialLayout{fw,fh,aw,ah,language,type,choices,appearance.tutorial_corner,appearance.tutorial_hint,
+        state.prompt.title,state.prompt.message,layout};
+    return layout;
 }
 
 bool vm_message_dialog_ok_hit(const VmMessageDialogLayout& layout,
@@ -235,7 +282,9 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
     }
 
     TextOverlayStyle style;
-    style.x=layout->x+18;style.width=layout->width-36;style.padding=2;
+    const bool tutorial_card=appearance.tutorial_card||appearance.tutorial_hint;
+    const auto margin=tutorial_card?tutorial_margin:content_margin;
+    style.x=layout->x+margin;style.width=layout->width-2*margin;style.padding=2;
     style.foreground={246,244,231,255};style.background={68,72,75,0};
     const auto icon=layout->illustration;
     if(icon.width)odh::blit_color_keyed_bitmap(frame,*appearance.illustration,icon,
@@ -247,14 +296,15 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
         style.centered=appearance.center_title;
         (void)draw_text_overlay(frame,title,language,style);
     }
-    style.y=layout->y+(title.empty()?(compact_input?6:16):(compact_input?26:40));
+    style.y=layout->y+message_offset(compact_input,tutorial_card,!title.empty());
     const auto default_bottom=text_input?input_y(*layout)-4:layout->ok_y-4;
     style.height=body_bottom_limit.value_or(default_bottom)-style.y;
-    style.font_size_px=compact_input?11:(appearance.tutorial_corner?19:15);style.padding=1;
+    style.font_size_px=compact_input?11:tutorial_card?tutorial_hint_font:(appearance.tutorial_corner?19:15);
+    style.padding=1;
     if(style.height<=style.padding*2)throw std::invalid_argument("VM dialog has no room for message text");
     if(icon.width){
         const auto flow=illustrated_text_flow(message,language,style.font_size_px,
-            style.width-2*style.padding,layout->width-2*content_margin-2*style.padding,
+            style.width-2*style.padding,layout->width-2*margin-2*style.padding,
             icon.y+icon.height-style.y);
         if(flow.total_height+2*style.padding<=style.height){
             TextOverlayResult complete{};complete.line_count=0;complete.visible_lines=0;
@@ -267,7 +317,7 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
             if(flow.prefix_draw_bytes){auto top=style;top.height=flow.prefix_height+2*style.padding;
                 append(draw_text_overlay(frame,message.substr(0,flow.prefix_draw_bytes),language,top));}
             if(flow.prefix_bytes<message.size()){auto tail=style;
-                tail.x=layout->x+content_margin;tail.width=layout->width-2*content_margin;
+                tail.x=layout->x+margin;tail.width=layout->width-2*margin;
                 tail.y+=flow.tail_y;tail.height=flow.tail_height+2*style.padding;
                 append(draw_text_overlay(frame,message.substr(flow.prefix_bytes),language,tail));}
             complete.first_line=0;complete.max_first_line=0;complete.has_more=false;return complete;
@@ -279,7 +329,7 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
     style.wrap_lines=true;style.first_line=first_line;
     // Genuine overflow/compact input retains the existing complete, scrollable
     // text column instead of dropping words to force the illustrated layout.
-    style.centered=!icon.width;
+    style.centered=!icon.width&&!tutorial_card;
     const auto page=draw_text_overlay(frame,message,language,style);
 
     return page;
@@ -287,6 +337,7 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
 
 namespace {
 odh::UiBitmapRect response_box(const VmMessageDialogLayout& l,std::size_t count,std::size_t index){
+    if(index>=count)return {};
     const int width=l.ok_width;
     const int gap=std::min(width/2,(l.width-static_cast<int>(count)*width)/static_cast<int>(count+1));
     const int total=count*width+(count-1)*gap;
@@ -361,10 +412,10 @@ std::optional<odh::UiBitmapRect> vm_dialog_choice_rect(const VmMessageDialogLayo
     if(index<start||index>=start+rows||index>=state.prompt.choices.size())return {};
     return odh::UiBitmapRect{layout.x+18,choice_top(layout)+int(index-start)*choice_row_height,layout.width-36,choice_row_height};
 }
-odh::UiBitmapRect vm_dialog_button_rect(const VmMessageDialogLayout& l,std::uint8_t type,std::size_t index){return response_box(l,l.response_count?l.response_count:vm_dialog_button_count(type),index);}
+odh::UiBitmapRect vm_dialog_button_rect(const VmMessageDialogLayout& l,std::uint8_t,std::size_t index){return response_box(l,l.response_count,index);}
 std::size_t vm_dialog_button_count(std::uint8_t type) noexcept {return type==1?2U:type==2?3U:1U;}
-std::optional<std::uint8_t> vm_dialog_button_hit(const VmMessageDialogLayout& layout,std::uint8_t type,std::int32_t x,std::int32_t y) noexcept {
-    const auto count=layout.response_count?layout.response_count:vm_dialog_button_count(type);
+std::optional<std::uint8_t> vm_dialog_button_hit(const VmMessageDialogLayout& layout,std::uint8_t,std::int32_t x,std::int32_t y) noexcept {
+    const auto count=layout.response_count;
     for(std::size_t n=0;n<count;++n)
         if(response_box(layout,count,n).contains(x,y))return static_cast<std::uint8_t>(n);
     return {};
@@ -385,7 +436,7 @@ static TextOverlayResult paint_vm_dialog(odh::RasterFrame& frame,const odh::Dial
     const auto page=draw_dialog_body(frame,state.prompt.title,state.prompt.message.empty()?" ":state.prompt.message,
         language,first_line,type==3,has_rows?std::optional<int>(choice_top(*layout)):std::nullopt,appearance,layout,compact);
     if(!layout)return page;
-    const auto count=layout->response_count?layout->response_count:vm_dialog_button_count(type);
+    const auto count=layout->response_count;
     const std::array<std::string_view,3> labels{{first,
         type==10&&appearance.phonebook_cancel_button?(state.prompt.cancel.empty()?cancel:std::string_view(state.prompt.cancel)):(state.prompt.no.empty()?default_label(appearance.no,"No"):std::string_view(state.prompt.no)),
         state.prompt.cancel.empty()?cancel:std::string_view(state.prompt.cancel)}};

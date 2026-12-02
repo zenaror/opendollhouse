@@ -6,12 +6,17 @@
  */
 #pragma once
 #include <cstdint>
+#include <exception>
 #include "simantics/engine/VMPrimitiveHandler.h"
 #include "simantics/engine/scopes/VMVariableScope.h"
 
 namespace FSO { namespace SimAntics { namespace Primitives {
 
-// Generally something bad has happened when this is called.
+// An authored TS1 breakpoint aborts the current script for normal owner recovery.
+class VMTS1Breakpoint final : public std::exception {
+public:
+    const char* what() const noexcept override { return "TS1 authored breakpoint"; }
+};
 
 class VMBreakPoint : public Engine::VMPrimitiveHandler {
 public:

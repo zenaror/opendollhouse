@@ -23,6 +23,8 @@ struct VmDialogAppearance {
     bool center_title=false; // Game VM notices opt in; existing management/CAS keep their style.
     bool phonebook_cancel_button=false; // Opt-in paired Call/Cancel; legacy generic selectors keep their contract.
     bool tutorial_corner=false; // Original pending-help box; independent of configurable Quick Tips/highlights.
+    bool tutorial_card=false; // Style shared by tutorial hints and confirmations.
+    bool tutorial_hint=false; // Ongoing lesson is advanced by its coached action.
     // Native response-button presentation only; never part of a VM ticket/save.
     std::optional<std::array<int,2>> response_pointer;
     std::optional<std::size_t> pressed_response;

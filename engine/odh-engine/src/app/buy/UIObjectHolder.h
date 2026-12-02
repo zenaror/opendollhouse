@@ -43,6 +43,7 @@ public:
     st::Vector2 TilePos;
     st::Vector2 TilePosOffset;
     bool Clicked = false, CanDelete = false;
+    bool CatalogAutoRepeat = false;
     FSO::SimAntics::Model::VMPlacementError CanPlace = FSO::SimAntics::Model::VMPlacementError::Success;
     int8_t Level = 1;
     int8_t GrabbedAboveBase = 0; // A stair can be held from its upper landing.
@@ -116,6 +117,9 @@ private:
         int Budget = 0;
         int ArchitectureSpent = 0;
         int ObjectsSpent = 0;
+        uint64_t ArchitectureRevision = 0;
+        std::optional<std::vector<int16_t>> OpeningPendingRemovals;
+        std::vector<FSO::SimAntics::VMEntity*> OpeningEntities;
     };
     void FinalizeObjectMove(FSO::SimAntics::Entities::VMMultitileGroup* group, bool changed,
                             BuildMoveBefore before);

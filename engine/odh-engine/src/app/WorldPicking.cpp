@@ -9,6 +9,7 @@
 #include "world/utils/InteractionHighlight.h"
 #include <unordered_set>
 #include "world/World.h"
+#include "world/utils/AvatarRasterOffset.h"
 #include "world/model/Blueprint.h"
 #include "world/components/ObjectComponent.h"
 #include "world/components/AvatarComponent.h"
@@ -22,7 +23,7 @@ namespace simapp {
 
 using namespace FSO::LotView;
 
-FSO::Vitaboy::WorldCamera MakeAvatarCamera(World& world) {
+static FSO::Vitaboy::WorldCamera MakeProjectionCamera(World& world, st::Vector2 pixelOffset) {
     // identical to World::DrawAvatarComponents (src/world/World.cpp)
     auto& State = world.State;
     auto& ws = State.WorldSpace;
@@ -41,12 +42,16 @@ FSO::Vitaboy::WorldCamera MakeAvatarCamera(World& world) {
         case WorldRotation::BottomRight: unrounded.Y -= ws.TilePxHeightHalf; break;
         case WorldRotation::BottomLeft: unrounded.X += ws.TilePxWidthHalf; break;
     }
-    cam.PixelOffset = st::Vector2(so.X - unrounded.X + 1.0f, so.Y - unrounded.Y);
+    cam.PixelOffset = so - unrounded + pixelOffset;
     return cam;
 }
 
+FSO::Vitaboy::WorldCamera MakeAvatarCamera(World& world) {
+    return MakeProjectionCamera(world, AvatarRasterOffset(world.State));
+}
+
 st::Vector2 TileToScreen(World& world, const st::Vector3& tile) {
-    auto cam = MakeAvatarCamera(world);
+    auto cam = MakeProjectionCamera(world, st::Vector2(1.0f, 0.0f));
     auto p = cam.ProjectTile(tile);
     return st::Vector2(p.X, p.Y);
 }

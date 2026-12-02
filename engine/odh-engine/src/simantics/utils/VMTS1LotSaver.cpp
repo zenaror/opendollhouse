@@ -84,7 +84,7 @@ std::string Pad2(int v) { char b[8]; snprintf(b, sizeof b, "%02d", v); return b;
 
 // DVD 591e31 writes a null instance as an empty string. An unsupported
 // native clip instead leaves the previous classic snapshot available.
-std::optional<std::string> ClassicAnimationRecord(const VMAnimationState* clip) {
+std::optional<std::string> ClassicAnimationRecord(const VMAnimationState* clip, bool frozen = false) {
     if (!clip) return std::string{};
     if (!clip->TS1Clock || !clip->Anim || clip->Anim->Name.empty() ||
         clip->Anim->Name.find(';') != std::string::npos ||
@@ -92,15 +92,15 @@ std::optional<std::string> ClassicAnimationRecord(const VMAnimationState* clip) 
         !std::isfinite(clip->TS1Phase) || clip->TS1Phase < 0 || clip->TS1Phase > 1 ||
         !std::isfinite(clip->Speed) || !std::isfinite(clip->Weight) || clip->Weight < 0)
         return std::nullopt;
-    const double rate = std::abs(double(clip->Speed)) * 1000;
+    const double rate = frozen ? 0 : std::abs(double(clip->Speed)) * 1000;
     const double weight = double(clip->Weight) * 1000;
     if (rate > std::numeric_limits<int32_t>::max() || weight > std::numeric_limits<int32_t>::max() ||
-        (rate < 1 && (clip->Speed != 0 || clip->PlayingBackwards)))
+        (!frozen && rate < 1 && (clip->Speed != 0 || clip->PlayingBackwards)))
         return std::nullopt;
     const auto signedRate = clip->PlayingBackwards ? -int32_t(rate) : int32_t(rate);
     auto record = clip->Anim->Name + ';' + std::to_string(clip->TS1CompositionPriority) + ';' +
         std::to_string(signedRate) + ';' + std::to_string(int32_t(double(clip->TS1Phase) * 1000)) + ';' +
-        std::to_string(int32_t(weight)) + (clip->Loop ? ";1;1;1" : ";0;1;1");
+        std::to_string(int32_t(weight)) + (frozen ? ";0;0;0" : (clip->Loop ? ";1;1;1" : ";0;1;1"));
     // The original animation writer formats the record in a 1 KiB buffer.
     if (record.size() >= 1024) return std::nullopt;
     return record;
@@ -117,13 +117,15 @@ void ProjectClassicAnimations(const VMAvatar& avatar, OBJMPerson& person) {
     const bool saveForeground = modelState >= 0 && modelState <= 3;
     if (!saveForeground || avatar.Animations.size() <= 1) {
         const auto* foreground = saveForeground ? avatar.CurrentAnimationState() : nullptr;
-        const auto record = ClassicAnimationRecord(foreground);
+        const auto* terminal = saveForeground && !foreground ? avatar.TS1ContainedTerminalPoseForSave() : nullptr;
+        const auto record = ClassicAnimationRecord(terminal ? terminal : foreground, terminal != nullptr);
         const auto events = controller.OriginalLifecycle ? controller.EventsRun :
             (foreground ? foreground->EventsRun : 0);
         if (record && events >= 0 && events <= 255) {
             person.Animation = *record;
             person.AnimEventCount = events;
-            if (controller.OriginalLifecycle) person.Engaged = controller.ScriptActive;
+            if (terminal) person.Engaged = 0;
+            else if (controller.OriginalLifecycle) person.Engaged = controller.ScriptActive;
             else if (!foreground || foreground->TS1ScriptAnimation) person.Engaged = foreground != nullptr;
         }
     }
@@ -661,6 +663,30 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         Error = "Cannot save until the current object-removal dispatch has finished";
         return false;
     }
+    if (!VM || !VM->HasTS1SelectionObjects()) return BuildHouseSnapshot(sourcePath, before, out);
+
+    // The original keeps its manager-owned decorations out of both the
+    // object graph and its continuation. Restore them even if building the
+    // private snapshot fails, before the caller resumes the running lot.
+    bool built = false;
+    try {
+        VM->RemoveTS1SelectionObjects();
+        built = BuildHouseSnapshot(sourcePath, before, out);
+    } catch (const std::exception& e) {
+        Error = e.what();
+    }
+    try {
+        VM->CreateTS1SelectionObjects();
+    } catch (const std::exception& e) {
+        if (!Error.empty()) Error += ". ";
+        Error += std::string("Could not restore the selected Sim's decorations: ") + e.what();
+        built = false;
+    }
+    return built;
+}
+
+bool VMTS1LotSaver::BuildHouseSnapshot(const std::string& sourcePath, const std::vector<uint8_t>* before,
+        std::vector<uint8_t>& out) {
     LastStats = Stats();
     // ADDED(sims) save progress (files/LoadProgress.h, the app's "Saving..." overlay): one scale for the whole house
     // file: 4 units for loading the source, one per original record decoded and per entity written, 100 for the
@@ -802,14 +828,14 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
     uint16_t nextType = 1;
     for (auto& e : objt.Entries) nextType = std::max<uint16_t>(nextType, (uint16_t)(e.TypeID + 1));
     std::set<uint32_t> checkedBehaviorVersions;
-    auto typeOf = [&](FSO::Content::GameObject* object) -> uint16_t {
+    auto typeOf = [&](FSO::Content::GameObject* object, bool behaviorOwner = false) -> uint16_t {
         const auto* objd = object->OBJ;
         const auto guid = objd->GUID;
         if (auto* e = objt.ByGUID(guid)) {
-            // Report the installed actor definitions to the DVD after resaving.
-            // Older native rows also left both version sums zero.
+            // A saved frame identifies the behavior it actually ran. An
+            // older type row can otherwise make the DVD reset its caller.
             if (VM->TS1 && object->Resource &&
-                (objd->ObjectType == OBJDType::Person || (!e->Unknown1a && !e->Unknown2a)) &&
+                (behaviorOwner || objd->ObjectType == OBJDType::Person || (!e->Unknown1a && !e->Unknown2a)) &&
                 checkedBehaviorVersions.insert(guid).second)
                 e->UpdateBehaviorVersion(*object, VM->Context->Globals);
             return e->TypeID;
@@ -831,7 +857,7 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             }
         }
         if (VM->TS1 && object->Resource &&
-            (objd->ObjectType == OBJDType::Person || !found || (!en.Unknown1a && !en.Unknown2a))) {
+            (behaviorOwner || objd->ObjectType == OBJDType::Person || !found || (!en.Unknown1a && !en.Unknown2a))) {
             en.Raw.clear();
             en.UpdateBehaviorVersion(*object, VM->Context->Globals);
             checkedBehaviorVersions.insert(guid);
@@ -1091,10 +1117,10 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             for (size_t k = 0; k < np && k < f->Args.size(); k++) sf.Parameters[k] = f->Args[k];
             sf.Locals.assign(nl, 0);
             for (size_t k = 0; k < nl && k < f->Locals.size(); k++) sf.Locals[k] = f->Locals[k];
-            sf.PrimitiveState = routePlan.PrimitiveState(f);
+            sf.PrimitiveState = routePlan.ClassicPrimitiveState(f);
             // FreeSO: CodeOwnerGUID = objt.Entries[frame.CodeOwnerObjType - 1].GUID
             auto* owner = (f->CodeOwner && f->CodeOwner->OBJ) ? f->CodeOwner : e->Object;
-            sf.CodeOwnerObjType = (int16_t)typeOf(owner);
+            sf.CodeOwnerObjType = (int16_t)typeOf(owner, true);
             inst.Stack.push_back(sf);
         }
         LastStats.StackFrames += (int)inst.Stack.size();
@@ -1226,7 +1252,16 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             }
             if (VM->TS1) ProjectClassicAnimations(*ava, p);
             p.RoutingFrameCount = int32_t(routePlan.ClassicRecordCount);
-            if (routePlan.LeafProjected) p.RoutingState = OBJMRoutingState::Stopped;
+            if (routePlan.ClassicTargetLossPending ||
+                (VM->TS1 && ava->TS1RouteMotionTail &&
+                 ava->TS1ModelMotion.ModelState == static_cast<int>(OBJMRoutingState::Walking))) {
+                // The classic record keeps the walking state without the clip.
+                // Reload stands at the last published position while the saved
+                // script either consumes its lost-target record or continues idle.
+                p.RoutingState = OBJMRoutingState::Walking;
+            } else if (routePlan.LeafProjected) {
+                p.RoutingState = OBJMRoutingState::Stopped;
+            }
             for (int i = 0; i < 16; i++) {
                 p.MotiveData[i] = ava->GetMotiveDataFloat(VMMotive(i));
                 p.MotiveDataOld[i] = ava->GetOldMotiveDataFloat(VMMotive(i));
@@ -1385,7 +1420,16 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             outRecs.push_back(it->second);
         }
     }
-    file.Set("ObjM", 1, WriteOBJMChunk(objm.Pad, objm.Version, outRecs, objm.Tail));
+    std::vector<int16_t> savedLocks;
+    for (const auto id : VM->TS1BuildBuyLocks)
+        if (liveIds.count(id)) savedLocks.push_back(id);
+    try {
+        file.Set("ObjM", 1, WriteOBJMChunk(objm.Pad, objm.Version, outRecs, objm.Tail,
+                                          VM->TS1 ? &savedLocks : nullptr));
+    } catch (const std::exception& e) {
+        Error = e.what();
+        return false;
+    }
     // Instance names survive independently of active interactions/runtime data.
     try {
         auto names = FSO::SimAntics::Utils::VMTS1ObjectNames::Capture(
@@ -1813,12 +1857,13 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                 items > destinationFeaturesSlot && VM->GlobalState.size() > destinationFeaturesSlot) {
                 savedDestinationFeatures = ComputeDestinationFeatures(ents);
             }
-            // Retain edition/machine metadata and the original idle setting.
+            // The editor commits the active edition after admitting its new
+            // expansion controllers. Internal snapshots retain the source edition.
             // TS1 global 17 is the player's Pause preference, not the TSO
             // runtime-code version, and must be written with the current globals.
-            static const std::set<int> keepSaved = { 20, 25, 32, 33 };
+            static const std::set<int> keepSaved = { 25, 32, 33 };
             for (int i = 0; i < items && i < (int)VM->GlobalState.size(); i++) {
-                if (keepSaved.count(i)) continue;
+                if (keepSaved.count(i) || (i == 20 && !WriteCurrentEdition)) continue;
                 size_t at = 12 + (size_t)i * 2;
                 if (at + 2 > d.size()) break;
                 const auto v = i == destinationFeaturesSlot && savedDestinationFeatures

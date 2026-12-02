@@ -19,6 +19,7 @@
 #include "simantics/engine/VMPrimitiveRegistration.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMTS1Travel.h"
+#include "simantics/primitives/VMGenericTSOCall.h"
 #include "simantics/primitives/VMSpecialEffect.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "files/formats/iff/IffFile.h"
@@ -126,5 +127,24 @@ int main(){try{
     need(!world.CenterTo(nullptr)&&world.State.CenterTile()==fixed&&world.State.Level()==level,"refusal does not move camera or change level");
     const auto manual=world.State.CenterTile();world.Scroll({.25f,0});need(world.State.CenterTile()!=manual,"manual camera still responds after event focus");
     component->Position={10,11,0};world.Update();need(world.State.CenterTile()!=world.State.WorldSpace.GetTileFromScreen(world.State.WorldSpace.GetScreenFromTile(component->DrawPosition())),"one-shot focus does not begin persistent following");
-    vm.RemoveEntity(&target);std::cout<<"PASS original event gates, Downtown boundary and "<<projections<<" native focus projections/pose/level/terrain/refusal/manual cases\n";return 0;
+    // The two authored Studio taxi doors differ only in X at this stop.
+    // Generic 12 reports tile depth at each view rotation, including fixed
+    // 64-cell offsets. Sprite elevation, view center and zoom do not enter it.
+    Primitives::VMGenericTSOCall cameraDepth;
+    Primitives::VMGenericTSOCallOperand depthOperand;
+    depthOperand.Call=FSO::SimAntics::Model::VMGenericTSOCallMode::GetDistanceToCameraInTemp0;
+    constexpr int roadsideDepth[]={-43,-80,-83,-46};
+    constexpr int sidewalkDepth[]={-41,-78,-85,-48};
+    for (int rotation=0;rotation<4;++rotation) {
+        world.State.Rotation(WorldRotation(rotation));
+        world.State.Zoom(WorldZoom(rotation%3+1));
+        world.State.CenterTile({float(rotation+1),float(rotation+27)});
+        target.Position({488,216,1});
+        need(cameraDepth.Execute(&frame,&depthOperand)==VMPrimitiveExitCode::GOTO_TRUE &&
+             thread.TempRegisters[0]==roadsideDepth[rotation],"original roadside taxi door depth");
+        target.Position({456,216,2});
+        need(cameraDepth.Execute(&frame,&depthOperand)==VMPrimitiveExitCode::GOTO_TRUE &&
+             thread.TempRegisters[0]==sidewalkDepth[rotation],"original sidewalk taxi door depth");
+    }
+    vm.RemoveEntity(&target);std::cout<<"PASS event gates, "<<projections<<" native focus projections and four taxi door depth rotations\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

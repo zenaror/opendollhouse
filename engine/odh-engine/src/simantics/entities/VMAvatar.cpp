@@ -230,7 +230,7 @@ uint64_t VMAvatar::StartTS1MotionRequest(Engine::VMStackFrame* owner,
         [&](const auto& item) { return item.get() == owner; });
     if (found == Thread->Stack.end()) return 0;
     if (TS1ModelMotion.Kind != Engine::Routing::TS1MotionKind::None) {
-        if (!OwnsTS1MotionRequest(owner)) return 0;
+        if (!OwnsTS1MotionRequest(owner) && !TS1RouteMotionTail) return 0;
         DetachTS1MotionRequest(TS1ModelMotion.Token);
     }
     auto& model = TS1ModelMotion;
@@ -271,6 +271,10 @@ uint64_t VMAvatar::StartTS1MotionRequest(Engine::VMStackFrame* owner,
 
 bool VMAvatar::OwnsTS1MotionRequest(const Engine::VMStackFrame* owner) const {
     const auto& model = TS1ModelMotion;
+    if (TS1RouteMotionTail && TS1RouteMotionTail.get() == owner) {
+        return model.Kind == Engine::Routing::TS1MotionKind::Route && model.Token &&
+            model.OwnerFrame == -1 && owner->Caller == this && owner->Thread == Thread.get();
+    }
     return owner && model.Kind != Engine::Routing::TS1MotionKind::None && model.Token
         && owner->TS1MotionToken == model.Token && owner->Caller == this
         && owner->InstructionPointer == model.OwnerPC
@@ -341,8 +345,15 @@ bool VMAvatar::StopTS1MotionRequest(uint64_t token) {
 }
 
 void VMAvatar::AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture) {
-    if (TS1AnimationController.OriginalLifecycle || !Animations.empty() || CarryAnimationState ||
+    if (TS1AnimationController.OriginalLifecycle || !Animations.empty() ||
         !TS1AnimationController.Events.empty()) return;
+    if (const auto& carry = CarryAnimationState) {
+        // A saved mode-2 carry pose is an independent loop at priority 10.
+        // Automatic carry needs a hand attachment and does not loop.
+        if (!allowPassivePosture || GetSlot(0) || !carry->Anim || !carry->TS1Clock ||
+            !carry->Loop || carry->TS1CompositionPriority != 10 ||
+            !carry->TimePropertyLists.empty() || !carry->EventQueue.empty()) return;
+    }
     if (const auto& background = TS1BackgroundAnimationState) {
         const auto posture = GetPersonData(VMPersonDataVariable::Posture);
         const int code = TS1PostureAnimationCode(posture);
@@ -356,6 +367,7 @@ void VMAvatar::AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture) {
     // Keep the posture loop and any measured displacement. Retire the
     // classic controller's counters and latches at this idle boundary.
     Model::VMTS1AnimationControllerState adopted;
+    if (CarryAnimationState) adopted.CarryKind = 6;
     if (TS1AnimationController.MotionStepKnown) {
         adopted.MotionStepX = TS1AnimationController.MotionStepX;
         adopted.MotionStepY = TS1AnimationController.MotionStepY;
@@ -369,6 +381,17 @@ void VMAvatar::DetachTS1MotionRequest(uint64_t token) {
     if (Thread && model.OwnerFrame >= 0 && size_t(model.OwnerFrame) < Thread->Stack.size()) {
         auto frame = Thread->Stack[model.OwnerFrame].get();
         if (frame->TS1MotionToken == token) frame->TS1MotionToken = 0;
+    }
+    if (TS1RouteMotionTail) {
+        TS1RouteMotionTail.reset();
+        auto& controller = TS1AnimationController;
+        if (controller.MotionCode != -1 &&
+            std::none_of(Animations.begin(), Animations.end(),
+                [](const auto& animation) { return animation && animation->TS1ScriptAnimation; }))
+            ClearTS1MotionAnimation();
+        controller.Moving = controller.StopLatched = controller.StepLatched = 0;
+        controller.MotionForegroundTransfer = 0;
+        Velocity = {};
     }
     const auto next = model.NextToken;
     if (UsesTS1OriginalLocomotion()) {
@@ -408,8 +431,15 @@ void VMAvatar::UpdateTS1ModelMotion() {
     if (model.Kind == TS1MotionKind::None) return;
     const auto tick = Thread->Context->Clock->Ticks;
     if (model.LastModelTick == tick) return;
-    if (model.OwnerFrame < 0 || size_t(model.OwnerFrame) >= Thread->Stack.size()
-        || !OwnsTS1MotionRequest(Thread->Stack[model.OwnerFrame].get())) {
+    const auto tail = TS1RouteMotionTail;
+    const auto position = Position();
+    const bool ownerValid = tail
+        ? OwnsTS1MotionRequest(tail.get()) &&
+            (!TS1MotionPositionKnown || (position.x == TS1MotionPublishedX &&
+                position.y == TS1MotionPublishedY && position.Level == TS1MotionLevel))
+        : model.OwnerFrame >= 0 && size_t(model.OwnerFrame) < Thread->Stack.size() &&
+            OwnsTS1MotionRequest(Thread->Stack[model.OwnerFrame].get());
+    if (!ownerValid) {
         DetachTS1MotionRequest(model.Token); return;
     }
     // A child can keep the owning route off the top of the interpreter stack.
@@ -440,7 +470,7 @@ void VMAvatar::UpdateTS1ModelMotion() {
     model.ModelUpdating = true;
     struct ModelUpdateGuard { TS1MotionRequest& State; ~ModelUpdateGuard() { State.ModelUpdating = false; } } guard{model};
     if (model.Kind == TS1MotionKind::Route) {
-        auto route = dynamic_cast<Engine::VMRoutingFrame*>(Thread->Stack[model.OwnerFrame].get());
+        auto route = tail ? tail.get() : dynamic_cast<Engine::VMRoutingFrame*>(Thread->Stack[model.OwnerFrame].get());
         if (!route) { model.Status = 3; model.Outcome = 3; return; }
         // Reuse the verified planner/motion math at the model stage. Source
         // redispatch permits several state transitions, but not a second walk
@@ -457,6 +487,13 @@ void VMAvatar::UpdateTS1ModelMotion() {
             const auto result = route->AdvanceTS1Model();
             if (UsesTS1OriginalLocomotion()) model.ModelState = controller.ModelState;
             else SetTS1MotionModelState(model.Status == 2 ? 3 : route->TS1MotionModelState());
+            if (tail && (result == Engine::VMPrimitiveExitCode::RETURN_FALSE ||
+                         model.Status == 2 || model.Status == 3 || model.PendingCollisionStatus >= 0)) {
+                if (model.Status == 2 && (Position().x != TS1MotionX || Position().y != TS1MotionY))
+                    PollTS1MotionRequest(model.Token);
+                DetachTS1MotionRequest(model.Token);
+                return;
+            }
             if (result == Engine::VMPrimitiveExitCode::RETURN_FALSE) {
                 model.Status = 3; model.Outcome = 3; return;
             }
@@ -492,14 +529,18 @@ void VMAvatar::UpdateTS1ModelMotion() {
         }
         if (model.ModelState == 3) {
             if (TryTS1ShortMotion(model.TargetX, model.TargetY, model.TargetHeading)) continue;
-            const auto turn = TS1SelectTurn((model.TargetHeading - RadianDirection()) / eighthTurn,
+            const auto heading = RadianDirection();
+            const auto difference = UsesTS1OriginalLocomotion()
+                ? TS1ModelHeadingUnits(model.TargetHeading) - TS1ModelHeadingUnits(heading)
+                : (model.TargetHeading - heading) / eighthTurn;
+            const auto turn = TS1SelectTurn(difference,
                 TS1MotionRate, GetPersonData(VMPersonDataVariable::Gender));
             if (turn.Animate) {
                 auto& names = WalkAnimations;
                 if (size_t(turn.ClipCode) >= names.size()) { model.Status = 3; model.Outcome = 3; return; }
                 auto animation = FSO::Content::Content::Get()->AvatarAnimations->Get(names[turn.ClipCode] + ".anim");
                 if (!animation) { model.Status = 3; model.Outcome = 3; return; }
-                model.TurnStart = RadianDirection();
+                model.TurnStart = heading;
                 model.TurnResidual = turn.Residual * eighthTurn;
                 if (UsesTS1OriginalLocomotion()) {
                     auto clip = SelectTS1MotionAnimation(turn.ClipCode, false);
@@ -1027,6 +1068,7 @@ void VMAvatar::Init(VMContext* context) {
 }
 
 void VMAvatar::Reset(VMContext* context) {
+    if (TS1RouteMotionTail) DetachTS1MotionRequest(TS1ModelMotion.Token);
     VMEntity::Reset(context);
     TS1LegacyTerminalPose.reset();
     SetPersonData(VMPersonDataVariable::Priority, 0); // TS1(sims): FreeSO
@@ -1330,6 +1372,33 @@ static void RenderLegacyAnimationEndPose(FSO::Vitaboy::Avatar* avatar, const Mod
         state.Weight / totalWeight);
 }
 
+bool VMAvatar::CanApplyTS1LegacyTerminalPose(bool fractional) const {
+    if (!TS1LegacyTerminalPose || !Thread || !Thread->Context ||
+        !Thread->Context->VM->TS1 || TS1ExternalAnimationClock ||
+        TS1AnimationController.OriginalLifecycle || !Animations.empty() ||
+        TS1ModelMotion.Kind != Engine::Routing::TS1MotionKind::None)
+        return false;
+    const auto posture = PersonData[int(VMPersonDataVariable::Posture)];
+    if (posture != TS1LegacyTerminalPosture) return false;
+    if (posture == 0) return true;
+    if (posture != 1) return false;
+
+    // The DVD holds the seated foreground for the two model updates after
+    // completion. Fractional drawing sees the counter after publication.
+    const auto elapsed = Thread->Context->Clock->Ticks - TS1LegacyTerminalTick;
+    return elapsed >= 0 && elapsed < (fractional ? 3 : 2);
+}
+
+const Model::VMAnimationState* VMAvatar::TS1ContainedTerminalPoseForSave() const {
+    if (!Container || !CanApplyTS1LegacyTerminalPose(true) ||
+        PersonData[int(VMPersonDataVariable::Posture)] != 0)
+        return nullptr;
+    const auto action = Thread->ActiveAction();
+    return action && action->Mode == Engine::VMQueueMode::Normal &&
+        action->Callee == Container && action->ActionRoutine && action->InteractionNumber >= 0
+        ? TS1LegacyTerminalPose.get() : nullptr;
+}
+
 void VMAvatar::ApplyTS1LegacyTerminalPose(float totalWeight) {
     if (!TS1LegacyTerminalPose) return;
     const auto& state = *TS1LegacyTerminalPose;
@@ -1363,9 +1432,7 @@ void VMAvatar::AdvanceAnimations(bool allowSound) {
     VMAvatar* avatar = this;
     const bool holdLegacyEnd = Thread && Thread->Context && Thread->Context->VM->TS1 &&
         !TS1ExternalAnimationClock;
-    if (TS1LegacyTerminalPose && (!holdLegacyEnd || TS1AnimationController.OriginalLifecycle ||
-        !Animations.empty() || TS1ModelMotion.Kind != Engine::Routing::TS1MotionKind::None ||
-        GetPersonData(VMPersonDataVariable::Posture) != 0))
+    if (TS1LegacyTerminalPose && !CanApplyTS1LegacyTerminalPose(false))
         TS1LegacyTerminalPose.reset();
     float totalWeight = 0.0f;
     const TS1AnimationChannelOrder order(*this);
@@ -1558,7 +1625,7 @@ void VMAvatar::FractionalAnim(float fraction) {
     for (size_t i=0;i<order.count;++i) {
         const auto channel=order.data[i];
         if (channel==int64_t(Animations.size())) {
-            ApplyTS1LegacyTerminalPose(totalWeight);
+            if (CanApplyTS1LegacyTerminalPose(true)) ApplyTS1LegacyTerminalPose(totalWeight);
             const auto& carry=CarryAnimationState;
             if (!carry) continue;
             const float pose=carry->TS1Clock ? carry->TS1PoseFrame() : carry->CurrentFrame;
@@ -1672,6 +1739,19 @@ void VMAvatar::ClearMotiveChanges() {
     for (auto& change : MotiveChanges) change.Clear();
 }
 
+void VMAvatar::ShowMoneyHeadline(int32_t value) {
+    if (value == 0 || !Thread || !Thread->Context || !Thread->Context->Clock || ActiveMoneyHeadline() != 0) return;
+    MoneyHeadlineValue = value;
+    MoneyHeadlineStartTick = Thread->Context->Clock->Ticks;
+}
+
+int32_t VMAvatar::ActiveMoneyHeadline() const {
+    if (MoneyHeadlineValue == 0 || !Thread || !Thread->Context || !Thread->Context->Clock) return 0;
+    const auto age = Thread->Context->Clock->Ticks - MoneyHeadlineStartTick;
+    // A Sim's amount is visible for 100 simulation ticks, including across a pause.
+    return age >= 0 && age < 100 ? MoneyHeadlineValue : 0;
+}
+
 bool VMAvatar::SetPersonData(VMPersonDataVariable variable, int16_t value) {
     if (variable == VMPersonDataVariable::Gender && Thread && Thread->Context &&
         PersonData[int(variable)] != value) Thread->Context->VisualLightingDirty = true;
@@ -1769,6 +1849,8 @@ void VMAvatar::PositionChange(VMContext* context, bool noEntryPoint) {
     }
 
     context->RegisterObjectPos(this);
+    if (context->VM->TS1 && !context->TS1HierarchyPublication)
+        context->VM->RefreshTS1SelectionAttachment(this);
     if (Container != nullptr) {
         // DVD4333ef ->433ef5 commits the parent's coordinates and rebuilds
         // object+100..10c even while the actor has no independent occupancy.

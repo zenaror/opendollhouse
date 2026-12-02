@@ -136,7 +136,15 @@ VMPrimitiveExitCode VMSnap::Execute(VMStackFrame* context, VMPrimitiveOperand* a
                     && (slot->Rsflags & SLOTFlags::SnapToDirection) == 0
                     && avatar->MultitileGroup != nullptr && avatar->MultitileGroup->MultiTile
                     && avatar->MultitileGroup->CanTranslate();
-                const auto placement = SetPosition(avatar, locations[0].Position,
+                const auto& destination = locations[0].Position;
+                const auto* architecture = placementContext->Architecture();
+                // DVD 455118–455140 checks the Snap target's center tile
+                // before ordinary placement, unless the slot ignores rooms.
+                const bool outsideInterior = ts1 && architecture && (slot->Rsflags & SLOTFlags::IgnoreRooms) == 0
+                    && (destination.TileX() < 1 || destination.TileX() >= architecture->Width - 1
+                        || destination.TileY() < 1 || destination.TileY() >= architecture->Height - 1);
+                const auto placement = outsideInterior ? VMPlacementResult(Model::VMPlacementError::LocationOutOfBounds)
+                    : SetPosition(avatar, destination,
                     ((slot->Rsflags & SLOTFlags::SnapToDirection) > 0) ? locations[0].RadianDirection : avatar->RadianDirection(),
                     placementContext, translateSelf);
                 if (ts1) avatar->SetValue(Model::VMStackObjectVariable::PrimitiveResult, 0);

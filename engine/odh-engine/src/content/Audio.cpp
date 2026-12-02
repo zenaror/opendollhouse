@@ -15,6 +15,7 @@
 #include "audio/WavFile.h"
 #include "files/HIT/FSC.h"
 #include "files/HIT/HITText.h"
+#include "files/formats/iff/chunks/STR.h"
 #include "files/UTK/UTKFile2.h"
 #include "files/XA/XAFile.h"
 
@@ -354,12 +355,16 @@ void Audio::BuildTables() {
         {103003, {"sports", true, "Sports"}},
     };
     // TS1(sims): kSetMusicMode ids (SimsSound.hot bkground_*, the packs' station_* / music_*).
-    std::string nhood = "Music/Modes/Nhood/";
-#ifdef ST_AUDIO_DIRENT
-    if (!ListDir(BasePath + "/Music/Modes/NhoodUS").empty()) nhood = "Music/Modes/NhoodUS/";
-#else
-    if (FileExists(BasePath + "/Music/Modes/NhoodUS/nhood1.mp3")) nhood = "Music/Modes/NhoodUS/";
-#endif
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    using FSO::Files::Formats::IFF::Chunks::STRLangCode;
+    const bool americanEnglish = STR::DefaultLangCode == STRLangCode::EnglishUS;
+    const char* international = "Music/Modes/Nhood/";
+    const char* american = "Music/Modes/NhoodUS/";
+    // The DVD registers track 223 from NhoodUS only for language index 1.
+    const char* nhood = americanEnglish ? american : international;
+    // Keep the other playlist usable in partial data sets that only supply it.
+    const char* alternate = americanEnglish ? international : american;
+    if (ListMusic(nhood).empty() && !ListMusic(alternate).empty()) nhood = alternate;
     _MusicModes = {
         {0, ""},                          // bkground_live: live mode has no score (radio/TV only)
         {1, "Music/Modes/Buy/"},          // bkground_buy1

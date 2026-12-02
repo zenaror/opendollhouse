@@ -30,12 +30,14 @@
 #include "world/World.h"
 #include "common/TS1/TS1LotPictures.h"
 #include "world/utils/TriangleRaster.h"
+#include "simantics/engine/VMTS1Travel.h"
 #include <cmath>
 #include <stdexcept>
 #include "world/model/Blueprint.h"
 #include "world/components/ObjectComponent.h"
 #include "world/components/TerrainComponent.h"
 #include <algorithm>
+#include <array>
 #include <limits>
 #include "simantics/VMClock.h"
 #include "simantics/entities/VMEntity.h"
@@ -46,6 +48,18 @@
 #include <memory>
 #include <set>
 #include <vector>
+#ifndef __3DS__
+#include "app/cas/CASFamilyWriter.h"
+#include "app/front/FrontEnd.h"
+#include "app/front/ResGraphics.h"
+#include "app/ui/OriginalTextEncoding.h"
+#include "files/formats/iff/chunks/STR.h"
+#include <string_view>
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_STATIC
+#define STBI_WRITE_NO_STDIO
+#include "third_party/stb/stb_image_write.h"
+#endif
 
 namespace simapp { namespace front {
 
@@ -72,9 +86,28 @@ static void PrewarmSprites(FSO::LotView::Model::Blueprint* bp, FSO::LotView::Wor
 }
 
 using namespace FSO::Common::TS1;
+static bool PictureTileIsBuildable(const FSO::SimAntics::VMArchitecture& arch, int x, int y) {
+    return !arch.FineBuildableArea.empty() ? arch.FineBuildableArea[size_t(y)*arch.Width+x]
+                                         : arch.BuildableArea.Contains(x,y);
+}
+
+static std::pair<int, int> LotPictureCentroid(const FSO::SimAntics::VMArchitecture& arch) {
+    int sumX = 0, sumY = 0, count = 0;
+    for (int y = 0; y < arch.Height; ++y) for (int x = 0; x < arch.Width; ++x) {
+        if (PictureTileIsBuildable(arch, x, y)) {
+            sumX += x;
+            sumY += y;
+            ++count;
+        }
+    }
+    count = std::max(count, 1);
+    return {int(double(sumX) / count + .5), int(double(sumY) / count + .5)};
+}
+
 static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     const LotPicturePlan& requested,const std::vector<uint8_t>& heights,float scale,
-    int centroidX,int centroidY,LotPictureMetadata& metadata,PictureProgress& prog) {
+    int centroidX,int centroidY,LotPictureMetadata& metadata,PictureProgress& prog,
+    std::optional<int8_t> exportLevel = std::nullopt) {
     auto world = s.World();
     auto ctx = s.Context();
     auto bp = s.Blueprint;
@@ -85,6 +118,7 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     const auto oldPreciseZoom=st.PreciseZoom();
     auto oldZoom = st.Zoom(); auto oldRot = st.Rotation(); auto oldLevel = st.Level(); auto oldCenter = st.CenterTile();
     auto oldCut = bp->Cutaway;
+    const bool oldDynamicCut = st.DynamicCutaway;
     const auto oldBuildMode = st.BuildMode();
     bool oldRoofs = st.DrawRoofs;
     auto oldOutside = bp->OutsideColor;
@@ -128,6 +162,7 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
         world->TS1ScrollBounds = oldBounds;
         world->FreeCenter = oldFreeCenter;
         bp->Cutaway.swap(oldCut);
+        st.DynamicCutaway = oldDynamicCut;
         bp->OutsideColor = oldOutside;
         st.OutsideColor = oldStateOutside;
         world->InvalidateScroll();
@@ -144,17 +179,28 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     const int width=int(requested.RequestedWidth/scale+.5f);
     const int height=int(requested.RequestedHeight/scale+.5f);
     if(width<=0 || height<=0)throw std::runtime_error("Invalid lot-picture canvas");
-    const auto bounds=PlanLotPictures(heights,arch->Width,width,height,1,0,58);
-    const int screenX=(std::clamp(requested.OffsetX,bounds.MinX,bounds.MaxX)+1)&~3;
-    const int screenY=std::clamp(requested.OffsetY,bounds.MinY,bounds.MaxY);
-    const int shift=scale==.25f?2:3;
-    metadata={(16*(centroidX-centroidY)+screenX)>>shift,
-        (8*(centroidX+centroidY)+screenY)>>shift,bounds.BaseYOff>>shift,0,0};
+    int screenX, screenY;
+    if (exportLevel) {
+        // Center on the midpoint of the buildable centroid's ground tile.
+        // Both floor images keep this ground registration.
+        screenX = width / 2 - 16 * (centroidX - centroidY);
+        screenY = height / 2 - 8 * (centroidX + centroidY + 1);
+    } else {
+        const auto bounds=PlanLotPictures(heights,arch->Width,width,height,1,0,58);
+        screenX=(std::clamp(requested.OffsetX,bounds.MinX,bounds.MaxX)+1)&~3;
+        screenY=std::clamp(requested.OffsetY,bounds.MinY,bounds.MaxY);
+        const int shift=scale==.25f?2:3;
+        metadata={(16*(centroidX-centroidY)+screenX)>>shift,
+            (8*(centroidX+centroidY)+screenY)>>shift,bounds.BaseYOff>>shift,0,0};
+    }
     st.BuildMode(0);st.PreciseZoom(1);
     st.Zoom(FSO::LotView::WorldZoom::Far);
     st.Rotation(FSO::LotView::WorldRotation::TopLeft);
-    st.Level(2);st.DrawRoofs=oldRoofs;
-    bp->Cutaway.assign(size_t(arch->Width)*arch->Height,false);
+    const bool wallsDown = exportLevel.value_or(0) != 0;
+    const bool drawRoofs = exportLevel ? !wallsDown : oldRoofs;
+    st.Level(wallsDown ? *exportLevel : int8_t(2));
+    bp->Cutaway.assign(size_t(arch->Width)*arch->Height,wallsDown);
+    if (exportLevel) st.DynamicCutaway = false;
     st.RenderingThumbnail=true;
     bp->RoofComp.SetLightingAmbient({{0,0,0}});
     world->DrawAvatars=false;world->AvatarDrawHook={};
@@ -162,10 +208,7 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     // override and source picture entry explicitly clears its override.
     int rx0=arch->Width,ry0=arch->Height,rx1=-1,ry1=-1;
     for(int y=0;y<arch->Height;++y)for(int x=0;x<arch->Width;++x) {
-        const bool accepted=!arch->FineBuildableArea.empty()
-            ? arch->FineBuildableArea[size_t(y)*arch->Width+x]
-            : arch->BuildableArea.Contains(x,y);
-        if(accepted){rx0=std::min(rx0,x);ry0=std::min(ry0,y);rx1=std::max(rx1,x);ry1=std::max(ry1,y);}
+        if(PictureTileIsBuildable(*arch,x,y)){rx0=std::min(rx0,x);ry0=std::min(ry0,y);rx1=std::max(rx1,x);ry1=std::max(ry1,y);}
     }
     if(rx1<0){rx0=ry0=0;rx1=arch->Width-1;ry1=arch->Height-1;}
     st.ThumbnailGroundBounds=st::Rectangle(rx0,ry0,rx1-rx0+1,ry1-ry0+1);
@@ -174,7 +217,16 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     bp->Damage.push_back(FSO::LotView::Model::BlueprintDamage(FSO::LotView::Model::BlueprintDamageType::WALL_CUT_CHANGED));
     PrewarmSprites(&*bp,st,prog,1);
     std::array<LotPictureSurface,2> canvases;
-    for(auto& canvas:canvases){canvas.Width=width;canvas.Height=height;canvas.Pixels.assign(size_t(width)*height,canvas.Key);}
+    for (size_t index = 0; index < (exportLevel ? 1u : 2u); ++index) {
+        auto& canvas = canvases[index];
+        canvas.Width = width;
+        canvas.Height = height;
+        if (exportLevel) {
+            canvas.Key = PackLotPictureRGB({{102,102,102}}, canvas.Format);
+            canvas.Keyed = false;
+        }
+        canvas.Pixels.assign(size_t(width) * height, canvas.Key);
+    }
     // Keep renderer layer buffers bounded on portable targets. Stitch raw565
     // words first; cubic support spans tile boundaries only after assembly.
     const int pw=(width+kPictureGrid-1)/kPictureGrid,ph=(height+kPictureGrid-1)/kPictureGrid;
@@ -194,7 +246,11 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
         // Raster parity/clipping uses the complete offscreen source viewport,
         // while the tile framebuffer only restricts writes.
         st.TerrainSourceViewport=st::Rectangle(-x0,-y0,width,height);
-        st.DrawRoofs=oldRoofs;world->Draw(fb);copy(canvases[0],x0,y0);
+        st.DrawRoofs=drawRoofs;world->Draw(fb);copy(canvases[0],x0,y0);
+        if (exportLevel) {
+            prog.Add(1);
+            continue;
+        }
         // The retained source target itself is565, including before any roof
         // blending. Keep its expanded WORD values in the software framebuffer.
         for(size_t i=0;i<fb.Color.size();++i) {
@@ -210,6 +266,8 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
         st.DrawRoofs=true;bp->RoofComp.DrawInto(st,fb);copy(canvases[1],x0,y0);
         prog.Add(1);
     }
+    if (exportLevel)
+        return {{ResizeLotPictureTo(canvases[0],wallsDown ? 330 : 64,wallsDown ? 220 : 48),{}}};
     return {{ResizeLotPicture(canvases[0],scale,scale),ResizeLotPicture(canvases[1],scale,scale)}};
 }
 
@@ -220,13 +278,7 @@ void RenderPictures(LotSession& s,const std::string&,VMTS1LotSaver& saver) {
     const int zoom=int(state.Zoom());
     const auto plan=PlanLotPictures(heights,arch->Width,int(state.WorldSpace.WorldPxWidth),
         int(state.WorldSpace.WorldPxHeight),zoom,int(state.Rotation()),58<<(zoom-1));
-    int sumX=0,sumY=0,count=0;
-    for(int y=0;y<arch->Height;++y)for(int x=0;x<arch->Width;++x) {
-        const bool accepted=!arch->FineBuildableArea.empty()?arch->FineBuildableArea[size_t(y)*arch->Width+x]
-            :arch->BuildableArea.Contains(x,y);
-        if(accepted){sumX+=x;sumY+=y;++count;}
-    }
-    count=std::max(count,1);const int cx=int(double(sumX)/count+.5),cy=int(double(sumY)/count+.5);
+    const auto [cx, cy] = LotPictureCentroid(*arch);
     FSO::Files::LoadProgress::Step("save: house pictures");
     PictureProgress progress;progress.Total=2*(1+kPictureGrid*kPictureGrid);progress.Add(0);
     for(int half=0;half<2;++half) {
@@ -324,6 +376,106 @@ bool PersistTutorialCompletion(const LotSession& session, std::string& error) tr
 
 using SavedLotChunks = std::vector<FSO::Content::TS1::RawIffChunk>;
 
+#ifndef __3DS__
+static std::string EscapeHtml(std::string_view text) {
+    std::string escaped;
+    for (const char c : text) {
+        switch (c) {
+        case '&': escaped += "&amp;"; break;
+        case '<': escaped += "&lt;"; break;
+        case '>': escaped += "&gt;"; break;
+        case '"': escaped += "&quot;"; break;
+        case '\'': escaped += "&#39;"; break;
+        default: escaped += c;
+        }
+    }
+    return escaped;
+}
+
+// Embed the generated images so the whole report can be replaced atomically
+// and opened offline without a browser requesting assets from the game install.
+static void AppendHtmlPicture(std::string& html, const std::vector<uint8_t>& bmp, const char* alt) {
+    if (bmp.size() < 54 || bmp[0] != 'B' || bmp[1] != 'M') return;
+    constexpr char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    html += "<img alt=\"";
+    html += alt;
+    html += "\" src=\"data:image/bmp;base64,";
+    for (size_t i = 0; i < bmp.size(); i += 3) {
+        const size_t count = bmp.size() - i;
+        const unsigned word = (unsigned(bmp[i]) << 16) |
+            (count > 1 ? unsigned(bmp[i + 1]) << 8 : 0) | (count > 2 ? bmp[i + 2] : 0);
+        html += digits[word >> 18];
+        html += digits[(word >> 12) & 63];
+        html += count > 1 ? digits[(word >> 6) & 63] : '=';
+        html += count > 2 ? digits[word & 63] : '=';
+    }
+    html += "\">\n";
+}
+
+static void AppendHtmlCanvas(std::string& html, const Canvas& source, const char* alt) {
+    Canvas opaque(source.Width, source.Height);
+    opaque.Clear(RGBA(235, 238, 242));
+    opaque.Blit(source.Px.data(), source.Width, source.Height, 0, 0);
+    AppendHtmlPicture(html, cas::CASFamilyWriter::MakeBMP24(opaque), alt);
+}
+
+static bool ExportFamilyHtml(NhoodModel& model, int house, const SavedLotChunks& chunks,
+                             std::string& error) {
+    const auto* family = model.FamilyInHouse(house);
+    if (!family) { error = "The saved household is unavailable"; return false; }
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    using FSO::Files::Formats::IFF::Chunks::STRLangCode;
+    const bool pt = STR::DefaultLangCode == STRLangCode::Portuguese;
+    const auto name = EscapeHtml(original::PersonalLabelUTF8(family->Name, family->SourceLanguage,
+        family->TextUTF8, family->TextAmbiguous));
+    const char* home = pt ? "Casa" : "Home";
+    const char* residents = pt ? "Moradores" : "Residents";
+    std::string html = pt ? "<!doctype html>\n<html lang=\"pt-BR\">\n" : "<!doctype html>\n<html lang=\"en\">\n";
+    html += "<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
+    html += "<title>" + name + "</title>\n"
+        "<style>body{font:1rem/1.5 system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem}"
+        "img{max-width:100%;height:auto}figure{display:inline-block;margin:0 1rem 1rem 0}"
+        "article{margin-block:1rem}nav a{margin-right:1rem}p.bio{white-space:pre-wrap}</style>\n";
+    html += "<h1>" + name + "</h1>\n<nav><a href=\"#home\">" + home +
+        "</a><a href=\"#residents\">" + residents + "</a></nav>\n";
+    html += std::string("<section id=\"home\"><h2>") + home + "</h2>\n";
+    if (const auto* lot = model.Lot(house); lot && !lot->Address.empty()) {
+        html += "<p>" + EscapeHtml(original::LegacyToUTF8(lot->Address, uint8_t(STR::DefaultLangCode))) + "</p>\n";
+    }
+    for (const int id : {513, 512}) {
+        const auto picture = std::find_if(chunks.begin(), chunks.end(), [id](const auto& chunk) {
+            return chunk.Type == "BMP_" && chunk.ID == id;
+        });
+        Canvas canvas;
+        if (picture == chunks.end() || !DecodeImage(picture->Data, canvas)) continue;
+        const char* label = id == 513 ? "Exterior" : (pt ? "Vista sem telhado" : "Roof cutaway");
+        html += "<figure>";
+        AppendHtmlCanvas(html, canvas, label);
+        html += std::string("<figcaption>") + label + "</figcaption></figure>\n";
+    }
+    html += std::string("</section>\n<section id=\"residents\"><h2>") + residents + "</h2>\n";
+    for (const auto& sim : family->Members) {
+        const auto simName = EscapeHtml(original::PersonalLabelUTF8(sim.Name, sim.SourceLanguage,
+            sim.TextUTF8, sim.TextAmbiguous));
+        html += "<article><h3>" + simName + "</h3>\n";
+        if (!sim.Face.Px.empty()) AppendHtmlCanvas(html, sim.Face, pt ? "Retrato" : "Portrait");
+        if (!sim.Bio.empty()) {
+            html += "<p class=\"bio\">" + EscapeHtml(original::PersonalLabelUTF8(sim.Bio, sim.SourceLanguage,
+                sim.TextUTF8, sim.TextAmbiguous)) + "</p>\n";
+        }
+        html += "</article>\n";
+    }
+    html += "</section>\n";
+
+    // Numeric identifiers keep exported names valid on all hosts and distinguish
+    // families with duplicate names. UserDir already identifies the neighborhood.
+    const auto dir = model.UserDir + "/Web Pages/Family_" + std::to_string(family->ChunkID) +
+        "_House_" + std::to_string(house);
+    UserDataSetup::MakeDirs(dir);
+    return FSO::Files::SafeFile::WriteText(dir + "/familyhome.html", html, &error);
+}
+#endif
+
 static bool ReadSavedTerrain(const SavedLotChunks& chunks, std::vector<uint8_t>& heights) {
     const FSO::Content::TS1::RawIffChunk* found = nullptr;
     for (const auto& chunk : chunks) if (chunk.Type == "Arry" && chunk.ID == 0) {
@@ -374,6 +526,7 @@ static bool ReadSavedHomeValue(const SavedLotChunks& chunks, int32_t& value, std
 static void PrepareLotSaver(LotSession& session, const std::string& source, bool departing,
                             VMTS1LotSaver& saver, bool renderPictures = true) {
     saver.Departing = departing;
+    saver.RecomputeDestinationFeatures = session.IsPublicEditor();
     if (auto* world = session.World()) saver.CameraQuadrant = int(world->State.Rotation());
     if (const auto scroll = session.EditorCameraScroll())
         saver.EditorCamera = VMTS1LotSaver::EditorCameraView{session.DisplayZoom(), scroll->X, scroll->Y};
@@ -386,7 +539,7 @@ static void PrepareLotSaver(LotSession& session, const std::string& source, bool
 static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
                               FSO::Content::TS1::TS1NeighborhoodProvider& hood,
                               const std::string& source, std::string dest, LotSaveIntent intent,
-                              std::string& error, std::string& log) try {
+                              std::string& error, std::string& log, bool exportHtml) try {
     using Transaction = FSO::Files::LotRezoneTransaction;
     const int house = session.HouseNumber;
     auto& visits = hood.GameState.SavedVisits;
@@ -493,6 +646,24 @@ static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
         if (!rebased) log += terrainWarning;
         if (!refreshed) log += previewWarning;
     } catch (const std::exception&) {}
+#ifndef __3DS__
+    if (exportHtml && intent == LotSaveIntent::Player) {
+        try {
+            std::string exportError;
+            if (refreshed && ExportFamilyHtml(model, house, chunks, exportError))
+                log += "[save] exported family HTML\n";
+            else
+                log += "[save] family HTML export failed: " +
+                    (refreshed ? exportError : "household preview refresh failed") + "\n";
+        } catch (const std::exception&) {
+            // The optional report runs after the durable save.
+            try { log += "[save] family HTML export failed\n"; }
+            catch (const std::exception&) {}
+        }
+    }
+#else
+    (void)exportHtml;
+#endif
     return true;
 } catch (const std::exception& e) {
     error = e.what();
@@ -500,6 +671,163 @@ static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
 }
 
 #ifndef __3DS__
+struct LotExportFormat {
+    const char* Extension;
+    const char* Section;
+};
+
+static LotExportFormat EditorLotExportFormat(const FSO::Content::TS1::TS1NeighborhoodProvider& hood,
+                                            int house) {
+    const auto zoning = hood.ZoningDictionary.find(int16_t(house));
+    const bool residential = zoning != hood.ZoningDictionary.end() && zoning->second == 0;
+    const bool community = zoning != hood.ZoningDictionary.end() && zoning->second == 1;
+    if (FSO::SimAntics::Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(house)) {
+        if (residential) return {".rdt", "MagicResidentialLot"};
+        return {".mtl", "MagicCommunityLot"};
+    }
+
+    // Explicit zoning determines the archive extension. The SRF section
+    // describes the destination, even for a lot with explicit zoning there.
+    const char* zoneExtension = residential ? ".rdt" : community ? ".cmt" : nullptr;
+    LotExportFormat regional{};
+    switch (FrontEnd::AreaOfHouse(house)) {
+    case Area::Downtown: regional = {".dtl", "DowntownLot"}; break;
+    case Area::Vacation: regional = {".vil", "IslandLot"}; break;
+    case Area::StudioTown: regional = {".stl", "StudiotownLot"}; break;
+    default: return {zoneExtension, residential ? "ResidentialLot" : "CommunityLot"};
+    }
+    if (zoneExtension) regional.Extension = zoneExtension;
+    return regional;
+}
+
+static int ExportedStoryCount(SavedLotChunks& chunks) {
+    using namespace FSO::Content::TS1;
+    using FSO::Files::Formats::IFF::Chunks::ARRY;
+    const bool expanded = RawIff::Find(chunks, "Arry", 11) != nullptr;
+    // A wall segment, floor tile or spatial object head makes the upper
+    // story present. Wall styles without a segment do not count.
+    const std::array<std::pair<int, int>, 3> arrays = {{
+        {103, 2}, {expanded ? 111 : 101, expanded ? 2 : 1},
+        {expanded ? 112 : 102, expanded ? 14 : 8}
+    }};
+    for (const auto& [id, stride] : arrays) {
+        const auto* chunk = RawIff::Find(chunks, "Arry", uint16_t(id));
+        if (!chunk) continue;
+        ARRY array;
+        st::Reader reader(chunk->Data);
+        array.Read(nullptr, reader);
+        const int significantBytes = id == 102 || id == 112 ? 1 : stride;
+        for (size_t cell = 0; cell + stride <= array.Data.size(); cell += stride) {
+            const auto start = array.Data.begin() + cell;
+            if (std::any_of(start, start + significantBytes, [](uint8_t byte) { return byte != 0; })) return 2;
+        }
+    }
+    return 1;
+}
+
+static std::string LotExportProfile(const LotExportFormat& format, const std::string& number,
+                                    std::string name, std::string description, int floors, SavedLotChunks& chunks) {
+    const auto* info = FSO::Content::TS1::RawIff::Find(chunks, "SIMI", 1);
+    if (!info) throw std::runtime_error("lot export has no SIMI metadata");
+    FSO::Files::Formats::IFF::Chunks::SIMI simi;
+    st::Reader reader(info->Data);
+    simi.ReadMetadata(reader);
+    const auto features = uint16_t(simi.GlobalData.at(37));
+    const auto profileValue = [](std::string& value) {
+        std::replace(value.begin(), value.end(), '\r', ' ');
+        std::replace(value.begin(), value.end(), '\n', ' ');
+        const auto last = value.find_last_not_of(" \t");
+        value.erase(last == std::string::npos ? 0 : last + 1);
+    };
+    profileValue(name);
+    profileValue(description);
+
+    std::string profile = "[" + std::string(format.Section) + "]\r\n";
+    if (!description.empty()) profile += "Description=" + description + "\r\n";
+    profile += "Floors=" + std::to_string(floors) + "\r\n";
+    if (!name.empty()) profile += "Name=" + name + "\r\n";
+    profile += "Number=" + number + "\r\n[Filters]\r\n";
+    constexpr std::array<const char*, 13> names = {
+        "Lodging", "Food", "Gardening", "Shopping", "PetStore", "SmallAnimal",
+        "Park", "Spa", "Movie", "Model", "Music", "MagiCo", "Rides"
+    };
+    for (size_t index = 0; index < names.size(); ++index) {
+        profile += names[index];
+        profile += features & (1u << index) ? "=True\r\n" : "=False\r\n";
+    }
+    return profile;
+}
+
+static void WriteLotExportPreviews(LotSession& session, const std::vector<uint8_t>& heights, int floors,
+                                   const std::string& base, std::string& log) {
+    const auto [cx, cy] = LotPictureCentroid(*session.Context()->Architecture());
+    FSO::Files::LoadProgress::Step("save: lot export previews");
+    PictureProgress progress;
+    progress.Total = (floors + 1) * (1 + kPictureGrid * kPictureGrid);
+    progress.Add(0);
+    for (int level = 0; level <= floors; ++level) {
+        const bool thumb = level == 0;
+        LotPicturePlan preview;
+        preview.RequestedWidth = thumb ? 63 : 330;
+        preview.RequestedHeight = thumb ? 47 : 220;
+        LotPictureMetadata unused;
+        const auto pair = RenderPicturePair(session, preview, heights, thumb ? .08f : .4f,
+                                            cx, cy, unused, progress, int8_t(level));
+        const auto& picture = pair[0];
+        if (!picture.Valid()) throw std::runtime_error("Invalid lot export preview");
+
+        std::vector<uint8_t> rgb;
+        rgb.reserve(picture.Pixels.size() * 3);
+        for (const auto word : picture.Pixels) {
+            const auto color = ExpandLotPictureRGB(word, picture.Format);
+            rgb.insert(rgb.end(), color.begin(), color.end());
+        }
+        std::vector<uint8_t> jpeg;
+        const auto append = [](void* output, void* data, int size) {
+            auto& bytes = *static_cast<std::vector<uint8_t>*>(output);
+            const auto* input = static_cast<const uint8_t*>(data);
+            bytes.insert(bytes.end(), input, input + size);
+        };
+        const auto path = base + (thumb ? "-thumb.jpg" : "-floor" + std::to_string(level) + ".jpg");
+        std::string error;
+        if (!stbi_write_jpg_to_func(append, &jpeg, picture.Width, picture.Height, 3, rgb.data(), 90))
+            error = "JPEG encoder rejected the image";
+        else if (FSO::Files::SafeFile::Write(path, jpeg, &error))
+            continue;
+        log += "[save] lot preview export failed: " + error + "\n";
+    }
+}
+
+static void ExportEditorLot(LotSession& session, const NhoodModel& model, int house, const LotExportFormat& format,
+                            SavedLotChunks& chunks, const std::vector<uint8_t>& heights, std::string& log) {
+    using namespace FSO::Content::TS1;
+    const auto [name, description] = model.LotDetails(house);
+    const auto number = std::to_string(house);
+    const auto legacyName = original::UTF8ToLegacy(name);
+    const auto legacyDescription = original::UTF8ToLegacy(description);
+    RawIffChunk metadata{"STR#", 2000, 0x10, {}, RawIff::MakeSTRFormat3(
+        {legacyName, legacyDescription, number}, original::TextLanguage())};
+    if (auto* existing = RawIff::Find(chunks, "STR#", 2000)) *existing = std::move(metadata);
+    else chunks.push_back(std::move(metadata));
+
+    const auto dir = model.UserDir + "/Export";
+    UserDataSetup::MakeDirs(dir);
+    const auto base = "L" + number;
+    const auto filename = base + format.Extension;
+    std::string error;
+    if (!FSO::Files::SafeFile::Write(dir + "/" + filename, RawIff::Build(chunks), &error)) {
+        log += "[save] lot " + filename + " export failed: " + error + "\n";
+        return;
+    }
+    log += "[save] exported lot " + filename + "\n";
+
+    const int floors = ExportedStoryCount(chunks);
+    const auto profile = LotExportProfile(format, number, legacyName, legacyDescription, floors, chunks);
+    if (!FSO::Files::SafeFile::WriteText(dir + "/" + base + ".srf", profile, &error))
+        log += "[save] lot " + base + ".srf export failed: " + error + "\n";
+    WriteLotExportPreviews(session, heights, floors, dir + "/" + base, log);
+}
+
 bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> details,
                               std::string& error, std::string& log) {
     using Transaction = FSO::Files::LotRezoneTransaction;
@@ -526,8 +854,8 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
     const std::string source = session.LoadedHousePath.empty() ? hood->GetHousePath(house) : session.LoadedHousePath;
     const std::string destination = model.UserDir + "/" + Transaction::Relative(2, house);
     VMTS1LotSaver saver(session.VM());
-    saver.ReappraiseProperty = residential;
-    saver.RecomputeDestinationFeatures = session.IsPublicEditor() && !residential;
+    saver.ReappraiseProperty = true;
+    saver.WriteCurrentEdition = true;
     FSO::Files::LoadProgress::Step("save: house " + std::to_string(house));
     PrepareLotSaver(session, source, false, saver);
     if (!saver.BuildHouse(source, changes[1].After) || !saver.UpdateNeighbourhood()) {
@@ -550,6 +878,12 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
     catch (const std::exception&) {}
     try { model.CompleteEditorSave(house, !details.empty()); }
     catch (const std::exception&) {}
+    try {
+        const auto format = EditorLotExportFormat(*hood, house);
+        if (format.Extension) ExportEditorLot(session, model, house, format, chunks, heights, log);
+    } catch (const std::exception& e) {
+        log += "[save] lot archive export failed: " + std::string(e.what()) + "\n";
+    }
     try { for (const auto& entry : saver.Log) log += "[save] " + entry + "\n"; }
     catch (const std::exception&) {}
     return true;
@@ -558,7 +892,7 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
 #endif
 
 bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveIntent intent,
-             NhoodModel* model) {
+             NhoodModel* model, bool exportHtml) {
     if (session.VM() && !session.VM()->CanCaptureTS1RemovalState()) {
         error = "Cannot save until the current object-removal dispatch has finished";
         return false;
@@ -572,7 +906,7 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveI
     auto family=gs.ActiveFamily;
     const bool ownHome = session.CanEnterLive() && family && family->HouseNumber == session.HouseNumber;
     if (model && (ownHome || model->HasPendingHomePurchase(session.HouseNumber)))
-        return SaveFamilyHome(session, *model, *hood, source, std::move(dest), intent, error, log);
+        return SaveFamilyHome(session, *model, *hood, source, std::move(dest), intent, error, log, exportHtml);
     FSO::Files::LoadProgress::Step("save: house " + std::to_string(session.HouseNumber)); // TS1(sims) hardware pass
     const bool visiting=family && gs.VisitingHouse==session.HouseNumber && family->HouseNumber!=session.HouseNumber;
     FSO::Content::TS1::TS1SavedVisit visit;
@@ -606,10 +940,35 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveI
         UserDataSetup::MakeDirs(dest.substr(0,dest.find_last_of('/')));
     }
     VMTS1LotSaver saver(session.VM());
-    saver.ReappraiseProperty = !visiting && hood->GetZoning(int16_t(session.HouseNumber)) == 0;
+    saver.ReappraiseProperty = !visiting &&
+        (session.IsLotEditor() || hood->GetZoning(int16_t(session.HouseNumber)) == 0);
     // The map reads the public lot, while a private visit inherits that
     // picture from its source file and only updates the playable state.
     PrepareLotSaver(session, source, intent == LotSaveIntent::Departure, saver, !visiting);
+    struct VacationRandomSave {
+        FSO::SimAntics::VMContext* Context;
+        uint64_t SharedBefore = 0;
+        uint64_t SimulationBefore = 0;
+
+        explicit VacationRandomSave(FSO::SimAntics::VMContext* context) : Context(context) {
+            if (!Context) return;
+            SharedBefore = Context->RandomSeed;
+            SimulationBefore = Context->TS1SimulationRandomSeed;
+
+            // A manual DVD Vacation save refreshes the two generators from
+            // the monotonic millisecond clock and publishes the refreshed pair.
+            Context->ReseedTS1RandomFromClock();
+        }
+
+        ~VacationRandomSave() {
+            if (!Context) return;
+            Context->RandomSeed = SharedBefore;
+            Context->TS1SimulationRandomSeed = SimulationBefore;
+        }
+    } vacationRandom(model && visiting && session.VM()->TS1 && intent == LotSaveIntent::Player &&
+        FSO::SimAntics::Engine::Utils::VMTS1Travel::IsVacationLot(session.HouseNumber)
+            ? session.Context() : nullptr);
+
     bool ok = saver.SaveHouse(source, dest);
     std::vector<uint8_t> heights;
     if (ok) {
@@ -668,6 +1027,7 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveI
             if (!model->Save(&error)) return false;
         }
         publication.Committed = true;
+        vacationRandom.Context = nullptr;
         try { RebaseSavedLot(session, std::move(dest), heights); }
         catch (const std::exception&) { /* The committed visit can be reopened even if refreshing the terrain fails. */ }
         return true;

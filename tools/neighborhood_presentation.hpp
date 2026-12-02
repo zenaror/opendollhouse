@@ -117,7 +117,8 @@ unsigned neighborhood_mode_button_at(std::int32_t,std::int32_t) noexcept;
 struct NeighborhoodMapPresentation {
     std::optional<std::array<std::int32_t,2>> pointer;
     std::map<std::uint16_t,NeighborhoodHoverText> hover_cache;
-    bool managing=false,can_manage=false,allow_create_family=true,allow_import=false;
+    bool managing=false,can_manage=false,allow_create_family=true,allow_family_import=false;
+    bool allow_lot_import=false;
     bool rezoning=false,can_rezone=false;
     std::map<std::uint16_t,bool> community;
     bool previous_available=false,next_available=false;
@@ -126,7 +127,7 @@ struct NeighborhoodMapPresentation {
     std::vector<std::array<int,2>> destination_markers;
     int import_destination=-1;
     ScreenPointer activation;
-    struct RoofTransition {float value=0,start=0,target=0;double elapsed_ms=500;};
+    struct RoofTransition {float value=0,start=0,target=0;double elapsed_ms=0;};
     std::map<std::uint16_t,RoofTransition> roofs;
     double time_ms=0;
     void advance(const PreparedNeighborhoodMap&,double elapsed_ms);

@@ -50,17 +50,8 @@ void VMMemory::WakeTS1Sleep(VMEntity* entity) {
     // Original44578b is shared by authored LockoutCount access and headline
     // activation. Keep the remaining time when resuming ordinary Sleep.
     const auto delay = entity->TS1SchedulerDelay();
-    if (delay >= 0 && entity->Thread && !entity->Thread->Stack.empty()) {
-        const auto& stack = entity->Thread->Stack;
-        auto boundary = stack.end();
-        if (entity->Thread->TS1ImmediateCallRunning()) {
-            // Synchronous callbacks park the ordinary stack below a marker.
-            // Their temporary instruction cannot replace the saved Sleep.
-            boundary = std::find_if(stack.begin(), stack.end(), [](const auto& candidate) {
-                return candidate && !candidate->Routine && !candidate->Caller && !candidate->IsRoutingFrame();
-            });
-        }
-        auto* top = boundary == stack.begin() ? nullptr : (boundary - 1)->get();
+    if (delay >= 0 && entity->Thread) {
+        auto* top = entity->Thread->TS1OrdinaryTopFrame();
         if (top && !top->IsRoutingFrame() && top->Routine && !top->Args.empty() &&
             top->InstructionPointer < top->Routine->Instructions.size() &&
             (top->GetCurrentInstruction().Opcode & 0x7fff) == 0) {
@@ -825,18 +816,36 @@ FSO::Vitaboy::Animation* VMMemory::GetAnimation(VMStackFrame* context, VMAnimati
     switch (scope) {
         case VMAnimationScope::Object: {
             auto* obj = context->CodeOwner;
+            VMEntity* resourceOwner = nullptr;
             if (idFromParam) {
                 // The TS1 DVD resolver (0x58940b) reads the bank from the
                 // stack object when the animation ID comes from a parameter.
-                auto* target = context->StackObject;
-                if (!target && context->StackObjectID() != 0)
-                    target = context->VM()->GetObjectById(context->StackObjectID());
-                obj = target ? target->Object : nullptr;
+                resourceOwner = context->StackObject;
+                if (!resourceOwner && context->StackObjectID() != 0)
+                    resourceOwner = context->VM()->GetObjectById(context->StackObjectID());
+                obj = resourceOwner ? resourceOwner->Object : nullptr;
             }
             if (!obj) return nullptr;
+            if (context->VM()->TS1 && mode == 0 && ava && context->Thread) {
+                if (!idFromParam) {
+                    const auto& uses = context->Thread->TS1ObjectUses;
+                    resourceOwner = uses.empty() ? context->Caller : uses.back().Target;
+                }
+                const auto action = context->Thread->ActiveAction();
+                auto* partner = dynamic_cast<VMAvatar*>(context->Thread->TS1FlaggedUseTarget);
+                // DVD 0x59dbf8 uses the paired actor's age only when the
+                // resource owner is the current interaction's live object.
+                if (partner && !partner->Dead && resourceOwner && resourceOwner->Object == obj &&
+                    action && action->Callee == resourceOwner) {
+                    const bool partnerIsChild = partner->GetPersonData(VMPersonDataVariable::PersonsAge) < 18;
+                    if (child != partnerIsChild) {
+                        animTable = obj->Resource->Get<STR>(child ? 132 : 131);
+                        break;
+                    }
+                }
+            }
             if (context->VM()->TS1 && (idFromParam || mode != 0)) {
-                // 0x59dbf8 uses the fixed adult/child banks. Its mixed-rig
-                // exception for a paired actor is separate from this lookup.
+                // 0x59dbf8 uses the fixed adult/child banks.
                 animTable = obj->Resource->Get<STR>((uint16_t)(child ? 130 : 129));
             } else {
                 // Preserve the metadata-relative bank for existing foreground lookups.

@@ -9,9 +9,11 @@
 #include "files/LoadProgress.h"
 #include <new>
 #include "audio/GameAudio.h"
+#include "hit/HITTVOn.h"
 #include "app/Font.h"
 #include "app/Theme.h"
 #include "app/WorldPicking.h"
+#include "app/build/UIBuildMode.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/FrontUI.h"
 #include "app/front/FrontStrings.h"
@@ -199,6 +201,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
 #endif
     if (!_Lot) {
         _Lot.reset(new LotScreen(_Session.get(), &_Str, &Top, &UI(), _Cfg.Desktop));
+        _Lot->Build->RestoreDesktopTerrainState(_DesktopTerrainAction, _DesktopTerrainCategory);
         _Lot->Log = &Log;
         _Lot->NowMs = [this]() { return Now(); };
         _Lot->ThumbInterval = _Cfg.ThumbInterval;
@@ -280,6 +283,9 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     double t0 = Now();
     int done = 0;
     if (s.VM()->TS1) {
+        const auto blockingDialog = [&s] {
+            return !s.Dialogs.empty() && s.Dialogs.front().Block;
+        };
         const int requestedRaw = lot.OriginalRawSpeed();
         if (_TS1AppliedRawSpeedRevision != lot.OriginalRawSpeedRevision()) {
             _TS1AppliedRawSpeedRevision = lot.OriginalRawSpeedRevision();
@@ -292,17 +298,17 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         s.VM()->SetGlobalValue(16, int16_t(raw));
         const bool restricted = s.VM()->TS1RestrictedDispatch();
         const bool modal = (_LotDialog && _LotDialog->Open) || lot.EffectiveSpeed() == 0;
-        // Focus/sweep remain transient host controls. Modal-only suspension
+        // Freeze owner passes for the presented Sim dialog, even in editor
+        // modes. Focus and sweep remain transient host controls. Modal-only suspension
         // has no proved original global binding; do not run ordinary life
         // behind it. Actual Pause/Build/Buy/Options use the source restricted
         // dispatcher, including independent tutorial/controller objects.
-        if (!HostPausesSimulation() && cheat.Sweep && (!modal || restricted)) {
+        if (!HostPausesSimulation() && cheat.Sweep && !blockingDialog() && (!modal || restricted)) {
             _TS1Cadence.BeginFrame(dtMs);
             while (_TS1Cadence.TakePass()) {
                 s.Update(1, true);
                 ++done;
-                if (_TravelPending || s.VM()->Departure.caller ||
-                    std::any_of(s.Dialogs.begin(), s.Dialogs.end(), [](const auto& d) { return d.Block; })) break;
+                if (_TravelPending || s.VM()->Departure.caller || blockingDialog()) break;
                 if (_Cfg.VMBudgetMs > 0 && (Now() - t0) > _Cfg.VMBudgetMs) break;
             }
             // Reuse the existing presentation interpolator between owner
@@ -758,14 +764,17 @@ void App::AudioFrame(double dtMs) {
             const bool resumeVacationFromMap = _LoadTravel && _AudioMode == Mode::Front &&
                 Engine::Utils::VMTS1Travel::IsVacationLot(_LoadHouse);
             if (resumeVacationFromMap || (!_LoadTravel && _Front && !_Front->CommunityLotLoading(_LoadHouse)))
-                ga.BeginResidentialLoad();
+                ga.SetMusicMode(simaudio::MusicMode::Fade);
             else if (!_LoadTravel && _Front && _Front->Model().CurrentArea == front::Area::StudioTown)
                 ga.SetMusicMode(simaudio::MusicMode::Buy);
             else if (_LoadTravel && _AudioMode == Mode::Live &&
-                     Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_LoadHouse))
-                ga.SetMusicMode(simaudio::MusicMode::Fade); // DVD 552bed, select public Magic Town lot
+                     Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_LoadHouse) &&
+                     ga.CurrentMusicMode() != simaudio::MusicMode::MagicTown)
+                ga.SetMusicMode(simaudio::MusicMode::Fade);
             // Other visits keep the score already chosen by the picker or
-            // departure flow. The startup loop belongs to the initial load.
+            // departure flow. The Magic Town visitor's river and score last
+            // through balloon loading and transition at the first Live mode.
+            // The startup loop belongs to the initial load.
         } else if (_Mode == Mode::Live && (!pickingDestination || !_Front->PickerHasAmbience())) {
             RefreshLotAmbience();
         }
@@ -776,6 +785,8 @@ void App::AudioFrame(double dtMs) {
     }
     if (_Mode == Mode::Live && _Lot) {
         int lm = (int)_Lot->CurrentMode;
+        const bool enteringOptions = !pickingDestination && lm != _AudioLotMode &&
+                                     _Lot->CurrentMode == LotScreen::Mode::Options;
         // The destination picker owns the score, including when restored during lot entry.
         if (!pickingDestination && lm != _AudioLotMode) {
             if (_Lot->CurrentMode == LotScreen::Mode::Live) {
@@ -801,12 +812,23 @@ void App::AudioFrame(double dtMs) {
         // separate so its cue can continue.
         // (VM::Update pauses on SpeedMultiplier, but the app stops calling it while paused.)
         const bool paused = Speed == 0 || _Lot->CurrentMode != LotScreen::Mode::Live || HostPausesSimulation();
-        if (paused != _AudioLotPaused && _Session && _Session->VM()) {
+        const bool pauseChanged = paused != _AudioLotPaused;
+        if ((pauseChanged || enteringOptions) && _Session && _Session->VM()) {
             // A travel picker can detach a voice while its fade is pending.
-            ga.Mixer()->SetObjectFadesPaused(paused);
-            for (auto ent : _Session->VM()->Entities)
-                for (auto& snd : ent->SoundThreads)
-                    if (snd.Sound) { if (paused) snd.Sound->Pause(); else snd.Sound->Resume(); }
+            if (pauseChanged) ga.Mixer()->SetObjectFadesPaused(paused);
+            for (auto ent : _Session->VM()->Entities) {
+                for (auto& snd : ent->SoundThreads) {
+                    if (!snd.Sound) continue;
+                    if (pauseChanged) {
+                        if (paused) snd.Sound->Pause();
+                        else snd.Sound->Resume();
+                    }
+                    if (enteringOptions) {
+                        if (auto* station = dynamic_cast<FSO::HIT::HITTVOn*>(snd.Sound.get()))
+                            station->DiscardRadioTrack();
+                    }
+                }
+            }
             _AudioLotPaused = paused;
         }
     } else _AudioLotPaused = false;

@@ -89,13 +89,17 @@ void AudioMixer::TargetGains(Voice* v) const {
         if (v->ObjectFade) {
             const int external = v->FadeVolume * HitVolume(_Groups[v->Group]) / kHitVolumeMax;
             volume = external * HitVolume(v->Volume) / kHitVolumeMax;
+        } else if (v->FadeVolume >= 0) {
+            // Track 515 multiplies its current fade level by the live external
+            // gain before converting to hundredths of a decibel.
+            volume = v->FadeVolume * volume / kHitVolumeMax;
         }
         g = volume ? std::pow(10.0f, HitAttenuation(volume) / 2000.0f) : 0.0f;
     }
     g *= _Master;
     if (g < 0) g = 0;
     if (g > 4) g = 4;
-    if (v->FadeVolume >= 0 && !v->ObjectFade) {
+    if (v->Curve == GainCurve::Linear && v->FadeVolume >= 0) {
         // Retail maps the effective HIT volume to hundredths of a dB. Apply the change in dB
         // relative to the starting level. Keep the taper independent of later slider
         // movement so lowering the music volume cannot make a fading song louder.

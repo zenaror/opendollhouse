@@ -10,7 +10,7 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMDialogOperand.h"
 #include "simantics/entities/VMAvatar.h"
-#include "simantics/utils/VMTS1InteractionCheckpoint.h"
+#include "simantics/utils/VMTS1LotSaver.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "tools/json.hpp"
 #include <algorithm>
@@ -34,9 +34,14 @@ static void button(App& app, const std::string& name) {
     int x=0,y=0; need(app.ScriptButtonPos(name,x,y),"missing button "+name); click(app,x,y);
 }
 static std::vector<uint8_t> state(LotSession& session) {
-    IffRawFile raw; std::string error;
-    need(raw.Load(session.LoadedHousePath,&error),error);
-    FSO::SimAntics::Engine::Utils::VMTS1InteractionCheckpoint::Capture(*session.VM(),raw,false);
+    VMTS1LotSaver saver(session.VM());
+    std::vector<uint8_t> house;
+    const bool captured = saver.BuildHouse(session.LoadedHousePath, house);
+    need(captured, saver.Error);
+    IffRawFile raw;
+    std::string error;
+    const bool parsed = raw.Parse(house, &error);
+    need(parsed, error);
     const auto chunk=raw.Find("ODHI",1); need(chunk&&chunk->Data.size()>8,"missing ODHI");
     auto bytes=chunk->Data; std::fill(bytes.begin()+4,bytes.begin()+8,0); return bytes;
 }
@@ -66,13 +71,14 @@ int main(int argc,char** argv) {
         need(data!=saveRoot&&!inside(saveRoot,data)&&!inside(data,saveRoot)&&!inside(cache,data)&&!inside(cache,saveRoot),"separate DATA/SAVE/CACHE roots required");
         for(const auto& artifact:{fs::weakly_canonical(output),fs::weakly_canonical(argv[7])})
             need(!inside(artifact,data)&&!inside(artifact,saveRoot)&&!inside(artifact,cache),"report/state must be outside data/save/cache roots");
-        App app; App::Config cfg; cfg.Desktop=true; cfg.SkipIntro=true; cfg.VMBudgetMs=0; cfg.LanguageCode=1;
+        App app; App::Config cfg; cfg.Desktop=true;cfg.HostFocusEvents=true; cfg.SkipIntro=true; cfg.VMBudgetMs=0; cfg.LanguageCode=1;
         cfg.DataRoot=data.string(); cfg.SaveRoot=saveRoot.string(); cfg.CacheDir=cache.string(); need(app.Init(cfg),"App init failed");
-        app.Front()->FinishBootNow(); app.Speed=0; app.Frame(AppInput{},0);
+        app.Front()->FinishBootNow(); app.SetHostFocused(false); app.Speed=0; app.Frame(AppInput{},0);
         int x=0,y=0; need(app.ScriptHousePos(std::stoi(argv[5]),x,y),"house absent"); click(app,x,y);
         for(int i=0;i<240&&!app.Session()&&app.CurrentMode()!=App::Mode::Error;++i)app.Frame(AppInput{},0);
         auto s=app.Session(); need(s&&app.CurrentMode()==App::Mode::Live,"App load: "+app.Log);
         need(s->Updates==0,"load advanced before fresh inspection");
+        app.SetHostFocused(true);
         if(mode=="save-current") {
             save(app,argv[7]); result="PASS_CURRENT_SAVE_REQUIRES_FRESH";
         } else if(mode=="pending-save") {

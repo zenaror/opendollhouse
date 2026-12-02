@@ -32,7 +32,7 @@
 //   4. Lot selection dialogs: VMDialogInfo.Operand.Type 5/7/8/11/13 -> show the lots of map
 //      `LotMapForDialog(type)` (TS1NeighborhoodProvider::LotMaps; names: GetHouseNameDesc), answer the dialog with the
 //      house number as ResponseText (and ResponseCode 0), or cancel with ResponseCode 1.
-//   `vm->OnTS1Event` also reports Generic Sims Call 10/11 (build/buy disabled/enabled: `vm->TS1BuildBuyEnabled`),
+//   `vm->OnTS1Event` reports changes in the effective Build/Buy permission (`vm->TS1CanBuildBuy()`),
 //   37 (cancel the open pie menu) and 41 (re-render heads).
 #pragma once
 #include <cstdint>

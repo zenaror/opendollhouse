@@ -7,6 +7,8 @@
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include "files/formats/iff/IffFieldEncode.h"
 #include "core/io.h"
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks {
@@ -210,8 +212,52 @@ bool OBJMRawChunk::Parse(const std::vector<uint8_t>& chunkData, std::string& err
     }
 }
 
+static void WriteOBJMManagerTail(std::vector<uint8_t>& body, uint32_t version, const std::vector<uint8_t>& tail,
+                                 const std::vector<int16_t>* buildBuyLocks)
+{
+    if (!buildBuyLocks) {
+        body.insert(body.end(), tail.begin(), tail.end());
+        return;
+    }
+    if (version < OBJMBuildBuyLockVersion) {
+        if (!buildBuyLocks->empty()) throw std::runtime_error("OBJM version does not store Build/Buy locks");
+        body.insert(body.end(), tail.begin(), tail.end());
+        return;
+    }
+
+    st::Reader input(tail.data(), tail.size(), st::Endian::Little);
+    auto manager = OBJMManagerTail::Read(input);
+    if (!manager) {
+        if (buildBuyLocks->empty()) {
+            body.insert(body.end(), tail.begin(), tail.end());
+            return;
+        }
+        const bool emptyStub = tail.size() < 6 && std::all_of(tail.begin(), tail.end(), [](uint8_t byte) { return byte == 0; });
+        if (!emptyStub) throw std::runtime_error("OBJM manager tail cannot be updated");
+        manager.emplace();
+    }
+
+    // Keep a byte-identical encoding when both the locks and alignment match.
+    if (manager->BuildBuyLocks == *buildBuyLocks && ((body.size() + tail.size()) & 1) == 0) {
+        body.insert(body.end(), tail.begin(), tail.end());
+        return;
+    }
+    if (buildBuyLocks->size() > size_t(std::numeric_limits<int32_t>::max()))
+        throw std::runtime_error("Too many OBJM Build/Buy locks");
+
+    body.insert(body.end(), 4, 0);
+    IffFieldEncodeWriter fields(body.size());
+    if (manager->Padding) fields.StringPad = *manager->Padding;
+    fields.WriteInt16(manager->Reference);
+    fields.WriteInt32(static_cast<int32_t>(buildBuyLocks->size()));
+    for (int16_t owner : *buildBuyLocks) fields.WriteInt16(owner);
+    fields.WriteString(manager->Text, false);
+    body.insert(body.end(), fields.Data.begin(), fields.Data.end());
+}
+
 std::vector<uint8_t> WriteOBJMChunk(uint32_t pad, uint32_t version, const std::vector<OBJMRecordOut>& records,
-                                    const std::vector<uint8_t>& tail)
+                                    const std::vector<uint8_t>& tail,
+                                    const std::vector<int16_t>* buildBuyLocks)
 {
     std::vector<uint8_t> body;
     {
@@ -242,7 +288,7 @@ std::vector<uint8_t> WriteOBJMChunk(uint32_t pad, uint32_t version, const std::v
         int32_t end = (int32_t)body.size();
         for (int k = 0; k < 4; k++) body[skipPos + k] = (uint8_t)((uint32_t)end >> (8 * k));
     }
-    body.insert(body.end(), tail.begin(), tail.end());
+    WriteOBJMManagerTail(body, version, tail, buildBuyLocks);
 
     std::vector<uint8_t> out;
     st::Writer w(st::Endian::Little);

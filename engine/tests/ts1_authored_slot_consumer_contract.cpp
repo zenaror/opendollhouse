@@ -5,7 +5,9 @@
 #include "simantics/engine/VMSlotParser.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/translator/VMRoutine.h"
 #include "simantics/primitives/VMGotoRelativePosition.h"
+#include "simantics/primitives/VMSleep.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
@@ -341,6 +343,51 @@ static void chairs() {
             "mixed chair reduction retains source order and associated entry identity");
 }
 
+static void currentChairCompletion() {
+    Fixture f;
+    f.Machine.TS1ObjectManagerOrderKnown = true;
+    auto& chair = *f.WallObject;
+    chair.Direction(Direction::SOUTH);
+    f.position(chair, 72, 40);
+    chair.SetValue(VMStackObjectVariable::Flags, 0);
+    f.Definition.ChairEntryFlags = 2;
+    chair.EntryPoints[26].ActionFunction = 1;
+    chair.PublishTS1PhysicalSlots({nullptr});
+    f.Context.TS1EnsureHierarchy(&chair);
+    f.Context.TS1HierarchyNodes[chair.ObjectID].Slots.resize(2);
+    f.Context.SpatialTileHeads[0][2 * Fixture::Width + 4] = chair.ObjectID;
+    check(chair.PlaceInSlot(f.Actor.get(), 0, true, &f.Context), "seat the actor in the authored chair");
+    f.Actor->SetPersonData(VMPersonDataVariable::Posture, 1);
+    auto slot = authored(1, 16, 32);
+    slot.Standing = 0;
+    slot.Sitting = 1;
+    auto& thread = *f.Actor->Thread;
+    VMRoutine routine;
+    routine.Instructions.resize(3);
+    routine.Instructions[0].Opcode = 45;
+    routine.Instructions[0].TruePointer = 1;
+    routine.Instructions[0].FalsePointer = 2;
+    routine.Instructions[1].Opcode = 0;
+    routine.Instructions[1].Operand = std::make_unique<VMSleepOperand>();
+    auto frame = std::make_shared<VMStackFrame>();
+    frame->Thread = &thread;
+    frame->Routine = &routine;
+    frame->Caller = f.Actor.get();
+    frame->Callee = frame->StackObject = f.Target.get();
+    frame->CodeOwner = &f.Object;
+    frame->Args = {2};
+    thread.Stack.push_back(frame);
+    auto* route = thread.PushNewRoutingFrame(frame.get(), false);
+    check(route->InitRoutes(&slot, f.Target.get()), "initialize an authored route to the occupied chair");
+    const auto position = f.Actor->Position();
+    thread.Tick(8, false);
+    check(thread.Stack.size() == 1 && frame->InstructionPointer == 1,
+        "an actor already in the matching chair takes the true edge in the same visit");
+    check(f.Actor->Position() == position && chair.GetSlot(0) == f.Actor.get() &&
+        f.Actor->Container == &chair && f.Actor->GetPersonData(VMPersonDataVariable::RoutingComplete) == 1,
+        "immediate arrival preserves the seat and publishes route completion");
+}
+
 static void groupAndPreferred() {
     Fixture f;auto point=authored(0x10000);
     f.TargetGroup.MultiTile=true;f.TargetGroup.Objects.push_back(f.WallObject.get());
@@ -438,7 +485,7 @@ static void scoresAndReduction() {
 }
 
 int main() {
-    try { waterSupport();editedPondSupport();pointAndMetadata();admissionRows();chairs();groupAndPreferred();sourceHierarchyConsumers();scoresAndReduction();
+    try { waterSupport();editedPondSupport();pointAndMetadata();admissionRows();chairs();currentChairCompletion();groupAndPreferred();sourceHierarchyConsumers();scoresAndReduction();
         std::cout << "TS1 authored SLOT consumer: " << checks << " checks passed\n";return 0;
     } catch (const std::exception& error) {
         std::cerr << "TS1 authored SLOT consumer failed: " << error.what() << "\n";return 1;

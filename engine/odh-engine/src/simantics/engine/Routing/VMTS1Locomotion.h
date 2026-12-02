@@ -95,6 +95,21 @@ struct TS1TurnSelection {
     float Residual = 0;
 };
 
+// The model stores headings in eighth turns. The engine can encode an exact
+// compass direction in radians either with a float multiply or by rounding
+// the double angle. Recover both representations without snapping nearby
+// continuous headings to the compass.
+inline float TS1ModelHeadingUnits(double radians) {
+    constexpr double radiansPerUnit = 0.7853981633974483;
+    const float units = static_cast<float>(radians / radiansPerUnit);
+    const float compass = std::round(units);
+    const double angle = double(compass) * radiansPerUnit;
+    if (radians == angle || radians == static_cast<float>(angle) ||
+        radians == compass * static_cast<float>(radiansPerUnit))
+        return compass;
+    return units;
+}
+
 // DVD state3 at 0058df41/0058f4f2. These boundaries select the authored
 // root-turn clip; state4 applies only the residual to the model heading.
 inline TS1TurnSelection TS1SelectTurn(float difference, float rate, int species) {

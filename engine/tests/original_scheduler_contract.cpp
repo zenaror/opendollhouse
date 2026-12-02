@@ -11,11 +11,13 @@
 #include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMSleep.h"
+#include "simantics/primitives/VMBreakPoint.h"
 #include "simantics/primitives/VMExpression.h"
 #include "simantics/primitives/VMNotifyOutOfIdle.h"
 #include "simantics/primitives/VMSetBalloonHeadline.h"
 #include "simantics/model/VMRuntimeHeadline.h"
 #include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/chunks/BHAV.h"
 #include <algorithm>
 #include <array>
 #include <memory>
@@ -289,6 +291,94 @@ static void liveSlotSweep(FSO::Content::GameObject& object) {
     check(earlier.visits==1 && sameSlot.visits==1 && later.visits==2 && laterTail.visits==2 && appended.visits==1,
           "the next sweep visits every admitted slot exactly once");
 }
+static void breakpointRecovery(VM& vm, VMContext& context, FSO::Content::GameObject& object,
+                               FSO::Files::Formats::IFF::IffFile& iff) {
+    struct Owner : VMGameObject {
+        using VMGameObject::VMGameObject;
+        int resets = 0;
+        void Reset(VMContext* context) override {
+            ++resets;
+            VMGameObject::Reset(context);
+        }
+    };
+    Owner owner(&object, nullptr), callee(&object, nullptr);
+    owner.Thread = std::make_unique<VMThread>(&context, &owner, 16);
+    callee.Thread = std::make_unique<VMThread>(&context, &callee, 16);
+    VMRoutine routine;
+    auto& instruction = routine.Instructions.emplace_back();
+    instruction.Opcode = 15;
+    instruction.TruePointer = 254;
+    instruction.FalsePointer = 255;
+    auto operand = std::make_unique<VMBreakPointOperand>();
+    auto* condition = operand.get();
+    condition->Scope = Scopes::VMVariableScope::Temps;
+    instruction.Operand = std::move(operand);
+
+    auto restart = [&] {
+        auto frame = std::make_shared<VMStackFrame>();
+        frame->Caller = &owner;
+        frame->Callee = &callee;
+        frame->Routine = &routine;
+        frame->Thread = owner.Thread.get();
+        owner.Thread->Stack = {frame};
+    };
+    int dialogs = 0;
+    vm.TS1 = true;
+    vm.OnDialog = [&](Model::VMDialogInfo&) { ++dialogs; };
+    restart();
+    owner.Thread->TempRegisters[0] = 0;
+    owner.Thread->Tick();
+    check(owner.resets == 0 && owner.Thread->Stack.empty(),
+          "a zero breakpoint condition takes its true branch");
+
+    for (int16_t value : {int16_t(1), int16_t(-1), int16_t(1)}) {
+        restart();
+        owner.Thread->TempRegisters[0] = value;
+        owner.SetAttribute(0, 99);
+        owner.Thread->Tick();
+        check(owner.Thread->Stack.empty() && !owner.Dead,
+              "the breakpoint discards the script without deleting its owner");
+        check(owner.GetAttribute(0) == 0 && owner.Thread->TempRegisters[0] == 0,
+              "unplaced owners without Cleanup reset their attributes and temporaries");
+    }
+    check(owner.resets == 3 && callee.resets == 0 && dialogs == 0,
+          "a repeated authored breakpoint resets only its owner without an error dialog");
+
+    using FSO::Files::Formats::IFF::Chunks::BHAV;
+    auto* main = new BHAV();
+    main->ChunkID = 4096;
+    main->ChunkProcessed = true;
+    main->Locals = 1;
+    main->Instructions.emplace_back().TruePointer = 254;
+    iff.AddChunk(main);
+    auto* init = new BHAV();
+    init->ChunkID = 4097;
+    init->ChunkProcessed = true;
+    auto& abortInit = init->Instructions.emplace_back();
+    abortInit.Opcode = 15;
+    abortInit.TruePointer = 254;
+    VMBreakPointOperand abortCondition;
+    abortCondition.Scope = Scopes::VMVariableScope::Literal;
+    abortCondition.Data = 1;
+    abortCondition.Write(abortInit.Operand.data());
+    iff.AddChunk(init);
+
+    owner.EntryPoints[0].ActionFunction = init->ChunkID;
+    owner.EntryPoints[1].ActionFunction = main->ChunkID;
+    routine.Locals = 1;
+    restart();
+    owner.Thread->Stack.back()->Locals = {99};
+    owner.Thread->TempRegisters[0] = 1;
+    owner.Thread->Tick();
+    check(owner.Thread->Stack.size() == 1 &&
+              owner.Thread->Stack.back()->Routine->ID == main->ChunkID &&
+              owner.Thread->Stack.back()->Locals == std::vector<int16_t>({0}),
+          "aborting recovery Init leaves a prepared Main with fresh locals");
+    check(owner.resets == 4 && !owner.Dead && dialogs == 0,
+          "aborting recovery Init preserves the object without reentering recovery");
+    vm.OnDialog = nullptr;
+}
+
 int main(){try{
     VM::UseWorld(false);
     VMContext context(nullptr);VM vm(&context,nullptr);vm.GlobalState.resize(64,0);
@@ -296,6 +386,7 @@ int main(){try{
     FSO::Content::GameObjectResource resource(&iff,nullptr,nullptr,"scheduler-fixture",true);
     FSO::Files::Formats::IFF::Chunks::OBJD definition;definition.GUID=0x12345678;
     FSO::Content::GameObject object;object.OBJ=&definition;object.GUID=definition.GUID;object.Resource=&resource;
+    breakpointRecovery(vm, context, object, iff);
     CountedObject actor(&object);actor.Thread=std::make_unique<VMThread>(&context,&actor,16);
     VMStackFrame frame;frame.Thread=actor.Thread.get();frame.Caller=&actor;frame.Callee=&actor;
     VMSleep sleep;VMSleepOperand operand;
@@ -414,6 +505,30 @@ int main(){try{
           actor.Thread->Stack.back() == targetFrame && targetFrame->Args[0] == 21 &&
           actor.TS1SchedulerState == 0x9fffe,
           "synchronous callback must wake the saved Sleep below its own frame");
+    VMRoutine notifyOnLoad;
+    auto& notifyInstruction = notifyOnLoad.Instructions.emplace_back();
+    notifyInstruction.Opcode = 49;
+    notifyInstruction.TruePointer = 254;
+    notifyInstruction.FalsePointer = 255;
+    auto loadFrame = std::make_shared<VMStackFrame>();
+    loadFrame->Caller = &actor;
+    loadFrame->Callee = &actor;
+    loadFrame->StackObject = &actor;
+    loadFrame->Routine = &notifyOnLoad;
+    for (const uint16_t waitingOpcode : {0, 17, 2}) {
+        routine.Instructions[0].Opcode = waitingOpcode;
+        actor.TS1SchedulerState = 0x30060;
+        targetFrame->Args = {100, 99};
+        check(actor.Thread->RunTS1Load(loadFrame) &&
+              actor.Thread->Stack.size() == 1 && actor.Thread->Stack.back() == targetFrame,
+              "Notify in Load must preserve the ordinary stack");
+        check(targetFrame->Args == std::vector<int16_t>({waitingOpcode == 2 ? int16_t(100) : int16_t(0), 99}) &&
+              actor.TS1SchedulerState == (waitingOpcode == 0 ? 0x30000u : 0x30060u),
+              "Notify in Load wakes a parked Sleep or Idle and preserves unrelated state");
+    }
+    actor.Thread->Stack.clear();
+    check(actor.Thread->RunTS1Load(loadFrame) && actor.Thread->Stack.empty(),
+          "Notify in Load with no ordinary frame returns true");
     actor.TS1SchedulerState = 0x900a3;
     vm.TS1 = false;
     check(VMMemory::GetVariable(&access, VMVariableScope::StackObject, lockout) == 3 &&

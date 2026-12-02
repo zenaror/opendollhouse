@@ -38,7 +38,7 @@ struct ResultDispatch {
 };
 template struct Access<ResultDispatch,&VMThread::HandleResult>;
 struct RouteFailure {
-    using Type=void (VMRoutingFrame::*)(Model::Routing::VMRouteFailCode,VMEntity*);
+    using Type=void (VMRoutingFrame::*)(Model::Routing::VMRouteFailCode,VMEntity*,bool);
     friend Type field(RouteFailure);
 };
 template struct Access<RouteFailure,&VMRoutingFrame::HardFail>;
@@ -475,7 +475,7 @@ static void failureUsesStackObject() {
     auto route=std::make_shared<VMRoutingFrame>();route->Thread=&f.thread();route->Caller=f.actor.get();
     route->Callee=f.actor.get();route->StackObject=f.target.get();route->CodeOwner=&f.object;
     route->CallFailureTrees=true;f.thread().Stack.push_back(route);
-    (route.get()->*field(RouteFailure{}))(Model::Routing::VMRouteFailCode::NoPath,nullptr);
+    (route.get()->*field(RouteFailure{}))(Model::Routing::VMRouteFailCode::NoPath,nullptr,true);
     need(f.thread().Stack.size()==3&&f.thread().TS1ObjectUses.size()==1,"failure feedback did not acquire an authored child");
     const auto& use=f.thread().TS1ObjectUses.front();
     need(use.Target==f.target.get()&&use.StackDepth==3&&use.Flag==0,"failure feedback acquired Callee instead of routed StackObject");

@@ -19,6 +19,7 @@
 #include "app/Input.h"
 #include "app/front/FrontUI.h"
 
+namespace FSO { namespace SimAntics { class VMEntity; } }
 namespace FSO { namespace SimAntics { namespace Model { namespace TSOPlatform { class VMAsyncState; } } } }
 namespace simapp {
 class LotSession;
@@ -43,8 +44,12 @@ private:
     std::vector<uint8_t> _IndexedBytes;
     Canvas _IndexedIcon;
     Canvas _DesktopHelpButton;
+    Canvas _SituationHelpButton;
+    const FSO::SimAntics::VMEntity* _SituationHelpTarget = nullptr;
+    Rect _SituationHelpRect{};
+    bool _SituationHelpPressed = false;
     bool _DesktopHelpOpen = false;
-    Rect _DesktopTutorialToggle{};
+    Rect _DesktopTutorialToggle{}, _DesktopTutorialCard{};
     bool _DesktopTutorialTogglePressed = false;
     std::string _DesktopInput;
     int _DesktopPressed=-1;

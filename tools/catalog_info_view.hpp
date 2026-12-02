@@ -7,6 +7,7 @@
 #include <string_view>
 #include <algorithm>
 namespace odh_host {
+enum class CatalogBrushPicture { None, Pool, Water };
 struct CatalogInfoContent {
     std::string name,description,price,effects;
     const odh::BitmapImage* icon=nullptr;
@@ -20,6 +21,7 @@ struct CatalogInfoContent {
     bool live_help=false;
     const odh::BitmapImage* right_icon=nullptr; // One RGBA illustration, not a strip.
     std::uint8_t live_language=1;
+    CatalogBrushPicture brush_picture=CatalogBrushPicture::None;
 };
 struct CatalogInfoLayout {
     odh::UiBitmapRect panel,icon,name,description,price,effects,body;

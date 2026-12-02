@@ -243,6 +243,39 @@ void OBJMInstance::Read(uint32_t version, IffFieldEncode& iop, const std::functi
 
 // ---------------------------------------------------------------- OBJM
 
+std::optional<OBJMManagerTail> OBJMManagerTail::Read(st::Reader& input)
+{
+    // Four-byte end of the record chain, at least one byte of encoded fields,
+    // and the string terminator. Some older native fixtures have no manager tail.
+    if (input.Length() - input.Position() < 6 || input.ReadInt32() != 0) return std::nullopt;
+
+    IffFieldEncode fields(&input);
+    OBJMManagerTail tail;
+    tail.Reference = fields.ReadInt16();
+    const int32_t count = fields.ReadInt32();
+    if (fields.StreamEnd || count < 0 || uint64_t(count) >= fields.RemainingBits()) return std::nullopt;
+    for (int32_t i = 0; i < count; ++i) {
+        tail.BuildBuyLocks.push_back(fields.ReadInt16());
+        if (fields.StreamEnd) return std::nullopt;
+    }
+
+    fields.Interrupt();
+    while (input.Position() < input.Length()) {
+        const uint8_t byte = input.ReadByte();
+        if (byte != 0) {
+            tail.Text.push_back(static_cast<char>(byte));
+            continue;
+        }
+        // Previous native writers copied the tail as-is even if record sizes
+        // changed, so accept a missing or extra alignment byte when reading.
+        const auto padding = input.Length() - input.Position();
+        if (padding > 1) return std::nullopt;
+        if (padding == 1) tail.Padding = input.ReadByte();
+        return tail;
+    }
+    return std::nullopt;
+}
+
 void OBJM::Read(IffFile* iff, st::Reader& stream)
 {
     (void)iff;
@@ -255,6 +288,7 @@ void OBJM::Read(IffFile* iff, st::Reader& stream)
     IDToOBJT.clear();
     ObjectData.clear();
     RecordOrder.clear();
+    BuildBuyLocks.clear();
     ClassicGuestReplacements.clear();
     ClassicAbsentPublicActors.clear();
     SourceSignature = FSO::Files::Hash::CalculateHash(stream.raw(stream.size()), static_cast<int32_t>(stream.size()));
@@ -316,7 +350,10 @@ void OBJM::Read(IffFile* iff, st::Reader& stream)
             // A terminated zero-entry table is a complete snapshot, not a
             // failed legacy decode. No type/resource lookup is needed.
             if (objCount == 0) { ObjectData.clear(); Decoded = true; }
-            // The rest tends to be 0s, then ends with a3.
+            if (Version >= OBJMBuildBuyLockVersion) {
+                if (auto manager = OBJMManagerTail::Read(b))
+                    BuildBuyLocks = std::move(manager->BuildBuyLocks);
+            }
         } catch (std::exception& e) {
             CompressedObjectInstances.clear();
             DecodeError = e.what();

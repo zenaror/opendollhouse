@@ -53,6 +53,36 @@ void Persistence(){
   Reject([&]{f.Write(bad);},"invalid controller domain accepted");}
  for(int state=0;state<=3;++state)for(int kind=0;kind<=6;++kind){AvatarRecord valid;valid.animationController.ModelState=state;valid.animationController.CarryKind=kind;Check(f.Read(f.Write(valid)).animationController.CarryKind==kind,"valid independent controller state rejected");}
 }
+void ResidentialForwardPhase() {
+    FSO::Vitaboy::Animation animation;
+    animation.Name = "script";
+    animation.Duration = 6000.f;
+    Model::VMAnimationState clip(&animation, false);
+    clip.StartTS1Clock(12345, 1.f);
+    clip.TS1ScriptAnimation = true;
+    clip.TS1Phase = .433406f;
+    clip.TS1BindingPreviousEventTime = clip.TS1EventTime();
+    clip.TS1BindingEventCursors = {2, 4};
+    clip.TS1EventCursor = 3;
+
+    constexpr auto saved = "script;1;1000;433;1000;0;1;1";
+    auto preserved = clip;
+    RestoreClassicForwardPhase(preserved, "script;1;1000;432;1000;0;1;1");
+    Check(preserved.TS1Phase == clip.TS1Phase, "unrelated progress changed the native phase");
+    RestoreClassicForwardPhase(preserved, "other;1;1000;433;1000;0;1;1");
+    Check(preserved.TS1Phase == clip.TS1Phase, "unrelated resource changed the native phase");
+    preserved.Loop = true;
+    RestoreClassicForwardPhase(preserved, saved);
+    Check(preserved.TS1Phase == clip.TS1Phase, "residential phase changed a loop");
+
+    RestoreClassicForwardPhase(clip, saved);
+    Check(clip.TS1Phase == 433 * .001f, "residential reopen ignored the classic progress");
+    Check(clip.TS1BindingPreviousEventTime <= clip.TS1EventTime(),
+          "phase adjustment left a false event wrap");
+    Check(clip.TS1BindingEventCursors == std::vector<int32_t>({2, 4}) &&
+          clip.TS1EventCursor == 3 && clip.TS1Timestamp == 12345,
+          "restoring progress changed event cursors or restarted the clock");
+}
 void ClassicPoseEventPersistence() {
     Fixture f;
     AvatarRecord classic;
@@ -289,4 +319,4 @@ void Compatibility(){
 
 }
 }
-int main(){try{VM::UseWorld(false);Persistence();ClassicPoseEventPersistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);Persistence();ResidentialForwardPhase();ClassicPoseEventPersistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

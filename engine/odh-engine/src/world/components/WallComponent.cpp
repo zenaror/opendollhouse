@@ -55,7 +55,7 @@ const st::Rectangle WallComponent::DESTINATION_FAR[4] = {
 const st::Rectangle WallComponent::JUNCDEST_NEAR(4, 316 + NEAR_YOFF, 128, 64);
 // The medium junction frame starts one row above the corresponding face offset.
 const st::Rectangle WallComponent::JUNCDEST_MED(2, 158, 64, 32);
-const st::Rectangle WallComponent::JUNCDEST_FAR(1, 79 + FAR_YOFF, 32, 16);
+const st::Rectangle WallComponent::JUNCDEST_FAR(0, 79, 32, 16);
 
 const st::Rectangle WallComponent::FLRDEST_NEAR(5, 316, 127, 64);
 const st::Rectangle WallComponent::FLRDEST_MED(3, 158, 63, 32);
@@ -553,7 +553,7 @@ void WallComponent::Draw(WorldState& world) {
                 if (flags > 0 && JunctionMap[flags] >= 0) { //there is a junction here! if the junction map contains the unrotated junction, it will contain the rotated junction.
                     flags = (uint8_t)RotateJunction(rotation, (JunctionFlags)flags);
                     st::Vector3 tilePosition(x - 0.5f, y - 0.5f, yOff); //2.95 for walls up, 0.3 for walls down
-                    world._2D->OffsetPixel(Utils::ArchitecturePixelOrigin(world, tilePosition));
+                    world._2D->OffsetPixel(Utils::JunctionPixelOrigin(world, tilePosition));
                     world._2D->OffsetTile(tilePosition);
 
                     auto _Sprite = world._2D->NewSprite(_2DBatchRenderMode::Z_BUFFER);

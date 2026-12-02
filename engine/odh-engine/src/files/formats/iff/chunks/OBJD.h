@@ -152,6 +152,9 @@ public:
 
     std::vector<uint16_t> RawData;
 
+    // The original catalog may keep a new copy in hand after placement (payload+0xc0).
+    bool TS1CatalogAutoRepeat() const { return _TS1CatalogRepeat == 1; }
+
     // The original editor's object cleanup action (payload+0xc4).
     uint16_t TS1EditorCleanup() const { return _TS1EditorCleanup; }
 
@@ -174,6 +177,7 @@ public:
     bool Write(IffFile* iff, st::Writer& stream) override;
 
 private:
+    uint16_t _TS1CatalogRepeat = 0;
     uint16_t _TS1EditorCleanup = 0;
 };
 

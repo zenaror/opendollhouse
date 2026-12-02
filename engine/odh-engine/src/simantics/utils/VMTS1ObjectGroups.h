@@ -12,6 +12,9 @@
 #include <stdexcept>
 
 namespace FSO { namespace SimAntics { namespace Utils {
+// Detach a dynamic member while leaving surviving parts and graphics connected.
+bool DetachTS1DynamicMultitile(VMEntity& member, VMContext* context);
+
 // Reconstruct the classic instance groups before optional name/runtime overlays.
 // FreeSO VMTS1ActivatorNew builds these from MultitileParentID and GroupX/Y/Level,
 // rather than deriving them from proximity or a GUID->one-ID creation hint.
@@ -39,15 +42,15 @@ public:
     static size_t Restore(VM* vm, const OBJM& objm, const std::unordered_set<uint32_t>& recreatedControllers) {
         std::map<int16_t, Plan> plans;
         std::set<VMEntity*> members;
-        for (const auto& kv : objm.ObjectData) {
+        const auto registerPart = [&](const auto& kv) {
             const auto& inst = kv.second.Instance;
-            if (!inst || !inst->OBJT || recreatedControllers.count(inst->OBJT->GUID)) continue;
+            if (!inst || !inst->OBJT || recreatedControllers.count(inst->OBJT->GUID)) return;
             auto entity = vm->GetObjectById(int16_t(kv.first));
             // The existing legacy loader can omit an unavailable unplaced
             // object. It cannot contribute a fabricated part to another group.
             if (!entity || entity->Dead || !entity->Object || !entity->Object->OBJ || entity->Object->OBJ->GUID != inst->OBJT->GUID) {
                 if (inst->HasMultitileData) throw std::runtime_error("ObjM: missing group part " + std::to_string(kv.first));
-                continue;
+                return;
             }
             if (kv.first <= 0 || kv.first > 32767 || !members.insert(entity).second)
                 throw std::runtime_error("ObjM: duplicate or invalid group instance");
@@ -68,6 +71,20 @@ public:
             Part part{entity, offset, VMEntity::DirectionT(1 << (inst->ObjectData[1] & 7))};
             if (entity->ObjectID == lead) plan.Parts.insert(plan.Parts.begin(), part);
             else plan.Parts.push_back(part);
+        };
+        // The classic loader appends children to their root as it reads the
+        // compressed records. Keep the root first and retain sibling order.
+        if (objm.RecordOrder.empty()) {
+            for (const auto& part : objm.ObjectData) registerPart(part);
+        } else {
+            if (objm.RecordOrder.size() != objm.ObjectData.size())
+                throw std::runtime_error("ObjM: incomplete group registration order");
+            for (const auto id : objm.RecordOrder) {
+                const auto part = objm.ObjectData.find(id);
+                if (part == objm.ObjectData.end())
+                    throw std::runtime_error("ObjM: missing ordered group record");
+                registerPart(*part);
+            }
         }
         // Validate every group and prepare all storage before changing any live
         // membership. Positions, instances, slots, flags, and threads stay intact.

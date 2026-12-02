@@ -12,6 +12,7 @@
 #include "app/UISounds.h"
 #include "app/ui/CheatState.h"
 #include "simantics/VM.h"
+#include "simantics/VMArchitecture.h"
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -734,9 +735,18 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
     }
     auto* base = obj->MultitileGroup->BaseObject();
     BuildMoveBefore before;
-    if (history == LotSession::BuildObjectHistory::Ready)
-        before = {UIObjectHierarchy::CaptureBuildMove(obj->MultitileGroup, vm), Session->Budget(),
-                  Session->ArchitectureSpent, Session->ObjectsSpent};
+    if (history == LotSession::BuildObjectHistory::Ready) {
+        before.Pose = UIObjectHierarchy::CaptureBuildMove(obj->MultitileGroup, vm);
+        before.Budget = Session->Budget();
+        before.ArchitectureSpent = Session->ArchitectureSpent;
+        before.ObjectsSpent = Session->ObjectsSpent;
+        before.ArchitectureRevision = vm->Context->Architecture()->CommittedRevision();
+        const auto type = ClassicBuildType(*vm, *base);
+        if (before.Pose && (type == 1 || type == 2)) {
+            before.OpeningPendingRemovals = CaptureBuildPendingRemovals(*vm);
+            if (before.OpeningPendingRemovals) before.OpeningEntities = vm->Entities;
+        }
+    }
     const auto oldPosition = base->Position();
     const auto oldDirection = base->Direction();
     const auto* oldContainer = base->Container;
@@ -760,20 +770,33 @@ void UIObjectHolder::FinalizeObjectMove(Entities::VMMultitileGroup* group, bool 
     if (changed) Session->MarkLotEdited();
     const bool stairMove = changed && IsClassicStaircase(*vm, *group->BaseObject());
     const auto oldFloor = stairMove ? Session->CaptureStairFloor() : std::vector<LotSession::StairFloorCell>{};
+    const auto originalType = ClassicBuildType(*vm, *group->BaseObject());
+    const bool opening = before.Pose && (originalType == 1 || originalType == 2);
+    // Moving an opening itself changes the walls. An additional authored
+    // edit during User Placement cannot be reproduced by the pose record.
+    const auto placedRevision = opening ? vm->Context->Architecture()->CommittedRevision() : 0;
     group->ExecuteEntryPoint(11, vm->Context);
+    const bool stableOpening = !opening ||
+        (before.OpeningPendingRemovals &&
+         vm->Context->Architecture()->CommittedRevision() == placedRevision &&
+         CaptureBuildPendingRemovals(*vm) == before.OpeningPendingRemovals &&
+         vm->Entities == before.OpeningEntities);
     std::function<bool(bool)> replay;
-    if (before.Pose && before.Budget == Session->Budget() &&
-        before.ArchitectureSpent == Session->ArchitectureSpent && before.ObjectsSpent == Session->ObjectsSpent &&
-        before.Pose->SourcesCurrent(vm, false)) {
+    if (stableOpening && before.Pose && before.Budget == Session->Budget() &&
+        before.ArchitectureSpent == Session->ArchitectureSpent && before.ObjectsSpent == Session->ObjectsSpent) {
         if (!changed && before.Pose->SourcesCurrent(vm)) return;
         if (auto after = UIObjectHierarchy::CaptureBuildMove(group, vm)) {
-            replay = [this, prior = std::move(before.Pose), after, vm](bool redo) {
-                const auto& source = redo ? *prior : *after;
-                const auto& target = redo ? *after : *prior;
-                if (!source.SourcesCurrent(vm) || !target.ReplayBuildMove(vm)) return false;
-                Session->MarkLotEdited();
-                return true;
-            };
+            const bool transfer = before.ArchitectureRevision == vm->Context->Architecture()->CommittedRevision() &&
+                before.Pose->CanReplaySupportTransferFrom(*after, vm);
+            if (transfer || before.Pose->SourcesCurrent(vm, false)) {
+                replay = [this, prior = std::move(before.Pose), after, vm, transfer](bool redo) {
+                    const auto& source = redo ? *prior : *after;
+                    const auto& target = redo ? *after : *prior;
+                    if (!target.ReplayBuildMove(source, vm, transfer)) return false;
+                    Session->MarkLotEdited();
+                    return true;
+                };
+            }
         }
     }
     if (stairMove) {

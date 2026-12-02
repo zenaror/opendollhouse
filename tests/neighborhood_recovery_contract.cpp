@@ -47,14 +47,18 @@ int main(){
  NeighborhoodMapPresentation view;view.pointer=std::array<int32_t,2>{320,300};view.can_manage=true;
  const auto render=[&]{return view.draw(map,nullptr,"Cancel",1,1,{}, {}, {});};
  view.advance(map,0);auto before=render();require(before.pixels[300*800+320][0]==200,"closed roof missing before elapsed time");
- view.advance(map,250);auto middle=render();require(middle.pixels[300*800+320][0]>50&&middle.pixels[300*800+320][1]>50,"roof changed abruptly instead of fading");
+ view.advance(map,150);auto middle=render();require(middle.pixels[300*800+320][0]>50&&middle.pixels[300*800+320][1]>50,"roof changed abruptly instead of fading");
  require(middle.pixels[300*800+315][2]==200,"foreground lost above fading roof");
- view.advance(map,250);auto after=render();require(after.pixels[300*800+320][1]==200,"open roof missing at fade completion");
- view.pointer.reset();view.advance(map,250);auto returning=render();require(returning.pixels[300*800+320][0]>50&&returning.pixels[300*800+320][1]>50,"mouse-out did not fade roof back");
- view.advance(map,250);require(render().pixels[300*800+320][0]==200,"closed roof not restored after mouse-out");
+ view.advance(map,150);auto after=render();require(after.pixels[300*800+320][1]==200,"open roof missing after 300 ms");
+ view.pointer.reset();view.advance(map,150);auto returning=render();require(returning.pixels[300*800+320][0]>50&&returning.pixels[300*800+320][1]>50,"mouse-out did not fade roof back");
+ view.pointer=std::array<int32_t,2>{320,300};
+ view.advance(map,0);require(view.roofs.at(68).value==0.5f,"reversing the fade changed the current opacity");
+ view.advance(map,150);require(view.roofs.at(68).value==0.75f,"reversal must interpolate from the current opacity");
+ view.advance(map,150);require(view.roofs.at(68).value==1.0f,"reversal must finish in 300 ms");
+ view.pointer.reset();view.advance(map,300);require(render().pixels[300*800+320][0]==200,"closed roof not restored after 300 ms");
  require(view.target_at(map,350,25)==1&&view.target_at(map,400,25)==10,"destination header controls use wrong targets");
  require(!view.target_at(map,450,25),"empty Magic Town inbox exposed import");
- view.allow_import=true;
+ view.allow_family_import=true;
  require(view.target_at(map,450,25)==13,"Magic Town archive did not enable import");
  view.managing=true;
  require(!view.target_at(map,450,25),"bulldoze mode exposed Magic Town import");
@@ -68,6 +72,15 @@ int main(){
  view.picking_destination=false;
  map.mode=2;require(!view.target_at(map,225,25),"Downtown gained a residential family control");
  require(!view.target_at(map,450,25),"Magic Town archive enabled Downtown import");
+ view.allow_family_import=false;
+ view.allow_lot_import=true;
+ for (const unsigned mode : {2,3,5,7}) {
+     map.mode=mode;
+     require(view.target_at(map,450,25)==13,"regional lot archive did not enable its import control");
+ }
+ view.picking_destination=true;
+ require(!view.target_at(map,450,25),"travel picker accepted an editor lot archive");
+ view.picking_destination=false;
  NeighborhoodMapAnimation animation;animation.frames={closed,open,odh::BitmapImage{1,1,24,true,{{0,0,200,255}},0}};animation.x=50;animation.y=100;
  map.animations={animation};view.time_ms=125;auto wave=render();require(wave.pixels[100*800+50][0]>50&&wave.pixels[100*800+50][1]>50,"authored map animation did not interpolate");
  view.time_ms=750;require(render().pixels[100*800+50][1]==200,"pulsating animation did not reverse at the endpoint");

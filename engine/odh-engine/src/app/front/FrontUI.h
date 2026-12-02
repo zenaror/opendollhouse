@@ -16,6 +16,9 @@
 #include "app/Input.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/TS1Font.h"
+#ifndef __3DS__
+#include "odh/bitmap.hpp"
+#endif
 
 namespace simapp { namespace front {
 
@@ -73,7 +76,7 @@ public:
     int SelectedChoice = 0;
 
     void Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons,
-        std::function<void(int)> onResult, int cancelButton = -1);
+        std::function<void(int)> onResult, int cancelButton = -1, const std::string& illustration = {});
     void ShowChoice(const std::string& title,const std::string& message,
         const std::vector<std::string>& choices,const std::vector<std::string>& buttons,
         std::function<void(int,int)> onResult);
@@ -81,6 +84,9 @@ public:
     void ShowLotDetails(const std::string& title, const std::string& description,
         const std::string& message, const std::vector<std::string>& buttons,
         std::function<void(int,const std::string&,const std::string&)> onResult);
+#ifndef __3DS__
+    void SetIllustration(odh::BitmapImage image) { _Illustration = std::move(image); }
+#endif
     bool WantsTextInput() const { return Open && _LotDetails && _LotDetails->Focus >= 0; }
     /// Feeds input; returns true when the dialog consumed it.
     bool Update(const AppInput& in);
@@ -102,6 +108,9 @@ private:
     void DrawLotDetails(Canvas& c);
     std::optional<LotDetails> _LotDetails;
     std::optional<std::array<int,2>> _Pointer;
+#ifndef __3DS__
+    std::optional<odh::BitmapImage> _Illustration;
+#endif
     int _FirstLine = 0, _MaxFirstLine = 0;
     int _CancelButton = -1;
     bool _Desktop = false;

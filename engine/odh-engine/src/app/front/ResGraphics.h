@@ -56,8 +56,8 @@ public:
 
     /// Resource id of a "kName" constant (-1 when unknown).
     int Const(const std::string& name) const;
-    /// FAR path of a resource id (the default-language entry), "" when unknown.
-    std::string PathFor(int id) const;
+    /// FAR path for a resource ID, preferring the requested language when supplied.
+    std::string PathFor(int id, int language = 0) const;
     /// Prefer a loose or remapped startup picture, then the installed language and English.
     bool LoadStartupLogo(int language, Canvas& out) const;
     /// Raw bytes of a FAR member ("Nbhd/NScreen.BMP", any case, '/' or '\').

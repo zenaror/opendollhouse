@@ -17,12 +17,14 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <tuple>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #ifndef __3DS__
+#include <charconv>
 #include <filesystem>
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
@@ -140,6 +142,53 @@ using FSO::Content::TS1::TS1FamFile;
 using FSO::Content::TS1::TS1FamilyImport;
 namespace RawIff = FSO::Content::TS1::RawIff;
 
+const char* CommunityLotExtension(Area area) {
+    switch (area) {
+    case Area::Neighbourhood: return ".cmt";
+    case Area::Downtown: return ".dtl";
+    case Area::Vacation: return ".vil";
+    case Area::StudioTown: return ".stl";
+    case Area::MagicTown: return ".mtl";
+    default: return nullptr;
+    }
+}
+
+std::string EditorLotImportTitle(Area area, bool residential) {
+    auto& strings = FrontStrings::Get();
+    switch (area) {
+    case Area::Downtown: return strings.Get(169, 3, "Import Downtown Lot");
+    case Area::Vacation: return strings.Get(170, 3, "Import Vacation Island Lot");
+    case Area::StudioTown: return strings.Get(173, 3, "Import Studio Town Lot");
+    case Area::MagicTown: return strings.Get(174, 3, "Import Magic Town Lot");
+    default: return residential ? strings.Get(172, 0, "Import Residential Lot") :
+                                  strings.Get(172, 1, "Import Community Lot");
+    }
+}
+
+std::vector<std::string> EditorLotImportQueue(Area area, const std::string& saveRoot,
+                                                 const std::string& dataRoot) {
+    const char* extension = CommunityLotExtension(area);
+    if (!extension) return {};
+    const auto folder = WCF::Find(saveRoot, "UserData/Import");
+    if (!IsPrivateImportDirectory(folder, saveRoot, dataRoot)) return {};
+    const auto read = [&](const char* suffix) {
+        auto paths = WCF::FilesWithExt(folder, suffix, false);
+        paths.erase(std::remove_if(paths.begin(), paths.end(), [&](const std::string& path) {
+            return !IsPrivateImportFile(path, saveRoot, dataRoot, suffix);
+        }), paths.end());
+        std::sort(paths.begin(), paths.end());
+        return paths;
+    };
+    auto lots = read(extension);
+    if (area == Area::Neighbourhood) {
+        auto residential = read(".rdt");
+        residential.insert(residential.end(), std::make_move_iterator(lots.begin()),
+            std::make_move_iterator(lots.end()));
+        return residential;
+    }
+    return lots;
+}
+
 bool MissingImportPath(const fs::path& path) {
     std::error_code ec;
     const auto type = fs::symlink_status(path, ec).type();
@@ -148,9 +197,9 @@ bool MissingImportPath(const fs::path& path) {
 
 // Transfer the staged name into a private, exclusively created claim first.
 // The claim survives an interruption without putting the import back in the queue.
-class FamilyImportClaim {
+class ImportArchiveClaim {
 public:
-    explicit FamilyImportClaim(const std::string& source)
+    explicit ImportArchiveClaim(const std::string& source)
         : _Source(source), _Directory(source + ".importing"), _Archive(_Directory / _Source.filename()) {}
 
     bool Take() {
@@ -284,6 +333,7 @@ struct NeighbourhoodScreen::DesktopPresentation {
     odh_host::NeighborhoodMapPresentation View;
     std::map<uint32_t,odh::BitmapImage> Faces, Thumbnails;
     std::vector<FamilyPicker::ImportEntry> Imports;
+    bool HasLotImport = false;
     std::unique_ptr<odh_host::OriginalUiArt> Art;
     bool Unleashed = false;
     int SelectedFilter = -1;
@@ -294,6 +344,7 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
     p.SelectedFilter = DestinationFilters(_Area).Initial;
     auto& M=_FE->Model();
     p.Imports = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, true, _Area);
+    p.HasLotImport = !EditorLotImportQueue(_Area, _FE->SaveRoot(), _FE->_Cfg.DataRoot).empty();
     const unsigned mode=_Area==Area::Neighbourhood?1:_Area==Area::Downtown?2:_Area==Area::Vacation?3:_Area==Area::StudioTown?5:7;
     auto* provider=FSO::Content::Content::Get()->Neighborhood.get();
     if(!provider)throw odh::FormatError("no neighborhood provider for PC map");
@@ -334,7 +385,9 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     view.picking_destination = _PickDone && filters.Count > 0;
 #endif
     view.can_manage=!_PickDone&&std::any_of(M.Lots.begin(),M.Lots.end(),[](const auto& lot){return lot.Exists;});
-    view.allow_create_family=!_PickDone;view.allow_import=!_PickDone&&!p.Imports.empty();
+    view.allow_create_family=!_PickDone;
+    view.allow_family_import=!_PickDone&&!p.Imports.empty();
+    view.allow_lot_import=!_PickDone&&p.HasLotImport;
     view.previous_available=!_PickDone&&_Area==Area::Neighbourhood;
     view.next_available=!_PickDone&&_Area==Area::Neighbourhood;
 
@@ -885,7 +938,12 @@ void NeighbourhoodScreen::OpenImport() {
     auto entries = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, _FE->IsDesktop(), _Area);
 #ifndef __3DS__
     if (_FE->IsDesktop() && !WCF::Find(_FE->SaveRoot(), "UserData/Import").empty()) {
-        if (!entries.empty()) ConfirmQueuedFamilyImport(entries.front().Path);
+        _ImportQueue.clear();
+        _MagicFamilyPlaced = false;
+        for (auto& entry : entries) _ImportQueue.push_back({std::move(entry.Path), true});
+        for (auto& path : EditorLotImportQueue(_Area, _FE->SaveRoot(), _FE->_Cfg.DataRoot))
+            _ImportQueue.push_back({std::move(path), false});
+        AdvanceImportQueue();
         return;
     }
 #endif
@@ -913,6 +971,167 @@ void NeighbourhoodScreen::OpenImport() {
 }
 
 #ifndef __3DS__
+void NeighbourhoodScreen::AdvanceImportQueue() {
+    if (_ImportQueue.empty()) return;
+    auto entry = std::move(_ImportQueue.front());
+    _ImportQueue.pop_front();
+    if (entry.Family) {
+        ConfirmQueuedFamilyImport(entry.Path);
+    } else if (_MagicFamilyPlaced) {
+        // Once a Magic Town family takes a house, the DVD finishes the
+        // household pass and leaves its staged community lots for a later click.
+        _ImportQueue.clear();
+    } else {
+        ConfirmQueuedEditorLotImport(entry.Path);
+    }
+}
+
+void NeighbourhoodScreen::ConfirmQueuedEditorLotImport(const std::string& path) {
+    auto& model = _FE->Model();
+    auto& strings = FrontStrings::Get();
+    const auto showError = [this](const std::string& message) {
+        auto& text = FrontStrings::Get();
+        _FE->Log += "lot import: " + message + "\n";
+        Dialog.Show(text.Get(131, 10, "Error"), message, {text.Get(152, 0, "OK")}, [this](int) { AdvanceImportQueue(); });
+    };
+    const bool residential = _Area == Area::Neighbourhood &&
+        WCF::Lower(fs::path(path).extension().string()) == ".rdt";
+    const auto* extension = residential ? ".rdt" : CommunityLotExtension(_Area);
+    const auto sourceLocal = [this, path, area = _Area, extension] {
+        return extension && _Area == area &&
+            IsPrivateImportFile(path, _FE->SaveRoot(), _FE->_Cfg.DataRoot, extension);
+    };
+    auto archive = std::make_shared<std::vector<uint8_t>>();
+    std::vector<FSO::Content::TS1::RawIffChunk> chunks;
+    if (!sourceLocal() || !RawIff::ReadFile(path, *archive) ||
+        !FSO::Files::SafeFile::HouseIffValidator()(*archive) || !RawIff::Parse(*archive, chunks)) {
+        showError("Could not read the staged lot.");
+        return;
+    }
+    const auto* metadata = RawIff::Find(chunks, "STR#", 2000);
+    // The DVD exporter writes three null-terminated STR# format -3 rows.
+    const bool editorFormat = metadata && metadata->Data.size() >= 4 &&
+        metadata->Data[0] == 0xfd && metadata->Data[1] == 0xff &&
+        metadata->Data[2] == 3 && metadata->Data[3] == 0;
+    const auto rows = editorFormat ? RawIff::ReadSTRValues(metadata->Data) : std::vector<std::string>{};
+    int house = 0;
+    if (rows.size() == 3) {
+        const auto end = rows[2].data() + rows[2].size();
+        const auto parsed = std::from_chars(rows[2].data(), end, house);
+        if (parsed.ec != std::errc() || parsed.ptr != end) house = 0;
+    }
+    const bool canPlace = model.CanImportEditorLot(house, residential);
+    const std::array<std::string, 2> details = rows.size() == 3 ?
+        std::array<std::string, 2>{rows[0], rows[1]} : std::array<std::string, 2>{};
+    _ImportPreviewHouse = canPlace ? house : -1;
+    auto description = InterfaceLabel(details[0]);
+    if (!details[1].empty()) {
+        if (!description.empty()) description += "\n\n";
+        description += InterfaceLabel(details[1]);
+    }
+    if (!canPlace) {
+        if (!description.empty()) description += "\n\n";
+        description += InterfaceLabel(InterfaceText(
+            "The lot in this archive is unavailable on this map.",
+            "O lote deste arquivo não está disponível neste mapa."));
+    }
+    std::vector<std::string> buttons;
+    if (canPlace) buttons.push_back(strings.Get(143, 6, "Yes"));
+    buttons.push_back(strings.Get(143, 7, "No"));
+    buttons.push_back(strings.Get(144, 4, "Delete"));
+    const int cancel = canPlace ? 1 : 0;
+    const auto apply = [this, path, archive, sourceLocal, showError, house, residential, details,
+            neighborhood = model.Current, userDir = model.UserDir](bool deleting) {
+        if (!sourceLocal()) {
+            showError("The staged archive changed. Open Import again.");
+            return;
+        }
+        auto& current = _FE->Model();
+        if (!deleting && (current.UserDir != userDir || current.Current != neighborhood ||
+                         !current.CanImportEditorLot(house, residential))) {
+            showError("The destination lot changed. Open Import again.");
+            return;
+        }
+        ImportArchiveClaim claim(path);
+        if (!claim.Take()) {
+            showError("Could not claim the staged lot.");
+            return;
+        }
+        if (!claim.Matches(*archive)) {
+            showError(claim.Restore() ? "The archive changed." :
+                "The archive changed and remains in its claim folder.");
+            RefreshLots();
+            return;
+        }
+        if (!deleting) {
+            std::string error;
+            const auto recoveryError = [&](const std::string& reason) {
+                _FE->Error = "Quit and reopen this neighborhood to recover the lot save. " + reason;
+                _FE->Log += _FE->Error + "\n";
+                _FE->_State = FrontEnd::State::Error;
+                _ImportQueue.clear();
+            };
+            try {
+                if (!current.ImportEditorLot(house, residential, details, *archive, error)) {
+                    const auto journal = userDir + "/.odh-rezone-journal";
+                    if (!MissingImportPath(journal) || FSO::Files::SafeFile::HasLeftover(journal)) {
+                        recoveryError(error + " The archive remains in its claim folder.");
+                        return;
+                    }
+                    showError(error + (claim.Restore() ? "" : " The archive remains in its claim folder."));
+                    RefreshLots();
+                    return;
+                }
+            } catch (const std::exception& failure) {
+                recoveryError(std::string(failure.what()) + " The archive remains in its claim folder.");
+                return;
+            }
+            if (!current.Switch(neighborhood, _FE->_Setup, error)) {
+                recoveryError(error + " The lot was saved and the archive remains in its claim folder.");
+                return;
+            }
+            _FE->Log += "imported editor lot " + std::to_string(house) + "\n";
+            Sound("ui_nhood_click");
+        }
+        const bool removed = claim.Discard();
+        RefreshLots();
+        if (removed) AdvanceImportQueue();
+        else showError("The archive claim still needs cleanup.");
+    };
+    Dialog.Show(EditorLotImportTitle(_Area, residential),
+        description.empty() ? WCF::BaseNameNoExt(path) : description, buttons,
+        [this, apply, cancel](int answer) {
+        _ImportPreviewHouse = -1;
+        if (answer == cancel) {
+            AdvanceImportQueue();
+            return;
+        }
+        if (answer == cancel + 1) {
+            auto& text = FrontStrings::Get();
+            Dialog.Show(text.Get(154, 17, "Delete this archive?"),
+                InterfaceText("Remove this lot from the import folder?",
+                              "Remover este lote da pasta de importação?"),
+                {text.Get(152, 2, "Yes"), text.Get(152, 3, "No")},
+                [this, apply](int confirm) {
+                    if (confirm == 0) apply(true);
+                    else AdvanceImportQueue();
+                }, 1);
+            return;
+        }
+        apply(false);
+    }, cancel);
+    const auto* picture = RawIff::Find(chunks, "BMP_", 512);
+    if (!picture) picture = RawIff::Find(chunks, "BMP_", 513);
+    if (picture) {
+        try {
+            Dialog.SetIllustration(odh::read_bmp(odh::View(picture->Data.data(), picture->Data.size()),
+                {}, odh::BmpExtentPolicy::iff_container));
+        } catch (const odh::FormatError&) {
+            // A missing or unsupported preview does not change the lot data.
+        }
+    }
+}
+
 void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
     auto& model = _FE->Model();
     auto& strings = FrontStrings::Get();
@@ -920,7 +1139,7 @@ void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
         auto& text = FrontStrings::Get();
         _FE->Log += "family import: " + message + "\n";
         Dialog.Show(text.Get(154, 19, "Family import failed"), message,
-            {text.Get(152, 0, "OK")}, nullptr);
+            {text.Get(152, 0, "OK")}, [this](int) { AdvanceImportQueue(); });
     };
     auto incoming = std::make_shared<QueuedFamilyImport>();
     const auto area = _Area;
@@ -950,6 +1169,7 @@ void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
         _FE->Log += "family import needs recovery: " + message + "\n";
         _FE->Error = "Quit and reopen this neighborhood to recover the family save. " + message;
         _FE->_State = FrontEnd::State::Error;
+        _ImportQueue.clear();
     };
     const auto name = incoming->Family.Name.empty() ? WCF::BaseNameNoExt(path) : incoming->Family.Name;
     const auto intro = FormatImportText(InterfaceLabel(strings.Get(143, 0, "Import the $family household?")),
@@ -968,19 +1188,25 @@ void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
         [this, path, incoming, sourceLocal, showError, recoveryError, house, occupant, neighborhood = model.Current,
             userDir = model.UserDir](int answer) {
         _ImportPreviewHouse = -1;
-        if (answer == 1) return;
+        if (answer == 1) {
+            AdvanceImportQueue();
+            return;
+        }
         auto& text = FrontStrings::Get();
         if (answer == 2) {
             Dialog.Show(text.Get(154, 17, "Delete this archive?"),
                 text.Get(154, 18, "Remove the selected family file from the import folder?"),
                 {text.Get(152, 2, "Yes"), text.Get(152, 3, "No")},
                 [this, path, incoming, sourceLocal, showError](int confirm) {
-                    if (confirm != 0) return;
+                    if (confirm != 0) {
+                        AdvanceImportQueue();
+                        return;
+                    }
                     if (!sourceLocal()) {
                         showError("The staged archive changed. Open Import Family again.");
                         return;
                     }
-                    FamilyImportClaim claim(path);
+                    ImportArchiveClaim claim(path);
                     if (!claim.Take()) {
                         showError("Could not claim the staged family archive for deletion.");
                         return;
@@ -992,7 +1218,8 @@ void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
                         showError("Could not finish removing the staged archive.");
                     }
                     RefreshLots();
-                });
+                    if (!Dialog.Open) AdvanceImportQueue();
+                }, 1);
             return;
         }
 
@@ -1004,7 +1231,7 @@ void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
             return;
         }
 
-        FamilyImportClaim claim(path);
+        ImportArchiveClaim claim(path);
         if (!claim.Take()) {
             showError("Could not claim the archive for import. Check for an interrupted import.");
             return;
@@ -1043,9 +1270,10 @@ void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
             recoveryError(reloadError.empty() ? "The family was saved, but reloading it failed." : reloadError);
             return;
         }
-        if (!removed)
-            showError("The family was saved. The import claim still needs cleanup.");
+        if (_Area == Area::MagicTown && house > 0) _MagicFamilyPlaced = true;
         RefreshLots();
+        if (removed) AdvanceImportQueue();
+        else showError("The family was saved. The import claim still needs cleanup.");
     }, 1);
 }
 #endif
@@ -1229,6 +1457,21 @@ void NeighbourhoodScreen::Activate(int idx) {
     if (_Mode == Mode::Rezone) { TryRezone(lot.House); return; }
     if (_Mode == Mode::Evict) { TryEvict(lot.House); return; }
     if (_Mode == Mode::MoveIn && _MovingFamily >= 0) { TryMoveIn(_MovingFamily, lot.House); return; }
+#ifndef __3DS__
+    if (_FE->IsDesktop() && _Area == Area::MagicTown && !lot.Community && lot.Family < 0) {
+        auto& strings = FrontStrings::Get();
+        Dialog.Show(strings.Get(133, 0, "No one lives here!"),
+                    strings.Get(133, 1, "You must pick a family and move them in first."),
+                    {strings.Get(152, 0, "OK")}, nullptr);
+        Canvas strip;
+        if (ResGraphics::Get().Load("NghUI/MoveIn.bmp", strip) && strip.Width >= 4 && strip.Width % 4 == 0) {
+            Canvas icon;
+            Crop(strip, icon, 0, 0, strip.Width / 4, strip.Height);
+            Dialog.SetIllustration(original::Bitmap(icon));
+        }
+        return;
+    }
+#endif
     if (_FE->IsDesktop() || lot.Family >= 0 || lot.Community) { EnterLot(lot.House); return; }
     // an empty house: pick or create a family to move in (STR#134 #1 "Pick or create a family and move them in to play.")
     OpenPicker(lot.House);
@@ -1322,7 +1565,7 @@ void NeighbourhoodScreen::OnButton(const std::string& id) {
     Sound("ui_click");
     if (id == "credits") { _FE->ShowSubScreen(MakeCreditsScreen()); return; }
     if (id == "movein") { SetToolMode(Mode::Normal); OpenPicker(-1); return; }
-    if (id == "import" && (_Area == Area::Neighbourhood || (_Area == Area::MagicTown && _FE->IsDesktop()))) {
+    if (id == "import" && (_Area == Area::Neighbourhood || _FE->IsDesktop())) {
         SetToolMode(Mode::Normal); OpenImport(); return;
     }
     if (id == "downtown") { Enter(Area::Downtown); return; }
@@ -1717,7 +1960,7 @@ bool NeighbourhoodScreen::ButtonPos(const std::string& id, int& x, int& y) {
     if(_FE->IsDesktop()&&!Dialog.Open&&!Picker.Open){
         using namespace odh_host;odh::UiBitmapRect box{};
         if(_PickDone)return false;
-        if(id=="credits")box=logo_button;else if(id=="movein")box=family_button;else if(id=="bulldoze")box=manage_button;else if(id=="rezone")box=rezone_button;else if(id=="import")box=import_button;
+        if(id=="credits")box=logo_button;else if(id=="movein")box=family_button;else if(id=="bulldoze")box=manage_button;else if(id=="rezone")box=rezone_button;else if(id=="import")box=_Area==Area::Neighbourhood?import_button:odh::UiBitmapRect{425,0,50,52};
         else if(id=="prev")box=previous_neighborhood;else if(id=="next")box=next_neighborhood;else if(id=="exit"||id=="return")box=exit_button;
         else if(id=="downtown")box=region_button(0);else if(id=="vacation")box=region_button(1);else if(id=="studiotown")box=region_button(2);else if(id=="magictown")box=region_button(3);
         if(box.width){x=_DesktopMapX+box.x+box.width/2;y=_DesktopMapY+box.y+box.height/2;return true;}

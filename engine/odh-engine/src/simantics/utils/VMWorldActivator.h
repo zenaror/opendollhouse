@@ -43,6 +43,11 @@ public:
                            const std::string& savedPath = {}, bool stockPublicEditor = false);
     static bool IsStockPublicEditorSource(int houseNumber, const std::vector<uint8_t>& bytes);
 
+    /// Restore the original controller bootstrap after an exact native home
+    /// checkpoint has been published, before callbacks or ordinary ticks.
+    static void RestoreTS1ResidentialControllers(FSO::SimAntics::VM& vm,
+                                                  FSO::Files::Formats::IFF::IffFile& house);
+
     /// DVD post-load pass over the live manager chain. Call after the complete
     /// saved execution graph is restored, before ordinary simulation dispatch.
     static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit = false,

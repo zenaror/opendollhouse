@@ -42,6 +42,7 @@
 #include "app/ui/GameText.h"
 #include "app/buy/UICatalog.h"
 #include "app/buy/UIObjectHolder.h"
+#include "app/build/UIBuildMode.h"
 #include "app/live/UIHeadlineRenderer.h"
 #include "audio/GameAudio.h"
 #include <algorithm>
@@ -91,10 +92,11 @@ static bool SavePendingTutorialCompletion(LotSession& session, std::string& erro
 // All save consumers share the same failure boundary: storage exceptions must
 // not escape into the application or discard the live lot.
 static bool SaveLotAndNeighbourhood(LotSession& session, front::FrontEnd& front,
-                                    std::string& error, std::string& log, front::LotSaveIntent intent) {
+                                    std::string& error, std::string& log, front::LotSaveIntent intent,
+                                    bool exportHtml = false) {
     try {
         return SaveAndDismissTutorialGuide([&] {
-            return front::SaveLot(session, error, log, intent, &front.Model());
+            return front::SaveLot(session, error, log, intent, &front.Model(), exportHtml);
         });
     } catch (const std::exception& e) {
         error = e.what();
@@ -145,6 +147,10 @@ void App::UnloadLot() {
     }
 #endif
     _PendingLotDetails.reset();
+    if (_Lot && _Cfg.Desktop) {
+        _DesktopTerrainAction = _Lot->Build->DesktopTerrainAction();
+        _DesktopTerrainCategory = _Lot->Build->CurrentTool == UIBuildMode::Tool::Terrain;
+    }
     _Lot.reset();
     _Session.reset();
     front::FrontLotUnloaded();
@@ -405,7 +411,6 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
                 // Keep the selected map's score until travel takes over, as on
                 // a trip started from an already-playing home lot.
                 if (house > 0 && _Lot) _AudioLotMode = int(_Lot->CurrentMode);
-                if (map == 7 && VMTS1Travel::IsMagicTownVisitLot(house)) front::FrontMusic("Fade");
                 // Both pinned Simitone HouseSelected handlers return the signed lot, including -1.
                 _Session->RespondDialog(house > 0 ? 1 : 0, std::to_string(house));
             });
@@ -815,7 +820,8 @@ void App::FinishTutorialReset(bool save) {
 
     BeginSaveOverlay();
     std::string error;
-    if (!_Front->Model().ResetTutorial(error)) {
+    const auto restoredResident = _Session->HouseNumber == 7 ? _Session->DeferredTutorialResident() : 0;
+    if (!_Front->Model().ResetTutorial(error, !save, restoredResident)) {
         EndSaveOverlay();
         Log += "tutorial reset failed: " + error + "\n";
         auto& strings = front::FrontStrings::Get();
@@ -861,7 +867,8 @@ bool App::SaveOpenLot(bool leaving) {
         } else
 #endif
         {
-            saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log, front::LotSaveIntent::Player);
+            saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log, front::LotSaveIntent::Player,
+                _Cfg.Desktop && !_Front->Settings().HandheldGraphics && _Front->Settings().ExportHTML);
         }
     } catch (const std::exception& ex) {
         error = ex.what();
@@ -978,13 +985,26 @@ bool App::LotFlow(const AppInput& in) {
         case front::GameOptions::Action::Neighbourhood:
             if (visitLeaveText) {
                 const auto& text = GameText::Get();
-                // Magic Town gives distinct return instructions for the balloon and the hole.
-                const int body = visitLeaveText == 147 && _Session->VM()->GetGlobalValue(34) != 1 ? 2 : 0;
+                const bool magicTown = visitLeaveText == 147;
+                // Use the same return route for Magic Town's instructions and illustration.
+                const bool returnThroughHole = magicTown && _Session->VM()->GetGlobalValue(34) != 1;
+                const int body = returnThroughHole ? 2 : 0;
+                const char* illustration = "";
+                if (_Cfg.Desktop) {
+                    switch (visitLeaveText) {
+                        case 143: illustration = "Downtown/dtphone.bmp"; break;
+                        case 145: illustration = "Nbhd/NeighborhoodPhone.bmp"; break;
+                        case 146: illustration = "Studiotown/stphone.bmp"; break;
+                        case 147:
+                            illustration = returnThroughHole ? "Magicland/mtclownhole.bmp" : "Magicland/mtphone.bmp";
+                            break;
+                    }
+                }
                 _LotDialog->Show(text.Live(visitLeaveText, 1, "Leaving?"),
                     text.Live(visitLeaveText, body,
                         "Leaving now discards changes from this visit. Use a public phone to go home and keep them."),
                     { T.Get(152, 0, "OK"), T.Get(152, 1, "Cancel") },
-                    [this](int result) { if (result == 0) _PendingLeave = 2; });
+                    [this](int result) { if (result == 0) _PendingLeave = 2; }, -1, illustration);
                 return true;
             }
             if (uneditedEditorLot) {

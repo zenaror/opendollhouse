@@ -22,6 +22,7 @@ public:
     bool Block = false;
     VMEntity* Caller = nullptr;
     VMEntity* Icon = nullptr;
+    uint32_t IconNeighborGUID = 0;
     FSO::SimAntics::Primitives::VMDialogOperand Operand;
     std::string Message;
     std::string IconName;

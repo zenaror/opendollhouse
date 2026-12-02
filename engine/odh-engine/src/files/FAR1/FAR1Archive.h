@@ -25,6 +25,7 @@ private:
 
     uint32_t m_ManifestOffset = 0;
     uint32_t m_NumFiles = 0;
+    uint32_t m_LayoutSignature = 0;
     std::vector<FarEntry> m_Entries;
 
     std::vector<uint8_t> ReadBytesAt(int64_t offset, int32_t length);
@@ -34,6 +35,9 @@ public:
     /// The offset into the archive of the manifest.
     /// </summary>
     uint32_t ManifestOffset() const { return m_ManifestOffset; }
+
+    // Fingerprint of the header and manifest already read during opening.
+    uint32_t LayoutSignature() const { return m_LayoutSignature; }
 
     /// <summary>
     /// The number of files/entries in the archive.

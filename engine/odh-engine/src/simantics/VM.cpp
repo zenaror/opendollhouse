@@ -16,10 +16,13 @@
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/utils/VMTS1ObjectGroups.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMSubRoutineOperand.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMTS1Travel.h"
+#include "simantics/engine/VMTS1Neighbourhood.h"
+#include "world/components/ObjectComponent.h"
 #include "simantics/engine/translator/VMTranslator.h"
 #include "simantics/model/TSOPlatform/VMTSOLotState.h"
 #include "simantics/primitives/VMSleep.h"
@@ -701,7 +704,8 @@ void VM::DrainTS1Removals() {
         auto* entity=GetObjectById(request.ID);
         if (entity!=request.Identity || !entity || entity->Dead) continue;
         TS1RemovingNow=entity;
-        entity->Delete(true,Context);
+        const bool detached = FSO::SimAntics::Utils::DetachTS1DynamicMultitile(*entity, Context);
+        entity->Delete(!detached,Context);
         TS1RemovingNow=nullptr;
     }
     draining.Complete=true;
@@ -740,6 +744,18 @@ bool VM::RunTS1TutorialTree(VMEntity* controller, const char* name) {
     return thread.RunTS1SynchronousCall(std::move(frame));
 }
 
+const VMEntity* VM::TS1TutorialHelpTarget() const {
+    const auto* controller = TS1TutorialController;
+    if (!controller || controller->Dead || !controller->TreeByName) return nullptr;
+    const auto tree = controller->TreeByName->find("show situation info");
+    return tree != controller->TreeByName->end() && tree->second.bhav ? controller : nullptr;
+}
+
+bool VM::ShowTS1TutorialSituation() {
+    // DVD 00444cb3 forwards the help button to the registered controller.
+    return RunTS1TutorialTree(TS1TutorialController, "show situation info");
+}
+
 void VM::PollTS1Tutorial(const std::function<bool(int16_t, int16_t)>& isSatisfied) {
     auto* controller = TS1TutorialController;
     if (!controller) return;
@@ -764,9 +780,33 @@ int16_t VM::CancelTS1Tutorial() {
     return id;
 }
 
+void VM::SetTS1BuildBuyLock(const VMEntity* owner, bool locked) {
+    if (!owner || owner->Dead || owner->GhostImage || GetObjectById(owner->ObjectID) != owner) return;
+    const bool wasEnabled = TS1CanBuildBuy();
+    if (locked) {
+        TS1BuildBuyLocks.push_back(owner->ObjectID);
+    } else {
+        const auto lock = std::find(TS1BuildBuyLocks.begin(), TS1BuildBuyLocks.end(), owner->ObjectID);
+        if (lock != TS1BuildBuyLocks.end()) TS1BuildBuyLocks.erase(lock);
+    }
+    if (TS1CanBuildBuy() != wasEnabled)
+        Engine::Utils::VMTS1Travel::Signal(this, Engine::Utils::VMTS1Travel::EventBuildBuyChange, TS1CanBuildBuy());
+}
+
 void VM::RemoveEntity(VMEntity* entity) {
     UnregisterTS1Tutorial(entity);
+    if (TS1 && HasTS1SelectionObjects() && entity &&
+        GetObjectById(entity->ObjectID) == entity &&
+        GetGlobalValue(Engine::Utils::VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON) == entity->ObjectID) {
+        SetGlobalValue(Engine::Utils::VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON, 0);
+    }
     const auto registered = entity ? ObjectsById.find(entity->ObjectID) : ObjectsById.end();
+    if (!TS1BuildBuyLocks.empty() && registered != ObjectsById.end() && registered->second == entity) {
+        const auto newEnd = std::remove(TS1BuildBuyLocks.begin(), TS1BuildBuyLocks.end(), entity->ObjectID);
+        TS1BuildBuyLocks.erase(newEnd, TS1BuildBuyLocks.end());
+        if (TS1CanBuildBuy())
+            Engine::Utils::VMTS1Travel::Signal(this, Engine::Utils::VMTS1Travel::EventBuildBuyChange, 1);
+    }
     if (TS1 && entity && !entity->GhostImage && entity->Object && entity->Object->OBJ &&
         registered != ObjectsById.end() && registered->second == entity) {
         const VMTS1ObjectIdentity identity{entity->ObjectID, entity->Object->OBJ->GUID};
@@ -850,8 +890,110 @@ int16_t VM::GetGlobalValue(uint16_t var) {
 
 bool VM::SetGlobalValue(uint16_t var, int16_t value) {
     if (var >= GlobalState.size()) throw std::runtime_error("Global Access out of bounds!"); // FIX(sims): see Get
+    const bool selectionChanged = var == Engine::Utils::VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON &&
+        GlobalState[var] != value;
     GlobalState[var] = value;
+    if (selectionChanged) RefreshTS1SelectionAttachment();
     return true;
+}
+
+void VM::CreateTS1SelectionObjects() {
+    if (!TS1 || !TS1ObjectManagerOrderKnown || Utils::VMLotDemolitionScope::Active(this)) return;
+    using FSO::LotView::Model::Direction;
+    using FSO::LotView::Model::LotTilePos;
+    using FSO::LotView::Components::ObjectComponent;
+    const auto create = [&](uint32_t guid) -> VMEntity* {
+        auto* group = Context->CreateObjectInstance(guid, LotTilePos::OUT_OF_WORLD, Direction::NORTH, false);
+        if (!group) return nullptr;
+        auto* child = group->BaseObject();
+        if (!child || child->Dead) return nullptr;
+        child->SetFlag(VMEntityFlags::ShowDynObjNameInTooltip, true);
+        if (auto* object = dynamic_cast<ObjectComponent*>(child->WorldUI.get())) object->DrawnByLotOverlay = true;
+        return child;
+    };
+    // These are separately owned instances, even if the lot already
+    // contains a saved object with the same resource GUID.
+    if (!TS1SelectionCrystal || TS1SelectionCrystal->Dead) TS1SelectionCrystal = create(0x2f726fff);
+    if (!TS1DateCrystal || TS1DateCrystal->Dead) TS1DateCrystal = create(0x0baa71c5);
+    RefreshTS1SelectionAttachment();
+}
+
+bool VM::HasTS1SelectionObjects() const {
+    return (TS1SelectionCrystal && !TS1SelectionCrystal->Dead) ||
+           (TS1DateCrystal && !TS1DateCrystal->Dead);
+}
+
+void VM::RemoveTS1SelectionObjects() {
+    // A custom interaction can refer to the manager-owned instances.
+    // Reject before deletion can clear a queue or leave a dead stack target.
+    const auto isOwned = [&](const VMEntity* object) {
+        return object && !object->Dead &&
+            (object == TS1SelectionCrystal || object == TS1DateCrystal);
+    };
+    const auto checkReference = [&](const VMEntity* object) {
+        if (isOwned(object))
+            throw std::runtime_error("Cannot save an active reference to a selection decoration");
+    };
+    for (const auto& request : TS1PendingRemovals) checkReference(request.Identity);
+    for (const auto* entity : Entities) {
+        if (!entity || entity->Dead || isOwned(entity) || !entity->Thread) continue;
+        const auto& thread = *entity->Thread;
+        checkReference(thread.TS1FlaggedUseTarget);
+        for (const auto* interaction : {&thread.TS1LastInteraction, &thread.TS1RetainedCurrentInteraction}) {
+            checkReference(GetObjectById(interaction->TargetID));
+            checkReference(GetObjectById(interaction->Icon));
+        }
+        for (const auto& use : thread.TS1ObjectUses) checkReference(use.Target);
+        for (const auto& action : thread.Queue) {
+            if (!action) continue;
+            checkReference(action->Callee);
+            checkReference(action->IconOwner());
+        }
+        for (const auto& frame : thread.Stack) {
+            if (!frame) continue;
+            checkReference(frame->Caller);
+            checkReference(frame->Callee);
+            checkReference(frame->StackObject);
+            if (frame->IsRoutingFrame()) {
+                const auto& route = static_cast<const Engine::VMRoutingFrame&>(*frame);
+                for (const auto* owned : {TS1SelectionCrystal, TS1DateCrystal}) {
+                    if (isOwned(owned) && route.ReferencesTS1Object(*owned)) checkReference(owned);
+                }
+            }
+        }
+    }
+    for (auto** owned : {&TS1SelectionCrystal, &TS1DateCrystal}) {
+        auto* object = *owned;
+        if (object && !object->Dead && GetObjectById(object->ObjectID) == object) object->Delete(false, Context);
+        *owned = nullptr;
+    }
+}
+
+void VM::DetachTS1SelectionFrom(const VMEntity& owner) {
+    auto* object = TS1SelectionCrystal;
+    if (object && !object->Dead && object->Container == &owner && GetObjectById(object->ObjectID) == object)
+        object->UnplaceTS1(Context, false);
+}
+
+void VM::RefreshTS1SelectionAttachment(const VMAvatar* moved) {
+    auto* object = TS1SelectionCrystal;
+    if (!object || object->Dead || GetObjectById(object->ObjectID) != object) return;
+    const auto selected = GetGlobalValue(Engine::Utils::VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON);
+    if (moved && moved->ObjectID != selected && object->Container != moved) return;
+    auto* owner = dynamic_cast<VMAvatar*>(GetObjectById(selected));
+    constexpr int headSlot = 1;
+    constexpr int headSourceSlot = headSlot + 1;
+    if (owner && !owner->Dead && !owner->GhostImage && Context->TS1CaptureRawLink(owner).Valid) {
+        const auto* metadata = Context->TS1SourceSlotMetadata(owner, headSourceSlot);
+        auto* physical = owner->GetSlot(headSlot);
+        auto* source = Context->TS1SourceSlot(owner, headSourceSlot);
+        if (metadata && (metadata->Flags & 2) && (!physical || physical == object) && (!source || source == object)) {
+            if (object->Container != owner || object->ContainerSlot != headSlot)
+                owner->PlaceInSlot(object, headSlot, true, Context);
+            return;
+        }
+    }
+    if (object->Container) object->UnplaceTS1(Context, false);
 }
 
 VMRoutine* VM::Assemble(BHAV* bhav) {
@@ -902,6 +1044,7 @@ std::unique_ptr<VMSandboxRestoreState> VM::Sandbox() {
     state->TS1ObjectManagerOrderKnown = TS1ObjectManagerOrderKnown;
     state->TS1ObjectManagerOrder = std::move(TS1ObjectManagerOrder);
     state->TS1RemovedObjectIdentities = std::move(TS1RemovedObjectIdentities);
+    state->TS1BuildBuyLocks = std::move(TS1BuildBuyLocks);
     state->TS1HierarchyNodes = std::move(Context->TS1HierarchyNodes);
     state->TS1TileHeads = std::move(Context->SpatialTileHeads);
     state->TS1HierarchyPublication = Context->TS1HierarchyPublication;
@@ -918,6 +1061,7 @@ std::unique_ptr<VMSandboxRestoreState> VM::Sandbox() {
     TS1ObjectManagerOrder.clear();
     TS1ObjectManagerOrderKnown = TS1;
     TS1RemovedObjectIdentities.clear();
+    TS1BuildBuyLocks.clear();
 
     return state;
 }
@@ -932,6 +1076,7 @@ void VM::SandboxRestore(std::unique_ptr<VMSandboxRestoreState> state) {
     TS1ObjectManagerOrder = std::move(state->TS1ObjectManagerOrder);
     TS1ObjectManagerOrderKnown = state->TS1ObjectManagerOrderKnown;
     TS1RemovedObjectIdentities = std::move(state->TS1RemovedObjectIdentities);
+    TS1BuildBuyLocks = std::move(state->TS1BuildBuyLocks);
     Context->TS1HierarchyNodes=std::move(state->TS1HierarchyNodes);
     Context->SpatialTileHeads=std::move(state->TS1TileHeads);
     Context->TS1HierarchyPublication=state->TS1HierarchyPublication;

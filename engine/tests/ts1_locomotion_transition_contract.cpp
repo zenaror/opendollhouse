@@ -159,5 +159,26 @@ void ShortStepAndStop(){
             "source stop outcome must publish pending/ready/failure without consuming ownership or cursor/deadline");
     }
 }
+void ClassicDryRouteStop() {
+    Fixture fixture;
+    auto& actor = *fixture.Actor;
+    actor.TS1AnimationController.OriginalLifecycle = false;
+    const auto token = actor.StartTS1MotionRequest(fixture.Frame.get(), TS1MotionKind::Route,
+        {{24,24},{100,24},{108,24}});
+    auto& motion = actor.TS1ModelMotion;
+    auto* foreground = actor.SelectTS1MotionAnimation(20, true);
+    foreground->TS1ScriptInterruptible = 0;
+    motion.ForegroundInterruptible = 0;
+    Check(token != 0 && !actor.StopTS1MotionRequest(token), "a live dry route must defer its requested stop until model update");
+    Check(!actor.TryTS1StopMotion() && motion.Status == 1, "a closed classic gait window must keep walking");
+    motion.ForegroundInterruptible = 1;
+    actor.SetPersonData(VMPersonDataVariable::IsSwimming, 1);
+    Check(!actor.TryTS1StopMotion() && motion.Status == 1, "a legacy swimming request must retain its prior transition");
+    actor.SetPersonData(VMPersonDataVariable::IsSwimming, 0);
+    Check(actor.TryTS1StopMotion() && motion.Status == 3 && motion.Outcome == 3 &&
+          motion.Token == token && actor.CurrentAnimationState() == foreground,
+          "classic dry route must stop using its authored model event and retain the owner until poll");
 }
-int main(){try{VM::UseWorld(false);Admission();PreviousPhaseAndResources();PersistentHistory();ShortStepAndStop();std::cout<<"PASS source locomotion transitions: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+
+}
+int main(){try{VM::UseWorld(false);Admission();PreviousPhaseAndResources();PersistentHistory();ShortStepAndStop();ClassicDryRouteStop();std::cout<<"PASS source locomotion transitions: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

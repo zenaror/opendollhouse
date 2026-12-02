@@ -23,6 +23,7 @@ NOTICE_FILES = (
     'engine/odh-engine/LICENSES/BSD-2-Clause-xxHashSharp.txt',
     'engine/odh-engine/LICENSES/OFL-1.1-Inter.txt',
     'engine/odh-engine/src/third_party/minimp3/LICENSE',
+    'engine/odh-engine/LICENSES/MIT-stb-image-write.txt',
 )
 
 

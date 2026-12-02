@@ -62,6 +62,7 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     set(Id::auto_center,st.AutoCentering);set(Id::edge_scrolling,st.EdgeScrolling);
     if (live_free_will) set(Id::free_will,*live_free_will);
     set(Id::quick_tips,st.QuickTips);set(Id::auto_snapshot,st.AutoSnapshot);set(Id::live_pip,st.LivePIP);
+    set(Id::export_html,st.ExportHTML);
     if(host_focus_events)set(Id::background_simulation,st.BackgroundSimulation);
     for(const auto id:{Id::sound_effects,Id::music,Id::voices})out.capabilities[index(id)]=audio;
     out.capabilities[index(Id::free_will)]=live_free_will.has_value();
@@ -72,13 +73,12 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     out.capabilities[index(Id::auto_center)]=graphics_world!=nullptr;
     out.capabilities[index(Id::quick_tips)]=graphics_world!=nullptr;
     out.capabilities[index(Id::background_simulation)]=host_focus_events;
+    out.capabilities[index(Id::export_html)]=!st.HandheldGraphics;
     out.capabilities[index(Id::character_detail)]=graphics_world && graphics_world->State.OriginalRoofLighting;
     const auto* blueprint=graphics_world?graphics_world->GetBlueprint():nullptr;
     out.capabilities[index(Id::terrain_detail)]=!st.HandheldGraphics && blueprint &&
         blueprint->TerrainFactor>0 && blueprint->Width<=64 && blueprint->Terrain &&
         blueprint->Terrain->HasOriginalDetailSource(blueprint->Width);
-    // No invented AA or ExportHTML service. Background is exposed only by a
-    // host that actually supplies focus transitions.
     // Other stored preferences remain visible but unavailable until their actual
     // native consumer is recovered; this does not classify them as C1 or accepted.
     return out;
@@ -107,7 +107,8 @@ bool ApplyDesktopOption(front::FrontSettings& st,const odh_host::OriginalSetting
     }
     bool* toggle=event.id==Id::lighting?&st.Lighting:event.id==Id::interface_effects?&st.InterfaceEffects:
         event.id==Id::auto_center?&st.AutoCentering:event.id==Id::quick_tips?&st.QuickTips:
-        event.id==Id::background_simulation?&st.BackgroundSimulation:nullptr;
+        event.id==Id::background_simulation?&st.BackgroundSimulation:
+        event.id==Id::export_html?&st.ExportHTML:nullptr;
     if(toggle){if(event.value<0||event.value>1)return false;*toggle=event.value!=0;return true;}
     if(event.value<0 || event.value>10)return false;
     int* value=event.id==Id::sound_effects?&st.SoundVolume:event.id==Id::music?&st.MusicVolume:
@@ -185,7 +186,11 @@ void DesktopOptionsPanel::Reset(){
 void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
     InstallTextBackendIfNeeded();p_->resources();if(!p_->actions)return;
     if(p_->clear_help){lot.ClearDesktopSettingsHelp();p_->clear_help=false;}
-    if(!lot.S || !lot.S->Dialogs.empty() || lot.Pie.IsOpen)p_->pointer.reset();
+    // A visible tutorial hint leaves the options controls available.
+    if(!lot.S || lot.HasModalSimDialog() || lot.Pie.IsOpen){
+        p_->pointer.reset();
+        p_->help_press.reset();
+    }
     auto fe=front::GameOptions::Get().FE;
     DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
     p_->update(lot.Time,fe && fe->Settings().InterfaceEffects);
@@ -267,6 +272,7 @@ void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
     const auto layout=p_->settings->layout(lot.Top->Width,lot.Top->Height,*p_->page,
         snapshot.state.values[index(Id::free_will)].has_value());
     const auto captionAt=[&]()->std::optional<unsigned>{
+        if(p_->settings->hit(layout,in.TouchX,in.TouchY,snapshot.state,snapshot.capabilities))return {};
         for(const auto& label:layout.labels)if(Rect(label.rect.x,label.rect.y,label.rect.width,label.rect.height).Contains(in.TouchX,in.TouchY))
             for(unsigned i=0;i<sizeof(captions)/sizeof(*captions);++i)if(captions[i]==label.string_index)return i;
         return {};

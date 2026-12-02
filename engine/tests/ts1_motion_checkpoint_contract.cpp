@@ -22,6 +22,7 @@
 // Isolated fixture owner lookup; keep this seam out of the product API.
 #define private public
 #include "simantics/VM.h"
+#include "simantics/engine/VMRoutingFrame.h"
 #include "content/ContentManager.h"
 #undef private
 #include "../odh-engine/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
@@ -177,6 +178,143 @@ void OwnershipContracts(){
  auto liveThread=f.Actor->Thread.get();f.Actor->TS1ModelMotion.NextToken=77;f.Context.Clock->Ticks=232560;f.Context.RandomSeed=123;
  OBJM classic;Reject([&]{codec.publish(records,classic);},"publish admitted malformed model ownership");
  Check(f.Actor->Thread.get()==liveThread&&f.Actor->Thread->Stack.empty()&&f.Actor->TS1ModelMotion.NextToken==77&&f.Context.Clock->Ticks==232560&&f.Context.RandomSeed==123,"failed motion preflight published partial live state");
+}
+void ResidentialLeafContracts() {
+    using RouteState = VMRoutingFrameState;
+    enum class Case { Turn, Walk, MismatchedState, Passage };
+    for (const auto scenario : {Case::Turn, Case::Walk, Case::MismatchedState, Case::Passage}) {
+        OwnershipFixture fixture;
+        fixture.Machine.TS1 = true;
+        fixture.Routine.Instructions[0].Opcode = 45;
+        auto owner = fixture.Frame();
+        auto route = std::static_pointer_cast<VMRoutingFrame>(fixture.Frame(true));
+        owner->TS1MotionToken = 0;
+        owner->PrimitiveState = 0;
+        route->State = scenario == Case::Turn ? RouteState::BEGIN_TURN : RouteState::WALKING;
+        route->TS1OriginalGraphRouting = true;
+        route->TS1SharedModelRouting = true;
+        route->TS1MoveAsideWaiting = scenario == Case::Passage;
+        Record record;
+        record.entity = fixture.Actor.get();
+        record.position = {123, 234, 1};
+        record.preparedThread = std::make_unique<VMThread>(&fixture.Context, fixture.Actor.get(), 16);
+        auto& thread = *record.preparedThread;
+        owner->Thread = &thread;
+        route->Thread = &thread;
+        thread.Stack = {owner, route};
+        auto pending = std::make_shared<VMQueuedAction>();
+        pending->UID = 42;
+        thread.Queue.push_back(pending);
+        thread.TS1ObjectUses.push_back({fixture.Target.get(), 1, 0});
+        record.avatar = std::make_unique<AvatarRecord>();
+        auto& avatar = *record.avatar;
+        avatar.animationController.OriginalLocomotion = true;
+        FSO::Vitaboy::Animation clip;
+        avatar.animations.push_back(std::make_shared<Model::VMAnimationState>(&clip, false));
+        auto& motion = avatar.modelMotion;
+        motion.Kind = TS1MotionKind::Route;
+        motion.Status = 1;
+        motion.ModelState = scenario == Case::Turn ? 4 : 9;
+        motion.OwnerFrame = 1;
+        motion.NextToken = 100;
+
+        OBJMInstance classic;
+        classic.HasPersonData = true;
+        classic.X = 123;
+        classic.Y = 234;
+        classic.Level = 1;
+        classic.PersonData.RoutingFrameCount = 1;
+        classic.PersonData.ObjectUses.push_back({fixture.Target->ObjectID, 1, 0});
+        classic.Stack.emplace_back();
+        classic.Stack[0].TreeID = fixture.Routine.ID;
+        const int state = scenario == Case::Turn ? 1 : 3;
+        classic.Stack[0].PrimitiveState = scenario == Case::MismatchedState ? 2 : state;
+        OBJT types;
+        st::Writer typeBytes(st::Endian::Little);
+        typeBytes.WriteUInt32(fixture.Def.GUID);
+        for (int j = 0; j < 6; ++j) typeBytes.WriteUInt16(0);
+        typeBytes.WriteByte(0);
+        typeBytes.WriteByte(0);
+        const auto materialized = typeBytes.ToArray();
+        st::Reader typeInput(materialized);
+        types.Entries.emplace_back(typeInput, 2);
+        st::Writer bytes(st::Endian::Little);
+        Archive fields(bytes);
+        InteractionCheckpointCodec codec(fixture.Machine, fields, 25);
+        codec.prepareResidentialLeafRestart(record, classic, types, 0, {});
+
+        Check(thread.Queue.size() == 1 && thread.Queue.front() == pending &&
+              thread.TS1ObjectUses.size() == 1 && thread.TS1ObjectUses[0].StackDepth == 1,
+              "residential route projection lost a queued action or object use");
+        if (scenario == Case::Turn || scenario == Case::Walk) {
+            Check(thread.Stack.size() == 1 && thread.Stack.front() == owner &&
+                  owner->PrimitiveState == state && thread.TS1RouteDefaultsCount == 1,
+                  "residential route did not become a classic placeholder");
+            Check(motion.Kind == TS1MotionKind::None && motion.NextToken == 100 && avatar.animations.empty(),
+                  "residential route retained its owned model request");
+            VMPrimitiveExitCode result{};
+            Check(thread.TryResumeTS1Route(owner.get(), result) &&
+                  result == VMPrimitiveExitCode::CONTINUE_NEXT_TICK && owner->PrimitiveState == 0 &&
+                  thread.TS1RouteDefaultsCount == 0, "ordinary retry did not consume the placeholder");
+        } else {
+            Check(thread.Stack.size() == 2 && thread.Stack.back() == route &&
+                  motion.Kind == TS1MotionKind::Route && thread.TS1RouteDefaultsCount == 0,
+                  "residential save discarded a route with unbound or pending state");
+        }
+    }
+}
+
+void DetachedMotionContracts() {
+    OwnershipFixture f;
+    f.Machine.TS1 = true;
+    f.Context.Clock->Ticks = 232561;
+    AvatarRecord saved;
+    saved.routeTail = std::make_shared<VMRoutingFrame>();
+    auto& route = *saved.routeTail;
+    route.State = VMRoutingFrameState::WALKING;
+    route.WalkTo = std::make_shared<std::list<st::Point>>();
+    route.WalkTo->emplace_back(488, 568);
+    route.CurRoute = std::make_shared<VMFindLocationResult>();
+    route.CurRoute->Position = {488, 568, 1};
+    saved.modelMotion = Request();
+    auto& motion = saved.modelMotion;
+    motion.Kind = TS1MotionKind::Route;
+    motion.OwnerFrame = -1;
+    motion.OwnerCaller = motion.OwnerCallee = 0;
+    motion.OwnerCodeGUID = motion.OwnerRoutine = motion.OwnerPC = 0;
+    motion.Status = 1;
+    motion.ModelState = 9;
+    auto encode = [&](AvatarRecord& record, uint32_t version = 30) {
+        st::Writer bytes(st::Endian::Little);
+        Archive fields(bytes);
+        InteractionCheckpointCodec codec(f.Machine, fields, version);
+        codec.routeTail(record);
+        codec.modelMotion(record.modelMotion, true, bool(record.routeTail));
+        return bytes.ToArray();
+    };
+    const auto bytes = encode(saved);
+    st::Reader input(bytes);
+    Archive fields(input);
+    InteractionCheckpointCodec codec(f.Machine, fields, 30);
+    AvatarRecord restored;
+    codec.routeTail(restored);
+    codec.modelMotion(restored.modelMotion, true, bool(restored.routeTail));
+    Check(!input.has_more() && encode(restored) == bytes, "detached geometry lost on snapshot round trip");
+    auto frame = f.Frame(true);
+    frame->TS1MotionToken = motion.Token;
+    codec.validateModelMotion(motion, f.Actor.get(), {}, nullptr, saved.routeTail.get());
+    Reject([&] { codec.validateModelMotion(motion, f.Actor.get(), {frame}, nullptr, saved.routeTail.get()); },
+           "detached movement shared an interpreter token");
+    Reject([&] { encode(saved, 29); }, "old format admitted detached movement");
+    motion.ModelState = 2;
+    Reject([&] { encode(saved); }, "detached movement admitted a script pose");
+    motion.ModelState = 9;
+    route.WalkTo->front().X = 65536;
+    Reject([&] { encode(saved); }, "detached movement admitted an overflowing waypoint");
+    f.Actor->TS1RouteMotionTail = saved.routeTail;
+    f.Machine.Entities.push_back(f.Actor.get());
+    Check(VMTS1InteractionCheckpoint::SaveVersion(f.Machine) == 30, "snapshot omitted detached movement version");
+    f.Machine.Entities.clear();
 }
 void StopProfileContracts(){
  OwnershipFixture f;st::Writer bytes(st::Endian::Little);Archive fields(bytes);InteractionCheckpointCodec codec(f.Machine,fields,18);
@@ -400,4 +538,4 @@ void NumericPublishContracts(bool originalHierarchy){
 }
 
 }
-int main(){try{VM::UseWorld(false);VMContext context(nullptr);VM vm(&context,nullptr);CodecContracts(vm);OwnershipContracts();StopProfileContracts();FrameTokenContracts();ManagerOrderContracts();OriginalRoutePolicyContracts();RoomCountContracts();NumericBoundsContracts();NumericPublishContracts(true);NumericPublishContracts(false);std::cout<<"PASS native TS1 motion checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);VMContext context(nullptr);VM vm(&context,nullptr);CodecContracts(vm);OwnershipContracts();ResidentialLeafContracts();DetachedMotionContracts();StopProfileContracts();FrameTokenContracts();ManagerOrderContracts();OriginalRoutePolicyContracts();RoomCountContracts();NumericBoundsContracts();NumericPublishContracts(true);NumericPublishContracts(false);std::cout<<"PASS native TS1 motion checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

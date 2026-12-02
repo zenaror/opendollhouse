@@ -6,6 +6,7 @@
 // sims app — see UIUCP.h
 #include "app/ui/UIUCP.h"
 #include "app/LotScreen.h"
+#include "app/front/SimoleonFormat.h"
 #include "app/Font.h"
 #include "app/Theme.h"
 #include "app/ui/UIGraphics.h"
@@ -23,15 +24,7 @@
 namespace simapp {
 
 std::string UIUCP::Money(int v) {
-    char buf[32];
-    std::string digits = std::to_string(v < 0 ? -v : v), out;
-    int c = 0;
-    for (int i = (int)digits.size() - 1; i >= 0; i--) {
-        out.insert(out.begin(), digits[(size_t)i]);
-        if (++c % 3 == 0 && i > 0) out.insert(out.begin(), ',');
-    }
-    snprintf(buf, sizeof buf, "%s\xA7%s", v < 0 ? "-" : "", out.c_str());
-    return buf;
+    return front::FormatSimoleons(v, '\xA7');
 }
 
 std::string UIUCP::ClockText(LotScreen& L) {

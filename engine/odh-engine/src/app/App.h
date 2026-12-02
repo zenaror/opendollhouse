@@ -204,6 +204,8 @@ private:
     // live: the lot UI (live / buy / build / options modes) is LotScreen (src/app/LotScreen.h)
     std::unique_ptr<LotSession> _Session;
     std::unique_ptr<LotScreen> _Lot;
+    int _DesktopTerrainAction = -1;
+    bool _DesktopTerrainCategory = false;
     // sound (App::AudioFrame, src/audio/README.md)
     void AudioFrame(double dtMs);
     Mode _AudioMode = Mode::Boot;

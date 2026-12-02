@@ -73,7 +73,25 @@ VMPrimitiveExitCode VMChangeSuitOrAccessory::Execute(VMStackFrame* context, VMPr
             auto apr = FSO::Content::Content::Get()->AvatarAppearances->Get(suitFile);
             if ((operand->Flags & VMChangeSuitOrAccessoryFlags::Remove) == (int64_t)VMChangeSuitOrAccessoryFlags::Remove)
             {
-                avatar->BoundAppearances.erase(suitFile);
+                if (context->VM()->TS1) {
+                    // Classic saves can store a lower-case name without the
+                    // suffix that the authored suit table adds.
+                    const auto key = [](const std::string& name) {
+                        auto normalized = FSO::Content::ToLowerInvariant(name);
+                        if (normalized.size() > 4 &&
+                            normalized.compare(normalized.size() - 4, 4, ".apr") == 0)
+                            normalized.resize(normalized.size() - 4);
+                        return normalized;
+                    };
+                    const auto removed = key(suitFile);
+                    auto& appearances = avatar->BoundAppearances;
+                    for (auto it = appearances.begin(); it != appearances.end();) {
+                        if (key(*it) == removed) it = appearances.erase(it);
+                        else ++it;
+                    }
+                } else {
+                    avatar->BoundAppearances.erase(suitFile);
+                }
                 // STUB(3ds): SimAvatar::RemoveAccessory is a no-op (no Vitaboy renderer); kept for structure.
                 if (avatar->Avatar != nullptr) avatar->Avatar->RemoveAccessory(apr);
             }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Actual opcode44 with synthetic assets: model-owned admission, FIFO and terminal state.
 #include "simantics/primitives/VMAnimateSim.h"
+#include "simantics/primitives/VMChangeSuitOrAccessory.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/entities/VMAvatar.h"
@@ -66,6 +67,27 @@ struct Fixture {
         return Primitive.Execute(&Frame,&operand);
     }
 };
+void RemoveClassicAccessory() {
+    Fixture f;
+    auto table = new IFF::Chunks::STR();
+    table->ChunkID = 304;
+    table->ChunkProcessed = true;
+    table->LanguageSets.resize(20);
+    table->LanguageSets[0].Strings.resize(1);
+    table->LanguageSets[0].Strings[0].Value = "FixtureBoardB";
+    f.Iff.AddChunk(table);
+
+    f.Actor->BoundAppearances = {"fixtureboardb", "FIXTUREBOARDB.APR", "fixtureboardc"};
+    VMChangeSuitOrAccessoryOperand operand;
+    operand.SuitScope = Scopes::VMSuitScope::Object;
+    operand.SuitData = 0;
+    operand.Flags = VMChangeSuitOrAccessoryFlags::Remove;
+    VMChangeSuitOrAccessory primitive;
+    check(primitive.Execute(&f.Frame, &operand) == VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Actor->BoundAppearances == std::unordered_set<std::string>{"fixtureboardc"},
+          "removal clears classic and suffixed spellings of the authored accessory");
+}
+
 void Admission() {
     Fixture f;auto& state=f.Actor->TS1AnimationController;
     state.ScriptActive=0;state.EventsRun=9;state.Events={123,456};f.Foreground->EndReached=true;
@@ -249,6 +271,55 @@ void ParameterAnimationBank() {
           !f.Actor->TS1BackgroundAnimationState,
           "parameterized zero ID resets the channel without a target");
 }
+void PairedForegroundAnimationBank() {
+    Fixture f;
+    for (const auto id : {130, 131, 132}) {
+        auto* table = new IFF::Chunks::STR();
+        table->ChunkID = id;
+        table->ChunkProcessed = true;
+        table->LanguageSets.resize(20);
+        table->LanguageSets[0].Strings.resize(3);
+        table->LanguageSets[0].Strings[1].Value = id == 130 ? "fixture-script-a" : "fixture-script-b";
+        f.Iff.AddChunk(table);
+    }
+    VMGameObject target(&f.Object, nullptr);
+    VMAvatar partner(&f.Object);
+    auto action = std::make_shared<VMQueuedAction>();
+    action->Callee = &target;
+    f.Actor->Thread->Queue.push_back(action);
+    f.Actor->Thread->ActiveQueueBlock = 0;
+    f.Actor->Thread->TS1FlaggedUseTarget = &partner;
+    f.Actor->Thread->TS1ObjectUses.push_back({&target, 1, 0});
+
+    for (const bool child : {false, true}) {
+        f.Actor->SetPersonData(VMPersonDataVariable::PersonsAge, child ? 9 : 27);
+        partner.SetPersonData(VMPersonDataVariable::PersonsAge, child ? 27 : 9);
+        f.Actor->TS1AnimationController.OriginalLifecycle = true;
+        f.Actor->TS1AnimationController.ScriptActive = 0;
+        check(f.Execute() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+              f.Actor->CurrentAnimationState()->Anim == f.B,
+              "a mixed-age foreground selects the caller-to-partner animation bank");
+
+        const auto restoredClip = f.Actor->Animations.front();
+        f.Actor->TS1AnimationController.OriginalLifecycle = false;
+        check(f.Execute() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+              f.Actor->Animations.front() == restoredClip,
+              "a classic mixed-age animation continues the loaded clip");
+    }
+
+    f.Actor->SetPersonData(VMPersonDataVariable::PersonsAge, 27);
+    partner.SetPersonData(VMPersonDataVariable::PersonsAge, 9);
+    check(f.Execute(1) == VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Actor->TS1BackgroundAnimationState->Anim == f.A,
+          "a paired interaction leaves the background animation bank unchanged");
+    VMGameObject unrelatedInstance(&f.Object, nullptr);
+    f.Actor->Thread->TS1ObjectUses.back().Target = &unrelatedInstance;
+    f.Actor->TS1AnimationController.OriginalLifecycle = true;
+    f.Actor->TS1AnimationController.ScriptActive = 0;
+    check(f.Execute() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+          f.Actor->CurrentAnimationState()->Anim == f.A,
+          "another instance of the same object does not change the foreground bank");
+}
 void AnimationBankLanguage() {
     using IFF::Chunks::STR;
     using IFF::Chunks::STRLangCode;
@@ -388,6 +459,6 @@ void LegacyTerminalEvents() {
 }
 int main(){try{
     const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
-    VM::UseWorld(false);Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();ParameterAnimationBank();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
+    VM::UseWorld(false);RemoveClassicAccessory();Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();ParameterAnimationBank();PairedForegroundAnimationBank();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
     std::printf("PASS %d TS1 script animation controls\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

@@ -81,7 +81,10 @@ LotPictureSurface ResizeLotPicture(const LotPictureSurface& source,float scaleX,
     const auto scaledHeight=std::ceil(static_cast<long double>(source.Height)*scaleY);
     if(scaledWidth<1 || scaledHeight<1 || scaledWidth>std::numeric_limits<int>::max() || scaledHeight>std::numeric_limits<int>::max())
         throw std::invalid_argument("Invalid lot-picture resize extent");
-    const int width=int(scaledWidth),height=int(scaledHeight);
+    return ResizeLotPictureTo(source,int(scaledWidth),int(scaledHeight));
+}
+LotPictureSurface ResizeLotPictureTo(const LotPictureSurface& source,int width,int height) {
+    if(!source.Valid() || width<=0 || height<=0) return {};
     LotPictureSurface middle{width,source.Height,source.Format,source.Key,source.Keyed,{}};
     middle.Pixels.resize(size_t(width)*source.Height);
     const auto horizontal=Plan(source.Width,width);

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <limits>
 #include "core/io.h"
+#include "common/TS1/TS1TerrainLighting.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMQueuedAction.h"
@@ -26,6 +27,7 @@
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
+#include "world/World.h"
 
 namespace FSO { namespace SimAntics { namespace Primitives {
 using namespace FSO::SimAntics::Engine;
@@ -140,13 +142,31 @@ VMPrimitiveExitCode VMGenericTSOCall::Execute(VMStackFrame* context, VMPrimitive
                 FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::MoveToFamily(context->VM(), nid, guid, context->Thread->TempRegisters[0]);
                 return VMPrimitiveExitCode::GOTO_TRUE;
             }
-            case 12: // Get distance to camera in temp0 (used for sound/LOD falloff)
-                context->Thread->TempRegisters[0] = 0;
+            case 12: {
+                const auto& position = NotNull(context->StackObject, context)->Position();
+                auto* world = context->VM()->Context->World;
+                // The DVD uses the sum of the rotated 64x64 tile
+                // coordinates, independent of zoom, elevation and scroll.
+                const auto tile = Common::TS1::RotateTerrainSourcePoint(
+                    {{position.TileX(), position.TileY()}}, world ? int(world->State.Rotation()) : 0);
+                context->Thread->TempRegisters[0] =
+                    position == LotView::Model::LotTilePos::OUT_OF_WORLD ? 0 : int16_t(-tile[0] - tile[1]);
                 return VMPrimitiveExitCode::GOTO_TRUE;
-            case 28: { // Return zoning type of lot (lot id in temp0) in temp0; 0 = residential, 1 = community.
-                // TS1(sims): LotZoning.iff (user) / MasterLotZoning.iff; unknown lots are residential.
-                auto prov = FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::Provider();
-                context->Thread->TempRegisters[0] = (prov == nullptr) ? (int16_t)0 : prov->GetZoning(context->Thread->TempRegisters[0]);
+            }
+            case 28: {
+                // DVD 450ce2 / 42ba25: authored zoning returns -1 for an
+                // unlisted lot. The map's public-destination fallback is separate.
+                auto& result = context->Thread->TempRegisters[0];
+                const int16_t lot = result;
+                result = -1;
+                if (lot == 0 || (lot >= 90 && lot <= 92)) {
+                    result = 0;
+                } else if (lot >= 93 && lot <= 98) {
+                    result = 1;
+                } else if (const auto* provider = Engine::Utils::VMTS1Neighbourhood::Provider()) {
+                    const auto zone = provider->ZoningDictionary.find(lot);
+                    if (zone != provider->ZoningDictionary.end()) result = zone->second;
+                }
                 return VMPrimitiveExitCode::GOTO_TRUE;
             }
             default:

@@ -46,7 +46,7 @@ inline size_t TS1LogicalLocals(bool original, size_t locals, size_t args) {
 inline bool TS1SavedLocalsSizeValid(const Files::Formats::IFF::Chunks::BHAV& tree,
                                   size_t count, bool original, uint32_t version) {
     if (count == TS1LogicalLocals(original,tree.Locals,tree.Args)) return true;
-    if (!original || version > 28 || count < tree.Locals) return false;
+    if (!original || version > 30 || count < tree.Locals) return false;
     // Preserve historical nonzero padding until its frame exits. No arbitrary
     // intermediate size is valid, and new TS1 frames allocate declared locals.
     if (count == std::max<size_t>(tree.Locals,tree.Args)) return true;
