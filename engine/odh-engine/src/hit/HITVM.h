@@ -125,8 +125,8 @@ public:
     void KillTrack(uint32_t trackID, HITThread* except);
     /// kKillAll / leaving a lot: stops every sound (music too when includeMusic).
     void KillAll(bool includeMusic);
-    /// Stops sounds owned by objects, keeping the screen's music and ambience.
-    void KillOwned();
+    /// Release lot-owned voices. Type 105 only detaches positive object sources.
+    void KillOwned(bool objectSourcesOnly = false);
     /// Volume multiplier for automatic ducking (music under stings, the HIT duck opcode).
     float DuckFactor(const HITSound* s) const;
     /// note_on bookkeeping (logs).

@@ -225,8 +225,8 @@ int main() { try {
     check(initialHeading.Route.State==VMRoutingFrameState::WALKING &&
         near(initialHeading.Actor->RadianDirection(),float(M_PI/4.0)),
         "path entry preserves heading and steers a small mismatch instead of starting an in-place turn");
-    enum class RouteStart { Relative, NoSlot, PetToObject };
-    for (auto caseType : {RouteStart::Relative, RouteStart::NoSlot, RouteStart::PetToObject}) {
+    enum class RouteStart { Relative, NoSlot, PetToObject, Door };
+    for (auto caseType : {RouteStart::Relative, RouteStart::NoSlot, RouteStart::PetToObject, RouteStart::Door}) {
         Fixture start;
         VMGameObject target(&start.Object,nullptr);
         start.Actor->RadianDirection(0);
@@ -243,6 +243,8 @@ int main() { try {
         route.TargetDirection=-M_PI/4.0;
         route.CurRoute->Position=LotTilePos(22,4,1);
         route.WalkTo->assign({{23,8},{22,4}});
+        if (caseType == RouteStart::Door)
+            route.WalkTo->assign({{22,4}});
         const auto path=*route.WalkTo;
         if (caseType != RouteStart::NoSlot) {
             route.OwnedSlot=std::make_unique<SLOTItem>();
@@ -251,18 +253,20 @@ int main() { try {
                 route.Slot->RoutingPolicy=SLOTRoutingPolicy::TS1RelativePosition;
                 route.Slot->Facing=SLOTFacing::FaceTowardsObject;
             } else {
-                start.Actor->SetPersonData(VMPersonDataVariable::Gender,2);
-                start.Actor->RadianDirection(float(-M_PI/8.0));
+                if (caseType == RouteStart::PetToObject) {
+                    start.Actor->SetPersonData(VMPersonDataVariable::Gender,2);
+                    start.Actor->RadianDirection(float(-M_PI/8.0));
+                }
                 route.Slot->RoutingPolicy=SLOTRoutingPolicy::Authored;
                 route.Target=&target;
             }
         }
         route.BeginWalk();
         const auto sample=TS1SegmentLookahead(24,24,23,23,23,8,8);
-        const auto direction=std::atan2(float(sample.X-24),-float(sample.Y-24));
-        check(sample.Found && near(float(route.TargetDirection),
-            caseType == RouteStart::NoSlot ? float(-M_PI/4.0) : direction),
-            "relative and authored pet routes sample beyond a short first segment");
+        const auto aim=caseType == RouteStart::Door ? st::Point(22,4) : st::Point(sample.X,sample.Y);
+        const auto direction=std::atan2(float(aim.X-24),-float(aim.Y-24));
+        check(sample.Found && near(float(route.TargetDirection),direction),
+            "initial heading samples the next intermediate segment or aims directly at the destination");
         check(route.PreviousPosition==LotTilePos(24,24,1) && route.CurrentWaypoint==LotTilePos(23,23,1) &&
             *route.WalkTo==path,"initial heading leaves the route cursor and remaining points intact");
     }

@@ -3,6 +3,7 @@
 // Resource-free service fixtures. Build with the complete matching engine and
 // headers. The argument is a NEW disposable output directory; no game assets
 // are read, and these fixtures make no gameplay or save-continuity claim.
+#include "app/buy/UICatalog.h"
 #include "content/ContentManager.h"
 #include "content/TS1ExpansionContent.h"
 #include "content/TS1JobProvider.h"
@@ -170,6 +171,86 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
   c->WorldObjects->AddStandaloneIff(personal.string(), true, true);
   require(load()->GetString(1) == "saved-costume", "character file costume lost");
   STR::DefaultLangCode = STRLangCode::EnglishUS;
+ });
+ test("catalog-definition-overlay-cold-warm-and-clear",[&]{
+  const auto game=root/"catalog-data", cacheDir=root/"catalog-cache", edits=root/"catalog-patches";
+  fs::create_directories(cacheDir);
+  auto definition=[](uint32_t guid,uint16_t price,uint16_t category) {
+   OBJD object;
+   object.GUID=guid;
+   object.ObjectType=OBJDType::Normal;
+   object.NumGraphics=1;
+   object.Price=price;
+   object.FunctionFlags=category;
+   object.CatalogStringsID=2;
+   st::Writer payload(st::Endian::Little);
+   object.Write(nullptr,payload);
+   return payload.ToArray();
+  };
+  const auto seat=definition(1000,50,1), desk=definition(1001,80,2), light=definition(1002,100,0x80);
+  auto archive=raw();
+  archive.Set("OBJD",1,seat,"Seat");
+  archive.Set("OBJD",2,desk,"Desk");
+  archive.Set("OBJD",3,light,"Light");
+  archive.Set("OBJD",5,definition(1004,175,1),"Original counter");
+  archive.Set("OBJD",6,definition(1005,20,0),"Hidden");
+  far(game/"GameData/Objects/Objects.far",{{"fixtures/catalog.iff",archive.Write()}});
+  auto expansion=raw();
+  expansion.Set("OBJD",1,definition(1004,225,2),"Expansion counter");
+  far(game/"ExpansionPack/ExpansionPack.far",{{"expansion.iff",expansion.Write()}});
+  auto loose=raw();
+  loose.Set("OBJD",1,definition(2000,70,1),"Custom seat");
+  const auto loosePath=game/"custom.iff";
+  bytes(loosePath,loose.Write());
+  patch(edits/"catalog.piff","catalog.iff",
+        {replace("OBJD",1,seat,definition(1000,125,2)),remove("OBJD",2),remove("OBJD",5)},2,
+        {donor("OBJD",4,definition(1003,95,1)),donor("OBJD",7,definition(1005,75,1))});
+  patch(edits/"custom.piff","custom.iff",{},2,{donor("OBJD",4,definition(2001,150,1))});
+  const auto looseOnly=root/"catalog-loose-only";
+  bytes(looseOnly/"custom.piff",read(edits/"custom.piff"));
+  auto* provider=c->WorldObjects.get();
+  c->SimsCompleteDir=game.string();
+  c->BasePath=game.string();
+  c->CacheDir=cacheDir.string();
+  auto load=[&](const fs::path& selectedPatches){
+   PIFFRegistry::Init(selectedPatches.string());
+   provider->Init(false);
+   require(provider->AddStandaloneIff(loosePath.string(),true)>0,"loose definitions");
+   simapp::UICatalog catalog;
+   catalog.Init(cacheDir.string());
+   return catalog;
+  };
+  auto checkBase=[](const simapp::UICatalog& catalog){
+   auto seat=catalog.ByGUID(1000);
+   require(seat&&seat->Price==50&&seat->FunctionFlags==1,"base seat");
+   require(catalog.ByGUID(1001)&&catalog.ByGUID(1002)&&catalog.ByGUID(2000),"base membership");
+   require(!catalog.ByGUID(1003)&&!catalog.ByGUID(2001),"patch membership leaked");
+   auto counter=catalog.ByGUID(1004);
+   require(counter&&counter->Price==175&&!catalog.ByGUID(1005),"base archive winners");
+  };
+  auto checkOverlay=[&](const simapp::UICatalog& catalog){
+   auto seat=catalog.ByGUID(1000);
+   require(seat&&seat->Price==125&&seat->FunctionFlags==2,"patched seat price and category");
+   require(!catalog.ByGUID(1001)&&catalog.ByGUID(1002)&&catalog.ByGUID(2000),"effective membership");
+   auto counter=catalog.ByGUID(1004);
+   require(counter&&counter->Price==225&&counter->FarIndex==1,"fallback archive winner");
+   require(!catalog.ByGUID(1005),"later visible duplicate leaked past hidden winner");
+   for(const auto guid:{1003u,2001u}){
+    auto entry=catalog.ByGUID(guid);
+    auto object=provider->Get(guid,true);
+    require(entry&&object&&entry->Price==object->OBJ->Price,"added definition unavailable in catalog");
+   }
+  };
+  checkOverlay(load(edits));
+  require(!fs::exists(cacheDir/"catalog.cache"),"cold overlay wrote a shared cache");
+  checkBase(load({}));
+  const auto cacheBytes=read(cacheDir/"catalog.cache");
+  checkOverlay(load(edits));
+  require(read(cacheDir/"catalog.cache")==cacheBytes,"warm overlay changed base cache");
+  auto onlyLoose=load(looseOnly);
+  require(onlyLoose.ByGUID(2001)&&onlyLoose.ByGUID(1001)&&!onlyLoose.ByGUID(1003),"loose-only overlay");
+  require(read(cacheDir/"catalog.cache")==cacheBytes,"loose-only overlay changed base cache");
+  checkBase(load({}));
  });
  PIFFRegistry::Init("");std::cout<<"MATRIX_COMPLETE cases="<<cases<<" fixtures-only\n";return 0;
  }catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

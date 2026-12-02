@@ -68,7 +68,8 @@ Notable changes for players and contributors, following
   Returning home keeps the lot audio instead of playing the startup music.
 - The Vacation Island destination map plays its own soundtrack and beach sounds.
   The soundtrack continues through loading and fades into Live mode.
-- Sounds from the family's current lot stop when an expansion destination map opens.
+- Sounds from the family's current lot stop when an expansion destination map
+  opens. A stopped radio or TV waits for a new playback request from the object.
 - Magic Town visits use their own warning when leaving through the neighborhood
   button. Return through the lot to preserve changes from the visit.
 - Magic Town visits use the trip's arrival time and keep the home clock paused

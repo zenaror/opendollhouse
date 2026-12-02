@@ -29,6 +29,7 @@ public:
     virtual void MouseDown(LotControlState& state) = 0;
     virtual void MouseUp(LotControlState& state) = 0;
     virtual void Update(LotControlState& state, bool scrolled) = 0;
+    virtual void CancelPointer() { Release(); }
     virtual void Release() = 0;
 };
 

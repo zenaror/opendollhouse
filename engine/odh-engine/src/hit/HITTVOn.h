@@ -36,6 +36,7 @@ private:
 
 public:
     void Kill();
+    void FadeObjectSound() override;
 
     bool Tick() override;
 
@@ -56,7 +57,7 @@ public:
 private:
     void LoadStation(const std::string& path);
     void KillLast();
-    float CurrentVolume() const;
+    float CurrentVolume(bool includeSource = true) const;
 
 public:
     bool PlayNext();

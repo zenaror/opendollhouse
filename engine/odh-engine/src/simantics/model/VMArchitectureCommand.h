@@ -10,7 +10,7 @@ namespace FSO { namespace SimAntics { namespace Model {
 enum class VMArchitectureCommandType : uint8_t {
     WALL_LINE, WALL_DELETE, WALL_RECT, PATTERN_DOT, PATTERN_FILL, FLOOR_RECT, FLOOR_FILL,
     TERRAIN_RAISE, TERRAIN_FLATTEN, // TS1(sims): FreeSO
-    GRASS_DOT, POOL_DELETE
+    GRASS_DOT, POOL_DELETE, POND_DELETE
 };
 enum class VMTerrainSlope : uint16_t { Standard, PortableSmooth, DesktopLevel };
 enum class VMDesktopLevelError : int { Obstructed = 1, SplitObject = 5, InsufficientFunds = 6, GroundFloorOnly = 8 };

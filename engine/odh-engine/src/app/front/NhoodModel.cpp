@@ -102,7 +102,8 @@ const AreaDef& GetAreaDef(Area a, bool unleashed) {
     static const AreaDef mt = { Area::MagicTown, "Magicland/DScreen.bmp", {}, {},
         { "Magicland/DScreen_waves1.bmp", "Magicland/DScreen_waves2.bmp", "Magicland/DScreen_waves3.bmp", "Magicland/DScreen_waves4.bmp",
           "Magicland/DScreen_waves5.bmp", "Magicland/DScreen_waves6.bmp" }, 240,
-        7, 90, 99, "MakinMagic", "Magicland/magicland_loadscreen_800x600.bmp", "NghUI/MagicLand.bmp", "Magicland/Return.bmp", 7 };
+        // The DVD builds nine map buttons. House99 is retained as lot data.
+        7, 90, 98, "MakinMagic", "Magicland/magicland_loadscreen_800x600.bmp", "NghUI/MagicLand.bmp", "Magicland/Return.bmp", 7 };
     switch (a) {
         case Area::Downtown: return dt;
         case Area::Vacation: return vi;

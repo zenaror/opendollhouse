@@ -46,6 +46,8 @@ public:
     static bool SetBigVariable(VMStackFrame* context, Scopes::VMVariableScope scope, int16_t data, int32_t value);
     /// Get an animation (nullptr if not found)
     static FSO::Vitaboy::Animation* GetAnimation(VMStackFrame* context, Scopes::VMAnimationScope scope, uint16_t id, uint8_t mode = 0);
+    static FSO::Vitaboy::Animation* GetAnimation(VMStackFrame* context, Scopes::VMAnimationScope scope,
+        uint16_t id, uint8_t mode, bool idFromParam);
     static FSO::Vitaboy::Appearance* GetSuit(VMStackFrame* context, Scopes::VMSuitScope scope, uint16_t id);
     static FSO::Files::Formats::IFF::Chunks::SLOTItem* GetSlot(VMStackFrame* context, Scopes::VMSlotScope scope, uint16_t data);
 };

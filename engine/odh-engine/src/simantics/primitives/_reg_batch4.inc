@@ -50,7 +50,7 @@
 }
 {
     auto reg = new FSO::SimAntics::Engine::VMPrimitiveRegistration(new FSO::SimAntics::Primitives::VMSpecialEffect());
-    reg->Opcode = 35;
+    reg->Opcode = FSO::SimAntics::Primitives::VMSpecialEffect::Opcode;
     reg->Name = "special_effect";
     reg->OperandModel = FSO::SimAntics::Engine::VMPrimitiveRegistration::Model<FSO::SimAntics::Primitives::VMSpecialEffectOperand>();
     ctx->AddPrimitive(reg);

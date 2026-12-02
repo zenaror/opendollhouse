@@ -260,8 +260,12 @@ void TS1NeighborhoodProvider::LoadLotLocations()
             if (str != nullptr) break;
         }
         if (str == nullptr) continue;
-        for (int32_t i = 0; i < str->Length(); i++) {
-            auto split = SplitComma(str->GetString(i));
+        // These rows are map geometry. Translated tables in the DVD can
+        // contain empty entries or coordinates copied from another map.
+        const auto language = str->Length(STRLangCode::EnglishUS) > 0
+            ? STRLangCode::EnglishUS : STRLangCode::Default;
+        for (int32_t i = 0; i < str->Length(language); i++) {
+            auto split = SplitComma(str->GetString(i, language));
             if (split.size() < 3 || split[0].empty()) continue;
             int16_t house = (int16_t)atoi(split[0].c_str());
             LotMaps[id].push_back(std::make_tuple(house, atoi(split[1].c_str()), atoi(split[2].c_str())));

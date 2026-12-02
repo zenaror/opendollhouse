@@ -4,6 +4,7 @@
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/entities/VMGameObject.h"
 #include "simantics/model/VMPersonDataVariable.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
@@ -207,6 +208,47 @@ void MissingOptionalClip() {
     check(f.Execute(2,99)==VMPrimitiveExitCode::GOTO_TRUE && !f.Actor->CarryAnimationState,
           "missing custom carry clip returns immediately on an empty channel");
 }
+void ParameterAnimationBank() {
+    Fixture f;
+    IFF::IffFile stackIff;
+    FSO::Content::GameObjectResource stackResource{&stackIff,nullptr,nullptr,"animation-target",true};
+    IFF::Chunks::OBJD stackDefinition;
+    stackDefinition.AnimationTableID=200;
+    FSO::Content::GameObject stackObject;
+    stackObject.OBJ=&stackDefinition;
+    stackObject.Resource=&stackResource;
+    for (const auto id : {129, 200}) {
+        auto* table=new IFF::Chunks::STR();
+        table->ChunkID=id;
+        table->ChunkProcessed=true;
+        table->LanguageSets.resize(20);
+        table->LanguageSets[0].Strings.resize(3);
+        table->LanguageSets[0].Strings[1].Value=id==129 ? "fixture-script-b" : "fixture-script-a";
+        stackIff.AddChunk(table);
+    }
+    VMGameObject target(&stackObject,nullptr);
+    f.Frame.StackObject=&target;
+    f.Frame.Args[0]=1;
+    f.Actor->TS1AnimationController.ScriptActive=0;
+    check(f.Execute(0,0,0,4)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+          f.Actor->CurrentAnimationState() && f.Actor->CurrentAnimationState()->Anim==f.B,
+          "parameterized foreground uses the target's fixed object bank");
+    check(f.Execute(1,0,0,4)==VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Actor->TS1BackgroundAnimationState && f.Actor->TS1BackgroundAnimationState->Anim==f.B,
+          "parameterized background uses the target's fixed object bank");
+    check(f.Execute(1,1)==VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Actor->TS1BackgroundAnimationState->Anim==f.A,
+          "literal background retains the script owner's object bank");
+    const auto background=f.Actor->TS1BackgroundAnimationState;
+    f.Frame.StackObject=nullptr;
+    check(f.Execute(1,0,0,4)==VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Actor->TS1BackgroundAnimationState==background,
+          "missing parameterized target cannot replace the clip using the script owner's bank");
+    f.Frame.Args[0]=0;
+    check(f.Execute(1,0,0,4)==VMPrimitiveExitCode::GOTO_TRUE &&
+          !f.Actor->TS1BackgroundAnimationState,
+          "parameterized zero ID resets the channel without a target");
+}
 void AnimationBankLanguage() {
     using IFF::Chunks::STR;
     using IFF::Chunks::STRLangCode;
@@ -346,6 +388,6 @@ void LegacyTerminalEvents() {
 }
 int main(){try{
     const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
-    VM::UseWorld(false);Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
+    VM::UseWorld(false);Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();ParameterAnimationBank();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
     std::printf("PASS %d TS1 script animation controls\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

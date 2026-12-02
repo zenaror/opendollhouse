@@ -9,7 +9,6 @@
 #ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalPCUI.h"
-#include "content/TS1PersonalText.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #endif
 #include "app/Font.h"
@@ -23,6 +22,7 @@
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/PIFFRegistry.h"
 #include "files/formats/iff/chunks/BMP.h"
+#include "files/formats/iff/chunks/CATS.h"
 #include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/chunks/SPR.h"
 #include "files/formats/iff/chunks/SPR2.h"
@@ -35,6 +35,11 @@
 namespace simapp {
 
 using FSO::Content::Content;
+
+const char* UICatalogElement::PoolToolArt() const {
+    if (Special != SpecialType::PoolTool) return nullptr;
+    return ResID == 65535 ? "cpanel/Build/PoolToolIcon.bmp" : "cpanel/HDBuild/WaterToolIcon.bmp";
+}
 
 // UI order -> OBJD bit (see the header)
 const uint16_t UICatalog::FunctionBits[8] = { 0x01, 0x02, 0x20, 0x08, 0x04, 0x10, 0x80, 0x40 };
@@ -66,12 +71,56 @@ static bool ElementFile(const UICatalogElement& e, std::string& path, int64_t& b
     return len >= 0;
 }
 
+struct ObjectCatalogText {
+    std::string Name, Description;
+    bool UTF8 = false;
+    bool LegacyOrUTF8 = false;
+};
+
+static bool HasCatalogPatch(const UICatalogElement& item) {
+    const auto slash = item.File.find_last_of("/\\");
+    const auto filename = slash == std::string::npos ? item.File : item.File.substr(slash + 1);
+    return FSO::Files::Formats::IFF::PIFFRegistry::GetPIFFs(filename) != nullptr;
+}
+
+template<class Resource>
+static ObjectCatalogText ReadCatalogText(Resource& resource, uint16_t id, const std::string& label) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    ObjectCatalogText text;
+    try {
+        if (auto* legacy = resource.template Get<CATS>(id)) {
+            text.Name = legacy->Name;
+            text.Description = legacy->Description;
+        } else if (auto* table = resource.template Get<CTSS>(id)) {
+            text.Name = table->CatalogText[0];
+            text.Description = table->CatalogText[1];
+            text.UTF8 = table->SourceFormat == -4;
+            text.LegacyOrUTF8 = table->SourceFormat == -1;
+        }
+    } catch (const std::exception&) {
+        // Optional text must not remove otherwise usable objects.
+    }
+    if (text.Name.empty()) text.Name = "*" + label;
+    return text;
+}
+
 static bool ReadObjdChunks(const UICatalogElement& e, std::vector<uint8_t>& out) {
     std::string path;
     int64_t base = 0, len = 0;
-    if (!ElementFile(e, path, base, len)) return false;
-    FSO::Files::Formats::IFF::IffFile iff;
-    try { iff.ReadFromFile(path, base, (uint32_t)len, true, "OBJD"); } catch (...) { return false; }
+    if (!ElementFile(e, path, base, len) || len <= 0 || len > UINT32_MAX) return false;
+    using namespace FSO::Files::Formats::IFF;
+    IffFile iff;
+    const auto filename = e.File.substr(e.File.find_last_of("/\\") + 1);
+    const bool patched = PIFFRegistry::GetOBJDRewriteNames().count(FSO::Content::ToLowerInvariant(filename));
+    // Apply the same patch chain as the provider before reading raw definitions.
+    // The partial read remains sufficient for files without definition edits.
+    try {
+        iff.ReadFromFile(path, base, uint32_t(len), true, patched ? nullptr : "OBJD");
+        if (patched) iff.SetFilename(filename);
+    } catch (...) {
+        if (patched) throw;
+        return false;
+    }
     out.assign(64, 0);
     for (auto* c : iff.SilentListAll()) {
         if (c->ChunkType != "OBJD" || c->ChunkProcessed) continue;
@@ -91,7 +140,8 @@ static inline uint16_t BE16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | 
 // TS1(sims): raw IFF walk (header 64 bytes, chunk header type/size/id/flags/label = 76 bytes) so the scan
 // does not build an IffFile per object.
 static void ScanIff(const std::vector<uint8_t>& d, int32_t farIndex, const std::string& file, std::vector<UICatalogElement>& out,
-                    const std::set<uint32_t>& known, std::set<uint32_t>& seen) {
+                    const std::set<uint32_t>& known) {
+    std::set<uint32_t> seen;
     size_t p = 64;
     while (p + 76 <= d.size()) {
         uint32_t size = BE32(&d[p + 4]);
@@ -108,8 +158,11 @@ static void ScanIff(const std::vector<uint8_t>& d, int32_t farIndex, const std::
                 uint16_t room = f(37), func = f(38), ctss = f(39), bmt = f(67);
                 bool multiTile = masterID != 0;
                 //does this object appear in the catalog? (FreeSO TS1ObjectProvider)
-                if ((func > 0 || (bmt > 0 && bmt < 0xFFFF)) && disabled == 0 && (multiTile || numGraphics > 0)
-                    && (masterID == 0 || subIndex == -1) && known.count(guid) && !seen.count(guid)) {
+                // The provider selects the first definition of a GUID in a
+                // resource even if that definition is hidden from the catalog.
+                if (known.count(guid) && seen.insert(guid).second &&
+                    (func > 0 || (bmt > 0 && bmt < 0xFFFF)) && disabled == 0 && (multiTile || numGraphics > 0) &&
+                    (masterID == 0 || subIndex == -1)) {
                     UICatalogElement e;
                     e.GUID = guid;
                     e.Price = price;
@@ -125,7 +178,6 @@ static void ScanIff(const std::vector<uint8_t>& d, int32_t farIndex, const std::
                     e.SkillFlags = f(87);
                     e.FarIndex = farIndex; e.File = file;
                     out.push_back(e);
-                    seen.insert(guid);
                 }
             }
         }
@@ -148,7 +200,6 @@ void UICatalog::Scan(bool standalone) {
     };
     collect(objs->Entries);
     if (!standalone) collect(objs->ReplacedArchiveEntries);
-    std::set<uint32_t> seen;
     std::vector<uint8_t> bytes;
     for (const auto& file : files) {
         UICatalogElement probe;
@@ -156,7 +207,7 @@ void UICatalog::Scan(bool standalone) {
         probe.File = file.first.second;
         bytes.clear();
         if (ReadObjdChunks(probe, bytes))
-            ScanIff(bytes, probe.FarIndex, probe.File, _Objects, file.second, seen);
+            ScanIff(bytes, probe.FarIndex, probe.File, _Objects, file.second);
     }
 }
 
@@ -238,6 +289,16 @@ void UICatalog::AddSpecials() {
         e.ResID = floor.ID; e.Price = (uint32_t)floor.Price; e.Name = floor.Name;
         _Specials.push_back(e);
     }
+    for (const uint16_t id : {65535, 65534}) {
+        const auto floor = content->WorldFloors->Entries.find(id);
+        if (floor == content->WorldFloors->Entries.end()) continue;
+        UICatalogElement e;
+        e.Special = UICatalogElement::SpecialType::PoolTool;
+        e.ResID = id;
+        e.Price = std::max<int32_t>(0, floor->second.Price);
+        e.Name = floor->second.Name;
+        _Specials.push_back(e);
+    }
     // AddWallStyles (C# category 7): wall, picket fence, iron fence, privacy fence, banisters
     for (int i = 0; i < 5; i++) {
         auto style = content->WorldWalls->GetWallStyle(FSO::Content::WorldWallProvider::WallStyleIDs[i]);
@@ -254,12 +315,27 @@ void UICatalog::AddSpecials() {
 void UICatalog::Init(const std::string& cacheDir) {
     if (_Ready) return;
     std::string path = cacheDir + "/catalog.cache";
-    if (!LoadCache(path)) {
+    const auto& provider = *Content::Get()->WorldObjects;
+    const auto& rewritten = FSO::Files::Formats::IFF::PIFFRegistry::GetOBJDRewriteNames();
+    const bool archiveOverlay = !rewritten.empty() &&
+        std::any_of(provider.Archives.begin(), provider.Archives.end(), [&](const auto& archive) {
+            return std::any_of(archive.EntriesByName.begin(), archive.EntriesByName.end(), [&](const auto& entry) {
+                const auto& filename = entry.first;
+                const auto slash = filename.find_last_of("/\\");
+                return rewritten.count(slash == std::string::npos ? filename : filename.substr(slash + 1)) != 0;
+            });
+        });
+    // A patch can change the winning definition, price or category without
+    // changing the number of archive objects. Keep archive overlays off disk.
+    // Loose objects are scanned separately and never populate the cache.
+    if (archiveOverlay) {
+        Scan(false);
+    } else if (!LoadCache(path)) {
         Scan(false);
         SaveCache(path);
         printf("[catalog] scanned %zu catalogue objects -> %s\n", _Objects.size(), path.c_str());
     }
-    const auto& entries = Content::Get()->WorldObjects->Entries;
+    const auto& entries = provider.Entries;
     _Objects.erase(std::remove_if(_Objects.begin(), _Objects.end(), [&](const auto& item) {
         const auto winner = entries.find(item.GUID);
         return winner == entries.end() || winner->second.FarIndex < 0;
@@ -277,27 +353,18 @@ const std::string& UICatalog::SortName(const UICatalogElement& item) const {
 
     auto& name = cached->second;
     try {
-        Chunks::CTSS* strings = nullptr;
         IffFile iff;
-        const auto slash = item.File.find_last_of("/\\");
-        const auto filename = slash == std::string::npos ? item.File : item.File.substr(slash + 1);
-        if (PIFFRegistry::GetPIFFs(filename)) {
+        if (HasCatalogPatch(item)) {
             const auto* object = Content::Get()->WorldObjects->Get(item.GUID, true);
             if (object && object->OBJ && object->Resource)
-                strings = object->Resource->Get<Chunks::CTSS>(object->OBJ->CatalogStringsID);
+                name = ReadCatalogText(*object->Resource, object->OBJ->CatalogStringsID, item.Name).Name;
         } else {
             std::string path;
             int64_t base = 0, length = 0;
             if (ElementFile(item, path, base, length)) {
-                iff.ReadFromFile(path, base, uint32_t(length), true, "CTSS");
-                strings = iff.Get<Chunks::CTSS>(item.CatalogStringsID);
+                iff.ReadCatalogFromFile(path, base, uint32_t(length));
+                name = ReadCatalogText(iff, item.CatalogStringsID, item.Name).Name;
             }
-        }
-        if (strings) {
-            const size_t lang = _SortLanguage == 0 ? 0 : _SortLanguage - 1;
-            const size_t index = strings->SourceFormat == -3 ? lang : 0;
-            if (index < strings->LanguageSets.size() && !strings->LanguageSets[index].Strings.empty())
-                name = strings->LanguageSets[index].Strings.front().Value;
         }
     } catch (const std::exception&) {
         // Malformed optional catalog text still leaves the object available.
@@ -310,41 +377,47 @@ static void SortByPrice(std::vector<const UICatalogElement*>& items) {
     std::stable_sort(items.begin(), items.end(), [](const auto* a, const auto* b) { return a->Price < b->Price; });
 }
 
-static void PartitionBuildPrices(std::vector<const UICatalogElement*>::iterator first,
-                                 std::vector<const UICatalogElement*>::iterator last, int depth) {
+template<class BuildKey>
+static void PartitionBuildItems(std::vector<const UICatalogElement*>::iterator first,
+                                std::vector<const UICatalogElement*>::iterator last, int depth, BuildKey key) {
     // Large lists in the original undergo a second, price-only pass. Its
     // partition swaps equal-priced entries as well as out-of-order entries.
     while (last - first > 16) {
         if (depth == 0) {
-            const auto cheaper = [](const auto* a, const auto* b) { return a->Price < b->Price; };
-            std::make_heap(first, last, cheaper);
-            std::sort_heap(first, last, cheaper);
+            const auto precedes = [&](const auto* a, const auto* b) { return key(*a) < key(*b); };
+            std::make_heap(first, last, precedes);
+            std::sort_heap(first, last, precedes);
             return;
         }
         --depth;
-        const auto front = (*first)->Price;
-        const auto back = (*(last - 1))->Price;
-        const auto pivot = std::clamp(first[(last - first) / 2]->Price,
+        const auto front = key(**first);
+        const auto back = key(**(last - 1));
+        const auto pivot = std::clamp(key(*first[(last - first) / 2]),
                                       std::min(front, back), std::max(front, back));
         auto left = first;
         auto right = last;
         for (;;) {
-            while ((*left)->Price < pivot) ++left;
-            do { --right; } while ((*right)->Price > pivot);
+            while (key(**left) < pivot) ++left;
+            do { --right; } while (key(**right) > pivot);
             if (left >= right) break;
             std::iter_swap(left++, right);
         }
-        PartitionBuildPrices(left, last, depth);
+        PartitionBuildItems(left, last, depth, key);
         last = left;
     }
 }
 
-void UICatalog::SortBuildByPrice(std::vector<const UICatalogElement*>& items) const {
-    Sort(items);
+template<class BuildKey>
+static void SortBuildItems(std::vector<const UICatalogElement*>& items, BuildKey key) {
     int depth = 0;
     for (auto remaining = items.size(); remaining > 1; remaining /= 2) depth += 2;
-    PartitionBuildPrices(items.begin(), items.end(), depth);
-    SortByPrice(items);
+    PartitionBuildItems(items.begin(), items.end(), depth, key);
+    std::stable_sort(items.begin(), items.end(), [&](const auto* a, const auto* b) { return key(*a) < key(*b); });
+}
+
+void UICatalog::SortBuildByPrice(std::vector<const UICatalogElement*>& items) const {
+    Sort(items);
+    SortBuildItems(items, [](const auto& entry) { return entry.Price; });
 }
 
 void UICatalog::Sort(std::vector<const UICatalogElement*>& v) const {
@@ -460,10 +533,48 @@ std::vector<const UICatalogElement*> UICatalog::Floors(bool originalOrder) const
     return r;
 }
 
-std::vector<const UICatalogElement*> UICatalog::WallStyles() const {
+std::vector<const UICatalogElement*> UICatalog::WallsAndFences(bool originalOrder) const {
     std::vector<const UICatalogElement*> r;
     for (auto& e : _Specials) if (e.Special == UICatalogElement::SpecialType::WallStyle) r.push_back(&e);
-    return r; // C# order (wall, fences, banisters)
+    if (!originalOrder) {
+        const auto columns = ByBuildType(6);
+        r.insert(r.end(), columns.begin(), columns.end());
+        return r;
+    }
+    for (auto& e : _Objects) if (e.FunctionFlags == 0 && e.BuildModeType == 6) r.push_back(&e);
+    Sort(r);
+    SortBuildItems(r, [](const auto& entry) -> int32_t {
+        if (entry.Special != UICatalogElement::SpecialType::WallStyle) return int32_t(entry.Price);
+        // Icon descriptor ordinal minus 1024. The DVD assigns privacy fence (12)
+        // before iron fence (13), even though it registers them in reverse order.
+        switch (entry.ResID) {
+            case 1: return -1024;
+            case 2: return -1023;
+            case 12: return -1022;
+            case 13: return -1021;
+            default: return -1020; // banister (14)
+        }
+    });
+    return r;
+}
+
+std::vector<const UICatalogElement*> UICatalog::PoolAndWater() const {
+    std::vector<const UICatalogElement*> items;
+    for (const auto& entry : _Specials) {
+        if (entry.Special == UICatalogElement::SpecialType::PoolTool &&
+            (entry.ResID == 65535 || UIGraphics::Get().Image(entry.PoolToolArt()))) {
+            items.push_back(&entry);
+        }
+    }
+    for (const auto& entry : _Objects) {
+        if (entry.FunctionFlags == 0 && entry.BuildModeType == 7) items.push_back(&entry);
+    }
+    Sort(items);
+    SortBuildItems(items, [](const auto& entry) -> int32_t {
+        if (entry.Special == UICatalogElement::SpecialType::PoolTool) return -1024 + (65535 - entry.ResID);
+        return int32_t(entry.Price);
+    });
+    return items;
 }
 
 const UICatalogElement* UICatalog::ByGUID(uint32_t guid) const {
@@ -589,66 +700,54 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
     using namespace FSO::Files::Formats::IFF;
     switch (e.Special) {
         case UICatalogElement::SpecialType::None: {
-#ifndef __3DS__
             auto& provider = *content->WorldObjects;
             uint16_t strings = 0;
             FSO::Content::GameIffResource* resource = nullptr;
-#if defined(__vita__) || defined(__SWITCH__)
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__)
             struct CatalogResource final : FSO::Content::GameIffResource {
                 IffFile file;
                 IffFile* MainIff() override { return &file; }
             } catalog;
-            if (provider.ReadCatalogObject(e.GUID, catalog.file, strings)) resource = &catalog;
 #endif
-            if (!resource) {
-                auto* selected = provider.Get(e.GUID, true);
-                if (!selected || !selected->OBJ || !selected->Resource) break;
-                resource = selected->Resource;
-                strings = selected->OBJ->CatalogStringsID;
-            }
-            Chunks::CTSS* ctss=nullptr;
-            try { ctss=resource->Get<Chunks::CTSS>(strings); } catch (...) { ctss=nullptr; }
-#else
-            // TS1(sims): portable catalog reads only its resource map + CTSS/BMP.
-            std::string path;
-            int64_t base = 0, len = 0;
-            if (!ElementFile(e, path, base, len)) break;
-            IffFile iff;
-            try { iff.ReadFromFile(path, base, (uint32_t)len, true); } catch (...) { break; }
-            Chunks::CTSS* ctss = nullptr;
-            try { ctss = iff.Get<Chunks::CTSS>(e.CatalogStringsID); } catch (...) { ctss = nullptr; }
+            try {
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__)
+            // For unmodified objects, skip loading the full resource.
+            // Patched objects must use the same selected resource as sorting.
+                if (provider.ReadCatalogObject(e.GUID, catalog.file, strings)) resource = &catalog;
 #endif
-            if (ctss != nullptr) {
-#ifndef __3DS__
-                const auto text=FSO::Content::TS1::ResolvePersonalText(ctss);
-                if(!text.Ambiguous&&(text.SourceLanguage||text.UTF8)){
-                    const auto name=text.Value(0);
-                    if(!name.empty())d.NameUTF8=original::PersonalToUTF8(name,text.SourceLanguage,text.UTF8);
-                    else d.NameUTF8=original::LegacyToUTF8(d.Name);
-                    d.DescriptionUTF8=original::PersonalToUTF8(text.Value(1),text.SourceLanguage,text.UTF8);
-                    // Preserve source encoding/language before the compatibility
-                    // Latin-1 fields are prepared; UTF-8 formats stay UTF-8.
-                    d.Name=d.NameUTF8;d.Description=d.DescriptionUTF8;
-                    catalog_text_resolved=true;
+                if (!resource) {
+                    auto* selected = provider.Get(e.GUID, true);
+                    if (!selected || !selected->OBJ || !selected->Resource) break;
+                    resource = selected->Resource;
+                    strings = selected->OBJ->CatalogStringsID;
                 }
-#else
-                auto n = ctss->GetString(0), desc = ctss->GetString(1);
-                if (!n.empty()) d.Name = n;
-                d.Description = desc;
-#endif
+            } catch (const std::exception&) {
+                // The selected patch may intentionally omit catalogue resources.
+                // A failed detail lookup cannot bring back the archived icon.
+                break;
             }
-            Chunks::BMP* bmp = nullptr;
+            auto text = ReadCatalogText(*resource, strings, e.Name);
 #ifndef __3DS__
-            try { bmp = resource->Get<Chunks::BMP>(strings); } catch (...) { bmp = nullptr; }
+            const auto language = uint8_t(Chunks::STR::DefaultLangCode);
+            d.NameUTF8 = text.LegacyOrUTF8 ? original::UIString(text.Name)
+                : original::PersonalToUTF8(text.Name, language, text.UTF8);
+            d.DescriptionUTF8 = text.LegacyOrUTF8 ? original::UIString(text.Description)
+                : original::PersonalToUTF8(text.Description, language, text.UTF8);
+            d.Name = d.NameUTF8;
+            d.Description = d.DescriptionUTF8;
+            catalog_text_resolved = true;
 #else
-            try { bmp = iff.Get<Chunks::BMP>(e.CatalogStringsID); } catch (...) { bmp = nullptr; }
+            d.Name = std::move(text.Name);
+            d.Description = std::move(text.Description);
 #endif
+            Chunks::BMP* bmp = nullptr;
+            try { bmp = resource->Get<Chunks::BMP>(strings); } catch (...) { bmp = nullptr; }
             if (bmp) DecodeCatalogArtwork(bmp, d.Icon, d.IconActive);
 #ifndef __3DS__
             else if(!DecodeUniqueAuthoredCatalog(resource->MainIff(), d.Icon, d.IconActive))
                 PreparedCatalogIcon(e.GUID,d.Icon);
 #else
-            else DecodeUniqueAuthoredCatalog(&iff, d.Icon, d.IconActive);
+            else DecodeUniqueAuthoredCatalog(resource->MainIff(), d.Icon, d.IconActive);
 #endif
             break;
         }
@@ -675,6 +774,17 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
             if (!DecodeCatalogArtwork(catalog, d.Icon, d.IconActive)) {
                 auto floor = content->WorldFloors->Get(e.ResID, true);
                 if (floor != nullptr) IconFromSPR2(floor->Near ? floor->Near : floor->Medium, d.Icon);
+            }
+            break;
+        }
+        case UICatalogElement::SpecialType::PoolTool: {
+            const auto floor = content->WorldFloors->Entries.find(e.ResID);
+            if (floor != content->WorldFloors->Entries.end()) d.Description = floor->second.Description;
+            auto& graphics = UIGraphics::Get();
+            const auto* path = e.PoolToolArt();
+            if (const auto* strip = graphics.Image(path); strip && strip->Width >= 4) {
+                const int width = strip->Width / 4;
+                if (const auto* normal = graphics.Frame(path, 4, 0, width, strip->Height)) d.Icon = *normal;
             }
             break;
         }

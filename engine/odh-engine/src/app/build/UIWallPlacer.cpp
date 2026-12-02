@@ -27,6 +27,13 @@ using FSO::SimAntics::Model::VMArchitectureCommandType;
 using FSO::LotView::Model::LotTilePos;
 using FSO::LotView::Model::Direction;
 
+void SetWallCursorHidden(Entities::VMMultitileGroup* cursor, bool hidden) {
+    if (!cursor) return;
+    for (auto* object : cursor->Objects)
+        if (auto* component = dynamic_cast<FSO::LotView::Components::ObjectComponent*>(object->WorldUI.get()))
+            component->SetPlacementPreviewHidden(hidden);
+}
+
 bool SameArchitectureCommand(const VMArchitectureCommand& a, const VMArchitectureCommand& b) {
     return a.Type == b.Type && a.x == b.x && a.y == b.y && a.level == b.level && a.x2 == b.x2 && a.y2 == b.y2
         && a.pattern == b.pattern && a.style == b.style;
@@ -89,6 +96,7 @@ void UIWallPlacer::MouseDown(LotControlState& state) {
 
 void UIWallPlacer::MouseUp(LotControlState& state) {
     LastPlaced = false;
+    LastCost = 0;
     if (Drawing) {
         auto World = Session->World();
         std::vector<VMArchitectureCommand> cmds;
@@ -115,12 +123,13 @@ void UIWallPlacer::MouseUp(LotControlState& state) {
         }
         auto arch = Session->Context()->Architecture();
         arch->Commands.clear();
-        if (!cmds.empty() && Session->CanAfford(arch->LastTestCost)) {
-            int cost = 0;
-            LastPlaced = Session->RunArchitecture(cmds, cost); // vm.SendCommand(new VMNetArchitectureCmd { Commands })
-            LastCost = cost;
-            PlayUISound(UISounds::BuildDragToolPlace); // FIX(sims) SND
-        } else PlayUISound(UISounds::BuildDragToolUp); // FIX(sims) SND
+        // The preview quote may belong to a different endpoint. The session prices
+        // the final commands and checks the balance before committing.
+        if (!cmds.empty()) LastPlaced = Session->RunArchitecture(cmds, LastCost);
+        state.TooltipError = !LastPlaced && !Session->CanAfford(LastCost);
+        state.Tooltip = state.TooltipError ? UIUCP::Money(LastCost) : std::string{};
+        if (state.TooltipError && !_WasDisallowed) PlayUISound(UISounds::Error);
+        PlayUISound(LastPlaced ? UISounds::BuildDragToolPlace : UISounds::BuildDragToolUp);
         arch->SignalRedraw();
     }
     Drawing = false;
@@ -171,7 +180,8 @@ void UIWallPlacer::Update(LotControlState& state, bool scrolled) {
             state.TooltipError = disallowed;
             // FIX(sims) SND: C# plays Error when the command changes onto an unaffordable one (+ when the cost
             // turns unaffordable: the test cost lags the command by one frame here)
-            if (disallowed && (!SameArchitectureCommand(cmds[0], LastCmd) || !wasDisallowed)) PlayUISound(UISounds::Error);
+            if (state.PointerHeld && disallowed &&
+                (!SameArchitectureCommand(cmds[0], LastCmd) || !wasDisallowed)) PlayUISound(UISounds::Error);
             _WasDisallowed = disallowed;
             state.Tooltip = (cost < 0) ? ("-" + UIUCP::Money(-cost)) : UIUCP::Money(cost);
         }
@@ -185,20 +195,25 @@ void UIWallPlacer::Update(LotControlState& state, bool scrolled) {
 
     if (WallCursor != nullptr)
         WallCursor->SetVisualPosition(st::Vector3((float)cursor.X, (float)cursor.Y, (World->State.Level() - 1) * 2.95f), Direction::NORTH, Session->VM()->Context);
+    SetWallCursorHidden(WallCursor, false);
 
     if (state.ShiftDown) SetCursorGraphic(3);
     else if (state.CtrlDown) SetCursorGraphic(1);
     else SetCursorGraphic(0);
 }
 
-void UIWallPlacer::Release() {
-    // Discard this gesture as well as its preview; retain the selected tool.
+void UIWallPlacer::CancelPointer() {
     Drawing=false; WasDown=false; _WasDisallowed=false; DrawLength=0; LastPlaced=false; LastCost=0;
     auto arch = Session->Context()->Architecture();
-    if (WallCursor != nullptr) WallCursor->Delete(Session->VM()->Context);
-    WallCursor = nullptr;
     arch->Commands.clear();
     arch->SignalRedraw();
+    SetWallCursorHidden(WallCursor, true);
+}
+
+void UIWallPlacer::Release() {
+    CancelPointer();
+    if (WallCursor != nullptr) WallCursor->Delete(Session->VM()->Context);
+    WallCursor = nullptr;
 }
 
 }

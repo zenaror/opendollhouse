@@ -8,6 +8,7 @@
 #include "simantics/primitives/VMTS1AutonomyPolicy.h"
 #include "common/TS1/TS1AutonomyFloat.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <unordered_set>
 #include <vector>
@@ -189,6 +190,19 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
         baselineSum = Round(baselineSum + baselineValues[i]);
     }
     const float baseHappy = Round(baselineSum / 9.0f);
+
+    // Candidate checks share scratch values during the search. The original
+    // restores the caller's first eight words once the whole search returns.
+    struct RestoreChoiceTemps {
+        VMThread& Thread;
+        std::array<int16_t, 8> Saved;
+        explicit RestoreChoiceTemps(VMThread& thread) : Thread(thread) {
+            std::copy_n(Thread.TempRegisters.begin(), Saved.size(), Saved.begin());
+        }
+        ~RestoreChoiceTemps() {
+            std::copy(Saved.begin(), Saved.end(), Thread.TempRegisters.begin());
+        }
+    } restoreTemps(*context->Thread);
 
     std::vector<VMPieMenuInteraction> validActions;
     for (auto iobj : ents) {

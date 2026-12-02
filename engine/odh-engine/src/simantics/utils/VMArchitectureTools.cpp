@@ -14,6 +14,7 @@
 #include "simantics/VM.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "files/formats/iff/chunks/OBJD.h"
 #include "simantics/utils/VMOriginalRoomCut.h"
 #include "content/ContentManager.h"
 #include <algorithm>
@@ -457,35 +458,74 @@ PatternReplaceCount VMArchitectureTools::FloorPatternFill(VMArchitecture* target
     return floorsCovered;
 }
 
-static bool CanAddPool(VMArchitecture& arch, const st::Rectangle& rect) {
+namespace {
+
+// The DVD's tile iterator visits the source slot chain, including objects
+// contained by other objects on the tile.
+template<class Allow>
+bool AllTS1TileObjects(const VMArchitecture& arch, Point tile, size_t story, Allow allow) {
+    auto& context = *arch.Context;
+    const auto& heads = context.SpatialTileHeads[story - 1];
+    const auto index = size_t(tile.Y) * arch.Width + tile.X;
+    if (index >= heads.size() || heads[index] == 0) return true;
+    auto* first = context.VM->GetObjectById(heads[index]);
+    if (!first) return false;
+    std::vector<VMEntity*> pending{first};
+    size_t remaining = context.VM->Entities.size();
+    while (!pending.empty()) {
+        if (remaining-- == 0) return false;
+        auto* member = pending.back();
+        pending.pop_back();
+        if (!allow(member)) return false;
+        for (size_t n = context.TS1SourceVectorExtent(member); n > 0; --n) {
+            if (auto* child = context.TS1SourceSlot(member, int(n - 1))) pending.push_back(child);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+static bool CanAddWater(VMArchitecture& arch, const st::Rectangle& rect, uint16_t pattern) {
     if (rect.X <= 0 || rect.Y <= 0 || rect.Width < 0 || rect.Height < 0 ||
         rect.Width >= arch.Width - rect.X - 1 || rect.Height >= arch.Height - rect.Y - 1) return false;
     const int endX = rect.X + rect.Width, endY = rect.Y + rect.Height;
     std::array<int, 4> anchor;
+    const bool pool = pattern == UINT16_MAX;
     const int height = arch.Terrain->GetTS1HeightQuad(rect.X, rect.Y, anchor)
         ? anchor[0] : arch.GetTerrainHeight(rect.X, rect.Y) / 10;
     constexpr int dx[] = {0, 0, -1, 1}, dy[] = {-1, 1, 0, 0};
     constexpr WallSegments edges[] = {WallSegments::TopRight, WallSegments::BottomLeft,
                                       WallSegments::TopLeft, WallSegments::BottomRight};
-    FloorTile water;
-    water.Pattern = UINT16_MAX;
     for (int y = rect.Y; y <= endY; ++y) for (int x = rect.X; x <= endX; ++x) {
         if (arch.OutsideClip(x, y, 1)) return false;
         const auto offset = arch.GetOffset(x, y);
-        if ((offset < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[offset] != -1) ||
-            arch.GetFloor(x, y, 1).Pattern == 65534) return false;
+        if (pool) {
+            if ((offset < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[offset] != -1) ||
+                arch.GetFloor(x, y, 1).Pattern == 65534) return false;
+        } else if (arch.TS1PoolLayerValue(x, y) <= 16 ||
+                   (offset < arch.TS1PoolTiles.size() && arch.TS1PoolTiles[offset])) return false;
         const auto walls = arch.GetWall(x, y, 1).Segments;
         if ((walls & WallSegments::AnyDiag) != 0) return false;
         std::array<int, 4> quad;
         if (arch.Terrain->GetTS1HeightQuad(x, y, quad)) {
             if (std::any_of(quad.begin(), quad.end(), [&](int corner) { return corner != height; })) return false;
         } else if (arch.GetTerrainSloped(x, y) || arch.GetTerrainHeight(x, y) / 10 != height) return false;
-        if (!arch.Context->CheckFloorValid(LotTilePos::FromBigTile(x, y, 1), water)) return false;
+        // The water brush allows hidden objects and catalog windows. Object
+        // move/placement flags are evaluated by the separate placement tools.
+        if (!AllTS1TileObjects(arch, {x, y}, 1, [](VMEntity* object) {
+            if (object->GetValue(Model::VMStackObjectVariable::Hidden)) return true;
+            const auto* definition = object->MasterDefinition ? object->MasterDefinition
+                : object->Object ? object->Object->OBJ : nullptr;
+            return definition && definition->RoomFlags == 0 && definition->BuildModeType == 2;
+        })) return false;
         for (int i = 0; i < 4; ++i) {
             if ((walls & edges[i]) == 0) continue;
             const int nx = x + dx[i], ny = y + dy[i];
-            if ((nx >= rect.X && nx <= endX && ny >= rect.Y && ny <= endY) ||
-                arch.GetFloor(nx, ny, 1).Pattern == UINT16_MAX) return false;
+            const auto neighbor = arch.GetOffset(nx, ny);
+            const bool pond = !pool && neighbor < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[neighbor] != -1;
+            if ((nx >= rect.X && nx <= endX && ny >= rect.Y && ny <= endY) || pond ||
+                arch.GetFloor(nx, ny, 1).Pattern == pattern) return false;
         }
     }
     return true;
@@ -493,8 +533,8 @@ static bool CanAddPool(VMArchitecture& arch, const st::Rectangle& rect) {
 
 PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target, const st::Rectangle& rect, uint16_t dir, uint16_t pattern, int8_t level) {
     PatternReplaceCount floorsCovered(true);
-    if (pattern == UINT16_MAX && target->Context->VM->TS1 &&
-        (level != 1 || !CanAddPool(*target, rect))) return floorsCovered;
+    const bool ts1Water = pattern >= 65534 && target->Context->VM->TS1;
+    if (ts1Water && (level != 1 || !CanAddWater(*target, rect, pattern))) return floorsCovered;
     if (rect.Width == 0 && rect.Height == 0) {
         //dot mode, just fill a tile. can be a diagonal.
         if (rect.X < 0 || rect.X >= target->Width || rect.Y < 0 || rect.Y >= target->Width) return floorsCovered;
@@ -519,7 +559,7 @@ PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target
             if (floor.Pattern != pattern) {
                 auto old = floor.Pattern;
                 floor.Pattern = pattern;
-                if (target->SetFloor((int16_t)rect.X, (int16_t)rect.Y, level, floor, false))
+                if (target->SetFloor((int16_t)rect.X, (int16_t)rect.Y, level, floor, ts1Water))
                     floorsCovered.DAdd(pattern == UINT16_MAX && old < 65534 ? 0 : old);
             } else if (pattern == 0 && level == 1 && target->Context->VM->TS1) {
                 target->ClearTS1PoolRim((int16_t)rect.X, (int16_t)rect.Y);
@@ -553,7 +593,7 @@ PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target
                 if (floor.Pattern != pattern) {
                     auto old = floor.Pattern;
                     floor.Pattern = pattern;
-                    if (target->SetFloor((int16_t)x, (int16_t)y, level, floor, false))
+                    if (target->SetFloor((int16_t)x, (int16_t)y, level, floor, ts1Water))
                         floorsCovered.DAdd(pattern == UINT16_MAX && old < 65534 ? 0 : old);
                 } else if (pattern == 0 && level == 1 && target->Context->VM->TS1) {
                     target->ClearTS1PoolRim((int16_t)x, (int16_t)y);
@@ -590,30 +630,6 @@ bool AllowsSlope(VMEntity* object) {
             uint16_t(VMPlacementFlags::OnSlope)) != 0;
 }
 
-// The DVD's tile iterator visits the source slot chain, including objects
-// contained by other objects on the tile.
-template<class Allow>
-bool AllTerrainObjects(const VMArchitecture& arch, Point tile, size_t story, Allow allow) {
-    auto& context = *arch.Context;
-    const auto& heads = context.SpatialTileHeads[story - 1];
-    const auto index = size_t(tile.Y) * arch.Width + tile.X;
-    if (index >= heads.size() || heads[index] == 0) return true;
-    auto* first = context.VM->GetObjectById(heads[index]);
-    if (!first) return false;
-    std::vector<VMEntity*> pending{first};
-    size_t remaining = context.VM->Entities.size();
-    while (!pending.empty()) {
-        if (remaining-- == 0) return false;
-        auto* member = pending.back();
-        pending.pop_back();
-        if (!allow(member)) return false;
-        for (size_t n = context.TS1SourceVectorExtent(member); n > 0; --n) {
-            if (auto* child = context.TS1SourceSlot(member, int(n - 1))) pending.push_back(child);
-        }
-    }
-    return true;
-}
-
 st::Rectangle LevelCameraBounds(const st::Rectangle& vertices, int rotation) {
     using namespace OriginalRoomCutDetail;
     const auto a = Rotate({vertices.Left(), vertices.Top()}, rotation, SourceStride);
@@ -636,7 +652,7 @@ std::optional<Point> LevelObstructingTile(const VMArchitecture& arch, Point came
         for (size_t story = 0; story < std::min(size_t(2), arch.Floors.size()); ++story) {
             if (arch.Floors[story][index].Pattern != 0 || int(arch.Walls[story][index].Segments) != 0)
                 return tile;
-            if (propagated && !AllTerrainObjects(arch, tile, story + 1, AllowsSlope)) return tile;
+            if (propagated && !AllTS1TileObjects(arch, tile, story + 1, AllowsSlope)) return tile;
         }
     }
     return std::nullopt;
@@ -652,7 +668,7 @@ bool LevelObjectCost(const VMArchitecture& arch, Point oriented, const st::Recta
     const auto borderClear = [&](Point cell) {
         const auto tile = Rotate(cell, inverse);
         if (tile.X <= 0 || tile.Y <= 0 || tile.X >= arch.Width - 1 || tile.Y >= arch.Height - 1) return true;
-        if (AllTerrainObjects(arch, tile, 1, AllowsSlope)) return true;
+        if (AllTS1TileObjects(arch, tile, 1, AllowsSlope)) return true;
         obstruction = tile;
         return false;
     };
@@ -662,7 +678,7 @@ bool LevelObjectCost(const VMArchitecture& arch, Point oriented, const st::Recta
     if (outer) return borderClear(oriented);
 
     const auto tile = Rotate(oriented, inverse);
-    const bool clear = AllTerrainObjects(arch, tile, 1, [&](VMEntity* part) {
+    const bool clear = AllTS1TileObjects(arch, tile, 1, [&](VMEntity* part) {
         if (part->Object->OBJ->MasterID == 0 || AllowsSlope(part)) return true;
         const auto* group = part->MultitileGroup;
         if (!group) return false;

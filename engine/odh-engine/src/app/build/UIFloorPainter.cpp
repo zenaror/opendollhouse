@@ -31,12 +31,19 @@ UIFloorPainter::UIFloorPainter(LotSession* session, const std::vector<int>& para
 void UIFloorPainter::MouseDown(LotControlState& state) {
     PlayUISound(UISounds::BuildDragToolDown); // FIX(sims) SND
     Drawing = true;
-    // FIX(sims) QA2: the hover preview (cursor tile before the stylus touched) left a command, so the drag kept that tile
-    // as its start: a 3x3 pool/floor drag made 1x1..2x2 (TEST_REPORT pool note). Start where the stylus goes down.
-    Commands.clear();
+    StartPending = true;
+    if (!Commands.empty()) {
+        Commands.clear();
+        Session->Context()->Architecture()->SignalRedraw();
+    }
 }
 
 void UIFloorPainter::MouseUp(LotControlState& state) {
+    if (!Drawing) {
+        LastPlaced = false;
+        LastCost = 0;
+        return;
+    }
     auto arch = Session->Context()->Architecture();
     arch->Commands.clear();
     int cost = 0;
@@ -82,11 +89,14 @@ void UIFloorPainter::Update(LotControlState& state, bool scrolled) {
         if (!Commands.empty() && Commands[0].Type == VMArchitectureCommandType::FLOOR_FILL) {
             Commands.clear();
             arch->SignalRedraw();
+            StartPending = true;
         }
 
-        if (!Drawing || Commands.empty()) {
+        // Water erasing can produce no commands over dry ground; keep the pressed corner.
+        if (!Drawing || StartPending) {
             StartX = cursor.X;
             StartY = cursor.Y;
+            StartPending = false;
         }
 
         int dir = 0;
@@ -104,14 +114,14 @@ void UIFloorPainter::Update(LotControlState& state, bool scrolled) {
         cmd.level = World->State.Level(); cmd.pattern = pattern; cmd.style = (uint16_t)dir;
         cmd.x = smallX; cmd.y = smallY; cmd.x2 = bigX - smallX; cmd.y2 = bigY - smallY;
         if (PoolMode && pattern == 0) {
-            // TS1(sims): erasing with the pool tool only digs out pool (water) tiles, one dot command per tile
+            // A water eraser acts only on its own layer and exposes the floor below.
             std::vector<VMArchitectureCommand> dots;
             for (int y = smallY; y <= bigY; y++) for (int x = smallX; x <= bigX; x++) {
                 if (x < 0 || y < 0 || x >= arch->Width || y >= arch->Height) continue;
                 if (arch->GetFloor((int16_t)x, (int16_t)y, 1).Pattern != Pattern) continue;
                 VMArchitectureCommand d = cmd;
                 d.x = x; d.y = y; d.x2 = 0; d.y2 = 0; d.level = 1;
-                if (Pattern == UINT16_MAX) d.Type = VMArchitectureCommandType::POOL_DELETE;
+                d.Type = Pattern == UINT16_MAX ? VMArchitectureCommandType::POOL_DELETE : VMArchitectureCommandType::POND_DELETE;
                 dots.push_back(d);
             }
             bool same = dots.size() == Commands.size();

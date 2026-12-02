@@ -9,6 +9,7 @@
 #include <array>
 #include <vector>
 #include <memory>
+#include <optional>
 #include "core/math.h"
 #include "content/ContentManager.h"
 #include "world/World.h"
@@ -183,12 +184,17 @@ public:
     Entities::VMMultitileGroup* CreateObjectInstance(uint32_t GUID, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, bool ghostImage, bool ts1);
     Entities::VMMultitileGroup* CreateObjectInstance(uint32_t GUID, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, bool ts1);
     Entities::VMMultitileGroup* CreateObjectInstance(uint32_t GUID, const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, int16_t MainStackOBJ, int16_t MainParam, bool ghostImage, bool ts1);
+    Entities::VMMultitileGroup* CreateTS1ScriptObjectInstance(uint32_t guid,
+        const FSO::LotView::Model::LotTilePos& pos, int16_t facingObjectId);
     void RemoveObjectInstance(VMEntity* target);
 
     void AddPrimitive(std::unique_ptr<Engine::VMPrimitiveRegistration> primitive);
     void AddPrimitive(Engine::VMPrimitiveRegistration* primitive) { AddPrimitive(std::unique_ptr<Engine::VMPrimitiveRegistration>(primitive)); }
 
 private:
+    Entities::VMMultitileGroup* CreateObjectInstanceImpl(uint32_t guid,
+        const FSO::LotView::Model::LotTilePos& pos, std::optional<FSO::LotView::Model::Direction> direction,
+        int16_t mainStackObj, int16_t mainParam, bool ghostImage, bool ts1, int16_t facingObjectId);
     std::unique_ptr<FSO::SimAntics::VMArchitecture> _Arch;
     void WallsChanged(FSO::SimAntics::VMArchitecture* caller);
 };

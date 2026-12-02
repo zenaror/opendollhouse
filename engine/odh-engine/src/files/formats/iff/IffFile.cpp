@@ -15,6 +15,7 @@
 
 #include "files/formats/iff/chunks/STR.h"
 #include "files/formats/iff/chunks/CARR.h"
+#include "files/formats/iff/chunks/CATS.h"
 #include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/chunks/PALT.h"
 #include "files/formats/iff/chunks/OBJD.h"
@@ -65,6 +66,7 @@ const std::unordered_map<std::string, IffFile::ChunkFactory>& IffFile::CHUNK_TYP
     {
         {"STR#", &MakeChunk<STR>},
         {"CARR", &MakeChunk<CARR>},
+        {"CATS", &MakeChunk<CATS>},
         {"CTSS", &MakeChunk<CTSS>},
         {"PALT", &MakeChunk<PALT>},
         {"OBJD", &MakeChunk<OBJD>},
@@ -368,12 +370,12 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
     // deferred: pictures and the chunks only read on demand (strings, catalogue text, pie menu labels, draw groups,
     // sounds, labels) -- ~95% of an object file
     auto heavy = [&](const std::string& t) {
-        return deferHeavy && (t == "SPR2" || t == "SPR#" || t == "BMP_" || t == "STR#" || t == "CTSS" || t == "TTAs" ||
+        return deferHeavy && (t == "SPR2" || t == "SPR#" || t == "BMP_" || t == "STR#" || t == "CTSS" || t == "CATS" || t == "TTAs" ||
                               t == "DGRP" || t == "FWAV" || t == "TPRP" || t == "THMB");
     };
     if (catalog) {
         entries.erase(std::remove_if(entries.begin(), entries.end(), [](const RsmpEntry& e) {
-            return e.Type != "OBJD" && e.Type != "CTSS" && e.Type != "BMP_";
+            return e.Type != "OBJD" && e.Type != "CTSS" && e.Type != "CATS" && e.Type != "BMP_";
         }), entries.end());
     } else if (onlyType != nullptr) {
         entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const RsmpEntry& e) { return e.Type != onlyType; }), entries.end());

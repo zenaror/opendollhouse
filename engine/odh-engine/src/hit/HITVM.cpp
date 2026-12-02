@@ -366,7 +366,7 @@ std::shared_ptr<HITSound> HITVM::PlaySoundEvent(std::string evt)
         }
         else if (evtent.EventType == HITEvents::kKillAllObjectSounds)
         {
-            KillOwned();
+            KillOwned(true);
             return nullptr;
         }
         else if (evtent.EventType != HITEvents::kSoundobPlay && evtent.EventType != HITEvents::kSequenceTrackHitList
@@ -522,6 +522,7 @@ void HITVM::KillTrack(uint32_t trackID, HITThread* except)
 
 void HITVM::KillAll(bool includeMusic)
 {
+    if (Mixer) Mixer->StopObjectFades();
     for (auto& t : Threads)
     {
         if (!includeMusic && (t == MusicEvent || t == NextMusic)) continue;
@@ -539,11 +540,17 @@ void HITVM::KillAll(bool includeMusic)
     if (Ambience) Ambience->Stop();
 }
 
-void HITVM::KillOwned()
+void HITVM::KillOwned(bool objectSourcesOnly)
 {
+    if (!objectSourcesOnly && Mixer) Mixer->StopObjectFades();
     for (auto& t : Threads)
     {
         if (!t->EverHadOwners) continue;
+        if (objectSourcesOnly) {
+            if (!t->RemoveObjectOwners()) continue;
+            if (auto th = std::dynamic_pointer_cast<HITThread>(t)) th->FadeObjectSound();
+            continue;
+        }
         t->ClearOwners();
         if (auto tv = std::dynamic_pointer_cast<HITTVOn>(t)) tv->Kill();
         else if (auto th = std::dynamic_pointer_cast<HITThread>(t)) th->Kill();

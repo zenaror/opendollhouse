@@ -8,11 +8,17 @@
 #include <cstdint>
 #include "simantics/engine/VMPrimitiveHandler.h"
 
-namespace FSO { namespace SimAntics { namespace Primitives {
+namespace FSO { namespace SimAntics {
+class VMContext;
+namespace Primitives {
 
 class VMSpecialEffect : public Engine::VMPrimitiveHandler {
 public:
+    static constexpr uint16_t Opcode = 35;
+    static void SetLivePIPPreference(VMContext& context, bool enabled);
     Engine::VMPrimitiveExitCode Execute(Engine::VMStackFrame* context, Engine::VMPrimitiveOperand* args) override;
+private:
+    bool LivePIPEnabled = true;
 };
 
 class VMSpecialEffectOperand : public Engine::VMPrimitiveOperand {

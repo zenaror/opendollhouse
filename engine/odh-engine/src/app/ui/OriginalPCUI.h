@@ -33,7 +33,9 @@ public:
     Canvas PetBody(FSO::SimAntics::VMAvatar*, const std::string& outfit);
     // Recovered catalog presentation owns layout, tiles, shaped text and scroll.
     // Content and purchase transactions remain owned by the current engine.
-    odh::UiBitmapRect DrawCatalogInfo(Canvas&,const odh_host::CatalogInfoContent&,const std::string& selection);
+    enum class CatalogInfoAppearance { Immediate, Fade, Slide };
+    odh::UiBitmapRect DrawCatalogInfo(Canvas&,const odh_host::CatalogInfoContent&,const std::string& selection,
+        double timeMs,CatalogInfoAppearance appearance);
     bool ScrollCatalogInfo(int wheel,int x,int y);
     // Stateless authenticated content composition: no VM, popup state or selection cache.
     static odh_host::CatalogObjectThumbnailResult BuildCatalogThumbnail(std::uint32_t guid);

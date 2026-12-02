@@ -63,10 +63,10 @@ public:
 private:
     int _Pages = 1;
     bool _WasHeld = false;
+    bool _DesktopPreviewActive = false;
     bool _ArmCatalogSelection = false;
     bool _RevealCatalogSelection = false;
     std::array<const UICatalogElement*, size_t(Tool::Count)> _DesktopCatalogSelections{};
-    int _DesktopPoolSelection = 0;
     int _LastTileX = -9999, _LastTileY = -9999;
     bool _TapPlaceArmed = false;
     const UICatalogElement* _ActiveElement = nullptr;

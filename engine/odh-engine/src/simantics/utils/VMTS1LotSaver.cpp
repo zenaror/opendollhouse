@@ -356,9 +356,10 @@ struct TileKey {
 
 // ------------------------------------------------------------------ architecture (the loader's decode, re-run)
 
-std::unordered_map<uint8_t, uint16_t> BuildDict(const std::vector<std::pair<std::string, uint8_t>>& entries, bool floors) {
+template<class ID>
+std::unordered_map<ID, uint16_t> BuildDict(const std::vector<std::pair<std::string, ID>>& entries, bool floors) {
     auto content = FSO::Content::Content::Get();
-    std::unordered_map<uint8_t, uint16_t> result;
+    std::unordered_map<ID, uint16_t> result;
     for (auto& en : entries) {
         std::string name = en.first;
         size_t dot = name.find('.');
@@ -523,18 +524,19 @@ std::optional<int32_t> AppraiseArchitecture(IffRawFile& file, unsigned width) {
     // byte-wide grids can only refer to the low byte of a declared alias.
     const auto bind = [&](const char* type, bool floor, const auto& catalog, const auto& byName, auto& table) {
         for (const auto& entry : catalog) if (entry.first < 256) table[entry.first] = entry.second.Price;
-        const auto* map = file.Find(type, 1);
-        if (!map) map = file.Find(type, 0);
+        const int preferred = floor && !snapshot.advanced ? 0 : 1;
+        const auto* map = file.Find(type, preferred);
+        if (!map) map = file.Find(type, 1 - preferred);
         if (!map) return true;
         WALmRaw raw;
         if (!raw.Parse(map->Data, map->ID)) return false;
         std::set<uint16_t> ids;
         for (const auto& entry : raw.Entries) {
-            const uint16_t id = snapshot.advanced ? entry.FullID : entry.ID;
+            const uint16_t id = snapshot.advanced && (!floor || map->ID == 1) ? entry.FullID : entry.ID;
             if (entry.ResourceCount != 1 || (map->ID == 1 && entry.ResourceID != 1) ||
                 !ids.insert(id).second) return false;
-            if (id == 65535 || id == 255 || id < (floor ? 30 : 31) ||
-                (!floor && id >= 248 && id < 255)) return false;
+            if (floor ? !FSO::Content::WorldFloorProvider::IsSavedFloorAlias(id)
+                      : (id < 31 || id == 65535 || (id >= 248 && id <= 255))) return false;
             table.erase(id);
             const auto name = FSO::Content::ToLowerInvariant(entry.Name.substr(0, entry.Name.rfind('.')));
             const auto alias = byName.find(name);
@@ -1431,15 +1433,22 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         const auto* hous = file.Find("HOUS", 0);
         const bool savedRoadFlip = hous && hous->Data.size() >= 30 && (LE16(hous->Data.data() + 28) & 1) != 0;
         WALmRaw flrm, walm;
-        uint16_t flrmId = file.Find("FLRm", 1) ? 1 : 0, walmId = file.Find("WALm", 1) ? 1 : 0;
+        const bool adv = file.Find("Arry", 11) != nullptr;
+        uint16_t flrmId = adv ? 1 : 0;
+        if (!file.Find("FLRm", flrmId)) flrmId = 1 - flrmId;
+        const uint16_t walmId = file.Find("WALm", 1) ? 1 : 0;
+        const bool wideFloorIDs = adv && flrmId == 1;
         bool hasFlrm = file.Find("FLRm", flrmId) && flrm.Parse(file.Find("FLRm", flrmId)->Data, flrmId);
         bool hasWalm = file.Find("WALm", walmId) && walm.Parse(file.Find("WALm", walmId)->Data, walmId);
-        std::vector<std::pair<std::string, uint8_t>> fl, wl;
-        for (auto& e : flrm.Entries) fl.push_back(std::make_pair(e.Name, e.ID));
+        std::vector<std::pair<std::string, uint16_t>> fl;
+        std::vector<std::pair<std::string, uint8_t>> wl;
+        for (const auto& e : flrm.Entries) {
+            const uint16_t id = wideFloorIDs ? e.FullID : e.ID;
+            if (FSO::Content::WorldFloorProvider::IsSavedFloorAlias(id)) fl.emplace_back(e.Name, id);
+        }
         for (auto& e : walm.Entries) wl.push_back(std::make_pair(e.Name, e.ID));
         auto floorDict = BuildDict(fl, true);
         auto wallDict = BuildDict(wl, false);
-        bool adv = file.Find("Arry", 11) != nullptr;
         ARRY flagsA;
         std::vector<uint8_t> flags;
         if (DecodeARRY(file, 8, flagsA)) flags = flagsA.TransposeData();
@@ -1457,21 +1466,27 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
         };
         bool flrmChanged = false, walmChanged = false;
         auto localId = [&](uint16_t contentId, bool floor, const std::set<int>& used) -> int {
-            if (contentId < 256 && !(floor ? floorDict.count((uint8_t)contentId) : wallDict.count((uint8_t)contentId))) return contentId;
-            auto& dict = floor ? floorDict : wallDict;
+            if (contentId < 256 && !(floor ? floorDict.count(contentId) : wallDict.count(uint8_t(contentId))))
+                return contentId;
             auto& map = floor ? flrm : walm;
             const auto& byName = floor ? content->WorldFloors->DynamicFloorFromID
                                        : content->WorldWalls->DynamicWallFromID;
             std::set<uint8_t> reserved;
-            std::set<uint8_t> ambiguous;
-            for (const auto& entry : map.Entries)
-                if (!reserved.insert(entry.ID).second) ambiguous.insert(entry.ID);
+            std::set<uint16_t> seen, ambiguous;
+            const bool wideIDs = floor ? wideFloorIDs : adv;
             for (const auto& entry : map.Entries) {
-                if (ambiguous.count(entry.ID)) continue;
+                reserved.insert(entry.ID);
+                const uint16_t id = floor && wideIDs ? entry.FullID : entry.ID;
+                if (!seen.insert(id).second) ambiguous.insert(id);
+            }
+            for (const auto& entry : map.Entries) {
+                const uint16_t id = wideIDs ? entry.FullID : entry.ID;
+                if (ambiguous.count(floor ? id : entry.ID) ||
+                    (floor && !FSO::Content::WorldFloorProvider::IsSavedFloorAlias(id))) continue;
                 const auto name = FSO::Content::ToLowerInvariant(entry.Name.substr(0, entry.Name.rfind('.')));
                 const auto alias = byName.find(name);
                 if (alias != byName.end() && alias->second == contentId)
-                    return adv ? entry.FullID : entry.ID;
+                    return id;
             }
             std::string name;
             // the file name the loader maps back (VMWorldActivator::BuildFloorDict/BuildWallDict: name before the dot)
@@ -1482,10 +1497,17 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             const int lastAlias = floor ? 254 : 247;
             for (int id = lastAlias; id > 30; id--) {
                 if (used.count(id) || reserved.count(uint8_t(id))) continue;
-                if (floor) { flrm.Add(name, (uint8_t)id); flrmChanged = true; }
-                else { walm.Add(name, (uint8_t)id); walmChanged = true; }
-                dict[(uint8_t)id] = contentId;
-                return adv ? 256 + id : id;
+                const uint16_t savedID = wideIDs ? 256 + id : id;
+                if (floor) {
+                    flrm.Add(name, uint8_t(id));
+                    flrmChanged = true;
+                    floorDict[savedID] = contentId;
+                } else {
+                    walm.Add(name, uint8_t(id));
+                    walmChanged = true;
+                    wallDict[uint8_t(id)] = contentId;
+                }
+                return savedID;
             }
             return -1;
         };
@@ -1502,12 +1524,11 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             // the loader's decode of the saved tiles (VMWorldActivator::LoadFromIff)
             std::vector<FloorTile> f0(fraw.size() / fstride);
             for (size_t i = 0; i < f0.size(); i++) {
-                auto& p = f0[i].Pattern;
                 const size_t offset = i * fstride;
-                p = adv ? LE16(fraw.data() + offset) : fraw[offset];
-                if (savedRoadFlip) p = SwapRoadPattern(p);
-                uint8_t flag = i < flags.size() ? flags[i] : 0;
-                if ((p != 0 && (flag & 0x20) == 0) || p > 30) { auto it = floorDict.find((uint8_t)p); if (it != floorDict.end()) p = it->second; }
+                const uint16_t sourcePattern = adv ? LE16(fraw.data() + offset) : fraw[offset];
+                const auto alias = floorDict.find(sourcePattern);
+                f0[i].Pattern = alias != floorDict.end() ? alias->second
+                    : (savedRoadFlip ? SwapRoadPattern(sourcePattern) : sourcePattern);
             }
             std::vector<WallTile> w0(wraw.size() / wstride);
             for (size_t i = 0; i < w0.size(); i++) {
@@ -1530,7 +1551,12 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                 }
                 auto remap = [](const std::unordered_map<uint8_t, uint16_t>& dct, uint16_t& v) { if (v == 0) return; auto it = dct.find((uint8_t)v); if (it != dct.end()) v = it->second; };
                 remap(wallDict, t.BottomLeftPattern); remap(wallDict, t.BottomRightPattern);
-                if ((t.Segments & WallSegments::AnyDiag) > 0) { remap(floorDict, t.TopLeftPattern); remap(floorDict, t.TopLeftStyle); }
+                if ((t.Segments & WallSegments::AnyDiag) > 0) {
+                    if (const auto alias = floorDict.find(t.TopLeftPattern); alias != floorDict.end())
+                        t.TopLeftPattern = alias->second;
+                    if (const auto alias = floorDict.find(t.TopLeftStyle); alias != floorDict.end())
+                        t.TopLeftStyle = alias->second;
+                }
                 else { remap(wallDict, t.TopLeftPattern); remap(wallDict, t.TopRightPattern); }
                 w0[i] = t;
             }
@@ -1540,6 +1566,7 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
             bool poolsDirty = false, waterDirty = false; // TS1(sims)
             auto& curF = arch->Floors[(size_t)lvl];
             auto& curW = arch->Walls[(size_t)lvl];
+            const bool hasPondLayer = lvl == 0 && arch->TS1WaterTiles.size() == curF.size();
             for (int y = 0; y < size && y < W; y++) for (int x = 0; x < size && x < W; x++) {
                 size_t ai = (size_t)y * arch->Width + x, fi = (size_t)y * W + x;
                 if (ai >= curF.size() || fi >= f0.size()) continue;
@@ -1547,7 +1574,7 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                 const uint16_t now = curF[ai].Pattern, savedFloor = f0[fi].Pattern;
                 uint16_t was = savedFloor;
                 if (lvl == 0 && fi < pools.size() && pools[fi] < 16) was = UINT16_MAX;
-                if (lvl == 0 && fi < water.size() && water[fi] != 0xFF && water[fi] != 0) was = 65534;
+                if (lvl == 0 && fi < water.size() && water[fi] != UINT8_MAX) was = 65534;
                 if (lvl == 0 && ai < arch->TS1PoolRim.size() && fi < pools.size() &&
                     (arch->TS1PoolRim[ai] != 0) != (pools[fi] == 16))
                     poolsDirty = true;
@@ -1558,8 +1585,16 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                         if (now == 65534 || was == 65534) waterDirty = true;
                     }
                 }
-                const auto underlying = now == UINT16_MAX && lvl == 0 && ai < arch->TS1PoolUnderlay.size()
-                    ? arch->TS1PoolUnderlay[ai] : now;
+                if (hasPondLayer && fi < water.size()) {
+                    // Preserve the original connection bits on unedited pond cells.
+                    const auto livePond = uint8_t(arch->TS1WaterTiles[ai]);
+                    if (water[fi] != livePond) {
+                        water[fi] = livePond;
+                        waterDirty = true;
+                    }
+                }
+                const auto underlying = now >= 65534 && lvl == 0 && ai < arch->TS1WaterUnderlay.size()
+                    ? arch->TS1WaterUnderlay[ai] : now;
                 if (underlying < 65534 && underlying != savedFloor) {
                     int lid = localId(underlying, true, usedF);
                     if (lid >= 0) {
@@ -1613,15 +1648,15 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<
                     }
                 };
                 if (poolsDirty) regen(pools, 65535);
-                if (waterDirty) regen(water, 65534);
+                if (waterDirty && !hasPondLayer) regen(water, 65534);
                 if (!pools.empty() && !(poolA.TransposeData() == pools)) file.Set("Arry", 9, WriteARRYChunk(poolA.Width, poolA.Height, 1, TransposeARRY(pools, poolA.Width, 1)));
                 if (!water.empty() && !(waterA.TransposeData() == water)) file.Set("Arry", 10, WriteARRYChunk(waterA.Width, waterA.Height, 1, TransposeARRY(water, waterA.Width, 1)));
             }
         }
         if (flrmChanged) {
-            auto data = flrm.Write();
-            file.Set("FLRm", flrmId, data);
-            if (flrmId == 1 && file.Find("FLRm", 0)) { WALmRaw f0; if (f0.Parse(file.Find("FLRm", 0)->Data, 0)) { for (auto& e : flrm.Entries) { bool has = false; for (auto& o : f0.Entries) if (o.ID == e.ID) has = true; if (!has) f0.Add(e.Name, e.ID); } file.Set("FLRm", 0, f0.Write()); } }
+            // Only the active floor grid was edited. Copying its full-word
+            // IDs into the inactive byte-grid map could rebind an old floor.
+            file.Set("FLRm", flrmId, flrm.Write());
         }
         if (walmChanged) {
             auto data = walm.Write();

@@ -16,6 +16,7 @@
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMPrimitiveRegistration.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/primitives/VMSpecialEffect.h"
@@ -47,18 +48,48 @@ int main(){try{
         lastEvent=event;
         ++requests;auto entity=vm.GetObjectById(int16_t(value));if(entity)world.CenterTo(entity->WorldUI.get());
     };
-    Primitives::VMSpecialEffect primitive;Primitives::VMSpecialEffectOperand operand;
+    using Effect=Primitives::VMSpecialEffect;
+    auto* primitive=context.Primitives[Effect::Opcode]->GetHandler();
+    Primitives::VMSpecialEffectOperand operand;
     VM::UseWorld(true);
-    for(unsigned flags=0;flags<256;++flags){
-        operand.Flags=int8_t(flags);const int before=requests;
-        need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE,"special effect keeps normal true result");
+    vm.GlobalState.resize(38);
+    for (unsigned flags=0; flags<256; ++flags) {
+        operand.Flags=int8_t(flags);
+        frame.PrimitiveState=0;
+        vm.SetGlobalValue(11,0);
+        const int before=requests;
+        need(primitive->Execute(&frame,&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+             frame.PrimitiveState==1 && vm.GetGlobalValue(11)==1 && requests==before,
+             "preparation yields before requesting presentation");
+        need(primitive->Execute(&frame,&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+             frame.PrimitiveState==2,"admitted effect yields once after dispatch");
         need(requests-before==int((flags&8)!=0),"only original bit3 requests a focus");
-        if(flags&8)need(lastEvent==VMTS1Travel::EventAutomaticCameraFocus,"special-effect focus carries automatic origin");
+        if (flags&8) need(lastEvent==VMTS1Travel::EventAutomaticCameraFocus,"focus carries automatic origin");
+        need(primitive->Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
+             requests-before==int((flags&8)!=0),"restored final stage never repeats presentation");
     }
-    operand.Flags=8;vm.TS1=false;const int before=requests;primitive.Execute(&frame,&operand);
-    vm.TS1=true;VM::UseWorld(false);primitive.Execute(&frame,&operand);VM::UseWorld(true);
-    frame.StackObject=nullptr;primitive.Execute(&frame,&operand);frame.StackObject=&target;
-    need(requests==before,"nonTS1/headless/missing target do not request presentation");
+    const int before=requests;
+    Effect::SetLivePIPPreference(context,false);
+    operand.Flags=0x43;
+    frame.PrimitiveState=1;
+    need(primitive->Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE,
+         "disabled PIP skips the second wait");
+    operand.Flags=8;
+    VM::UseWorld(false);
+    frame.PrimitiveState=1;
+    need(primitive->Execute(&frame,&operand)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+         requests==before,"focus bypasses PIP and waits with no presenter");
+    VM::UseWorld(true);
+    frame.StackObject=nullptr;
+    frame.PrimitiveState=1;
+    need(primitive->Execute(&frame,&operand)==VMPrimitiveExitCode::ERROR &&
+         requests==before,"missing target reports the failed effect without presentation");
+    frame.StackObject=&target;
+    vm.TS1=false;
+    frame.PrimitiveState=0;
+    need(primitive->Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE && requests==before,
+         "non-TS1 retains the immediate path");
+    vm.TS1=true;
     VMTS1Travel::FocusCamera(&vm,&target);
     need(requests==before+1,"same normal focus boundary used by Downtown arrival");
     need(lastEvent==VMTS1Travel::EventCameraFocus,"arrival/manual origin remains distinct from optional automatic focus");

@@ -109,7 +109,8 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
             dir = Direction::NORTH;
             if (original) {
                 // DVD 44e197 treats the local as an offset from the caller.
-                // The new object faces back toward the caller (44e213).
+                // This direction selects a tile, while the new object keeps
+                // its initialized heading unless flag 0x20 is set.
                 const auto facingMask = unsigned(context->Caller->Direction());
                 unsigned facing = 0;
                 while (facing < 7 && !(facingMask & (1u << facing))) ++facing;
@@ -133,17 +134,11 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
                     tpos.x -= 16;
                     break;
             }
-            if (original) dir = Direction(1u << ((udir + 4) & 7));
             break;
         }
         default:
             throw VMSimanticsException("Where do I put this??", context);
     }
-
-    // TS1 original CreateObjectInstance: flag 0x20 faces the existing stack object.
-    // Its 0x40 controls pre-creation tile/direction admission; the TSO callback meaning does not apply.
-    if (context->VM()->TS1 && (operand->Flags & 0x20) != 0 && context->StackObject)
-        dir = context->StackObject->Direction();
 
     // TS1(sims): FreeSO operand flags 4 "use neighbor" (create the Sim whose neighbour id is in the stack object:
     // visitors from the ped portal, the tutorial's Betty, babies / clones / pets made by Make New Character) and
@@ -173,9 +168,14 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
                 return VMPrimitiveExitCode::GOTO_FALSE;
         }
     }
-    auto mobj = context->VM()->Context->CreateObjectInstance(guid, tpos, dir,
-        (!original && operand->PassObjectIds() && context->StackObject != nullptr) ? (context->StackObject->ObjectID) : (int16_t)0,
-        (!original && operand->PassTemp0()) ? context->Thread->TempRegisters[0] : (!original && operand->PassObjectIds() ? context->Caller->ObjectID : (int16_t)0), false, false);
+    auto& world = *context->VM()->Context;
+    auto* mobj = original
+        ? world.CreateTS1ScriptObjectInstance(guid,tpos,
+            (operand->Flags & 0x20) ? context->StackObjectID() : 0)
+        : world.CreateObjectInstance(guid,tpos,dir,
+            operand->PassObjectIds() && context->StackObject ? context->StackObject->ObjectID : 0,
+            operand->PassTemp0() ? context->Thread->TempRegisters[0] :
+                (operand->PassObjectIds() ? context->Caller->ObjectID : 0),false,false);
 
     if (mobj == nullptr) return VMPrimitiveExitCode::GOTO_FALSE;
     // FIX(sims): FreeSO uses the group's BaseObject (lead tile); FreeSims took Objects[0]. Multitile objects such as the

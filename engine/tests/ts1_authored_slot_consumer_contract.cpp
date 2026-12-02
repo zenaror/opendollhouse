@@ -14,6 +14,8 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMArchitectureTerrain.h"
 #include "common/TS1/TS1Random.h"
+#include "content/ContentManager.h"
+#include "content/WorldFloorProvider.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -147,6 +149,75 @@ static void waterSupport() {
     check(f.find(point).empty(), "underlying pool restrictions also apply below the pond drawing");
     arch.Floors[0][cell].Pattern = 65535;
     check(f.find(point).empty(), "pond support does not bypass pool restrictions");
+}
+
+static void editedPondSupport() {
+    Fixture f;
+    auto& arch = *f.Context.Architecture();
+    arch.TS1WaterTiles.assign(Fixture::Width * Fixture::Width, -1);
+    const auto position = f.Target->Position();
+    const auto x = position.TileX(), y = position.TileY();
+    const auto cell = arch.GetOffset(x, y), east = arch.GetOffset(x + 1, y);
+    const auto north = arch.GetOffset(x, y - 1);
+    arch.UpdateBuildableArea(st::Rectangle(1, 1, 6, 6), 2);
+    auto& floors = FSO::Content::Content::Get()->WorldFloors->Entries;
+    const bool insertedPond = floors.try_emplace(65534).second;
+    floors.at(65534).Price = 15;
+    VMArchitectureCommand stroke;
+    stroke.Type = VMArchitectureCommandType::FLOOR_RECT;
+    stroke.level = 1;
+    stroke.pattern = 65534;
+    stroke.x = x + 1;
+    stroke.y = y;
+    std::vector<VMArchitectureCommand> commands{stroke};
+    arch.SimulateCommands(commands, true, true);
+    check(arch.VisFloors[0][east].Pattern == 65534 && arch.TS1WaterTiles[east] == -1 &&
+          arch.GetFloor(x + 1, y, 1).Pattern == 0, "pond preview does not publish water to routing");
+
+    check(arch.SetFloor(x, y, 1, {65534}, true) && arch.TS1WaterTiles[cell] == 0,
+          "committing an isolated pond publishes its zero mask");
+    auto point = authored(0);
+    check(f.find(point).empty(), "fresh pond without a support blocks the walking goal");
+    f.Target->SetValue(VMStackObjectVariable::Flags, 0x1010);
+    check(f.find(point).size() == 1, "walking support works before saving a new pond");
+
+    arch.RunCommands(commands, false, true);
+    arch.SetFloor(x, y - 1, 1, {65534}, true);
+    check(arch.TS1WaterTiles[cell] == 9 && arch.TS1WaterTiles[east] == 2 && arch.TS1WaterTiles[north] == 4,
+          "committed edges update both pond cells with the authored direction bits");
+    arch.SetFloor(x, y, 1, {0}, true);
+    check(arch.TS1WaterTiles[cell] == -1 && arch.TS1WaterTiles[east] == 0 && arch.TS1WaterTiles[north] == 0,
+          "draining clears its raw cell and only the connections to it");
+
+    const bool insertedFloor = floors.try_emplace(42).second;
+    floors.at(42).Price = 27;
+    stroke.x = 2;
+    stroke.y = 3;
+    commands = {stroke};
+    arch.SetFloor(2, 3, 1, {42}, true);
+    check(arch.RunCommands(commands, false, true) == 15 && arch.GetFloor(2, 3, 1).Pattern == 65534,
+          "pond over paving costs full water price with no floor refund");
+    check(arch.RunCommands(commands, false, true) == 0, "already wet cells cost nothing to paint again");
+    commands.front().Type = VMArchitectureCommandType::POND_DELETE;
+    check(arch.RunCommands(commands, false, true) == 0 && arch.GetFloor(2, 3, 1).Pattern == 42,
+          "pond eraser costs nothing and exposes the exact saved floor");
+
+    auto rim = arch.TS1PoolRim;
+    rim.resize(Fixture::Width * Fixture::Width);
+    rim[arch.GetOffset(2, 3)] = 1;
+    arch.RestoreTS1PoolRim(rim);
+    commands = {stroke};
+    check(arch.RunCommands(commands, false, true) == 0 && arch.GetFloor(2, 3, 1).Pattern == 42,
+          "pond over a dry pool rim is refused without changing the floor");
+    rim[arch.GetOffset(2, 3)] = 0;
+    arch.RestoreTS1PoolRim(rim);
+    using FSO::LotView::Model::WallSegments;
+    f.wall(2, 3, uint8_t(WallSegments::HorizontalDiag));
+    check(arch.RunCommands(commands, false, true) == 0 && arch.GetFloor(2, 3, 1).Pattern == 42 &&
+          arch.GetWall(2, 3, 1).Segments == WallSegments::HorizontalDiag,
+          "pond over a diagonal wall is refused without changing either layer");
+    if (insertedFloor) floors.erase(42);
+    if (insertedPond) floors.erase(65534);
 }
 
 static void pointAndMetadata() {
@@ -367,7 +438,7 @@ static void scoresAndReduction() {
 }
 
 int main() {
-    try { waterSupport();pointAndMetadata();admissionRows();chairs();groupAndPreferred();sourceHierarchyConsumers();scoresAndReduction();
+    try { waterSupport();editedPondSupport();pointAndMetadata();admissionRows();chairs();groupAndPreferred();sourceHierarchyConsumers();scoresAndReduction();
         std::cout << "TS1 authored SLOT consumer: " << checks << " checks passed\n";return 0;
     } catch (const std::exception& error) {
         std::cerr << "TS1 authored SLOT consumer failed: " << error.what() << "\n";return 1;

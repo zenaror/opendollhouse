@@ -387,14 +387,19 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 }
                 break;
             }
-            case VMArchitectureCommandType::POOL_DELETE: {
+            case VMArchitectureCommandType::POOL_DELETE:
+            case VMArchitectureCommandType::POND_DELETE: {
                 if (!Context->VM->TS1 || OutsideClip(com.x, com.y, 1)) break;
                 const auto offset = GetOffset(com.x, com.y);
-                if (Floors[0][offset].Pattern != UINT16_MAX) break;
+                const bool pool = com.Type == VMArchitectureCommandType::POOL_DELETE;
+                if (Floors[0][offset].Pattern != (pool ? UINT16_MAX : 65534)) break;
                 FloorTile floor;
-                if (offset < TS1PoolUnderlay.size()) floor.Pattern = TS1PoolUnderlay[offset];
-                if (!SetFloor(com.x, com.y, 1, floor, false, true)) break;
-                if (const auto* price = GetFloorRef(UINT16_MAX)) cost -= (price->Price - price->Price / 5);
+                if (offset < TS1WaterUnderlay.size()) floor.Pattern = TS1WaterUnderlay[offset];
+                if (!pool && offset < TS1PoolTiles.size() && TS1PoolTiles[offset]) floor.Pattern = UINT16_MAX;
+                if (!SetFloor(com.x, com.y, 1, floor, false, pool)) break;
+                if (pool) {
+                    if (const auto* price = GetFloorRef(UINT16_MAX)) cost -= (price->Price - price->Price / 5);
+                }
                 break;
             }
             case VMArchitectureCommandType::FLOOR_RECT: {
@@ -404,7 +409,7 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 if (frCount.Total > 0) {
                     if (Context->VM->TS1 && com.pattern == 0)
                         cost -= frCount.TS1FloorEraseRefund();
-                    else if (!Context->VM->TS1 || com.pattern >= 65534)
+                    else if (!Context->VM->TS1 || com.pattern == UINT16_MAX)
                         cost -= (frCount.Cost - frCount.Cost / 5) / 2;
                     cost += (frpattern == nullptr) ? 0 : frpattern->Price * frCount.Total / 2;
                 }
@@ -712,6 +717,28 @@ uint8_t VMArchitecture::TS1PoolLayerValue(int x, int y) const {
     return offset < TS1PoolRim.size() && TS1PoolRim[offset] ? 16 : 255;
 }
 
+void VMArchitecture::SetTS1PondCell(int x, int y, bool wet) {
+    // Loaded ARRY10 is authoritative. Only the edited cell and the bits
+    // connecting its cardinal neighbors are affected by a committed stroke.
+    if (TS1WaterTiles.size() != Floors[0].size()) return;
+    constexpr int dx[] = {0, -1, 0, 1}, dy[] = {-1, 0, 1, 0};
+    int mask = 0;
+    for (int edge = 0; edge < 4; ++edge) {
+        const int nx = x + dx[edge], ny = y + dy[edge];
+        if (nx < 0 || nx >= Width || ny < 0 || ny >= Height) continue;
+        auto& neighbor = TS1WaterTiles[size_t(ny) * Width + nx];
+        if (neighbor == -1) continue;
+        const int opposite = 1 << ((edge + 2) % 4);
+        if (wet) {
+            mask |= 1 << edge;
+            neighbor = int8_t(neighbor | opposite);
+        } else {
+            neighbor = int8_t(neighbor & ~opposite);
+        }
+    }
+    TS1WaterTiles[size_t(y) * Width + x] = wet ? int8_t(mask) : int8_t(-1);
+}
+
 bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const FloorTile& floor,
                              bool force, bool erasePool) {
     //returns false on failure
@@ -748,9 +775,11 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
             present[offset] = floor.Pattern != 0;
         }
         if (level == 1) {
-            if (floor.Pattern == UINT16_MAX && previous < 65534) {
-                if (TS1PoolUnderlay.size() != Floors[0].size()) TS1PoolUnderlay.resize(Floors[0].size());
-                TS1PoolUnderlay[offset] = previous;
+            if ((previous == 65534) != (floor.Pattern == 65534))
+                SetTS1PondCell(tileX, tileY, floor.Pattern == 65534);
+            if (floor.Pattern >= 65534 && previous < 65534) {
+                if (TS1WaterUnderlay.size() != Floors[0].size()) TS1WaterUnderlay.resize(Floors[0].size());
+                TS1WaterUnderlay[offset] = previous;
             }
             if (TS1PoolTiles.size() != Floors[0].size()) {
                 TS1PoolTiles.resize(Floors[0].size());

@@ -20,6 +20,7 @@ namespace FSO { namespace SimAntics { namespace Entities { class VMMultitileGrou
 namespace simapp {
 
 class LotSession;
+void SetWallCursorHidden(FSO::SimAntics::Entities::VMMultitileGroup* cursor, bool hidden);
 
 class UIWallPlacer : public UICustomLotControl {
 public:
@@ -28,6 +29,7 @@ public:
     void MouseDown(LotControlState& state) override;
     void MouseUp(LotControlState& state) override;
     void Update(LotControlState& state, bool scrolled) override;
+    void CancelPointer() override;
     void Release() override;
     int LastCost = 0;          // ADDED(sims): cost of the last placed command (money pop-up)
     bool LastPlaced = false;

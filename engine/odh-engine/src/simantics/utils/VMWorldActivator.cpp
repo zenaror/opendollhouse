@@ -579,15 +579,16 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     VM->Context->Clock->Month = VM->GlobalState[7];
     VM->Context->Clock->Year = VM->GlobalState[8];
 
-    std::vector<WALmEntry> floorM;
-    if (auto f = iff->Get<FLRm>(1)) floorM = f->Entries; else if (auto f0 = iff->Get<FLRm>(0)) floorM = f0->Entries;
+    ARRY* advFloors = iff->Get<ARRY>(11);
+    const auto* floorMap = iff->Get<FLRm>(advFloors ? 1 : 0);
+    if (!floorMap) floorMap = iff->Get<FLRm>(advFloors ? 0 : 1);
     std::vector<WALmEntry> wallM;
     if (auto w = iff->Get<WALm>(1)) wallM = w->Entries; else if (auto w0 = iff->Get<WALm>(0)) wallM = w0->Entries;
 
-    auto floorDict = BuildFloorDict(floorM);
+    const auto floorDict = floorMap ? BuildFloorDict(floorMap->Entries, advFloors && floorMap->ChunkID == 1)
+        : std::unordered_map<uint16_t, uint16_t>{};
     auto wallDict = BuildWallDict(wallM);
     VMArchitecture* arch = VM->Context->Architecture();
-    ARRY* advFloors = iff->Get<ARRY>(11);
     std::vector<uint8_t> flags = Req(iff->Get<ARRY>(8), "ARRY#8")->TransposeData();
     // Original architecture+30/story is ARRY8/108, independent of the
     // rendered floor/pool sentinels. Keep absent upper-story data unknown;
@@ -621,13 +622,13 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         return RemapWalls(advanced ? DecodeAdvWalls(raw) : DecodeWalls(raw), wallDict, floorDict);
     };
     if (advFloors != nullptr) {
-        arch->Floors[0] = RemapFloors(DecodeAdvFloors(advFloors->TransposeData()), floorDict, flags);
-        arch->Floors[1] = RemapFloors(DecodeAdvFloors(Req(iff->Get<ARRY>(111), "ARRY#111")->TransposeData()), floorDict, flags);
+        arch->Floors[0] = RemapFloors(DecodeAdvFloors(advFloors->TransposeData()), floorDict);
+        arch->Floors[1] = RemapFloors(DecodeAdvFloors(Req(iff->Get<ARRY>(111), "ARRY#111")->TransposeData()), floorDict);
         arch->Walls[0] = logicalWalls(Req(iff->Get<ARRY>(12), "ARRY#12"), true, 0);
         arch->Walls[1] = logicalWalls(Req(iff->Get<ARRY>(112), "ARRY#112"), true, 1);
     } else {
-        arch->Floors[0] = RemapFloors(DecodeFloors(Req(iff->Get<ARRY>(1), "ARRY#1")->TransposeData()), floorDict, flags);
-        arch->Floors[1] = RemapFloors(DecodeFloors(Req(iff->Get<ARRY>(101), "ARRY#101")->TransposeData()), floorDict, flags);
+        arch->Floors[0] = RemapFloors(DecodeFloors(Req(iff->Get<ARRY>(1), "ARRY#1")->TransposeData()), floorDict);
+        arch->Floors[1] = RemapFloors(DecodeFloors(Req(iff->Get<ARRY>(101), "ARRY#101")->TransposeData()), floorDict);
         arch->Walls[0] = logicalWalls(Req(iff->Get<ARRY>(2), "ARRY#2"), false, 0);
         arch->Walls[1] = logicalWalls(Req(iff->Get<ARRY>(102), "ARRY#102"), false, 1);
     }
@@ -657,14 +658,14 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         }
     arch->TS1PoolTiles.assign(size_t(size) * size, 0);
     arch->TS1PoolRim.assign(size_t(size) * size, 0);
-    arch->TS1PoolUnderlay.assign(size_t(size) * size, 0);
+    arch->TS1WaterUnderlay.assign(size_t(size) * size, 0);
     for (int y = 0; y < size && y < 64; ++y) for (int x = 0; x < size && x < 64; ++x) {
         const size_t source = size_t(y) * 64 + x;
         if (source < pools.size()) {
             arch->TS1PoolTiles[size_t(y) * size + x] = pools[source] < 16;
             arch->TS1PoolRim[size_t(y) * size + x] = pools[source] == 16;
             if (source < arch->Floors[0].size())
-                arch->TS1PoolUnderlay[size_t(y) * size + x] = arch->Floors[0][source].Pattern;
+                arch->TS1WaterUnderlay[size_t(y) * size + x] = arch->Floors[0][source].Pattern;
         }
     }
     for (size_t j = 0; j < pools.size() && j < arch->Floors[0].size(); j++) {
@@ -673,7 +674,9 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         if (pools[j] < 16) {
             arch->Floors[0][j].Pattern = UINT16_MAX;
         }
-        if (j < water.size() && water[j] != UINT8_MAX && water[j] != 0) {
+        // ARRY10 stores cardinal connections. A lone pond tile has no bits set;
+        // only 0xFF means that the tile has no pond.
+        if (j < water.size() && water[j] != UINT8_MAX) {
             arch->Floors[0][j].Pattern = 65534;
         }
     }
@@ -1519,26 +1522,17 @@ std::vector<WallTile> VMWorldActivator::ResizeWalls(const std::vector<WallTile>&
     return result;
 }
 
-std::vector<FloorTile> VMWorldActivator::RemapFloors(std::vector<FloorTile> floors, const std::unordered_map<uint8_t, uint16_t>& dict, const std::vector<uint8_t>& flags) {
-    for (size_t i = 0; i < floors.size(); i++) {
-        FloorTile floor = floors[i];
-        if (FlipRoad) {
-            if (floor.Pattern == 10) {
-                floors[i].Pattern = 11;
-            } else if (floor.Pattern == 11) {
-                floors[i].Pattern = 10;
-            }
-        }
-        uint8_t flag = (i < flags.size()) ? flags[i] : 0;
-        if ((floor.Pattern != 0 && (flag & 0x20) == 0) || floor.Pattern > 30) {
-            auto it = dict.find((uint8_t)floor.Pattern);
-            if (it != dict.end()) floors[i].Pattern = it->second;
-        }
+std::vector<FloorTile> VMWorldActivator::RemapFloors(std::vector<FloorTile> floors, const std::unordered_map<uint16_t, uint16_t>& dict) {
+    for (auto& floor : floors) {
+        const auto alias = dict.find(floor.Pattern);
+        if (alias != dict.end()) floor.Pattern = alias->second;
+        else if (FlipRoad && floor.Pattern == 10) floor.Pattern = 11;
+        else if (FlipRoad && floor.Pattern == 11) floor.Pattern = 10;
     }
     return floors;
 }
 
-std::vector<WallTile> VMWorldActivator::RemapWalls(std::vector<WallTile> walls, const std::unordered_map<uint8_t, uint16_t>& dict, const std::unordered_map<uint8_t, uint16_t>& floorDict) {
+std::vector<WallTile> VMWorldActivator::RemapWalls(std::vector<WallTile> walls, const std::unordered_map<uint8_t, uint16_t>& dict, const std::unordered_map<uint16_t, uint16_t>& floorDict) {
     auto tryGet = [](const std::unordered_map<uint8_t, uint16_t>& d, uint16_t key, uint16_t& out) {
         auto it = d.find((uint8_t)key);
         if (it == d.end()) return false;
@@ -1555,12 +1549,10 @@ std::vector<WallTile> VMWorldActivator::RemapWalls(std::vector<WallTile> walls, 
             walls[i].BottomRightPattern = newID;
         }
         if ((wall.Segments & WallSegments::AnyDiag) > 0) {
-            if (wall.TopLeftPattern != 0 && tryGet(floorDict, wall.TopLeftPattern, newID)) {
-                walls[i].TopLeftPattern = newID;
-            }
-            if (wall.TopLeftStyle != 0 && tryGet(floorDict, wall.TopLeftStyle, newID)) {
-                walls[i].TopLeftStyle = newID;
-            }
+            if (const auto it = floorDict.find(wall.TopLeftPattern); it != floorDict.end())
+                walls[i].TopLeftPattern = it->second;
+            if (const auto it = floorDict.find(wall.TopLeftStyle); it != floorDict.end())
+                walls[i].TopLeftStyle = it->second;
         } else {
             if (wall.TopLeftPattern != 0 && tryGet(dict, wall.TopLeftPattern, newID)) {
                 walls[i].TopLeftPattern = newID;
@@ -1669,14 +1661,16 @@ static std::string NameBeforeDot(const std::string& name) {
     return FSO::Content::ToLowerInvariant((dot == std::string::npos) ? name : name.substr(0, dot));
 }
 
-std::unordered_map<uint8_t, uint16_t> VMWorldActivator::BuildFloorDict(const std::vector<WALmEntry>& entries) {
+std::unordered_map<uint16_t, uint16_t> VMWorldActivator::BuildFloorDict(const std::vector<WALmEntry>& entries, bool wideIDs) {
     auto& c = FSO::Content::Content::Get()->WorldFloors->DynamicFloorFromID;
-    std::unordered_map<uint8_t, uint16_t> result;
+    std::unordered_map<uint16_t, uint16_t> result;
     for (auto& entry : entries) {
         auto it = c.find(NameBeforeDot(entry.Name));
-        if (it != c.end()) {
-            result[entry.ID] = it->second;
-        }
+        // The DVD indexes by the full saved word for FLRm#1. Global
+        // patterns (including roads) never enter the custom-floor table.
+        uint16_t id = entry.ID;
+        if (wideIDs && !entry.Unknown2.empty()) id |= uint16_t(entry.Unknown2.front()) << 8;
+        if (it != c.end() && FSO::Content::WorldFloorProvider::IsSavedFloorAlias(id)) result[id] = it->second;
     }
     return result;
 }

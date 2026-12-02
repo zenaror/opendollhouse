@@ -1422,10 +1422,34 @@ Entities::VMMultitileGroup* VMContext::CreateObjectInstance(uint32_t GUID, const
 }
 
 Entities::VMMultitileGroup* VMContext::CreateObjectInstance(uint32_t GUID, const LotTilePos& pos, Direction direction, int16_t MainStackOBJ, int16_t MainParam, bool ghostImage, bool ts1) {
+    return CreateObjectInstanceImpl(GUID,pos,direction,MainStackOBJ,MainParam,ghostImage,ts1,0);
+}
+
+Entities::VMMultitileGroup* VMContext::CreateTS1ScriptObjectInstance(uint32_t guid, const LotTilePos& pos,
+                                                                  int16_t facingObjectId) {
+    return CreateObjectInstanceImpl(guid,pos,std::nullopt,0,0,false,false,facingObjectId);
+}
+
+Entities::VMMultitileGroup* VMContext::CreateObjectInstanceImpl(uint32_t GUID, const LotTilePos& pos,
+    std::optional<Direction> direction, int16_t MainStackOBJ, int16_t MainParam, bool ghostImage, bool ts1,
+    int16_t facingObjectId) {
     auto objDefinition = FSO::Content::Content::Get()->WorldObjects->Get(GUID, ts1);
     if (objDefinition == nullptr) {
         return nullptr;
     }
+    const auto placementDirection = [&](VMEntity* object) {
+        if (direction) return *direction;
+        // OP42 normally retains the result of Init. With flag 0x20, the
+        // original looks up the reference again after creating the object.
+        if (const auto* reference = VM->GetObjectById(facingObjectId)) {
+            const auto facing = reference->Direction();
+            if (objDefinition->OBJ->ObjectType == OBJDType::Person) return facing;
+            const auto mask = unsigned(facing);
+            // The DVD clears the low bit of the heading index for furniture.
+            return (mask & 0x55u) ? facing : Direction(mask >> 1);
+        }
+        return object ? object->Direction() : Direction::NORTH;
+    };
 
     auto master = objDefinition->OBJ->MasterID;
     if (master != 0 && objDefinition->OBJ->SubIndex == -1) {
@@ -1469,7 +1493,7 @@ Entities::VMMultitileGroup* VMContext::CreateObjectInstance(uint32_t GUID, const
             for(auto e:group->Objects) Utils::RefreshTS1ObjectAge(*e,*Clock);
             if(auto base=group->BaseObject()) group->Price=base->GetValue(VMStackObjectVariable::CurrentValue);
         }
-        VMPlacementError couldPlace = group->ChangePosition(pos, direction, this).Status;
+        VMPlacementError couldPlace = group->ChangePosition(pos, placementDirection(group->BaseObject()), this).Status;
         (void)couldPlace;
         return group;
     } else {
@@ -1498,7 +1522,7 @@ Entities::VMMultitileGroup* VMContext::CreateObjectInstance(uint32_t GUID, const
                 vmObject->SetValue(VMStackObjectVariable::CurrentValue,Utils::TS1AgeShort(objDefinition->OBJ->Price));
                 group->Price=vmObject->GetValue(VMStackObjectVariable::CurrentValue);
             }
-            vmObject->SetPosition(pos, direction, this);
+            vmObject->SetPosition(pos, placementDirection(vmObject), this);
 
             return group;
         } else {
@@ -1523,7 +1547,7 @@ Entities::VMMultitileGroup* VMContext::CreateObjectInstance(uint32_t GUID, const
                 vmObject->SetValue(VMStackObjectVariable::CurrentValue,Utils::TS1AgeShort(objDefinition->OBJ->Price));
                 group->Price=vmObject->GetValue(VMStackObjectVariable::CurrentValue);
             }
-            vmObject->SetPosition(pos, direction, this);
+            vmObject->SetPosition(pos, placementDirection(vmObject), this);
 
             return group;
         }

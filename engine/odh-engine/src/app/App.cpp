@@ -63,6 +63,8 @@ App::App() : Top(TOP_W, TOP_H), Bottom(BOT_W, BOT_H) {}
 App::~App() {
     _Lot.reset(); // The holder can still restore a selected object's preview.
     _Session.reset();
+    auto& options = front::GameOptions::Get();
+    if (options.FE == _Front.get()) options.FE = nullptr;
 }
 
 bool App::WantsTextInput() const {
@@ -751,35 +753,19 @@ void App::AudioFrame(double dtMs) {
     if (_Mode != _AudioMode) {
         // Mode::Front: the front end plays its own screens' music (front/FrontAudio.cpp)
         if (_Mode == Mode::Loading) {
-            const bool liveTravel = _LoadTravel && _AudioMode == Mode::Live;
-            const auto origin = front::FrontEnd::AreaOfHouse(_TravelFrom);
-            const auto destination = front::FrontEnd::AreaOfHouse(_LoadHouse);
-            const bool downtownTrip = liveTravel && (destination == front::Area::Downtown ||
-                (origin == front::Area::Downtown && destination == front::Area::Neighbourhood));
-            const bool oldTownTrip = liveTravel && _Front && origin == front::Area::Neighbourhood &&
-                destination == front::Area::Neighbourhood &&
-                (_Front->CommunityLotLoading(_LoadHouse) || _Front->CommunityLotLoading(_TravelFrom));
-            const bool magicEntry = Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_LoadHouse);
-            const bool magicReturn = Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_TravelFrom) &&
-                (destination == front::Area::Neighbourhood || (_LoadHouse >= 90 && _LoadHouse <= 92));
-            const bool studioTrip = liveTravel && (destination == front::Area::StudioTown ||
-                (origin == front::Area::StudioTown && destination == front::Area::Neighbourhood));
-            const bool vacationTrip = liveTravel && (destination == front::Area::Vacation ||
-                (origin == front::Area::Vacation && destination == front::Area::Neighbourhood));
-            // Clicking a home on the map to resume a saved vacation still
-            // fades the map score. No destination picker was opened.
+            // Clicking a home to resume a saved vacation fades the map score
+            // without opening the destination picker.
             const bool resumeVacationFromMap = _LoadTravel && _AudioMode == Mode::Front &&
-                destination == front::Area::Vacation;
+                Engine::Utils::VMTS1Travel::IsVacationLot(_LoadHouse);
             if (resumeVacationFromMap || (!_LoadTravel && _Front && !_Front->CommunityLotLoading(_LoadHouse)))
                 ga.BeginResidentialLoad();
             else if (!_LoadTravel && _Front && _Front->Model().CurrentArea == front::Area::StudioTown)
                 ga.SetMusicMode(simaudio::MusicMode::Buy);
-            else if (liveTravel && magicEntry)
+            else if (_LoadTravel && _AudioMode == Mode::Live &&
+                     Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_LoadHouse))
                 ga.SetMusicMode(simaudio::MusicMode::Fade); // DVD 552bed, select public Magic Town lot
-            // These visits keep the picker music through loading and do not start a new score on the way home.
-            else if (!downtownTrip && !oldTownTrip && !studioTrip && !vacationTrip &&
-                     !(liveTravel && magicReturn))
-                ga.SetMusicMode(simaudio::MusicMode::Load);
+            // Other visits keep the score already chosen by the picker or
+            // departure flow. The startup loop belongs to the initial load.
         } else if (_Mode == Mode::Live && (!pickingDestination || !_Front->PickerHasAmbience())) {
             RefreshLotAmbience();
         }
@@ -816,6 +802,8 @@ void App::AudioFrame(double dtMs) {
         // (VM::Update pauses on SpeedMultiplier, but the app stops calling it while paused.)
         const bool paused = Speed == 0 || _Lot->CurrentMode != LotScreen::Mode::Live || HostPausesSimulation();
         if (paused != _AudioLotPaused && _Session && _Session->VM()) {
+            // A travel picker can detach a voice while its fade is pending.
+            ga.Mixer()->SetObjectFadesPaused(paused);
             for (auto ent : _Session->VM()->Entities)
                 for (auto& snd : ent->SoundThreads)
                     if (snd.Sound) { if (paused) snd.Sound->Pause(); else snd.Sound->Resume(); }

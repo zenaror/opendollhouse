@@ -5,8 +5,18 @@
 #include "app/front/FrontAudio.h"
 #include "content/Audio.h"
 #include "core/io.h"
+#include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/chunks/FWAV.h"
+#include "files/formats/iff/chunks/OBJD.h"
 #include "files/LoadProgress.h"
+#include "hit/HITTVOn.h"
 #include "hit/HITVM.h"
+#include "simantics/VM.h"
+#include "simantics/VMContext.h"
+#include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMThread.h"
+#include "simantics/entities/VMGameObject.h"
+#include "simantics/primitives/VMPlaySound.h"
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -396,15 +406,78 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     advance(100);
     require(starts.back().find("station_vacation:")==0 &&
             audio.NowPlaying()=="Music/Modes/Vacation/", "Vacation Island picker uses its own score");
-    auto originRadio = FSO::HIT::HITVM::Get()->PlaySoundEvent("station_ezexp");
-    require(originRadio != nullptr, "origin lot radio event");
-    originRadio->AddOwner(7);
+    using namespace FSO::SimAntics;
+    using namespace FSO::Files::Formats::IFF;
+    IffFile iff;
+    auto* radioEvent = new Chunks::FWAV();
+    radioEvent->ChunkID = 1;
+    radioEvent->ChunkProcessed = true;
+    radioEvent->Name = "station_ezexp";
+    iff.AddChunk(radioEvent);
+    FSO::Content::GameObjectResource resource(&iff, nullptr, nullptr, "picker-radio-fixture", true);
+    Chunks::OBJD definition;
+    FSO::Content::GameObject object;
+    object.OBJ = &definition;
+    object.Resource = &resource;
+    VMContext context(nullptr);
+    VM vm(&context, nullptr);
+    vm.TS1 = true;
+    const bool useWorld = VM::UseWorld();
+    VM::UseWorld(true);
+    VMGameObject radio(&object, nullptr);
+    radio.ObjectID = 7;
+    radio.Thread = std::make_unique<Engine::VMThread>(&context, &radio, 16);
+    Engine::VMStackFrame frame;
+    frame.Thread = radio.Thread.get();
+    frame.Caller = &radio;
+    frame.StackObject = &radio;
+    frame.CodeOwner = &object;
+    Primitives::VMPlaySound playSound;
+    Primitives::VMPlaySoundOperand playLoop;
+    playLoop.EventID = radioEvent->ChunkID;
+    playLoop.Flags = 3;
+    const auto requestRadio = [&] {
+        playSound.Execute(&frame, &playLoop);
+        require(radio.SoundThreads.size() == 1, "one sound for the radio's explicit request");
+        auto sound = radio.SoundThreads.front().Sound;
+        require(sound && !sound->Dead && sound->AlreadyOwns(radio.ObjectID), "radio owns a live sound");
+        return sound;
+    };
+    auto originRadio = requestRadio();
+    originRadio->AddOwner(-1);
     advance(100);
     require(audio.ActiveVoices()==2, "the origin radio and the map music can play independently");
     simapp::front::FrontSound("kill_all_objectsounds");
     advance(100);
+    require(originRadio->Dead && audio.ActiveVoices()==2,
+            "object loses its sound association at once while its voice fades");
+    advance(150);
     require(originRadio->Dead && audio.ActiveVoices()==1,
             "stopping object sounds preserves the map music");
+    radio.TickSounds();
+    require(radio.SoundThreads.empty(), "returning to the lot does not restart the radio");
+    require(!originRadio->AlreadyOwns(radio.ObjectID) && originRadio->AlreadyOwns(-1),
+            "type 105 detaches only the object source from a shared sound");
+    auto nextRadio = requestRadio();
+    require(nextRadio != originRadio, "a new script request starts a fresh radio voice");
+    advance(34);
+    simapp::front::FrontSound("kill_all_objectsounds");
+    auto restartedRadio = requestRadio();
+    require(restartedRadio != nextRadio, "an explicit request supersedes a stopped radio before the next tick");
+    require(audio.ActiveVoices() == 2, "the old voice can finish fading under the map music");
+    auto playback = std::dynamic_pointer_cast<FSO::HIT::HITTVOn>(restartedRadio);
+    require(playback != nullptr, "fixture uses station playback");
+    playback->Kill();
+    radio.TickSounds();
+    require(radio.SoundThreads.size() == 1 && radio.SoundThreads.front().Sound != restartedRadio
+            && radio.SoundThreads.front().Sound->AlreadyOwns(radio.ObjectID),
+            "a completed loop that still owns its source can restart");
+    simapp::front::FrontSound("kill_all_objectsounds");
+    radio.TickSounds();
+    audio.LeaveLot();
+    advance(34);
+    require(audio.ActiveVoices() == 1, "leaving the lot releases detached tails and preserves the map music");
+    VM::UseWorld(useWorld);
     const auto vacationTracks = starts.size();
     simapp::front::FrontMusic("Live");
     advance(6600);
@@ -432,11 +505,70 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     audio.Log={};audio.Shutdown();std::filesystem::remove_all(root);
 }
 
+static void checkObjectFade() {
+    for (int rate : {32728, 48000}) {
+        using Mixer = simaudio::AudioMixer;
+        Mixer mixer(rate, 2);
+        // A slider changes the audible level, but not the raw 800-step envelope.
+        mixer.SetGroupVolume(Mixer::GroupSFX, 0.5f);
+        const int voice = mixer.Play(sample(8000), 1.0f, 0.0f, true, Mixer::GroupSFX);
+        int mixed = 0;
+        const auto mixTo = [&](int ms) {
+            const int until = (rate * ms + 999) / 1000;
+            std::vector<int16_t> output(2 * (until - mixed));
+            mixer.Mix(output.data(), until - mixed);
+            mixed = until;
+        };
+        mixTo(10); // Start between ticks of the shared 50 Hz audio clock.
+        mixer.FadeHitObject(voice, 800.f / 1024.f, 1.0f, 0.0f);
+        mixTo(20);
+        const auto initial = mixer.LastPeak();
+        mixTo(140);
+        require(mixer.LastPeak() > 0 && mixer.LastPeak() < initial,
+                "object fade reduces the mixed signal");
+        mixTo(160);
+        require(mixer.IsPlaying(voice), "reaching exact zero keeps the voice through this tick");
+        mixTo(164); // Allow the mixer to settle after the final volume change.
+        mixTo(179);
+        require(mixer.IsPlaying(voice) && mixer.LastPeak() == 0,
+                "the voice remains silent before it is reclaimed");
+        mixTo(180);
+        require(!mixer.IsPlaying(voice), "crossing zero ends the fade on the ninth tick");
+
+        const int pausedVoice = mixer.Play(sample(8000), 1.0f, 0.0f, true, Mixer::GroupSFX);
+        mixer.FadeHitObject(pausedVoice, 100.f / 1024.f, 1.0f, 0.0f);
+        mixer.SetObjectFadesPaused(true);
+        mixTo(390);
+        require(mixer.IsPlaying(pausedVoice) && mixer.LastPeak() == 0,
+                "a paused radio retains its pending fade and is silent");
+        mixer.SetObjectFadesPaused(false);
+        mixTo(400);
+        require(mixer.IsPlaying(pausedVoice) && mixer.LastPeak() > 0,
+                "the resumed radio plays until the first audio tick reaches zero");
+        mixTo(419);
+        require(mixer.IsPlaying(pausedVoice), "paused time does not advance the fade");
+        mixTo(420);
+        require(!mixer.IsPlaying(pausedVoice), "the pending fade ends on the next crossing");
+
+        const int pcm = mixer.Play(sample(), 1.0f, 0.0f, true, Mixer::GroupSFX);
+        mixer.SetPaused(pcm, true);
+        mixer.FadeHitObject(pcm, 1.0f, 1.0f, 0.0f);
+        require(!mixer.IsPlaying(pcm), "a paused PCM source can hard-stop");
+
+        const int pausedTail = mixer.Play(sample(), 1.0f, 0.0f, true, Mixer::GroupSFX);
+        mixer.FadeHitObject(pausedTail, 1.0f, 1.0f, 0.0f);
+        mixer.SetObjectFadesPaused(true);
+        mixer.StopObjectFades();
+        require(mixer.ActiveVoices() == 0, "teardown releases even a paused detached voice");
+    }
+}
+
 int main(int argc, char** argv) {
     SDL_SetMainReady();
     if (argc != 2) return 2;
     SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
     try {
+        checkObjectFade();
         using Backend = odh::desktop::SdlAudio;
         simaudio::AudioMixer mixer(48000, 8);
         Backend queued(Backend::Mode::Queued);

@@ -1203,7 +1203,7 @@ void VMThread::Pop(VMPrimitiveExitCode result) {
         Context->VM->OnTraceFrameReturn(frame.get(), static_cast<int>(result));
     }
     // DVD route state 17 returns from the actual feedback child before
-    // advancing the authored slot instruction in this same owner visit.
+    // advancing the route instruction in this same owner visit.
     const auto* routine = Stack.back()->Routine;
     if (routine && routine->ID == VMRoutingFrame::ROUTE_FAIL_TREE &&
         Context->VM->TS1 && !IsCheck && Stack.size() >= 3 &&
@@ -1212,12 +1212,15 @@ void VMThread::Pop(VMPrimitiveExitCode result) {
         auto* route = parent->IsRoutingFrame() ? static_cast<VMRoutingFrame*>(parent) : nullptr;
         const auto& caller = *Stack[Stack.size() - 3];
         if (route && route->State == VMRoutingFrameState::FAILED && route->CallFailureTrees &&
-            route->IsOutermostRoute() && route->TS1OriginalGraphRouting && !route->OwnedSlot &&
+            route->IsOutermostRoute() && route->TS1OriginalGraphRouting &&
             route->PushTick == Context->Clock->Ticks && caller.Routine &&
             caller.InstructionPointer < caller.Routine->Instructions.size() &&
-            caller.Routine->Instructions[caller.InstructionPointer].Opcode == 45 &&
             Context->Globals && routine->Chunk == Context->Globals->Resource->Get<BHAV>(VMRoutingFrame::ROUTE_FAIL_TREE)) {
-            route->TS1ImmediateFailure = true;
+            const auto opcode = caller.Routine->Instructions[caller.InstructionPointer].Opcode;
+            const bool authoredSlot = opcode == 45 && !route->OwnedSlot;
+            const bool relative = opcode == 27 && route->OwnedSlot &&
+                route->OwnedSlot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition;
+            if (authoredSlot || relative) route->TS1ImmediateFailure = true;
         }
     }
     auto discardResult = Stack.back()->SpecialResult;

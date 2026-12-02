@@ -69,16 +69,21 @@ VMEntity* NextManagerObject(const std::vector<VMEntity*>& order, VMEntity* curso
     return *next;
 }
 
+VMEntity* OriginalTileHead(VMContext& context, int x, int y, int level) {
+    const auto* architecture = context.Architecture();
+    if (x < 0 || x >= architecture->Width || y < 0 || y >= architecture->Height ||
+        level < 1 || level > architecture->Stories || size_t(level) > context.SpatialTileHeads.size())
+        return nullptr;
+    const auto& heads = context.SpatialTileHeads[size_t(level - 1)];
+    const auto tile = size_t(y) * architecture->Width + x;
+    return tile < heads.size() ? context.VM->GetObjectById(heads[tile]) : nullptr;
+}
+
 VMEntity* NextOriginalTileObject(VMContext& context, VMEntity* cursor) {
     if (!cursor || !context.TS1ResolvePhysicalPlacement(cursor, true).Valid)
         return nullptr;
     const auto position = cursor->Position();
-    if (context.IsOutOfBounds(position)) return nullptr;
-    const auto tile = size_t(position.TileY()) * context.Architecture()->Width + position.TileX();
-    const auto story = size_t(position.Level - 1);
-    if (story >= context.SpatialTileHeads.size() || tile >= context.SpatialTileHeads[story].size())
-        return nullptr;
-    auto* head = context.VM->GetObjectById(context.SpatialTileHeads[story][tile]);
+    auto* head = OriginalTileHead(context, position.TileX(), position.TileY(), position.Level);
     if (!head) return nullptr;
 
     // DVD 0044ed90 uses the tile's source-slot iterator. It visits a
@@ -96,6 +101,32 @@ VMEntity* NextOriginalTileObject(VMContext& context, VMEntity* cursor) {
             if (auto* child = context.TS1SourceSlot(object, int(index - 1))) pending.push_back(child);
     }
     return pending.empty() && found ? head : nullptr;
+}
+
+VMEntity* NextOriginalAdjacentObject(VMContext& context, VMEntity& anchor, VMEntity* cursor) {
+    // Complete Collection 0044ee53: walk forward from the cursor's
+    // direction, reading only the head of each tile in the anchor's room.
+    constexpr std::array<std::array<int, 2>, 4> directions{{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}};
+    const auto origin = anchor.Position();
+    size_t first = 0;
+    if (cursor) {
+        const auto previous = cursor->Position();
+        const int dx = previous.TileX() - origin.TileX();
+        const int dy = previous.TileY() - origin.TileY();
+        if (dx > 0) first = 1;
+        else if (dx < 0) first = 3;
+        else if (dy > 0) first = 2;
+        else return nullptr;
+    }
+
+    const auto room = anchor.GetValue(Model::VMStackObjectVariable::Room);
+    for (size_t i = first; i < directions.size(); ++i) {
+        const auto& [dx, dy] = directions[i];
+        auto* head = OriginalTileHead(context, origin.TileX() + dx, origin.TileY() + dy, origin.Level);
+        if (head && !head->Dead && head->GetValue(Model::VMStackObjectVariable::Room) == room)
+            return head;
+    }
+    return nullptr;
 }
 }
 
@@ -124,6 +155,18 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
     }
 
     const auto search = operand->SearchType();
+    if (vm.TS1 && search == VMSetToNextSearchType::ObjectAdjacentToObjectInLocal) {
+        if (operand->Local >= context->Locals.size())
+            throw VMSimanticsException("Set To Next: adjacent anchor local is out of range", context);
+        auto* anchor = vm.GetObjectById(context->Locals[operand->Local]);
+        if (!anchor)
+            throw VMSimanticsException("Set To Next: adjacent anchor object is null", context);
+        auto* next = NextOriginalAdjacentObject(*vm.Context, *anchor, Pointer);
+        if (!next) return VMPrimitiveExitCode::GOTO_FALSE;
+        VMMemory::SetVariable(context, operand->TargetOwner, operand->TargetData, next->ObjectID);
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    }
+
     const bool categorySearch = search == VMSetToNextSearchType::ObjectWithCategoryEqualToSP0;
     if (categorySearch && context->Args.empty()) return VMPrimitiveExitCode::GOTO_FALSE;
     // The Complete Collection DVD leaves the simulation's closest-house

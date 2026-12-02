@@ -29,6 +29,7 @@ public:
 private:
     LotSession* Session;
     bool Drawing = false;
+    bool StartPending = false;
     bool _WasDisallowed = false; // FIX(sims) SND
     std::vector<FSO::SimAntics::Model::VMArchitectureCommand> Commands;
     int CursorDir = 0;

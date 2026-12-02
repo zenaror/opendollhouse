@@ -49,10 +49,19 @@ void UIWallPainter::SetCursorGraphic(int16_t id) {
 
 void UIWallPainter::MouseDown(LotControlState& state) {
     PlayUISound(UISounds::BuildDragToolDown); // FIX(sims) SND
+    if (!Commands.empty()) {
+        Commands.clear();
+        Session->Context()->Architecture()->SignalRedraw();
+    }
     Drawing = true;
 }
 
 void UIWallPainter::MouseUp(LotControlState& state) {
+    if (!Drawing) {
+        LastPlaced = false;
+        LastCost = 0;
+        return;
+    }
     // vm.SendCommand(new VMNetArchitectureCmd { Commands })
     auto arch = Session->Context()->Architecture();
     arch->Commands.clear();
@@ -74,6 +83,11 @@ void UIWallPainter::ClearPreview() {
     auto* arch = Session->Context()->Architecture();
     arch->Commands.clear();
     arch->SignalRedraw();
+}
+
+void UIWallPainter::CancelPointer() {
+    ClearPreview();
+    SetWallCursorHidden(WallCursor, true);
 }
 
 void UIWallPainter::Release() {
@@ -169,6 +183,7 @@ void UIWallPainter::Update(LotControlState& state, bool scrolled) {
 
     if (WallCursor != nullptr)
         WallCursor->SetVisualPosition(st::Vector3(cursor.X + 0.5f, cursor.Y + 0.5f, (World->State.Level() - 1) * 2.95f), (Direction)(1 << ((3 - CursorDir) * 2)), Session->VM()->Context);
+    SetWallCursorHidden(WallCursor, false);
 }
 
 }

@@ -3,6 +3,9 @@
 #include "app/App.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/ResGraphics.h"
+#include "audio/GameAudio.h"
+#include "content/ContentManager.h"
+#include "content/TS1NeighbourProvider.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "odh/loading_label.hpp"
 #include "simantics/VM.h"
@@ -221,12 +224,86 @@ static int loadingArt(const std::string& root) {
  std::cout<<"PASS: six clean desktop destination pictures; localized handheld status, single/dual screen homes, progress."<<std::endl;
  return 0;
 }
+static int lotLoadingAudio(App& app, const std::string& mode, bool& titleMusicRequested) {
+    using simaudio::MusicMode;
+    auto& audio = simaudio::GameAudio::Get();
+    require(audio.Ready(), "DVD sound banks missing");
+    for (int frame = 0; frame < 240 && !plainMap(app.DrawnFrame()); ++frame) frame16(app);
+    require(plainMap(app.DrawnFrame()), "neighborhood was not drawn");
+    const bool studio = mode == "audio-studio";
+    const bool downtown = mode == "audio-downtown";
+    const bool resumeStudio = mode == "audio-resume-studio";
+    int x = 0, y = 0;
+    if (studio || downtown) {
+        require(app.ScriptButtonPos(studio ? "studiotown" : "downtown", x, y), "destination button missing");
+        click16(app, x, y);
+        frame16(app);
+        const auto area = studio ? front::Area::StudioTown : front::Area::Downtown;
+        require(app.Front()->Model().CurrentArea == area, "district map did not open");
+    }
+    const auto expected = studio ? MusicMode::StudioTown : downtown ? MusicMode::Downtown :
+                          resumeStudio ? MusicMode::Neighborhood : MusicMode::Fade;
+    const int house = studio ? 85 : downtown ? 21 : 5;
+    if (resumeStudio) {
+        // Exercise the real map click with a prepared visit marker. This
+        // case ends before loading the visit's separate lot snapshot.
+        auto& neighborhood = *FSO::Content::Content::Get()->Neighborhood;
+        auto* family = neighborhood.GetFamilyForHouse(house);
+        require(family, "family needed to prepare the visit marker");
+        auto& visit = neighborhood.GameState.SavedVisits[family->ChunkID];
+        visit.Home = house;
+        visit.House = 85;
+    }
+    titleMusicRequested = false;
+    require(app.ScriptHousePos(house, x, y), "lot missing");
+    click16(app, x, y);
+    require(app.CurrentMode() == App::Mode::Loading, "no lot load transition");
+    require(audio.CurrentMusicMode() == expected && !titleMusicRequested,
+            "lot load restarted the title music or dropped the district score");
+    if (resumeStudio) {
+        require(app.Log.find("travel: resume saved visit to house 85") != std::string::npos,
+                "the clicked home did not resolve to studio visit 85");
+        std::cout << "PASS audio-resume-studio through the loading boundary\n";
+        return 0;
+    }
+    for (int frame = 0; frame < 240 && !app.Session(); ++frame) frame16(app);
+    require(app.Session() && app.Session()->HouseNumber == house, "selected lot did not open");
+    if (studio) {
+        AppInput enterBuild;
+        enterBuild.DesktopAction = DesktopCommand::Build;
+        frame16(app, enterBuild);
+        require(audio.CurrentMusicMode() == MusicMode::StudioTown &&
+                    audio.NowPlaying() == "Music/Modes/Superstar/" &&
+                    app.Log.find("mode build\n") != std::string::npos,
+                "the Studio build catalog did not keep its district music");
+    }
+    require(audio.CurrentMusicMode() != MusicMode::Load && !titleMusicRequested,
+            "title music restarted before or during lot admission");
+    std::cout << "PASS " << mode << " area audio through loading and lot " << house << '\n';
+    return 0;
+}
+
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
- App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=true;c.SkipIntro=true;c.VMBudgetMs=0;require(a.Init(c),"init failed");
- if(std::string(argv[4])=="presented")return presented(a);
  const std::string mode=argv[4];
+ bool titleMusicRequested = false;
+ App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=true;c.SkipIntro=true;c.VMBudgetMs=0;
+ const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
+                        mode == "audio-studio" || mode == "audio-resume-studio";
+ if (audioTest) {
+     c.InitAudio = [&](bool, int) {
+         simaudio::GameAudio::Config sound;
+         sound.DataRoot = c.DataRoot;
+         require(simaudio::GameAudio::Get().Init(sound), "initializing sound fixture");
+         simaudio::GameAudio::Get().Log = [&](const std::string& event) {
+             if (event.rfind("bkground_load:", 0) == 0) titleMusicRequested = true;
+         };
+     };
+ }
+ require(a.Init(c),"init failed");
+ if (audioTest) return lotLoadingAudio(a, mode, titleMusicRequested);
+ if(mode=="presented")return presented(a);
  const int house=mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  for(int i=0;i<240&&!a.Session();++i)a.Frame(AppInput{},0);require(a.Session()&&a.CurrentMode()==App::Mode::Live,"house not live");

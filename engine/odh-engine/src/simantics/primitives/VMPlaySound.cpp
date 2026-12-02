@@ -46,6 +46,8 @@ VMPrimitiveExitCode VMPlaySound::Execute(VMStackFrame* context, VMPrimitiveOpera
     VMSoundEntry* lastThread = nullptr; // C#: owner.SoundThreads.FirstOrDefault(x => x?.Name == fwav?.Name)
     if (fwav != nullptr) {
         for (auto& x : owner->SoundThreads) {
+            if (context->VM()->TS1 && x.Sound && x.Sound->Dead &&
+                !x.Sound->AlreadyOwns(owner->ObjectID)) continue;
             if (x.Name == fwav->Name) { lastThread = &x; break; }
         }
     }

@@ -127,7 +127,6 @@ private:
     friend class VMThread;
     VMPrimitiveExitCode TickCore();
     static uint16_t ROUTE_FAIL_TREE;
-    static const int16_t FAILED_ROUTE_LOCKOUT; // TS1(sims)
 
     static uint32_t GOTO_GUID;
     static int16_t SHOO_INTERACTION;
@@ -182,7 +181,7 @@ private:
     std::shared_ptr<VMFindLocationResult> CurRoute;             // null == C# null
 
     void Init();
-    void HardFail(Model::Routing::VMRouteFailCode code, VMEntity* blocker);
+    void HardFail(Model::Routing::VMRouteFailCode code, VMEntity* blocker, bool allowFeedback = true);
     bool DoRoomRoute(VMFindLocationResult* route);
     Model::Routing::VMRouteFailCode AttemptRoute(std::shared_ptr<VMFindLocationResult> route);
     /// Pathfinds to the destination position from the current. The room pathfind should get us to the same room before we do this.

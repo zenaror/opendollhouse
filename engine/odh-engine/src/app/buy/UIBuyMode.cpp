@@ -9,6 +9,8 @@
 #include "app/ui/OriginalPCUI.h"
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/front/FrontEnd.h"
+#include "app/front/GameOptions.h"
 #endif
 #include "app/buy/UIObjectHolder.h"
 #include "app/build/UIBuildMode.h"
@@ -237,22 +239,26 @@ int UIBuyMode::DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std
         for (int i = 0; i < per && page * per + i < (int)items.size(); ++i) {
             const int index = page * per + i;
             const auto& e = *items[index];
-            const auto& d = cat.GetDetails(e);
             Rect cell(r.X + (i % cols) * 45, r.Y + (i / cols) * 48, 45, 45);
-            const bool selectedItem = index == selected, afford = budget<0 || (int)e.Price <= budget;
-            UIGraphics::Get().DrawButton(c, "cpanel/Catalog/ThumbTemplate.BMP",
-                L->ArtState(cell,prefix+std::to_string(index),selectedItem,!afford), cell);
-            // Preserve the authored missing-art placeholder used by the previous
-            // complete PC catalog service; a missing source image is not a blank tile.
-            const Canvas* artwork = (selectedItem||(afford&&L->DesktopButtonHovered(cell))) && d.IconActive.Width ? &d.IconActive : &d.Icon;
-            if (!artwork->Width || !artwork->Height) artwork = UIGraphics::Get().Image("cpanel/CatalogUnknown.bmp");
-            if (artwork && artwork->Width && artwork->Height) {
-                const auto& icon = *artwork;
-                const float scale = std::min({1.f, 41.f/icon.Width, 41.f/icon.Height});
-                const int w = std::max(1, int(icon.Width*scale)), h = std::max(1, int(icon.Height*scale));
-                c.BlitScaled(icon.Px.data(), icon.Width, icon.Height, Rect(cell.X+(45-w)/2,cell.Y+(45-h)/2,w,h),true);
+            const auto id = prefix + std::to_string(index);
+            const auto* poolToolArt = e.PoolToolArt();
+            const bool selectedItem = index == selected, afford = poolToolArt || budget < 0 || int(e.Price) <= budget;
+            const auto state = L->ArtState(cell, id, selectedItem, !afford);
+            auto& graphics = UIGraphics::Get();
+            // These tools supply the whole button, including its original frame.
+            if (!poolToolArt || !graphics.DrawButton(c, poolToolArt, state, cell)) {
+                graphics.DrawButton(c, "cpanel/Catalog/ThumbTemplate.BMP", state, cell);
+                const auto& d = cat.GetDetails(e);
+                const Canvas* artwork = (selectedItem||(afford&&L->DesktopButtonHovered(cell))) && d.IconActive.Width ? &d.IconActive : &d.Icon;
+                if (!artwork->Width || !artwork->Height) artwork = graphics.Image("cpanel/CatalogUnknown.bmp");
+                if (artwork && artwork->Width && artwork->Height) {
+                    const auto& icon = *artwork;
+                    const float scale = std::min({1.f, 41.f/icon.Width, 41.f/icon.Height});
+                    const int w = std::max(1, int(icon.Width*scale)), h = std::max(1, int(icon.Height*scale));
+                    c.BlitScaled(icon.Px.data(), icon.Width, icon.Height, Rect(cell.X+(45-w)/2,cell.Y+(45-h)/2,w,h),true);
+                }
             }
-            L->Hit(cell,prefix+std::to_string(index));
+            L->Hit(cell,id);
             const std::string context=prefix+":"+std::to_string(page)+":"+
                 std::to_string(L->Buy->Category)+":"+std::to_string(L->Buy->Subsort)+":"+
                 std::to_string(L->Buy->RoomCategories)+":"+std::to_string(int(L->Build->CurrentTool));
@@ -385,7 +391,13 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
         if(const auto* thumbnail=OriginalPCUI::Get().CatalogThumbnail(e->GUID)){content.icon=thumbnail;content.icon_rgba=true;}
         const auto identity=std::to_string(e->GUID)+":"+std::to_string(int(e->Special))+":"+
             std::to_string(e->ResID)+":"+e->File+":"+std::to_string(price)+":"+std::to_string(sell);
-        const auto r=OriginalPCUI::Get().DrawCatalogInfo(top,content,identity);
+        using Appearance=OriginalPCUI::CatalogInfoAppearance;
+        auto appearance=Appearance::Immediate;
+        if constexpr (DesktopCatalogControls) {
+            auto* frontend=front::GameOptions::Get().FE;
+            appearance=frontend && !frontend->Settings().InterfaceEffects ? Appearance::Slide : Appearance::Fade;
+        }
+        const auto r=OriginalPCUI::Get().DrawCatalogInfo(top,content,identity,L->Time,appearance);
         L->Buy->DesktopQueryRect=Rect(r.x,r.y,r.width,r.height);
         return;
     }

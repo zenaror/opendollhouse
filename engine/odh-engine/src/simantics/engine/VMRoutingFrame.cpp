@@ -28,6 +28,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <optional>
 
 namespace FSO { namespace SimAntics { namespace Engine {
@@ -39,7 +40,6 @@ using FSO::Common::Utils::DirectionUtils;
 using st::Point;
 
 uint16_t VMRoutingFrame::ROUTE_FAIL_TREE = 398;
-const int16_t VMRoutingFrame::FAILED_ROUTE_LOCKOUT = 200; // TS1(sims): ticks, as global 'fail food chain object'
 uint32_t VMRoutingFrame::GOTO_GUID = 0x000007C4;
 int16_t VMRoutingFrame::SHOO_INTERACTION = 3;
 uint16_t VMRoutingFrame::SHOO_TREE = 4107;
@@ -148,7 +148,7 @@ bool VMRoutingFrame::IntersectsOurDestination(const VMFindLocationResult& target
     return tpos.x >= pos.x - 6 && tpos.x <= pos.x + 6 && tpos.y >= pos.y - 6 && tpos.y <= pos.y + 6; // C# VMObstacle.Contains
 }
 
-void VMRoutingFrame::HardFail(VMRouteFailCode code, VMEntity* blocker) {
+void VMRoutingFrame::HardFail(VMRouteFailCode code, VMEntity* blocker, bool allowFeedback) {
     State = VMRoutingFrameState::FAILED;
     TS1MoveAsideWaiting = false;
     CancelTS1PassageRequest();
@@ -162,7 +162,8 @@ void VMRoutingFrame::HardFail(VMRouteFailCode code, VMEntity* blocker) {
         avatar->TS1ModelMotion.PendingFailureBlocker = blocker ? blocker->ObjectID : 0;
         return;
     }
-    if (CallFailureTrees && ParentRoute == nullptr) {
+    // The authored failure tree owns any object cooldown.
+    if (allowFeedback && CallFailureTrees && ParentRoute == nullptr) {
         auto bhav = Global()->Resource->Get<BHAV>(ROUTE_FAIL_TREE);
         const auto depth=Thread->Stack.size();
         Thread->ExecuteSubRoutine(this, bhav, CodeOwner, Primitives::VMSubRoutineOperand((int16_t)code, (blocker == nullptr) ? (int16_t)0 : blocker->ObjectID, 0, 0));
@@ -180,20 +181,6 @@ void VMRoutingFrame::HardFail(VMRouteFailCode code, VMEntity* blocker) {
     static const bool routeDebug = getenv("ROUTE_DEBUG") != nullptr;
     if (routeDebug) printf("   [route] %s failed code %d target %s blocker %s\n", Caller->ToString().c_str(), (int)code,
         Target ? Target->ToString().c_str() : "-", blocker ? blocker->ToString().c_str() : "-");
-
-    // TS1(sims): memory of failed autonomous routes. For autonomous interactions the TS1 route failure tree
-    // (global 398 'route failure feedback') returns at once (priority <= 25: no balloon) and nothing marks the target,
-    // so Find Best Interaction re-chose the unreachable object every tick (hundreds of identical picks per game hour,
-    // e.g. two Sims blocking each other in a doorway). The game's own idiom for "don't pick this object again for a
-    // while" is the object's lockout count (global 'fail food chain object' sets 200 ticks); we apply it to the target
-    // of the failed autonomous interaction. Inference - see STUBS_autonomy.md.
-    if (Thread != nullptr && Thread->Context->VM->TS1 && code != VMRouteFailCode::Interrupted && ActionTree) {
-        auto active = Thread->ActiveAction();
-        if (active != nullptr && active->Callee != nullptr && active->Callee != Caller
-            && active->Priority <= (int16_t)VMQueuePriority::Autonomous
-            && active->Callee->GetValue(VMStackObjectVariable::LockoutCount) < FAILED_ROUTE_LOCKOUT)
-            active->Callee->SetValue(VMStackObjectVariable::LockoutCount, FAILED_ROUTE_LOCKOUT);
-    }
 }
 
 bool VMRoutingFrame::DoRoomRoute(VMFindLocationResult* route) {
@@ -807,13 +794,14 @@ VMPrimitiveExitCode VMRoutingFrame::Tick() {
             avatar->DetachTS1MotionRequest(model.Token);
             if (madeProgress && ReplanTS1FromCurrentPosition()) return VMPrimitiveExitCode::CONTINUE;
             if (sourceCollision && !madeProgress) {
-                // DVD state 6 tries passage before ordinary replanning when
-                // the first person collision stalls at most eight subtiles.
-                if (dynamic_cast<VMAvatar*>(blocker) && TryTS1Passage())
+                // DVD state 6 looks for a person blocking the route, even
+                // when the first contact was with a static object.
+                if (TryTS1Passage())
                     return VMPrimitiveExitCode::CONTINUE;
                 if (dynamic_cast<VMGameObject*>(blocker)) {
-                    // Return a stalled static collision to the authored fallback.
-                    HardFail(VMRouteFailCode::NoPath, blocker);
+                    // The source model reports terminal failure without a
+                    // planner error or blocker after the passage search fails.
+                    HardFail(VMRouteFailCode::Unknown, nullptr);
                     return VMPrimitiveExitCode::CONTINUE;
                 }
             }
@@ -1123,9 +1111,10 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                 return VMPrimitiveExitCode::CONTINUE;
             }
 
+            const bool sourceSeated = VM()->TS1 && TS1OriginalGraphRouting && Slot && Target &&
+                avatar->GetPersonData(VMPersonDataVariable::Posture) == 1;
             VMEntity* currentChair = nullptr;
-            if (VM()->TS1 && TS1OriginalGraphRouting && Slot && Target &&
-                avatar->GetPersonData(VMPersonDataVariable::Posture) == 1) {
+            if (sourceSeated) {
                 const auto placement = VM()->Context->TS1ResolvePhysicalPlacement(avatar, true);
                 auto* parent = VM()->GetObjectById(placement.ParentID);
                 if (parent && parent->EntryPoints.size() > 26 && parent->EntryPoints[26].ActionFunction)
@@ -1162,6 +1151,13 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                     TS1MaximumScore=parser.TS1MaximumScore;
                     TS1MaximumScoreKnown=true;
                     chairExit=parser.TS1ChairExitMask;
+                }
+                if (sourceSeated && !currentChair && !Choices->empty()) {
+                    // DVD state 7 ends the route before walking if a seated
+                    // actor has no supporting object with a sit transition.
+                    TS1ImmediateFailure = true;
+                    HardFail(VMRouteFailCode::Unknown, nullptr, false);
+                    return VMPrimitiveExitCode::CONTINUE;
                 }
                 if (Choices->empty() && !currentChair) {
                     // The destination itself may be occupied. DVD 45aecf
@@ -2058,18 +2054,19 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
                     const float radius = gait->Distance * 0.5f * (16.0f / 3.0f);
                     auto sample = Routing::TS1SegmentLookahead(position.x, position.y,
                         PreviousPosition.x, PreviousPosition.y, CurrentWaypoint.x, CurrentWaypoint.y, radius);
-                    if (!sample.Found && TS1OriginalGraphRouting && Slot &&
-                        ((Slot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition &&
-                            Slot->Facing == SLOTFacing::FaceTowardsObject) ||
-                         (Slot->RoutingPolicy == SLOTRoutingPolicy::Authored &&
-                            (Target == Caller || avatar->IsPet())))) {
+                    if (!sample.Found && TS1OriginalGraphRouting) {
                         Point start(CurrentWaypoint.x, CurrentWaypoint.y);
-                        // Source lookahead crosses a corner when the first segment is
-                        // too short. Inspect the physical path without consuming it.
-                        for (const auto& end : *WalkTo) {
+                        // Inspect the same intermediate segments as the gait
+                        // update without consuming them. The last physical
+                        // segment aims directly at the route destination.
+                        for (auto next = WalkTo->begin(); next != WalkTo->end() && !sample.Found; ++next) {
+                            const auto& end = *next;
+                            if (std::next(next) == WalkTo->end()) {
+                                sample = {true, CurRoute->Position.x, CurRoute->Position.y};
+                                break;
+                            }
                             sample = Routing::TS1SegmentLookahead(position.x, position.y,
                                 start.X, start.Y, end.X, end.Y, radius);
-                            if (sample.Found) break;
                             start = end;
                         }
                     }

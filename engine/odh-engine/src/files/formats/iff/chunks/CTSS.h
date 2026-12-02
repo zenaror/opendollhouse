@@ -16,6 +16,10 @@ class CTSS : public STR
 {
 public:
     IFF_CHUNK_TYPE("CTSS")
+    void Read(IffFile* iff, st::Reader& stream) override;
+    // The active-locale reading used by the DVD catalogue, which differs
+    // from the fallback rules used for personal names and other STR text.
+    std::array<std::string, 2> CatalogText;
 };
 
 }}}}} // namespace FSO::Files::Formats::IFF::Chunks

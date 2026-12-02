@@ -398,4 +398,65 @@ static void ClassicGridWithDeletedObject() {
     grid->Data[1] = 0x80;
     Reject(import, "classic import admitted an invalid signed tile head");
 }
-int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,LegacyTileSuccessor,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,BuildHistoryPlacementPublication,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+static void AdjacentRoomAndTileHead() {
+    Fixture f;
+    const size_t room = size_t(Model::VMStackObjectVariable::Room);
+    const auto place = [&](int x, int y, int level, int roomId) {
+        auto* object = f.Make();
+        object->Position(Pos::FromBigTile(x,y,int8_t(level)));
+        object->ObjectData[room] = int16_t(roomId);
+        f.Put(object);
+        return object;
+    };
+    auto* anchor = place(3,3,1,10);
+    auto* behindHead = place(4,3,1,10);
+    auto* east = place(4,3,1,10);
+    auto* south = place(3,4,1,10);
+    auto* west = place(2,3,1,10);
+    auto* north = place(3,2,1,10);
+    auto* upstairs = place(4,3,2,10);
+    auto* diagonal = place(5,5,1,10);
+    Need(f.Context.TS1SourceSlot(east,0)==behindHead,"test requires a linked head and successor");
+
+    VMStackFrame frame;
+    frame.Thread = anchor->Thread.get();
+    frame.Caller = frame.Callee = anchor;
+    frame.Locals = {anchor->ObjectID};
+    Primitives::VMSetToNext primitive;
+    Primitives::VMSetToNextOperand search;
+    search.SearchType(Primitives::VMSetToNextSearchType::ObjectAdjacentToObjectInLocal);
+    search.TargetOwner = Scopes::VMVariableScope::StackObjectID;
+    const auto step = [&](VMEntity* cursor, VMEntity* expected) {
+        frame.StackObject = cursor;
+        frame.StackObjectRawID = cursor ? cursor->ObjectID : 0;
+        const auto result = primitive.Execute(&frame,&search);
+        Need(result==(expected?VMPrimitiveExitCode::GOTO_TRUE:VMPrimitiveExitCode::GOTO_FALSE) &&
+             frame.StackObject==(expected?expected:cursor),"adjacent search returned the wrong head or lost the cursor");
+    };
+    step(nullptr,east);
+    step(east,south);
+    step(south,west);
+    step(west,north);
+    step(north,nullptr);
+    step(anchor,nullptr);
+    step(upstairs,south);
+    step(diagonal,south);
+    search.TargetOwner = Scopes::VMVariableScope::Temps;
+    frame.Thread->TempRegisters[0] = 32767;
+    Need(primitive.Execute(&frame,&search)==VMPrimitiveExitCode::GOTO_TRUE &&
+         frame.Thread->TempRegisters[0]==east->ObjectID,"missing cursor did not begin at the first direction");
+    search.TargetOwner = Scopes::VMVariableScope::StackObjectID;
+    east->ObjectData[room] = 11;
+    step(nullptr,south);
+    south->ObjectData[room] = 11;
+    step(nullptr,west);
+    auto* edge = place(0,3,1,10);
+    auto* edgeNorth = place(0,2,1,10);
+    frame.Locals = {edge->ObjectID};
+    step(nullptr,edgeNorth);
+    frame.Locals = {0};
+    Reject([&] { primitive.Execute(&frame,&search); }, "adjacent search accepted a missing anchor");
+    frame.Locals = {};
+    Reject([&] { primitive.Execute(&frame,&search); }, "adjacent search accepted an invalid local index");
+}
+int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,LegacyTileSuccessor,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,BuildHistoryPlacementPublication,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject,AdjacentRoomAndTileHead})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

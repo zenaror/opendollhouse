@@ -32,6 +32,7 @@
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
 #include "simantics/VM.h"
+#include "simantics/primitives/VMSpecialEffect.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/model/VMRuntimeHeadline.h"
@@ -151,6 +152,7 @@ struct LotSession::BuildEdit {
     };
     std::vector<PoolRimCell> PoolRim;
     std::vector<uint8_t> BeforePoolShape, AfterPoolShape;
+    std::vector<int8_t> BeforePond, AfterPond;
     int64_t BeforeBudget = 0, AfterBudget = 0;
     int BeforeSpent = 0, AfterSpent = 0;
     bool RestoreObjectEditBudget = false;
@@ -164,6 +166,7 @@ struct LotSession::BuildEdit {
             arch.SetFloor(cell.Offset % arch.Width, cell.Offset / arch.Width, cell.Story + 1, floor, true);
             arch.TS1FloorPresent[cell.Story][cell.Offset] = redo ? cell.AfterPresent : cell.BeforePresent;
         }
+        if (!BeforePond.empty()) arch.TS1WaterTiles = redo ? AfterPond : BeforePond;
     }
 };
 
@@ -321,6 +324,8 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     _Headlines.reset(new UIHeadlineRendererProvider()); // FreeSims UIHeadlineRendererProvider (balloons)
     _VM.reset(new FSO::SimAntics::VM(_Ctx.get(), _Headlines.get()));
     _VM->FreeWillEnabled = _FreeWillPreference;
+    if (auto* frontend = front::GameOptions::Get().FE)
+        FSO::SimAntics::Primitives::VMSpecialEffect::SetLivePIPPreference(*_Ctx, frontend->Settings().LivePIP);
     FSO::SimAntics::Utils::VMLotDemolitionScope preparation(_PreparingDemolition ? _VM.get() : nullptr);
     _VM->Init();
     _VM->OnDialog = [this](Model::VMDialogInfo& info) {
@@ -1173,7 +1178,7 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
     using Type = Model::VMArchitectureCommandType;
     const auto isFloor = [](const auto& command) {
         return command.Type == Type::FLOOR_RECT || command.Type == Type::FLOOR_FILL ||
-               command.Type == Type::POOL_DELETE;
+               command.Type == Type::POOL_DELETE || command.Type == Type::POND_DELETE;
     };
     const auto isWall = [](const auto& command) {
         switch (command.Type) {
@@ -1190,12 +1195,13 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
     const bool recordEdit = _BuildHistoryEnabled && _VM->TS1 &&
         std::all_of(commands.begin(), commands.end(), [&](const auto& command) {
             return command.level > 0 && size_t(command.level) <= arch->Walls.size() &&
-                (isElevation(command) || isWall(command) || (isFloor(command) && command.pattern != 65534));
+                (isElevation(command) || isWall(command) || isFloor(command));
         });
     const auto beforeRevision = arch->CommittedRevision();
     decltype(arch->Floors) beforeFloors;
     decltype(arch->TS1FloorPresent) beforePresent;
-    std::vector<uint8_t> beforePoolRim;
+    std::vector<uint8_t> beforePoolRim, beforePoolTiles;
+    std::vector<int8_t> beforePond;
     std::vector<Utils::BuildWallSnapshot> beforeWalls;
     std::vector<int16_t> beforeHeights;
     std::vector<uint8_t> beforeGrass;
@@ -1211,7 +1217,11 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
         })) {
         beforeFloors = arch->Floors;
         beforePresent = arch->TS1FloorPresent;
-        if (std::any_of(commands.begin(), commands.end(), isFloor)) beforePoolRim = arch->TS1PoolRim;
+        if (std::any_of(commands.begin(), commands.end(), isFloor)) {
+            beforePoolRim = arch->TS1PoolRim;
+            beforePoolTiles = arch->TS1PoolTiles;
+            beforePond = arch->TS1WaterTiles;
+        }
         for (size_t story = 0; story < arch->Walls.size(); ++story) {
             if (std::any_of(commands.begin(), commands.end(), [&](const auto& command) {
                     // A floor command can also touch diagonal wall cells.
@@ -1267,13 +1277,21 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
                     const bool oldCovered = offset < oldPresent.size() ? oldPresent[offset] : oldPattern != 0 && oldPattern < 65534;
                     const bool newCovered = offset < newPresent.size() ? newPresent[offset] : pattern != 0 && pattern < 65534;
                     if (oldPattern == pattern && oldCovered == newCovered) continue;
-                    if (oldPattern == 65534 || pattern == 65534 || offset > UINT16_MAX ||
-                        (story == 0 && offset < arch->TS1WaterTiles.size() && arch->TS1WaterTiles[offset] != -1)) {
+                    const bool oldWet = story == 0 && offset < beforePond.size() && beforePond[offset] != -1;
+                    const bool wet = story == 0 && offset < arch->TS1WaterTiles.size() && arch->TS1WaterTiles[offset] != -1;
+                    // A normal pond owns the ground water byte. Leave imported
+                    // pond/pool overlaps and split-wall terrain out of this history.
+                    const bool overlappingPool = oldWet && offset < beforePoolTiles.size() && beforePoolTiles[offset];
+                    if (offset > UINT16_MAX || overlappingPool || oldWet != (oldPattern == 65534) || wet != (pattern == 65534)) {
                         supported = false;
                         break;
                     }
                     edit.Floors.push_back({uint16_t(offset), uint8_t(story), oldPattern, pattern, oldCovered, newCovered});
                 }
+            }
+            if (!beforePond.empty() && beforePond != arch->TS1WaterTiles) {
+                edit.BeforePond = std::move(beforePond);
+                edit.AfterPond = arch->TS1WaterTiles;
             }
             const bool changesPoolShape = std::any_of(edit.Floors.begin(), edit.Floors.end(), [](const BuildEdit::FloorCell& cell) {
                 return (cell.BeforePattern == UINT16_MAX) != (cell.AfterPattern == UINT16_MAX);

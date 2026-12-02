@@ -22,6 +22,7 @@
 #include "app/front/SimDialogView.h"
 #include "app/front/SaveOverlay.h"
 #include "simantics/VM.h"
+#include "simantics/primitives/VMSpecialEffect.h"
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMAvatar.h"
 #include "vitaboy/SimAvatar.h"
@@ -225,6 +226,8 @@ void App::ApplyPlaySettings() {
             std::printf("[portable-graphics] shadows=%d terrain_grain=off slope_shading=off "
                         "avatar_filter=nearest room_lighting=on\n", int(st.Shadows));
     }
+    if (auto* context = _Session->Context())
+        FSO::SimAntics::Primitives::VMSpecialEffect::SetLivePIPPreference(*context, st.LivePIP);
     const bool freeWill = st.FreeWill && (_Front->IsDesktop() || st.AutonomyLevel > 0);
     if (auto vm = _Session->VM()) {
         if (vm->FreeWillEnabled != freeWill) {

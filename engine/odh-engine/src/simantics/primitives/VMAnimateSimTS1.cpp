@@ -47,7 +47,9 @@ VMPrimitiveExitCode VMAnimateSim::ExecuteOriginal(VMStackFrame* context, VMPrimi
         // Zero ID does not reset script admission, consumed events or FIFO.
         return VMPrimitiveExitCode::GOTO_TRUE;
     }
-    auto resolve = [&] { return VMMemory::GetAnimation(context, operand.Source, id, mode); };
+    auto resolve = [&] {
+        return VMMemory::GetAnimation(context, operand.Source, id, mode, operand.IDFromParam());
+    };
     auto start = [&](FSO::Vitaboy::Animation* animation, bool foreground, bool backwards) {
         if (!animation) throw VMSimanticsException("Animate Sim: animation not found.",context);
         auto clip = std::make_shared<VMAnimationState>(animation,backwards);

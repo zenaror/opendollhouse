@@ -168,7 +168,7 @@ public:
 private:
     void LocalVarSet(int location, int value);
     int PlayPatch(bool loop);
-    float NoteVolume() const;
+    float NoteVolume(bool includeSource = true) const;
     bool Positional() const;
 
 public:
@@ -183,6 +183,7 @@ public:
     uint32_t CurrentPatch() const { return Patch; }
     /// TS1(sims): stops the notes and marks the thread dead (seqgroup_kill of another actor's vocals).
     void Kill() { KillVocals(); Dead = true; }
+    virtual void FadeObjectSound();
 };
 
 }} // namespace FSO::HIT

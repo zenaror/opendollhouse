@@ -292,7 +292,10 @@ void VMEntity::TickSounds() {
             if (SoundThreads[i].Sound == nullptr || SoundThreads[i].Sound->Dead) {
                 auto old = SoundThreads[i];
                 SoundThreads.erase(SoundThreads.begin() + i); i--;
-                if (old.Loop && FSO::HIT::HITVM::Get() != nullptr) {
+                // A classic stop event detaches the object's source. Only a
+                // fresh script request can attach it again.
+                if (old.Loop && (!ts1 || (old.Sound && old.Sound->AlreadyOwns(ObjectID))) &&
+                    FSO::HIT::HITVM::Get() != nullptr) {
                     auto thread = FSO::HIT::HITVM::Get()->PlaySoundEvent(old.Name);
                     if (thread != nullptr) {
                         auto owner = this;

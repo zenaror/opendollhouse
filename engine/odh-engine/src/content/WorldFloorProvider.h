@@ -44,6 +44,10 @@ class WorldFloorProvider {
 public:
     explicit WorldFloorProvider(Content* contentManager = nullptr) : ContentManager(contentManager) {}
 
+    static constexpr bool IsSavedFloorAlias(uint16_t id) {
+        return id >= 30 && id != 255 && id != 65535;
+    }
+
     std::unordered_map<uint16_t, FloorReference> Entries;
     std::unordered_map<std::string, uint16_t> DynamicFloorFromID;
     int32_t NumFloors = 0;

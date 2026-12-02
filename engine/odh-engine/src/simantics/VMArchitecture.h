@@ -47,7 +47,8 @@ public:
     std::vector<uint8_t> TS1PoolTiles;
     // Dry pool border from ARRY9. Water remains a separate routing layer.
     std::vector<uint8_t> TS1PoolRim;
-    std::vector<uint16_t> TS1PoolUnderlay;
+    // Saved floor patterns under the ground-story pool and pond overlays.
+    std::vector<uint16_t> TS1WaterUnderlay;
     uint8_t TS1PoolLayerValue(int x, int y) const;
     void ClearTS1PoolRim(int16_t tileX, int16_t tileY);
     void RestoreTS1PoolRim(const std::vector<uint8_t>& rim);
@@ -134,6 +135,7 @@ private:
     uint64_t _CommittedRevision = 0;
     FSO::LotView::Model::Blueprint* WorldUI;
     bool RealMode;
+    void SetTS1PondCell(int x, int y, bool wet);
     bool WallsDirty;
     bool FloorsDirty;
     bool Redraw;

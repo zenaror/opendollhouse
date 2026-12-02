@@ -211,6 +211,25 @@ void HITThread::KillVocals()
     }
 }
 
+void HITThread::FadeObjectSound()
+{
+    const auto current = LastNote();
+    if (!NoteActive(current)) {
+        Kill();
+        return;
+    }
+    for (size_t i = 0; i < Notes.size(); ++i) {
+        if (int(i) == current) {
+            const bool positioned = Positional() && !HasOwners();
+            VM->Mixer->FadeHitObject(Notes[i].instance, positioned ? Volume : 1.0f,
+                NoteVolume(false), positioned ? Pan : 0.0f);
+        } else {
+            VM->Mixer->Stop(Notes[i].instance);
+        }
+    }
+    Dead = true;
+}
+
 HITThread::HITThread()
 {
 }
@@ -370,9 +389,9 @@ bool HITThread::Positional() const
 
 // TS1(sims): volume of a note = positional volume x track volume (0..1024, e.g. TVs 750) x the "vol"
 // register the HIT code may set (0x12, 1024 = unity) x ducking. The C# only applied the positional volume.
-float HITThread::NoteVolume() const
+float HITThread::NoteVolume(bool includeSource) const
 {
-    float v = Positional() ? Volume : 1.0f;
+    float v = includeSource && Positional() ? Volume : 1.0f;
     if (ActiveTrack != nullptr && ActiveTrack->Volume > 0) v *= ActiveTrack->Volume / 1024.0f;
     if (!LocalVar.empty() && LocalVar[0x12 - 0x10] > 0) v *= std::min(1.0f, LocalVar[0x12 - 0x10] / 1024.0f);
     if (VM != nullptr) v *= VM->DuckFactor(this);

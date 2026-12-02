@@ -522,13 +522,26 @@ bool WorldObjectProvider::ReadCatalogObject(uint32_t guid, IffFile& iff, uint16_
     const auto found = Entries.find(guid);
     if (found == Entries.end()) return false;
     const auto& ref = found->second;
-    if (ref.Source != GameObjectSource::Far || ref.FarIndex < 0 || size_t(ref.FarIndex) >= Archives.size()) return false;
-    const auto filename = ref.FileName + ".iff";
-    if (PIFFRegistry::GetPIFFs(filename)) return false;
-    const auto& archive = Archives[ref.FarIndex];
-    const auto entry = archive.EntriesByName.find(ToLowerInvariant(filename));
-    if (entry == archive.EntriesByName.end()) return false;
-    iff.ReadCatalogFromFile(archive.Path, entry->second.DataOffset, uint32_t(entry->second.DataLength));
+    std::string path;
+    int64_t offset = 0, length = 0;
+    if (ref.Source == GameObjectSource::Standalone) {
+        path = ref.FileName;
+        const auto slash = path.find_last_of("/\\");
+        if (PIFFRegistry::GetPIFFs(path.substr(slash == std::string::npos ? 0 : slash + 1))) return false;
+        length = FSO::Files::FilePool::Size(path);
+    } else if (ref.Source == GameObjectSource::Far && ref.FarIndex >= 0 &&
+               size_t(ref.FarIndex) < Archives.size()) {
+        const auto filename = ref.FileName + ".iff";
+        if (PIFFRegistry::GetPIFFs(filename)) return false;
+        const auto& archive = Archives[ref.FarIndex];
+        const auto entry = archive.EntriesByName.find(ToLowerInvariant(filename));
+        if (entry == archive.EntriesByName.end()) return false;
+        path = archive.Path;
+        offset = entry->second.DataOffset;
+        length = entry->second.DataLength;
+    } else return false;
+    if (length <= 0 || length > UINT32_MAX) return false;
+    iff.ReadCatalogFromFile(path, offset, uint32_t(length));
     for (auto* definition : iff.List<Chunks::OBJD>()) {
         if (definition->GUID == guid) {
             stringsId = definition->CatalogStringsID;

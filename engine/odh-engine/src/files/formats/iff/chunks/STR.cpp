@@ -5,12 +5,41 @@
  */
 // Translated from FreeSims sims.files/formats/iff/chunks/STR.cs
 #include "files/formats/iff/chunks/STR.h"
+#include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/IffFile.h"
 #include <stdexcept>
 #include <algorithm>
 #include <cctype>
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks {
+
+void CTSS::Read(IffFile* iff, st::Reader& stream) {
+    auto oldRows = stream;
+    CatalogText = {};
+    STR::Read(iff, stream);
+    if (SourceFormat == -3) return;
+    if (SourceFormat > 0) {
+        // The oldest catalogue format starts directly with a row count.
+        oldRows.skip(2);
+        for (size_t i = 0; i < CatalogText.size() && i < size_t(SourceFormat); ++i) {
+            if (!oldRows.has_more()) break;
+            const auto length = oldRows.ReadByte();
+            if (length > oldRows.size() - oldRows.pos()) break;
+            auto text = oldRows.cstr(length, false);
+            std::replace(text.begin(), text.end(), char(0xa1), 'o');
+            std::replace(text.begin(), text.end(), char(0xd5), '\'');
+            CatalogText[i] = std::move(text);
+        }
+        return;
+    }
+    const auto selected = DefaultLangCode == STRLangCode::Default ? STRLangCode::EnglishUS : DefaultLangCode;
+    const size_t slot = SourceFormat == -4 ? uint8_t(selected) - 1 : 0;
+    if (slot < LanguageSets.size()) {
+        const auto& items = LanguageSets[slot].Strings;
+        for (size_t i = 0; i < CatalogText.size() && i < items.size(); ++i)
+            CatalogText[i] = items[i].Value;
+    }
+}
 
 const char* const STR::LanguageSetNames[20] =
 {
@@ -287,17 +316,31 @@ void STR::Read(IffFile* iff, st::Reader& stream)
             std::replace(source.begin(), source.end(), '\\', '/');
             if (std::string(GetTypeKey()) == "FAMs" ||
                 (std::string(GetTypeKey()) == "CTSS" && source.find("/characters/") != std::string::npos)) onlyDefault = false;
-            int keepLang = (int)DefaultLangCode;
+            const int keepLang = std::max(1, int(DefaultLangCode));
+            auto* catalog = dynamic_cast<CTSS*>(this);
+            int previousCatalogLanguage = 0;
+            size_t catalogOffset = 0;
             for (int i = 0; i < numStrings; i++)
             {
                 STRItem item;
                 item.LanguageCode = io.ReadByte();
+                const int catalogLanguage = item.LanguageCode == 0 ? keepLang : item.LanguageCode;
+                if (catalogLanguage != previousCatalogLanguage) {
+                    previousCatalogLanguage = catalogLanguage;
+                    catalogOffset = 0;
+                }
                 if (onlyDefault && item.LanguageCode > 1 && item.LanguageCode != keepLang) {
                     io.ReadNullTerminatedString(); io.ReadNullTerminatedString();
                     continue;
                 }
                 item.Value = io.ReadNullTerminatedString();
                 item.Comment = io.ReadNullTerminatedString();
+
+                if (catalog && catalogLanguage == keepLang && catalogOffset < catalog->CatalogText.size()) {
+                    // A new run inserts at the start of the locale's existing list.
+                    if (catalogOffset == 0) catalog->CatalogText[1] = std::move(catalog->CatalogText[0]);
+                    catalog->CatalogText[catalogOffset++] = item.Value;
+                }
 
                 int lang = item.LanguageCode;
                 if (lang == 0) lang = 1;

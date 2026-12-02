@@ -31,7 +31,7 @@ namespace simapp {
 
 /// C# UICatalogElement (+ the TS1 sort fields of FreeSO's ObjectCatalogItem).
 struct UICatalogElement {
-    enum class SpecialType : uint8_t { None, Wallpaper, Floor, WallStyle };
+    enum class SpecialType : uint8_t { None, Wallpaper, Floor, WallStyle, PoolTool };
     uint32_t GUID = 0;
     uint32_t Price = 0;
     std::string Name;           // OBJD chunk label until the CTSS name is loaded
@@ -46,6 +46,8 @@ struct UICatalogElement {
     uint16_t Pattern = 0;       // wall styles: draw pattern (C# WallStylePatterns)
     int16_t Ratings[7] = { 0 }; // OBJD RatingHunger..RatingRoom (catalogue info, UIText STR# 160)
     uint16_t SkillFlags = 0;    // OBJD RatingSkillFlags
+
+    const char* PoolToolArt() const;
 };
 
 class UICatalog {
@@ -75,7 +77,8 @@ public:
     std::vector<const UICatalogElement*> ByBuildType(int buildModeType, bool originalOrder = false) const;
     std::vector<const UICatalogElement*> Wallpapers(bool originalOrder = false) const;
     std::vector<const UICatalogElement*> Floors(bool originalOrder = false) const;
-    std::vector<const UICatalogElement*> WallStyles() const;
+    std::vector<const UICatalogElement*> WallsAndFences(bool originalOrder = false) const;
+    std::vector<const UICatalogElement*> PoolAndWater() const;
     const UICatalogElement* ByGUID(uint32_t guid) const;
 
     /// Lazily loaded presentation (C# GetObjIcon + the query panel strings).

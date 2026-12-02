@@ -76,9 +76,9 @@ private:
     std::vector<bool> ResizeFlags(const std::vector<uint8_t>& flags, int32_t size);
     std::vector<FloorTile> ResizeFloors(const std::vector<FloorTile>& floors, int32_t size);
     std::vector<WallTile> ResizeWalls(const std::vector<WallTile>& walls, int32_t size);
-    std::vector<FloorTile> RemapFloors(std::vector<FloorTile> floors, const std::unordered_map<uint8_t, uint16_t>& dict, const std::vector<uint8_t>& flags);
-    std::vector<WallTile> RemapWalls(std::vector<WallTile> walls, const std::unordered_map<uint8_t, uint16_t>& dict, const std::unordered_map<uint8_t, uint16_t>& floorDict);
-    std::unordered_map<uint8_t, uint16_t> BuildFloorDict(const std::vector<FSO::Files::Formats::IFF::Chunks::WALmEntry>& entries);
+    std::vector<FloorTile> RemapFloors(std::vector<FloorTile> floors, const std::unordered_map<uint16_t, uint16_t>& dict);
+    std::vector<WallTile> RemapWalls(std::vector<WallTile> walls, const std::unordered_map<uint8_t, uint16_t>& dict, const std::unordered_map<uint16_t, uint16_t>& floorDict);
+    std::unordered_map<uint16_t, uint16_t> BuildFloorDict(const std::vector<FSO::Files::Formats::IFF::Chunks::WALmEntry>& entries, bool wideIDs);
     std::unordered_map<uint8_t, uint16_t> BuildWallDict(const std::vector<FSO::Files::Formats::IFF::Chunks::WALmEntry>& entries);
     std::unique_ptr<FSO::LotView::Components::TerrainComponent> CreateTerrain(int16_t Size);
     void InitWorldComponent(FSO::LotView::Components::WorldComponent* component);

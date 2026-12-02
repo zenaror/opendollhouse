@@ -70,6 +70,7 @@ struct OriginalPCUI::Impl {
     odh_host::CatalogInfoLayout catalog_layout{};
     std::string catalog_selection;
     bool catalog_open=false;
+    double catalog_opened_ms=0;
     std::uint32_t thumbnail_guid=0;
     odh_host::CatalogObjectThumbnailResult thumbnail;
     std::unique_ptr<odh_host::LinuxCasPreview> portraits;
@@ -556,17 +557,53 @@ std::string OriginalPCUI::PrepareCatalogThumbnail(std::uint32_t guid){
 const odh::BitmapImage* OriginalPCUI::CatalogThumbnail(std::uint32_t guid)const{
     return P->thumbnail_guid==guid&&P->thumbnail.status==odh_host::CatalogObjectThumbnailStatus::ready?&P->thumbnail.image:nullptr;
 }
-odh::UiBitmapRect OriginalPCUI::DrawCatalogInfo(Canvas& c,const odh_host::CatalogInfoContent& content,const std::string& selection){
-    if(!P->catalog_open||P->catalog_selection!=selection)P->catalog_scroll.reset();
-    P->catalog_selection=selection;P->catalog_open=true;
+odh::UiBitmapRect OriginalPCUI::DrawCatalogInfo(Canvas& c,const odh_host::CatalogInfoContent& content,
+        const std::string& selection,double timeMs,CatalogInfoAppearance appearance) {
+    if (!P->catalog_open || timeMs < P->catalog_opened_ms) P->catalog_opened_ms=timeMs;
+    if (!P->catalog_open || P->catalog_selection!=selection) P->catalog_scroll.reset();
+    P->catalog_selection=selection;
+    P->catalog_open=true;
     const auto language=original::TextLanguage();
     const auto measure=odh_host::catalog_info_text_measure(language);
     P->catalog_layout=P->catalog_scroll.prepare(c.Width,c.Height,content,measure);
     const auto panel=P->catalog_layout.panel;
-    P->copy_in(c,panel.y,panel.height);
+    const Rect whole{panel.x,panel.y,panel.width,panel.height};
+    const auto progress=appearance==CatalogInfoAppearance::Immediate ? 1.0
+        : std::clamp((timeMs-P->catalog_opened_ms)/250.0,0.0,1.0);
+    if (progress==0) return panel;
+
+    const bool sliding=appearance==CatalogInfoAppearance::Slide && progress<1;
+    if (sliding) {
+        // Move the card on its own so transparent corners reveal the current
+        // scene at the destination rather than dragging scenery up with it.
+        P->surface.width=c.Width;
+        P->surface.height=c.Height;
+        P->surface.pixels.resize(c.Px.size());
+        const auto area=original::Clip(c,whole);
+        for (int y=area.Y;y<area.Y+area.H;++y)
+            std::fill_n(P->surface.pixels.data()+size_t(y)*c.Width+area.X,area.W,
+                        std::array<uint8_t,4>{});
+    } else {
+        original::Raster(c,P->surface,whole);
+    }
     P->catalog.draw(P->surface,content,odh_host::catalog_info_text_painter(language),measure,
         &P->catalog_scroll,odh_host::catalog_info_scroll_painter(language),odh_host::catalog_info_heading_painter(language));
-    P->copy_out(c,panel.y,panel.height);
+    if (progress>=1) {
+        original::Copy(P->surface,c,whole);
+        return panel;
+    }
+
+    const int offset=sliding ? whole.H-int(std::lround(whole.H*progress)) : 0;
+    const int fade=sliding ? 255 : int(std::lround(255*progress));
+    const auto region=original::Clip(c,{whole.X,whole.Y+offset,whole.W,whole.H-offset});
+    for (int y=region.Y;y<region.Y+region.H;++y) {
+        auto* dest=c.Px.data()+size_t(y)*c.Width+region.X;
+        const auto* source=P->surface.pixels.data()+size_t(y-offset)*c.Width+region.X;
+        for (int x=0;x<region.W;++x) {
+            const auto& pixel=source[x];
+            Canvas::BlendPx(dest[x],RGBA(pixel[0],pixel[1],pixel[2],(pixel[3]*fade+127)/255));
+        }
+    }
     return panel;
 }
 bool OriginalPCUI::ScrollCatalogInfo(int wheel,int x,int y){

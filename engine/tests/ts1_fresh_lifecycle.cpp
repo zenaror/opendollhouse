@@ -131,6 +131,7 @@ static void occupiedDestinationDoesNotStartCreation() {
     f.Context.SpatialTileHeads[0].assign(64,0);
     f.Context.SpatialTileHeads[0][9]=caller->ObjectID;
     f.Init=[&](VMStackFrame* child) {
+        child->Caller->Direction(Direction::WEST);
         child->Caller->SetValue(Model::VMStackObjectVariable::AllowedHeightFlags,1);
         child->Caller->SetValue(Model::VMStackObjectVariable::PlacementFlags,
                                 int16_t(VMPlacementFlags::OnTerrain));
@@ -163,12 +164,65 @@ static void occupiedDestinationDoesNotStartCreation() {
     f.Context.SpatialTileHeads[0][10]=caller->ObjectID;
     need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
          frame.StackObject->Position()==LotTilePos(24,40,1) &&
-         frame.StackObject->Direction()==Direction::NORTH && f.InitCount==2,
-         "relative creation checks only the intended tile and faces its author");
+         frame.StackObject->Direction()==Direction::WEST && f.InitCount==2,
+         "relative creation checks the intended tile and keeps its initialized heading");
     operand.Position=VMCreateObjectPosition::OutOfWorld;
     need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
          frame.StackObject!=caller && f.InitCount==3 && f.MainCount==3,
          "the empty tile flag still permits explicit off-world creation");
+}
+
+static void scriptPlacementKeepsInitialHeading() {
+    using namespace FSO::SimAntics::Primitives;
+    IffFile globalsFile;
+    FSO::Content::GameGlobalResource globalsResource(&globalsFile,nullptr);
+    FSO::Content::GameGlobal globals;
+    globals.Resource=&globalsResource;
+    Fixture f;
+    f.Context.Globals=&globals;
+    f.define(0xf02000b0);
+    f.define(0xf02000b1,101);
+    f.define(0xf02000b2,102)->ObjectType=OBJDType::Person;
+    auto* anchor=f.create(0xf02000b0)->BaseObject();
+    anchor->Position(LotTilePos(40,40,1));
+    anchor->Direction(Direction::EAST);
+    bool rotateReference=false;
+    f.Init=[&](VMStackFrame* child) {
+        if (rotateReference) anchor->Direction(Direction(1u<<3));
+        child->Caller->Direction(Direction::WEST);
+        child->Caller->SetValue(Model::VMStackObjectVariable::AllowedHeightFlags,1);
+        child->Caller->SetValue(Model::VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    };
+
+    VMStackFrame frame;
+    frame.Thread=anchor->Thread.get();
+    frame.Caller=frame.Callee=frame.StackObject=anchor;
+    VMCreateObjectInstance primitive;
+    VMCreateObjectInstanceOperand operand;
+    operand.GUID=0xf02000b1;
+    operand.Position=VMCreateObjectPosition::InFrontOfStackObject;
+    need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
+         frame.StackObject->Position()==LotTilePos(56,40,1) &&
+         frame.StackObject->Direction()==Direction::WEST,
+         "the reference chooses a destination without replacing the heading set by Init");
+
+    operand.Position=VMCreateObjectPosition::OutOfWorld;
+    operand.Flags=0x20;
+    anchor->Direction(Direction::NORTH);
+    rotateReference=true;
+    frame.StackObject=anchor;
+    need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
+         frame.StackObject->Direction()==Direction::EAST,
+         "explicit stack-facing reads the reference again after Init and uses its cardinal heading for furniture");
+    operand.GUID=0xf02000b2;
+    frame.StackObject=anchor;
+    need(primitive.Execute(&frame,&operand)==VMPrimitiveExitCode::GOTO_TRUE &&
+         dynamic_cast<VMAvatar*>(frame.StackObject) && frame.StackObject->Direction()==Direction(1u<<3),
+         "explicit stack-facing keeps a person's diagonal heading");
+    auto* explicitlyPlaced=f.Context.CreateObjectInstance(0xf02000b1,LotTilePos::OUT_OF_WORLD,Direction::SOUTH,false);
+    need(explicitlyPlaced && explicitlyPlaced->BaseObject()->Direction()==Direction::SOUTH,
+         "ordinary factory callers can still supply an exact heading");
 }
 
 static void groupPhases() {
@@ -787,7 +841,7 @@ static void checkCallsKeepTheirExecutionScope() {
 
 int main(){try{
     VM::UseWorld(false);
-    for(auto run:{singleAndNestedCreation,occupiedDestinationDoesNotStartCreation,groupPhases,exhaustedObjectIDsRejectBirthAtomically,blockingInitRestoresMain,creationInOwnerDispatch,
+    for(auto run:{singleAndNestedCreation,occupiedDestinationDoesNotStartCreation,scriptPlacementKeepsInitialHeading,groupPhases,exhaustedObjectIDsRejectBirthAtomically,blockingInitRestoresMain,creationInOwnerDispatch,
                  groupMutationAndSelfDeletion,realNestedSubroutines,realRemovalDuringInit,
                  realRemovalDuringInitialMain,nestedInitializerOverridesOwnerMode,sameMachineLoad,loadArgumentBank,loadRemovalAndLiveQueueMutation,restoredLoadPhaseOrder,freshIndependentPublication,downtownArrivalLoad,downtownStaffLoad,legacyAndRestoreBoundaries,checkCallsKeepTheirExecutionScope}){
         run();need(VM::ReleaseAssembled(),"fixture leaked its VM into routine cache cleanup");

@@ -10,17 +10,55 @@
 #include "core/io.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMTS1Travel.h"
+#include "simantics/VM.h"
+#include "simantics/VMContext.h"
+#include "simantics/engine/VMPrimitiveRegistration.h"
+#include "simantics/engine/VMTS1Neighbourhood.h"
+#include "simantics/entities/VMAvatar.h"
 
 namespace FSO { namespace SimAntics { namespace Primitives {
 using namespace FSO::SimAntics::Engine;
 
+void VMSpecialEffect::SetLivePIPPreference(VMContext& context, bool enabled) {
+    auto& registration = context.Primitives[Opcode];
+    if (auto* effect = registration ? dynamic_cast<VMSpecialEffect*>(registration->GetHandler()) : nullptr)
+        effect->LivePIPEnabled = enabled;
+}
+
 VMPrimitiveExitCode VMSpecialEffect::Execute(VMStackFrame* context, VMPrimitiveOperand* args) {
-    auto operand = static_cast<VMSpecialEffectOperand*>(args);
-    // Both pinned TS1 implementations implement bit 3 as a one-shot camera
-    // focus. Timeout/size/zoom/caption do not imply a recovered PIP service.
-    if ((uint8_t(operand->Flags) & (1u << 3)) != 0)
-        Utils::VMTS1Travel::FocusCamera(context->VM(), context->StackObject, true);
-    return VMPrimitiveExitCode::GOTO_TRUE;
+    const auto& operand = *static_cast<VMSpecialEffectOperand*>(args);
+    auto* vm = context->VM();
+    const bool cameraFocus = (uint8_t(operand.Flags) & (1u << 3)) != 0;
+    if (!vm->TS1) return VMPrimitiveExitCode::GOTO_TRUE;
+
+    // DVD 0x44aae6 advances the saved instruction state on owner visits.
+    if (context->PrimitiveState == 0) {
+        vm->SetGlobalValue(11, 1);
+        context->PrimitiveState = 1;
+        return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+    }
+    if (context->PrimitiveState != 1) return VMPrimitiveExitCode::GOTO_TRUE;
+
+    context->PrimitiveState = 2;
+    auto* target = vm->GetObjectById(context->StackObjectID());
+    if (!target) return VMPrimitiveExitCode::ERROR;
+    if (cameraFocus) {
+        Engine::Utils::VMTS1Travel::FocusCamera(vm, target, true);
+        return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+    }
+
+    if (!LivePIPEnabled) return VMPrimitiveExitCode::GOTO_TRUE;
+    using Engine::Utils::VMTS1Neighbourhood;
+    if (!VMTS1Neighbourhood::IsResidentialLot(vm->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE))) {
+        auto* caller = dynamic_cast<VMAvatar*>(context->Caller);
+        const auto family = vm->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_FAMILY);
+        using Data = Model::VMPersonDataVariable;
+        if (!caller || (caller->GetPersonData(Data(VMTS1Neighbourhood::PD_FAMILY_NUMBER)) != family &&
+                        (family != 0 || caller->GetPersonData(Data(77)) == 0)))
+            return VMPrimitiveExitCode::GOTO_TRUE;
+    }
+    // The DVD still yields when the presenter declines or is absent.
+    return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
 }
 
 void VMSpecialEffectOperand::Read(const uint8_t* bytes) {

@@ -26,13 +26,24 @@ void HITTVOn::Kill()
     Dead = true;
 }
 
-float HITTVOn::CurrentVolume() const
+void HITTVOn::FadeObjectSound()
+{
+    if (Instance != 0 && VM != nullptr && VM->Mixer != nullptr) {
+        const bool positioned = !HasOwners();
+        VM->Mixer->FadeHitObject(Instance, positioned ? Volume : 1.0f,
+            CurrentVolume(false), positioned ? Pan : 0.0f);
+        Instance = 0;
+    }
+    Dead = true;
+}
+
+float HITTVOn::CurrentVolume(bool includeSource) const
 {
     // C#: Instance.Volume = InstVolume * GetVolFactor(). The group factor is applied by the mixer's group volume.
     // TS1(sims): an owned TV/radio also follows its positional volume (VMEntity.TickSounds), the station
     // track's volume and the sting ducking.
     float v = InstVolume * TrackVolume;
-    if (EverHadOwners) v *= Volume;
+    if (includeSource && EverHadOwners) v *= Volume;
     if (VM != nullptr) v *= VM->DuckFactor(this);
     return v;
 }

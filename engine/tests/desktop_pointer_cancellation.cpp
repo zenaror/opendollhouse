@@ -48,6 +48,8 @@ int main(int argc,char** argv){try{
     simapp::LotSession session;simapp::UIStrings strings;
     simapp::Canvas top(800,600),bottom(800,600);
     simapp::LotScreen lot(&session,&strings,&top,&bottom,true);
+    Require(lot.Build->CurrentTool == simapp::UIBuildMode::Tool::Hand,
+            "a new PC lot must start Build with the Hand tool selected");
     for(const auto mode:{simapp::LotScreen::Mode::Buy,simapp::LotScreen::Mode::Options}){
         lot.CurrentMode=mode;
         auto& holder=*lot.Holder;

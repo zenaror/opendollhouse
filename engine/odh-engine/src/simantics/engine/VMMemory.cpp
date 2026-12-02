@@ -810,6 +810,11 @@ bool VMMemory::SetBigVariable(VMStackFrame* context, VMVariableScope scope, int1
 }
 
 FSO::Vitaboy::Animation* VMMemory::GetAnimation(VMStackFrame* context, VMAnimationScope scope, uint16_t id, uint8_t mode) {
+    return GetAnimation(context, scope, id, mode, false);
+}
+
+FSO::Vitaboy::Animation* VMMemory::GetAnimation(VMStackFrame* context, VMAnimationScope scope,
+    uint16_t id, uint8_t mode, bool idFromParam) {
     STR* animTable = nullptr;
     // TS1 age selects the fixed object bank in nonzero modes and the global MiscChild bank.
     // Object mode 0 retains the existing metadata-relative lookup below.
@@ -819,14 +824,22 @@ FSO::Vitaboy::Animation* VMMemory::GetAnimation(VMStackFrame* context, VMAnimati
 
     switch (scope) {
         case VMAnimationScope::Object: {
-            auto obj = context->CodeOwner;
-            if (context->VM()->TS1 && mode != 0) {
-                // TS1 DVD primitive 44: nonzero modes use fixed object banks.
-                // SAnimator 0x5893b7 -> 0x59dbf8 -> 0x457ccc/0x457d14 selects 129/130
-                // by signed actor age <= 17, without consulting OBJD or filtering pets.
+            auto* obj = context->CodeOwner;
+            if (idFromParam) {
+                // The TS1 DVD resolver (0x58940b) reads the bank from the
+                // stack object when the animation ID comes from a parameter.
+                auto* target = context->StackObject;
+                if (!target && context->StackObjectID() != 0)
+                    target = context->VM()->GetObjectById(context->StackObjectID());
+                obj = target ? target->Object : nullptr;
+            }
+            if (!obj) return nullptr;
+            if (context->VM()->TS1 && (idFromParam || mode != 0)) {
+                // 0x59dbf8 uses the fixed adult/child banks. Its mixed-rig
+                // exception for a paired actor is separate from this lookup.
                 animTable = obj->Resource->Get<STR>((uint16_t)(child ? 130 : 129));
             } else {
-                // Mode 0 retains the existing owner/target behavior pending a separate mapping.
+                // Preserve the metadata-relative bank for existing foreground lookups.
                 auto anitableID = (uint16_t)(obj->OBJ->AnimationTableID + (child ? 1 : 0));
                 animTable = obj->Resource->Get<STR>(anitableID);
                 if (animTable == nullptr) animTable = obj->Resource->Get<STR>((uint16_t)(child ? 130 : 129));

@@ -38,6 +38,9 @@ public:
 
     void Stop(int voice);            // fades out over ~2 ms (no click) and frees the voice
     void FadeHitMusicSlow(int voice); // retail HIT FadeAndKillTrackSlow envelope
+    void FadeHitObject(int voice, float sourceVolume, float baseVolume, float pan);
+    void SetObjectFadesPaused(bool paused);
+    void StopObjectFades();
     void StopGroup(int group);
     void StopAll();
     bool IsPlaying(int voice) const; // true until the sound ends or is stopped (paused voices count as playing)
@@ -83,10 +86,12 @@ private:
     void* _LockCtx = nullptr;
 
     Voice* Find(int handle) const;
+    int HitFadeClockPhase() const;
+    void SetVoicePaused(Voice& voice, bool paused);
     int Start(Voice* v, int group, float volume, float pan, bool loop);
     void TargetGains(Voice* v) const;
     void MixVoice(Voice* v, int32_t* acc, int frames);
-    void MixSlowFadingVoice(Voice* v, int frames);
+    void MixFadingVoice(Voice* v, int frames);
     bool RefillStream(Voice* v);
 };
 

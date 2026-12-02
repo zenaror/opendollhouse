@@ -127,6 +127,15 @@ public:
 
     bool HasOwners() const { return !Owners.empty(); }
     void ClearOwners() { Owners.clear(); SourceControlsDirty = true; }
+    bool RemoveObjectOwners()
+    {
+        const auto first = std::remove_if(Owners.begin(), Owners.end(),
+            [](const Owner& owner) { return owner.Id > 0; });
+        if (first == Owners.end()) return false;
+        Owners.erase(first, Owners.end());
+        SourceControlsDirty = true;
+        return true;
+    }
     void SetTS1SoundPosition(int id, const TS1SoundPosition& position);
 
     virtual void Pause() = 0;
