@@ -177,6 +177,7 @@ public:
     void RemoveObject(uint32_t GUID);
     // Neighbourhood boundary only: evict scoped definitions and resource cache.
     void RemoveObjectsFromFiles(const std::vector<std::string>& paths);
+    bool HasShadowedObject(uint32_t guid) const { return NeighbourhoodShadowedEntries.count(guid) != 0; }
     void ResetFile(IffFile* iff);
 
     struct Archive {

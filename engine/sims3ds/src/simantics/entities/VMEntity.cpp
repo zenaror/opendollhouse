@@ -703,6 +703,11 @@ int16_t VMEntity::GetValue(VMStackObjectVariable var) {
 }
 
 bool VMEntity::SetValue(VMStackObjectVariable var, int16_t value) {
+    if (Thread && Thread->Context && Object && Object->OBJ && Object->OBJ->Shadow != 0xffff &&
+        Object->OBJ->ObjectType != OBJDType::Person &&
+        ((var == VMStackObjectVariable::Hidden && ObjectData[int(var)] != value) ||
+         (var == VMStackObjectVariable::Flags && ((ObjectData[int(var)] ^ value) & 4))))
+        Thread->Context->ObjectShadowsDirty = true;
     if (Thread && Thread->Context && int(var) >= 0 && int(var) < int(ObjectData.size()) &&
         ObjectData[int(var)] != value &&
         ((var == VMStackObjectVariable::Category &&
@@ -879,11 +884,12 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
 
     auto arch = context->Architecture();
     auto wall = arch->GetWall(pos.TileX(), pos.TileY(), pos.Level); //todo: preprocess to check which walls are real solid walls and not fences.
-    if(context->VM && context->VM->TS1 && MultitileGroup && !GhostImage) {
+    const auto* sourceGroup = GhostImage ? GhostOriginal : MultitileGroup;
+    if (context->VM && context->VM->TS1 && sourceGroup) {
         // Source validation precedes unplacement. The copied wall query must
         // exclude our own group's published wall use, without unlinking the
         // source hierarchy or changing the live architecture on rejection.
-        for(auto* part:MultitileGroup->Objects) {
+        for(auto* part:sourceGroup->Objects) {
             const auto own=part->Position();
             if(part->Container || own.Level!=pos.Level || own.TileX()!=pos.TileX() || own.TileY()!=pos.TileY())continue;
             const auto node=context->VM->Context->TS1HierarchyNodes.find(part->ObjectID);

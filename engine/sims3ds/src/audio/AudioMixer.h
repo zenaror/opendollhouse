@@ -21,6 +21,7 @@ namespace simaudio {
 class AudioMixer {
 public:
     enum Group { GroupSFX = 0, GroupMusic = 1, GroupVox = 2, GroupAmbience = 3, GroupCount = 4 };
+    enum class GainCurve { Linear, Hit };
 
     explicit AudioMixer(int outputRate = 32728, int maxVoices = 32);
     ~AudioMixer();
@@ -29,11 +30,13 @@ public:
     int MaxVoices() const { return (int)_Voices.size(); }
 
     /// Plays a decoded sound. Returns a voice handle (> 0), or 0 when no voice is free / buf is empty.
-    int Play(SoundBufferPtr buf, float volume, float pan, bool loop, int group, float pitch = 1.0f);
+    int Play(SoundBufferPtr buf, float volume, float pan, bool loop, int group, float pitch = 1.0f,
+             GainCurve curve = GainCurve::Linear);
     /// Plays a stream (decoded in chunks while mixing). Takes ownership.
     int PlayStream(std::unique_ptr<AudioStream> stream, float volume, float pan, bool loop, int group);
 
     void Stop(int voice);            // fades out over ~2 ms (no click) and frees the voice
+    void FadeHitMusicSlow(int voice); // retail HIT FadeAndKillTrackSlow envelope
     void StopGroup(int group);
     void StopAll();
     bool IsPlaying(int voice) const; // true until the sound ends or is stopped (paused voices count as playing)
@@ -81,7 +84,8 @@ private:
     Voice* Find(int handle) const;
     int Start(Voice* v, int group, float volume, float pan, bool loop);
     void TargetGains(Voice* v) const;
-    void MixVoice(Voice* v, int frames);
+    void MixVoice(Voice* v, int32_t* acc, int frames);
+    void MixSlowFadingVoice(Voice* v, int frames);
     bool RefillStream(Voice* v);
 };
 

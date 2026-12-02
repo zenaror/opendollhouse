@@ -437,7 +437,6 @@ void NeighbourhoodScreen::FinishPick(int house) {
     _PickDone = nullptr;
     _PickTitle.clear();
     BuildButtons();
-    if (house > 0 && _Area == Area::StudioTown && _FE->Music) _FE->Music("Fade");
     if (cb) cb(house);
 }
 
@@ -581,7 +580,23 @@ void NeighbourhoodScreen::OpenPicker(int target) {
         Dialog.Show(InterfaceLabel(T.Get(128, 6, "Delete Family?")), Format(InterfaceLabel(T.Get(128, 7, "Are you sure you want to delete the \"%s\" family?")), { name }),
                     { T.Get(152, 2, "Yes"), T.Get(152, 3, "No") }, [this, fam](int r) {
             if (r != 0) return;
-            if (_FE->Model().DeleteFamily(fam)) { _FE->SaveNeighbourhood(); _FE->Log += "deleted family\n"; }
+            std::string error;
+            auto& model = _FE->Model();
+            const bool deleted = model.DeleteFamily(fam, error);
+            std::string recovery;
+            if (!model.RecoverFamilyDeletion(recovery)) {
+                _FE->Log += "family deletion recovery pending: " + recovery + "\n";
+                _FE->Error = "The family save needs recovery. Quit and reopen this neighborhood. " + recovery;
+                _FE->_State = FrontEnd::State::Error;
+                return;
+            }
+            if (deleted) {
+                _FE->Log += "deleted family\n";
+                return;
+            }
+            _FE->Log += "family deletion failed: " + error + "\n";
+            auto& strings = FrontStrings::Get();
+            Dialog.Show(strings.Get(132,18,"Error!"), error, {strings.Get(152,0,"OK")}, nullptr);
         });
     };
 }

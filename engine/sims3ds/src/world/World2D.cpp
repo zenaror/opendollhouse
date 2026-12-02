@@ -9,6 +9,8 @@
 #include "world/model/Blueprint.h"
 #include "world/utils/_2DWorldBatch.h"
 #include "content/ContentManager.h"
+#include "content/WorldFloorProvider.h"
+#include "files/formats/iff/chunks/SPR2.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -302,9 +304,9 @@ void World2D::PreDraw(WorldState& state) {
                 redrawFloor = redrawWall = redrawStaticObjects = true;
                 break;
             case BlueprintDamageType::LIGHTING_CHANGED: {
-                // TS1 sprite ambient uses VisualLight independently of F5.
-                // Leave the unproved legacy rig/terrain RGB path unchanged.
-                Blueprint->GenerateRoomLights(state.ObjectLighting);
+                // TS1's F5 Lighting switch gates the spatial masks below.
+                // Keep the ambient palette, including for materials that use the RGB fallback.
+                Blueprint->GenerateRoomLights(Blueprint->VisualLight.Enabled || state.ObjectLighting);
                 state.OutsideColor = Blueprint->RoomColors[1];
                 _2d->AmbientLight = Blueprint->RoomColors.data();
                 TicksSinceLight = 0;
@@ -457,6 +459,12 @@ void World2D::PreDraw(WorldState& state) {
     RenderVisualEnabled = VisualLight != nullptr;
     RenderVisualGeneration = VisualLight ? VisualLight->Generation : 0;
     RenderVisualGeometry = VisualLight ? VisualLight->GeometryGeneration : 0;
+    const bool renderShadows = state.OriginalObjectShadows && !state.RenderingThumbnail && VisualLight &&
+        !Blueprint->ObjectShadows.empty() && PrepareObjectShadowMasks(int(state.Zoom()));
+    if (renderShadows != RenderShadows ||
+        (renderShadows && ShadowRevision != Blueprint->ObjectShadowRevision)) relight = true;
+    RenderShadows = renderShadows;
+    ShadowRevision = Blueprint->ObjectShadowRevision;
     const int terrainPeriod = Blueprint->Terrain ? state.TerrainPeriod : -1;
     const int terrainDetail = terrainPeriod >= 0 ? (state.SimpleTerrain ? 0 : state.TerrainDetail) : -1;
     redrawFloor |= terrainPeriod != RenderTerrainPeriod || terrainDetail != RenderTerrainDetail;
@@ -921,6 +929,86 @@ void World2D::MergeLayer(const Framebuffer& src, Framebuffer& dst, const st::Rec
     }
 }
 
+bool World2D::PrepareObjectShadowMasks(int zoom) {
+    if (zoom == ShadowZoom) return bool(ShadowMasks);
+    ShadowZoom = zoom;
+    ShadowMasks.reset();
+    const auto* content = FSO::Content::Content::Get();
+    if (!content || !content->WorldFloors || zoom < 1 || zoom > 3) return false;
+    const auto frame = [&](int id) {
+        auto* sprite = content->WorldFloors->GetGlobalSPR(uint16_t(id));
+        auto* result = sprite && !sprite->Frames.empty() ? sprite->Frames.front().get() : nullptr;
+        if (result) result->DecodeIfRequired();
+        return result;
+    };
+    const auto* support = frame((zoom - 1) * 256);
+    if (!support || support->PalData.size() != size_t(support->Width) * support->Height ||
+        support->AlphaData.size() != support->PalData.size()) return false;
+    std::vector<uint8_t> silhouette;
+    silhouette.reserve(support->PalData.size());
+    for (size_t i = 0; i < support->PalData.size(); ++i)
+        silhouette.push_back(support->AlphaAt(i) > 0 && support->PalData[i] != 255);
+    auto masks = std::make_unique<FSO::Common::TS1::ObjectShadowMaskCache>();
+    if (!masks->SetSupport(support->Width, support->Height, std::move(silhouette))) return false;
+    for (const int offset : {0, 16}) {
+        const auto* source = frame(768 + (zoom - 1) * 32 + offset);
+        if (!source || source->Width != support->Width || source->Height != support->Height ||
+            source->PalData.size() != support->PalData.size()) return false;
+        auto pixels = source->PalData;
+        for (int row = 0; row < source->Height; ++row) {
+            auto left = pixels.begin() + size_t(row) * source->Width;
+            auto right = left + source->Width;
+            while (left != right && *left == source->TransparentColorIndex) *left++ = 255;
+            while (right != left && *(right - 1) == source->TransparentColorIndex) *--right = 255;
+        }
+        if (!masks->SetAuthoredMask(uint8_t(offset), std::move(pixels))) return false;
+    }
+    ShadowMasks = std::move(masks);
+    return true;
+}
+
+void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
+    if (!RenderShadows || !ShadowMasks || !VisualLight) return;
+    using FSO::Common::TS1::PresentVisual565;
+    using FSO::Common::TS1::RotateObjectShadowPattern;
+    using FSO::Common::TS1::VisualLighting;
+    const auto& tile = state.Zoom() == WorldZoom::Near ? FloorComponent::FLOORDEST_NEAR :
+        state.Zoom() == WorldZoom::Medium ? FloorComponent::FLOORDEST_MED : FloorComponent::FLOORDEST_FAR;
+    for (const auto& caster : Blueprint->ObjectShadows) {
+        if (caster.Story != state.Level() || caster.X < 0 || caster.X + 1 >= Blueprint->Width ||
+            caster.Y < 0 || caster.Y + 1 >= Blueprint->Height) continue;
+        const float corner = Blueprint->GetAltPoint(caster.X, caster.Y);
+        // The floor-sized masks assume a level receiver.
+        if (corner != Blueprint->GetAltPoint(caster.X + 1, caster.Y) ||
+            corner != Blueprint->GetAltPoint(caster.X, caster.Y + 1) ||
+            corner != Blueprint->GetAltPoint(caster.X + 1, caster.Y + 1)) continue;
+        const int sample = VisualLight->Sample(caster.X, caster.Y, 8, 8, caster.Story,
+            Blueprint->LightingSegments(caster.X, caster.Y, caster.Story)) - VisualLighting::FirstKey;
+        if (sample < 0 || size_t(sample) >= VisualLight->Intensities.size()) continue;
+        const int bias = 255 + caster.Brightness - VisualLight->Intensities[size_t(sample)];
+        const auto projected = state.WorldSpace.GetScreenFromTile(st::Vector3(caster.X, caster.Y,
+            (caster.Story - 1) * 2.95f + Blueprint->GetAltitude(caster.X, caster.Y)));
+        const int left = int(projected.X + tile.X) - int(Origin.X);
+        const int top = int(projected.Y + tile.Y) - int(Origin.Y);
+        const int x0 = std::max(left, rect.X), y0 = std::max(top, rect.Y);
+        const int x1 = std::min(left + tile.Width, rect.Right()), y1 = std::min(top + tile.Height, rect.Bottom());
+        if (x0 >= x1 || y0 >= y1) continue;
+        const auto* mask = ShadowMasks->Get(RotateObjectShadowPattern(caster.Pattern, unsigned(state.Rotation())));
+        if (!mask || mask->size() != size_t(tile.Width) * tile.Height) continue;
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                const uint8_t shade = (*mask)[size_t(y - top) * tile.Width + x - left];
+                const int light = shade + bias;
+                const size_t pos = size_t(y) * Composite.Width + x;
+                if (shade == 255 || light >= 248 || !std::isfinite(Composite.Depth[pos])) continue;
+                const uint32_t rgb = Composite.Color[pos];
+                Composite.Color[pos] = PresentVisual565(st::Color(rgb & 255, (rgb >> 8) & 255,
+                    (rgb >> 16) & 255, rgb >> 24), uint8_t(std::max(0, light) >> 3)).PackedValue();
+            }
+        }
+    }
+}
+
 void World2D::ResolveComposite(const st::Rectangle& rect, WorldState& state) {
     auto* batch = state._2D;
     struct Restore {
@@ -943,6 +1031,7 @@ void World2D::ResolveComposite(const st::Rectangle& rect, WorldState& state) {
     if (Blueprint->Floors) {
         batch->Begin(state.Camera()); Blueprint->FloorComp->Draw(state); batch->End();
     }
+    ApplyObjectShadows(rect, state);
     if (Blueprint->Walls && Blueprint->WallsAt) {
         batch->Begin(state.Camera()); Blueprint->WallComp->Draw(state); batch->End();
     }
@@ -968,6 +1057,7 @@ void World2D::BuildComposite(const st::Rectangle& rect, WorldState& state) {
     RetainedTarget = nullptr;
     Composite.ClearRect(rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height, ClearColor);
     MergeLayer(StaticFloor.Buffer, Composite, rect);
+    ApplyObjectShadows(rect, state);
     MergeLayer(StaticWall.Buffer, Composite, rect);
     MergeLayer(StaticObjects.Buffer, Composite, rect);
     if (ResolveAllObjects) ResolveComposite(rect, state);

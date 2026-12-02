@@ -23,6 +23,13 @@ int main(int argc,char** argv){try{
     for(unsigned i=0;i<128;++i){auto candidate=fs::path(std::string(argv[1])+"-"+std::to_string(i));
         if(fs::create_directory(candidate)){base=candidate;break;}}
     need(!base.empty(),"test needs an unused disposable directory slot");
+    struct Cleanup {
+        const fs::path& root;
+        ~Cleanup() {
+            std::error_code error;
+            fs::remove_all(root, error);
+        }
+    } cleanup{base};
     const auto save=base/"profile";const auto source=base/"source";
     fs::create_directory(save);fs::create_directory(source);
     auto ids=reference_patch_identities();std::array<std::string,4> payload;

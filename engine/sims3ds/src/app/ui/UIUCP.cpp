@@ -49,8 +49,8 @@ void UIUCP::Draw(LotScreen& L, Canvas& c, const Rect& r) {
     typedef LotScreen::Mode M;
     // mode buttons (TS1: big people button, then objects, house frame, options)
     L.DrawArtButton(c, Rect(r.X + 2, r.Y + 2, 44, 44), "cpanel/Buttons/people.bmp", 4, L.CurrentMode == M::Live, !L.S->CanEnterLive(), gt.UI(138, 10, "Live"), "mode_live");
-    L.DrawArtButton(c, Rect(r.X + 3, r.Y + 48, 42, 42), "cpanel/Buttons/objects.bmp", 4, L.CurrentMode == M::Buy, false, gt.UI(138, 11, "Buy"), "mode_buy");
-    L.DrawArtButton(c, Rect(r.X + 5, r.Y + 92, 38, 38), "cpanel/Buttons/arch.bmp", 4, L.CurrentMode == M::Build, false, gt.UI(138, 12, "Build"), "mode_build");
+    L.DrawArtButton(c, Rect(r.X + 3, r.Y + 48, 42, 42), "cpanel/Buttons/objects.bmp", 4, L.CurrentMode == M::Buy, !L.S->CanEditLot(), gt.UI(138, 11, "Buy"), "mode_buy");
+    L.DrawArtButton(c, Rect(r.X + 5, r.Y + 92, 38, 38), "cpanel/Buttons/arch.bmp", 4, L.CurrentMode == M::Build, !L.S->CanEditLot(), gt.UI(138, 12, "Build"), "mode_build");
     L.DrawArtButton(c, Rect(r.X + 10, r.Y + 132, 28, 26), "cpanel/Buttons/options.bmp", 4, L.CurrentMode == M::Options, false, "Opt", "mode_options");
 
     // funds and time

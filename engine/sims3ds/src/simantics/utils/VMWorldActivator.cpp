@@ -18,12 +18,12 @@
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMTS1PersonDataState.h"
 #include "content/TS1NeighbourProvider.h"
+#include "content/TS1CharacterFiles.h"
 #include "simantics/VM.h"
 #include "simantics/primitives/VMTS1Budget.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/VMClock.h"
-#include "common/TS1/TS1TerrainBlades.h"
 #include "simantics/VMPlacementResult.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -49,6 +49,80 @@ using namespace FSO::SimAntics::Model;
 using FSO::Files::Formats::IFF::IffFile;
 using FSO::LotView::Components::TerrainComponent;
 
+static void PrepareClassicGuestReplacements(OBJM& objects, IffFile& house, VM& vm,
+                                            const std::string& savedPath) {
+    using namespace FSO::SimAntics::Engine::Utils;
+    auto* hood = VMTS1Neighbourhood::Provider();
+    const auto number = vm.GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE);
+    if (savedPath.empty() || !vm.TS1 || !objects.Decoded || !hood ||
+        !hood->HasPrivateNeighbourhood() || !hood->Neighbors ||
+        !hood->GetFamilyForHouse(number) || !VMTS1Neighbourhood::IsResidentialLot(number) ||
+        house.HasChunkType<ODHI>() || house.HasChunkType<GTAB>() || house.HasChunkType<ODHN>() ||
+        FSO::SimAntics::Utils::VMLotDemolitionScope::Active(&vm)) return;
+    const auto houses = hood->UserPath + "/Houses/";
+    if (savedPath.compare(0,houses.size(),houses) != 0 || savedPath != hood->GetHousePath(number)) return;
+
+    const auto families = hood->ListFamilies();
+    const auto vacant = [&](int16_t neighbour, uint32_t guid) {
+        if (neighbour <= 0 || size_t(neighbour) > hood->Neighbors->VacantSavedSlots.size() ||
+            !hood->Neighbors->VacantSavedSlots[size_t(neighbour)-1] || hood->GetNeighborByID(neighbour)) return false;
+        int16_t current = 0;
+        if (hood->GetNeighborIDForGUID(guid,current)) return false;
+        return std::none_of(families.begin(), families.end(), [&](const auto* family) {
+            return std::find(family->FamilyGUIDs.begin(), family->FamilyGUIDs.end(), guid) != family->FamilyGUIDs.end();
+        });
+    };
+    auto& world = *FSO::Content::Content::Get()->WorldObjects;
+    const auto templateGUID = FSO::Content::TS1::TS1CharacterFiles::TEMPLATE_PERSON_GUID;
+    constexpr auto neighbourIndex = size_t(VMPersonDataVariable::NeighborId);
+    constexpr auto roleIndex = size_t(VMPersonDataVariable::PersonType);
+    constexpr auto container = size_t(VMStackObjectVariable::ContainerId);
+    constexpr auto parent = size_t(VMStackObjectVariable::ParentId);
+    for (auto& [id, mapped] : objects.ObjectData) {
+        auto inst = mapped.Instance.get();
+        if (id <= 0 || id > 32767 || !inst || !inst->OBJT || inst->OBJT->OBJDType != OBJDType::Person ||
+            !inst->HasPersonData || inst->HasMultitileData || !inst->OBJT->GUID || world.Entries.count(inst->OBJT->GUID))
+            continue;
+        auto& person = inst->PersonData.PersonData;
+        // DVD loads an absent household visitor as the off-lot Template Person.
+        // Keep missing residents, ambiguous rosters and unknown held objects on
+        // the normal strict path. The empty slot is read from the actual NBRS.
+        if (person.size() <= roleIndex || person[roleIndex] != 1 ||
+            !vacant(person[neighbourIndex], inst->OBJT->GUID) ||
+            inst->ObjectData.size() <= parent || inst->ObjectData[container] || inst->ObjectData[parent] ||
+            std::any_of(inst->Slots.begin(), inst->Slots.end(), [](const auto& slot) { return slot.ObjectID != 0; }))
+            continue;
+        const bool hasIncomingPhysicalSlot = std::any_of(objects.ObjectData.begin(), objects.ObjectData.end(),
+            [id](const auto& other) {
+                const auto* otherInstance = other.second.Instance.get();
+                return otherInstance && std::any_of(otherInstance->Slots.begin(), otherInstance->Slots.end(),
+                    [id](const auto& slot) { return slot.ObjectID == id; });
+            });
+        if (hasIncomingPhysicalSlot) continue;
+        int16_t templateNeighbour = 0;
+        auto* definition = world.Get(templateGUID,false);
+        if (!definition || !definition->OBJ || definition->OBJ->ObjectType != OBJDType::Person ||
+            !hood->GetNeighborIDForGUID(templateGUID, templateNeighbour) || templateNeighbour <= 0)
+            continue;
+        auto& replacement = objects.ClassicGuestReplacements.emplace(id, OBJM::ClassicGuestReplacement{
+            inst->OBJT->GUID, inst->LinkedSlot.ObjectID, *inst->OBJT}).first->second;
+        replacement.TemplateType.GUID = templateGUID;
+        inst->OBJT = &replacement.TemplateType;
+        inst->OBJD = definition->OBJ;
+        mapped.GUID = templateGUID;
+        inst->X = inst->Y = -16;
+        inst->Level = LotTilePos::OUT_OF_WORLD.Level;
+        inst->LinkedSlot.ObjectID = 0;
+        person[neighbourIndex] = templateNeighbour;
+    }
+    if (objects.ClassicGuestReplacements.empty()) return;
+    for (const auto& [id, _] : objects.ClassicGuestReplacements)
+        objects.SkipClassicGuests(int16_t(id)); // Validate even an unreferenced old tile chain.
+    for (auto& [id, mapped] : objects.ObjectData)
+        if (mapped.Instance && !objects.ClassicGuestReplacements.count(id))
+            mapped.Instance->LinkedSlot.ObjectID = objects.SkipClassicGuests(mapped.Instance->LinkedSlot.ObjectID);
+}
+
 const std::unordered_set<uint32_t> VMWorldActivator::ControllerObjects = { 2933422533u, 3323953410u, 3936853382u, 2800949331u, 2880036682u, 2568581908u };
 int16_t VMWorldActivator::MachineLevel = 2; // TS1(sims)
 // TS1(sims): see LoadFromIff (Controller - Village, Controller - NPCs, Controller - Unleashed - Pet Show,
@@ -63,7 +137,8 @@ VMWorldActivator::VMWorldActivator(FSO::SimAntics::VM* vm, FSO::LotView::World* 
     World = world;
 }
 
-void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit) {
+void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit,
+                                           bool restoredNativeCheckpoint) {
     if (!vm || !vm->TS1 || FSO::SimAntics::Utils::VMLotDemolitionScope::Active(vm)) return;
     vm->ValidateTS1ObjectManagerOrder();
     if (!vm->TS1ObjectManagerOrderKnown)
@@ -114,6 +189,7 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
     // Load scripts may queue ordinary removals. The original keeps those
     // objects alive through the paused loaded screen, until the first sweep.
     vm->ValidateTS1ObjectManagerOrder();
+    if (restoredNativeCheckpoint) vm->PreserveTS1LegacyWaitsAfterNativeLoad();
 }
 
 static void InstallBlueprint(FSO::SimAntics::VM* vm, int32_t size, VMWorldActivator::Blueprint*& out) {
@@ -178,7 +254,8 @@ template<class T> static T* Req(T* p, const char* what) {
     return p;
 }
 
-VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool deferInteractionRestore) {
+VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool deferInteractionRestore,
+                                                         const std::string& savedPath) {
     if (VM->TS1 && VM->Entities.empty()) {
         // This load owns a fresh empty graph, so births during installation
         // can be retained independently of the saved record-order suffix.
@@ -325,13 +402,15 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
             }
         }
     arch->TS1PoolTiles.assign(size_t(size) * size, 0);
-    if (BlueprintPtr) BlueprintPtr->TerrainPoolBlocked.assign(size_t(size) * size, 0);
+    arch->TS1PoolRim.assign(size_t(size) * size, 0);
+    arch->TS1PoolUnderlay.assign(size_t(size) * size, 0);
     for (int y = 0; y < size && y < 64; ++y) for (int x = 0; x < size && x < 64; ++x) {
         const size_t source = size_t(y) * 64 + x;
         if (source < pools.size()) {
             arch->TS1PoolTiles[size_t(y) * size + x] = pools[source] < 16;
-            if (BlueprintPtr) BlueprintPtr->TerrainPoolBlocked[size_t(y) * size + x] =
-                FSO::Common::TS1::TerrainPoolBlocksBlades(pools[source]);
+            arch->TS1PoolRim[size_t(y) * size + x] = pools[source] == 16;
+            if (source < arch->Floors[0].size())
+                arch->TS1PoolUnderlay[size_t(y) * size + x] = arch->Floors[0][source].Pattern;
         }
     }
     for (size_t j = 0; j < pools.size() && j < arch->Floors[0].size(); j++) {
@@ -477,6 +556,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
             }
         }
     }
+    PrepareClassicGuestReplacements(*objm, *iff, *VM, savedPath);
     // A placed object omitted during loading would be lost on the next save.
     // ARRY can establish placement even when the old house has no decoded OBJM position.
     auto definitions = FSO::Content::Content::Get()->WorldObjects.get();
@@ -803,7 +883,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
         VM->ApplyTS1FreeWillPreference(VM->FreeWillEnabled);
     }
     if (!deferInteractionRestore && objm->Decoded && !getenv("WA_NO_RESTORE"))
-        RunTS1LoadCallbacks(VM);
+        RunTS1LoadCallbacks(VM, false, hasCheckpoint);
     return BlueprintPtr;
 }
 

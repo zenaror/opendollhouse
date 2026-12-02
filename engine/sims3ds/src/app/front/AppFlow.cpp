@@ -42,10 +42,12 @@
 #include "app/buy/UICatalog.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/live/UIHeadlineRenderer.h"
+#include "audio/GameAudio.h"
 #include <algorithm>
 #include <cstdio>
 #include <cctype>
 #include <unordered_set>
+#include <utility>
 
 namespace simapp {
 
@@ -61,12 +63,7 @@ static bool FlowFileExists(const std::string& p) {
 static bool SaveLotAndNeighbourhood(LotSession& session, front::FrontEnd& front,
                                     std::string& error, std::string& log, bool departing = false) {
     try {
-        auto& model = front.Model();
-        if (model.HasPendingHomePurchase(session.HouseNumber))
-            return front::SaveLot(session, error, log, departing, &model);
-        if (!front::SaveLot(session, error, log, departing)) return false;
-        if (front.SaveNeighbourhood()) return true;
-        error = front.Error;
+        return front::SaveLot(session, error, log, departing, &front.Model());
     } catch (const std::exception& e) {
         error = e.what();
     }
@@ -140,6 +137,7 @@ void App::ApplyPlaySettings() {
     // created World after travel. Portable hosts retain their current defaults.
     if (_Front->IsDesktop()) if (auto world = _Session->World()) {
         world->DrawAvatarShadows = st.Shadows;
+        world->State.OriginalObjectShadows = st.Shadows;
         if (world->State.ObjectLighting != st.Lighting) {
             world->State.ObjectLighting = st.Lighting;
             if(auto blueprint=world->GetBlueprint())blueprint->Damage.push_back(
@@ -154,6 +152,7 @@ void App::ApplyPlaySettings() {
             world->State.TerrainDetail = terrainDetail;
         }
         if (auto blueprint = world->GetBlueprint()) {
+            blueprint->CollectObjectShadows = true;
             auto& state = world->State;
             auto& roof = blueprint->RoofComp;
             const bool firstBind = state.CharacterDetail < 0;
@@ -238,15 +237,26 @@ bool App::TravelFlow(const AppInput& in, double dtMs) {
         if (hood != nullptr) hood->GameState.PendingLotSwitch = -1;
         int16_t house = VMTS1Travel::ResolveLot(lot);
         Log += "travel: lot " + std::to_string(lot) + " -> house " + std::to_string(house) + "\n";
-        auto retry = [this, lot]() {
+        auto restartPickerScore = std::exchange(_RetryPickerScore, std::nullopt);
+        const auto& audio = simaudio::GameAudio::Get();
+        auto restoreScore = restartPickerScore;
+        if (audio.Ready()) {
+            const auto mode = audio.CurrentMusicMode();
+            if (mode == simaudio::MusicMode::OldTown || mode == simaudio::MusicMode::Vacation)
+                restoreScore = mode;
+        }
+        auto retry = [this, lot, restoreScore]() {
             // Keep the accepted Call 17 at its committed edge. The button
             // retries this frontend request without calling the primitive again.
+            _AudioLotMode = -1;
+            RefreshLotAmbience();
             auto& strings = front::FrontStrings::Get();
             _LotDialog->Show(strings.Get(153,15,"Save House"),
                 strings.Get(153,14,"An error was encountered saving the house."),
-                { RetrySaveLabel() }, [this,lot](int) {
+                { RetrySaveLabel() }, [this,lot,restoreScore](int) {
                     _TravelRequest = lot;
                     _TravelPending = true;
+                    _RetryPickerScore = restoreScore;
                 });
         };
         if (house <= 0) {
@@ -278,6 +288,8 @@ bool App::TravelFlow(const AppInput& in, double dtMs) {
         }
         _TravelFrom = _Session->HouseNumber;
         UnloadLot();
+        if (restartPickerScore == simaudio::MusicMode::OldTown) front::FrontMusic("OldTownPicker");
+        else if (restartPickerScore == simaudio::MusicMode::Vacation) front::FrontMusic("VacationPicker");
         _LoadHouse = house;
         _LoadFrames = 0;
         _LoadTravel = true;
@@ -304,7 +316,13 @@ bool App::TravelFlow(const AppInput& in, double dtMs) {
             }
             _Front->BeginLotPick(map, title, [this, map](int house) {
                 if (!_Session) return;
-                if (map == 5 && house <= 0) _AudioLotMode = -1; // Restore origin audio after the Studio picker.
+                if ((map == 2 || map == 3) && house <= 0) {
+                    front::FrontMusic("Fade");
+                    RefreshLotAmbience();
+                }
+                if ((map == 2 || map == 3 || map == 4 || map == 5 || map == 7) && house <= 0)
+                    _AudioLotMode = -1; // Restore origin audio after a scored picker.
+                if (map == 7 && VMTS1Travel::IsMagicTownVisitLot(house)) front::FrontMusic("Fade");
                 // Both pinned Simitone HouseSelected handlers return the signed lot, including -1.
                 _Session->RespondDialog(house > 0 ? 1 : 0, std::to_string(house));
             });
@@ -616,11 +634,23 @@ void App::FrontFrame(const AppInput& in, double dtMs) {
             auto it=gs.SavedVisits.find((int16_t)family->ChunkID);
             if(it!=gs.SavedVisits.end()) {
                 const auto& v=it->second;
+                const bool returning = hood->HasSavedHomeReturn(it->first);
                 gs.ActiveFamily=family;family->RuntimeSubset=v.Party;
                 gs.ReturnHouse=v.Home;gs.VisitingHouse=v.House;gs.DowntownSimGUID=v.Caller;gs.LotTransitInfo=v.Transit;
-                gs.TravelDay=v.Day;gs.TravelMonth=v.Month;gs.TravelYear=v.Year;gs.ResumeVisit=true;
-                _LoadHouse=v.House;_LoadTravel=true;_TravelFrom=v.Home;
-                Log+="travel: resume saved visit to house "+std::to_string(v.House)+"\n";
+                gs.TravelDay=v.Day;gs.TravelMonth=v.Month;gs.TravelYear=v.Year;
+                gs.ResumeVisit = !returning;
+                if (returning) {
+                    // The accepted departure already saved the wallet and traveller effects.
+                    // Reapply those effects to the saved home without running the visit again.
+                    _LoadReturningHome = true;
+                    _TravelFrom = v.House;
+                    Log += "travel: continue saved return directly at house " + std::to_string(v.Home) + "\n";
+                } else {
+                    _LoadHouse = v.House;
+                    _LoadTravel = true;
+                    _TravelFrom = v.Home;
+                    Log += "travel: resume saved visit to house " + std::to_string(v.House) + "\n";
+                }
             } else if (const auto destination = family->ClassicVisitHouse()) {
                 gs.ActiveFamily = family;
                 gs.ReturnHouse = int16_t(_LoadHouse);
@@ -650,7 +680,8 @@ void App::FlushTutorialCompletion(bool leaving) {
 void App::FinishLeave(bool save, bool quit) {
     FlushTutorialCompletion(true);
     const bool discardingVisit = _Session && !_Session->CanSaveFromOptions();
-    auto destination = front::Area::Neighbourhood;
+    std::optional<front::Area> destination;
+    if (discardingVisit) destination = front::Area::Neighbourhood;
     if (discardingVisit && _Session->VisitLeaveTextTable() == 147) {
         const auto home = FSO::SimAntics::Engine::Utils::VMTS1Travel::ResolveLot(-1);
         if (home >= 90 && home <= 92 && _Front->Model().AreaAvailable(front::Area::MagicTown))
@@ -662,13 +693,17 @@ void App::FinishLeave(bool save, bool quit) {
         budget = _Session->Budget();
         auto c = FSO::Content::Content::Get();
         auto fam = c && c->Neighborhood ? c->Neighborhood->GetFamilyForHouse((int16_t)_Session->HouseNumber) : nullptr;
-        if (fam) family = (int16_t)fam->ChunkID;
+        if (fam) {
+            family = (int16_t)fam->ChunkID;
+            // A travel picker can leave the map on another area after the household has returned.
+            const auto homeArea = front::FrontEnd::AreaOfHouse(_Session->HouseNumber);
+            if (!discardingVisit && homeArea != _Front->Model().CurrentArea) destination = homeArea;
+        }
         if (save && !SaveOpenLot(true)) return;
     }
     UnloadLot();
     FSO::Files::LoadProgress::Step("front: back to the neighbourhood"); // TS1(sims) hardware pass
-    if (discardingVisit) _Front->ReturnFromLot(family, budget, save, save, destination);
-    else _Front->ReturnFromLot(family, budget, save, save);
+    _Front->ReturnFromLot(family, budget, save, save, destination);
     EndSaveOverlay(); // ADDED(sims) save progress
     FSO::Files::LoadProgress::Step("front: neighbourhood ready");
     if (!_Front->Log.empty()) { Log += _Front->Log; _Front->Log.clear(); }

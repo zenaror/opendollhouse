@@ -6,8 +6,94 @@
 // Translated from FreeSims sims.files/HIT/FSC.cs
 #include "files/HIT/FSC.h"
 #include "files/HIT/HITText.h"
+#include <charconv>
+#include <limits>
+#include <utility>
 
 namespace FSO { namespace Files { namespace HIT {
+
+namespace {
+
+template<class T> T GridNumber(const std::string& field) {
+    const auto value = Text::Trim(field);
+    const auto* begin = value.data();
+    const auto* end = begin + value.size();
+    if (begin != end && *begin == '+') {
+        ++begin;
+        if (begin == end || *begin < '0' || *begin > '9')
+            throw std::invalid_argument("Invalid FSC grid integer");
+    }
+    int32_t decoded = 0;
+    const auto result = std::from_chars(begin, end, decoded);
+    if (result.ec != std::errc{} || result.ptr != end ||
+        decoded < std::numeric_limits<T>::min() || decoded > std::numeric_limits<T>::max())
+        throw std::invalid_argument("FSC grid integer outside its field range");
+    return static_cast<T>(decoded);
+}
+
+} // namespace
+
+FSC FSC::ParseGridV7(const std::vector<uint8_t>& bytes) {
+    const auto lines = Text::ReadLines(bytes);
+    FSC score;
+    if (lines.empty() || Text::Trim(lines.front()) != "version 7")
+        throw std::invalid_argument("Expected FSC version 7");
+    score.VersionCode = "version 7";
+    size_t cursor = 1;
+    auto nextFields = [&]() -> std::vector<std::string> {
+        while (cursor < lines.size()) {
+            const auto& line = lines[cursor++];
+            const auto text = Text::Trim(line);
+            if (text.empty() || text.front() == '#' || text == "cells") continue;
+            return Text::Split(line, '\t');
+        }
+        return {};
+    };
+    const auto header = nextFields();
+    if (header.size() != 15) throw std::invalid_argument("Invalid FSC grid header");
+    uint16_t* values[] = { &score.MasterVolume, &score.Priority, &score.Min, &score.Max,
+        &score.Rows, &score.Columns, &score.Tempo, &score.BPB, &score.SelX, &score.SelY,
+        &score.QuanX, &score.QuanY, &score.DiffX, &score.DiffY };
+    for (size_t i = 0; i < 14; ++i) *values[i] = GridNumber<uint16_t>(header[i + 1]);
+    if (score.Rows < 1 || score.Rows > 64 || score.Columns < 1 || score.Columns > 64 ||
+        !score.Tempo || !score.BPB || score.Min > score.Max)
+        throw std::invalid_argument("Invalid FSC grid dimensions or timing");
+
+    const size_t total = size_t(score.Rows) * score.Columns;
+    score.Notes.reserve(total);
+    for (size_t index = 0; index < total; ++index) {
+        const auto cell = nextFields();
+        if (cell.size() != 20) throw std::invalid_argument("Invalid or missing FSC grid cell");
+        const auto number = [&](size_t column) { return GridNumber<uint16_t>(cell[column]); };
+        FSCNote note;
+        note.Volume = number(1);
+        note.Rand = number(2) != 0;
+        note.LRPan = number(3);
+        note.FBPan = number(4);
+        note.Rand2 = number(5) != 0;
+        note.Fin = number(6);
+        note.FOut = number(7);
+        note.dly = number(8);
+        note.Rand3 = number(9) != 0;
+        note.Loop = number(10);
+        note.Loop2 = number(11) != 0;
+        note.Quant = number(12);
+        note.Prob = number(13);
+        note.pitchL = GridNumber<int16_t>(cell[14]);
+        note.pitchR = GridNumber<int16_t>(cell[15]);
+        note.Fast = number(16) != 0;
+        note.GroupID = number(17);
+        note.Stereo = number(18) != 0;
+        auto filename = Text::Trim(cell[19]);
+        if (filename.empty() || filename == "." || filename == ".." ||
+            filename.find_first_of("/\\:") != std::string::npos || filename.find('\0') != std::string::npos)
+            throw std::invalid_argument("Invalid FSC sample filename");
+        if (Text::ToLower(filename) != "none") note.Filename = std::move(filename);
+        score.Notes.push_back(std::move(note));
+    }
+    if (!nextFields().empty()) throw std::invalid_argument("Unexpected FSC grid cell");
+    return score;
+}
 
 FSC::FSC(const std::vector<uint8_t>& Filedata)
 {

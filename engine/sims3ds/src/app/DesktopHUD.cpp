@@ -33,7 +33,7 @@ void LotScreen::DrawDesktop() {
     Live->_DesktopInventory.popup.visible=false;
     Live->_DesktopFame.popup.visible=false;
     Live->_DesktopCareer.popup.visible=false;
-    ViewRect = Rect(0,0,c.Width,c.Height-100); ViewScale = 1;
+    ViewRect = Rect(0,0,c.Width,DesktopBuyCollapsed ? c.Height : c.Height - 100); ViewScale = 1;
     auto& original=OriginalPCUI::Get();
     const auto layout=odh_host::original_control_panel_layout(c.Width,c.Height);
     auto rect=[](const odh::UiBitmapRect& r){return Rect(r.x,r.y,r.width,r.height);};
@@ -41,6 +41,7 @@ void LotScreen::DrawDesktop() {
     using PM=odh_host::OriginalPanelMode;using LT=odh_host::LivePanelTab;
     odh_host::OriginalPanelState state;
     state.live_enabled=S->CanEnterLive();
+    state.build_buy_enabled=S->CanEditLot();
     state.pointer=DesktopPointerPosition();state.press_origin=DesktopPressOrigin();
     state.paused=Speed==0;
     const int preset=state.paused?LastSpeed:Speed;
@@ -48,7 +49,7 @@ void LotScreen::DrawDesktop() {
     state.walls_down=S->WallsMode==1;state.cutaway=S->WallsMode==0;
     state.roof=S->RoofView();
     state.options_enabled=true;state.options_open=CurrentMode==Mode::Options;
-    state.details_visible=CurrentMode!=Mode::Live||TutorialLivePanelOpen;
+    state.details_visible=!DesktopBuyCollapsed && (CurrentMode!=Mode::Live||TutorialLivePanelOpen);
     state.can_level_up=S->CanChangeLevel(1,CurrentMode==Mode::Build);
     state.can_level_down=S->CanChangeLevel(-1,CurrentMode==Mode::Build);
     const auto selected=S->SelectedSim();
@@ -142,7 +143,7 @@ void LotScreen::DrawDesktop() {
                 Live->_RelScroll,Live->_InterestScroll,Live->_DesktopCareer);
         }
     } else if(CurrentMode==Mode::Options) Options->Draw(c,Rect(220,500+dy,580,100));
-    else if(CurrentMode==Mode::Buy) Buy->Draw(c,Rect(220,500+dy,c.Width-220,100));
+    else if(CurrentMode==Mode::Buy && !DesktopBuyCollapsed) Buy->Draw(c,Rect(220,500+dy,c.Width-220,100));
     else if(CurrentMode==Mode::Build) Build->Draw(c,Rect(220,500+dy,c.Width-220,100));
     if(S->CanEnterLive() && (Speed==0 || CurrentMode!=Mode::Live))
         original.DrawPauseLabel(c,Str?Str->Get(148,0,"Paused"):"Paused");

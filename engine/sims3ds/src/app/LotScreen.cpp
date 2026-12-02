@@ -277,8 +277,8 @@ static constexpr std::pair<int16_t, const char*> TutorialControls[] = {
     {4500, "tab_mood"}, {4501, "tab_pers"}, {4503, "tab_job"}, {4504, "tab_rel"}
 };
 
-LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* bottom)
-    : S(session), Str(str), Top(top), Bottom(bottom) {
+LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* bottom, bool desktop)
+    : Desktop(desktop), S(session), Str(str), Top(top), Bottom(bottom) {
     auto content = FSO::Content::Content::Get();
     std::string root = content ? content->SimsCompleteDir : std::string(".");
     UIGraphics::Get().Init(root);
@@ -322,9 +322,10 @@ LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* b
     }
     _LastBudget = S->Budget();
     CurrentMode = DefaultMode();
+    DesktopBuyCollapsed = Desktop && S->IsPublicEditor();
     if (S->World()) S->World()->State.BuildMode(CurrentMode==Mode::Build?2:CurrentMode==Mode::Buy?1:0);
     if (CurrentMode == Mode::Live) Live->Activate();
-    else { Speed = 0; Build->Activate(); }
+    else { Speed = 0; Buy->Activate(); }
 }
 
 LotScreen::~LotScreen() {
@@ -454,6 +455,8 @@ static UIModePanel* PanelOf(LotScreen* l) {
 
 void LotScreen::SetMode(Mode m) {
     if (m == Mode::Live && !S->CanEnterLive()) return;
+    if ((m == Mode::Buy || m == Mode::Build) && !S->CanEditLot()) return;
+    DesktopBuyCollapsed = false;
     if (m == Mode::Live) TutorialLivePanelOpen = true;
     if (m == CurrentMode) return;
     PanelOf(this)->Deactivate();
@@ -906,6 +909,7 @@ static bool TapClicks(const std::string& id) {
 }
 
 void LotScreen::HandleTap(const std::string& id) {
+    if ((id == "mode_buy" || id == "mode_build") && !S->CanEditLot()) return;
 #ifndef __3DS__
     if (id=="pc_live_help_surface") return;
     if (Desktop && CurrentMode == Mode::Live && original::HandleDesktopLiveHelp(*this, Live->_DesktopCareer, id)) return;
@@ -927,7 +931,7 @@ void LotScreen::HandleTap(const std::string& id) {
     if (id.rfind("mode_", 0) == 0) {
         if (id == "mode_live") SetMode(Mode::Live);
         else if (id == "mode_buy") {
-            if (Desktop && CurrentMode == Mode::Buy)
+            if (Desktop && CurrentMode == Mode::Buy && !DesktopBuyCollapsed)
                 Buy->Tap("active_buy_pointer");
             else SetMode(Mode::Buy);
         }
@@ -976,7 +980,8 @@ void LotScreen::HandleButtons(const AppInput& in) {
             break;
         case C::Live: SetMode(Mode::Live); break;
         case C::Buy:
-            if (CurrentMode == Mode::Buy) Buy->Tap(Buy->RoomCategories ? "sort_function" : "sort_room");
+            if (CurrentMode == Mode::Buy && !DesktopBuyCollapsed)
+                Buy->Tap(Buy->RoomCategories ? "sort_function" : "sort_room");
             else SetMode(Mode::Buy);
             break;
         case C::Build: SetMode(Mode::Build); break;
@@ -1173,7 +1178,8 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         CursorShown = false; // the platform supplies the system pointer
         std::string hit = HitAt(in.TouchX, in.TouchY);
         if (in.TouchDown && !hit.empty()) HandleTap(hit);
-        P.Active = hit.empty() && in.TouchX>=0 && in.TouchX<Top->Width && in.TouchY>=0 && in.TouchY<Top->Height-100;
+        const int lotBottom = DesktopBuyCollapsed ? Top->Height : Top->Height - 100;
+        P.Active = hit.empty() && in.TouchX>=0 && in.TouchX<Top->Width && in.TouchY>=0 && in.TouchY<lotBottom;
 #ifndef __3DS__
         const auto needsPanel=CurrentMode==Mode::Live&&Live->CurrentTab==UILiveMode::Tab::Mood?
             original::DesktopNeedsPanelBounds(Top->Width,Top->Height,s):std::nullopt;
@@ -1211,7 +1217,8 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         // Reuse the previous camera consumer's original HUD geometry for the
         // playable lower edge, plus this screen's actual hit/silhouette gate.
         const auto hud=odh_host::original_control_panel_layout(Top->Width,Top->Height);
-        int playableHeight=CursorX<hud.left_patch.x+hud.left_patch.width?hud.left_patch.y:hud.base.y;
+        int playableHeight=CursorX<hud.left_patch.x+hud.left_patch.width?hud.left_patch.y:
+            DesktopBuyCollapsed?lotBottom:hud.base.y;
         if(needsPanel&&CursorX>=needsPanel->x&&CursorX<needsPanel->x+needsPanel->width)
             playableHeight=std::min(playableHeight,needsPanel->y);
         const auto edge=odh_host::lot_camera_edge(CursorX,CursorY,Top->Width,playableHeight);

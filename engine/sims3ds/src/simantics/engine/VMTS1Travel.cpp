@@ -54,10 +54,9 @@ using Model::VMMotive;
 static const VMMotive SimDataMotives[7] = { VMMotive::Bladder, VMMotive::Comfort, VMMotive::Energy, VMMotive::Fun,
                                             VMMotive::Hunger, VMMotive::Hygiene, VMMotive::Social };
 
-static constexpr bool IsStudioTownLot(int house) { return house >= 81 && house <= 89; }
-
 static constexpr bool UsesTransferredVisitTime(int house) {
-    return VMTS1Travel::IsDowntownLot(house) || IsStudioTownLot(house) || VMTS1Travel::IsMagicTownVisitLot(house);
+    return VMTS1Travel::IsDowntownLot(house) || VMTS1Travel::IsStudioTownLot(house) ||
+        VMTS1Travel::IsMagicTownVisitLot(house);
 }
 
 std::vector<InventoryItem>& VMTS1Travel::InitInventory(int16_t neighbour)
@@ -421,7 +420,50 @@ bool VMTS1Travel::PushTreeByLabel(VM* vm, VMAvatar* sim, const std::string& labe
     return false;
 }
 
-std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<std::string>* log)
+bool VMTS1Travel::HasPendingVacationArrival(const VMAvatar& traveller) {
+    if (traveller.Dead || !traveller.Thread) return false;
+    const auto action = traveller.Thread->ActiveAction();
+    if (!action || !action->ActionRoutine || !action->CodeOwner || action->Cancelled) return false;
+    const auto owner = action->CodeOwner->GUID;
+    const auto routine = action->ActionRoutine->ID;
+    // The saved phone and wagon actions resume here after Call 17. Each
+    // applies its own traveller's saved motives with Call 21 on arrival.
+    const bool caller = owner == 0xABA9DF4Au && routine == 4100;
+    const bool passenger = owner == 0xA7C2E4B1u && routine == 4106;
+    if (!caller && !passenger) return false;
+    const auto& stack = traveller.Thread->Stack;
+    return std::any_of(stack.begin(), stack.end(), [&](const auto& frame) {
+        return frame && frame->Caller == &traveller && frame->Routine == action->ActionRoutine &&
+            frame->CodeOwner == action->CodeOwner && frame->InstructionPointer == (caller ? 2 : 5);
+    });
+}
+
+static bool RefreshReturningPerson(VM* vm, VMAvatar* avatar, const std::vector<uint32_t>& party) {
+    return RefreshReturningTS1Person(avatar->Object->OBJ->GUID, party,
+        [avatar](int field) { return avatar->GetPersonData(VMPersonDataVariable(field)); },
+        [avatar](int field, int16_t value) { avatar->SetPersonData(VMPersonDataVariable(field), value); },
+        [avatar, vm] { return VMTS1Neighbourhood::InheritNeighbor(avatar, vm) != 0; });
+}
+
+void VMTS1Travel::RestoreVacationReturnProgress(VM* vm, const std::vector<VMAvatar*>& residents) {
+    auto* provider = VMTS1Neighbourhood::Provider();
+    auto* family = provider ? provider->GameState.ActiveFamily : nullptr;
+    if (!family) return;
+    for (auto* avatar : residents) {
+        if (!avatar || !HasPendingVacationArrival(*avatar)) continue;
+        const auto id = avatar->GetPersonData(VMPersonDataVariable::NeighborId);
+        const auto* items = provider->GetInventoryByNID(id);
+        // A preserved arrival stack also exists after an ordinary explicit
+        // save. Only return effects still present in the neighborhood identify
+        // a traveller whose home person record predates the trip.
+        if (items && std::any_of(items->begin(), items->end(), [](const auto& item) {
+            return item.Type == SIMDATA_TYPE && item.GUID < 7;
+        })) RefreshReturningPerson(vm, avatar, family->FamilyGUIDs);
+    }
+}
+
+std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<std::string>* log,
+                                         const std::function<void()>& restoreVacationArrival)
 {
     std::vector<VMAvatar*> result;
     char buf[256];
@@ -482,29 +524,38 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
     if (!travelling || home) {
         // home lot (or a plain lot load): the family lives here
         const auto travellers = travelling ? family->RuntimeSubset : std::vector<uint32_t>{};
+        const bool vacation = travelling && IsVacationLot(gs.VisitingHouse);
         VMTS1FamilyLoader loader(vm);
-        result = loader.LoadFamily(house, home ? family : nullptr);
+        result = loader.LoadFamily(house, home ? family : nullptr, vacation && bool(restoreVacationArrival));
+        if (vacation && restoreVacationArrival) restoreVacationArrival();
         if (log) for (auto& l : loader.Log) log->push_back(l);
         if (travelling) {
             // The DVD resumes the saved home clock after visits to these areas.
+            const auto savedVisit = gs.SavedVisits.find(int16_t(family->ChunkID));
             const bool oldTownCommunity = gs.VisitingHouse >= 50 && gs.VisitingHouse <= 80 &&
-                prov->GetZoning(gs.VisitingHouse) != 0;
+                (prov->GetZoning(gs.VisitingHouse) != 0 ||
+                 (savedVisit != gs.SavedVisits.end() && savedVisit->second.House == gs.VisitingHouse &&
+                  prov->HasSavedHomeReturn(savedVisit->first)));
             const bool resumeHomeClock = UsesTransferredVisitTime(gs.VisitingHouse) ||
-                (gs.VisitingHouse >= 40 && gs.VisitingHouse <= 49) || oldTownCommunity;
+                vacation || oldTownCommunity;
             // Apply the returning travellers' state to the saved home lot.
             VMAvatar* returning = nullptr;
             for (auto a : result) if (a->Object->OBJ->GUID == gs.DowntownSimGUID) returning = a;
+            const bool scriptedReturn = vacation && returning && HasPendingVacationArrival(*returning);
             for (auto a : result) {
                 // The house snapshot predates this trip. NBRS contains the
                 // skills/fame earned away; only actual travellers inherit it.
                 // Keep local transient fields and the canonical import's pet,
                 // resident/visitor and schedule handling.
-                const bool refreshed = RefreshReturningTS1Person(a->Object->OBJ->GUID, travellers,
-                    [a](int field) { return a->GetPersonData((VMPersonDataVariable)field); },
-                    [a](int field, int16_t value) { a->SetPersonData((VMPersonDataVariable)field, value); },
-                    [a,vm]() { return VMTS1Neighbourhood::InheritNeighbor(a, vm) != 0; });
+                const bool refreshed = RefreshReturningPerson(vm, a, travellers);
                 if (refreshed && log) log->push_back("  " + a->Name() + ": traveller persistent data restored");
                 auto nid = a->GetPersonData(VMPersonDataVariable::NeighborId);
+                if (vacation && HasPendingVacationArrival(*a)) continue;
+                // A legacy home without the arrival script still needs a
+                // placement fallback for returning travellers.
+                if (vacation && restoreVacationArrival && a->Position() == LotTilePos::OUT_OF_WORLD &&
+                    std::find(travellers.begin(), travellers.end(), a->Object->OBJ->GUID) != travellers.end())
+                    loader.PlaceNear(a, loader.FindArrivalPoint());
                 bool any = false;
                 for (int m = 0; m < 7; m++) {
                     bool found = false;
@@ -535,8 +586,8 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
                     inv->erase(std::remove_if(inv->begin(), inv->end(), [](const FSO::Files::Formats::IFF::Chunks::InventoryItem& x) { return x.GUID == 0x3AC022D6; }), inv->end());
                 if (any && log) { snprintf(buf, sizeof buf, "  %s: travel motives restored", a->Name().c_str()); log->push_back(buf); }
             }
-            if (returning != nullptr) {
-                // Generic Sims Call 20: the date who follows the Sim home
+            if (returning && !scriptedReturn) {
+                // Older snapshots may have no authored Call 20 to bring the date home.
                 auto nid = returning->GetPersonData(VMPersonDataVariable::NeighborId);
                 bool found = false;
                 auto dateNid = GetSimData(nid, SLOT_FOLLOWHOME, &found);
@@ -549,14 +600,15 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
                     }
                 }
                 RemoveSimData(nid, SLOT_FOLLOWHOME);
-                SelectSim(vm, returning);
             }
+            if (returning) SelectSim(vm, returning);
             // FIX(sims): what the family bought on the trip (Vacation souvenirs/postcards, Downtown/Studio/Magic Town
             // purchases: inventory tokens) is laid out at home by the Vacation phone plugin's "Interaction - Spawn
             // Vacation Purchases" (its TEST looks for those tokens). The original pushes it when the family is back;
             // nothing did here, so purchases stayed tokens and never appeared at home.
             VMAvatar* spawner = returning != nullptr ? returning : (result.empty() ? nullptr : result[0]);
-            if (spawner != nullptr) PushTreeByLabel(vm, spawner, "Interaction - Spawn Vacation Purchases", log);
+            if (!scriptedReturn && spawner)
+                PushTreeByLabel(vm, spawner, "Interaction - Spawn Vacation Purchases", log);
             gs.DowntownSimGUID = 0;
             gs.TravelDay = 0; // FIX(sims)
             gs.LotTransitInfo = 0;

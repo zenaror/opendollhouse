@@ -29,6 +29,7 @@ namespace FSO { namespace HIT {
 class HITThread;
 class HITTVOn;
 class FSCPlayer;
+class TS1AmbiencePlayer;
 
 class HITVM
 {
@@ -59,6 +60,11 @@ public:
 private:
     std::shared_ptr<HITTVOn> MusicEvent;
     std::shared_ptr<HITTVOn> NextMusic;
+    std::weak_ptr<HITThread> MagicMapRiver;
+    uint32_t AmbienceRandom = 1;
+    uint32_t AmbienceMode = UINT32_MAX;
+    bool AmbienceInhibited = false;
+    std::unique_ptr<TS1AmbiencePlayer> Ambience;
 
     std::map<std::string, std::shared_ptr<HITSound>> ActiveEvents; //events that are active are reused for all objects calling that event.
     std::vector<std::shared_ptr<HITSound>> Threads;
@@ -81,6 +87,7 @@ public:
 
 private:
     void RegisterEvents(std::shared_ptr<HITResourceGroup> group);
+    void SelectAmbience(uint32_t mode);
     std::shared_ptr<HITResourceGroup> LoadHitGroup(const std::string& HITPath, const std::string& EVTPath, const std::string& HSMPath);
 
 public:
@@ -90,6 +97,9 @@ public:
     FSCPlayer* PlayFSC(const std::string& path);
 
     std::shared_ptr<HITSound> PlaySoundEvent(std::string evt);
+    void SetAmbiencePosition(int exposure, int timeOfDay);
+    void SetAmbiencePlaying(bool playing);
+    void SetAmbienceInhibited(bool inhibited) { AmbienceInhibited = inhibited; }
 
     float GetMasterVolume(HITVolumeGroup group);
     /// TS1(sims): the options' volume sliders (also forwarded to the mixer's groups).
@@ -115,7 +125,7 @@ public:
     void KillTrack(uint32_t trackID, HITThread* except);
     /// kKillAll / leaving a lot: stops every sound (music too when includeMusic).
     void KillAll(bool includeMusic);
-    /// Leaving a lot: stops the sounds owned by objects (the VM that owned them is gone).
+    /// Stops sounds owned by objects, keeping the screen's music and ambience.
     void KillOwned();
     /// Volume multiplier for automatic ducking (music under stings, the HIT duck opcode).
     float DuckFactor(const HITSound* s) const;

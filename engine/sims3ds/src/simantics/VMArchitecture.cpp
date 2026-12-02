@@ -44,6 +44,7 @@ void VMArchitecture::SyncBlueprint() {
     WorldUI->Walls = &Walls;
     WorldUI->WallsAt = &WallsAt;
     WorldUI->Floors = &Floors;
+    WorldUI->TerrainPoolRim = &TS1PoolRim;
     WorldUI->Supported = &Supported;
 }
 
@@ -205,6 +206,7 @@ void VMArchitecture::RegenRoomMap() {
 }
 
 void VMArchitecture::Tick() {
+    if (PoolRimDirty) RefreshTS1PoolRim();
     if (WallsDirty || FloorsDirty) {
         RegenRoomMap();
         if (WallsChanged) WallsChanged(this);
@@ -261,6 +263,8 @@ int32_t VMArchitecture::SimulateCommands(std::vector<VMArchitectureCommand>& com
         auto oldWalls = Walls;
         auto oldWallsAt = WallsAt;
         auto oldFloors = Floors;
+        auto oldPoolRim = TS1PoolRim;
+        const bool oldPoolRimDirty = PoolRimDirty;
         bool terrainWasDirty = TerrainDirty;
         TerrainDirty = false;
         Terrain->EnterVis();
@@ -274,6 +278,9 @@ int32_t VMArchitecture::SimulateCommands(std::vector<VMArchitectureCommand>& com
         TerrainPreviewShown = visualChange && terrainChanged;
 
         VisFloors = Floors;
+        VisTS1PoolRim = std::move(TS1PoolRim);
+        TS1PoolRim = std::move(oldPoolRim);
+        PoolRimDirty = oldPoolRimDirty;
         VisWalls = Walls;
         VisWallsAt = WallsAt;
 
@@ -287,6 +294,7 @@ int32_t VMArchitecture::SimulateCommands(std::vector<VMArchitectureCommand>& com
             WorldUI->Walls = &VisWalls;
             WorldUI->WallsAt = &VisWallsAt;
             WorldUI->Floors = &VisFloors;
+            WorldUI->TerrainPoolRim = &VisTS1PoolRim;
         } else SyncBlueprint();
     }
     return cost;
@@ -373,6 +381,16 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 }
                 break;
             }
+            case VMArchitectureCommandType::POOL_DELETE: {
+                if (!Context->VM->TS1 || OutsideClip(com.x, com.y, 1)) break;
+                const auto offset = GetOffset(com.x, com.y);
+                if (Floors[0][offset].Pattern != UINT16_MAX) break;
+                FloorTile floor;
+                if (offset < TS1PoolUnderlay.size()) floor.Pattern = TS1PoolUnderlay[offset];
+                if (!SetFloor(com.x, com.y, 1, floor, false, true)) break;
+                if (const auto* price = GetFloorRef(UINT16_MAX)) cost -= (price->Price - price->Price / 5);
+                break;
+            }
             case VMArchitectureCommandType::FLOOR_RECT: {
                 auto frpattern = GetFloorRef(com.pattern);
                 if (frpattern == nullptr && com.pattern != 0) break;
@@ -404,6 +422,7 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
             }
         }
     }
+    if (PoolRimDirty) RefreshTS1PoolRim();
     (void)lastAvatar; (void)pdCount; (void)pdVal; // used only by the (stubbed) chat event
     return cost;
 }
@@ -610,11 +629,77 @@ FloorTile VMArchitecture::GetFloor(int16_t tileX, int16_t tileY, int8_t level) {
     return f[offset];
 }
 
-bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const FloorTile& floor, bool force) {
+void VMArchitecture::RefreshTS1PoolRim() {
+    PoolRimDirty = false;
+    constexpr uint16_t pool = UINT16_MAX;
+    const auto& floors = Floors[0];
+    TS1PoolRim.assign(floors.size(), 0);
+    // DVD 4903f2 visits the four sides before the corners. A corner
+    // needs both of its sides to have been admitted for this water tile.
+    static const st::Point neighbors[] = {{0,-1}, {0,1}, {-1,0}, {1,0}, {-1,-1}, {1,1}, {1,-1}, {-1,1}};
+    constexpr WallSegments edges[] = {WallSegments::BottomLeft, WallSegments::TopRight,
+                                      WallSegments::BottomRight, WallSegments::TopLeft};
+    constexpr int corners[][2] = {{2,0}, {1,3}, {0,3}, {2,1}};
+    for (int y = 0; y < Height; ++y) for (int x = 0; x < Width; ++x) {
+        if (floors[GetOffset(x, y)].Pattern != pool) continue;
+        bool admitted[8] = {};
+        for (int i = 0; i < 8; ++i) {
+            const int nx = x + neighbors[i].X, ny = y + neighbors[i].Y;
+            if (nx < 0 || ny < 0 || nx >= Width || ny >= Height) continue;
+            const auto offset = GetOffset(nx, ny);
+            if (floors[offset].Pattern == pool || TS1PoolRim[offset]) {
+                admitted[i] = true;
+                continue;
+            }
+            const auto pattern = floors[offset].Pattern;
+            const auto& covered = TS1FloorPresent[0];
+            const bool hasFloor = pattern == 65534 ? offset < covered.size() && covered[offset] : pattern != 0;
+            if (OutsideClip(nx, ny, 1) || hasFloor) continue;
+            const auto walls = Walls[0][offset].Segments;
+            if ((walls & WallSegments::AnyDiag) != 0) continue;
+            std::array<int, 4> cornersAtTile;
+            const bool sloped = Terrain->GetTS1HeightQuad(nx, ny, cornersAtTile)
+                ? !std::all_of(cornersAtTile.begin() + 1, cornersAtTile.end(),
+                    [&](int height) { return height == cornersAtTile[0]; })
+                : GetTerrainSloped(nx, ny);
+            if (sloped) continue;
+            if (i < 4) {
+                if ((walls & edges[i]) != 0) continue;
+            } else if (!admitted[corners[i - 4][0]] || !admitted[corners[i - 4][1]]) continue;
+            TS1PoolRim[offset] = 1;
+            admitted[i] = true;
+        }
+    }
+}
+
+void VMArchitecture::RestoreTS1PoolRim(const std::vector<uint8_t>& rim) {
+    TS1PoolRim = rim;
+    PoolRimDirty = false;
+}
+
+uint8_t VMArchitecture::TS1PoolLayerValue(int x, int y) const {
+    if (x < 0 || y < 0 || x >= Width || y >= Height) return 255;
+    const auto wet = [&](int px, int py) {
+        return px >= 0 && py >= 0 && px < Width && py < Height &&
+            Floors[0][size_t(py) * Width + px].Pattern == UINT16_MAX;
+    };
+    if (wet(x, y))
+        return (wet(x,y-1) ? 1 : 0) | (wet(x-1,y) ? 2 : 0) |
+               (wet(x,y+1) ? 4 : 0) | (wet(x+1,y) ? 8 : 0);
+    const auto offset = size_t(y) * Width + x;
+    return offset < TS1PoolRim.size() && TS1PoolRim[offset] ? 16 : 255;
+}
+
+bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const FloorTile& floor,
+                             bool force, bool erasePool) {
     //returns false on failure
     auto offset = GetOffset(tileX, tileY);
+    const auto previous = Floors[level - 1][offset].Pattern;
+    const bool ts1 = Context && Context->VM && Context->VM->TS1;
 
     if (!force) {
+        if (ts1 && level == 1 && previous == UINT16_MAX && floor.Pattern != UINT16_MAX && !erasePool)
+            return false;
         //first check if we're supported
         if (floor.Pattern > 65533 && level > 1 && RoomData[(int)Rooms[level - 2].Map[offset] & 0xFFFF].IsOutside) return false;
         if (level > 1 && !Supported[level - 2][offset]) return false;
@@ -624,8 +709,12 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
 
     // Pool/water tools replace the drawing pattern while the saved PC floor
     // underneath is retained. Keep that distinction for environment scoring.
-    bool changed = Floors[level - 1][offset].Pattern != floor.Pattern;
-    if (RealMode && Context && Context->VM && Context->VM->TS1) {
+    bool changed = previous != floor.Pattern;
+    if (ts1 && level == 1 && changed) {
+        if (previous == UINT16_MAX || floor.Pattern == UINT16_MAX) PoolRimDirty = true;
+        if (floor.Pattern != 0 && offset < TS1PoolRim.size()) TS1PoolRim[offset] = 0;
+    }
+    if (RealMode && ts1) {
         auto& present = TS1FloorPresent[level - 1];
         if (present.size() != Floors[level - 1].size()) {
             present.resize(Floors[level - 1].size());
@@ -637,19 +726,15 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
             present[offset] = floor.Pattern != 0;
         }
         if (level == 1) {
+            if (floor.Pattern == UINT16_MAX && previous < 65534) {
+                if (TS1PoolUnderlay.size() != Floors[0].size()) TS1PoolUnderlay.resize(Floors[0].size());
+                TS1PoolUnderlay[offset] = previous;
+            }
             if (TS1PoolTiles.size() != Floors[0].size()) {
                 TS1PoolTiles.resize(Floors[0].size());
                 for (size_t i = 0; i < TS1PoolTiles.size(); ++i) TS1PoolTiles[i] = Floors[0][i].Pattern == 65535;
             }
             TS1PoolTiles[offset] = floor.Pattern == 65535;
-            if (auto* blueprint = Context->Blueprint) {
-                auto& blocked = blueprint->TerrainPoolBlocked;
-                if (blocked.size() != Floors[0].size()) blocked.assign(Floors[0].size(), 0);
-                // Preserve imported dry-rim metadata on unrelated floor edits.
-                // Explicit pool water insertion/removal updates this cell.
-                if (floor.Pattern == 65535 || Floors[0][offset].Pattern == 65535)
-                    blocked[offset] = floor.Pattern == 65535;
-            }
         }
     }
     Floors[level - 1][offset] = floor;

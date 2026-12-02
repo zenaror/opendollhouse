@@ -7,8 +7,14 @@ Notable changes for players and contributors, following
 
 ### Changed
 
-- The Studio Town travel map plays its own score and fades out as the visit loads.
+- Sims keep their final pose between idle animations, avoiding a visible flicker.
+- The phone contact list hides Sims from the caller's own household and
+  lists neighbors according to the original game's household rules.
+- The Studio Town travel map keeps its music through loading and fades into Live mode.
   Returning home keeps the lot audio instead of playing the startup music.
+- The Vacation Island destination map plays its own soundtrack and beach sounds.
+  The soundtrack continues through loading and fades into Live mode.
+- Sounds from the family's current lot stop when an expansion destination map opens.
 - Magic Town visits use their own warning when leaving through the neighborhood
   button. Return through the lot to preserve changes from the visit.
 - Magic Town visits use the trip's arrival time and keep the home clock paused
@@ -103,6 +109,70 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Imported families can save at home after returning from vacation.
+- Older vacation saves no longer replay a stalled controller that the lot
+  already scheduled for removal.
+- Returning from vacation preserves travel expenses and reopens the home lot
+  directly, even after leaving without saving at home.
+- The Old Town trolley map plays its own music and keeps it as the destination
+  loads. Cancelling restores the current lot's audio. The trip home skips the
+  opening theme.
+- If saving before an Old Town trip fails, the home's audio returns while the
+  game waits for you to retry. The trolley music returns when the trip resumes.
+- Old Town wall speakers use the music assigned to them in the original game.
+- After returning from Old Town, reopening the household goes straight to its
+  home and keeps purchases and the current balance.
+- The neighborhood treats a household that returned from Old Town as home,
+  including when evicting it or changing its lot type.
+- The Old Town trolley music fades into Live mode at the original game's rate.
+- The Magic Town destination picker plays the expansion's map music and river.
+  The visit fades that music and skips the opening theme when returning home.
+- Reopening a household after a Magic Town return preserves its purchases
+  and balance and goes straight to the home lot.
+- Reopening a household after returning from Studio Town by phone goes straight
+  home and keeps the Sim's Superstar progress.
+- Downtown visits play the destination map's music through taxi loading and keep
+  the restaurant's own soundtrack. The opening theme no longer plays on the trip.
+- Homes, park lots and beaches play ambient sounds from the installed game data.
+  The Sound Effects setting controls these sounds separately from music.
+- Reopening a household after returning from Downtown goes straight home with
+  the visit's spending and needs changes preserved. Leaving home also returns
+  to its neighborhood map.
+
+- Classic household saves can reopen after a saved visitor's family is deleted.
+  A greeting already in progress ends, and unrelated actions are kept.
+- A higher-priority action waiting in a classic save can interrupt the Sim's
+  resumed walk, so commands such as getting a snack start promptly.
+- Families with visitors in a native save can be deleted from the family bin.
+  The other household keeps its progress and unrelated actions.
+- Cooking in a microwave on a counter no longer repeatedly checks the counter
+  for fire and resets the Sim.
+- Some older saved lots no longer interrupt movement when a Sim walks away
+  from a tile shared with another object.
+
+- A family's old visit no longer blocks deletion after the guest has left and
+  the host's house has been saved again.
+- Deleting a family from the family bin also removes its Sims, their inventory
+  and their links to other Sims. A failed save keeps the family available.
+- Creating a family preserves the saved data of existing Sims. An interrupted
+  save can recover without leaving extra character files behind.
+- The Shadows option draws authored furniture and scenery shadows on flat
+  ground and floors. Sims' shadows follow the height of the terrain.
+
+- Turning off spatial lighting in the in-lot graphics settings keeps the
+  ambient room lighting used by fallback materials.
+
+- Visiting Sims can no longer switch to Buy or Build mode on public lots.
+  On PC, opening a public lot from the map starts with the catalog collapsed.
+  Placing a new catalog item there keeps a copy ready for another placement.
+
+- Moving a window can reuse its own wall position. On PC, the warning for a
+  missing support disappears on release, and Escape cancels an in-place
+  rotation before release without moving the furniture or its contents.
+- Pool edits update the dry border and preserve flooring underneath. Build Mode
+  can undo and redo pool edits, and ordinary flooring leaves pool water intact.
+- Saving an occupied home keeps its latest edits and household funds together
+  if a file write fails.
 - Studio Town lots with leftover references to deleted objects open for visits
   and editing. During a Studio Town visit, use the public phone to return home
   before saving. Studio Town and Old Town visit warnings use the installed translation.

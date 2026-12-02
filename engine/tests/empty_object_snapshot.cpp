@@ -2,6 +2,10 @@
 #include "files/formats/iff/chunks/OBJM.h"
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include "files/formats/iff/chunks/OBJT.h"
+#include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/IffRawFile.h"
+#include "files/Hash.h"
+#include "simantics/utils/VMTS1InteractionCheckpoint.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace FSO::Files::Formats::IFF::Chunks;
@@ -13,6 +17,57 @@ static OBJTEntry Type(uint16_t id,OBJDType kind,uint32_t guid){
     st::Writer data(st::Endian::Little);data.WriteUInt32(guid);for(int i=0;i<4;++i)data.WriteUInt16(0);
     data.WriteUInt16(id);data.WriteUInt16(uint16_t(kind));for(char ch:std::string("fixture"))data.WriteByte(ch);data.WriteByte(0);
     auto bytes=data.TakeArray();st::Reader input(bytes);return OBJTEntry(input,2);
+}
+static void SavedCharacterReferences(const std::vector<uint8_t>& empty,
+                                     const std::vector<uint8_t>& populated) {
+    using namespace FSO::Files::Formats::IFF;
+    using Checkpoint = FSO::SimAntics::Engine::Utils::VMTS1InteractionCheckpoint;
+    constexpr uint32_t person = 0x55667788, imported = 0x778899aa, other = 0x99aabbcc;
+    const auto fixture = [&](const auto& objects, bool native, bool bind, bool remap, bool owner = false) {
+        st::Writer table(st::Endian::Little);
+        table.WriteUInt32(0); table.WriteUInt32(2); table.WriteUInt32(0x6f626a74);
+        for (const auto& type : {Type(1,OBJDType::Normal,0x11223344),Type(2,OBJDType::Person,person)}) {
+            table.WriteUInt32(type.GUID);
+            for (int i = 0; i < 4; ++i) table.WriteUInt16(0);
+            table.WriteUInt16(type.TypeID);
+            table.WriteUInt16(uint16_t(type.OBJDType));
+            table.WriteUInt16(0); // empty name and word padding
+        }
+        IffRawFile raw;
+        raw.Set("objt",0,table.ToArray());
+        raw.Set("ObjM",1,objects);
+        if (native) {
+            st::Writer supplement(st::Endian::Little);
+            supplement.WriteUInt32(Checkpoint::CurrentVersion);
+            supplement.WriteUInt32(FSO::Files::Hash::CalculateHash(bind ? objects : empty));
+            if (owner) supplement.WriteUInt32(person);
+            raw.Set("ODHI",1,supplement.ToArray());
+        }
+        if (remap) {
+            st::Writer mapping(st::Endian::Little);
+            for (auto value : {0u,0u,0x47746162u,2u,person,imported,imported,other}) mapping.WriteUInt32(value);
+            raw.Set("Gtab",1,mapping.ToArray());
+        }
+        return raw.Write();
+    };
+    IffFile classic, active, departed, remapped, unrelated, ownerOnly;
+    classic.Read(fixture(populated,false,true,false));
+    active.Read(fixture(populated,true,true,false));
+    departed.Read(fixture(empty,true,true,false));
+    remapped.Read(fixture(populated,true,true,true));
+    unrelated.Read(fixture(populated,true,false,false));
+    ownerOnly.Read(fixture(empty,true,true,false,true));
+    Require(!Checkpoint::ReferencesSavedCharacter(classic,{person}),"classic records treated as native continuation");
+    Require(Checkpoint::ReferencesSavedCharacter(active,{person}),"active saved visitor not recognized");
+    Require(!Checkpoint::ReferencesSavedCharacter(departed,{person}),"unused visitor type blocked deletion");
+    Require(Checkpoint::ReferencesSavedCharacter(ownerOnly,{person}),"possible saved code-owner dependency was ignored");
+    Require(Checkpoint::ReferencesSavedCharacter(remapped,{imported}) &&
+            !Checkpoint::ReferencesSavedCharacter(remapped,{person}) &&
+            !Checkpoint::ReferencesSavedCharacter(remapped,{other}),"lot-local character mapping must apply exactly once");
+    bool rejected = false;
+    try { Checkpoint::ReferencesSavedCharacter(unrelated,{person}); }
+    catch (const std::runtime_error&) { rejected = true; }
+    Require(rejected,"native supplement accepted an unrelated object table");
 }
 int main(){try{
     const std::vector<uint8_t> shipped={0,0,0,0,0x33,0,0,0,0x4d,0x6a,0x62,0x4f,1,0,0,0,0,0,0};
@@ -26,6 +81,16 @@ int main(){try{
     wrong=minimal;wrong[13]=0x80;Require(!Decode(empty,wrong,noResources)&&!empty.Decoded,"truncated nonzero table treated as empty");
     Require(Decode(empty,shipped,noResources)&&empty.DecodeError.empty(),"valid reread did not recover from failed input");
     auto objectType=Type(1,OBJDType::Normal,0x11223344);auto personType=Type(2,OBJDType::Person,0x55667788);
+    OBJM guests;
+    guests.ClassicGuestReplacements.emplace(18,OBJM::ClassicGuestReplacement{personType.GUID,21,personType});
+    guests.ClassicGuestReplacements.emplace(21,OBJM::ClassicGuestReplacement{personType.GUID,17,personType});
+    Require(guests.SkipClassicGuests(18)==17 && guests.SkipClassicGuests(17)==17 &&
+            guests.SkipClassicGuests(0)==0,"replacing guests lost the surviving tile chain");
+    guests.ClassicGuestReplacements.at(21).NextOnTile=18;
+    bool cyclic=false;
+    try { guests.SkipClassicGuests(18); }
+    catch(const std::runtime_error&) {cyclic=true;}
+    Require(cyclic,"cyclic former-guest links accepted");
     const auto resources=[&](uint16_t id){OBJMResource r;r.OBJT=id==1?&objectType:id==2?&personType:nullptr;return r;};
     OBJMRecordOut object;object.ObjectID=17;object.TypeID=1;object.HasLinkedSlot=false;
     object.Instance.OBJT=&objectType;object.Instance.X=168;object.Instance.Y=248;object.Instance.Level=1;
@@ -37,6 +102,7 @@ int main(){try{
     person.Instance.HasPersonData=true;person.Instance.PersonData.PersonData.resize(0x50);person.Instance.PersonData.PersonData[35]=1234;
     person.Instance.PersonData.Body="fixture-body";person.Instance.PersonData.Head="fixture-head";
     const auto populated=WriteOBJMChunk(0,0x33,{object,person},{});OBJM restored;
+    SavedCharacterReferences(WriteOBJMChunk(0,0x33,{object},{}),populated);
     Require(Decode(restored,populated,resources)&&restored.Version==0x33&&restored.ObjectData.size()==2,"new version33 records cannot reopen");
     const auto& o=*restored.ObjectData.at(17).Instance;const auto& p=*restored.ObjectData.at(18).Instance;
     Require(o.X==168&&o.Y==248&&o.ObjectData[1]==3&&o.Attributes==object.Instance.Attributes,"new object state changed");

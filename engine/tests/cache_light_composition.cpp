@@ -292,9 +292,15 @@ void OriginalAmbientCache(){
         Check(f.world.StaticRedraws==rasters,"ambient relight rerasterized an unlit static layer");
         Check(f.world.Composite.Color!=initial,"TS1 relight did not reach displayed pixels");
         const auto changed=f.world.Composite.Color;
+        f.blueprint.Light[7].AmbientLight=50;
+        f.blueprint.Damage.emplace_back(Model::BlueprintDamageType::LIGHTING_CHANGED);
+        Advance(f);
+        const auto fallbackAmbient=f.blueprint.RoomColors[7].PackedValue();
         f.state.ObjectLighting=false;f.blueprint.Damage.emplace_back(Model::BlueprintDamageType::LIGHTING_CHANGED);
         Advance(f);CheckResolved(f,"F5 must preserve ordinary ambient");
         Check(f.world.Composite.Color==changed,"F5 changed an ambient-only source");
+        Check(f.blueprint.RoomColors[7].PackedValue()==fallbackAmbient,
+            "TS1 F5 spatial toggle altered fallback room ambient");
         f.state.RenderingThumbnail=true;Advance(f);CheckResolved(f,"TS1 to existing neutral thumbnail mode");
         f.state.RenderingThumbnail=false;Advance(f);CheckResolved(f,"thumbnail to TS1 ambient return");
         Check(f.world.Composite.Color==changed,"thumbnail roundtrip lost TS1 cached material");

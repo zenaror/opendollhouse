@@ -8,9 +8,12 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMPrimitiveRegistration.h"
+#include "simantics/engine/VMSubRoutineOperand.h"
 #include "simantics/primitives/VMTS1Budget.h"
 #include "simantics/primitives/VMRandomNumber.h"
+#include "simantics/primitives/VMSleep.h"
 #include "simantics/utils/VMTS1InteractionCheckpoint.h"
+#include "simantics/utils/VMWorldActivator.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/OBJM.h"
 #include "files/formats/iff/chunks/ODHI.h"
@@ -30,9 +33,9 @@ static int checks=0;
 static void need(bool ok,const char* why){if(!ok)throw std::runtime_error(why);++checks;}
 template<class F>static void rejected(F f,const char* why){bool caught=false;try{f();}catch(const std::exception&){caught=true;}need(caught,why);}
 struct Probe:VMGameObject{
- std::function<void()> Removing;
+ std::function<void()> Removing, Dispatch;
  explicit Probe(FSO::Content::GameObject* object):VMGameObject(object,nullptr){}
- void Tick()override{}
+ void Tick()override{if(Dispatch)Dispatch();}
  void PrePositionChange(VMContext*)override{if(Removing)Removing();}
 };
 struct Fixture{
@@ -71,6 +74,93 @@ struct Fixture{
   return result;
  }
 };
+static void legacySleepPendingAtLoad() {
+ for (bool restoredFIFO : {false, true}) {
+  Fixture f;
+  f.Machine.TS1ObjectManagerOrderKnown = true;
+  f.Machine.TS1ObjectManagerOrder = {f.Objects[2].get(), f.Objects[0].get(), f.Objects[1].get()};
+  VMRoutine main, wait;
+  main.ID = 4126;
+  main.Instructions.resize(4);
+  main.Instructions[3].Opcode = 280;
+  main.Instructions[3].TruePointer = 3;
+  main.Instructions[3].Operand = std::make_unique<VMSubRoutineOperand>(-29536, 0, 0, 0);
+  wait.ID = 280;
+  wait.Instructions.resize(1);
+  wait.Instructions.front().Opcode = 0;
+  wait.Instructions.front().TruePointer = 254;
+  wait.Instructions.front().Operand = std::make_unique<VMSleepOperand>();
+  for (auto& object : f.Objects) {
+   object->EntryPoints[1].ActionFunction = main.ID;
+   auto frame = std::make_shared<VMStackFrame>();
+   frame->Caller = frame->Callee = object.get();
+   frame->CodeOwner = &f.Object;
+   frame->Thread = object->Thread.get();
+   frame->Routine = &main;
+   frame->InstructionPointer = 3;
+   frame->Args = {0, 0, 0, 0};
+   auto sleeping = std::make_shared<VMStackFrame>(*frame);
+   sleeping->Routine = &wait;
+   sleeping->InstructionPointer = 0;
+   sleeping->Args[0] = object.get() == f.Objects[0].get() ? -29536 : -32640;
+   object->Thread->Stack = {frame, sleeping};
+  }
+  if (restoredFIFO) {
+   auto prepared = f.Machine.PrepareTS1PendingRemovalRestore(f.ids());
+   f.Machine.CommitTS1PendingRemovalRestore(prepared);
+  } else {
+   // The old checkpoint has no FIFO. Restore leaves it to the Load callbacks.
+   auto* load = new BHAV();
+   load->ChunkProcessed = true;
+   load->ChunkID = 4109;
+   BHAVInstruction remove;
+   remove.Opcode = 18;
+   remove.TruePointer = 254;
+   remove.FalsePointer = 255;
+   remove.Operand[2] = 3;
+   load->Instructions.push_back(remove);
+   f.Iff.AddChunk(load);
+   f.Objects[2]->EntryPoints[2].ActionFunction = load->ChunkID;
+   f.Objects[0]->EntryPoints[2].ActionFunction = load->ChunkID;
+   need(!f.Machine.HasTS1PendingRemovals(), "legacy snapshot starts with a pending FIFO");
+  }
+
+  std::vector<int16_t> dispatched, removed;
+  for (auto& object : f.Objects) {
+   const auto id = object->ObjectID;
+   object->Dispatch = [&, id] { dispatched.push_back(id); };
+   object->Removing = [&, id] {
+    if (removed.empty() || removed.back() != id) removed.push_back(id);
+    need(f.Context.Clock->Ticks == 232561 && !f.Machine.EntityTickRunning(),
+         "legacy wait changed the ordinary removal boundary");
+   };
+  }
+  const auto suspended = f.Objects[2]->Thread->Stack.back();
+  const auto manager = f.Objects[2]->TS1SchedulerState;
+  VMWorldActivator::RunTS1LoadCallbacks(&f.Machine, false, true);
+  need(f.Machine.GetTS1PendingRemovalIDs() == f.ids() && !f.Objects[2]->Dead &&
+       f.Context.Clock->Ticks == 232560 && suspended->Args[0] == -32640 &&
+       f.Objects[2]->TS1SchedulerState == manager,
+       "native Load changed the paused countdown, identity, or FIFO");
+
+  f.Machine.SetGlobalValue(17, 1);
+  constexpr uint32_t simIndependent = 0x00020000u;
+  f.Objects[2]->TS1SchedulerState |= simIndependent;
+  f.Objects[1]->TS1SchedulerState |= simIndependent;
+  f.Machine.InternalTick();
+  need(f.Machine.GetTS1PendingRemovalIDs() == f.ids() && removed.empty() &&
+       dispatched == std::vector<int16_t>{f.Objects[1]->ObjectID} &&
+       f.Context.Clock->Ticks == 232560,
+       "restricted sweep ran the retired wait or blocked another independent actor");
+  dispatched.clear();
+  f.Machine.SetGlobalValue(17, 0);
+  f.Machine.InternalTick();
+  need(dispatched == std::vector<int16_t>({f.Objects[0]->ObjectID, f.Objects[1]->ObjectID}) &&
+       removed == f.ids() && f.Objects[2]->Dead && !f.Objects[1]->Dead &&
+       !f.Machine.HasTS1PendingRemovals(),
+       "first ordinary sweep failed to isolate the retired legacy wait");
+ }
+}
 static void pausedRoundtrip(){
  Fixture source;source.pending();VMTS1Budget::LoadState(&source.Machine,731,{});
  source.Objects[2]->Thread->TempRegisters[4]=119;source.Objects[2]->MainParam=17;source.Objects[2]->MyList.push_back(93);
@@ -196,4 +286,4 @@ static void temporaryCheckRecoveryBlocksPublication(){
  need(f.Machine.CanCaptureTS1RemovalState()&&f.Machine.GetTS1PendingRemovalIDs()==f.ids()&&!object->Dead&&object->Thread->Stack.empty(),"temporary check recovery leaked guard or changed real execution state");
  auto after=f.raw();Checkpoint::Capture(f.Machine,after,false);need(after.Find("ODHI",1)->Data==raw.Find("ODHI",1)->Data,"completed temporary check recovery changed native continuation");
 }
-int main(){try{VM::UseWorld(false);pausedRoundtrip();malformedTail();oldDefaultAndPreparedCommit();temporaryCheckBlocksPublication();malformedLiveQueueBlocksCapture();temporaryCheckRecoveryBlocksPublication();std::cout<<"PASS TS1 pending-removal checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);legacySleepPendingAtLoad();pausedRoundtrip();malformedTail();oldDefaultAndPreparedCommit();temporaryCheckBlocksPublication();malformedLiveQueueBlocksCapture();temporaryCheckRecoveryBlocksPublication();std::cout<<"PASS TS1 pending-removal checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

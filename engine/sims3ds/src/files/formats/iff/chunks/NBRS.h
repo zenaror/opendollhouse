@@ -55,6 +55,8 @@ public:
     std::vector<std::unique_ptr<Neighbour>> Entries;
     std::unordered_map<int16_t, Neighbour*> NeighbourByID;
     std::unordered_map<uint32_t, int16_t> DefaultNeighbourByGUID;
+    // Raw vacant slot positions are independent of the runtime ID-sorted entries.
+    std::vector<bool> VacantSavedSlots;
 
     uint32_t Version = 0;
     int32_t Offset = 0;

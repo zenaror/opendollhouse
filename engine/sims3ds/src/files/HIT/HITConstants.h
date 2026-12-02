@@ -72,7 +72,8 @@ enum class HITEvents : uint32_t
     debugtracksoff = 49,
     // TS1(sims): event types only the TS1 expansion packs use (SimsGlobals.txt / *_userdata.txt)
     kSetAmbienceMode = 52,
-    kSequenceTrackHitList = 53
+    kSequenceTrackHitList = 53,
+    kKillAllObjectSounds = 105
 };
 
 enum class HITPerson : uint32_t

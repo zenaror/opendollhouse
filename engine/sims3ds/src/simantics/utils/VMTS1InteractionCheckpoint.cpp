@@ -10,6 +10,7 @@
 #include "simantics/utils/VMTS1SpatialCheckpoint.h"
 #include "simantics/utils/VMTS1HierarchyPersistence.h"
 #include "simantics/utils/VMTS1BudgetPersistence.h"
+#include "simantics/utils/VMLotDemolitionScope.h"
 #include "simantics/primitives/VMTS1Budget.h"
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/IffRawFile.h"
@@ -53,6 +54,24 @@ using Model::VMAnimationState;
 namespace {
 void Require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error("Interaction checkpoint: " + why);
+}
+
+constexpr uint32_t socialProxyGuid = 0x9f4b8924;
+constexpr size_t socialRecipient = 0, socialInitiator = 6;
+constexpr size_t socialCancelRecipient = 13, socialCancelInitiator = 22;
+
+void RestoreGreetingProxy(VMEntity* social, VMContext* context, bool hadActiveUse) {
+    if (!hadActiveUse) {
+        social->SetAttribute(socialCancelRecipient,1);
+        social->SetAttribute(socialCancelInitiator,1);
+        return;
+    }
+    // An active greeting's helper returns to its fresh authored state.
+    // This definition has Init and Main, but no Reset tree.
+    social->Reset(context);
+    for (size_t i = 0; i < social->AttributeData().size(); ++i)
+        social->SetAttribute(int32_t(i), 0);
+    social->RunTS1InitEntry(context, false);
 }
 
 // One field order for capture and restore. Only prepare ever writes a field.
@@ -551,23 +570,60 @@ public:
             auto name = encoded.substr(0, encoded.find(';'));
             return ClassicAnimation(Content::Content::Get()->AvatarAnimations->Get(name + ".anim"), encoded, events);
         };
+        // A queued greeting targets the social object, not necessarily the
+        // visitor. The DVD leaves that object allocated, marks its cancelled
+        // participants, and removes just the queued invitation that needs it.
+        std::set<int16_t> cancelledSocialObjects;
+        if (!objm.ClassicGuestReplacements.empty()) for (const auto& saved : objm.ObjectData) {
+            const auto* inst = saved.second.Instance.get();
+            if (!inst || !inst->OBJT || inst->OBJT->GUID != socialProxyGuid ||
+                inst->Attributes.size() <= socialCancelInitiator) continue;
+            if (objm.ClassicGuestReplacements.count(inst->Attributes[socialRecipient]) ||
+                objm.ClassicGuestReplacements.count(inst->Attributes[socialInitiator])) {
+                Require(saved.first > 0 && saved.first <= 32767, "invalid saved social object identity");
+                cancelledSocialObjects.insert(int16_t(saved.first));
+            }
+        }
+        std::set<int16_t> activeSocialObjects;
+        const auto cannotQueue = [&](const OBJMInteraction& action) {
+            return objm.ClassicGuestReplacements.count(action.TargetID) ||
+                cancelledSocialObjects.count(action.TargetID);
+        };
         struct Candidate {
             VMEntity* entity;
             std::unique_ptr<VMThread> thread;
             uint32_t schedulerState = 0x0001ffffu;
             VMAvatar* avatar = nullptr;
+            VMEntity* unavailableUse = nullptr;
             bool reset = false;
             std::vector<std::shared_ptr<VMAnimationState>> animations;
             std::shared_ptr<VMAnimationState> carry;
             MotivePersistence::State precision;
         };
         std::vector<Candidate> candidates;
+        std::map<VMEntity*, std::vector<VMThread::TS1ObjectUse>> retiredGuestUses;
         for (const auto& saved : objm.ObjectData) {
             try {
                 Require(saved.first > 0 && saved.first <= 32767 && saved.second.Instance,
                         "invalid classic instance identity");
                 const auto& inst = *saved.second.Instance;
                 auto live = entity(int16_t(saved.first));
+                if (objm.ClassicGuestReplacements.count(saved.first)) {
+                    // Only retire the former actor's outgoing uses. Its old
+                    // stack and queue must never execute on the substitute.
+                    Require(live->Thread && live->Thread->TS1ObjectUses.empty(),
+                            "former guest substitute already has object uses");
+                    auto& uses = retiredGuestUses[live];
+                    int32_t depth = 0;
+                    for (const auto& use : inst.PersonData.ObjectUses) {
+                        Require(use.StackLength > depth && size_t(use.StackLength) <= inst.Stack.size(),
+                                "former guest has invalid object-use depth");
+                        depth = use.StackLength;
+                        auto* target = use.TargetID ? entity(use.TargetID) : nullptr;
+                        uses.push_back({target, depth, use.Unknown2});
+                    }
+                    continue;
+                }
                 Require(inst.OBJT && live->Object->OBJ->GUID == inst.OBJT->GUID,
                         "classic instance definition changed");
                 Candidate candidate; candidate.entity = live;
@@ -669,12 +725,18 @@ public:
                         return result;
                     };
                     const bool active = person.ActiveInteraction.IsValid();
+                    if (active && cannotQueue(person.ActiveInteraction)) {
+                        const auto target = person.ActiveInteraction.TargetID;
+                        candidate.unavailableUse = entity(target);
+                        if (cancelledSocialObjects.count(target)) activeSocialObjects.insert(target);
+                    }
                     thread.TS1LastInteraction=person.LastInteraction;
                     thread.ActiveQueueBlock = active ? 0 : -1;
                     if (active) thread.Queue.push_back(action(person.ActiveInteraction));
                     if (person.ActiveInteraction.Icon) thread.TS1FlaggedUseTarget=entity(person.ActiveInteraction.Icon);
                     std::set<uint16_t> uids;
-                    for (const auto& item : person.InteractionQueue) thread.Queue.push_back(action(item));
+                    for (const auto& item : person.InteractionQueue)
+                        if (!cannotQueue(item)) thread.Queue.push_back(action(item));
                     for (const auto& item : thread.Queue) {
                         Require(uids.insert(item->UID).second, "duplicate classic action UID");
                         thread.ActionUID = std::max(thread.ActionUID, item->UID);
@@ -742,8 +804,34 @@ public:
             }
             candidate.entity->Thread = std::move(candidate.thread);
             candidate.entity->TS1SchedulerState = candidate.schedulerState;
+            // A restored classic action can still be routing when a higher
+            // priority action is waiting. Notify the route without executing
+            // the pending action or rechecking it during lot load.
+            auto& thread = *candidate.entity->Thread;
+            if (!candidate.reset && !candidate.unavailableUse && candidate.avatar && thread.ActiveQueueBlock == 0 &&
+                thread.Queue.size() > 1 && thread.TS1ShouldNotifyIdle())
+                candidate.entity->SetFlag(VMEntityFlags::InteractionCanceled, true);
         }
         for (auto& candidate : candidates) if (candidate.reset) candidate.entity->Reset(vm.Context);
+        for (const auto& candidate : candidates) {
+            if (!candidate.reset && candidate.unavailableUse) {
+                candidate.entity->Thread->TS1ObjectUseTargetRemoved(candidate.unavailableUse);
+                candidate.entity->TS1SchedulerState = candidate.schedulerState;
+            }
+        }
+        for (auto& [guest, uses] : retiredGuestUses) {
+            guest->Thread->TS1ObjectUses = std::move(uses);
+            guest->Thread->DiscardTS1ObjectUses();
+        }
+        for (const auto id : cancelledSocialObjects) {
+            RestoreGreetingProxy(entity(id), vm.Context, activeSocialObjects.count(id) != 0);
+        }
+        for (const auto& replacement : objm.ClassicGuestReplacements) {
+            auto* guest = entity(int16_t(replacement.first));
+            guest->ExecuteEntryPoint(1, vm.Context, false);
+            Require(guest->Thread && !guest->Thread->Stack.empty(), "former guest has no Template Person main");
+            Require(vm.QueueTS1Removal(guest,true), "former guest could not be scheduled to leave");
+        }
     }
 
     // Referenced participants form a closure over the active stacks and queues,
@@ -2094,6 +2182,14 @@ void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool d
         auto rawTypes = house.Find("objt", 0);
         Require(rawObjects && rawTypes, "scheduler binding lacks classic graph");
         OBJT types; st::Reader typeInput(rawTypes->Data); types.Read(nullptr, typeInput);
+        // Match the typed lot loader for imported families. Keep the original
+        // type table and its mapping intact in the saved house.
+        if (const auto* rawGuids = house.Find("Gtab", 1)) {
+            GTAB guids;
+            st::Reader guidInput(rawGuids->Data);
+            guids.Read(nullptr, guidInput);
+            for (auto& type : types.Entries) type.GUID = guids.Resolve(type.GUID);
+        }
         OBJM objects; st::Reader objectInput(rawObjects->Data); objects.Read(nullptr, objectInput);
         std::map<uint32_t, OBJD*> definitions;
         size_t count = 0;
@@ -2331,6 +2427,149 @@ bool VMTS1InteractionCheckpoint::ClearSavedTutorial(IffRawFile& house) {
     return true;
 }
 
+bool VMTS1InteractionCheckpoint::ReferencesSavedCharacter(IffFile& house, const std::vector<uint32_t>& guids) {
+    const auto snapshots = house.List<ODHI>();
+    if (snapshots.empty()) return false;
+    Require(snapshots.size() == 1 && snapshots.front()->ChunkID == 1, "ambiguous ODHI");
+    st::Reader input(snapshots.front()->Data);
+    const auto version = input.u32();
+    Require(version >= 2 && version <= CurrentVersion, "unsupported ODHI version");
+    const auto instances = house.List<OBJM>();
+    const auto tables = house.List<OBJT>();
+    Require(instances.size() == 1 && instances.front()->ChunkID == 1 &&
+            tables.size() == 1 && tables.front()->ChunkID == 0, "ambiguous saved lot object tables");
+    const auto* objm = instances.front();
+    Require(input.u32() == objm->SourceSignature && objm->DecodeError.empty(),
+            "cannot verify the saved lot object table");
+
+    std::map<uint16_t,uint32_t> definitions;
+    // The typed OBJT reader has already applied the lot's GUID mapping.
+    for (const auto& type : tables.front()->Entries) {
+        if (type.TypeID != 0)
+            Require(definitions.emplace(type.TypeID, type.GUID).second,
+                    "duplicate saved lot object type");
+    }
+    bool found = false;
+    for (const auto& instance : objm->IDToOBJTMap) {
+        const auto type = definitions.find(instance.second);
+        Require(instance.first <= INT16_MAX && type != definitions.end(), "unknown saved lot object identity");
+        found |= std::find(guids.begin(), guids.end(), type->second) != guids.end();
+    }
+    if (found) return true;
+
+    // A thread can keep a code owner even after its last instance disappears.
+    // Every native version stores these GUIDs as literal little-endian words.
+    // A match in the execution payload is reason to keep the definition, even
+    // when this lightweight check cannot identify which record owns the word.
+    const auto& data = snapshots.front()->Data;
+    for (const auto guid : guids) {
+        const uint8_t word[] = {uint8_t(guid), uint8_t(guid >> 8), uint8_t(guid >> 16), uint8_t(guid >> 24)};
+        if (std::search(data.begin() + input.pos(), data.end(), std::begin(word), std::end(word)) != data.end())
+            return true;
+    }
+    return false;
+}
+
+void VMTS1InteractionCheckpoint::RetireNativeVisitors(VM& vm, const std::vector<uint32_t>& guids) {
+    Require(vm.TS1 && vm.CanCaptureTS1RemovalState(), "visitor removal needs a restored TS1 lot");
+    auto* neighbourhood = VMTS1Neighbourhood::Provider();
+    Require(neighbourhood != nullptr, "visitor removal needs a neighbourhood");
+    const auto entities = vm.Entities;
+    std::map<int16_t, VMEntity*> visitors;
+    for (auto* entity : entities) {
+        const auto guid = entity->Object->OBJ->GUID;
+        if (std::find(guids.begin(), guids.end(), guid) == guids.end()) continue;
+        auto* visitor = dynamic_cast<VMAvatar*>(entity);
+        const auto id = visitor ? visitor->GetPersonData(Model::VMPersonDataVariable::NeighborId) : 0;
+        const auto* registered = neighbourhood->GetNeighborByID(id);
+        Require(visitor && !visitor->Dead && !visitor->GhostImage && visitor->Thread &&
+                registered && registered->GUID == guid &&
+                visitor->GetPersonData(Model::VMPersonDataVariable::PersonType) == 1 &&
+                visitor->MultitileGroup && visitor->MultitileGroup->Objects.size() == 1,
+                "saved character is not a registered visitor");
+        const auto placement = vm.Context->TS1ResolvePhysicalPlacement(visitor, false);
+        Require(!visitor->Container && !placement.ParentID,
+                "saved visitor is using a physical support");
+        const auto extent = vm.Context->TS1SourceVectorExtent(visitor);
+        for (size_t slot = 1; slot < extent; ++slot)
+            Require(!vm.Context->TS1SourceSlot(visitor, int(slot)), "saved visitor holds an object");
+        visitors.emplace(visitor->ObjectID, visitor);
+    }
+    Require(!visitors.empty(), "saved character reference has no visitor instance");
+    Require(!visitors.count(vm.GetGlobalValue(VMTS1Neighbourhood::GLOBAL_SELECTED_PERSON)),
+            "saved visitor is selected");
+    const auto retiring = [&](const VMEntity* entity) {
+        return entity && visitors.count(entity->ObjectID) != 0;
+    };
+
+    std::vector<std::pair<VMEntity*, bool>> greetingObjects;
+    for (auto* entity : entities) {
+        if (entity->Object->OBJ->GUID != socialProxyGuid ||
+            entity->AttributeData().size() <= socialCancelInitiator ||
+            (!visitors.count(entity->GetAttribute(socialRecipient)) &&
+             !visitors.count(entity->GetAttribute(socialInitiator))))
+            continue;
+        const bool active = std::any_of(entities.begin(), entities.end(), [entity](const auto* actor) {
+            const auto action = actor->Thread ? actor->Thread->ActiveAction() : nullptr;
+            return action && action->Callee == entity;
+        });
+        greetingObjects.emplace_back(entity, active);
+    }
+
+    // Keep the existing removal queue in order. This operation runs no
+    // lot tick and cannot dispatch any of the previously captured requests.
+    auto pending = vm.GetTS1PendingRemovalIDs();
+    pending.erase(std::remove_if(pending.begin(), pending.end(), [&](int16_t id) {
+        return visitors.count(id) != 0;
+    }), pending.end());
+    for (auto* entity : entities) {
+        if (!entity->Thread || visitors.count(entity->ObjectID)) continue;
+        const auto scheduler = entity->TS1SchedulerState;
+        for (const auto& [visitorID, visitor] : visitors) {
+            entity->Thread->TS1ObjectUseTargetRemoved(visitor);
+            entity->MeToObject.erase(visitorID);
+        }
+        for (const auto& greeting : greetingObjects)
+            entity->Thread->TS1ObjectUseTargetRemoved(greeting.first);
+        entity->TS1SchedulerState = scheduler;
+        // A raw scalar can be a neighbour ID, so only reject actual object
+        // references here. In particular a stale StackObject must not silently
+        // bind to a different object when its old instance ID is reused.
+        Require(!visitors.count(entity->MainStackOBJ),
+                "saved Main still targets a retired visitor");
+        for (const auto& frame : entity->Thread->Stack) {
+            Require(!retiring(frame->Caller) && !retiring(frame->Callee) && !retiring(frame->StackObject),
+                    "an independent action still targets a retired visitor");
+        }
+        if (auto* avatar = dynamic_cast<VMAvatar*>(entity)) {
+            const auto key = Model::VMPersonDataVariable::HeadSeekObject;
+            if (visitors.count(avatar->GetPersonData(key))) avatar->SetPersonData(key, 0);
+        }
+    }
+    {
+        SimAntics::Utils::VMLotDemolitionScope silent(&vm);
+        for (const auto& [id, visitor] : visitors) {
+            visitor->UnplaceTS1(vm.Context, false);
+            visitor->Delete(false, vm.Context);
+            Require(!vm.GetObjectById(id), "guest was not retired");
+        }
+    }
+    auto prepared = vm.PrepareTS1PendingRemovalRestore(pending);
+    vm.CommitTS1PendingRemovalRestore(prepared);
+    for (const auto& [proxy, active] : greetingObjects) {
+        RestoreGreetingProxy(proxy, vm.Context, active);
+        // Native retirement removes the actor immediately, unlike the
+        // classic loader's temporary off-lot person. Do not leave a live
+        // helper pointing into instance IDs that this lot may reuse.
+        if (!active) {
+            for (const auto participant : {socialRecipient, socialInitiator}) {
+                if (visitors.count(proxy->GetAttribute(participant)))
+                    proxy->SetAttribute(participant, 0);
+            }
+        }
+    }
+}
+
 bool VMTS1InteractionCheckpoint::PreflightLegacyBudget(IffFile& house) {
     auto native=house.List<ODHI>();
     if(native.empty()) return false;
@@ -2393,6 +2632,51 @@ bool VMTS1InteractionCheckpoint::IsDeparture(IffFile& house) {
     bool departing = false;
     header.value(departing);
     return departing;
+}
+
+bool VMTS1InteractionCheckpoint::ReadSavedDeparture(IffFile& house, TS1Departure& departure) {
+    if (!IsDeparture(house)) return false;
+    auto native = house.List<ODHI>();
+    auto classic = house.List<OBJM>();
+    // The compressed index is available without resolving and decoding the
+    // individual object resources in the visited lot.
+    Require(classic.size() == 1 && classic.front()->ChunkID == 1 && classic.front()->DecodeError.empty(),
+            "missing departure ObjM");
+    st::Reader input(native.front()->Data);
+    if (input.u32() < 14) return false;
+    const auto objmHash = input.u32();
+    Require(objmHash == classic.front()->SourceSignature, "ObjM changed since capture");
+    Archive header(input);
+    bool departing = false;
+    header.value(departing);
+    TS1Departure saved;
+    DepartureState(header, saved);
+    bool scheduler = false, financeBound = false;
+    header.value(scheduler);
+    header.value(financeBound);
+    if (!financeBound) return false;
+    ValidateFinanceBinding(house);
+    const auto* simi = house.Get<SIMI>(1);
+    Require(simi->GlobalData.size() > 10 && simi->GlobalData[9] == saved.family &&
+            simi->GlobalData[10] == saved.source, "departure lot or household changed");
+    Require(classic.front()->IDToOBJTMap.count(saved.caller) && classic.front()->IDToOBJTMap.count(saved.target),
+            "saved departure caller or target is missing");
+    input.u32(); // bound SIMI length
+    input.u32(); // bound SIMI hash
+    VMClock clock;
+    uint64_t seed = 0;
+    ClockState(header, clock, seed);
+    const auto markers = house.List<ODMP>();
+    if (markers.size() != 1 || markers.front()->ChunkID != 1) return false;
+    const auto& nativeData = native.front()->Data;
+    const auto marker = MotivePersistence::ReadMarker(markers.front()->Data, objmHash,
+        Files::Hash::CalculateHash(nativeData), nativeData.size(), clock.Ticks);
+    if (!marker.matching) return false;
+    const auto caller = marker.actors.find(saved.caller);
+    Require(caller != marker.actors.end() && caller->second.guid == saved.callerGUID,
+            "saved departure caller changed");
+    departure = std::move(saved);
+    return true;
 }
 
 void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDispatch, bool validateOnly, int32_t* legacyPurse, bool previewUnpublishedPortals) {

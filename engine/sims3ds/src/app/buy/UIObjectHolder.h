@@ -78,6 +78,7 @@ public:
     // mouse in top-screen pixels (C# UpdateState.MouseState); the platform maps the cursor / stylus onto it
     static bool IsRotationDrag(int dx, int dy);
     void RotatePlacedDuringDrag(int dx, int dy);
+    void CommitPlacedDragRotation();
     void MouseDown(int x, int y);
     void MouseUp(int x, int y);
     void Update(int mouseX, int mouseY, bool mouseIsDown);
@@ -101,12 +102,14 @@ private:
     bool MouseIsDown = false, MouseWasDown = false, MouseClicked = false;
     FSO::LotView::Model::Direction Rotation = FSO::LotView::Model::Direction::NORTH;
     std::optional<FSO::LotView::Model::Direction> LastPlacedDragDirection;
+    std::optional<FSO::LotView::Model::Direction> PlacedDragOrigin;
     FSO::LotView::Model::Direction RotationDragFacing(int dx, int dy) const;
     void PlaceSelectedPreview(const FSO::LotView::Model::LotTilePos& target, bool tryOtherFacings);
     bool BuyHolding();
     // ADDED(sims): the VMNet*Cmd Execute bodies
     bool BuyObject(uint32_t guid, int16_t x, int16_t y, int8_t level, FSO::LotView::Model::Direction dir, int price);
-    bool MoveObject(int16_t objectID, int16_t x, int16_t y, int8_t level, FSO::LotView::Model::Direction dir);
+    bool MoveObject(int16_t objectID, int16_t x, int16_t y, int8_t level, FSO::LotView::Model::Direction dir, bool finalize = true);
+    void FinalizeObjectMove(FSO::SimAntics::Entities::VMMultitileGroup* group, bool changed);
     bool DeleteObject(int16_t objectID, bool cleanupAll);
 };
 

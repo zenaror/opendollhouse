@@ -47,7 +47,7 @@ int main(int argc,char** argv){try{
     // empty session: no game data, simulation, purchase, placement or save.
     simapp::LotSession session;simapp::UIStrings strings;
     simapp::Canvas top(800,600),bottom(800,600);
-    simapp::LotScreen lot(&session,&strings,&top,&bottom);lot.Desktop=true;
+    simapp::LotScreen lot(&session,&strings,&top,&bottom,true);
     for(const auto mode:{simapp::LotScreen::Mode::Buy,simapp::LotScreen::Mode::Options}){
         lot.CurrentMode=mode;
         auto& holder=*lot.Holder;

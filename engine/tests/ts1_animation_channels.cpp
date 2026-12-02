@@ -11,6 +11,7 @@
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "content/ContentManager.h"
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 using namespace FSO::SimAntics;
@@ -210,6 +211,30 @@ void PoseOrder() {
     f.Actor->Animations={f.ForegroundState};f.Actor->CarryAnimationState=f.CarryState;
     f.Actor->FractionalAnim(.5f);
     check(bone->Translation.X==3,"fractional rendering retains background/foreground/carry order");
+
+    f.Actor->CarryAnimationState.reset();
+    f.Foreground.Motions[0].FrameCount=2;
+    f.Foreground.TranslationCount=2;
+    f.Foreground.Translations={VB::Vector3(2,0,0),VB::Vector3(7,0,0)};
+    f.ForegroundState->AdvanceTS1Clock(f.ForegroundState->TS1Timestamp+1000);
+    f.ForegroundState->Speed=0.f;
+    check(f.ForegroundState->EndReached,"foreground has reached its last key");
+    for (const float fraction : {.25f,.75f}) {
+        f.Actor->FractionalAnim(fraction);
+        check(bone->Translation.X==7,"finished foreground keeps its pose until replaced");
+    }
+    check(f.ForegroundState->TS1Phase==1.f && f.ForegroundState->EventQueue==std::vector<int16_t>{11},
+        "drawing the final pose leaves the animation clock and events untouched");
+
+    f.Actor->Animations.clear();
+    f.Background.Motions[0].FrameCount=2;
+    f.Background.TranslationCount=2;
+    f.Background.Translations={VB::Vector3(0,0,0),VB::Vector3(10,0,0)};
+    f.BackgroundState->Loop=true;
+    f.BackgroundState->EndReached=true;
+    f.BackgroundState->TS1Phase=.25f;
+    f.Actor->FractionalAnim(.5f);
+    check(std::abs(bone->Translation.X-5.5f)<.001f,"a wrapped background loop still interpolates");
 }
 void ExternalControllerCompatibility() {
     Fixture f; f.Actor->TS1ExternalAnimationClock=true; f.Seed();

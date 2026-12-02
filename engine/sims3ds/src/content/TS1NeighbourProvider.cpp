@@ -28,6 +28,8 @@
 #include "simantics/VMArchitecture.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/engine/VMTS1Travel.h"
+#include "simantics/utils/VMTS1InteractionCheckpoint.h"
 
 namespace FSO { namespace Content { namespace TS1 {
 
@@ -489,7 +491,36 @@ void TS1NeighborhoodProvider::SetTATT(uint32_t guid, int32_t index, int16_t valu
 
 bool TS1NeighborhoodProvider::FamilyAway(int16_t familyNumber) {
     const auto* family = GetFamily(familyNumber);
-    return GameState.SavedVisits.count(familyNumber) || (family && family->ClassicVisitHouse());
+    return (family && family->ClassicVisitHouse()) ||
+        (GameState.SavedVisits.count(familyNumber) && !HasSavedHomeReturn(familyNumber));
+}
+
+bool TS1NeighborhoodProvider::HasSavedHomeReturn(int16_t familyNumber) {
+    using namespace FSO::SimAntics::Engine::Utils;
+    const auto entry = GameState.SavedVisits.find(familyNumber);
+    const auto* family = GetFamily(familyNumber);
+    if (entry == GameState.SavedVisits.end() || !family || family->ClassicVisitHouse()) return false;
+    const auto& visit = entry->second;
+    const bool downtown = VMTS1Travel::IsDowntownLot(visit.House);
+    // A completed Old Town trip still counts after the former destination is rezoned.
+    const bool oldTown = visit.House >= 50 && visit.House <= 80;
+    const bool studioTown = VMTS1Travel::IsStudioTownLot(visit.House);
+    const bool magicTown = VMTS1Travel::IsMagicTownVisitLot(visit.House);
+    if (visit.Home != family->HouseNumber || visit.Home <= 0 || !HasPrivateNeighbourhood() ||
+        (!downtown && !oldTown && !studioTown && !magicTown)) return false;
+    const auto path = visit.SnapshotPath(UserPath, familyNumber);
+    if (FSO::Files::SafeFile::HasLeftover(path)) return false;
+    try {
+        const auto snapshot = IffFile::OpenReadOnly(path);
+        TS1Departure departure;
+        return VMTS1InteractionCheckpoint::ReadSavedDeparture(*snapshot, departure) &&
+            departure.source == visit.House && departure.destination == -1 &&
+            departure.family == familyNumber && departure.callerGUID == visit.Caller &&
+            std::is_permutation(departure.party.begin(), departure.party.end(), visit.Party.begin(), visit.Party.end());
+    } catch (const std::exception&) {
+        // Missing or invalid snapshots follow the normal saved-visit recovery path.
+        return false;
+    }
 }
 
 FAMI* TS1NeighborhoodProvider::GetFamily(int16_t familyNumber)

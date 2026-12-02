@@ -91,25 +91,19 @@ std::optional<odh::GeometricRoomMap> room_snapshot(const VMArchitecture& arch){
         }
     return out;
 }
-// Retain original ARRY9 exactly until current pool topology differs. Changes
-// regenerate masks with the same VMTS1LotSaver rule; no grass substitute.
+// Use the same wet and dry pool layer as the house saver.
 std::optional<std::vector<uint8_t>> current_pools(LotSession& session,const VMArchitecture& arch){
     auto source=session.LoadedHouseResource();if(!source||arch.Floors.empty())return {};
     auto array=source->Get<ARRY>(9);if(!array||array->Width<arch.Width||array->Height<arch.Height)return {};
     const auto original=array->TransposeData();const auto cells=size_t(arch.Width)*arch.Height;
     if(original.size()!=size_t(array->Width)*array->Height||arch.Floors[0].size()!=cells)return {};
-    std::vector<uint8_t> out(cells);bool changed=false;
+    std::vector<uint8_t> out(cells);
     for(int y=0;y<arch.Height;++y)for(int x=0;x<arch.Width;++x){const auto n=size_t(y)*arch.Width+x;
-        out[n]=original[size_t(y)*array->Width+x];
-        const bool was=out[n]<16;
+        const bool was=original[size_t(y)*array->Width+x]<16;
         // A water overlay may obscure a retained pool. Do not claim current
         // pool authority for that unsupported overlap.
         if(arch.Floors[0][n].Pattern==65534&&was)return {};
-        const bool now=arch.Floors[0][n].Pattern==65535;changed|=was!=now;
-    }
-    if(changed)for(int y=0;y<arch.Height;++y)for(int x=0;x<arch.Width;++x){
-        const auto pool=[&](int px,int py){return px>=0&&py>=0&&px<arch.Width&&py<arch.Height&&arch.Floors[0][size_t(py)*arch.Width+px].Pattern==65535;};
-        out[size_t(y)*arch.Width+x]=!pool(x,y)?255:uint8_t((pool(x,y-1)?1:0)|(pool(x-1,y)?2:0)|(pool(x,y+1)?4:0)|(pool(x+1,y)?8:0));
+        out[n]=arch.TS1PoolLayerValue(x,y);
     }
     return out;
 }

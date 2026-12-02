@@ -56,21 +56,29 @@ void FloorComponent::Draw(WorldState& world) {
                 // Omit roads/ground outside the lot before sprites are composed.
                 // Elevated floors and objects may project beyond that footprint.
                 if (level == 1 && !world.ThumbnailGroundTile(x, y)) continue;
-                auto comp = blueprint->GetFloor(x, y, level);
-                if (comp.Pattern != 0) {
+                const auto comp = blueprint->GetFloor(x, y, level);
+                const auto cell = size_t(y) * blueprint->Width + x;
+                const auto* rim = blueprint->TerrainPoolRim;
+                const bool poolRim = level == 1 && comp.Pattern == 0 && rim && cell < rim->size() && (*rim)[cell];
+                if (comp.Pattern != 0 || poolRim) {
                     uint16_t room = (uint16_t)((rMap == nullptr) ? 0 : (*rMap)[(size_t)(x + y * blueprint->Width)]);
                     st::Vector3 tilePosition(x, y, (level - 1) * 2.95f + blueprint->GetAltitude(x, y)); // TS1(sims): FreeSO altitude
                     world._2D->OffsetPixel(world.WorldSpace.GetScreenFromTile(tilePosition));
                     world._2D->OffsetTile(tilePosition);
                     world._2D->LightingPosition(x + .5f, y + .5f, level, blueprint->LightingSegments(x, y, level));
 
-                    if (comp.Pattern > 65533) {
+                    if (comp.Pattern > 65533 || poolRim) {
                         //determine adjacent pool tiles
                         int poolAdj = 0;
-                        for (int i = 0; i < 8; i++) {
+                        for (int i = 0; !poolRim && i < 8; i++) {
                             auto testTile = st::Point(x, y) + PoolDirections[i];
-                            if ((testTile.X <= 0 || testTile.X >= blueprint->Width - 1) || (testTile.Y <= 0 || testTile.Y >= blueprint->Height - 1)
-                                || blueprint->GetFloor((int16_t)testTile.X, (int16_t)testTile.Y, level).Pattern == comp.Pattern) poolAdj |= 1 << i;
+                            const bool pondBorder = comp.Pattern == 65534 &&
+                                (testTile.X <= 0 || testTile.X >= blueprint->Width - 1 ||
+                                 testTile.Y <= 0 || testTile.Y >= blueprint->Height - 1);
+                            const bool onLot = testTile.X >= 0 && testTile.X < blueprint->Width &&
+                                               testTile.Y >= 0 && testTile.Y < blueprint->Height;
+                            if (pondBorder || (onLot && blueprint->GetFloor((int16_t)testTile.X, (int16_t)testTile.Y, level).Pattern == comp.Pattern))
+                                poolAdj |= 1 << i;
                         }
 
                         auto adj = RotatePoolSegs((PoolSegments)poolAdj, (int)world.Rotation());
@@ -87,23 +95,25 @@ void FloorComponent::Draw(WorldState& world) {
                         SPR2* sprite = nullptr;
                         int baseSPR;
                         int frameNum = 0;
+                        // ARRY9 value 16 uses global floor 12 on the same unflipped
+                        // ground path as the pool itself.
                         switch (world.Zoom()) {
                             case WorldZoom::Far:
-                                baseSPR = (comp.Pattern == 65535) ? 0x400 : 0x800;
-                                frameNum = (comp.Pattern == 65535) ? 0 : 2;
+                                baseSPR = poolRim ? 0x00c : (comp.Pattern == 65535 ? 0x400 : 0x800);
+                                frameNum = comp.Pattern == 65534 ? 2 : 0;
                                 sprite = floorContent->GetGlobalSPR((uint16_t)(baseSPR + spriteNum));
                                 _Sprite->DestRect = FLOORDEST_FAR;
                                 _Sprite->Depth = &Z[14];
                                 break;
                             case WorldZoom::Medium:
-                                baseSPR = (comp.Pattern == 65535) ? 0x410 : 0x800;
-                                frameNum = (comp.Pattern == 65535) ? 0 : 1;
+                                baseSPR = poolRim ? 0x10c : (comp.Pattern == 65535 ? 0x410 : 0x800);
+                                frameNum = comp.Pattern == 65534 ? 1 : 0;
                                 sprite = floorContent->GetGlobalSPR((uint16_t)(baseSPR + spriteNum));
                                 _Sprite->DestRect = FLOORDEST_MED;
                                 _Sprite->Depth = &Z[13];
                                 break;
                             case WorldZoom::Near:
-                                baseSPR = (comp.Pattern == 65535) ? 0x420 : 0x800;
+                                baseSPR = poolRim ? 0x20c : (comp.Pattern == 65535 ? 0x420 : 0x800);
                                 sprite = floorContent->GetGlobalSPR((uint16_t)(baseSPR + spriteNum));
                                 _Sprite->DestRect = FLOORDEST_NEAR;
                                 _Sprite->Depth = &Z[12];
@@ -135,6 +145,7 @@ void FloorComponent::Draw(WorldState& world) {
                                 auto tcS = world._2D->NewSprite(_2DBatchRenderMode::Z_BUFFER);
                                 //base sprite position on base tile
                                 tcS->Pixel = world._2D->GetTexture(cs->Frames[0].get());
+                                if (tcS->Pixel == nullptr) return;
                                 int w = tcS->Pixel->Width, h = tcS->Pixel->Height;
                                 switch (which) {
                                     case 0: tcS->DestRect = st::Rectangle(ctr.X - w / 2, base.Y, w, h); break; //top corner

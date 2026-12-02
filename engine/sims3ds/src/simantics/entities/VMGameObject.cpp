@@ -142,6 +142,9 @@ void VMGameObject::RadianDirection(float value) {
 }
 
 void VMGameObject::Direction(DirectionT value) {
+    if (_Direction != value && !GhostImage && Thread && Thread->Context &&
+        Object && Object->OBJ && Object->OBJ->Shadow != 0xffff)
+        Thread->Context->ObjectShadowsDirty = true;
     _Direction = value;
     if (UseWorld && WorldUI) WorldUI->Direction = value;
 }

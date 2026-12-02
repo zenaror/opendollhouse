@@ -105,6 +105,7 @@ public:
 
     // Fixed for this opening, independent of later spawn/death roster changes.
     bool CanEnterLive() const { return _AllowsLive; }
+    bool CanEditLot() const { return _AllowsLotEditing; }
     int VisitLeaveTextTable() const;
     bool CanSaveFromOptions() const { return VisitLeaveTextTable() == 0; }
     bool HasFamilyBudget() const { return CanEnterLive(); }
@@ -200,6 +201,7 @@ private:
     void ReconcileFamily(uint32_t priorSelectedGUID, int priorSelectedIndex);
     bool _PreparingDemolition = false;
     bool _AllowsLive = false;
+    bool _AllowsLotEditing = true;
     bool _PublicEditor = false;
     bool _VisitingNeighbourhoodCommunity = false;
     bool _EditorEdited = false;

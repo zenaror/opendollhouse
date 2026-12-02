@@ -4,8 +4,7 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // TS1(sims): "Save" of a lot from the app — the house file (VMTS1LotSaver) with a fresh neighbourhood picture,
-// and the lot's Sims / money into the in-memory neighbourhood (the front end's NhoodModel::Save then writes
-// Neighborhood.iff through content/TS1NeighbourhoodWriter). Called by AppFlow for Options "Save" and for "Yes" in the
+// and the lot's Sims and money into the neighbourhood. Called by AppFlow for Options "Save" and for "Yes" in the
 // "Save?" / "Quit?" dialogs when leaving a lot. See src/simantics/STUBS_save.md.
 #pragma once
 #include <string>
@@ -22,10 +21,10 @@ class NhoodModel;
 /// Does not write a save or advance the simulation.
 void RenderPictures(LotSession& session, const std::string& source, VMTS1LotSaver& saver);
 
-/// Writes <UserData>/Houses/HouseNN.iff (never the install or a template) and updates the neighbourhood in memory.
+/// Writes the private lot. With a model, also persists the neighbourhood, in the same transaction for an occupied home.
 /// Returns false with `error` set; `log` gets the saver's notes.
 bool SaveLot(LotSession& session, std::string& error, std::string& log, bool departing = false,
-             NhoodModel* purchase = nullptr);
+             NhoodModel* model = nullptr);
 bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> details,
                               std::string& error, std::string& log);
 bool PersistTutorialCompletion(const LotSession& session, std::string& error);
@@ -39,5 +38,10 @@ bool BulldozeLot(int houseNumber, std::string& error, std::string& log);
 bool PrepareBulldozedLot(int houseNumber, std::vector<uint8_t>& bytes, std::string& error, std::string& log);
 /// Prepare the property left after an eviction without writing it or changing the neighborhood.
 bool PrepareVacatedLot(int houseNumber, std::vector<uint8_t>& bytes, std::string& error, std::string& log);
+/// Prepare a native lot after retiring visitors, without updating the live neighbourhood.
+bool PrepareLotAfterGuestRemoval(const std::string& path, int houseNumber, int16_t visitFamily,
+    const std::vector<uint8_t>& before,
+    const std::vector<uint8_t>& neighbourhood, const std::vector<uint32_t>& guids,
+    std::vector<uint8_t>& after, std::string& error);
 
 }}

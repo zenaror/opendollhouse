@@ -535,6 +535,16 @@ bool VMTS1LotSaver::SaveHouse(const std::string& sourcePath, const std::string& 
 }
 
 bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_t>& out) {
+    return BuildHouse(sourcePath, nullptr, out);
+}
+
+bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<uint8_t>& before,
+        std::vector<uint8_t>& out) {
+    return BuildHouse(sourcePath, &before, out);
+}
+
+bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, const std::vector<uint8_t>* before,
+        std::vector<uint8_t>& out) {
     Error.clear();
     if (VM && !VM->CanCaptureTS1RemovalState()) {
         Error = "Cannot save until the current object-removal dispatch has finished";
@@ -549,7 +559,8 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
     auto progress = [&](size_t units) { pDone += units; FSO::Files::LoadProgress::Progress("save: house file", std::min(pDone, pTotal), pTotal); };
     IffRawFile file;
     std::string err;
-    if (!file.Load(sourcePath, &err)) { Error = err; return false; }
+    const bool loaded = before ? file.Parse(*before, &err) : file.Load(sourcePath, &err);
+    if (!loaded) { Error = err; return false; }
     // Normalize only in this private output copy before ObjM is rewritten;
     // a legacy candidate must still match the previously validated trio.
     try { FSO::SimAntics::Utils::SyncTS1Budget(*VM,file); }
@@ -1369,8 +1380,6 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
                 if (flipRoad) { if (p == 10) p = 11; else if (p == 11) p = 10; }
                 uint8_t flag = i < flags.size() ? flags[i] : 0;
                 if ((p != 0 && (flag & 0x20) == 0) || p > 30) { auto it = floorDict.find((uint8_t)p); if (it != floorDict.end()) p = it->second; }
-                if (lvl == 0 && i < pools.size() && pools[i] < 16) p = 65535;
-                if (lvl == 0 && i < water.size() && water[i] != 0xFF && water[i] != 0) p = 65534;
             }
             std::vector<WallTile> w0(wraw.size() / wstride);
             for (size_t i = 0; i < w0.size(); i++) {
@@ -1407,24 +1416,31 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
                 size_t ai = (size_t)y * arch->Width + x, fi = (size_t)y * W + x;
                 if (ai >= curF.size() || fi >= f0.size()) continue;
                 // floors
-                uint16_t now = curF[ai].Pattern, was = f0[fi].Pattern;
+                const uint16_t now = curF[ai].Pattern, savedFloor = f0[fi].Pattern;
+                uint16_t was = savedFloor;
+                if (lvl == 0 && fi < pools.size() && pools[fi] < 16) was = UINT16_MAX;
+                if (lvl == 0 && fi < water.size() && water[fi] != 0xFF && water[fi] != 0) was = 65534;
+                if (lvl == 0 && ai < arch->TS1PoolRim.size() && fi < pools.size() &&
+                    (arch->TS1PoolRim[ai] != 0) != (pools[fi] == 16))
+                    poolsDirty = true;
                 if (now != was) {
                     if (lvl == 0 && (now >= 65534 || was >= 65534)) {
                         // pool / water tiles (ARRY 9/10): 0xFF = none
                         if (now == 65535 || was == 65535) poolsDirty = true;
                         if (now == 65534 || was == 65534) waterDirty = true;
                     }
-                    if (now < 65534) {
-                        uint16_t p = now;
-                        int lid = localId(p, true, usedF);
-                        if (lid >= 0) {
-                            uint16_t b = (uint16_t)lid;
-                            if (flipRoad) { if (b == 10) b = 11; else if (b == 11) b = 10; }
-                            if (adv) { fraw[fi * 2] = (uint8_t)b; fraw[fi * 2 + 1] = (uint8_t)(b >> 8); }
-                            else fraw[fi] = (uint8_t)b;
-                            fChanged = true;
-                            LastStats.FloorTiles++;
-                        }
+                }
+                const auto underlying = now == UINT16_MAX && lvl == 0 && ai < arch->TS1PoolUnderlay.size()
+                    ? arch->TS1PoolUnderlay[ai] : now;
+                if (underlying < 65534 && underlying != savedFloor) {
+                    int lid = localId(underlying, true, usedF);
+                    if (lid >= 0) {
+                        uint16_t b = (uint16_t)lid;
+                        if (flipRoad) { if (b == 10) b = 11; else if (b == 11) b = 10; }
+                        if (adv) { fraw[fi * 2] = (uint8_t)b; fraw[fi * 2 + 1] = (uint8_t)(b >> 8); }
+                        else fraw[fi] = (uint8_t)b;
+                        fChanged = true;
+                        LastStats.FloorTiles++;
                     }
                 }
                 // walls
@@ -1456,16 +1472,16 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
             if (fChanged) file.Set("Arry", fid, WriteARRYChunk(fa.Width, fa.Height, fstride, TransposeARRY(fraw, fa.Width, fstride)));
             if (wChanged) file.Set("Arry", wid, WriteARRYChunk(wa.Width, wa.Height, wstride, TransposeARRY(wraw, wa.Width, wstride)));
             if (lvl == 0 && (poolsDirty || waterDirty)) {
-                // TS1(sims): ARRY 9 (pools) / 10 (water) hold per tile the mask of the 4 neighbours of the same
-                // kind (0xFF = none; bits in loader order: 1 = (x, y-1), 2 = (x-1, y), 4 = (x, y+1), 8 = (x+1, y)),
-                // verified on every shipped pool/pond; regenerated when the pool changed
+                // ARRY9/10 water cells have four cardinal-neighbor bits.
+                // ARRY9 also uses 16 for an admitted dry rim and 255 for none.
                 auto regen = [&](std::vector<uint8_t>& grid, uint16_t pat) {
                     for (int y = 0; y < size && y < W; y++) for (int x = 0; x < size && x < W; x++) {
                         size_t fi = (size_t)y * W + x;
                         if (fi >= grid.size()) continue;
                         auto is = [&](int xx, int yy) { return xx >= 0 && yy >= 0 && xx < size && yy < size && curF[(size_t)yy * arch->Width + xx].Pattern == pat; };
-                        if (!is(x, y)) { grid[fi] = 0xFF; continue; }
-                        grid[fi] = (uint8_t)((is(x, y - 1) ? 1 : 0) | (is(x - 1, y) ? 2 : 0) | (is(x, y + 1) ? 4 : 0) | (is(x + 1, y) ? 8 : 0));
+                        if (pat == UINT16_MAX) grid[fi] = arch->TS1PoolLayerValue(x, y);
+                        else if (!is(x, y)) grid[fi] = 0xFF;
+                        else grid[fi] = (uint8_t)((is(x, y - 1) ? 1 : 0) | (is(x - 1, y) ? 2 : 0) | (is(x, y + 1) ? 4 : 0) | (is(x + 1, y) ? 8 : 0));
                     }
                 };
                 if (poolsDirty) regen(pools, 65535);

@@ -72,6 +72,7 @@ bool HITTVOn::Tick()
 
     if (Instance == 0 || mixer == nullptr || !mixer->IsPlaying(Instance))
     {
+        if (SlowMusicFade) { Kill(); return false; }
         if (FadeOut > 0) return true; // fading out: don't start the next song
         if (FinishAtSongEnd) { Kill(); return false; }
         if (PlayNext()) return true;
@@ -129,6 +130,12 @@ void HITTVOn::Fade(int ticks)
 {
     if (ticks > 0) { FadeLength = ticks; FadeOut = ticks; }
     else if (FadeOut == -1) FadeOut = 60 * 3;
+}
+
+void HITTVOn::FadeMusicSlow()
+{
+    SlowMusicFade = true;
+    if (VM != nullptr && VM->Mixer != nullptr) VM->Mixer->FadeHitMusicSlow(Instance);
 }
 
 void HITTVOn::LoadStation(const std::string& path)

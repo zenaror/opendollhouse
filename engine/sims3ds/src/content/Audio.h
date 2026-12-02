@@ -16,6 +16,7 @@
 //   * music: MP3 folders Music/Modes/<mode>/ and Music/Stations/<station>/ (+ Modes/Load/loadloop.wav).
 // Nothing is decoded up front: samples are decoded on first use into a byte-budgeted cache.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <list>
@@ -29,6 +30,8 @@
 #include "files/HIT/Patch.h"
 #include "files/HIT/Track.h"
 #include "hit/HITResourceGroup.h"
+
+namespace FSO { namespace Files { namespace HIT { class FSC; } } }
 
 namespace FSO { namespace Content {
 
@@ -91,6 +94,10 @@ public:
     simaudio::SoundBufferPtr GetSampleByName(const std::string& fileName, FSO::HIT::HITResourceGroup* prefer = nullptr);
     /// Raw bytes of a sample by name (null result = not found).
     bool ReadSample(const std::string& fileName, std::vector<uint8_t>& data, FSO::HIT::HITResourceGroup* prefer = nullptr);
+    /// DVD ambience modes: 0 Backyard, 1 Beach, 2 Park. Parse only when first requested.
+    std::shared_ptr<const FSO::Files::HIT::FSC> GetAmbienceScore(uint32_t mode);
+    /// Resolve a cell's sample in the score's own FAR and directory, using the regular decode cache.
+    simaudio::SoundBufferPtr GetAmbienceSample(uint32_t mode, const std::string& filename);
 
     // ---- stations / music ----
     struct StationInfo
@@ -134,6 +141,12 @@ private:
     struct SampleLoc { int Far; uint32_t Offset, Size; };
     std::vector<FarArchive> _Fars;
     std::unordered_map<uint32_t, std::vector<SampleLoc>> _SampleIndex; // FNV-1a of the lower-case file name
+    struct AmbienceBank {
+        std::unordered_map<std::string, SampleLoc> Members;
+        std::shared_ptr<const FSO::Files::HIT::FSC> Score;
+        bool ScoreRead = false;
+    };
+    std::array<AmbienceBank, 3> _Ambience;
     std::map<std::string, TVStation> _TV;
     std::map<uint32_t, StationInfo> _StationPaths;
     std::map<int, std::string> _MusicModes;

@@ -53,50 +53,85 @@ void apply_neighborhood_layers(odh::BitmapImage& base,
     }
 }
 
-// Simitone's UINeighborhoodHouseButton uses the house's own roofed/open
-// artwork and signed THMB offsets, including the extra offset on hover.
+// The expanded DVD map uses the independently rendered half-size pair.
+// Keep the full-size pair and its own offsets together for older saves.
 std::optional<NeighborhoodHouseArt> load_house_art(const std::filesystem::path& file,
         const odh::LotLocation& location,unsigned scale,std::size_t& remaining_pixels){
-    std::size_t pixels_left=remaining_pixels;
-    std::optional<odh::BitmapImage> closed,open;
-    std::optional<std::array<int,5>> offsets;
+    struct PictureFamily {
+        std::optional<odh::View> closed, open, metadata;
+        bool duplicate = false;
+    } full, half;
+    std::optional<NeighborhoodHouseArt> art;
     with_iff_file(file.string(),[&](const odh::View& view){
         odh::iff_chunks(view,[&](const odh::Chunk& chunk){
-            if(chunk.type=="THMB"&&chunk.id==512){
-                if(offsets||chunk.payload.size()!=20)throw odh::FormatError("ambiguous or malformed house thumbnail offsets");
-                offsets.emplace();
-                for(unsigned n=0;n<5;++n){
-                    const auto value=chunk.payload.le32(n*4);
-                    const auto signed_value=value<=INT32_MAX?static_cast<std::int64_t>(value):static_cast<std::int64_t>(value)-4294967296LL;
-                    if(signed_value<-32768||signed_value>32767)throw odh::FormatError("house thumbnail offset out of bounds");
-                    (*offsets)[n]=static_cast<int>(signed_value);
+            auto& family = chunk.id < 1024 ? full : half;
+            const unsigned base = chunk.id < 1024 ? 512 : 1024;
+            std::optional<odh::View>* slot = nullptr;
+            if (chunk.type == "THMB" && chunk.id == base) slot = &family.metadata;
+            if (chunk.type == "BMP_") {
+                if (chunk.id == base) slot = &family.open;
+                if (chunk.id == base + 1) slot = &family.closed;
+            }
+            if (!slot) return;
+            if (*slot) family.duplicate = true;
+            else *slot = chunk.payload;
+        });
+        auto prepare = [&](const PictureFamily& family, int divisor, bool requireOpen)
+                -> std::optional<NeighborhoodHouseArt> {
+            if (family.duplicate) throw odh::FormatError("duplicate house thumbnail resource");
+            if (!family.closed || !family.metadata || (requireOpen && !family.open)) return std::nullopt;
+            if (family.metadata->size() != 20)
+                throw odh::FormatError("malformed house thumbnail offsets");
+            std::array<int,5> offsets;
+            for (unsigned n = 0; n < offsets.size(); ++n) {
+                const auto value = family.metadata->le32(n * 4);
+                const auto signedValue = value <= INT32_MAX ? int64_t(value) : int64_t(value) - 4294967296LL;
+                if (signedValue < -32768 || signedValue > 32767)
+                    throw odh::FormatError("house thumbnail offset out of bounds");
+                offsets[n] = static_cast<int>(signedValue);
+            }
+            std::size_t pixelsLeft = remaining_pixels;
+            auto decode = [&](const odh::View& input) {
+                odh::BitmapLimits limits;
+                limits.pixels = static_cast<uint32_t>(std::min<std::size_t>(pixelsLeft, limits.pixels));
+                auto image = odh::read_bmp(input, limits, odh::BmpExtentPolicy::iff_container);
+                pixelsLeft -= image.pixels.size();
+                // Installed house thumbnails also use 248,0,248 for transparency.
+                for (auto& pixel : image.pixels)
+                    if (pixel[0]>=248 && pixel[2]>=248 && pixel[1]<=4) pixel={255,0,255,255};
+                return image;
+            };
+            auto closed = decode(*family.closed);
+            const int width = static_cast<int>(closed.width) / divisor;
+            const int height = static_cast<int>(closed.height) / divisor;
+            if (width < 1 || height < 2) return std::nullopt;
+            const auto origins = odh::lot_picture_origins(location.x, location.y, offsets, divisor);
+            const odh::UiBitmapRect closedBox{origins.roofed[0],origins.roofed[1],width,height};
+            auto openBox = closedBox;
+            openBox.x = origins.base[0];
+            openBox.y = origins.base[1];
+            std::optional<odh::BitmapImage> open;
+            if (family.open) {
+                open = decode(*family.open);
+                openBox.width = static_cast<int>(open->width) / divisor;
+                openBox.height = static_cast<int>(open->height) / divisor;
+                if (openBox.width < 1 || openBox.height < 1) {
+                    if (requireOpen) return std::nullopt;
+                    pixelsLeft += open->pixels.size();
+                    open.reset();
                 }
             }
-            if(chunk.type!="BMP_"||(chunk.id!=512&&chunk.id!=513))return;
-            auto& image=chunk.id==513?closed:open;
-            if(image)throw odh::FormatError("duplicate house thumbnail bitmap");
-            odh::BitmapLimits limits;
-            limits.pixels=static_cast<std::uint32_t>(std::min<std::size_t>(pixels_left,limits.pixels));
-            image=odh::read_bmp(chunk.payload,limits,odh::BmpExtentPolicy::iff_container);
-            pixels_left-=image->pixels.size();
-            // FreeSO ImageLoader's original TS1 transparency range includes
-            // 248,0,248 in the installed house thumbnails.
-            for(auto& pixel:image->pixels)if(pixel[0]>=248&&pixel[2]>=248&&pixel[1]<=4)pixel={255,0,255,255};
-        });
+            remaining_pixels = pixelsLeft;
+            return prepare_house_presentation(location.house, location, closedBox, openBox,
+                std::move(closed), std::move(open));
+        };
+        if (scale > 1) {
+            try { art = prepare(half, 1, true); }
+            catch (const odh::FormatError&) { /* Try the full-size family from this same save. */ }
+        }
+        if (!art) art = prepare(full, static_cast<int>(scale), false);
     });
-    if(!closed||!offsets)return std::nullopt;
-    const int divisor=static_cast<int>(scale),width=static_cast<int>(closed->width)/divisor,height=static_cast<int>(closed->height)/divisor;
-    if(width<1||height<2)return std::nullopt;
-    const auto& o=*offsets;
-    const auto origins=odh::lot_picture_origins(location.x,location.y,o,divisor);
-    odh::UiBitmapRect box{origins.roofed[0],origins.roofed[1],width,height};
-    auto open_box=box;open_box.x=origins.base[0];open_box.y=origins.base[1];
-    if(open){
-        open_box.width=static_cast<int>(open->width)/divisor;open_box.height=static_cast<int>(open->height)/divisor;
-        if(open_box.width<1||open_box.height<1){pixels_left+=open->pixels.size();open.reset();}
-    }
-    remaining_pixels=pixels_left;
-    return prepare_house_presentation(location.house,location,box,open_box,std::move(*closed),std::move(open));
+    return art;
 }
 }
 PreparedNeighborhoodMap prepare_neighborhood_map_resources(

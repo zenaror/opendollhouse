@@ -111,6 +111,7 @@ void UIFloorPainter::Update(LotControlState& state, bool scrolled) {
                 if (arch->GetFloor((int16_t)x, (int16_t)y, 1).Pattern != Pattern) continue;
                 VMArchitectureCommand d = cmd;
                 d.x = x; d.y = y; d.x2 = 0; d.y2 = 0; d.level = 1;
+                if (Pattern == UINT16_MAX) d.Type = VMArchitectureCommandType::POOL_DELETE;
                 dots.push_back(d);
             }
             bool same = dots.size() == Commands.size();

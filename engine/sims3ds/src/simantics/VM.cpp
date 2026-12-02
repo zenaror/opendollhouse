@@ -16,10 +16,12 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMSubRoutineOperand.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/engine/translator/VMTranslator.h"
 #include "simantics/model/TSOPlatform/VMTSOLotState.h"
+#include "simantics/primitives/VMSleep.h"
 #include "content/ContentManager.h"
 #include <algorithm>
 #include <stdexcept>
@@ -216,6 +218,43 @@ static void TS1DailyObjects(VM& vm) {
     }
 }
 
+static bool HasTS1LegacyMainSleep(const VMEntity& entity) {
+    using namespace Engine;
+    using FSO::Files::Formats::IFF::Chunks::OBJDType;
+    if (entity.TS1SchedulerDelay() != -1 || !entity.Thread || !entity.Object ||
+        !entity.Object->OBJ || entity.Object->OBJ->ObjectType == OBJDType::Person ||
+        entity.Thread->Stack.size() != 2) return false;
+
+    for (const auto& frame : entity.Thread->Stack) {
+        if (!frame || !frame->Routine || frame->IsRoutingFrame() || frame->ActionTree ||
+            frame->SpecialResult != VMSpecialResult::Normal || frame->Caller != &entity ||
+            frame->Callee != &entity || frame->CodeOwner != entity.Object) return false;
+    }
+    const auto& main = *entity.Thread->Stack.front();
+    const auto& wait = *entity.Thread->Stack.back();
+    if (entity.EntryPoints.size() <= 1 || entity.EntryPoints[1].ActionFunction != main.Routine->ID ||
+        main.InstructionPointer >= main.Routine->Instructions.size() ||
+        wait.InstructionPointer != 0 || wait.Routine->Instructions.size() != 1) return false;
+
+    const auto& call = main.Routine->Instructions[main.InstructionPointer];
+    const auto& sleep = wait.Routine->Instructions.front();
+    constexpr uint8_t returnTrue = 254;
+    if (call.Opcode < 256 || call.Opcode != wait.Routine->ID ||
+        call.TruePointer != main.InstructionPointer || sleep.Opcode != 0 ||
+        sleep.TruePointer != returnTrue) return false;
+
+    const auto* arguments = dynamic_cast<const Primitives::VMSubRoutineOperand*>(call.Operand.get());
+    const auto* operand = dynamic_cast<const Primitives::VMSleepOperand*>(sleep.Operand.get());
+    if (!arguments || !operand || operand->StackVarToDec < 0 ||
+        size_t(operand->StackVarToDec) >= arguments->Arguments.size() ||
+        size_t(operand->StackVarToDec) >= wait.Args.size()) return false;
+
+    const auto initial = arguments->Arguments[operand->StackVarToDec];
+    // Below -1000 the old native primitive counted the word as unsigned.
+    // A strictly lower negative value proves this call already decremented it.
+    return initial < -1000 && wait.Args[operand->StackVarToDec] < initial;
+}
+
 void VM::InternalTick() {
     if (TS1 && TS1DrainingRemovals)
         throw std::runtime_error("Object removal did not finish; reload the last saved lot");
@@ -257,6 +296,12 @@ void VM::InternalTick() {
 
     Context->Architecture()->Tick();
 
+    std::vector<VMTS1RemovalRequest> legacyWaits;
+    if (TS1) {
+        for (const auto& request : TS1PendingRemovals) {
+            if (request.PreserveLegacyWait) legacyWaits.push_back(request);
+        }
+    }
     {
         // Match the scheduler boundary, not the whole VM update: architecture
         // work and frontend queries outside this region clone check registers.
@@ -274,6 +319,11 @@ void VM::InternalTick() {
             // The DVD gates the whole virtual Tick, including person motive
             // work. Direct checks/Init/callbacks do not enter this dispatch.
             if (TS1 && (obj->Dead || !obj->TS1AdmitSchedulerTick(restricted))) continue;
+            if (std::any_of(legacyWaits.begin(), legacyWaits.end(),
+                [obj](const auto& request) {
+                    return request.ID == obj->ObjectID && request.Identity == obj &&
+                        HasTS1LegacyMainSleep(*obj);
+                })) continue;
             obj->Tick(); //run object specific tick behaviors, like lockout count decrement
         }
     }
@@ -411,6 +461,10 @@ bool VM::EstablishTS1ObjectManagerOrderFromClassic(
     TS1ObjectManagerOrder.swap(prepared);
     TS1ObjectManagerOrderKnown = true;
     ValidateTS1ObjectManagerOrder();
+    // A replaced visitor leaves under the Template Person GUID. Its original
+    // saved instance must also be recognized on the next write of this lot.
+    for (const auto& guest : objects.ClassicGuestReplacements)
+        TS1RemovedObjectIdentities.push_back({int16_t(guest.first), guest.second.SavedGUID});
     return true;
 }
 
@@ -487,6 +541,18 @@ std::deque<VMTS1RemovalRequest> VM::PrepareTS1PendingRemovalRestore(const std::v
 
 void VM::CommitTS1PendingRemovalRestore(std::deque<VMTS1RemovalRequest>& prepared) noexcept {
     TS1PendingRemovals.swap(prepared);
+}
+
+void VM::PreserveTS1LegacyWaitsAfterNativeLoad() {
+    // The next ordinary sweep can retire these objects while they are still
+    // waiting. Keep the authored Sleep signed and the paused save bytes intact.
+    // A new load re-derives this flag after the FIFO has been restored or
+    // rebuilt by the Load callbacks.
+    for (auto& request : TS1PendingRemovals) {
+        const auto* entity = GetObjectById(request.ID);
+        request.PreserveLegacyWait = entity && entity == request.Identity &&
+            !entity->Dead && HasTS1LegacyMainSleep(*entity);
+    }
 }
 
 void VM::DrainTS1Removals() {

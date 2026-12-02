@@ -18,6 +18,7 @@
 #include "simantics/model/VMSetToNextCache.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
+#include "simantics/VMArchitecture.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "content/ContentManager.h"
@@ -29,6 +30,37 @@ namespace FSO { namespace SimAntics { namespace Primitives {
 using namespace FSO::SimAntics::Engine;
 using FSO::SimAntics::Engine::Utils::VMMemory;
 using FSO::LotView::Model::LotTilePos;
+
+namespace {
+VMEntity* NextOriginalTileObject(VMContext& context, VMEntity* cursor) {
+    if (!cursor || !context.TS1ResolvePhysicalPlacement(cursor, true).Valid)
+        return nullptr;
+    const auto position = cursor->Position();
+    if (context.IsOutOfBounds(position)) return nullptr;
+    const auto tile = size_t(position.TileY()) * context.Architecture()->Width + position.TileX();
+    const auto story = size_t(position.Level - 1);
+    if (story >= context.SpatialTileHeads.size() || tile >= context.SpatialTileHeads[story].size())
+        return nullptr;
+    auto* head = context.VM->GetObjectById(context.SpatialTileHeads[story][tile]);
+    if (!head) return nullptr;
+
+    // DVD 0044ed90 uses the tile's source-slot iterator. It visits a
+    // support's children as well as the tile chain, in ascending slot
+    // preorder, and wraps only after reaching the end of that graph.
+    std::vector<VMEntity*> pending{head};
+    bool found = false;
+    size_t remaining = context.VM->Entities.size();
+    while (!pending.empty() && remaining--) {
+        auto* object = pending.back();
+        pending.pop_back();
+        if (found) return object;
+        found = object == cursor;
+        for (size_t index = context.TS1SourceVectorExtent(object); index > 0; --index)
+            if (auto* child = context.TS1SourceSlot(object, int(index - 1))) pending.push_back(child);
+    }
+    return pending.empty() && found ? head : nullptr;
+}
+}
 
 //position steps for object adjacent to object in local
 const std::array<st::Point, 4> VMSetToNext::AdjStep =
@@ -45,7 +77,14 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
     auto targetValue = VMMemory::GetVariable(context, operand->TargetOwner, (int16_t)operand->TargetData);
     std::vector<VMEntity*>* entities = &context->VM()->Entities;
 
-    VMEntity* Pointer = context->VM()->GetObjectById(targetValue);
+    auto& vm = *context->VM();
+    VMEntity* Pointer = vm.GetObjectById(targetValue);
+    if (vm.TS1 && operand->SearchType() == VMSetToNextSearchType::ObjectOnSameTile) {
+        const auto* next = NextOriginalTileObject(*vm.Context, Pointer);
+        if (!next) return VMPrimitiveExitCode::GOTO_FALSE;
+        VMMemory::SetVariable(context, operand->TargetOwner, int16_t(operand->TargetData), next->ObjectID);
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    }
 
     // FIX(sims): a search that starts over (target 0) after the thread already ran 20,000 primitives this tick is a tree
     // waiting for something to appear, e.g. the Old Town sax player / organ grinder 'Wander' looking for a non-NPC
@@ -55,7 +94,6 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
     if (targetValue == 0 && !context->Thread->IsCheck && context->Thread->TicksThisFrame > VMThread::MAX_CHECK_LOOP_COUNT)
         return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
 
-    auto& vm = *context->VM();
     // Stock Tutorial 4101 uses the result only as a presence check, returning
     // immediately on its true edge. The holder's visual cursor has no VM ID.
     // Expose its real lifetime here without publishing it into object searches
@@ -205,9 +243,6 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
         switch (operand->SearchType())
         {
             case VMSetToNextSearchType::ObjectOnSameTile:
-                // TS1(sims): FreeSO "if (Pointer == null) return GOTO_FALSE; // verified in ts1" (FreeSims threw; e.g.
-                // Makin' Magic spookShowStage 'main' looks for objects on the tile of an actor id it remembered).
-                if (Pointer == nullptr && context->VM()->TS1) return VMPrimitiveExitCode::GOTO_FALSE;
                 if (Pointer == nullptr) throw VMSimanticsException("Set To Next: object on same tile of null object", context); // C# NullReferenceException
                 entities = context->VM()->Context->SetToNextCache->GetObjectsAt(Pointer->Position()); break;
             case VMSetToNextSearchType::Person:

@@ -81,8 +81,8 @@ VMPlacementResult VMMultitileGroup::ChangePosition(const LotTilePos& pos, Direct
     return ChangePositionInternal(pos, direction, context, false);
 }
 
-VMPlacementResult VMMultitileGroup::ChangePositionForUser(const LotTilePos& pos, Direction direction, VMContext* context, const std::function<void()>& settle) {
-    return ChangePositionInternal(pos, direction, context, false, &settle);
+VMPlacementResult VMMultitileGroup::ChangePositionForUser(const LotTilePos& pos, Direction direction, VMContext* context, const std::function<void()>& settle, bool keepSupport) {
+    return ChangePositionInternal(pos, direction, context, false, &settle, keepSupport);
 }
 
 bool VMMultitileGroup::CanTranslate() const {
@@ -107,7 +107,7 @@ VMPlacementResult VMMultitileGroup::Translate(const LotTilePos& delta, VMContext
     return ChangePositionInternal(base->Position() + delta, base->Direction(), context, true);
 }
 
-VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos, Direction direction, VMContext* context, bool translate, const std::function<void()>* settle) {
+VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos, Direction direction, VMContext* context, bool translate, const std::function<void()>* settle, bool keepSupport) {
     if (context->Architecture() == nullptr)
         return VMPlacementResult(VMPlacementError::Success);
     if (pos.Level > context->Architecture()->Stories) return VMPlacementResult(VMPlacementError::NotAllowedOnFloor);
@@ -154,6 +154,10 @@ VMPlacementResult VMMultitileGroup::ChangePositionInternal(const LotTilePos& pos
             for (size_t i = 0; i < Objects.size(); i++) {
                 auto sub = Objects[i];
                 places[i] = sub->PositionValid(targetPositions[i], targetDirections[i], context);
+                // An in-place turn must leave every existing support and slot intact.
+                if (keepSupport && places[i].Status == VMPlacementError::Success &&
+                    (places[i].Object != OldContainers[i] || (OldContainers[i] && OldSlotNum[i] != 0)))
+                    places[i] = VMPlacementResult(VMPlacementError::CantFindSlot);
                 if (places[i].Status != VMPlacementError::Success) {
                     //432a70 validates before committing any placement links.
                     //A rejected source move must retain its old source0 order.

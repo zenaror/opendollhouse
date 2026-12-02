@@ -255,6 +255,7 @@ void OBJM::Read(IffFile* iff, st::Reader& stream)
     IDToOBJT.clear();
     ObjectData.clear();
     RecordOrder.clear();
+    ClassicGuestReplacements.clear();
     SourceSignature = FSO::Files::Hash::CalculateHash(stream.raw(stream.size()), static_cast<int32_t>(stream.size()));
     stream.seek(0);
     st::Reader& io = stream;
@@ -320,6 +321,16 @@ void OBJM::Read(IffFile* iff, st::Reader& stream)
             DecodeError = e.what();
         }
     }
+}
+
+int16_t OBJM::SkipClassicGuests(int16_t id) const {
+    for (size_t remaining = ClassicGuestReplacements.size(); remaining > 0; --remaining) {
+        const auto guest = ClassicGuestReplacements.find(id);
+        if (guest == ClassicGuestReplacements.end()) return id;
+        id = guest->second.NextOnTile;
+    }
+    if (ClassicGuestReplacements.count(id)) throw std::runtime_error("ObjM: cyclic former guest tile chain");
+    return id;
 }
 
 bool OBJM::Prepare(const std::function<OBJMResource(uint16_t typeID)>& typeIdToResource)

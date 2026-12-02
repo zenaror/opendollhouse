@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <utility>
 #include "audio/WavFile.h"
+#include "files/HIT/FSC.h"
 #include "files/HIT/HITText.h"
 #include "files/UTK/UTKFile2.h"
 #include "files/XA/XAFile.h"
@@ -82,6 +84,23 @@ bool EndsWithI(const std::string& s, const std::string& suf) {
     if (s.size() < suf.size()) return false;
     return Text::ToLower(s.substr(s.size() - suf.size())) == suf;
 }
+
+std::string MemberPath(std::string name) {
+    std::replace(name.begin(), name.end(), '\\', '/');
+    return Text::ToLower(std::move(name));
+}
+
+struct AmbienceResource {
+    const char* Far;
+    const char* Directory;
+    const char* Score;
+};
+
+constexpr AmbienceResource kAmbienceResources[] = {
+    { "SoundData/SoundData.far", "outdoors/", "sim_amb.fsc" },
+    { "ExpansionShared/Sound/Sound.far", "beach/", "beach.fsc" },
+    { "ExpansionShared/Sound/Sound.far", "park/", "hotdatepark_amb.fsc" },
+};
 
 /// finds "name" in dir ignoring case (host file systems are case sensitive; the game's names are not)
 std::string FindI(const std::string& dir, const std::string& name) {
@@ -235,10 +254,11 @@ void Audio::IndexFar(const std::string& path, std::vector<int>* localList) {
     uint8_t hdr[16];
     if (std::fread(hdr, 1, 16, f) != 16 || std::memcmp(hdr, "FAR!byAZ", 8) != 0 || RdU32(hdr + 8) != 1) { std::fclose(f); return; }
     uint32_t manifest = RdU32(hdr + 12);
-    std::fseek(f, 0, SEEK_END);
+    if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return; }
     long fileSize = std::ftell(f);
-    std::fseek(f, (long)manifest, SEEK_SET);
-    std::vector<uint8_t> man((size_t)(fileSize - (long)manifest));
+    if (manifest < sizeof(hdr) || fileSize < 0 || uint64_t(manifest) > uint64_t(fileSize) ||
+        std::fseek(f, long(manifest), SEEK_SET) != 0) { std::fclose(f); return; }
+    std::vector<uint8_t> man(size_t(fileSize - long(manifest)));
     man.resize(std::fread(man.data(), 1, man.size(), f));
     std::fclose(f);
     if (man.size() < 4) return;
@@ -248,23 +268,42 @@ void Audio::IndexFar(const std::string& path, std::vector<int>* localList) {
     _Fars.push_back({ path, slash == std::string::npos ? "." : path.substr(0, slash) });
     if (localList) localList->push_back(farIdx);
 
+    const auto normalizedPath = MemberPath(path);
+    std::vector<uint32_t> ambienceModes;
+    for (uint32_t mode = 0; mode < _Ambience.size(); ++mode) {
+        if (normalizedPath == MemberPath(BasePath + "/" + kAmbienceResources[mode].Far))
+            ambienceModes.push_back(mode);
+    }
+
     std::map<std::string, std::map<std::string, std::vector<std::string>>> episodes; // station -> episode -> clips
     std::vector<std::string> commercials;
     uint32_t n = RdU32(man.data());
     size_t p = 4;
     for (uint32_t i = 0; i < n && p + 16 <= man.size(); i++) {
         uint32_t size = RdU32(&man[p]);
+        uint32_t storedSize = RdU32(&man[p + 4]);
         uint32_t off = RdU32(&man[p + 8]);
         uint32_t nameLen = RdU32(&man[p + 12]); // FAR 1a (The Sims): 4-byte name length
         p += 16;
-        if (p + nameLen > man.size()) break;
-        std::string name((const char*)&man[p], nameLen);
+        if (nameLen > man.size() - p) break;
+        std::string name((const char*)man.data() + p, nameLen);
         p += nameLen;
-        if (!IsSoundName(name)) continue;
+        const bool sound = IsSoundName(name);
+        if (!sound && (ambienceModes.empty() || !EndsWithI(name, ".fsc"))) continue;
+        const auto lower = MemberPath(name);
+        for (auto mode : ambienceModes) {
+            const auto& resource = kAmbienceResources[mode];
+            if (!Text::StartsWith(lower, resource.Directory)) continue;
+            const auto member = lower.substr(std::strlen(resource.Directory));
+            if (member.find('/') != std::string::npos || (!sound && member != resource.Score)) continue;
+            if (size != storedSize || off < sizeof(hdr) || off > manifest ||
+                !size || size > manifest - off) continue;
+            auto [entry, inserted] = _Ambience[mode].Members.emplace(member, SampleLoc{ farIdx, off, size });
+            if (!inserted) entry->second.Far = -1; // Ambiguous exact member.
+        }
+        if (!sound) continue;
         _SampleIndex[AudioNameHash(name)].push_back({ farIdx, off, size });
         // TV stations: TVStations\<station>\<episode>\clip.xa, commercials TVStations\clip.xa
-        std::string lower = Text::ToLower(name);
-        std::replace(lower.begin(), lower.end(), '\\', '/');
         if (Text::StartsWith(lower, "tvstations/")) {
             auto parts = Text::Split(lower, '/');
             if (parts.size() == 2) commercials.push_back(parts[1]);
@@ -295,9 +334,9 @@ void Audio::BuildTables() {
         {6683, {"Music/Stations/Rave/", false, "Rave"}},
         {6684, {"Music/Stations/Disco/", false, "Disco"}},
         {6685, {"Music/Stations/Beach/", false, "Beach"}},
-        {22900, {"Music/Stations/UnlSpeak/", false, "Zydeco"}},     // Unleashed speakers (cheap) / stereo_zydeco
-        {22901, {"Music/Stations/UnlCheap/", false, "Saloon"}},     // speakers_unl_exp / stereo_unlspeakers
-        {22902, {"Music/Stations/UnlCheap/", false, "Saloon"}},     // stereo_unleashedui
+        {22900, {"Music/Stations/UnlCheap/", false, "Saloon"}},     // speakers_unl_cheap / stereo_zydeco
+        {22901, {"Music/Stations/UnlSpeak/", false, "Zydeco"}},     // speakers_unl_exp / stereo_unlspeakers
+        {22902, {"Music/Stations/UnlSpeak/", false, "Zydeco"}},     // stereo_unleashedui
         {65536, {"Music/Stations/EZ/", false, "Easy Listening"}},  // Hot Date station_ezcheap
         {65537, {"Music/Stations/EZExp/", false, "Lounge"}},       // station_ezexp
         {100100, {"Music/Stations/Superstar/", false, "Superstar"}},
@@ -328,7 +367,7 @@ void Audio::BuildTables() {
         {9, ""},                          // bkground_fade
         {10, "Music/Modes/dt_nhood/"},    // station_dtnhood / station_dtbuy (Downtown)
         {11, "Music/Modes/Vacation/"},    // station_vacation (Vacation Island)
-        {12, "Music/Stations/UnlCheap/"}, // station_unleashed (Old Town)
+        {12, "Music/Stations/UnlSpeak/"}, // station_unleashed (Old Town)
         {13, "Music/Modes/Superstar/"},   // station_superstar (Studio Town)
         {14, "Music/Stations/Superstar/"}, // music_superstar_transition: Studio map
         {15, "Music/Modes/MakinMagic/"},  // music_magictown (Magic Town)
@@ -447,6 +486,32 @@ bool Audio::ReadSample(const std::string& fileName, std::vector<uint8_t>& data, 
     if (loc == nullptr) return false;
     if (!ReadArchive(loc->Far, loc->Offset, loc->Size, data)) return false;
     return !data.empty();
+}
+
+std::shared_ptr<const FSC> Audio::GetAmbienceScore(uint32_t mode) {
+    if (mode >= _Ambience.size()) return nullptr;
+    auto& bank = _Ambience[mode];
+    if (bank.ScoreRead) return bank.Score;
+    bank.ScoreRead = true;
+    const auto member = bank.Members.find(kAmbienceResources[mode].Score);
+    if (member == bank.Members.end()) return nullptr;
+    const auto& location = member->second;
+    std::vector<uint8_t> bytes;
+    if (location.Size > 1024 * 1024 || !ReadArchive(location.Far, location.Offset, location.Size, bytes))
+        return nullptr;
+    try {
+        bank.Score = std::make_shared<FSC>(FSC::ParseGridV7(bytes));
+    } catch (const std::invalid_argument& e) {
+        std::printf("audio: cannot parse %s: %s\n", member->first.c_str(), e.what());
+    }
+    return bank.Score;
+}
+
+simaudio::SoundBufferPtr Audio::GetAmbienceSample(uint32_t mode, const std::string& filename) {
+    if (mode >= _Ambience.size() || !IsSoundName(filename)) return nullptr;
+    const auto& members = _Ambience[mode].Members;
+    const auto member = members.find(Text::ToLower(filename));
+    return member == members.end() ? nullptr : Decode(member->second, filename);
 }
 
 simaudio::SoundBufferPtr Audio::Decode(const SampleLoc& loc, const std::string& name) {

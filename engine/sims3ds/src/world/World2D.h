@@ -20,10 +20,12 @@
 //  * The C# sprite-list caches (StaticWallCache/...) are not kept: a redraw re-runs the component.
 #pragma once
 #include "common/TS1/TS1RoofLighting.h"
+#include "common/TS1/TS1ObjectShadowMask.h"
 #include <cstdint>
 #include <vector>
 #include <unordered_map>
 #include <array>
+#include <memory>
 #include "core/math.h"
 #include "world/Framebuffer.h"
 #include "common/TS1/TS1VisualLighting.h"
@@ -62,6 +64,10 @@ public:
         RenderSpatialGeneration = RenderIntensityGeneration = RenderMaskGeneration = 0;
         HaveSpatialSources = RenderSpatialEnabled = false;
         SpatialMasks.Reset();
+        ShadowMasks.reset();
+        ShadowZoom = 0;
+        ShadowRevision = 0;
+        RenderShadows = false;
         Invalidate();
     }
 
@@ -116,6 +122,12 @@ private:
     Utils::TS1LightMap SpatialMasks;
     uint64_t RenderSpatialGeneration = 0, RenderIntensityGeneration = 0, RenderMaskGeneration = 0;
     bool HaveSpatialSources = false, RenderSpatialEnabled = false;
+    std::unique_ptr<FSO::Common::TS1::ObjectShadowMaskCache> ShadowMasks;
+    int ShadowZoom = 0;
+    uint64_t ShadowRevision = 0;
+    bool RenderShadows = false;
+    bool PrepareObjectShadowMasks(int zoom);
+    void ApplyObjectShadows(const st::Rectangle& rect, WorldState& state);
     /// world-pixel bounds of every object painted into the static object layer (keys may be deleted components:
     /// never dereferenced, only looked up)
     std::unordered_map<const WorldComponent*, st::Rectangle> StaticBounds;

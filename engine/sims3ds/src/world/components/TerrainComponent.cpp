@@ -480,8 +480,8 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
             // Split floors and alternate environment selectors stay separate.
             const bool noFloor=Blueprint->Floors && !Blueprint->Floors->empty() &&
                 tile<(*Blueprint->Floors)[0].size() && (*Blueprint->Floors)[0][tile].Pattern==0;
-            const bool poolClear=tile<Blueprint->TerrainPoolBlocked.size() &&
-                Blueprint->TerrainPoolBlocked[tile]==0;
+            const auto* rim = Blueprint->TerrainPoolRim;
+            const bool poolClear = !rim || tile >= rim->size() || (*rim)[tile] == 0;
             const auto q=FSO::Common::TS1::TerrainCameraTileForWorld({{x,y}},Blueprint->Width,rotation);
             const size_t seed=size_t(q[1])*OriginalBladeSeedWidth+q[0];
             if(originalBlades && noFloor && poolClear && q[0]>=0 && q[1]>=0 &&

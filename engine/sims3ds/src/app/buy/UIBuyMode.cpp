@@ -84,7 +84,16 @@ static const PublicCatalogArt* GetPublicCatalogArt(CatalogType type) {
     }
 }
 
-UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {}
+UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {
+    L->Holder->OnPutDown = [this](const UIObjectSelection& placed) {
+        if (!L->Desktop || !L->S->IsPublicEditor() || L->CurrentMode != LotScreen::Mode::Buy ||
+            placed.IsBought() || Selection < 0 || size_t(Selection) >= Current.size() ||
+            Current[size_t(Selection)]->GUID != placed.GUID)
+            return;
+        // In the public editor another copy follows the pointer after each purchase.
+        if (Select(Selection)) DesktopQueryVisible = false;
+    };
+}
 
 void UIBuyMode::Activate() {
     auto content = FSO::Content::Content::Get();
@@ -561,7 +570,10 @@ bool UIBuyMode::Tap(const std::string& id) {
     if (id == "hold_rotl") { H.Rotate(-1); return true; }
     if (id == "hold_rotr") { H.Rotate(+1); return true; }
     if (id == "hold_place") {
-        if (!H.PutDown()) L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), L->CursorX, L->CursorY - 30, RGBA(170, 0, 0));
+        if (!H.PutDown()) {
+            if (!L->Desktop || !H.Holding)
+                L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), L->CursorX, L->CursorY - 30, RGBA(170, 0, 0));
+        }
         else { Selection = -1; if (L->Log) *L->Log += "placed\n"; }
         return true;
     }
@@ -575,6 +587,7 @@ bool UIBuyMode::Buttons(const AppInput& in) {
     if (L->Desktop) {
         if (in.MouseRightDown || (in.Down & BTN_B)) {
             _DesktopPickupPress.reset();
+            _DesktopPressStarted = false;
             DesktopQueryVisible=false;
             // A new catalog preview stays in hand during the Buy camera drag.
             // Escape still cancels it, as does changing catalog category.
@@ -632,8 +645,9 @@ void UIBuyMode::PointerUpdate() {
         } else {
             const auto release = [&] {
                 H.MouseUp(P.X, P.Y);
-                if (H.Holding) L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170,0,0));
-                else Selection = -1;
+                if (!H.Holding) Selection = -1;
+                else if (!L->Desktop)
+                    L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170,0,0));
             };
             if (_DesktopPickupPress) {
                 auto& press = *_DesktopPickupPress;
@@ -650,7 +664,7 @@ void UIBuyMode::PointerUpdate() {
                             L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170,0,0));
                         if (P.Up || !H.Holding) {
                             _DesktopPickupPress.reset();
-                            H.ClearSelected();
+                            if (P.Up) H.CommitPlacedDragRotation();
                             Selection = -1;
                         }
                         return;
@@ -703,10 +717,19 @@ void UIBuyMode::DrawTop(Canvas& top) {
         bool sell = H.Holding->IsBought();
         int price = sell ? H.SaleValue(L->S->VM()->GetObjectById(H.Holding->MoveTarget)) : H.Holding->Price;
         if (!L->Desktop || DesktopQueryVisible) DrawQueryPanel(L, top, e, price, sell);
-        if (H.Holding->CanPlace != VMPlacementError::Success && (!L->Desktop || L->P.Active)) {
-            std::string err = GameText::Get().PlacementError((int)H.Holding->CanPlace);
+        const auto error = H.Holding->CanPlace;
+        const bool unsupported = error == VMPlacementError::HeightNotAllowed;
+        const bool pressing = _DesktopPressStarted && L->P.Held && !L->P.Up;
+        const bool collision = error == VMPlacementError::CantIntersectOtherObjects;
+        // The desktop DVD shows the unsupported-height explanation only while pressed.
+        // A furniture collision keeps the red preview and footprint without scene text.
+        if (error != VMPlacementError::Success &&
+            (!L->Desktop || (L->P.Active && !collision && (!unsupported || pressing)))) {
+            std::string err = GameText::Get().PlacementError((int)error);
             int w = TextWidth(FontId::Bold, err) + 10;
-            int x = std::max(2, std::min(top.Width - w - 2, L->CursorX - w / 2)), y = std::max(2, L->CursorY - 40);
+            const bool besidePointer = L->Desktop && unsupported;
+            int x = std::max(2, std::min(top.Width - w - 2, L->CursorX + (besidePointer ? 12 : -w / 2)));
+            int y = std::max(2, std::min(top.Height - 17, L->CursorY + (besidePointer ? 12 : -40)));
             top.FillRoundRect(x, y, w, 17, 4, RGBA(255, 255, 210, 235));
             DrawText(top, FontId::Bold, x + 5, y + 2, err, RGBA(170, 0, 0));
         }

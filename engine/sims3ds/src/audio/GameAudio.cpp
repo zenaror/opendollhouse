@@ -6,6 +6,7 @@
 // sims audio — the game's sound facade.
 #include "audio/GameAudio.h"
 #include <cstdio>
+#include <algorithm>
 #include <vector> // ADDED(sims)
 #include "content/Audio.h"
 #include "hit/HITTVOn.h"
@@ -109,6 +110,23 @@ void GameAudio::Update(double dtMs) {
 void GameAudio::PlayUI(const std::string& evt) {
     if (!_Ready) return;
     HITVM::Get()->PlaySoundEvent(evt);
+}
+
+void GameAudio::SetAmbiencePosition(int outsidePercent, int hour) {
+    if (!_Ready) return;
+    static constexpr int hourColumn[24] = {
+        12,12,12,12,12,1,2,3,4,4,5,6,6,7,8,9,10,11,11,11,12,12,12,12
+    };
+    HITVM::Get()->SetAmbiencePosition(outsidePercent >= 30 ? outsidePercent * 10 : 0,
+                                    hourColumn[std::clamp(hour, 0, 23)] * 1000 / 13);
+}
+
+void GameAudio::SetAmbiencePlaying(bool playing) {
+    if (_Ready) HITVM::Get()->SetAmbiencePlaying(playing);
+}
+
+void GameAudio::SetAmbienceInhibited(bool inhibited) {
+    if (_Ready) HITVM::Get()->SetAmbienceInhibited(inhibited);
 }
 
 void GameAudio::SpeedChanged(int from, int to) {

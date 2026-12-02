@@ -51,7 +51,7 @@ public:
     static const int TOP_W = 400, TOP_H = 240, BOT_W = 320, BOT_H = 240;
     enum class Mode { Live = 0, Buy = 1, Build = 2, Options = 3 };
 
-    LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* bottom);
+    LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* bottom, bool desktop = false);
     ~LotScreen();
 
     /// Input for one frame (before the app runs the simulation at EffectiveSpeed()).
@@ -114,6 +114,7 @@ public:
     void QuietBudget() { _LastBudget = S->Budget(); }
     Mode CurrentMode = Mode::Live;
     Mode DefaultMode() const { return S->CanEnterLive() ? Mode::Live : Mode::Buy; }
+    bool DesktopBuyCollapsed = false;
     void SetMode(Mode m);
     /// TS1: time stands still in buy, build and options mode, and while a blocking dialog waits.
     int EffectiveSpeed() const;

@@ -7,6 +7,8 @@
 #include "files/formats/iff/chunks/SLOT.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/VMStackFrame.h"
+#include "simantics/primitives/VMSetToNext.h"
 #include "simantics/engine/VMPrimitiveRegistration.h"
 #include "simantics/utils/VMTS1HierarchyPersistence.h"
 #include "files/formats/iff/chunks/BHAV.h"
@@ -70,6 +72,30 @@ static void BoundaryTileRemoval(){
  Need(head==0&&f.Context.TS1CaptureHierarchy().Records.empty(),
       "last boundary removal left a tile head pointing at a deleted object");
 }
+static void LegacyTileSuccessor(){
+ Fixture f;auto* tree=f.Make();auto* person=f.Make();
+ const Pos treePos(23,21,1);
+ tree->Position(treePos);
+ f.Put(tree);f.Put(person);
+ tree->ObjectData[14]=-1;
+ const auto before=f.Snapshot();
+ auto request=f.Context.TS1PhysicalRequest(person,nullptr,-1);
+ request.Position=Pos(40,24,1);
+ f.Context.TS1PreflightPhysicalPlacement(person,request);
+ Need(f.Snapshot()==before,"legacy preflight changed the saved hierarchy");
+ f.Context.TS1CommitPhysicalPlacement(person,request);
+ Need(f.Head()==tree->ObjectID&&tree->Position()==treePos&&tree->ObjectData[26]==0&&
+      tree->ObjectData[14]==-1&&!f.Context.TS1SourceSlot(person,0),
+      "verified legacy successor was not promoted at its own position");
+
+ Fixture bad;auto* other=bad.Make();auto* mover=bad.Make();
+ bad.Put(other);bad.Put(mover);
+ other->ObjectData[14]=-1;
+ other->Position(Pos(40,24,1));
+ const auto damaged=bad.Snapshot();
+ Reject([&]{bad.Context.TS1RemovePlacement(mover);},"mismatched successor tile was accepted");
+ Need(bad.Snapshot()==damaged,"rejected legacy successor changed the hierarchy");
+}
 static void InvalidRequestRemovesOnly(){
  Fixture f;auto* a=f.Make();auto* b=f.Make();auto* c=f.Make();f.Put(a);f.Put(b);f.Put(c);
  auto request=f.Context.TS1PhysicalRequest(b,nullptr,-1);request.Valid=false;
@@ -130,13 +156,36 @@ static void SandboxIdentityIsolation(){
  f.Machine.SandboxRestore(std::move(sandbox));Need(f.Machine.GetObjectById(first)==a&&f.Snapshot()==before,"sandbox restore lost outer source graph/heads/raw state");
 }
 static void SourceDFSAndNumericScope(){
- Fixture f;auto* root=f.Make(1);auto* neighbor=f.Make();auto* held=f.Make(1);auto* sibling=f.Make();auto* nested=f.Make();
+ Fixture f;auto* nested=f.Make();auto* held=f.Make(1);auto* sibling=f.Make();auto* root=f.Make(1);auto* neighbor=f.Make();
  auto state=f.Context.TS1CaptureHierarchy();auto set=[&](Probe* e,std::vector<int16_t> slots,int16_t parent,int16_t index){auto& r=state.Records.at(e->ObjectID);r.Node.Slots=std::move(slots);r.RawParent=parent;r.RawHierarchySlot=index;};
  set(root,{neighbor->ObjectID,held->ObjectID},0,-1);set(neighbor,{0},root->ObjectID,0);
  set(held,{sibling->ObjectID,nested->ObjectID},root->ObjectID,1);set(sibling,{0},held->ObjectID,0);set(nested,{0},held->ObjectID,1);
  state.TileHeads[0][9]=root->ObjectID;f.Context.TS1PublishHierarchy(std::move(state));
  std::vector<int> full;std::vector<VMEntity*> pending{root};while(!pending.empty()){auto* e=pending.back();pending.pop_back();full.push_back(e->ObjectID);for(int i=int(f.Context.TS1SourceVectorExtent(e))-1;i>=0;--i)if(auto* child=f.Context.TS1SourceSlot(e,i))pending.push_back(child);}
  Need(full==std::vector<int>({root->ObjectID,neighbor->ObjectID,held->ObjectID,sibling->ObjectID,nested->ObjectID}),"full source preorder omitted slot0 or reordered physical descendants");
+ VMStackFrame frame;
+ frame.Thread=root->Thread.get();
+ frame.Caller=frame.Callee=frame.StackObject=root;
+ Primitives::VMSetToNext primitive;
+ Primitives::VMSetToNextOperand search;
+ search.SearchType(Primitives::VMSetToNextSearchType::ObjectOnSameTile);
+ search.TargetOwner=Scopes::VMVariableScope::StackObjectID;
+ for(auto* next:{neighbor,held,sibling,nested,root}){
+  Need(primitive.Execute(&frame,&search)==VMPrimitiveExitCode::GOTO_TRUE&&frame.StackObject==next,
+       "same-tile search must step through the published hierarchy and wrap");
+ }
+ frame.StackObject=f.Make();
+ const auto* absent=frame.StackObject;
+ Need(primitive.Execute(&frame,&search)==VMPrimitiveExitCode::GOTO_FALSE&&frame.StackObject==absent,
+      "same coordinates with no source hierarchy membership cannot become a cursor");
+ Fixture single;
+ auto* only=single.Make();
+ single.Put(only);
+ VMStackFrame one;
+ one.Thread=only->Thread.get();
+ one.Caller=one.Callee=one.StackObject=only;
+ Need(primitive.Execute(&one,&search)==VMPrimitiveExitCode::GOTO_TRUE&&one.StackObject==only,
+      "valid single-object tile must wrap to that object");
  std::vector<int> commits;for(auto* e:{root,neighbor,held,sibling,nested})e->Commits=&commits;
  root->PositionChange(&f.Context,true);
  Need(commits==std::vector<int>({root->ObjectID,held->ObjectID,nested->ObjectID}),"numeric position commit incorrectly propagated through own/child source0 siblings");
@@ -174,10 +223,36 @@ static void OwnWallReservationQuery(){
  auto* arch=f.Context.Architecture();auto wall=arch->GetWall(1,1,1);wall.Segments=FSO::LotView::Model::WallSegments(15);wall.TopLeftStyle=wall.TopRightStyle=1;arch->SetWall(1,1,1,wall);
  object->SetWallUse(arch,true);const auto own=arch->GetWall(1,1,1);Need(int(own.OccupiedWalls)!=0,"own-wall reservation fixture was not published");
  auto foreign=own;arch->SetWall(2,1,1,foreign);
+ auto* neighbor=f.Make();
+ f.Group.RemoveObject(neighbor);
+ Entities::VMMultitileGroup foreignGroup;
+ neighbor->MultitileGroup=&foreignGroup;
+ foreignGroup.AddObject(neighbor);
+ neighbor->Direction(FSO::LotView::Model::Direction::EAST);
+ neighbor->SetValue(Model::VMStackObjectVariable::WallPlacementFlags,int16_t(WallPlacementFlags::WallRequiredInFront));
+ f.Put(neighbor);
+ neighbor->SetWallUse(arch,true);
+ Need(arch->GetWall(1,1,1).OccupiedWalls!=own.OccupiedWalls,"neighbor did not reserve its own wall segment");
  auto walls=[&](){std::ostringstream out;for(const auto& story:arch->Walls)for(const auto& w:story)out<<int(w.Segments)<<','<<int(w.OccupiedWalls)<<','<<w.TopLeftStyle<<','<<w.TopRightStyle<<','<<w.TopLeftPattern<<','<<w.TopRightPattern<<','<<w.BottomLeftPattern<<','<<w.BottomRightPattern<<','<<w.ObjSetTLStyle<<','<<w.ObjSetTRStyle<<','<<w.TopLeftDoor<<','<<w.TopRightDoor<<';';return out.str();};
  const auto graph=f.Snapshot(),architecture=walls();
  Need(object->PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::Success,"same-position query treated its own published wall reservation as foreign");
  Need(object->PositionValid(Pos(40,24,1),object->Direction(),&f.Context).Status!=Model::VMPlacementError::Success,"foreign occupied wall reservation was ignored");
+ Probe preview(&f.Object);
+ Entities::VMMultitileGroup previewGroup;
+ preview.MultitileGroup=&previewGroup;
+ previewGroup.AddObject(&preview);
+ preview.GhostImage=true;
+ preview.GhostOriginal=&f.Group;
+ preview.SetValue(Model::VMStackObjectVariable::AllowedHeightFlags,1);
+ preview.SetValue(Model::VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));
+ preview.SetValue(Model::VMStackObjectVariable::WallPlacementFlags,int16_t(WallPlacementFlags::WallRequiredInFront));
+ Need(preview.PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::Success,
+      "move preview treated its own wall reservation as foreign");
+ Need(preview.PositionValid(object->Position(),neighbor->Direction(),&f.Context).Status==Model::VMPlacementError::MustBeAgainstUnusedWall,
+      "move preview ignored a different wall reservation on the same tile");
+ preview.GhostOriginal=nullptr;
+ Need(preview.PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::MustBeAgainstUnusedWall,
+      "new object preview ignored an occupied wall");
  Need(f.Snapshot()==graph&&walls()==architecture,"wall placement queries mutated hierarchy or live architecture");
 }
 static void PreservedViewExtent(){
@@ -243,4 +318,4 @@ static void ClassicGridWithDeletedObject() {
     grid->Data[1] = 0x80;
     Reject(import, "classic import admitted an invalid signed tile head");
 }
-int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,LegacyTileSuccessor,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

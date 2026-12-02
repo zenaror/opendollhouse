@@ -6,6 +6,7 @@
  */
 // FSO.SimAntics.VMContext
 #include "simantics/VMContext.h"
+#include "common/TS1/TS1ObjectShadowMask.h"
 #include "common/TS1/TS1Random.h"
 #include "simantics/VM.h"
 #include "simantics/entities/VMEntity.h"
@@ -624,8 +625,69 @@ Common::TS1::VisualLighting VMContext::BuildPictureVisualLighting(int period) {
     return visual;
 }
 
+static uint8_t AuthoredShadowPattern(OBJD& definition) {
+    if (definition.MasterID == 0) return uint8_t(definition.Shadow);
+    if (!definition.ChunkParent || definition.SubIndex == -1) return 0;
+    const int x = int8_t(uint16_t(definition.SubIndex) >> 8);
+    const int y = uint16_t(definition.SubIndex) & 0xff;
+    // Relative offsets in the source definition's own axes, before any turn.
+    static constexpr int neighbors[8][2] = {
+        {0, -1}, {-1, 0}, {0, 1}, {1, 0}, {-1, -1}, {-1, 1}, {1, 1}, {1, -1}
+    };
+    const auto parts = definition.ChunkParent->List<OBJD>();
+    uint8_t pattern = 0;
+    for (unsigned bit = 0; bit < 8; ++bit) {
+        const int nx = x + neighbors[bit][0], ny = y + neighbors[bit][1];
+        if (nx < 0 || ny < 0) continue;
+        for (const auto* part : parts) {
+            if (part->MasterID != definition.MasterID || part->LevelOffset != 0 ||
+                uint16_t(part->SubIndex) != ((nx << 8) | ny)) continue;
+            if (part->Shadow != 0xffff) pattern |= uint8_t(1u << bit);
+            break;
+        }
+    }
+    return Common::TS1::ObjectShadowMaskCache::IsProceduralPattern(pattern) ? pattern : 0;
+}
+
+void VMContext::PrepareObjectShadows() {
+    if (!Blueprint->CollectObjectShadows || !ObjectShadowsDirty) return;
+    auto* architecture = Architecture();
+    std::vector<FSO::LotView::Model::Blueprint::ObjectShadowCaster> casters;
+    for (size_t story = 0; story < SpatialTileHeads.size(); ++story) {
+        const auto& heads = SpatialTileHeads[story];
+        for (size_t tile = 0; tile < heads.size(); ++tile) {
+            const int x = int(tile % architecture->Width);
+            const int y = int(tile / architecture->Width);
+            auto* object = VM->GetObjectById(heads[tile]);
+            size_t remaining = VM->Entities.size() + 1;
+            for (; object && remaining--; object = TS1SourceSlot(object, 0)) {
+                auto* definition = object->Object ? object->Object->OBJ : nullptr;
+                if (!definition || object->Dead || object->GhostImage ||
+                    object->GetValue(VMStackObjectVariable::Hidden) ||
+                    (object->GetValue(VMStackObjectVariable::Flags) & 4) ||
+                    definition->ObjectType == OBJDType::Person || definition->ObjectType == OBJDType::Cursor ||
+                    definition->Shadow == 0xffff) continue;
+                // The first eligible tile-chain member wins in the DVD.
+                const auto direction = unsigned(object->Direction());
+                unsigned facing = 0;
+                while (facing < 7 && !(direction & (1u << facing))) ++facing;
+                casters.push_back({x, y, int(story + 1),
+                    Common::TS1::RotateObjectShadowPattern(AuthoredShadowPattern(*definition), facing / 2),
+                    int16_t(definition->ShadowBrightness)});
+                break;
+            }
+        }
+    }
+    if (Blueprint->ObjectShadows != casters) {
+        Blueprint->ObjectShadows.swap(casters);
+        ++Blueprint->ObjectShadowRevision;
+    }
+    ObjectShadowsDirty = false;
+}
+
 void VMContext::PrepareVisualLighting() {
     if (!VM || !VM->TS1 || !Blueprint || !Architecture()) return;
+    PrepareObjectShadows();
     PrepareRoofGeometry();
     ObserveSpatialPeriod();
     FlushSpatialLighting();
@@ -908,6 +970,8 @@ static bool MovedObjectAffectsEnvironment(VMContext* context, VMEntity* obj) {
 
 void VMContext::RegisterObjectPos(VMEntity* obj) {
     VisualLightingDirty = true;
+    if (obj->Object && obj->Object->OBJ && obj->Object->OBJ->ObjectType != OBJDType::Person &&
+        obj->Object->OBJ->Shadow != 0xffff && !obj->GhostImage) ObjectShadowsDirty = true;
     auto pos = obj->Position();
     if (pos.Level < 1) return;
 
@@ -949,6 +1013,8 @@ void VMContext::RegisterObjectPos(VMEntity* obj) {
 
 void VMContext::UnregisterObjectPos(VMEntity* obj) {
     VisualLightingDirty = true;
+    if (obj->Object && obj->Object->OBJ && obj->Object->OBJ->ObjectType != OBJDType::Person &&
+        obj->Object->OBJ->Shadow != 0xffff && !obj->GhostImage) ObjectShadowsDirty = true;
     if (VM && VM->TS1) {
         const auto source = SpatialSource(*this, obj);
         SpatialLights.Unregister(source);

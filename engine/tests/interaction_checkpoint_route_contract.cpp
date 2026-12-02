@@ -304,6 +304,7 @@ static void classicContract() {
  furniture.Thread=std::make_unique<VMThread>(&context,&furniture,16);actor.Thread=std::make_unique<VMThread>(&context,&actor,16);
  furniture.SetAttribute(0,9);actor.SetAttribute(0,7);
  actor.SetPersonData(Model::VMPersonDataVariable::Posture,1);
+ actor.SetPersonData(Model::VMPersonDataVariable::Priority,2);
  // TS1 use count is derived from group membership and restored users, not
  // the raw object-data word. The fixture must have real group members.
  OBJT types;types.Entries.push_back(classicType(definition.GUID,23));
@@ -318,8 +319,9 @@ static void classicContract() {
  personInst.Stack.insert(personInst.Stack.begin(),frame(4097,0));personInst.Stack[0].Locals.clear();personInst.Stack[0].PrimitiveState=1;
  auto& person=personInst.PersonData;
  person.ActiveInteraction.TTAIndex=0;person.ActiveInteraction.UID=65535;person.ActiveInteraction.TargetID=10;person.ActiveInteraction.ActionTreeID=4096;
- person.ActiveInteraction.Flags=int(OBJMInteractionFlags::UserInitiated);person.ActiveInteraction.Priority=50;
+ person.ActiveInteraction.Flags=int(OBJMInteractionFlags::UserInitiated);person.ActiveInteraction.Priority=2;
  person.InteractionQueue.push_back(person.ActiveInteraction);person.InteractionQueue.back().UID=0;
+ person.InteractionQueue.back().Priority=50;
  OBJMObjectUse use;use.TargetID=10;use.StackLength=2;person.ObjectUses.push_back(use);
  furniture.ObjectData.at(size_t(Model::VMStackObjectVariable::UseCount))=1; // already loaded from classic ObjM
  OBJMMotiveDelta delta;delta.Motive=int(Model::VMMotive::Fun);delta.TickDelta=1/1800.f;delta.StopAt=80;person.MotiveDeltas.push_back(delta);
@@ -331,6 +333,8 @@ static void classicContract() {
  check(furniture.Thread->Stack[0]->InstructionPointer==1&&furniture.Thread->Stack[0]->Locals==std::vector<int16_t>({77,88})&&furniture.Thread->Stack[0]->Args==std::vector<int16_t>({44,0,0,0})&&furniture.Thread->TempRegisters[3]==66,"classic PC locals arguments and temps survive by TypeID rather than table index");
  check(furniture.Thread->Stack[0]->StackObject==nullptr&&furniture.Thread->Stack[0]->StackObjectID()==32000,"classic scalar stack object survives without inventing a lot instance");
  check(actor.Thread->ActiveQueueBlock==0&&actor.Thread->Queue.size()==2&&actor.Thread->Queue[0]->UID==65535&&actor.Thread->Queue[1]->UID==0&&actor.Thread->ActionUID==1,"classic active and pending queues retain IDs with safe wraparound allocation");
+ check(actor.GetFlag(VMEntityFlags::InteractionCanceled)&&!actor.Thread->QueueDirty&&
+       !actor.Thread->Queue[0]->Cancelled,"classic reload notifies the running route without restarting the action or executing the waiting one");
  check(actor.Thread->Stack[1]->SpecialResult==VMSpecialResult::Interaction&&actor.Thread->Stack[1]->ActionTree&&actor.Thread->Stack[1]->Callee==&furniture&&actor.Thread->Queue[0]->UserQueued,"classic object use rebuilds actual interaction boundary and callee");
  check(actor.Thread->Stack[0]->PrimitiveState==1,"classic original frame primitive state survives independently of ActionTree");
  printf("classic restored posture=%d users=%d motive_rate=%d\n",actor.GetPersonData(Model::VMPersonDataVariable::Posture),furniture.GetValue(Model::VMStackObjectVariable::UseCount),actor.GetMotiveChange(int(Model::VMMotive::Fun)).PerHourChange);

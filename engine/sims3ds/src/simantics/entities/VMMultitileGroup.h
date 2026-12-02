@@ -36,7 +36,7 @@ public:
     VMPlacementResult ChangePosition(const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, VMContext* context);
     // Buy-mode settlement runs after all root parts validate/commit, before
     // placement callbacks. Normal script moves keep the existing path.
-    VMPlacementResult ChangePositionForUser(const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, VMContext* context, const std::function<void()>& settle);
+    VMPlacementResult ChangePositionForUser(const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, VMContext* context, const std::function<void()>& settle, bool keepSupport = false);
     // Rigid translation requires collision masks already coherent with facing.
     bool CanTranslate() const;
     // A relative self-snap translates existing physical parts without a rotation.
@@ -47,6 +47,6 @@ public:
     void Delete(VMContext* context);
     void Init(VMContext* context);
 private:
-    VMPlacementResult ChangePositionInternal(const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, VMContext* context, bool translate, const std::function<void()>* settle = nullptr);
+    VMPlacementResult ChangePositionInternal(const FSO::LotView::Model::LotTilePos& pos, FSO::LotView::Model::Direction direction, VMContext* context, bool translate, const std::function<void()>* settle = nullptr, bool keepSupport = false);
 };
 }}}

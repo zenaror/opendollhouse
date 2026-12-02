@@ -29,10 +29,20 @@ void FrontMusic(const std::string& mode) {
     if (!a.Ready()) return;
     if (mode == "Load") a.SetMusicMode(MusicMode::Load);
     else if (mode == "Nhood") { a.SetNeighbourhood(NeighbourhoodKind::Main); a.SetMusicMode(MusicMode::Neighborhood); }
-    else if (mode == "dt_nhood") { a.SetNeighbourhood(NeighbourhoodKind::Downtown); a.SetMusicMode(MusicMode::Downtown); }
+    else if (mode == "dt_nhood" || mode == "DowntownPicker") {
+        if (mode == "dt_nhood") a.SetNeighbourhood(NeighbourhoodKind::Downtown);
+        a.SetMusicMode(MusicMode::Downtown);
+        a.PlayUI("setambience_downtown");
+    }
     else if (mode == "Vacation") { a.SetNeighbourhood(NeighbourhoodKind::Vacation); a.SetMusicMode(MusicMode::Vacation); }
+    else if (mode == "VacationPicker") {
+        a.SetMusicMode(MusicMode::Vacation);
+        a.PlayUI("setambience_beach");
+    }
     else if (mode == "Superstar") { a.SetNeighbourhood(NeighbourhoodKind::StudioTown); a.SetMusicMode(MusicMode::Neighborhood); }
+    else if (mode == "OldTownPicker") a.SetMusicMode(MusicMode::OldTown);
     else if (mode == "StudioPicker") a.SetMusicMode(MusicMode::StudioTownTransition);
+    else if (mode == "MagicPicker") a.SetMusicMode(MusicMode::MagicTown);
     else if (mode == "MakinMagic") { a.SetNeighbourhood(NeighbourhoodKind::MagicTown); a.SetMusicMode(MusicMode::MagicTown); }
     else if (mode == "Family") a.SetMusicMode(MusicMode::Family);
     else if (mode == "Credits") a.SetMusicMode(MusicMode::Credits);

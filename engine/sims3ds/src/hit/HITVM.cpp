@@ -133,6 +133,7 @@ void HITVM::Tick()
     {
         FSCPlayers[i]->Tick(1 / 60.0f);
     }
+    if (Ambience) Ambience->Tick(AmbienceInhibited);
 
     if (NextMusic != nullptr)
     {
@@ -150,6 +151,30 @@ void HITVM::Tick()
         if (it->second->Dead && it->second.use_count() <= 1) it = ActiveEvents.erase(it);
         else ++it;
     }
+}
+
+void HITVM::SelectAmbience(uint32_t mode)
+{
+    if (mode == AmbienceMode) return;
+    Ambience.reset();
+    AmbienceMode = mode;
+    if (!Mixer) return;
+    auto score = FSO::Content::Audio::Get()->GetAmbienceScore(mode);
+    if (!score) return;
+    Ambience = std::make_unique<TS1AmbiencePlayer>(mode, std::move(score), *Mixer, AmbienceRandom);
+    Ambience->Start();
+}
+
+void HITVM::SetAmbiencePosition(int exposure, int timeOfDay)
+{
+    if (Ambience) Ambience->SetPosition(exposure, timeOfDay);
+}
+
+void HITVM::SetAmbiencePlaying(bool playing)
+{
+    if (!Ambience) return;
+    if (playing) Ambience->Start();
+    else Ambience->Stop();
 }
 
 void HITVM::StopFSC(FSCPlayer* input)
@@ -267,6 +292,11 @@ std::shared_ptr<HITSound> HITVM::PlaySoundEvent(std::string evt)
 
         if (EventLog) EventLog(evt, std::to_string((int)evtent.EventType) + " track " + std::to_string(evtent.TrackID) + " (" + group->Name + ")");
 
+        if (evtent.EventType == HITEvents::kSetAmbienceMode) {
+            SelectAmbience(evtent.TrackID);
+            return nullptr;
+        }
+
         if (evtent.EventType == HITEvents::kTurnOnTV)
         {
             auto thread = std::make_shared<HITTVOn>(evtent.TrackID, this);
@@ -281,22 +311,62 @@ std::shared_ptr<HITSound> HITVM::PlaySoundEvent(std::string evt)
         else if (evtent.EventType == HITEvents::kSetMusicMode)
         {
             if (OnMusicEvent) OnMusicEvent(evt);
+            if (evtent.TrackID == 3) {
+                SelectAmbience(0);
+                if (Ambience) {
+                    Ambience->SetPosition(1000, 500);
+                    Ambience->Start();
+                }
+            } else SetAmbiencePlaying(evtent.TrackID == 0);
+            if (evt != "music_magictown") {
+                if (auto river = MagicMapRiver.lock()) river->Kill();
+                MagicMapRiver.reset();
+            }
             auto thread = std::make_shared<HITTVOn>(evtent.TrackID, this, true);
             thread->Name = evt;
             thread->VolGroup = HITVolumeGroup::MUSIC;
             ActiveEvents[evt] = thread;
             if (NextMusic != nullptr) NextMusic->Kill();
             if (MusicEvent != nullptr) {
-                if (!MusicEvent->Fading() && editMusic(evt) && editMusic(MusicEvent->Name))
+                const bool silence = evt == "bkground_live" || evt == "bkground_fade";
+                const bool expansionMap = MusicEvent->Name == "music_magictown" ||
+                                          MusicEvent->Name == "music_superstar_transition" ||
+                                          MusicEvent->Name == "station_dtnhood" ||
+                                          MusicEvent->Name == "station_dtbuy" ||
+                                          MusicEvent->Name == "station_vacation";
+                if (MusicEvent->FadingMusicSlow()) {
+                    // Fade followed by Live still requests silence.
+                    if (!silence) MusicEvent->Kill();
+                } else if (!MusicEvent->Fading() &&
+                           ((evt == "bkground_live" && MusicEvent->Name == "station_unleashed") ||
+                            (silence && expansionMap)))
+                    MusicEvent->FadeMusicSlow();
+                else if (!MusicEvent->Fading() && editMusic(evt) && editMusic(MusicEvent->Name))
                     MusicEvent->FinishSong(true);
                 else MusicEvent->Fade();
             }
             NextMusic = thread;
+            if (evt == "music_magictown" && MagicMapRiver.expired()) {
+                const auto* cue = GetEvent("mt_river_loop");
+                if (cue && cue->EventType == HITEvents::kSoundobPlay) {
+                    // Own a separate track, without adopting an object or other caller's event.
+                    auto river = std::dynamic_pointer_cast<HITThread>(PlayTrack(cue->TrackID, cue->ResGroup.get()));
+                    if (river) {
+                        river->Name = "mt_river_loop";
+                        MagicMapRiver = river;
+                    }
+                }
+            }
             return thread;
         }
         else if (evtent.EventType == HITEvents::kKillAll)
         {
             KillAll(false); // TS1(sims): "kill_all"
+            return nullptr;
+        }
+        else if (evtent.EventType == HITEvents::kKillAllObjectSounds)
+        {
+            KillOwned();
             return nullptr;
         }
         else if (evtent.EventType != HITEvents::kSoundobPlay && evtent.EventType != HITEvents::kSequenceTrackHitList
@@ -466,6 +536,7 @@ void HITVM::KillAll(bool includeMusic)
         MusicEvent = nullptr;
     }
     FSCPlayers.clear();
+    if (Ambience) Ambience->Stop();
 }
 
 void HITVM::KillOwned()

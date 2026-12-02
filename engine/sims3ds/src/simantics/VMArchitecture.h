@@ -44,6 +44,11 @@ public:
     // pond sentinels. Empty entries derive coverage from ordinary floor tiles.
     std::vector<std::vector<uint8_t>> TS1FloorPresent;
     std::vector<uint8_t> TS1PoolTiles;
+    // Dry pool border from ARRY9. Water remains a separate routing layer.
+    std::vector<uint8_t> TS1PoolRim;
+    std::vector<uint16_t> TS1PoolUnderlay;
+    uint8_t TS1PoolLayerValue(int x, int y) const;
+    void RestoreTS1PoolRim(const std::vector<uint8_t>& rim);
     // Original routing consumes the signed ARRY10 channel independently of
     // pool masks and the per-story ARRY8/108 flags without renderer sentinels.
     std::vector<int8_t> TS1WaterTiles;
@@ -111,7 +116,8 @@ public:
     void SetWall(int16_t tileX, int16_t tileY, int8_t level, const FSO::LotView::Model::WallTile& wall);
     FSO::LotView::Model::WallTile GetWall(int16_t tileX, int16_t tileY, int8_t level);
     FSO::LotView::Model::FloorTile GetFloor(int16_t tileX, int16_t tileY, int8_t level);
-    bool SetFloor(int16_t tileX, int16_t tileY, int8_t level, const FSO::LotView::Model::FloorTile& floor, bool force);
+    bool SetFloor(int16_t tileX, int16_t tileY, int8_t level, const FSO::LotView::Model::FloorTile& floor,
+                  bool force, bool erasePool = false);
     uint16_t GetOffset(int32_t tileX, int32_t tileY) { return (uint16_t)((tileY * Width) + tileX); }
     void RegenWallsAt();
     uint64_t CommittedRevision() const { return _CommittedRevision; }
@@ -124,6 +130,9 @@ private:
     bool WallsDirty;
     bool FloorsDirty;
     bool Redraw;
+    bool PoolRimDirty = false;
+    std::vector<uint8_t> VisTS1PoolRim;
+    void RefreshTS1PoolRim();
     static const st::Color m_TimeColors[12];
     static const st::Point SupportSpread[4];
     FSO::Content::WallReference* GetPatternRef(uint16_t id);

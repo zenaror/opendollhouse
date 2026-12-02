@@ -225,6 +225,15 @@ public:
     std::map<int32_t, MappedObject> ObjectData; //std::map: stable element addresses
     // Actual compressed record order; meaningful only when Decoded is true.
     std::vector<int32_t> RecordOrder;
+    // A classic save can refer to visitors no longer present in its roster.
+    // These replacements exist only in the current loaded lot.
+    struct ClassicGuestReplacement {
+        uint32_t SavedGUID;
+        int16_t NextOnTile;
+        OBJTEntry TemplateType;
+    };
+    std::map<int32_t, ClassicGuestReplacement> ClassicGuestReplacements;
+    int16_t SkipClassicGuests(int16_t id) const;
 
     /// TS1(sims): true when Prepare decoded every per-object record.
     uint32_t SourceSignature = 0;

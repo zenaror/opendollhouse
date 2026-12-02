@@ -51,6 +51,44 @@ void PreflightRawLink(VMContext& c,const VMTS1RawPlacementLink& link) {
     PreparePhysicalRoot(c,*parent,link.SourceSlot);
 }
 
+VMTS1RawPlacementLink CaptureSuccessorLink(VMContext& c, VMEntity& owner, VMEntity& successor) {
+    auto link = c.TS1CaptureRawLink(&successor);
+    if (link.ParentID != owner.ObjectID || link.SourceSlot != -1 ||
+        owner.Container || successor.Container || owner.ObjectData[ContainerWord] ||
+        successor.ObjectData[ContainerWord] || owner.Position().Level != link.Position.Level)
+        return link;
+
+    // Some older saves kept the right parent and tile edge but wrote the
+    // tile-head sentinel (-1) on its successor. Only trust the published
+    // source-0 edge once we can reach its owner from that same tile's head.
+    size_t ownerCell = 0, successorCell = 0;
+    if (!GridCell(c, owner.Position(), ownerCell) || !GridCell(c, link.Position, successorCell) ||
+        ownerCell != successorCell) return link;
+    auto* cursor = c.VM->GetObjectById(c.SpatialTileHeads[size_t(link.Position.Level - 1)][ownerCell]);
+    for (size_t remaining = c.VM->Entities.size(); cursor && remaining; --remaining) {
+        if (cursor == &owner) {
+            if (c.TS1SourceSlot(cursor, 0) == &successor) link.SourceSlot = 0;
+            break;
+        }
+        cursor = c.TS1SourceSlot(cursor, 0);
+    }
+    return link;
+}
+
+void DetachRawLink(VMContext& c, VMEntity& entity, const VMTS1RawPlacementLink& link) {
+    if (auto* parent = c.VM->GetObjectById(link.ParentID)) {
+        c.TS1HierarchyNodes.at(parent->ObjectID).Slots[size_t(link.SourceSlot)] = 0;
+        PublishPhysicalRoot(c, *parent, link.SourceSlot, 0);
+    } else if (link.Valid) {
+        size_t cell = 0;
+        if (GridCell(c, link.Position, cell))
+            c.SpatialTileHeads[size_t(link.Position.Level - 1)][cell] = 0;
+    }
+    entity.ObjectData[ParentWord] = 0;
+    entity.ObjectData[HierarchyWord] = -1;
+    c.SpatialSnapshotDirty = true;
+}
+
 }
 
 void VMContext::TS1EnsureHierarchy(VMEntity* e) {
@@ -175,18 +213,9 @@ void VMContext::TS1PublishRawLink(VMEntity* e,const VMTS1RawPlacementLink& link)
 
 void VMContext::TS1DetachRawLink(VMEntity* e) {
     auto& c=Owner(*this);if(&c!=this){c.TS1DetachRawLink(e);return;}
-    auto link=TS1CaptureRawLink(e);auto* parent=VM->GetObjectById(link.ParentID);
-    if(parent) {
-        auto found=TS1HierarchyNodes.find(parent->ObjectID);
-        Need(found!=TS1HierarchyNodes.end() && link.SourceSlot>=0 && size_t(link.SourceSlot)<found->second.Slots.size(),
-            "Original detach source slot is outside its vector");
-        PreparePhysicalRoot(c,*parent,link.SourceSlot);
-        found->second.Slots[size_t(link.SourceSlot)]=0;
-        PublishPhysicalRoot(c,*parent,link.SourceSlot,0);
-    } else if(link.Valid) {
-        size_t cell=0;if(GridCell(c,link.Position,cell)) SpatialTileHeads[size_t(link.Position.Level-1)][cell]=0;
-    }
-    e->ObjectData[ParentWord]=0;e->ObjectData[HierarchyWord]=-1;SpatialSnapshotDirty=true;
+    const auto link = TS1CaptureRawLink(e);
+    PreflightRawLink(c, link);
+    DetachRawLink(c, *e, link);
 }
 
 void VMContext::TS1RemovePlacement(VMEntity* e) {
@@ -195,16 +224,13 @@ void VMContext::TS1RemovePlacement(VMEntity* e) {
     if(TS1HierarchyNodes.at(e->ObjectID).NeedsPlacement)return;
     const auto old=TS1CaptureRawLink(e);auto* next=TS1SourceSlot(e,0);
     PreflightRawLink(c,old);
-    // Preflight the second detach before making either source write.
-    if(next) {
-        const auto child=TS1CaptureRawLink(next);auto* parent=VM->GetObjectById(child.ParentID);
-        if(parent) Need(child.SourceSlot>=0 && size_t(child.SourceSlot)<TS1SourceVectorExtent(parent),
-            "Original successor detach is outside its source vector");
-        if(parent)PreparePhysicalRoot(c,*parent,child.SourceSlot);
+    const auto child = next ? CaptureSuccessorLink(c, *e, *next) : VMTS1RawPlacementLink{};
+    if (next) PreflightRawLink(c, child);
+    DetachRawLink(c, *e, old);
+    if (next) {
+        DetachRawLink(c, *next, child);
+        TS1PublishRawLink(next, old);
     }
-    if(auto* parent=VM->GetObjectById(old.ParentID))PreparePhysicalRoot(c,*parent,old.SourceSlot);
-    TS1DetachRawLink(e);
-    if(next){TS1DetachRawLink(next);TS1PublishRawLink(next,old);}
     TS1HierarchyNodes.at(e->ObjectID).NeedsPlacement=true;
 }
 
@@ -215,7 +241,7 @@ void VMContext::TS1PreflightPhysicalPlacement(VMEntity* e,const VMTS1PhysicalPla
     Need(node!=TS1HierarchyNodes.end() && !node->second.Slots.empty(),"Original placement lacks its source node");
     if(!node->second.NeedsPlacement) {
         PreflightRawLink(c,TS1CaptureRawLink(e));
-        if(auto* next=TS1SourceSlot(e,0))PreflightRawLink(c,TS1CaptureRawLink(next));
+        if(auto* next=TS1SourceSlot(e,0))PreflightRawLink(c,CaptureSuccessorLink(c,*e,*next));
     }
     if(!request.Valid)return;
     const auto link=TS1NormalizePhysicalRequest(request);

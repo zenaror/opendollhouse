@@ -155,6 +155,7 @@ public:
     /// Family by its chunk id (the "family number" in person data 61 and in global 9 "Current Family").
     FAMI* GetFamily(int16_t familyNumber);
     bool FamilyAway(int16_t familyNumber);
+    bool HasSavedHomeReturn(int16_t familyNumber);
     /// Family name: the FAMs string table with the same chunk id as the FAMI.
     std::string GetFamilyName(int16_t familyNumber);
     TS1PersonalText GetFamilyText(int16_t familyNumber);

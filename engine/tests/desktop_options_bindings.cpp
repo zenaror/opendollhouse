@@ -198,7 +198,6 @@ int main(){try{
     std::vector<std::vector<FSO::LotView::Model::FloorTile>> terrainFloors(
         2,std::vector<FSO::LotView::Model::FloorTile>(32*32));
     blueprint.Floors=&terrainFloors;
-    blueprint.TerrainPoolBlocked.assign(32*32,0);
     blueprint.Terrain=std::make_unique<Terrain>(st::Rectangle(0,0,32,32));
     auto& terrain=*blueprint.Terrain;
     terrain.SetGrassState(std::vector<uint8_t>(32*32,0),32);

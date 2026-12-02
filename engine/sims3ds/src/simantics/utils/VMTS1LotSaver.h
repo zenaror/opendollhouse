@@ -72,6 +72,9 @@ public:
     bool SaveHouse(const std::string& sourcePath, const std::string& destPath);
     /// Same, into memory.
     bool BuildHouse(const std::string& sourcePath, std::vector<uint8_t>& out);
+    /// Prepare a replacement from the exact preimage captured by a transaction.
+    bool BuildHouse(const std::string& sourcePath, const std::vector<uint8_t>& before,
+                    std::vector<uint8_t>& out);
 
     /// Into the neighbourhood in memory (TS1NeighborhoodProvider): TS1 "save this Sim's persistent data" for every
     /// person on the lot with a neighbour record (person data 0..79 into its NBRS record; on-lot relationships already
@@ -92,6 +95,8 @@ public:
     int32_t SetArchitectureValue = -1, SetObjectsValue = -1;
 
 private:
+    bool BuildHouse(const std::string& sourcePath, const std::vector<uint8_t>* before,
+                    std::vector<uint8_t>& out);
     FSO::SimAntics::VM* VM;
     struct Picture { int32_t W = 0, H = 0; std::vector<uint8_t> RGB; };
     bool LegacyThumbnailHalf=false; // SetThumbnail-only compatibility for the headless tool.

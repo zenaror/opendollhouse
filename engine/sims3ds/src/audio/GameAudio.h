@@ -75,6 +75,9 @@ public:
 
     /// UI / global sound event by name (UISounds.*: "ui_click", "ui_piemenu_appear", "ui_buy_place"...).
     void PlayUI(const std::string& evt);
+    void SetAmbiencePosition(int outsidePercent, int hour);
+    void SetAmbiencePlaying(bool playing);
+    void SetAmbienceInhibited(bool inhibited);
     /// The speed-change click of TS1's control panel (ui_speed_1to2, ui_speed_3top ...). 0 = pause.
     void SpeedChanged(int from, int to);
 

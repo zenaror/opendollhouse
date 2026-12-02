@@ -111,8 +111,7 @@ public:
         }
         return true;
     }
-    // A committed drag step changes the poses of the existing object graph.
-    // Keep the preview only while its identities and slot links still match.
+    // A live drag changes poses but must retain the same objects and slot links.
     bool RebaseCommitted(VM* vm){
         if(!SourcesCurrent(vm,false))return false;
         auto* base=root_->BaseObject();

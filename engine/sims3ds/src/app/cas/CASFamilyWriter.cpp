@@ -5,6 +5,8 @@
  */
 // sims — Create-A-Family save (see CASFamilyWriter.h). TS1(sims).
 #include "app/cas/CASFamilyWriter.h"
+#include "content/TS1NeighbourhoodWriter.h"
+#include "files/LotRezoneTransaction.h"
 #include "content/TS1CharacterFiles.h"
 #ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
@@ -94,7 +96,10 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
 #endif
     }
     auto rnd = Random32 ? Random32 : []() { return ((uint32_t)rand() << 16) ^ (uint32_t)rand(); };
-    if (family.Members.empty()) { res.Error = "The family has no members."; return res; }
+    if (family.Members.empty() || family.Members.size() > CASFamilyDesc::MaxMembers) {
+        res.Error = "Invalid number of family members.";
+        return res;
+    }
 
     // ---- the template person
     std::vector<uint8_t> tplBytes;
@@ -112,10 +117,15 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
     if (tplBytes.empty() || !ReadIff(tplBytes, tpl)) { res.Error = "TemplatePerson.iff not found in " + _ObjectsFar; return res; }
 
     // ---- the neighbourhood
-    std::string nbhPath = _UserData + "/Neighborhood.iff";
-    std::vector<uint8_t> nbhBytes;
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    Transaction::Change neighbourhood;
+    if (!Transaction::Recover(_UserData, res.Error) ||
+        !Transaction::Capture(_UserData, 0, 1, {}, neighbourhood, res.Error)) return res;
     std::vector<CASRawChunk> nbh;
-    if (!ReadFile(nbhPath, nbhBytes) || !ReadIff(nbhBytes, nbh)) { res.Error = "Cannot read " + nbhPath; return res; }
+    if (!neighbourhood.Existed || !ReadIff(neighbourhood.Before, nbh)) {
+        res.Error = "Cannot read Neighborhood.iff";
+        return res;
+    }
     NBRS nbrs;
     CASRawChunk* nbrsChunk = nullptr;
     std::set<int> famIDs;
@@ -145,14 +155,20 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
     int nextUser = 0;
     auto chars = _UserData + "/Characters/";
     std::vector<std::string> names;
+    std::vector<Transaction::Change> changes;
     for (size_t i = 0; i < family.Members.size(); i++) {
         char nm[16];
         for (;; nextUser++) {
+            if (nextUser > 99999) { res.Error = "No free character filename."; return res; }
             snprintf(nm, sizeof nm, "user%05d", nextUser);
             char fn[32]; snprintf(fn, sizeof fn, "User%05d.iff", nextUser);
             if (usedNames.count(nm) || FileExistsPath(chars + fn) || FileExistsPath(chars + nm + ".iff")) continue;
             break;
         }
+        Transaction::Change character;
+        if (!Transaction::CaptureCharacter(_UserData, 0, unsigned(5 + i), unsigned(nextUser),
+                                           character, res.Error)) return res;
+        changes.push_back(std::move(character));
         names.push_back(nm);
         usedNames.insert(nm);
         nextUser++;
@@ -213,40 +229,37 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
             k.Data = MakeSTRFormat3({ sim.FirstName, sim.Bio },textLanguage);
             out.push_back(std::move(k));
         }
-        char fn[32]; snprintf(fn, sizeof fn, "User%s.iff", names[i].c_str() + 4);
-        std::string path = chars + fn;
-        if (!WriteFileAtomic(path, WriteIff(out))) { res.Error = "Cannot write " + path; return res; }
-        res.Files.push_back(path);
+        changes[i].After = WriteIff(out);
     }
 
     // ---- neighbours
     std::set<int16_t> usedIDs;
     for (auto& kv : nbrs.NeighbourByID) usedIDs.insert(kv.first);
+    NBRS added;
     for (size_t i = 0; i < family.Members.size(); i++) {
         int16_t id = 1;
         while (usedIDs.count(id)) id++;
         usedIDs.insert(id);
         auto n = new Neighbour();
         n->Unknown1 = 1;
-        n->Version = 4;           // as every record of the shipped neighbourhoods (0xA0 bytes of person data)
+        // The DVD creates a full person record in expansion-era rosters.
+        // Keep the older layout for neighborhoods saved by the base game.
+        const bool expandedRoster = nbrs.Version >= 0x49;
+        n->Version = expandedRoster ? 0xA : 4;
+        n->Unknown3 = expandedRoster ? 9 : 0;
         n->Name = names[i];
         n->MysteryZero = 0;
-        n->PersonMode = 5;        // family members / townies (NPCs without data use 0)
+        n->PersonMode = expandedRoster ? 9 : 5;
         n->PersonData = family.Members[i].PersonData(famID);
         n->PersonData.resize(88, 0);
         n->NeighbourID = id;
         n->GUID = res.GUIDs[i];
         n->UnknownNegOne = -1;
-        nbrs.Entries.emplace_back(n);
-        nbrs.NeighbourByID[id] = n;
-        nbrs.DefaultNeighbourByGUID[n->GUID] = id;
+        added.Entries.emplace_back(n);
         res.NeighbourIDs.push_back(id);
     }
-    {
-        st::Writer w(st::Endian::Big);
-        nbrs.Write(nullptr, w);
-        nbrsChunk->Data = w.ToArray();
-    }
+    if (!FSO::Content::TS1::TS1NeighbourhoodWriter::AppendRoster(nbrsChunk->Data, added, &res.Error))
+        return res;
 
     // ---- FAMI + FAMs
     FAMI fami;
@@ -275,7 +288,10 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
     };
     insertAfterLast(std::move(fc));
     insertAfterLast(std::move(sc));
-    if (!WriteFileAtomic(nbhPath, WriteIff(nbh))) { res.Error = "Cannot write " + nbhPath; return res; }
+    neighbourhood.After = WriteIff(nbh);
+    changes.push_back(std::move(neighbourhood));
+    if (!Transaction::Commit(_UserData, 0, changes, res.Error)) return res;
+    for (const auto& name : names) res.Files.push_back(chars + "User" + name.substr(4) + ".iff");
     res.Ok = true;
     return res;
 }

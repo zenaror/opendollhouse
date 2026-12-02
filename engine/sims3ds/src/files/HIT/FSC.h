@@ -51,7 +51,7 @@ public:
     uint16_t Priority = 0;
     uint16_t Min = 0;
     uint16_t Max = 0;
-    uint16_t Rows = 0; //these seem to be outright lies, but let's leave them in
+    uint16_t Rows = 0;
     uint16_t Columns = 0;
     uint16_t Tempo = 0;
     uint16_t BPB = 0; //beats per bar
@@ -74,7 +74,11 @@ public:
     /// <param name="Filedata">The path to the data to create the hsm from.</param>
     explicit FSC(const std::string& Filepath);
 
+    /// The DVD format retains every coordinate in row-major order. NONE is an empty filename.
+    static FSC ParseGridV7(const std::vector<uint8_t>& bytes);
+
 private:
+    FSC() = default;
     void ReadFile(const std::vector<uint8_t>& stream);
 };
 

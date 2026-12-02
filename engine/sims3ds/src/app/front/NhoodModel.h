@@ -129,7 +129,7 @@ public:
                                 std::unique_ptr<LotSession>& opened, std::string& error);
     bool HasPendingHomePurchase(int house) const;
     bool PrepareSave(std::vector<uint8_t>& bytes, std::string& error);
-    void CompletePurchasedHomeSave(int house);
+    void CompleteHomeSave(int house);
     bool FamilyAway(int16_t family) const;
     bool Evict(int house, bool demolish, std::string& error);
     bool CanResetTutorial() const;
@@ -139,7 +139,8 @@ public:
     /// Convert a main-neighbourhood lot only after all UI confirmations.
     /// Prepares demolition/eviction/US zoning, then publishes them together.
     bool Rezone(int house, bool community, std::string& error);
-    bool DeleteFamily(int16_t family);
+    bool DeleteFamily(int16_t family, std::string& error);
+    bool RecoverFamilyDeletion(std::string& error);
     /// Updates a family's money (after playing its lot).
     void SetBudget(int16_t family, int budget);
     bool Save(std::string* error = nullptr);
@@ -156,7 +157,6 @@ public:
 private:
     std::vector<uint32_t> _RegisteredCharacters;
     std::map<int, std::pair<int, int>> _Positions; // house -> map position, for the current area's table
-    std::vector<int16_t> _DeletedFamilies;
     int _PendingHomeHouse = -1;
     std::string _TutorialTemplate;
     std::map<int, std::pair<std::string, std::string>> _Desc; // house -> name, description

@@ -65,6 +65,8 @@ public:
     bool EnvironmentObjectsDirty = true;
     uint64_t EnvironmentScoreRefreshes = 0, EnvironmentObjectPasses = 0;
     bool VisualLightingDirty = true;
+    bool ObjectShadowsDirty = true;
+    void PrepareObjectShadows();
     int VisualLightingPeriod = -1;
     uint64_t VisualLightingRefreshes = 0;
     uint64_t VisualGeometryVersion = 1;

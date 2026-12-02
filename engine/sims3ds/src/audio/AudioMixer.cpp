@@ -13,6 +13,13 @@ namespace simaudio {
 
 static const int kStreamWindow = 2048; // frames decoded per stream refill
 static const int kRampFrames = 64;     // volume ramp length (~2 ms) for starts of changes / stops
+static constexpr int kHitVolumeMax = 1024;
+static constexpr int kSlowFadeHz = 50;
+static constexpr int kSlowFadeStep = 3;
+
+static int HitAttenuation(int volume) {
+    return volume == 0 ? -10000 : 4000 * volume / kHitVolumeMax - 4000;
+}
 
 struct AudioMixer::Voice {
     bool Active = false;
@@ -22,6 +29,10 @@ struct AudioMixer::Voice {
     uint16_t Gen = 0;
     int Group = 0;
     float Volume = 1.0f, Pan = 0.0f;
+    GainCurve Curve = GainCurve::Linear;
+    int SlowFadeVolume = -1;
+    int SlowFadeStartVolume = kHitVolumeMax;
+    int SlowFadePhase = 0;
     // source
     SoundBufferPtr Buf;
     std::unique_ptr<AudioStream> Stream;
@@ -40,6 +51,9 @@ struct AudioMixer::Voice {
 
     void Clear() {
         Active = Paused = Loop = Stopping = false;
+        Curve = GainCurve::Linear;
+        SlowFadeVolume = -1;
+        SlowFadePhase = 0;
         Buf.reset(); Stream.reset();
         Window.clear(); Window.shrink_to_fit();
         WinFrames = 0; StreamEnded = false; Data = nullptr; Frames = 0; Pos = 0; StreamBase = 0; Fresh = true;
@@ -62,9 +76,22 @@ AudioMixer::Voice* AudioMixer::Find(int handle) const {
 }
 
 void AudioMixer::TargetGains(Voice* v) const {
-    float g = v->Volume * _Groups[v->Group] * _Master;
+    float g = v->Volume * _Groups[v->Group];
+    if (v->Curve == GainCurve::Hit) {
+        const int volume = int(std::clamp(g, 0.0f, 1.0f) * kHitVolumeMax);
+        g = volume ? std::pow(10.0f, HitAttenuation(volume) / 2000.0f) : 0.0f;
+    }
+    g *= _Master;
     if (g < 0) g = 0;
     if (g > 4) g = 4;
+    if (v->SlowFadeVolume >= 0) {
+        // Retail maps the effective HIT volume to hundredths of a dB. Apply the change in dB
+        // relative to the starting level. Keep the taper independent of later slider
+        // movement so lowering the music volume cannot make a fading song louder.
+        const int initial = v->SlowFadeStartVolume;
+        const int current = v->SlowFadeVolume * initial / kHitVolumeMax;
+        g *= std::pow(10.0f, (HitAttenuation(current) - HitAttenuation(initial)) / 2000.0f);
+    }
     float pan = std::max(-1.0f, std::min(1.0f, v->Pan));
     // balance law: centre = unity on both sides, a hard pan silences the far side
     float l = pan > 0 ? 1.0f - pan : 1.0f;
@@ -96,7 +123,8 @@ int AudioMixer::Start(Voice* v, int group, float volume, float pan, bool loop) {
     return (int)(((uint32_t)v->Gen << 8) | (uint32_t)idx);
 }
 
-int AudioMixer::Play(SoundBufferPtr buf, float volume, float pan, bool loop, int group, float pitch) {
+int AudioMixer::Play(SoundBufferPtr buf, float volume, float pan, bool loop, int group, float pitch,
+                     GainCurve curve) {
     if (!buf || buf->Frames() == 0) return 0;
     Guard g(*this);
     for (auto& vp : _Voices) {
@@ -107,6 +135,7 @@ int AudioMixer::Play(SoundBufferPtr buf, float volume, float pan, bool loop, int
         v->Data = buf->Samples.data();
         v->Frames = buf->Frames();
         v->Channels = buf->Channels;
+        v->Curve = curve;
         v->SrcRate = (int)(buf->Rate * (pitch > 0 ? pitch : 1.0f));
         return Start(v, group, volume, pan, loop);
     }
@@ -163,6 +192,17 @@ void AudioMixer::Stop(int voice) {
     if (v->Paused) { v->Clear(); return; }
     v->Stopping = true;
     TargetGains(v);
+}
+
+void AudioMixer::FadeHitMusicSlow(int voice) {
+    Guard g(*this);
+    Voice* v = Find(voice);
+    if (v != nullptr && !v->Stopping && v->SlowFadeVolume < 0) {
+        const float gain = std::clamp(v->Volume * _Groups[v->Group] * _Master, 0.0f, 1.0f);
+        const int effective = int(gain * kHitVolumeMax);
+        v->SlowFadeStartVolume = effective ? effective : kHitVolumeMax;
+        v->SlowFadeVolume = kHitVolumeMax;
+    }
 }
 
 void AudioMixer::StopGroup(int group) {
@@ -245,8 +285,7 @@ static inline int32_t Cubic(int32_t p0, int32_t p1, int32_t p2, int32_t p3, int3
     return p1 + (int32_t)y;
 }
 
-void AudioMixer::MixVoice(Voice* v, int frames) {
-    int32_t* acc = _Acc.data();
+void AudioMixer::MixVoice(Voice* v, int32_t* acc, int frames) {
     const int ch = v->Channels;
     int rampLeft = (v->GL != v->TL || v->GR != v->TR) ? kRampFrames : 0;
     int32_t dL = rampLeft ? (v->TL - v->GL) / kRampFrames : 0;
@@ -291,6 +330,25 @@ void AudioMixer::MixVoice(Voice* v, int frames) {
     if (v->Stopping && rampLeft == 0 && v->GL == 0 && v->GR == 0) v->Clear();
 }
 
+void AudioMixer::MixSlowFadingVoice(Voice* v, int frames) {
+    int offset = 0;
+    while (v->Active && offset < frames) {
+        // Carry the remainder between callbacks, including at the 3DS's 32728 Hz output rate.
+        const int untilTick = (_Rate - v->SlowFadePhase + kSlowFadeHz - 1) / kSlowFadeHz;
+        const int chunk = std::min(frames - offset, untilTick);
+        MixVoice(v, _Acc.data() + offset * 2, chunk);
+        if (!v->Active) return;
+        offset += chunk;
+        v->SlowFadePhase += chunk * kSlowFadeHz;
+        if (v->SlowFadePhase >= _Rate) {
+            v->SlowFadePhase -= _Rate;
+            v->SlowFadeVolume -= kSlowFadeStep;
+            if (v->SlowFadeVolume <= 0) { v->Clear(); return; }
+            TargetGains(v);
+        }
+    }
+}
+
 void AudioMixer::Mix(int16_t* out, int frames) {
     Guard g(*this);
     if ((int)_Acc.size() < frames * 2) _Acc.resize((size_t)frames * 2);
@@ -298,7 +356,8 @@ void AudioMixer::Mix(int16_t* out, int frames) {
     for (auto& vp : _Voices) {
         Voice* v = vp.get();
         if (!v->Active || v->Paused) continue;
-        MixVoice(v, frames);
+        if (v->SlowFadeVolume >= 0) MixSlowFadingVoice(v, frames);
+        else MixVoice(v, _Acc.data(), frames);
     }
     int peak = 0;
     for (int i = 0; i < frames * 2; i++) {

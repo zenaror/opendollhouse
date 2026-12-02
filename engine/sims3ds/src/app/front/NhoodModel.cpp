@@ -11,6 +11,7 @@
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "files/LoadProgress.h"
 #include "content/TS1FamilyImport.h"
+#include "content/TS1CharacterFiles.h"
 #include "content/WorldContentFiles.h"
 #include <cstdio>
 #include "app/front/NhoodModel.h"
@@ -32,13 +33,13 @@
 #include "content/TS1NeighbourhoodWriter.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "simantics/utils/VMTS1InteractionCheckpoint.h"
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "core/io.h"
 #ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalPCUI.h"
-#include "content/TS1CharacterFiles.h"
 #endif
 #include <exception>
 #include <algorithm>
@@ -278,7 +279,6 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
     UserDir = prov->UserPath;
     _TutorialTemplate = FSO::Content::WorldContentFiles::Find(UserDir, "Tutorial.FAM");
     _PendingHomeHouse = -1;
-    _DeletedFamilies.clear();
     Dirty = false;
     RefreshFamilies();
     LoadDescriptions();
@@ -554,7 +554,6 @@ bool NhoodModel::PrepareLotDetails(int house, const std::string& name,
 }
 
 void NhoodModel::CompleteEditorSave(int house, bool descriptionChanged) {
-    _DeletedFamilies.clear();
     Dirty = false;
     RefreshFamilies();
     if (!descriptionChanged) return;
@@ -908,7 +907,7 @@ NhoodModel::MoveResult NhoodModel::PurchaseForEntry(int16_t family, int house, b
     try {
         balance = prov->GetMagicoinsForFamily(*fami);
         published = FSO::Content::TS1::TS1NeighbourhoodWriter::SavePurchase(
-            prov, UserDir + "/Neighborhood.iff", _DeletedFamilies, price > 0, &error);
+            prov, UserDir + "/Neighborhood.iff", {}, price > 0, &error);
     } catch (const std::exception& e) { error = e.what(); }
     if (!published) {
         fami->HouseNumber = oldHouse;
@@ -928,7 +927,6 @@ NhoodModel::MoveResult NhoodModel::PurchaseForEntry(int16_t family, int house, b
         f.NetWorth = fami->NetWorth;
         f.MagiCoins = balance;
     }
-    _DeletedFamilies.clear();
     Dirty = false;
     opened = std::move(session);
     return MoveResult::Ok;
@@ -940,13 +938,15 @@ bool NhoodModel::HasPendingHomePurchase(int house) const {
 
 bool NhoodModel::PrepareSave(std::vector<uint8_t>& bytes, std::string& error) {
     return FSO::Content::TS1::TS1NeighbourhoodWriter::PrepareSave(
-        Prov(), UserDir + "/Neighborhood.iff", _DeletedFamilies, bytes, &error);
+        Prov(), UserDir + "/Neighborhood.iff", {}, bytes, &error);
 }
 
-void NhoodModel::CompletePurchasedHomeSave(int house) {
-    if (!HasPendingHomePurchase(house)) return;
-    _PendingHomeHouse = -1;
-    _DeletedFamilies.clear();
+void NhoodModel::CompleteHomeSave(int house) {
+    if (HasPendingHomePurchase(house)) _PendingHomeHouse = -1;
+    if (auto* provider = Prov()) {
+        for (const auto& entry : provider->GameState.SavedVisits)
+            if (auto* family = provider->GetFamily(entry.first)) family->ClearClassicVisitHouse();
+    }
     Dirty = false;
     RefreshFamilies();
 }
@@ -960,7 +960,7 @@ bool NhoodModel::CanResetTutorial() const {
     if (Current < 0 || !provider || !provider->MainResource || provider->UserPath != UserDir ||
         provider->PreparingPersonTemplate || provider->GameState.VisitingHouse != 0 ||
         provider->GetZoning(7) != 0 || _TutorialTemplate.empty() || _PendingHomeHouse >= 0 ||
-        Dirty || !_DeletedFamilies.empty())
+        Dirty)
         return false;
     const auto* occupant = provider->GetFamilyForHouse(7);
     return !occupant || !FamilyAway(int16_t(occupant->ChunkID));
@@ -991,7 +991,7 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
     }
     // The original does not demolish, evict or save when the chosen type is unchanged.
     if ((provider->GetZoning(int16_t(house)) != 0) == community) return true;
-    if (Dirty || !_DeletedFamilies.empty()) {
+    if (Dirty) {
         error = "Save pending neighbourhood changes before changing zoning"; return false;
     }
     auto family = provider->GetFamilyForHouse(int16_t(house));
@@ -1005,10 +1005,10 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
     if (!Transaction::Recover(UserDir, error)) return false;
     std::vector<Transaction::Change> changes;
     Transaction::Change change;
-    std::vector<uint8_t> neighbourhood;
     if (family) {
-        if (!FSO::Content::TS1::TS1NeighbourhoodWriter::PrepareEviction(provider, int16_t(house), neighbourhood, &error) ||
-            !Transaction::Capture(UserDir, house, 1, neighbourhood, change, error)) return false;
+        if (!Transaction::Capture(UserDir, house, 1, {}, change, error) ||
+            !FSO::Content::TS1::TS1NeighbourhoodWriter::PrepareEviction(
+                provider, int16_t(house), change.After, &error)) return false;
         changes.push_back(std::move(change));
     }
     // Pin the writable house preimage before load/render progress callbacks.
@@ -1045,6 +1045,7 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
     if(!Transaction::Commit(UserDir,house,changes,error))return false;
     // No progress/render callbacks between durable commit and this mirror update.
     if(family){family->Budget=int32_t(refund);family->NetWorth=0;family->HouseNumber=0;
+        provider->GameState.SavedVisits.erase(int16_t(family->ChunkID));
         provider->FamilyForHouse.erase(int16_t(house));}
     provider->ZoningDictionary[int16_t(house)]=community?1:0;
     RefreshFamilies();LoadArea(CurrentArea,&_Positions);
@@ -1063,7 +1064,7 @@ bool NhoodModel::Evict(int house, bool demolish, std::string& error) {
         return false;
     }
     auto family = provider->GetFamilyForHouse(int16_t(house));
-    if (!family || FamilyAway(int16_t(family->ChunkID)) || Dirty || !_DeletedFamilies.empty()) {
+    if (!family || FamilyAway(int16_t(family->ChunkID)) || Dirty) {
         error = "The neighbourhood is not ready to evict this family";
         return false;
     }
@@ -1092,6 +1093,7 @@ bool NhoodModel::Evict(int house, bool demolish, std::string& error) {
     family->Budget = refund;
     family->NetWorth = 0;
     family->HouseNumber = 0;
+    provider->GameState.SavedVisits.erase(int16_t(family->ChunkID));
     provider->FamilyForHouse.erase(int16_t(house));
     lot->Family = -1;
     RefreshFamilies();
@@ -1099,31 +1101,196 @@ bool NhoodModel::Evict(int house, bool demolish, std::string& error) {
     return true;
 }
 
-bool NhoodModel::DeleteFamily(int16_t family) {
-    auto prov = Prov();
-    if (prov == nullptr || prov->MainResource == nullptr) return false;
-    auto fami = prov->GetFamily(family);
-    if (fami == nullptr || fami->HouseNumber != 0 || FamilyAway(family)) return false;
-    // Alex's DeleteFamily detaches neighbours before removing the family chunks.
-    // VerifyFamily later reconstructs membership from this NBRS field; leaving it
-    // behind would attach old Sims to the next family that reuses this chunk ID.
-    if (prov->Neighbors) for (auto& entry : prov->Neighbors->Entries) {
-        auto* neighbour = entry.get();
-        if (neighbour && neighbour->Unknown1 == 1 &&
-            neighbour->PersonData.size() > size_t(FSO::Content::TS1::TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER) &&
-            neighbour->PersonData[FSO::Content::TS1::TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER] == family)
-            neighbour->PersonData[FSO::Content::TS1::TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER] = 0;
+bool NhoodModel::DeleteFamily(int16_t family, std::string& error) {
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    using Writer = FSO::Content::TS1::TS1NeighbourhoodWriter;
+    using FSO::Content::TS1::RawIffChunk;
+    auto* prov = Prov();
+    auto* content = FSO::Content::Content::Get();
+    if (!prov || prov->UserPath != UserDir || !prov->HasPrivateNeighbourhood() ||
+        !content || !content->WorldObjects || Dirty || _PendingHomeHouse >= 0) {
+        error = "The neighbourhood is not ready to delete a family.";
+        return false;
     }
-    fami->FamilyGUIDs.clear();
-    fami->RuntimeSubset.clear();
+
+    Transaction::Change neighbourhood;
+    if (!Transaction::Recover(UserDir, error) ||
+        !Transaction::Capture(UserDir, 0, 1, {}, neighbourhood, error)) return false;
+    std::vector<Writer::RemovedFamilyMember> members;
+    if (!Writer::PrepareFamilyDeletion(prov, family, neighbourhood.Before, neighbourhood.After, members, error))
+        return false;
+
+    // Stage dependent native snapshots while every old character definition
+    // still exists. Classic lots resolve deleted visitors when opened and
+    // must not be rewritten by this transaction.
+    const auto houses = UserDir + "/Houses";
+    bool listed = false;
+    const auto files = FSO::Files::ListDirectory(houses, &listed);
+    if (!listed) {
+        error = "Could not check saved houses before deleting this family.";
+        return false;
+    }
+    struct SavedLot {
+        std::string Path;
+        int House = 0;
+        int16_t Family = 0;
+        uint32_t Generation = 0;
+    };
+    std::vector<SavedLot> snapshots;
+    for (const auto& entry : files) {
+        const auto name = FSO::Content::WorldContentFiles::Lower(entry.Name);
+        if (entry.IsDir || name.size() < 11 || name.compare(0,5,"house") != 0 ||
+            name[5] < '0' || name[5] > '9' || name[6] < '0' || name[6] > '9' ||
+            name.compare(7,4,".iff") != 0)
+            continue;
+        const auto suffix = name.substr(11);
+        if (suffix == ".new" || suffix == ".bak" || suffix == ".tmp") {
+            error = "A house has unfinished save files.";
+            return false;
+        }
+        if (suffix.empty()) {
+            const auto house = int(name[5] - '0') * 10 + int(name[6] - '0');
+            snapshots.push_back({houses + "/" + entry.Name, house});
+        }
+    }
+    std::vector<uint32_t> memberGuids;
+    for (const auto& member : members) memberGuids.push_back(member.GUID);
+    for (const auto& visit : prov->GameState.SavedVisits) {
+        if (prov->HasSavedHomeReturn(visit.first)) continue;
+        if (std::any_of(memberGuids.begin(), memberGuids.end(), [&](uint32_t guid) {
+                return guid == visit.second.Caller ||
+                    std::find(visit.second.Party.begin(), visit.second.Party.end(), guid) != visit.second.Party.end();
+            })) {
+            error = "This family is part of a saved trip.";
+            return false;
+        }
+        snapshots.push_back({visit.second.SnapshotPath(UserDir,visit.first), visit.second.House,
+                             visit.first, visit.second.Generation});
+    }
+    std::vector<Transaction::Change> changes;
+    for (const auto& lot : snapshots) {
+        try {
+            const auto snapshot = IffFile::OpenReadOnly(lot.Path);
+            if (!snapshot || FSO::Files::SafeFile::HasLeftover(lot.Path)) {
+                error = "Could not check a saved lot before deleting this family.";
+                return false;
+            }
+            if (FSO::SimAntics::Engine::Utils::VMTS1InteractionCheckpoint::ReferencesSavedCharacter(
+                    *snapshot, memberGuids)) {
+                Transaction::Change replacement;
+                if (lot.Family > 0) {
+                    if (!Transaction::CaptureVisitReplacement(UserDir, lot.Family, lot.Generation, replacement, error))
+                        return false;
+                } else {
+                    if (lot.House <= 0 || lot.Path != UserDir + "/" + Transaction::Relative(2, lot.House)) {
+                        error = "A dependent house uses an unexpected save path.";
+                        return false;
+                    }
+                    if (!Transaction::CaptureHouseReplacement(UserDir, lot.House, replacement, error))
+                        return false;
+                }
+                if (!PrepareLotAfterGuestRemoval(lot.Path, lot.House, lot.Family, replacement.Before,
+                        neighbourhood.Before, memberGuids, replacement.After, error))
+                    return false;
+                changes.push_back(std::move(replacement));
+            }
+        } catch (const std::exception&) {
+            error = "Could not check a saved lot before deleting this family.";
+            return false;
+        }
+    }
+
+    auto& world = *content->WorldObjects;
+    const auto directory = UserDir + "/Characters";
+    const auto filenames = FSO::Content::WorldContentFiles::List(directory);
+    std::vector<std::string> paths;
+    for (const auto& member : members) {
+        char upper[20], lower[20];
+        std::snprintf(upper,sizeof upper,"User%05u.iff",member.CharacterNumber);
+        std::snprintf(lower,sizeof lower,"user%05u.iff",member.CharacterNumber);
+        const bool uppercase = std::find(filenames.begin(), filenames.end(), upper) != filenames.end();
+        const bool lowercase = std::find(filenames.begin(), filenames.end(), lower) != filenames.end();
+        const auto path = directory + "/" + (lowercase ? lower : upper);
+        const auto reference = world.Entries.find(member.GUID);
+        if (uppercase == lowercase || reference == world.Entries.end() || !reference->second.Person ||
+            reference->second.FileName != path || world.HasShadowedObject(member.GUID)) {
+            error = "Could not verify this family owns its character files.";
+            return false;
+        }
+        Transaction::Change character;
+        if (!Transaction::CaptureCharacterRemoval(UserDir, unsigned(5+paths.size()), member.CharacterNumber,
+                                                   character, error, lowercase))
+            return false;
+        std::vector<RawIffChunk> chunks;
+        if (!FSO::Content::TS1::RawIff::Parse(character.Before, chunks)) {
+            error = "A family character file is damaged.";
+            return false;
+        }
+        bool found = false;
+        for (const auto& chunk : chunks) {
+            if (chunk.Type != "OBJD") continue;
+            const auto& bytes = chunk.Data;
+            const uint32_t guid = bytes.size() < 32 ? 0 :
+                uint32_t(bytes[28]) | uint32_t(bytes[29]) << 8 | uint32_t(bytes[30]) << 16 | uint32_t(bytes[31]) << 24;
+            if (bytes.size() < 32 || guid != member.GUID || bytes[18] != uint8_t(OBJDType::Person) || bytes[19] != 0) {
+                error = "A family character file contains another object.";
+                return false;
+            }
+            found = true;
+        }
+        if (!found) {
+            error = "The character file does not contain the expected Sim.";
+            return false;
+        }
+        changes.push_back(std::move(character));
+        paths.push_back(path);
+    }
+
+    changes.push_back(std::move(neighbourhood));
+    if (!Transaction::Commit(UserDir, 0, changes, error)) return false;
+
+    // The picker and simulation see the new state only after publication.
+    auto* fami = prov->GetFamily(family);
     if (prov->GameState.ActiveFamily == fami) prov->GameState.ActiveFamily = nullptr;
-    auto fams = prov->MainResource->Get<FAMs>((uint16_t)family);
+    prov->GameState.FamilySpells.erase(family);
     prov->MainResource->FullRemoveChunk(fami);
-    if (fams) prov->MainResource->FullRemoveChunk(fams);
-    _DeletedFamilies.push_back(family);
-    Dirty = true;
+    if (auto* names = prov->MainResource->Get<FAMs>(uint16_t(family)))
+        prov->MainResource->FullRemoveChunk(names);
+    auto& roster = *prov->Neighbors;
+    for (const auto& member : members) {
+        auto* removed = roster.NeighbourByID.at(member.NeighbourID);
+        *removed = Neighbour{};
+        removed->Unknown1 = 0;
+        roster.NeighbourByID.erase(member.NeighbourID);
+        roster.DefaultNeighbourByGUID.erase(member.GUID);
+        if (member.SavedSlot >= roster.VacantSavedSlots.size())
+            roster.VacantSavedSlots.resize(member.SavedSlot+1);
+        roster.VacantSavedSlots[member.SavedSlot] = true;
+        if (prov->Neighborhood) {
+            auto& inventories = prov->Neighborhood->InventoryByID;
+            const auto inventory = inventories.find(member.NeighbourID);
+            if (inventory != inventories.end()) inventory->second.clear();
+        }
+        for (auto& entry : roster.NeighbourByID) {
+            auto* survivor = entry.second;
+            survivor->Relationships.erase(member.NeighbourID);
+            auto& order = survivor->RelationshipOrder;
+            order.erase(std::remove(order.begin(), order.end(), member.NeighbourID), order.end());
+        }
+    }
+    world.RemoveObjectsFromFiles(paths);
+    auto& registered = prov->CharacterFiles;
+    registered.erase(std::remove_if(registered.begin(), registered.end(), [&](const auto& path) {
+        return std::find(paths.begin(), paths.end(), path) != paths.end();
+    }), registered.end());
     RefreshFamilies();
     return true;
+}
+
+bool NhoodModel::RecoverFamilyDeletion(std::string& error) {
+    const auto* provider = Prov();
+    if (!provider || provider->UserPath != UserDir || !provider->HasPrivateNeighbourhood()) return true;
+    return FSO::Files::LotRezoneTransaction::Recover(UserDir, error);
 }
 
 void NhoodModel::SetBudget(int16_t family, int budget) {
@@ -1149,9 +1316,8 @@ bool NhoodModel::Save(std::string* error) {
     // Neighborhood.iff writer, content/TS1NeighbourhoodWriter (every other chunk byte for byte). This used to rewrite
     // only the FAMI chunks, so run-time neighbour state (trips, persistent person data, inventories) was lost.
     std::vector<std::string> log;
-    if (!FSO::Content::TS1::TS1NeighbourhoodWriter::Save(prov, path, _DeletedFamilies, error, &log)) return false;
+    if (!FSO::Content::TS1::TS1NeighbourhoodWriter::Save(prov, path, {}, error, &log)) return false;
     for (auto& l : log) printf("[nhood] %s\n", l.c_str());
-    _DeletedFamilies.clear();
     Dirty = false;
     RefreshFamilies(); // Include property-cache updates made by the successful home save.
     return true;

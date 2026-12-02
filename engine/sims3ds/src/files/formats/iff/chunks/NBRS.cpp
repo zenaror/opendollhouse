@@ -16,11 +16,12 @@ void NBRS::Read(IffFile* iff, st::Reader& stream)
     (void)iff;
     st::Reader& io = stream;
     io.ByteOrder(st::Endian::Little);
+    VacantSavedSlots.clear();
+    std::vector<bool> vacant;
     {
         io.ReadUInt32(); //pad
         Version = io.ReadUInt32(); //0x49 for latest game
         std::string magic = io.ReadCString(4); //SRBN
-        (void)magic;
         auto count = io.ReadUInt32();
 
         for (uint32_t i=0; i<count; i++)
@@ -29,6 +30,7 @@ void NBRS::Read(IffFile* iff, st::Reader& stream)
             {
                 auto neigh = new Neighbour(io);
                 Entries.emplace_back(neigh);
+                if (magic == "SRBN") vacant.push_back(neigh->Unknown1 == 0);
                 if (neigh->Unknown1 > 0)
                 {
                     //C#: NeighbourByID.Add (throws on duplicate)
@@ -39,6 +41,7 @@ void NBRS::Read(IffFile* iff, st::Reader& stream)
                 }
             }
         }
+        VacantSavedSlots.swap(vacant);
     }
     std::stable_sort(Entries.begin(), Entries.end(),
         [](const std::unique_ptr<Neighbour>& a, const std::unique_ptr<Neighbour>& b) { return a->NeighbourID < b->NeighbourID; });

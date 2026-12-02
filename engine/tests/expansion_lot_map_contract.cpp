@@ -38,6 +38,72 @@ static void WriteMapArchive(const std::filesystem::path& path) {
     Require(bool(out), "write map FAR");
 }
 
+static std::vector<uint8_t> Picture(unsigned width, unsigned height, uint8_t red) {
+    const unsigned stride = (width * 3 + 3) & ~3u;
+    const unsigned size = 54 + stride * height;
+    st::Writer bmp(st::Endian::Little);
+    bmp.WriteCString("BM", 2); bmp.WriteUInt32(size); bmp.WriteUInt32(0); bmp.WriteUInt32(54);
+    bmp.WriteUInt32(40); bmp.WriteUInt32(width); bmp.WriteUInt32(height);
+    bmp.WriteUInt16(1); bmp.WriteUInt16(24);
+    bmp.WriteBytes(std::vector<uint8_t>(24));
+    std::vector<uint8_t> row(stride);
+    for (unsigned x = 0; x < width; ++x) row[x * 3 + 2] = red;
+    for (unsigned y = 0; y < height; ++y) bmp.WriteBytes(row);
+    return bmp.ToArray();
+}
+
+static std::vector<uint8_t> PictureOffsets(std::array<int, 5> values) {
+    st::Writer data(st::Endian::Little);
+    for (int value : values) data.WriteUInt32(static_cast<uint32_t>(value));
+    return data.ToArray();
+}
+
+static void CheckPictureFamilies(const std::filesystem::path& root, TS1NeighborhoodProvider& provider) {
+    const std::filesystem::path user = provider.UserPath;
+    const auto archive = root / "ui.far";
+    IffRawFile house;
+    house.Set("BMP_", 512, Picture(10, 6, 20));
+    house.Set("BMP_", 513, Picture(12, 8, 30));
+    house.Set("THMB", 512, PictureOffsets({10, 12, -2, 4, -2}));
+    house.Set("BMP_", 1024, Picture(6, 4, 60));
+    house.Set("BMP_", 1025, Picture(7, 5, 70));
+    house.Set("THMB", 1024, PictureOffsets({3, 4, 1, -1, 2}));
+    const auto homePath = (user / "Houses/House55.iff").string();
+    const auto downtownPath = (user / "Houses/House21.iff").string();
+    Require(house.Save(homePath) && house.Save(downtownPath), "write both picture families");
+    const auto files = LotLocationFiles(provider);
+    auto prepare = [&](unsigned mode) {
+        return odh_host::prepare_neighborhood_map_resources(user, archive, mode, 1, {}, files);
+    };
+    auto boxIs = [](const auto& box, int x, int y, int width, int height) {
+        return box.x == x && box.y == y && box.width == width && box.height == height;
+    };
+    const auto expanded = prepare(1);
+    const auto& half = expanded.houses.at(0);
+    Require(half.house == 55 && half.closed.pixels.front()[0] == 70 && half.open &&
+            half.open->pixels.front()[0] == 60 && boxIs(half.closed_box, 106, 124, 7, 5) &&
+            boxIs(half.open_box, 107, 122, 6, 4),
+            "expanded map did not use the half-size pictures and their independent offsets");
+    Require(expanded.frame.pixels[124 * expanded.frame.width + 106][0] == 70,
+            "half-size roofed picture was not painted at its map origin");
+    const auto downtown = prepare(2);
+    const auto& full = downtown.houses.at(0);
+    Require(full.house == 21 && full.closed.pixels.front()[0] == 30 && full.open &&
+            full.open->pixels.front()[0] == 20 && boxIs(full.closed_box, 104, 115, 12, 8) &&
+            boxIs(full.open_box, 100, 117, 10, 6), "unscaled map did not keep the full-size family");
+    for (bool malformed : {true, false}) {
+        if (malformed) house.Set("BMP_", 1024, {0});
+        else house.Remove("BMP_", 1024);
+        Require(house.Save(homePath), "write incomplete half-size pair");
+        const auto fallback = prepare(1);
+        const auto& scaled = fallback.houses.at(0);
+        Require(scaled.closed.pixels.front()[0] == 30 && scaled.open &&
+                scaled.open->pixels.front()[0] == 20 && boxIs(scaled.closed_box, 107, 121, 6, 4) &&
+                boxIs(scaled.open_box, 105, 122, 5, 3),
+                "incomplete half-size pair did not fall back to the coherent scaled full family");
+    }
+}
+
 static void CheckPcMapSources(const std::filesystem::path& root, TS1NeighborhoodProvider& provider) {
     namespace fs = std::filesystem;
     const fs::path user = provider.UserPath;
@@ -141,5 +207,6 @@ try{
  Require(fs::exists(saves/"UserData/Houses/House93.iff"),"house save wrote outside private profile");
  Require(bytes(install/"TemplateMagictown/House93.iff")==oldHouse,"house save modified installed template");
  CheckPcMapSources(root, provider);
- std::cout<<"expansion metadata: installed fallback and user table overrides passed\n";return 0;
+ CheckPictureFamilies(root, provider);
+ std::cout<<"expansion metadata and neighborhood picture families passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

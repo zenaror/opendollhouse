@@ -12,6 +12,7 @@
 #include "simantics/VMArchitecture.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/VMContext.h"
+#include "simantics/VM.h"
 #include "content/ContentManager.h"
 #include <algorithm>
 namespace FSO { namespace SimAntics { namespace Utils {
@@ -450,8 +451,44 @@ PatternReplaceCount VMArchitectureTools::FloorPatternFill(VMArchitecture* target
     return floorsCovered;
 }
 
+static bool CanAddPool(VMArchitecture& arch, const st::Rectangle& rect) {
+    if (rect.X <= 0 || rect.Y <= 0 || rect.Width < 0 || rect.Height < 0 ||
+        rect.Width >= arch.Width - rect.X - 1 || rect.Height >= arch.Height - rect.Y - 1) return false;
+    const int endX = rect.X + rect.Width, endY = rect.Y + rect.Height;
+    std::array<int, 4> anchor;
+    const int height = arch.Terrain->GetTS1HeightQuad(rect.X, rect.Y, anchor)
+        ? anchor[0] : arch.GetTerrainHeight(rect.X, rect.Y) / 10;
+    constexpr int dx[] = {0, 0, -1, 1}, dy[] = {-1, 1, 0, 0};
+    constexpr WallSegments edges[] = {WallSegments::TopRight, WallSegments::BottomLeft,
+                                      WallSegments::TopLeft, WallSegments::BottomRight};
+    FloorTile water;
+    water.Pattern = UINT16_MAX;
+    for (int y = rect.Y; y <= endY; ++y) for (int x = rect.X; x <= endX; ++x) {
+        if (arch.OutsideClip(x, y, 1)) return false;
+        const auto offset = arch.GetOffset(x, y);
+        if ((offset < arch.TS1WaterTiles.size() && arch.TS1WaterTiles[offset] != -1) ||
+            arch.GetFloor(x, y, 1).Pattern == 65534) return false;
+        const auto walls = arch.GetWall(x, y, 1).Segments;
+        if ((walls & WallSegments::AnyDiag) != 0) return false;
+        std::array<int, 4> quad;
+        if (arch.Terrain->GetTS1HeightQuad(x, y, quad)) {
+            if (std::any_of(quad.begin(), quad.end(), [&](int corner) { return corner != height; })) return false;
+        } else if (arch.GetTerrainSloped(x, y) || arch.GetTerrainHeight(x, y) / 10 != height) return false;
+        if (!arch.Context->CheckFloorValid(LotTilePos::FromBigTile(x, y, 1), water)) return false;
+        for (int i = 0; i < 4; ++i) {
+            if ((walls & edges[i]) == 0) continue;
+            const int nx = x + dx[i], ny = y + dy[i];
+            if ((nx >= rect.X && nx <= endX && ny >= rect.Y && ny <= endY) ||
+                arch.GetFloor(nx, ny, 1).Pattern == UINT16_MAX) return false;
+        }
+    }
+    return true;
+}
+
 PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target, const st::Rectangle& rect, uint16_t dir, uint16_t pattern, int8_t level) {
     PatternReplaceCount floorsCovered(true);
+    if (pattern == UINT16_MAX && target->Context->VM->TS1 &&
+        (level != 1 || !CanAddPool(*target, rect))) return floorsCovered;
     if (rect.Width == 0 && rect.Height == 0) {
         //dot mode, just fill a tile. can be a diagonal.
         if (rect.X < 0 || rect.X >= target->Width || rect.Y < 0 || rect.Y >= target->Width) return floorsCovered;
@@ -476,7 +513,8 @@ PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target
             if (floor.Pattern != pattern) {
                 auto old = floor.Pattern;
                 floor.Pattern = pattern;
-                if (target->SetFloor((int16_t)rect.X, (int16_t)rect.Y, level, floor, false)) floorsCovered.DAdd(old);
+                if (target->SetFloor((int16_t)rect.X, (int16_t)rect.Y, level, floor, false))
+                    floorsCovered.DAdd(pattern == UINT16_MAX && old < 65534 ? 0 : old);
             }
         }
         return floorsCovered;
@@ -490,7 +528,8 @@ PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target
             auto wall = target->GetWall((int16_t)x, (int16_t)y, level);
             if ((wall.Segments & AnyDiag) > 0) //diagonal floors are stored in walls
             {
-                if (pattern < 65534) continue;
+                // The pool tool cannot replace a diagonal wall's split floor.
+                if (pattern != 65534) continue;
                 if (wall.TopLeftStyle != pattern) {
                     wall.TopLeftStyle = pattern;
                     floorsCovered.Add(wall.TopLeftStyle);
@@ -506,7 +545,8 @@ PatternReplaceCount VMArchitectureTools::FloorPatternRect(VMArchitecture* target
                 if (floor.Pattern != pattern) {
                     auto old = floor.Pattern;
                     floor.Pattern = pattern;
-                    if (target->SetFloor((int16_t)x, (int16_t)y, level, floor, false)) floorsCovered.DAdd(old);
+                    if (target->SetFloor((int16_t)x, (int16_t)y, level, floor, false))
+                        floorsCovered.DAdd(pattern == UINT16_MAX && old < 65534 ? 0 : old);
                 }
             }
         }

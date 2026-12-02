@@ -135,6 +135,12 @@ void UIObjectHolder::PlaceSelectedPreview(const LotTilePos& target, bool tryOthe
 void UIObjectHolder::ClearSelected() {
     //TODO: selected items are only spooky ghosts of the items themselves.
     if (Holding != nullptr && Session != nullptr && Session->VM() != nullptr) {
+        if (PlacedDragOrigin && _Hierarchy && _Hierarchy->SourcesCurrent(Session->VM())) {
+            const auto* base = _Hierarchy->Root()->BaseObject();
+            const auto anchor = base->Position();
+            if (base->Direction() != *PlacedDragOrigin)
+                MoveObject(Holding->MoveTarget, anchor.x, anchor.y, anchor.Level, *PlacedDragOrigin, false);
+        }
         auto ctx = Session->VM()->Context;
         if (_Hierarchy) { _Hierarchy->RestoreVisibility(Session->VM()); _Hierarchy->ClearPreviews(ctx); }
         Holding->Group->Delete(ctx);
@@ -143,6 +149,7 @@ void UIObjectHolder::ClearSelected() {
             if (auto oc = dynamic_cast<FSO::LotView::Components::ObjectComponent*>(ct->WorldUI.get())) oc->ForceDynamic = false;
         }
     }
+    PlacedDragOrigin.reset();
     _Hierarchy.reset();
     CancelPointerGesture();
     Holding.reset();
@@ -242,7 +249,6 @@ Direction UIObjectHolder::RotationDragFacing(int dx, int dy) const {
 void UIObjectHolder::RotatePlacedDuringDrag(int dx, int dy) {
     ShowTooltip = false;
     if (!Holding || !_Hierarchy) return;
-    Holding->Clicked = true;
     if (!IsRotationDrag(dx, dy)) return;
     const auto direction = RotationDragFacing(dx, dy);
     if (LastPlacedDragDirection == direction) return;
@@ -252,21 +258,35 @@ void UIObjectHolder::RotatePlacedDuringDrag(int dx, int dy) {
     if (!_Hierarchy->SourcesCurrent(vm)) { ClearSelected(); return; }
     auto* base = _Hierarchy->Root()->BaseObject();
     const auto previous = base->Direction();
+    if (!PlacedDragOrigin) PlacedDragOrigin = previous;
     if (direction == previous) return;
     const auto anchor = base->Position();
     Holding->Dir = direction;
     PlaceSelectedPreview(anchor, false);
     LastError = Holding->CanPlace;
-    if (LastError == VMPlacementError::Success && MoveObject(Holding->MoveTarget, anchor.x, anchor.y, anchor.Level, direction)) {
+    if (LastError == VMPlacementError::Success &&
+        MoveObject(Holding->MoveTarget, anchor.x, anchor.y, anchor.Level, direction, false)) {
         PlayUISound(UISounds::ObjectRotate);
         if (!_Hierarchy->RebaseCommitted(vm)) ClearSelected();
         return;
     }
-    // Leave the source and visible preview at the last legal orientation.
+    // Keep the last legal orientation while the player continues dragging.
     Holding->Dir = previous;
     PlaceSelectedPreview(anchor, false);
     ShowTooltip = true;
     PlayUISound(UISounds::Error);
+}
+
+void UIObjectHolder::CommitPlacedDragRotation() {
+    if (!Holding || !_Hierarchy) return;
+    auto* vm = Session->VM();
+    if (PlacedDragOrigin && _Hierarchy->SourcesCurrent(vm)) {
+        auto* group = _Hierarchy->Root();
+        const bool changed = group->BaseObject()->Direction() != *PlacedDragOrigin;
+        PlacedDragOrigin.reset();
+        if (changed) FinalizeObjectMove(group, true);
+    }
+    ClearSelected();
 }
 
 void UIObjectHolder::Update(int mouseX, int mouseY, bool mouseIsDown) {
@@ -437,7 +457,7 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     return true;
 }
 
-bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t level, Direction dir) {
+bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t level, Direction dir, bool finalize) {
     auto vm = Session->VM();
     VMEntity* obj = vm->GetObjectById(ObjectID);
     if (obj == nullptr) return false;
@@ -464,18 +484,22 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
     const auto* oldContainer = base->Container;
     const auto oldSlot = base->ContainerSlot;
     auto result = obj->MultitileGroup->ChangePositionForUser(LotTilePos(x, y, level), dir, vm->Context,
-        [&] { hierarchy->PrepareCommitted(dir, vm->Context); });
+        [&] { hierarchy->PrepareCommitted(dir, vm->Context); }, !finalize);
     LastError = result.Status;
     if (result.Status == VMPlacementError::Success) {
         hierarchy->FinishCommitted(vm->Context);
-        if (base->Position() != oldPosition || base->Direction() != oldDirection ||
-            base->Container != oldContainer || base->ContainerSlot != oldSlot)
-            Session->MarkEditorEdited();
-        obj->MultitileGroup->ExecuteEntryPoint(11, vm->Context); //User Placement
-        Session->ClearBuildHistory();
+        if (finalize)
+            FinalizeObjectMove(obj->MultitileGroup, base->Position() != oldPosition || base->Direction() != oldDirection ||
+                base->Container != oldContainer || base->ContainerSlot != oldSlot);
         return true;
     }
     return false;
+}
+
+void UIObjectHolder::FinalizeObjectMove(Entities::VMMultitileGroup* group, bool changed) {
+    if (changed) Session->MarkEditorEdited();
+    group->ExecuteEntryPoint(11, Session->VM()->Context);
+    Session->ClearBuildHistory();
 }
 
 bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {

@@ -10,6 +10,7 @@ class IffRawFile;
 namespace FSO { namespace SimAntics {
 class VM;
 namespace Engine { namespace Utils {
+struct TS1Departure;
 class VMTS1InteractionCheckpoint {
 public:
     static constexpr uint32_t CurrentVersion = 24;
@@ -28,6 +29,14 @@ public:
     static bool ClearSavedTutorial(Files::Formats::IFF::IffRawFile& house);
     static void ValidateFinanceBinding(Files::Formats::IFF::IffFile& house);
     static bool IsDeparture(Files::Formats::IFF::IffFile& house);
+    // Read a departure bound to this lot's persisted data, without restoring the VM.
+    static bool ReadSavedDeparture(Files::Formats::IFF::IffFile& house, TS1Departure& departure);
+    // Check the objects that actually have saved instances in a native
+    // snapshot. Dormant OBJT definitions may survive after a guest leaves.
+    static bool ReferencesSavedCharacter(Files::Formats::IFF::IffFile& house,
+                                         const std::vector<uint32_t>& guids);
+    /// Retire only verified visitors in a detached, strictly restored lot.
+    static void RetireNativeVisitors(VM& vm, const std::vector<uint32_t>& guids);
     static void Restore(VM& vm, Files::Formats::IFF::IffFile& house, bool resumeDispatch = false,
                         bool validateOnly = false, int32_t* legacyPurse = nullptr,
                         bool previewUnpublishedPortals = false);

@@ -1499,21 +1499,24 @@ void VMAvatar::FractionalAnim(float fraction) {
         const auto& state=channel==-1 ? TS1BackgroundAnimationState : Animations[size_t(channel)];
         if (!state) continue;
         totalWeight += state->Weight;
+        if (state->TS1Clock) {
+            float visualFrame = state->TS1PoseFrame();
+            if ((!state->EndReached || state->Loop) && state->Anim->Duration > 0.f) {
+                const float change = fraction * float(TS1RawAnimationClock ? 42 : 50) * state->Speed / state->Anim->Duration;
+                float phase = state->TS1Phase;
+                phase += state->PlayingBackwards ? -change : change;
+                if (state->Loop && (phase < 0.f || phase > 1.f)) phase -= std::floor(phase);
+                else phase = std::clamp(phase, 0.f, 1.f);
+                visualFrame = state->BoundTS1PoseFrame(phase * state->Anim->NumFrames());
+            }
+            // The foreground still owns its final pose until the simulation
+            // replaces it. Reapply it after the posture loop on every draw.
+            FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim, int(visualFrame),
+                std::fmod(visualFrame, 1.f), state->Weight, state->Loop);
+            continue;
+        }
         if (!state->EndReached) {
             float visualFrame = state->CurrentFrame;
-            if (state->TS1Clock) {
-                float phase = state->TS1Phase;
-                if (state->Anim->Duration > 0.f) {
-                    float change = fraction * float(TS1RawAnimationClock ? 42 : 50) * state->Speed / state->Anim->Duration;
-                    phase += state->PlayingBackwards ? -change : change;
-                    if (state->Loop && (phase < 0.f || phase > 1.f)) phase -= std::floor(phase);
-                    else phase = std::clamp(phase, 0.f, 1.f);
-                }
-                visualFrame = state->BoundTS1PoseFrame(phase * state->Anim->NumFrames());
-                FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim, int(visualFrame),
-                    std::fmod(visualFrame, 1.f), state->Weight, state->Loop);
-                continue;
-            }
             if (state->PlayingBackwards) visualFrame -= state->Speed / 2;
             else visualFrame += state->Speed / 2;
 

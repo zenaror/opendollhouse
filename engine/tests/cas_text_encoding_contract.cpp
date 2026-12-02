@@ -260,6 +260,63 @@ void row(const fs::path& root,STRLangCode language){
     require(original::UIString("José")=="José","UTF-8 UI draft was decoded twice");
     require(original::UIString(std::string("Jos\xe9",4))=="José","legacy UI cache not decoded");
 }
+void preserve_roster(const fs::path& root, uint8_t version) {
+    fixture(root);
+    NBRS roster;
+    roster.Version = version;
+    auto resident = std::make_unique<Neighbour>();
+    resident->Version = version >= 0x49 ? 0xA : 4;
+    resident->Unknown3 = 9;
+    resident->Name = "user00000x";
+    resident->NeighbourID = 1;
+    resident->GUID = 0x4aaabbb1;
+    resident->PersonMode = 9;
+    resident->PersonData.resize(88);
+    resident->Relationships[1] = {37,50};
+    roster.NeighbourByID[1] = resident.get();
+    roster.Entries.push_back(std::move(resident));
+    st::Writer bytes(st::Endian::Big);
+    roster.Write(nullptr, bytes);
+    CASRawChunk chunk;
+    chunk.Type = "NBRS";
+    chunk.ID = 1;
+    chunk.Data = bytes.ToArray();
+    // Padding and opaque person data are neither exposed nor preserved by a
+    // normal NBRS read/write round trip.
+    chunk.Data.at(16 + (version >= 0x49 ? 12 : 8) + 11) = 0xa3;
+    if (version >= 0x49) chunk.Data.at(16 + 12 + 12 + 8 + 201) = 0x94;
+    const std::vector<uint8_t> tail{0x91,0x92,0x93,0x94};
+    chunk.Data.insert(chunk.Data.end(),tail.begin(),tail.end());
+    write(root/"Neighborhood.iff", CASFamilyWriter::WriteIff({chunk}));
+
+    CASFamilyDesc draft;
+    draft.LastName = "Example";
+    draft.Members.resize(2);
+    draft.Members[0].FirstName = "Jo";
+    draft.Members[1].FirstName = "Ana";
+    CASFamilyWriter writer(root.string(), (root/"Objects.far").string());
+    uint32_t counter = 0x7f550000;
+    writer.Random32 = [&]{ return ++counter; };
+    auto saved = writer.Save(draft,{});
+    require(saved.Ok && saved.Files.size()==2 && saved.NeighbourIDs==std::vector<int16_t>({2,3}),
+            "could not append new members");
+    auto reopenChunks = reopen(root/"Neighborhood.iff");
+    const auto& after = find(reopenChunks,"NBRS").Data;
+    require(after.size()>chunk.Data.size() &&
+            std::equal(chunk.Data.begin()+16,chunk.Data.end()-tail.size(),after.begin()+16) &&
+            std::equal(tail.rbegin(),tail.rend(),after.rbegin()), "CAS rewrote another Sim's saved bytes");
+    st::Reader reader(after,st::Endian::Big);
+    NBRS actual;
+    actual.Read(nullptr,reader);
+    require(actual.Entries.size()==3 && actual.NeighbourByID.at(1)->Relationships.at(1)==std::vector<int16_t>({37,50}),
+            "existing relationship changed");
+    for (auto id : saved.NeighbourIDs) {
+        const auto* member = actual.NeighbourByID.at(id);
+        require(member->Version==(version>=0x49?0xA:4) &&
+                member->PersonMode==(version>=0x49?9:5),
+                "family member uses a conflicting NBRS layout");
+    }
+}
 }
 int main(){
     const auto old=STR::DefaultLangCode;
@@ -270,6 +327,6 @@ int main(){
         if(fs::create_directory(candidate)){root=candidate;break;}
     }
     if(root.empty())return 2;
-    try{saved_resident_reconciliation();personal_resolution();selected_and_fallback();unequal_mutation();row(root/"en",STRLangCode::EnglishUS);row(root/"pt",STRLangCode::Portuguese);STR::DefaultLangCode=old;fs::remove_all(root);std::cout<<"CAS text matrix: EN/PT save/reopen/provider refresh, selected-US fallback, unequal language mutation and strict no-write rejection passed\n";return 0;}
+    try{saved_resident_reconciliation();personal_resolution();selected_and_fallback();unequal_mutation();row(root/"en",STRLangCode::EnglishUS);row(root/"pt",STRLangCode::Portuguese);preserve_roster(root/"legacy-roster",0x3e);preserve_roster(root/"modern-roster",0x49);STR::DefaultLangCode=old;fs::remove_all(root);std::cout<<"CAS text matrix: EN/PT text and legacy/modern roster preservation passed\n";return 0;}
     catch(const std::exception& error){STR::DefaultLangCode=old;fs::remove_all(root);std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -15,7 +15,9 @@
 #include "files/formats/iff/chunks/FAMI.h"
 #include "core/io.h"
 #include "files/LoadProgress.h"
+#include "files/SafeFile.h"
 #include <algorithm>
+#include <charconv>
 #include <climits>
 #include <map>
 #include <set>
@@ -38,6 +40,7 @@ struct NBRSRaw {
     struct Slot {
         bool Valid = false;
         std::vector<uint8_t> Prefix;      // unknown1 .. person mode, as saved
+        std::string Name;
         int32_t Version = 0, PersonMode = 0;
         std::vector<int16_t> PersonData;  // all of them (0xA0 or 0x200 bytes)
         int16_t NeighbourID = 0;
@@ -63,10 +66,12 @@ struct NBRSRaw {
                 if (u1 != 1) { s.Raw.assign(d.begin() + (long)start, d.begin() + (long)p); Slots.push_back(s); continue; }
                 s.Valid = true;
                 need(4); s.Version = (int32_t)LE32(d.data() + p); p += 4;
-                if (s.Version == 0xA) p += 4;
+                if (s.Version == 0xA) { need(4); p += 4; }
                 size_t ns = p;
                 while (p < d.size() && d[p] != 0) p++;
+                need(1);
                 size_t nameLen = p - ns;
+                s.Name.assign(reinterpret_cast<const char*>(d.data() + ns), nameLen);
                 p++;
                 if (nameLen % 2 == 0) p++;
                 p += 4; // mystery zero
@@ -253,9 +258,10 @@ int UpdateNBRS(IffRawFile& file, NBRS* nbrs, std::vector<std::string>* log, std:
     return changed + added + promoted;
 }
 
-int UpdateNGBH(IffRawFile& file, NGBH* ngbh, std::vector<std::string>* log, std::string* error) {
+int UpdateNGBH(IffRawFile& file, NGBH* ngbh, std::vector<std::string>* log, std::string* error,
+               const std::set<int16_t>* removedOwners = nullptr) {
     auto c = file.Find("NGBH", 1);
-    if (!c || ngbh == nullptr) return 0;
+    if (!c || (!ngbh && !removedOwners)) return 0;
     const auto& d = c->Data;
     auto reject = [&](const char* reason) {
         if (error) *error = std::string("NGBH not saved: ") + reason;
@@ -266,19 +272,22 @@ int UpdateNGBH(IffRawFile& file, NGBH* ngbh, std::vector<std::string>* log, std:
     // The native reader also accepts inventory appended by older native saves
     // under a legacy header. Parse that body before minimally normalizing it.
     const bool savedInventory = version >= 0x40 || d.size() > 44;
-    const bool hasInventory = savedInventory || !ngbh->InventoryByID.empty();
+    const bool hasInventory = savedInventory || (ngbh && !ngbh->InventoryByID.empty());
 
     // Locate the original suffix before changing anything. It contains opaque
     // expansion state; preserve all its bytes, including lengths unknown here.
     size_t p = 44;
     std::vector<std::pair<int16_t, uint32_t>> order;
     std::set<int16_t> seen;
+    std::vector<uint8_t> retainedRecords;
+    bool clearedItems = false;
     if (savedInventory) {
         if (d.size() - p < 4) return reject("missing inventory count");
         const int32_t count = static_cast<int32_t>(LE32(d.data() + p)); p += 4;
         if (count < 0 || static_cast<size_t>(count) > (d.size() - p) / 10)
             return reject("invalid inventory record count");
         for (int32_t i = 0; i < count; ++i) {
+            const auto start = p;
             if (d.size() - p < 10) return reject("truncated inventory record");
             const uint32_t marker = LE32(d.data() + p); p += 4;
             const int16_t id = static_cast<int16_t>(LE16(d.data() + p)); p += 2;
@@ -286,10 +295,28 @@ int UpdateNGBH(IffRawFile& file, NGBH* ngbh, std::vector<std::string>* log, std:
             if (n < 0 || static_cast<size_t>(n) > (d.size() - p) / 10)
                 return reject("invalid inventory item count");
             p += static_cast<size_t>(n) * 10;
+            if (removedOwners) {
+                if (n > 0 && removedOwners->count(id)) {
+                    retainedRecords.insert(retainedRecords.end(), d.begin() + start, d.begin() + start + 6);
+                    Put32(retainedRecords, 0);
+                    clearedItems = true;
+                } else {
+                    retainedRecords.insert(retainedRecords.end(), d.begin() + start, d.begin() + p);
+                }
+                continue;
+            }
             order.emplace_back(id, marker);
             seen.insert(id);
         }
+        if (clearedItems) {
+            std::vector<uint8_t> filtered(d.begin(), d.begin() + 48);
+            filtered.insert(filtered.end(), retainedRecords.begin(), retainedRecords.end());
+            filtered.insert(filtered.end(), d.begin() + p, d.end());
+            c->Data = std::move(filtered);
+            return 1;
+        }
     }
+    if (removedOwners) return 0;
     std::vector<uint8_t> o(d.begin(), d.begin() + 12);
     if (hasInventory && version < 0x40) {
         // Original inventory starts at version0x40; do not add later flags.
@@ -457,7 +484,17 @@ int UpdateFamilySpells(IffRawFile& file, TS1NeighborhoodProvider* prov, const st
     return changed;
 }
 
-// ODHV stores portable visit identity, not VM actions (M1 permits action restart).
+std::vector<uint8_t> SavedVisitPayload(const FSO::Content::TS1::TS1SavedVisit& visit) {
+    std::vector<uint8_t> out;
+    Put32(out, 1);
+    Put16(out, visit.Home); Put16(out, visit.House); Put16(out, visit.Transit);
+    Put32(out, visit.Caller); Put32(out, visit.Day); Put32(out, visit.Month);
+    Put32(out, visit.Year); Put32(out, visit.Generation); Put16(out, uint16_t(visit.Party.size()));
+    for (auto guid : visit.Party) Put32(out, guid);
+    return out;
+}
+
+// ODHV identifies an immutable visit snapshot, which owns its VM actions.
 int UpdateVisits(IffRawFile& file, TS1NeighborhoodProvider* prov, const std::vector<int16_t>& deleted) {
     auto& gs = prov->GameState;
     std::vector<uint16_t> remove;
@@ -465,11 +502,7 @@ int UpdateVisits(IffRawFile& file, TS1NeighborhoodProvider* prov, const std::vec
     for (auto id:remove) file.Remove("ODHV",id);
     for (const auto& kv:gs.SavedVisits) {
         if (std::find(deleted.begin(),deleted.end(),kv.first)!=deleted.end() || !prov->GetFamily(kv.first)) continue;
-        const auto& v=kv.second;
-        std::vector<uint8_t> o; Put32(o,1); Put16(o,v.Home); Put16(o,v.House); Put16(o,v.Transit);
-        Put32(o,v.Caller); Put32(o,v.Day); Put32(o,v.Month); Put32(o,v.Year); Put32(o,v.Generation); Put16(o,(uint16_t)v.Party.size());
-        for(auto guid:v.Party) Put32(o,guid);
-        file.Set("ODHV",(uint16_t)kv.first,o,"OpenDollhouse Saved Visit");
+        file.Set("ODHV", uint16_t(kv.first), SavedVisitPayload(kv.second), "OpenDollhouse Saved Visit");
     }
     return !remove.empty() || !gs.SavedVisits.empty();
 }
@@ -477,6 +510,46 @@ int UpdateVisits(IffRawFile& file, TS1NeighborhoodProvider* prov, const std::vec
 } // namespace
 
 namespace FSO { namespace Content { namespace TS1 {
+
+bool TS1NeighbourhoodWriter::CompleteVacationReturn(TS1NeighborhoodProvider& prov, int16_t family,
+                                                   int16_t origin, std::string& error) {
+    auto& visits = prov.GameState.SavedVisits;
+    const auto visit = visits.find(family);
+    const auto* resident = prov.GetFamily(family);
+    if (prov.PreparingPersonTemplate || !prov.HasPrivateNeighbourhood() ||
+        origin < 40 || origin > 49 || !resident || resident->ClassicVisitHouse() ||
+        visit == visits.end() || visit->second.House != origin ||
+        visit->second.Home != resident->HouseNumber) {
+        error = "The completed vacation does not match the saved trip";
+        return false;
+    }
+
+    const auto path = prov.UserPath + "/Neighborhood.iff";
+    using Files::SafeFile;
+    std::vector<uint8_t> bytes;
+    IffRawFile file;
+    if (SafeFile::HasLeftover(path) || !st::ReadAllBytes(path, bytes) ||
+        !SafeFile::IffComplete(bytes, "FAMI") || !file.Parse(bytes, &error)) {
+        if (error.empty()) error = "Cannot read the saved vacation neighborhood";
+        return false;
+    }
+    const auto* record = file.Find("ODHV", uint16_t(family));
+    const auto matches = [family](const auto& chunk) {
+        return chunk.Type == "ODHV" && chunk.ID == uint16_t(family);
+    };
+    if (!record || record->Data != SavedVisitPayload(visit->second) ||
+        std::count_if(file.Chunks.begin(), file.Chunks.end(), matches) != 1) {
+        error = "The vacation record changed before the family settled at home";
+        return false;
+    }
+    // The accepted departure has already written the wallet and the arrival
+    // effects. The loaded house may have consumed those effects in memory.
+    // Keep the saved effects for the pre-departure house's arrival on reopen.
+    file.Remove("ODHV", uint16_t(family));
+    if (!file.Save(path, &error)) return false;
+    visits.erase(visit);
+    return true;
+}
 
 void TS1NeighbourhoodWriter::LoadFamilySpells(TS1NeighborhoodProvider* prov, const std::string& path) {
     if (prov == nullptr) return;
@@ -551,6 +624,24 @@ static bool WriteNeighbourhood(TS1NeighborhoodProvider* prov, const std::string&
     return file.Save(path, error);
 }
 
+bool TS1NeighbourhoodWriter::RetireSavedHomeReturn(TS1NeighborhoodProvider& prov, int16_t family,
+                                                IffRawFile& file, std::string* error) {
+    const auto visit = prov.GameState.SavedVisits.find(family);
+    const auto* record = file.Find("ODHV", uint16_t(family));
+    if (visit == prov.GameState.SavedVisits.end() && !record) return true;
+    const auto matches = [family](const auto& chunk) {
+        return chunk.Type == "ODHV" && chunk.ID == uint16_t(family);
+    };
+    if (visit == prov.GameState.SavedVisits.end() || !record ||
+        std::count_if(file.Chunks.begin(), file.Chunks.end(), matches) != 1 ||
+        record->Data != SavedVisitPayload(visit->second) || !prov.HasSavedHomeReturn(family)) {
+        if (error) *error = "The saved trip changed before the family left the property";
+        return false;
+    }
+    file.Remove("ODHV", uint16_t(family));
+    return true;
+}
+
 bool TS1NeighbourhoodWriter::PrepareEviction(TS1NeighborhoodProvider* prov, int16_t house,
         std::vector<uint8_t>& bytes, std::string* error) {
     bytes.clear();
@@ -584,22 +675,125 @@ bool TS1NeighbourhoodWriter::PrepareEviction(TS1NeighborhoodProvider* prov, int1
     planned.FamilyFriends = int32_t(LE32(saved.data()+28));
     planned.Unknown = int32_t(LE32(saved.data()+32));
     planned.HouseNumber = 0; planned.Budget = int32_t(value); planned.NetWorth = 0;
-    // Serialize this override alone: other families and every other chunk stay exact.
+    // The disk carries the purchases and wallet; retire only the related visit.
     UpdateFAMI(file, prov, {}, nullptr, &planned);
+    if (!RetireSavedHomeReturn(*prov, int16_t(family->ChunkID), file, error)) return false;
     bytes = file.Write();
     return true;
 }
 
-bool TS1NeighbourhoodWriter::SaveRoster(TS1NeighborhoodProvider* prov,const std::string& path,std::string* error) {
-    if(prov&&prov->PreparingPersonTemplate){if(error)*error="Template preparation cannot save a neighbourhood";return false;}
-    if(!prov||!prov->Neighbors||path!=prov->UserPath+"/Neighborhood.iff"||!prov->HasPrivateNeighbourhood()){
-        if(error)*error="The roster destination is outside the writable neighbourhood";return false;
+bool TS1NeighbourhoodWriter::PrepareFamilyDeletion(TS1NeighborhoodProvider* prov, int16_t familyID,
+        const std::vector<uint8_t>& before, std::vector<uint8_t>& after,
+        std::vector<RemovedFamilyMember>& members, std::string& error) {
+    auto reject = [&](const char* message) { error = message; return false; };
+    if (familyID <= 0 || !prov || !prov->HasPrivateNeighbourhood() || !prov->Neighbors)
+        return reject("Family deletion requires a private neighbourhood.");
+    const auto* family = prov->GetFamily(familyID);
+    if (!family || family->HouseNumber != 0 || prov->FamilyAway(familyID))
+        return reject("Only a family in the family bin can be deleted.");
+    const std::set<uint32_t> guids(family->FamilyGUIDs.begin(), family->FamilyGUIDs.end());
+    if (guids.empty() || guids.size() != family->FamilyGUIDs.size() || guids.size() > 8)
+        return reject("Ambiguous saved family membership.");
+    for (const auto* other : prov->ListFamilies()) {
+        if (other != family && std::any_of(other->FamilyGUIDs.begin(), other->FamilyGUIDs.end(),
+                                          [&](uint32_t guid) { return guids.count(guid) != 0; }))
+            return reject("Another family owns a member of this household.");
     }
-    IffRawFile file;if(!file.Load(path,error))return false;
-    auto raw=file.Find("NBRS",1);NBRSRaw checked;
-    if(!raw||!checked.Parse(raw->Data)){if(error)*error="The roster could not be parsed losslessly";return false;}
+
+    IffRawFile file;
+    if (!file.Parse(before, &error)) return false;
+    auto saved = file.Find("FAMI", uint16_t(familyID));
+    if (!saved || saved->Data.size() < 40 || LE32(saved->Data.data()+12) != 0 ||
+        LE32(saved->Data.data()+36) != family->FamilyGUIDs.size() ||
+        saved->Data.size() < 40 + 4 * family->FamilyGUIDs.size())
+        return reject("The saved family changed before deletion.");
+    for (size_t i = 0; i < family->FamilyGUIDs.size(); ++i)
+        if (LE32(saved->Data.data()+40+4*i) != family->FamilyGUIDs[i])
+            return reject("The saved family changed before deletion.");
+    std::set<uint16_t> familyChunks;
+    std::set<std::string> affectedChunks;
+    for (const auto& chunk : file.Chunks) {
+        const bool rosterOrInventory = (chunk.Type == "NBRS" || chunk.Type == "NGBH") && chunk.ID == 1;
+        const bool familyMetadata = (chunk.Type == "FAMs" || chunk.Type == "FSPL" || chunk.Type == "ODHV") &&
+            chunk.ID == uint16_t(familyID);
+        if ((rosterOrInventory || familyMetadata) && !affectedChunks.insert(chunk.Type).second)
+            return reject("The saved family records are ambiguous.");
+        if (chunk.Type != "FAMI") continue;
+        if (!familyChunks.insert(chunk.ID).second || chunk.Data.size() < 40)
+            return reject("The saved family records are ambiguous.");
+        if (chunk.ID == uint16_t(familyID)) continue;
+        const size_t count = LE32(chunk.Data.data()+36);
+        if (count > (chunk.Data.size()-40)/4)
+            return reject("Another saved family has an unreadable roster.");
+        for (size_t i = 0; i < count; ++i)
+            if (guids.count(LE32(chunk.Data.data()+40+4*i)))
+                return reject("Another saved family owns a member of this household.");
+    }
+
+    auto raw = file.Find("NBRS", 1);
+    NBRSRaw roster;
+    if (!raw || !roster.Parse(raw->Data) || roster.Slots.size() != LE32(raw->Data.data()+12) ||
+        roster.Write() != raw->Data)
+        return reject("The saved roster could not be read losslessly.");
+    const auto characterNumber = [](std::string name, unsigned& number) {
+        for (auto& ch : name)
+            if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (name.size() != 9 || name.compare(0,4,"user") != 0) return false;
+        const auto parsed = std::from_chars(name.data()+4, name.data()+9, number);
+        return parsed.ec == std::errc{} && parsed.ptr == name.data()+9;
+    };
+    std::set<int16_t> allIDs, removedIDs;
+    std::set<unsigned> removedNumbers;
+    std::set<uint32_t> foundGUIDs;
+    std::vector<RemovedFamilyMember> removed;
+    for (size_t slot = 0; slot < roster.Slots.size(); ++slot) {
+        const auto& record = roster.Slots[slot];
+        if (!record.Valid) continue;
+        if (record.NeighbourID <= 0 || !allIDs.insert(record.NeighbourID).second)
+            return reject("Ambiguous neighbour identity.");
+        const auto familyField = size_t(TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER);
+        const bool assigned = record.PersonData.size() > familyField && record.PersonData[familyField] == familyID;
+        if (!assigned && !guids.count(record.GUID)) continue;
+        unsigned number = 0;
+        const auto existing = prov->Neighbors->NeighbourByID.find(record.NeighbourID);
+        if (!assigned || !guids.count(record.GUID) || !foundGUIDs.insert(record.GUID).second ||
+            existing == prov->Neighbors->NeighbourByID.end() || !existing->second ||
+            existing->second->GUID != record.GUID ||
+            !characterNumber(record.Name, number) || !removedNumbers.insert(number).second)
+            return reject("Could not match a saved family member to a unique character.");
+        removed.push_back({record.NeighbourID, record.GUID, number, slot});
+        removedIDs.insert(record.NeighbourID);
+    }
+    if (foundGUIDs != guids) return reject("A saved family member is missing from the roster.");
+    for (auto& record : roster.Slots) {
+        if (!record.Valid) continue;
+        if (removedIDs.count(record.NeighbourID)) {
+            record.Raw.assign(4,0);
+            continue;
+        }
+        unsigned number = 0;
+        if (characterNumber(record.Name, number) && removedNumbers.count(number))
+            return reject("A surviving neighbour shares a character filename.");
+        const auto end = std::remove_if(record.Rels.begin(), record.Rels.end(), [&](const auto& relation) {
+            return relation.Key > 0 && relation.Key <= INT16_MAX && removedIDs.count(int16_t(relation.Key));
+        });
+        if (end != record.Rels.end()) {
+            record.Rels.erase(end, record.Rels.end());
+            record.Raw = NBRSRaw::Encode(record);
+        }
+    }
+    raw->Data = roster.Write();
+    if (UpdateNGBH(file, nullptr, nullptr, &error, &removedIDs) < 0) return false;
+    for (const auto* type : {"FAMI", "FAMs", "FSPL", "ODHV"}) file.Remove(type, uint16_t(familyID));
+    after = file.Write();
+    members = std::move(removed);
+    return true;
+}
+
+bool TS1NeighbourhoodWriter::AppendRoster(std::vector<uint8_t>& bytes,const NBRS& neighbours,std::string* error) {
+    NBRSRaw checked;
     auto reject=[&](const char* reason){if(error)*error=reason;return false;};
-    if(checked.Slots.size()!=LE32(raw->Data.data()+12)||checked.Write()!=raw->Data)
+    if(!checked.Parse(bytes)||checked.Slots.size()!=LE32(bytes.data()+12)||checked.Write()!=bytes)
         return reject("The saved roster is truncated or cannot round-trip exactly");
     std::set<int16_t> ids;std::set<uint32_t> guids;
     for(const auto& slot:checked.Slots)if(slot.Valid){
@@ -608,15 +802,15 @@ bool TS1NeighbourhoodWriter::SaveRoster(TS1NeighborhoodProvider* prov,const std:
         guids.insert(slot.GUID);
     }
     bool changed=false;
-    for(const auto& entry:prov->Neighbors->Entries){if(!entry||entry->Unknown1!=1)continue;const auto& n=*entry;
+    for(const auto& entry:neighbours.Entries){if(!entry||entry->Unknown1!=1)continue;const auto& n=*entry;
         if(ids.count(n.NeighbourID)){
             const auto found=std::find_if(checked.Slots.begin(),checked.Slots.end(),[&](const auto& x){
                 return x.Valid&&x.NeighbourID==n.NeighbourID&&x.GUID==n.GUID;});
             if(found==checked.Slots.end())return reject("Existing neighbour identity changed during roster registration");
             continue;
         }
-        if(n.NeighbourID<=0||n.Unknown1!=1||n.PersonMode!=9||n.PersonData.size()!=88||guids.count(n.GUID))
-            return reject("An added neighbour does not satisfy the template contract");
+        if(n.NeighbourID<=0||(n.PersonMode!=5&&n.PersonMode!=9)||n.PersonData.size()!=88||guids.count(n.GUID))
+            return reject("An added neighbour does not satisfy the roster contract");
         const size_t position=size_t(n.NeighbourID)-1;
         while(checked.Slots.size()<=position){NBRSRaw::Slot empty;Put32(empty.Raw,0);checked.Slots.push_back(empty);}
         if(checked.Slots[position].Valid||checked.Slots[position].Raw!=std::vector<uint8_t>({0,0,0,0}))
@@ -626,10 +820,24 @@ bool TS1NeighbourhoodWriter::SaveRoster(TS1NeighborhoodProvider* prov,const std:
     }
     if(!changed)return true;
     if(checked.NormalizeWireVersion(error)<0)return false;
-    const auto bytes=checked.Write();NBRSRaw verify;
-    if(!verify.Parse(bytes)||verify.Slots.size()!=checked.Slots.size()||verify.Write()!=bytes)
+    auto appended=checked.Write();NBRSRaw verify;
+    if(!verify.Parse(appended)||verify.Slots.size()!=checked.Slots.size()||verify.Write()!=appended)
         return reject("The appended roster failed its publication check");
-    raw->Data=bytes;return file.Save(path,error);
+    bytes=std::move(appended);
+    return true;
+}
+
+bool TS1NeighbourhoodWriter::SaveRoster(TS1NeighborhoodProvider* prov,const std::string& path,std::string* error) {
+    if(prov&&prov->PreparingPersonTemplate){if(error)*error="Template preparation cannot save a neighbourhood";return false;}
+    if(!prov||!prov->Neighbors||path!=prov->UserPath+"/Neighborhood.iff"||!prov->HasPrivateNeighbourhood()){
+        if(error)*error="The roster destination is outside the writable neighbourhood";return false;
+    }
+    IffRawFile file;if(!file.Load(path,error))return false;
+    auto raw=file.Find("NBRS",1);
+    if(!raw){if(error)*error="The roster could not be parsed losslessly";return false;}
+    auto before=raw->Data;
+    if(!AppendRoster(raw->Data,*prov->Neighbors,error))return false;
+    return raw->Data==before||file.Save(path,error);
 }
 
 bool TS1NeighbourhoodWriter::Save(TS1NeighborhoodProvider* prov, const std::string& path,

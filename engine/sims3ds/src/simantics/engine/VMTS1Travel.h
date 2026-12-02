@@ -18,8 +18,8 @@
 //    Sim) or 26 "Build The Vacation Family" (the whole family when global 34 "Lot Transit Info" == 1), call 19 spawns
 //    the date (inventory slot 10), 21 applies the saved motives, 3 "Pull Down Taxi Dialog" ends the trip screen.
 //  * Going home is call 17 with -1; at home call 20 spawns the "take back home" date (slot 11) and 21 the motives.
-//    The original resumes the home lot's saved VM (the Sim is still inside its "Go Downtown" interaction); this port
-//    restarts lots from their objects, so Arrive() performs that tail (place the Sim, motives, date) itself.
+//    A restored vacation arrival runs its saved scripts. Arrive() also supports
+//    older house snapshots that have no running arrival action.
 //
 // Front-end API (the App / neighbourhood screen owns the screen flow):
 //   1. Set `vm->OnRequestLotSwitch` (or poll `Content::Get()->Neighborhood->GameState.PendingLotSwitch` each frame).
@@ -36,6 +36,7 @@
 //   37 (cancel the open pie menu) and 41 (re-render heads).
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include "simantics/_files_contract.h"
@@ -83,9 +84,16 @@ public:
     /// -1 resolves the active family's home; other nonpositive IDs are invalid.
     static int16_t ResolveLot(int16_t lotId);
     static constexpr bool IsDowntownLot(int house) { return house >= 21 && house <= 30; }
+    static constexpr bool IsVacationLot(int house) { return house >= 40 && house <= 49; }
+    static constexpr bool IsStudioTownLot(int house) { return house >= 81 && house <= 89; }
     static constexpr bool IsMagicTownVisitLot(int house) { return house >= 93 && house <= 98; }
+    /// The loaded Home snapshot still owns this traveller's motive transfer.
+    static bool HasPendingVacationArrival(const VMAvatar& traveller);
+    /// Load durable traveller progress when a saved home arrival is reopened.
+    static void RestoreVacationReturnProgress(VM* vm, const std::vector<VMAvatar*>& residents);
     /// After LoadFromIff on the destination lot. See the header comment.
-    static std::vector<VMAvatar*> Arrive(VM* vm, int16_t house, std::vector<std::string>* log = nullptr);
+    static std::vector<VMAvatar*> Arrive(VM* vm, int16_t house, std::vector<std::string>* log = nullptr,
+                                       const std::function<void()>& restoreVacationArrival = {});
     /// Lot map (TS1NeighborhoodProvider::LotMaps id) for a lot selection dialog type; 0 = not a lot selection.
     static int16_t LotMapForDialog(uint8_t dialogType);
 

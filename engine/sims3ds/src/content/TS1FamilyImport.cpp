@@ -7,8 +7,10 @@
 #include "content/TS1FamilyImport.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
+#include "content/TS1NeighbourhoodWriter.h"
 #include "content/WorldContentFiles.h"
 #include "files/LotRezoneTransaction.h"
+#include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "core/io.h"
 #include <algorithm>
@@ -451,6 +453,7 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
         occupant = &chunk;
     }
     const auto* liveOccupant = provider->GetFamilyForHouse(tutorialHouse);
+    const auto priorFamily = occupant ? int16_t(occupant->ID) : int16_t(-1);
     if ((liveOccupant == nullptr) != (occupant == nullptr) ||
         (liveOccupant && (liveOccupant->ChunkID != occupant->ID ||
             provider->FamilyAway(int16_t(occupant->ID)))))
@@ -566,9 +569,18 @@ bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::strin
     property.push_back(std::move(guidMap));
     house.After = RawIff::Build(property);
     neighbourhood.After = RawIff::Build(saved);
+    if (priorFamily >= 0 && (provider->GameState.SavedVisits.count(priorFamily) ||
+        RawIff::Find(saved, "ODHV", uint16_t(priorFamily)))) {
+        Files::Formats::IFF::IffRawFile withReturn;
+        if (!withReturn.Parse(neighbourhood.After, &error) ||
+            !TS1NeighbourhoodWriter::RetireSavedHomeReturn(*provider, priorFamily, withReturn, &error)) return false;
+        neighbourhood.After = withReturn.Write();
+    }
     changes.push_back(std::move(house));
     changes.push_back(std::move(neighbourhood));
-    return Transaction::Commit(userDir, tutorialHouse, changes, error);
+    if (!Transaction::Commit(userDir, tutorialHouse, changes, error)) return false;
+    if (priorFamily >= 0) provider->GameState.SavedVisits.erase(priorFamily);
+    return true;
 }
 
 std::vector<TS1FamilyImport::Result> TS1FamilyImport::ApplyPendingPatches(const std::string& userDir, const std::string& installRoot) {

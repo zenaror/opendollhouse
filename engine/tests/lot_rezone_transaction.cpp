@@ -131,5 +131,280 @@ int main(){
  reset();v=changes();put(root/".odh-rezone-journal",{0,1,2});assert(!Tx::Recover(root.string(),error));assert(fs::exists(root/".odh-rezone-journal"));++cases;
  reset();fs::path outside=root.parent_path()/"journal-outside.iff";put(outside,iff(77));fs::create_symlink(outside,root/"LotZoning.iff.new");Tx::Change c;assert(!Tx::Capture(root.string(),56,3,iff(3),c,error));assert(read(outside)==iff(77));++cases;
  fs::remove(root/"LotZoning.iff.new");fs::remove(outside);
+ // A two-person CAS save publishes both files before the new roster. Failure
+ // or interruption at any step restores the pre-CAS save and both absent files.
+ fs::create_directories(root/"Characters");
+ const auto familyChanges = [&] {
+  std::vector<Tx::Change> entries(3);
+  assert(Tx::CaptureCharacter(root.string(), 0, 5, 12, entries[0], error));
+  assert(Tx::CaptureCharacter(root.string(), 0, 6, 13, entries[1], error));
+  entries[0].After = iff(20);
+  entries[1].After = iff(21);
+  assert(Tx::Capture(root.string(), 0, 1, iff(22), entries[2], error));
+  return entries;
+ };
+ for (bool interrupted : {false,true}) for (unsigned fail = 1; fail <= 4; ++fail) {
+  reset();
+  const auto family = familyChanges();
+  try {
+   assert(!Tx::Commit(root.string(), 0, family, error, [&](unsigned step) {
+    if (interrupted && step == fail) throw std::runtime_error("interrupted CAS save");
+    return step == fail;
+   }));
+   assert(!interrupted);
+  } catch (const std::runtime_error&) {
+   assert(interrupted && fs::exists(root/".odh-rezone-journal"));
+   assert(Tx::Recover(root.string(), error));
+  }
+  assert(fs::is_empty(root/"Characters"));
+  old();
+  ++cases;
+ }
+ reset();
+ const auto brokenFamily = familyChanges();
+ try {
+  Tx::Commit(root.string(), 0, brokenFamily, error, [](unsigned step) {
+   if (step==2) throw std::runtime_error("interrupted write");
+   return false;
+  });
+  assert(false);
+ } catch (const std::runtime_error&) {}
+ const auto incomplete=root/"Characters/User00013.iff.new";
+ const auto& complete=brokenFamily[1].After;
+ put(incomplete,Bytes(complete.begin(),complete.begin()+31));
+ assert(Tx::Recover(root.string(),error));
+ assert(fs::is_empty(root/"Characters"));
+ old();
+ ++cases;
+ put(incomplete,{1,2,3});
+ assert(!Tx::Commit(root.string(),0,brokenFamily,error));
+ assert(read(incomplete)==Bytes({1,2,3}));
+ old();
+ fs::remove(incomplete);
+ ++cases;
+ const auto family = familyChanges();
+ assert(Tx::Commit(root.string(), 0, family, error));
+ assert(read(root/"Neighborhood.iff")==iff(22));
+ assert(read(root/"Characters/User00012.iff")==iff(20));
+ assert(read(root/"Characters/User00013.iff")==iff(21));
+ assert(!fs::exists(root/".odh-rezone-journal"));
+ ++cases;
+ // Deletion uses a distinct v4 journal with existing character preimages.
+ // The lowercase file also verifies that its spelling survives recovery.
+ const auto first = root/"Characters/User00012.iff";
+ const auto second = root/"Characters/user00013.iff";
+ const auto roster = root/"Neighborhood.iff";
+ const auto journal = root/".odh-rezone-journal";
+ const auto receipt = root/".odh-rezone-commit";
+ const auto backup = [](const fs::path& p){ return fs::path(p.string()+".bak"); };
+ const auto stage = [](const fs::path& p){ return fs::path(p.string()+".new"); };
+ const auto deleteChanges = [&] {
+  reset();
+  for (const auto& file:fs::directory_iterator(root/"Characters")) fs::remove(file.path());
+  put(first,iff(50));put(second,iff(51));
+  std::vector<Tx::Change> entries(3);
+  assert(Tx::CaptureCharacterRemoval(root.string(),5,12,entries[0],error));
+  assert(Tx::CaptureCharacterRemoval(root.string(),6,13,entries[1],error,true));
+  assert(Tx::Capture(root.string(),0,1,iff(52),entries[2],error));
+  return entries;
+ };
+ const auto beforeDelete = [&] {
+  assert(read(first)==iff(50)&&read(second)==iff(51)&&read(roster)==iff(1));
+  assert(!fs::exists(backup(first))&&!fs::exists(backup(second)));
+  assert(!fs::exists(journal)&&!fs::exists(receipt));
+ };
+ const auto afterDelete = [&] {
+  assert(!fs::exists(first)&&!fs::exists(second)&&read(roster)==iff(52));
+  assert(fs::is_empty(root/"Characters"));
+  assert(!fs::exists(journal)&&!fs::exists(receipt));
+ };
+ const auto interruptDelete = [&](const auto& entries,unsigned stop,unsigned version=4) {
+  bool interrupted=false;
+  try {
+   Tx::Commit(root.string(),0,entries,error,[&](unsigned step) {
+    if (step==stop) throw std::runtime_error("interrupted removal");
+    return false;
+   });
+  } catch (const std::runtime_error&) { interrupted=true; }
+  assert(interrupted&&fs::exists(journal));
+  assert(read(journal).at(4)==version);
+ };
+ for (unsigned step=1;step<=4;++step) {
+  auto entries=deleteChanges();
+  assert(!Tx::Commit(root.string(),0,entries,error,[&](unsigned n){return n==step;}));
+  beforeDelete();++cases;
+  entries=deleteChanges();interruptDelete(entries,step);
+  bool committed=true;
+  assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+  beforeDelete();++cases;
+ }
+ for (bool partial : {false,true}) {
+  const auto entries=deleteChanges();interruptDelete(entries,3);
+  fs::rename(roster,backup(roster));
+  const auto& bytes=entries.back().After;
+  put(stage(roster),partial?Bytes(bytes.begin(),bytes.begin()+31):bytes);
+  assert(Tx::Recover(root.string(),error));
+  assert(!fs::exists(stage(roster))&&!fs::exists(backup(roster)));
+  beforeDelete();++cases;
+ }
+ auto entries=deleteChanges();interruptDelete(entries,4);
+ {
+  uint64_t hash=1469598103934665603ULL;
+  for(auto byte:read(journal)){hash^=byte;hash*=1099511628211ULL;}
+  Bytes marker={'O','D','H','C',1};
+  for(unsigned n=0;n<8;++n)marker.push_back(uint8_t(hash>>(n*8)));
+  put(stage(receipt),marker);
+ }
+ fs::remove(backup(first)); // committed cleanup can itself be interrupted
+ assert(Tx::Recover(root.string(),error,&committed)&&committed);
+ afterDelete();++cases;
+ // A second family file or neighbourhood staging conflict must not alter
+ // the already staged first character until the conflict is resolved.
+ for(const auto& conflict:{stage(second),stage(roster),backup(second)}) {
+  entries=deleteChanges();interruptDelete(entries,2);
+  put(conflict,{101,102,103});
+  assert(!Tx::Recover(root.string(),error));
+  assert(read(conflict)==Bytes({101,102,103}));
+  assert(!fs::exists(first)&&read(backup(first))==iff(50)&&fs::exists(journal));
+  fs::remove(conflict);
+  assert(Tx::Recover(root.string(),error));
+  beforeDelete();++cases;
+ }
+ entries=deleteChanges();
+ put(stage(roster),iff(53));
+ assert(!Tx::Commit(root.string(),0,entries,error));
+ assert(read(stage(roster))==iff(53));
+ fs::remove(stage(roster));beforeDelete();++cases;
+ entries=deleteChanges();
+ put(stage(second),iff(54));
+ assert(!Tx::Commit(root.string(),0,entries,error));
+ assert(read(stage(second))==iff(54));
+ fs::remove(stage(second));beforeDelete();++cases;
+ entries=deleteChanges();
+ fs::create_directory(stage(second));
+ assert(!Tx::Commit(root.string(),0,entries,error));
+ assert(fs::is_directory(stage(second)));
+ fs::remove(stage(second));beforeDelete();++cases;
+ entries=deleteChanges();
+ entries[1].After=iff(51);
+ assert(!Tx::Commit(root.string(),0,entries,error));beforeDelete();++cases;
+ entries=deleteChanges();
+ entries[1].RemoveCharacter=false;
+ assert(!Tx::Commit(root.string(),0,entries,error));beforeDelete();++cases;
+ entries=deleteChanges();
+ entries[1].CharacterNumber=12;
+ assert(!Tx::Commit(root.string(),0,entries,error));beforeDelete();++cases;
+ entries=deleteChanges();
+ std::swap(entries[0],entries[2]);
+ assert(!Tx::Commit(root.string(),0,entries,error));beforeDelete();++cases;
+ entries=deleteChanges();
+ assert(!Tx::CaptureCharacterRemoval(root.string(),5,13,c,error));beforeDelete();++cases;
+ fs::create_symlink(first,root/"Characters/User00014.iff");
+ assert(!Tx::CaptureCharacterRemoval(root.string(),5,14,c,error));
+ assert(read(first)==iff(50));
+ fs::remove(root/"Characters/User00014.iff");beforeDelete();++cases;
+ entries=deleteChanges();
+ assert(Tx::Commit(root.string(),0,entries,error));afterDelete();++cases;
+
+ // Deleting a family with saved visits stages every affected snapshot and
+ // removes the characters in the same transaction as the roster.
+ const auto otherHouse=root/"Houses/House07.iff";
+ const auto visit=root/"Visits/Family24/Visit3.iff";
+ fs::create_directories(visit.parent_path());
+ const auto snapshotDeletion = [&] {
+  auto removal=deleteChanges();
+  put(otherHouse,iff(61));
+  put(visit,iff(62));
+  std::vector<Tx::Change> snapshots(3);
+  assert(Tx::CaptureHouseReplacement(root.string(),56,snapshots[0],error));
+  assert(Tx::CaptureHouseReplacement(root.string(),7,snapshots[1],error));
+  assert(Tx::CaptureVisitReplacement(root.string(),24,3,snapshots[2],error));
+  snapshots[0].After=iff(63);
+  snapshots[1].After=iff(64);
+  snapshots[2].After=iff(65);
+  for(auto& entry:removal)snapshots.push_back(std::move(entry));
+  return snapshots;
+ };
+ const auto oldSnapshots = [&] {
+  assert(read(housePath)==iff(2)&&read(otherHouse)==iff(61)&&read(visit)==iff(62));
+  for(const auto& path:{housePath,otherHouse,visit})
+   assert(!fs::exists(backup(path))&&!fs::exists(stage(path)));
+  beforeDelete();
+ };
+ const auto newSnapshots = [&] {
+  assert(read(housePath)==iff(63)&&read(otherHouse)==iff(64)&&read(visit)==iff(65));
+  for(const auto& path:{housePath,otherHouse,visit})
+   assert(!fs::exists(backup(path))&&!fs::exists(stage(path)));
+  afterDelete();
+ };
+ for(unsigned step=1;step<=7;++step) {
+  entries=snapshotDeletion();
+  assert(!Tx::Commit(root.string(),0,entries,error,[&](unsigned n){return n==step;}));
+  oldSnapshots();++cases;
+  entries=snapshotDeletion();
+  interruptDelete(entries,step,5);
+  assert(Tx::Recover(root.string(),error,&committed)&&!committed);
+  oldSnapshots();++cases;
+ }
+ entries=snapshotDeletion();
+ interruptDelete(entries,3,5);
+ fs::rename(visit,backup(visit));
+ const auto& stagedBytes=entries[2].After;
+ put(stage(visit),Bytes(stagedBytes.begin(),stagedBytes.begin()+31));
+ assert(Tx::Recover(root.string(),error));
+ oldSnapshots();++cases;
+ entries=snapshotDeletion();
+ interruptDelete(entries,6,5);
+ put(otherHouse,iff(70));
+ assert(!Tx::Recover(root.string(),error));
+ assert(read(otherHouse)==iff(70)&&read(housePath)==iff(63));
+ assert(!fs::exists(first)&&read(backup(first))==iff(50)&&fs::exists(journal));
+ put(otherHouse,iff(64));
+ assert(Tx::Recover(root.string(),error));
+ oldSnapshots();++cases;
+ entries=snapshotDeletion();
+ put(visit,iff(70));
+ assert(!Tx::Commit(root.string(),0,entries,error));
+ assert(read(visit)==iff(70)&&read(first)==iff(50)&&!fs::exists(journal));++cases;
+ entries=snapshotDeletion();
+ const auto duplicate=entries[1];
+ entries.insert(entries.begin(),duplicate);
+ assert(!Tx::Commit(root.string(),0,entries,error));
+ oldSnapshots();++cases;
+ entries=snapshotDeletion();
+ std::swap(entries[2],entries[3]);
+ assert(!Tx::Commit(root.string(),0,entries,error));
+ oldSnapshots();++cases;
+ fs::rename(visit.parent_path(),root/"Visits/Other");
+ fs::create_directory_symlink(root/"Visits/Other",visit.parent_path());
+ assert(!Tx::CaptureVisitReplacement(root.string(),24,3,c,error));
+ assert(read(root/"Visits/Other/Visit3.iff")==iff(62));
+ fs::remove(visit.parent_path());
+ fs::rename(root/"Visits/Other",visit.parent_path());
+ oldSnapshots();++cases;
+ entries=snapshotDeletion();
+ assert(!Tx::Commit(root.string(),0,entries,error,[&](unsigned step) {
+  if(step==3)put(visit,iff(70));
+  return false;
+ }));
+ assert(read(visit)==iff(70)&&read(housePath)==iff(63)&&fs::exists(journal));
+ put(visit,iff(62));
+ assert(Tx::Recover(root.string(),error));
+ oldSnapshots();++cases;
+ entries=snapshotDeletion();
+ interruptDelete(entries,7,5);
+ {
+  uint64_t hash=1469598103934665603ULL;
+  for(auto byte:read(journal)){hash^=byte;hash*=1099511628211ULL;}
+  Bytes marker={'O','D','H','C',1};
+  for(unsigned n=0;n<8;++n)marker.push_back(uint8_t(hash>>(n*8)));
+  put(stage(receipt),marker);
+ }
+ fs::remove(backup(first));
+ assert(Tx::Recover(root.string(),error,&committed)&&committed);
+ newSnapshots();++cases;
+ entries=snapshotDeletion();
+ assert(Tx::Commit(root.string(),0,entries,error));
+ newSnapshots();++cases;
  std::cout<<cases<<" journal commit/rollback/restart/rename-gap/conflict/symlink cases passed; actual SafeFile/FilePool, empty IffFile registry adapter\n";
 }

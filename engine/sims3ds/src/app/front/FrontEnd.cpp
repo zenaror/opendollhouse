@@ -404,10 +404,16 @@ void FrontEnd::BeginLotPick(int mapId, const std::string& title, std::function<v
     else if (mapId == 7) a = Area::MagicTown;
     if (!_Model.AreaAvailable(a)) { done(-1); return; }
     Log += "lot selection: map " + std::to_string(mapId) + "\n";
+    if (Sound) Sound("kill_all_objectsounds");
     _Nhood->BeginPick(a, title, [this, done](int house) {
         Log += "picked lot " + std::to_string(house) + "\n";
         done(house);
     });
+    if (!Music) return;
+    if (mapId == 2) Music("DowntownPicker");
+    else if (mapId == 3) Music("VacationPicker");
+    else if (mapId == 4) Music("OldTownPicker");
+    else if (mapId == 7) Music("MagicPicker");
 }
 
 bool FrontEnd::Picking() const { return _Nhood && _Nhood->Picking(); }

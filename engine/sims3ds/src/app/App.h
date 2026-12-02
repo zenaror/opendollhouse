@@ -33,6 +33,7 @@
 namespace simapp { namespace front { class FrontEnd; class FrontDialog; class SimDialogView; class SaveOverlay; } }
 
 namespace FSO { namespace SimAntics { class VMEntity; } }
+namespace simaudio { enum class MusicMode : int; }
 
 namespace simapp {
 
@@ -146,8 +147,10 @@ private:
     // expansion-pack travel (VMTS1Travel) + the TS1 dialog view (front/AppFlow.cpp, front/SimDialogView.h)
     std::unique_ptr<front::SimDialogView> _SimDialog;
     bool _LoadTravel = false;
+    bool _LoadReturningHome = false;
     int _TravelFrom = 0;
     bool _TravelPending = false;
+    std::optional<simaudio::MusicMode> _RetryPickerScore;
     int16_t _TravelRequest = 0; // VM::OnRequestLotSwitch (-1 = home: GameState.PendingLotSwitch cannot tell -1 from 'none')
     bool TravelFlow(const AppInput& in, double dtMs);
     void ApplyPlaySettings();
@@ -157,7 +160,9 @@ private:
     void LoadProgressFrame(const std::string& text, float fraction);
     /// FIX(sims) FB1: ticks the sound VM during a blocking lot load (the load loop starts and keeps playing).
     void PumpLoadAudio();
+    void RefreshLotAmbience();
     double _LastAudioPump = 0;
+    double _LastAmbienceUpdate = -1e9;
     std::string _LoadStep;
     double _LoadT0 = 0, _LastProgressDraw = -1e9, _LastProgressLog = -1e9;
     uint64_t _StepIoStart = 0;

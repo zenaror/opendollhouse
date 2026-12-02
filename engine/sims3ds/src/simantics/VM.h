@@ -39,6 +39,7 @@ namespace Model { class VMSetToNextCache; namespace TSOPlatform { class VMTSOLot
 struct VMTS1RemovalRequest {
     int16_t ID;
     VMEntity* Identity;
+    bool PreserveLegacyWait = false;
 };
 
 struct VMTS1ObjectIdentity {
@@ -222,6 +223,7 @@ public:
     std::deque<VMTS1RemovalRequest> PrepareTS1PendingRemovalRestore(const std::vector<int16_t>& ids) const;
     // Only commit a validated queue prepared against this VM's live objects.
     void CommitTS1PendingRemovalRestore(std::deque<VMTS1RemovalRequest>& prepared) noexcept;
+    void PreserveTS1LegacyWaitsAfterNativeLoad();
     static void DeleteFromObjList(std::vector<VMEntity*>& list, VMEntity* entity);
 
     /// Gets a global value set for this Virtual Machine.

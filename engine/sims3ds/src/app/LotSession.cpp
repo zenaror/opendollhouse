@@ -82,6 +82,7 @@ struct LotSession::BuildEdit {
     };
     std::vector<FloorCell> Floors;
     std::vector<Utils::BuildWallEdit> Walls;
+    std::vector<uint8_t> BeforePoolRim, AfterPoolRim;
     int BeforeBudget, AfterBudget;
     int BeforeSpent, AfterSpent;
 };
@@ -186,6 +187,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     const auto resident = hood ? hood->GetFamilyForHouse(int16_t(houseNumber)) : nullptr;
     const bool publicLot = hood && hood->GetZoning(int16_t(houseNumber)) != 0;
     _AllowsLive = LotOpeningAllowsLive(travel, publicLot, resident && !resident->FamilyGUIDs.empty());
+    _AllowsLotEditing = !(travel && publicLot);
     _PublicEditor = publicLot && !_AllowsLive;
     _VisitingNeighbourhoodCommunity = travel && publicLot &&
         front::FrontEnd::AreaOfHouse(houseNumber) == front::Area::Neighbourhood;
@@ -357,7 +359,8 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     FSO::Files::LoadProgress::Step(lotTag + "objects + architecture");
     try {
         VMWorldActivator act(_VM.get(), _World.get());
-        Blueprint = act.LoadFromIff(_House.get(), true);
+        const bool privateResidence = !travel && !publicLot && resident && _AllowsLive && !_PreparingDemolition;
+        Blueprint = act.LoadFromIff(_House.get(), true, privateResidence ? LoadedHousePath : std::string{});
     } catch (std::exception& e) { error = std::string("Lot load failed: ") + e.what(); return false; }
     if (Blueprint == nullptr) { error = "Lot load failed"; return false; }
     if (_PreparingDemolition) {
@@ -464,10 +467,27 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         if (idx < 0) { bool first = Family.empty(); Family.push_back(av); idx = (int)Family.size() - 1; if (first) CenterOn(av); }
         Selected = idx;
     };
+    bool classicRestored = false;
+    bool interactionRestored = departureCheckpoint;
+    const auto restoreInteractions = [&] {
+        if (interactionRestored) return;
+        if (hasCheckpoint) {
+            Engine::Utils::VMTS1InteractionCheckpoint::Restore(*_VM, *_House);
+            _VM->ApplyTS1FreeWillPreference(_FreeWillPreference);
+        } else {
+            auto* savedObjects = _House->Get<FSO::Files::Formats::IFF::Chunks::OBJM>(1);
+            if (savedObjects && savedObjects->Decoded && !getenv("WA_NO_RESTORE")) {
+                Engine::Utils::VMTS1InteractionCheckpoint::RestoreClassic(*_VM, *_House);
+                classicRestored = true;
+            }
+        }
+        interactionRestored = true;
+    };
+
     FSO::Files::LoadProgress::Step(lotTag + (travel ? "travellers" : "family"));
     if (travel) {
         std::vector<std::string> log;
-        try { Family = Engine::Utils::VMTS1Travel::Arrive(_VM.get(), (int16_t)houseNumber, &log); }
+        try { Family = Engine::Utils::VMTS1Travel::Arrive(_VM.get(), (int16_t)houseNumber, &log, restoreInteractions); }
         catch (std::exception& e) { error=std::string("Travel arrival failed: ")+e.what(); return false; }
         if (hood) hood->GameState.ResumeClassicVisit = false;
         for (auto& l : log) printf("[travel] %s\n", l.c_str());
@@ -510,22 +530,10 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         }
     }
 
-    bool classicRestored = false;
-    if (hasCheckpoint && !departureCheckpoint) {
-        try {
-            Engine::Utils::VMTS1InteractionCheckpoint::Restore(*_VM, *_House);
-            _VM->ApplyTS1FreeWillPreference(_FreeWillPreference);
-        }
-        catch (const std::exception& e) { error = e.what(); return false; }
-    }
-    if (!hasCheckpoint) {
-        auto savedObjects = _House->Get<FSO::Files::Formats::IFF::Chunks::OBJM>(1);
-        if (savedObjects && savedObjects->Decoded && !getenv("WA_NO_RESTORE")) {
-            try { Engine::Utils::VMTS1InteractionCheckpoint::RestoreClassic(*_VM, *_House); }
-            catch (const std::exception& e) { error = e.what(); return false; }
-            classicRestored = true;
-        }
-    }
+    try { restoreInteractions(); }
+    catch (const std::exception& e) { error = e.what(); return false; }
+    if (!travel && !publicLot)
+        Engine::Utils::VMTS1Travel::RestoreVacationReturnProgress(_VM.get(), Family);
     if (firstHomeEntry) {
         // A household moving in starts at 7:00 and inherits neither the
         // vacant lot's expense history nor its days elapsed. Keep the date
@@ -545,7 +553,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     // All saved objects and native interaction frames are available now. A
     // legacy foreign neighbour OID can be repaired without restarting actions.
     Engine::Utils::VMTS1Neighbourhood::RepairForeignObjectSocialReferences(_VM.get());
-    try { VMWorldActivator::RunTS1LoadCallbacks(_VM.get(), resumingDowntownVisit); }
+    try { VMWorldActivator::RunTS1LoadCallbacks(_VM.get(), resumingDowntownVisit, hasCheckpoint); }
     catch (const std::exception& e) { error = std::string("Object load failed: ") + e.what(); return false; }
     FSO::Files::LoadProgress::Step(lotTag + "view");
     // FreeSims UILotControl: the goto ghost used for "Go Here" pie menus on empty floor
@@ -772,6 +780,8 @@ bool LotSession::ChangeBuildHistory(bool redo) {
         arch->SetFloor(cell.Offset % arch->Width, cell.Offset / arch->Width, cell.Story + 1, floor, true);
         arch->TS1FloorPresent[cell.Story][cell.Offset] = redo ? cell.AfterPresent : cell.BeforePresent;
     }
+    if (!edit.BeforePoolRim.empty() || !edit.AfterPoolRim.empty())
+        arch->RestoreTS1PoolRim(redo ? edit.AfterPoolRim : edit.BeforePoolRim);
     bool topologyChanged = false;
     for (const auto& wall : edit.Walls) {
         Utils::ApplyBuildWallStory(*arch, wall, redo);
@@ -805,7 +815,8 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
         ClearBuildHistory();
     using Type = Model::VMArchitectureCommandType;
     const auto isFloor = [](const auto& command) {
-        return command.Type == Type::FLOOR_RECT || command.Type == Type::FLOOR_FILL;
+        return command.Type == Type::FLOOR_RECT || command.Type == Type::FLOOR_FILL ||
+               command.Type == Type::POOL_DELETE;
     };
     const auto isWall = [](const auto& command) {
         switch (command.Type) {
@@ -819,16 +830,18 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
     const bool recordEdit = _BuildHistoryEnabled && _VM->TS1 &&
         std::all_of(commands.begin(), commands.end(), [&](const auto& command) {
             return command.level > 0 && size_t(command.level) <= arch->Walls.size() &&
-                (isWall(command) || (isFloor(command) && command.pattern < 65534));
+                (isWall(command) || (isFloor(command) && command.pattern != 65534));
         });
     const auto beforeRevision = arch->CommittedRevision();
     decltype(arch->Floors) beforeFloors;
     decltype(arch->TS1FloorPresent) beforePresent;
+    std::vector<uint8_t> beforePoolRim;
     std::vector<Utils::BuildWallSnapshot> beforeWalls;
     const int beforeBudget = Budget(), beforeSpent = ArchitectureSpent;
     if (recordEdit) {
         beforeFloors = arch->Floors;
         beforePresent = arch->TS1FloorPresent;
+        if (std::any_of(commands.begin(), commands.end(), isFloor)) beforePoolRim = arch->TS1PoolRim;
         for (size_t story = 0; story < arch->Walls.size(); ++story) {
             if (std::any_of(commands.begin(), commands.end(), [&](const auto& command) {
                     // A floor command can also touch diagonal wall cells.
@@ -848,8 +861,12 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
     if (beforeRevision != arch->CommittedRevision() || cost != 0) {
         MarkEditorEdited();
         if (recordEdit) {
-            BuildEdit edit{{}, {}, beforeBudget, Budget(), beforeSpent, ArchitectureSpent};
+            BuildEdit edit{{}, {}, {}, {}, beforeBudget, Budget(), beforeSpent, ArchitectureSpent};
             bool supported = true;
+            if (!beforePoolRim.empty() && beforePoolRim != arch->TS1PoolRim) {
+                edit.BeforePoolRim = std::move(beforePoolRim);
+                edit.AfterPoolRim = arch->TS1PoolRim;
+            }
             for (const auto& before : beforeWalls) {
                 auto wall = Utils::DiffBuildWallStory(before, Utils::CaptureBuildWallStory(*arch, before.Story));
                 if (!wall) {
@@ -868,7 +885,7 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
                     const bool oldCovered = offset < oldPresent.size() ? oldPresent[offset] : oldPattern != 0 && oldPattern < 65534;
                     const bool newCovered = offset < newPresent.size() ? newPresent[offset] : pattern != 0 && pattern < 65534;
                     if (oldPattern == pattern && oldCovered == newCovered) continue;
-                    if (oldPattern >= 65534 || pattern >= 65534 || offset > UINT16_MAX ||
+                    if (oldPattern == 65534 || pattern == 65534 || offset > UINT16_MAX ||
                         (story == 0 && offset < arch->TS1WaterTiles.size() && arch->TS1WaterTiles[offset] != -1)) {
                         supported = false;
                         break;

@@ -109,6 +109,7 @@ public:
     // commands update existing materials without replaying unrelated options.
     bool OriginalRoofLighting = false;
     bool OriginalAvatarLighting = false;
+    bool OriginalObjectShadows = false;
     FSO::Common::TS1::AvatarSourceFrame AvatarSourceFrame;
     uint32_t AvatarLightClockMs = 0;
     int CharacterDetail = -1;

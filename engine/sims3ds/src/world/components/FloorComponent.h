@@ -39,6 +39,7 @@ public:
     void Draw(WorldState& world) override;
 
     static PoolSegments RotatePoolSegs(PoolSegments ps, int rotate);
+    static const st::Rectangle FLOORDEST_NEAR, FLOORDEST_MED, FLOORDEST_FAR;
 
 private:
     std::vector<Utils::Texture2D>* ArchZBuffers = nullptr;
@@ -47,7 +48,6 @@ private:
     struct KeyedTexture { std::vector<st::Color> Data; Utils::Texture2D Tex; };
     std::unordered_map<const void*, std::unique_ptr<KeyedTexture>> WaterTextures;
     Utils::Texture2D* GetWaterTexture(void* frame);
-    static const st::Rectangle FLOORDEST_NEAR, FLOORDEST_MED, FLOORDEST_FAR;
     static const st::Point PoolDirections[8];
 
     Utils::_2DSprite* GetAirSprite(WorldState& world);

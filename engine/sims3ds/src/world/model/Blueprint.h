@@ -75,9 +75,20 @@ public:
     std::vector<st::Color> RoomColors;
     FSO::Common::TS1::VisualLighting VisualLight;
     FSO::Common::TS1::AvatarWorldLightSources AvatarLight;
-    // Original cPoolLayer cells 0..16 suppress decorative grass. Keep the
-    // dry rim (16) distinct from the simulation's strict water test (<16).
-    std::vector<uint8_t> TerrainPoolBlocked;
+    struct ObjectShadowCaster {
+        int X, Y, Story;
+        uint8_t Pattern;
+        int16_t Brightness;
+        bool operator==(const ObjectShadowCaster& other) const {
+            return X == other.X && Y == other.Y && Story == other.Story &&
+                Pattern == other.Pattern && Brightness == other.Brightness;
+        }
+    };
+    bool CollectObjectShadows = false;
+    uint64_t ObjectShadowRevision = 0;
+    std::vector<ObjectShadowCaster> ObjectShadows;
+    // The dry rim suppresses decorative grass even where no floor is drawn.
+    const std::vector<uint8_t>* TerrainPoolRim = nullptr;
     st::Rectangle BuildableArea;
     st::Rectangle TargetBuildableArea;
 

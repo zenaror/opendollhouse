@@ -34,11 +34,13 @@ public:
 
     /// Both loaders create the Blueprint/VMArchitecture on vm->Context (the context owns them) and return the blueprint.
     Blueprint* LoadFromXML(FSO::LotView::Model::XmlHouseData& model);
-    Blueprint* LoadFromIff(FSO::Files::Formats::IFF::IffFile* iff, bool deferInteractionRestore = false);
+    Blueprint* LoadFromIff(FSO::Files::Formats::IFF::IffFile* iff, bool deferInteractionRestore = false,
+                           const std::string& savedPath = {});
 
     /// DVD post-load pass over the live manager chain. Call after the complete
     /// saved execution graph is restored, before ordinary simulation dispatch.
-    static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit = false);
+    static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit = false,
+                                    bool restoredNativeCheckpoint = false);
 
     std::vector<FloorTile> DecodeFloors(const std::vector<uint8_t>& data);
     std::vector<FloorTile> DecodeAdvFloors(const std::vector<uint8_t>& data);

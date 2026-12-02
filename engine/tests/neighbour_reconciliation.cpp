@@ -126,6 +126,133 @@ static std::vector<uint8_t> registryBytes(){
     u32(v,1);u32(v,99);u32(v,1);u32(v,0x0001ffff); // deliberately outside int16 range
     u32(v,0);return v;
 }
+
+static void deletionWriterContract(FSO::Content::Content* content, const fs::path& root) {
+    using Bytes = std::vector<uint8_t>;
+    using Edge = std::pair<uint32_t, uint32_t>;
+    const auto slot = [](uint16_t id, uint32_t guid, uint16_t family, std::string name,
+                         const std::vector<Edge>& edges) {
+        Bytes row;
+        u32(row, 1); u32(row, 10); u32(row, 9);
+        row.insert(row.end(), name.begin(), name.end());
+        row.push_back(0);
+        if (name.size() % 2 == 0) row.push_back(0xa3);
+        u32(row, 0x123); u32(row, 9);
+        for (int i = 0; i < 256; ++i) u16(row, i == 61 ? family : uint16_t(i));
+        u16(row, id); u32(row, guid); u32(row, 0xffffffff); u32(row, uint32_t(edges.size()));
+        for (const auto& [target, value] : edges) {
+            u32(row, 1); u32(row, target); u32(row, 1); u32(row, value);
+        }
+        return row;
+    };
+    const auto remove = slot(1, 0x100, 4, "user00005", {{2, 72}});
+    const auto survivor = slot(2, 0x200, 8, "user00006", {{3, 0x10001}});
+    const auto related = slot(3, 0x300, 8, "user00007", {{1, 85}, {2, 100}});
+    const auto expectedRelated = slot(3, 0x300, 8, "user00007", {{2, 100}});
+    const Bytes opaqueTail{0xde, 0xad, 0xbe};
+    Bytes nbHeader{0, 0, 0, 0, 0x49, 0, 0, 0, 'S', 'R', 'B', 'N'};
+    u32(nbHeader, 3);
+    const auto roster = [&](const Bytes& first, const Bytes& last) {
+        auto bytes = nbHeader;
+        for (const auto* row : {&first, &survivor, &last, &opaqueTail})
+            bytes.insert(bytes.end(), row->begin(), row->end());
+        return bytes;
+    };
+    const auto inventory = [](int owner, uint32_t marker, uint32_t guid) {
+        Bytes item;
+        u32(item, marker); u16(item, uint16_t(owner)); u32(item, 1);
+        u32(item, 17); u32(item, guid); u16(item, 6);
+        return item;
+    };
+    const auto outInventory = inventory(1, 0x1234, 0x900);
+    const auto keepInventory = inventory(3, 0x4321, 0x800);
+    Bytes ngHeader(44, 0x1b);
+    ngHeader[4] = 0x40; ngHeader[5] = ngHeader[6] = ngHeader[7] = 0;
+    const auto inventories = [&](bool includeDeleted) {
+        auto bytes = ngHeader;
+        u32(bytes, 2);
+        if (includeDeleted) bytes.insert(bytes.end(), outInventory.begin(), outInventory.end());
+        else {
+            bytes.insert(bytes.end(), outInventory.begin(), outInventory.begin()+6);
+            u32(bytes, 0);
+        }
+        bytes.insert(bytes.end(), keepInventory.begin(), keepInventory.end());
+        bytes.insert(bytes.end(), opaqueTail.begin(), opaqueTail.end());
+        return bytes;
+    };
+    const auto family = [](uint16_t id, const std::vector<uint32_t>& guids) {
+        FAMI value;
+        value.Version = 7; value.FamilyNumber = id; value.FamilyGUIDs = guids;
+        st::Writer data(st::Endian::Little);
+        value.Write(nullptr, data);
+        return RawIffChunk{"FAMI", id, 0x10, "family", data.ToArray()};
+    };
+    const auto deletedFamily = family(4, {0x100});
+    const auto survivingFamily = family(8, {0x200, 0x300});
+    const RawIffChunk deletedName{"FAMs", 4, 0x10, "family name", RawIff::MakeSTRFormat3({"Delete"})};
+    const RawIffChunk survivingName{"FAMs", 8, 0x10, "family name", RawIff::MakeSTRFormat3({"Preserve"})};
+    const RawIffChunk opaque{"UNKN", 7, 0x10, "opaque", opaqueTail};
+    const auto neighbourhood = [&](const Bytes& registry, const RawIffChunk& other) {
+        return RawIff::Build({{"NBRS", 1, 0x10, "registry", registry},
+            {"NGBH", 1, 0x10, "inventories", inventories(true)}, deletedFamily, deletedName,
+            other, survivingName, opaque});
+    };
+
+    TS1NeighborhoodProvider provider(content);
+    provider.UserDataRoot = (root / "save").string();
+    provider.UserPath = (root / "save/UserData3").string();
+    fs::create_directories(provider.UserPath);
+    const auto path = provider.UserPath + "/Neighborhood.iff";
+    const auto load = [&](const Bytes& bytes) {
+        check(RawIff::WriteFileAtomic(path, bytes), "deletion fixture write failed");
+        provider.MainResource = std::make_unique<IffFile>(path);
+        provider.Neighbors = provider.MainResource->Get<NBRS>(1);
+    };
+    const auto before = neighbourhood(roster(remove, related), survivingFamily);
+    load(before);
+    Bytes after;
+    std::vector<TS1NeighbourhoodWriter::RemovedFamilyMember> members;
+    std::string error;
+    if (!TS1NeighbourhoodWriter::PrepareFamilyDeletion(&provider, 4, before, after, members, error))
+        throw std::runtime_error(error);
+    check(members.size() == 1 && members[0].NeighbourID == 1 && members[0].GUID == 0x100 &&
+          members[0].CharacterNumber == 5 && members[0].SavedSlot==0, "deletion selected the wrong character identity");
+    IffRawFile prepared;
+    check(prepared.Parse(after, &error), "prepared deletion did not produce a readable IFF");
+    check(prepared.Find("NBRS", 1)->Data == roster(Bytes(4, 0), expectedRelated),
+          "deletion shifted neighbour slots, lost the opaque tail, or changed unrelated edges");
+    check(prepared.Find("NGBH", 1)->Data == inventories(false), "deletion changed a surviving inventory or tail");
+    check(!prepared.Find("FAMI", 4) && !prepared.Find("FAMs", 4) &&
+          prepared.Find("FAMI", 8)->Data == survivingFamily.Data && prepared.Find("FAMs", 8)->Data == survivingName.Data &&
+          prepared.Find("UNKN", 7)->Data == opaque.Data, "deletion changed an unrelated family resource");
+    Bytes disk;
+    check(provider.GetFamily(4) && provider.Neighbors->NeighbourByID.count(1) &&
+          RawIff::ReadFile(path, disk) && disk == before, "preparing deletion mutated the live model or disk");
+
+    auto broken = roster(remove, related);
+    broken.resize(broken.size() - opaqueTail.size() - 1);
+    check(!TS1NeighbourhoodWriter::PrepareFamilyDeletion(&provider, 4, neighbourhood(broken, survivingFamily),
+          after, members, error), "truncated neighbour data admitted deletion");
+    const auto shared = neighbourhood(roster(remove, related), family(8, {0x100, 0x200, 0x300}));
+    check(!TS1NeighbourhoodWriter::PrepareFamilyDeletion(&provider, 4, shared, after, members, error),
+          "the latest saved family acquired a shared member without the model noticing");
+    load(shared);
+    check(!TS1NeighbourhoodWriter::PrepareFamilyDeletion(&provider, 4, shared, after, members, error),
+          "a member shared by two families was admitted for deletion");
+    load(before);
+    provider.UserDataRoot = content->SimsCompleteDir;
+    check(!TS1NeighbourhoodWriter::PrepareFamilyDeletion(&provider, 4, before, after, members, error),
+          "deletion did not require a private save root");
+
+    auto vacant = roster(Bytes(4, 0), expectedRelated);
+    NBRS readVacancy;
+    st::Reader wire(vacant,st::Endian::Little);
+    readVacancy.Read(nullptr,wire);
+    check(readVacancy.VacantSavedSlots.size()==3 && readVacancy.VacantSavedSlots[0] &&
+          !readVacancy.VacantSavedSlots[1] && !readVacancy.VacantSavedSlots[2] &&
+          !readVacancy.NeighbourByID.count(1), "packed roster lost the original vacant slot");
+}
+
 int main(){fs::path dir;try{
     budgetCodecContract();
     NBRS n;auto old=std::make_unique<Neighbour>();old->NeighbourID=1;old->GUID=0x100;
@@ -155,6 +282,7 @@ int main(){fs::path dir;try{
     dir=fs::temp_directory_path()/("odh-roster-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir/"install");fs::create_directories(dir/"save/UserData/Characters");
     content->SimsCompleteDir=(dir/"install").string();
+    deletionWriterContract(content, dir);
     auto provider=std::make_unique<TS1NeighborhoodProvider>(content);
     provider->UserDataRoot=(dir/"save").string();provider->UserPath=(dir/"save/UserData").string();
     std::string path=provider->UserPath+"/Neighborhood.iff";

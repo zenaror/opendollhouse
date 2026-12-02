@@ -342,7 +342,11 @@ void World::DrawAvatarComponents(Framebuffer& target) {
         auto pos = ava->DrawPosition();
         if (pos.X < -2043 && pos.Y < -2043) continue; // out of world
         if (ava->Level > State.Level()) continue;
-        if (DrawAvatarShadows) DrawAvatarShadow(target, st::Vector3(pos.X, pos.Y, (ava->Level - 1) * 2.95f), 0.3f);
+        if (DrawAvatarShadows) {
+            st::Vector3 receiver(pos.X, pos.Y, (ava->Level - 1) * 2.95f);
+            receiver.Z += ava->AltitudeAt(receiver, 0.5f);
+            DrawAvatarShadow(target, receiver, 0.3f);
+        }
         FSO::Vitaboy::AvatarDrawOptions opt;
         opt.OriginalMaterials=State.CharacterDetail>=0;
         opt.DepthScale = 1.0f / a;

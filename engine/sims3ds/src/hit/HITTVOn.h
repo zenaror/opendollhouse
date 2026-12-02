@@ -31,6 +31,7 @@ private:
 
     int FadeOut = -1;
     int FadeLength = 0;
+    bool SlowMusicFade = false;
     bool FinishAtSongEnd = false;
 
 public:
@@ -47,8 +48,10 @@ private:
 
 public:
     void Fade(int ticks = 0);
+    void FadeMusicSlow();
     void FinishSong(bool finish) { FinishAtSongEnd = finish; }
-    bool Fading() const { return FadeOut != -1; }
+    bool Fading() const { return FadeOut != -1 || SlowMusicFade; }
+    bool FadingMusicSlow() const { return SlowMusicFade; }
 
 private:
     void LoadStation(const std::string& path);

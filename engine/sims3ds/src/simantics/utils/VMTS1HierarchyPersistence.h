@@ -69,7 +69,7 @@ struct VMTS1HierarchyPersistence {
                     // lookup returns an empty cell for these heads.
                     if(source==TileHeadSource::ClassicLot && id>0 && id<=32767 &&
                        !objects.IDToOBJTMap.count(id) && !objects.ObjectData.count(id)) continue;
-                    heads[size_t(y)*arch->Width+x]=int16_t(id);
+                    heads[size_t(y)*arch->Width+x]=objects.SkipClassicGuests(int16_t(id));
                 }
                 // Saved arrays do not authorize dropping a newly created
                 // bootstrap root. OOW bootstrap records are retained without

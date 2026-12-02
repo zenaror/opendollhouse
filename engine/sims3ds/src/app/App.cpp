@@ -23,6 +23,7 @@
 #include "simantics/model/VMPersonDataVariable.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
+#include "content/TS1NeighbourhoodWriter.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMClock.h"
@@ -32,6 +33,8 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMQueuedAction.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
+#include "simantics/engine/VMTS1Travel.h"
+#include "simantics/utils/VMTS1LotSaver.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMMotive.h"
 #include "files/formats/iff/chunks/BMP.h"
@@ -193,8 +196,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     const auto entryMark = [](const char*) {};
 #endif
     if (!_Lot) {
-        _Lot.reset(new LotScreen(_Session.get(), &_Str, &Top, &UI()));
-        _Lot->Desktop = _Cfg.Desktop;
+        _Lot.reset(new LotScreen(_Session.get(), &_Str, &Top, &UI(), _Cfg.Desktop));
         _Lot->Log = &Log;
         _Lot->NowMs = [this]() { return Now(); };
         _Lot->ThumbInterval = _Cfg.ThumbInterval;
@@ -493,15 +495,15 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
                 _DrawnFrame.house = _LoadHouse;
             }
             if (_LoadFrames++ == 0) break; // show it before the blocking load
+            const bool travel = _LoadTravel || _LoadReturningHome;
             auto s = std::move(_Front->PurchasedSession);
-            const bool purchased = s && s->HouseNumber == _LoadHouse && !_LoadTravel;
+            const bool purchased = s && s->HouseNumber == _LoadHouse && !travel;
             if (!purchased) s = std::make_unique<LotSession>();
             s->ApplyFreeWillPreference(_Front->Settings().FreeWill &&
                 (_Front->IsDesktop() || _Front->Settings().AutonomyLevel > 0));
             s->SetHalfResolutionLot(_Cfg.HalfResolutionLot);
             std::string err;
             double tl = Now();
-            const bool travel = _LoadTravel;
             const bool firstHomeEntry = !travel && _Front->Model().HasPendingHomePurchase(_LoadHouse);
             // FIX(sims) FB1: _LoadTravel stays set during the blocking load (the progress redraws show the trip's
             // picture, not the home lot's), cleared once the load returns
@@ -516,6 +518,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             catch (std::bad_alloc&) { err = "Out of memory while loading house " + std::to_string(_LoadHouse) + " (step: " + _LoadStep + ")"; }
             catch (std::exception& e) { err = std::string("Lot load failed: ") + e.what() + " (step: " + _LoadStep + ")"; }
             _LoadTravel = false;
+            _LoadReturningHome = false;
             if (!loaded) {
                 s.reset(); // Release all VM references before the normal neighbourhood reload.
                 if (purchased) err = "House " + std::to_string(_LoadHouse) + " was purchased. " + err;
@@ -530,6 +533,39 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
                         { strings.Get(152, 0, "OK") }, [this](int) { _Mode = Mode::Front; });
                 }
                 break;
+            }
+            using Engine::Utils::VMTS1Travel;
+            if (travel && VMTS1Travel::IsVacationLot(_TravelFrom) && !s->Family.empty()) {
+                auto content = FSO::Content::Content::Get();
+                auto* hood = content ? content->Neighborhood.get() : nullptr;
+                auto* family = hood ? hood->GameState.ActiveFamily : nullptr;
+                if (family && family->HouseNumber == _LoadHouse) {
+                    const auto id = int16_t(family->ChunkID);
+                    const auto& visits = hood->GameState.SavedVisits;
+                    const auto visit = visits.find(id);
+                    const bool resumable = s->LoadedHousePath == VMTS1LotSaver::UserHousePath(int16_t(_LoadHouse)) &&
+                        s->Family.size() == family->FamilyGUIDs.size() && visit != visits.end() &&
+                        std::all_of(visit->second.Party.begin(), visit->second.Party.end(), [&](uint32_t guid) {
+                            return std::any_of(s->Family.begin(), s->Family.end(), [guid](const VMAvatar* sim) {
+                                return sim && sim->Object && sim->Object->GUID == guid &&
+                                    VMTS1Travel::HasPendingVacationArrival(*sim);
+                            });
+                        });
+                    if (resumable) {
+                        std::string error;
+                        bool completed = false;
+                        try {
+                            completed = FSO::Content::TS1::TS1NeighbourhoodWriter::CompleteVacationReturn(
+                                *hood, id, int16_t(_TravelFrom), error);
+                        } catch (const std::exception& ex) {
+                            error = ex.what();
+                        }
+                        if (!completed) Log += "travel: home opened; kept recoverable vacation return: " + error + "\n";
+                        else Log += "travel: completed vacation return in the neighborhood\n";
+                    } else {
+                        Log += "travel: retained the saved return for an incomplete home arrival\n";
+                    }
+                }
             }
             char lb[128]; snprintf(lb, sizeof lb, "loaded house %d in %.0f ms, %zu Sims\n", _LoadHouse, Now() - tl, s->Family.size());
             Log += lb;
@@ -603,29 +639,88 @@ void App::PumpLoadAudio() {
     while (dt > 0) { double d = std::min(dt, 250.0); ga.Update(d); dt -= d; }
 }
 
+static const char* LotAmbience(int house) {
+    if (house == 28 || house == 29 || (house >= 46 && house <= 48))
+        return "setambience_beach";
+    if ((house >= 21 && house <= 30) || (house >= 43 && house <= 45))
+        return "setambience_park";
+    if (house >= 90 && house <= 92) return "setambience_magictown";
+    return "setambience_backyard";
+}
+
+void App::RefreshLotAmbience() {
+    if (!_Session) return;
+    simaudio::GameAudio::Get().PlayUI(LotAmbience(_Session->HouseNumber));
+    _LastAmbienceUpdate = -1e9;
+}
+
+static int ViewOutsidePercent(LotSession& lot) {
+    const auto* context = lot.Context();
+    auto* world = lot.World();
+    if (!context || !world) return 0;
+    auto& space = world->State.WorldSpace;
+    if (space.TilePxWidth <= 0 || space.TilePxHeightHalf <= 0) return 0;
+    const int columns = int(space.WorldPxWidth / space.TilePxWidth);
+    const int rows = int(space.WorldPxHeight / space.TilePxHeightHalf);
+    const auto origin = space.GetTileAtPosWithScroll({0, 0});
+    const auto delta = space.GetTileFromScreen({space.TilePxWidth, 0});
+    int total = 0, outside = 0;
+    for (int row = 0; row < rows; ++row) {
+        const auto start = origin + space.GetTileFromScreen({
+            (row % 2) * space.TilePxWidthHalf, row * space.TilePxHeightHalf
+        });
+        for (int column = 0; column < columns; ++column) {
+            using FSO::LotView::Model::LotTilePos;
+            const auto tile = start + delta * float(column);
+            const auto position = LotTilePos(int16_t(std::floor(tile.X * 16)),
+                                            int16_t(std::floor(tile.Y * 16)), world->State.Level());
+            const auto room = context->GetEnvironmentRoomAt(position);
+            if (room < 0 || size_t(room) >= context->EnvironmentRooms.size()) continue;
+            ++total;
+            if (context->EnvironmentRooms[room].Outside) ++outside;
+        }
+    }
+    return total ? outside * 100 / total : 0;
+}
+
 // Sound (src/audio/README.md): runs the HIT VM, and follows the screen with the music like TS1 (neighbourhood
 // tune in the chooser, fading that tune for house entry, no score in live mode, buy/build music), plus the speed clicks and
 // the pie menu's pop. Edge-triggered, so screens that call GameAudio themselves are not overridden every frame.
 void App::AudioFrame(double dtMs) {
     auto& ga = simaudio::GameAudio::Get();
+    ga.SetAmbienceInhibited(_Mode == Mode::Live && _Lot && _Lot->CurrentMode == LotScreen::Mode::Live &&
+                           Speed == 0 && (!_Front || !_Front->Picking()));
     ga.Update(dtMs);
     if (!ga.Ready()) return;
     if (_Mode != _AudioMode) {
         // Mode::Front: the front end plays its own screens' music (front/FrontAudio.cpp)
         if (_Mode == Mode::Loading) {
+            const bool liveTravel = _LoadTravel && _AudioMode == Mode::Live;
+            const auto origin = front::FrontEnd::AreaOfHouse(_TravelFrom);
+            const auto destination = front::FrontEnd::AreaOfHouse(_LoadHouse);
+            const bool downtownTrip = liveTravel && (destination == front::Area::Downtown ||
+                (origin == front::Area::Downtown && destination == front::Area::Neighbourhood));
+            const bool oldTownTrip = liveTravel && _Front && origin == front::Area::Neighbourhood &&
+                destination == front::Area::Neighbourhood &&
+                (_Front->CommunityLotLoading(_LoadHouse) || _Front->CommunityLotLoading(_TravelFrom));
+            const bool magicEntry = Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_LoadHouse);
+            const bool magicReturn = Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_TravelFrom) &&
+                (destination == front::Area::Neighbourhood || (_LoadHouse >= 90 && _LoadHouse <= 92));
+            const bool studioTrip = liveTravel && (destination == front::Area::StudioTown ||
+                (origin == front::Area::StudioTown && destination == front::Area::Neighbourhood));
+            const bool vacationTrip = liveTravel && (destination == front::Area::Vacation ||
+                (origin == front::Area::Vacation && destination == front::Area::Neighbourhood));
             if (!_LoadTravel && _Front && !_Front->CommunityLotLoading(_LoadHouse))
                 ga.BeginResidentialLoad();
             else if (!_LoadTravel && _Front && _Front->Model().CurrentArea == front::Area::StudioTown)
                 ga.SetMusicMode(simaudio::MusicMode::Buy);
-            else if (_LoadTravel && _AudioMode == Mode::Live &&
-                     front::FrontEnd::AreaOfHouse(_LoadHouse) == front::Area::StudioTown)
-                ga.SetMusicMode(simaudio::MusicMode::Fade); // DVD 565b39, visitor entry
-            // A Studio visit's return leaves the lot audio transition alone.
-            else if (!(_LoadTravel && _AudioMode == Mode::Live &&
-                       front::FrontEnd::AreaOfHouse(_TravelFrom) == front::Area::StudioTown &&
-                       front::FrontEnd::AreaOfHouse(_LoadHouse) == front::Area::Neighbourhood))
+            else if (liveTravel && magicEntry)
+                ga.SetMusicMode(simaudio::MusicMode::Fade); // DVD 552bed, select public Magic Town lot
+            // These visits keep the picker music through loading and do not start a new score on the way home.
+            else if (!downtownTrip && !oldTownTrip && !studioTrip && !vacationTrip &&
+                     !(liveTravel && magicReturn))
                 ga.SetMusicMode(simaudio::MusicMode::Load);
-        }
+        } else if (_Mode == Mode::Live) RefreshLotAmbience();
         _AudioMode = _Mode;
         _AudioLotMode = -1;
         _AudioSpeed = -1;
@@ -634,10 +729,20 @@ void App::AudioFrame(double dtMs) {
     if (_Mode == Mode::Live && _Lot) {
         int lm = (int)_Lot->CurrentMode;
         if (lm != _AudioLotMode) {
-            if (_Lot->CurrentMode == LotScreen::Mode::Live) ga.SetMusicMode(simaudio::MusicMode::Live);
+            if (_Lot->CurrentMode == LotScreen::Mode::Live) {
+                ga.SetMusicMode(simaudio::MusicMode::Live);
+                if (_AudioLotMode == int(LotScreen::Mode::Options)) ga.SetAmbiencePlaying(true);
+                _LastAmbienceUpdate = -1e9;
+            }
             else if (_Lot->CurrentMode == LotScreen::Mode::Buy) ga.SetMusicMode(simaudio::MusicMode::Buy);
             else if (_Lot->CurrentMode == LotScreen::Mode::Build) ga.SetMusicMode(simaudio::MusicMode::Build);
+            else if (_Lot->CurrentMode == LotScreen::Mode::Options) ga.SetAmbiencePlaying(false);
             _AudioLotMode = lm;
+        }
+        if (_Lot->CurrentMode == LotScreen::Mode::Live && _Session && _Session->VM() &&
+            (!_Front || !_Front->Picking()) && Now() - _LastAmbienceUpdate >= 250.0) {
+            _LastAmbienceUpdate = Now();
+            ga.SetAmbiencePosition(ViewOutsidePercent(*_Session), _Session->VM()->Context->Clock->Hours);
         }
         if (_AudioSpeed >= 0 && Speed != _AudioSpeed) ga.SpeedChanged(_AudioSpeed, Speed);
         _AudioSpeed = Speed;
