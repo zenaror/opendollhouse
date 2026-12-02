@@ -82,7 +82,7 @@ def main():
     destinations = [package.notice_destination(name) for name in package.NOTICE_FILES]
     assert len(destinations) == len(set(destinations)), 'notice destination collision'
     assert package.notice_destination('LICENSE') == 'licenses/OpenDollhouse-MPL-2.0.txt'
-    assert package.notice_destination('engine/sims3ds/LICENSE') == 'licenses/LICENSE'
+    assert package.notice_destination('engine/odh-engine/LICENSE') == 'licenses/LICENSE'
     assert {'LICENSE', 'NOTICE.md'} <= set(package.NOTICE_FILES)
     with tempfile.TemporaryDirectory(prefix='odh-source-contract-') as temp:
         repo = Path(temp)
@@ -91,9 +91,9 @@ def main():
                  'docs/ai_agents/engine.md', 'docs/ai_agents/testing.md',
                  'docs/nested/user-guide.md',
                  'docs/linux-package.md', 'engine/README.md',
-                 'engine/sims3ds/UPSTREAM.json', 'engine/sims3ds/Makefile.port',
-                 'tools/package_linux.py', 'engine/sims3ds/src/app/build/UIBuildMode.cpp',
-                 'engine/sims3ds/src/app/build/UIBuildMode.h', *package.NOTICE_FILES]
+                 'engine/odh-engine/UPSTREAM.json', 'engine/odh-engine/Makefile.port',
+                 'tools/package_linux.py', 'engine/odh-engine/src/app/build/UIBuildMode.cpp',
+                 'engine/odh-engine/src/app/build/UIBuildMode.h', *package.NOTICE_FILES]
         for name in names:
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +122,7 @@ def main():
         # cannot become a package simply because its own checksums are valid.
         binary = repo / 'test-executable'
         binary.write_bytes(b'fixture executable')
-        linked = repo / 'engine/sims3ds/src/app/build/UIBuildMode.cpp'
+        linked = repo / 'engine/odh-engine/src/app/build/UIBuildMode.cpp'
         fingerprint = lambda p: {'sha256': package.digest(p), 'bytes': p.stat().st_size,
                                  'mtime_ns': p.stat().st_mtime_ns}
         row = {'path': linked.relative_to(repo).as_posix(), **fingerprint(linked)}
@@ -207,7 +207,7 @@ def main():
                 shutil.copytree(saved, external / name)
                 path.symlink_to(external / name, target_is_directory=True)
                 rejected(lambda: package.source_snapshot(repo, 0))
-                member = 'docs/linux-package.md' if name == 'docs' else 'engine/sims3ds/LICENSE'
+                member = 'docs/linux-package.md' if name == 'docs' else 'engine/odh-engine/LICENSE'
                 rejected(lambda: package.source_bytes(repo, member))
                 path.unlink()
                 saved.rename(path)

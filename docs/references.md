@@ -48,5 +48,5 @@ commits below identify the consulted sources and preserve attribution.
 
 Authorized original contributions use [MPL-2.0](../LICENSE).
 The [origins and license notice](../NOTICE.md) explains each component's scope;
-the engine's [original credits](../engine/sims3ds/CREDITS.md) are preserved.
+the engine's [original credits](../engine/odh-engine/CREDITS.md) are preserved.
 When sharing a package, keep its licenses, notices and corresponding sources.

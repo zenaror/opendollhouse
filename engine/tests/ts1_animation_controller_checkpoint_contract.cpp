@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "../sims3ds/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
+#include "../odh-engine/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
 using namespace FSO::SimAntics;
 using namespace FSO::SimAntics::Engine;
 using namespace FSO::SimAntics::Engine::Utils;

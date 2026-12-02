@@ -50,7 +50,7 @@ if(BUILD_TESTING)
   target_compile_definitions(odh-sdl-portable-input PRIVATE SDL_MAIN_HANDLED)
   target_include_directories(odh-sdl-portable-input PRIVATE
     ${PROJECT_SOURCE_DIR}/engine/platform/desktop
-    ${PROJECT_SOURCE_DIR}/engine/sims3ds/src ${PROJECT_SOURCE_DIR}/include)
+    ${PROJECT_SOURCE_DIR}/engine/odh-engine/src ${PROJECT_SOURCE_DIR}/include)
   target_link_libraries(odh-sdl-portable-input PRIVATE SDL2::SDL2)
   add_test(NAME sdl-portable-input COMMAND odh-sdl-portable-input)
   add_executable(odh-desktop-paths-contract

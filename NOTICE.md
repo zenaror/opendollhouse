@@ -10,8 +10,8 @@ unidentified authors. Do not infer a new license from a file's directory.
 
 - **Sims3DS**, by Ryan and contributors, revision
   `1bb47534a1f27667d5517b2c06c783988bd5ee67`: C++ codebase incorporated into
-  `engine/sims3ds`, MPL-2.0, with the specific exceptions below. Preserve file
-  notices, `engine/sims3ds/LICENSE`, `CREDITS.md` and `UPSTREAM.json`.
+  `engine/odh-engine`, MPL-2.0, with the specific exceptions below. Preserve file
+  notices, `engine/odh-engine/LICENSE`, `CREDITS.md` and `UPSTREAM.json`.
 - **FreeSims**, by francot514 and contributors, and **FreeSO**, by riperiperi
   (Rhys Simpson) and contributors: sources of the Sims3DS translations and
   adaptations identified in the code; MPL-2.0 in the consulted notices.
@@ -30,9 +30,9 @@ unidentified authors. Do not infer a new license from a file's directory.
 
 | Incorporated component | Authors and license | Files and notice |
 | --- | --- | --- |
-| xxHash32 via xxHashSharp | Seok-Ju Yun; original C implementation by Yann Collet; BSD 2-Clause | `engine/sims3ds/src/files/Hash.cpp` and `Hash.h`; full text in `engine/sims3ds/LICENSES/BSD-2-Clause-xxHashSharp.txt`. |
-| minimp3 | lieff and contributors; CC0 1.0 dedication | `engine/sims3ds/src/third_party/minimp3/minimp3.h` and `LICENSE`. |
-| Inter glyphs | The Inter Project Authors; SIL OFL 1.1 | `engine/sims3ds/src/app/FontData.h`; full text in `engine/sims3ds/LICENSES/OFL-1.1-Inter.txt`. Glyph data retains the font's license. |
+| xxHash32 via xxHashSharp | Seok-Ju Yun; original C implementation by Yann Collet; BSD 2-Clause | `engine/odh-engine/src/files/Hash.cpp` and `Hash.h`; full text in `engine/odh-engine/LICENSES/BSD-2-Clause-xxHashSharp.txt`. |
+| minimp3 | lieff and contributors; CC0 1.0 dedication | `engine/odh-engine/src/third_party/minimp3/minimp3.h` and `LICENSE`. |
+| Inter glyphs | The Inter Project Authors; SIL OFL 1.1 | `engine/odh-engine/src/app/FontData.h`; full text in `engine/odh-engine/LICENSES/OFL-1.1-Inter.txt`. Glyph data retains the font's license. |
 
 The original Sims3DS credits also describe 3DS artwork, tools and a web builder
 in its upstream repository. Mentioning these items does not include them in

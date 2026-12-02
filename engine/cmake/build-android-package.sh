@@ -56,8 +56,8 @@ jar cf "$odh_build/classes.jar" -C "$odh_build/classes" .
 "$odh_bt/d8" --lib "$odh_platform/android.jar" --min-api 26 --output "$odh_build/dex" "$odh_build/classes.jar"
 "$odh_bt/aapt2" link -I "$odh_platform/android.jar" --manifest "$odh_root/engine/platform/android/AndroidManifest.xml" -o "$odh_build/unsigned.apk"
 cp "$odh_build/dex/classes.dex" "$odh_build/apk/"
-cp "$odh_root/engine/sims3ds/LICENSE" "$odh_build/apk/assets/licenses/Sims3DS-MPL-2.0.txt"
-cp "$odh_root/engine/sims3ds/CREDITS.md" "$odh_build/apk/assets/licenses/Sims3DS-CREDITS.md"
+cp "$odh_root/engine/odh-engine/LICENSE" "$odh_build/apk/assets/licenses/Sims3DS-MPL-2.0.txt"
+cp "$odh_root/engine/odh-engine/CREDITS.md" "$odh_build/apk/assets/licenses/Sims3DS-CREDITS.md"
 cp "$odh_iconv/share/licenses/"* "$odh_build/apk/assets/licenses/"
 # Supply corresponding LGPL source and build recipe alongside the debug APK.
 cp "$odh_iconv/share/source/"* "$odh_build/"
@@ -65,8 +65,8 @@ cp "$odh_sdl/LICENSE.txt" "$odh_build/apk/assets/licenses/SDL2.txt"
 # libc++/compiler runtime are linked statically from the NDK.
 cp "$odh_ndk/NOTICE" "$odh_build/apk/assets/licenses/Android-NDK.txt"
 cp "$odh_ndk/NOTICE.toolchain" "$odh_build/apk/assets/licenses/Android-NDK-toolchain.txt"
-cp "$odh_root/engine/sims3ds/LICENSES/"* "$odh_build/apk/assets/licenses/"
-cp "$odh_root/engine/sims3ds/src/third_party/minimp3/LICENSE" "$odh_build/apk/assets/licenses/minimp3.txt"
+cp "$odh_root/engine/odh-engine/LICENSES/"* "$odh_build/apk/assets/licenses/"
+cp "$odh_root/engine/odh-engine/src/third_party/minimp3/LICENSE" "$odh_build/apk/assets/licenses/minimp3.txt"
 (cd "$odh_build/apk" && zip -q -r "$odh_build/unsigned.apk" .)
 "$odh_bt/zipalign" -P 16 -f 4 "$odh_build/unsigned.apk" "$odh_build/aligned.apk"
 if [[ ! -f "$odh_build/debug.keystore" ]]; then

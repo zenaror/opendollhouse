@@ -1,7 +1,7 @@
 # Integrated engine
 
 This directory contains the C++ engine used by OpenDollhouse. The code in
-`sims3ds/src` was incorporated from [Sims3DS](https://github.com/Ryan3DSMods/Sims3DS),
+`odh-engine/src` was incorporated from [Sims3DS](https://github.com/Ryan3DSMods/Sims3DS),
 revision `1bb47534a1f27667d5517b2c06c783988bd5ee67`. It includes data loading,
 simulation, characters, the world, audio and application components being
 adapted for each platform.
@@ -13,17 +13,17 @@ engine does not mean copying the handheld's screen layout.
 ## Origin and licenses
 
 Copyright and license notices remain in the files. See the
-[MPL 2.0 license](sims3ds/LICENSE),
-[original credits](sims3ds/CREDITS.md),
-[Inter font license](sims3ds/LICENSES/OFL-1.1-Inter.txt) and
-[minimp3 license](sims3ds/src/third_party/minimp3/LICENSE).
-The translated hashing code also retains the [xxHashSharp BSD notice](sims3ds/LICENSES/BSD-2-Clause-xxHashSharp.txt),
+[MPL 2.0 license](odh-engine/LICENSE),
+[original credits](odh-engine/CREDITS.md),
+[Inter font license](odh-engine/LICENSES/OFL-1.1-Inter.txt) and
+[minimp3 license](odh-engine/src/third_party/minimp3/LICENSE).
+The translated hashing code also retains the [xxHashSharp BSD notice](odh-engine/LICENSES/BSD-2-Clause-xxHashSharp.txt),
 recovered from the [upstream repository](https://github.com/noricube/xxHashSharp/blob/master/LICENSE).
 Sims3DS derives from FreeSims and FreeSO; credits for those origins are also
 preserved. Links and descriptions in the original credits refer to the upstream
 repository, whose complete contents are not redistributed here.
 
-`sims3ds/UPSTREAM.json` records the commit and hash of each file when it was
+`odh-engine/UPSTREAM.json` records the commit and hash of each file when it was
 incorporated. Those hashes identify its origin; files adapted by OpenDollhouse
 may differ. They do not cover commercial data, builds, internal reports or
 Sims3DS distribution artwork.
@@ -42,9 +42,9 @@ Tools from the previous implementation remain in their directories and can be
 enabled with `-DODH_BUILD_LEGACY_TOOLS=ON`. They support investigation and
 comparison; they are not a second product engine.
 
-`sims3ds/Makefile.port` remains a build reference for the original tools. Its
+`odh-engine/Makefile.port` remains a build reference for the original tools. Its
 diagnostic programs are not the OpenDollhouse desktop application. The 3DS
-adapter is in `sims3ds/src/platform/3ds`; packaging that target requires its own
+adapter is in `odh-engine/src/platform/3ds`; packaging that target requires its own
 resources and SDKs.
 
 ## Android application
@@ -148,7 +148,7 @@ To build the New Nintendo 3DS development executable with devkitPro already
 configured:
 
 ```sh
-make -C engine/sims3ds/src/platform/3ds --jobs=2
+make -C engine/odh-engine/src/platform/3ds --jobs=2
 ```
 
 `DEVKITPRO`, `DEVKITARM` and the SDK tools must be available in the environment.

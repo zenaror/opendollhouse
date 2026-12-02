@@ -46,7 +46,7 @@ saved games before updating a test build.
 
 ## Contributing
 
-The engine code is in `engine/sims3ds/`; platform adapters are in
+The engine code is in `engine/odh-engine/`; platform adapters are in
 `engine/platform/`. To build the project or contribute with an AI agent,
 see the [contributor guides](docs/ai_agents/README.md).
 Playing a prepared package does not require a compiler or .NET.

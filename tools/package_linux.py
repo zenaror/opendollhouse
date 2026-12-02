@@ -19,10 +19,10 @@ SOURCE_DIRS = ('engine', 'include', 'src', 'tools', 'native', 'cmake', 'tests')
 SOURCE_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.inc', '.in', '.cmake', '.py', '.sh', '.s', '.S', '.rc', '.vert', '.frag', '.java', '.xml', '.txt', '.inl', '.patch'}
 NOTICE_FILES = (
     'LICENSE', 'NOTICE.md',
-    'engine/sims3ds/LICENSE', 'engine/sims3ds/CREDITS.md',
-    'engine/sims3ds/LICENSES/BSD-2-Clause-xxHashSharp.txt',
-    'engine/sims3ds/LICENSES/OFL-1.1-Inter.txt',
-    'engine/sims3ds/src/third_party/minimp3/LICENSE',
+    'engine/odh-engine/LICENSE', 'engine/odh-engine/CREDITS.md',
+    'engine/odh-engine/LICENSES/BSD-2-Clause-xxHashSharp.txt',
+    'engine/odh-engine/LICENSES/OFL-1.1-Inter.txt',
+    'engine/odh-engine/src/third_party/minimp3/LICENSE',
 )
 
 
@@ -30,7 +30,7 @@ def notice_destination(name):
     # Keep the project's own terms separate from the inherited engine LICENSE.
     own = {'LICENSE': 'licenses/OpenDollhouse-MPL-2.0.txt',
            'NOTICE.md': 'licenses/OpenDollhouse-NOTICE.md'}
-    return own.get(name, 'licenses/' + name.removeprefix('engine/sims3ds/'))
+    return own.get(name, 'licenses/' + name.removeprefix('engine/odh-engine/'))
 
 
 def digest(path):
@@ -157,7 +157,7 @@ def source_snapshot(repo, epoch):
             # app/build is authored construction-mode code, not build output.
             if any(part in {'__pycache__', '.git', 'node_modules', 'CMakeFiles', 'bin', 'obj'} for part in rel.parts):
                 continue
-            if 'build' in rel.parts and rel.parts[:5] != ('engine', 'sims3ds', 'src', 'app', 'build'):
+            if 'build' in rel.parts and rel.parts[:5] != ('engine', 'odh-engine', 'src', 'app', 'build'):
                 continue
             source_path(repo, rel)
             if path.is_file() and (path.suffix in SOURCE_SUFFIXES or path.name in {'CMakeLists.txt', 'Makefile', 'README.md', 'LICENSE', 'COPYING'}):
@@ -171,8 +171,8 @@ def source_snapshot(repo, epoch):
         rel = path.relative_to(repo)
         selected.append((str(rel), source_bytes(repo, rel), 0o644))
     for name in ('CMakeLists.txt', 'README.md', 'docs/references.md', 'docs/ai_agents/README.md',
-                 'docs/ai_agents/building.md', 'engine/README.md', 'engine/sims3ds/UPSTREAM.json',
-                 'engine/sims3ds/Makefile.port', 'docs/linux-package.md'):
+                 'docs/ai_agents/building.md', 'engine/README.md', 'engine/odh-engine/UPSTREAM.json',
+                 'engine/odh-engine/Makefile.port', 'docs/linux-package.md'):
         selected.append((name, source_bytes(repo, name), 0o644))
     for name in NOTICE_FILES:
         selected.append((name, source_bytes(repo, name), 0o644))

@@ -5,7 +5,7 @@
 #include "files/formats/iff/chunks/OBJMWriter.h"
 #include "files/formats/iff/IffFieldEncodeWriter.h"
 #include "files/formats/iff/IffFieldEncode.h"
-#include "../sims3ds/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
+#include "../odh-engine/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
 #include <iostream>
 #include <sstream>
 using namespace FSO::SimAntics;

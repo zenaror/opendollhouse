@@ -24,7 +24,7 @@
 #include "simantics/VM.h"
 #include "content/ContentManager.h"
 #undef private
-#include "../sims3ds/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
+#include "../odh-engine/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
 #include "simantics/engine/Routing/VMTS1RouteScene.h"
 #include <iostream>
 using namespace FSO::SimAntics;

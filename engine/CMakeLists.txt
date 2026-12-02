@@ -1,279 +1,279 @@
 # Source inventory follows the pinned Sims3DS Makefile.port engine and app groups.
-set(ODH_ENGINE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/sims3ds/src")
+set(ODH_ENGINE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/odh-engine/src")
 set(ODH_ENGINE_SOURCES
-  sims3ds/src/files/FAR1/FAR1Archive.cpp
-  sims3ds/src/files/FAR3/Decompresser.cpp
-  sims3ds/src/files/FAR3/FAR3Archive.cpp
-  sims3ds/src/files/FilePool.cpp
-  sims3ds/src/files/HIT/EVT.cpp
-  sims3ds/src/files/HIT/FSC.cpp
-  sims3ds/src/files/HIT/HITFile.cpp
-  sims3ds/src/files/HIT/HSM.cpp
-  sims3ds/src/files/HIT/Hitlist.cpp
-  sims3ds/src/files/HIT/Hot.cpp
-  sims3ds/src/files/HIT/Patch.cpp
-  sims3ds/src/files/HIT/TLO.cpp
-  sims3ds/src/files/HIT/Track.cpp
-  sims3ds/src/files/Hash.cpp
-  sims3ds/src/files/SafeFile.cpp
-  sims3ds/src/files/Tuning.cpp
-  sims3ds/src/files/UTK/UTKFile2.cpp
-  sims3ds/src/files/XA/XAFile.cpp
-  sims3ds/src/files/formats/iff/IffFieldEncode.cpp
-  sims3ds/src/files/formats/iff/IffFieldEncodeWriter.cpp
-  sims3ds/src/files/formats/iff/IffFile.cpp
-  sims3ds/src/files/formats/iff/IffRawFile.cpp
-  sims3ds/src/files/formats/iff/PIFFRegistry.cpp
-  sims3ds/src/files/formats/iff/chunks/ARRY.cpp
-  sims3ds/src/files/formats/iff/chunks/ARRYWriter.cpp
-  sims3ds/src/files/formats/iff/chunks/BCON.cpp
-  sims3ds/src/files/formats/iff/chunks/BHAV.cpp
-  sims3ds/src/files/formats/iff/chunks/BMP.cpp
-  sims3ds/src/files/formats/iff/chunks/CARR.cpp
-  sims3ds/src/files/formats/iff/chunks/DGRP.cpp
-  sims3ds/src/files/formats/iff/chunks/FAMI.cpp
-  sims3ds/src/files/formats/iff/chunks/FWAV.cpp
-  sims3ds/src/files/formats/iff/chunks/GLOB.cpp
-  sims3ds/src/files/formats/iff/chunks/HOUS.cpp
-  sims3ds/src/files/formats/iff/chunks/NBRS.cpp
-  sims3ds/src/files/formats/iff/chunks/NGBH.cpp
-  sims3ds/src/files/formats/iff/chunks/OBJD.cpp
-  sims3ds/src/files/formats/iff/chunks/OBJM.cpp
-  sims3ds/src/files/formats/iff/chunks/OBJMWriter.cpp
-  sims3ds/src/files/formats/iff/chunks/OBJT.cpp
-  sims3ds/src/files/formats/iff/chunks/OBJf.cpp
-  sims3ds/src/files/formats/iff/chunks/PALT.cpp
-  sims3ds/src/files/formats/iff/chunks/PIFF.cpp
-  sims3ds/src/files/formats/iff/chunks/SIMI.cpp
-  sims3ds/src/files/formats/iff/chunks/SLOT.cpp
-  sims3ds/src/files/formats/iff/chunks/SPR.cpp
-  sims3ds/src/files/formats/iff/chunks/SPR2.cpp
-  sims3ds/src/files/formats/iff/chunks/SPR2FrameEncoder.cpp
-  sims3ds/src/files/formats/iff/chunks/STR.cpp
-  sims3ds/src/files/formats/iff/chunks/THMB.cpp
-  sims3ds/src/files/formats/iff/chunks/TPRP.cpp
-  sims3ds/src/files/formats/iff/chunks/TTAB.cpp
-  sims3ds/src/files/formats/iff/chunks/TTAT.cpp
-  sims3ds/src/files/formats/iff/chunks/WALm.cpp
-  sims3ds/src/files/formats/otf/OTFFile.cpp
-  sims3ds/src/simantics/VM.cpp
-  sims3ds/src/simantics/VMAI.cpp
-  sims3ds/src/simantics/VMArchitecture.cpp
-  sims3ds/src/simantics/VMContext.cpp
-  sims3ds/src/simantics/VMEnvironmentGeometry.cpp
-  sims3ds/src/simantics/VMRoofGeometry.cpp
-  sims3ds/src/simantics/engine/Routing/VMRectRouter.cpp
-  sims3ds/src/simantics/engine/TSOGlobalLink/VMTSOGlobalLinkStub.cpp
-  sims3ds/src/simantics/engine/VMActionCallback.cpp
-  sims3ds/src/simantics/engine/VMAmbientSound.cpp
-  sims3ds/src/simantics/engine/VMChangeActionString.cpp
-  sims3ds/src/simantics/engine/VMDialogHandler.cpp
-  sims3ds/src/simantics/engine/VMMemory.cpp
-  sims3ds/src/simantics/engine/VMMotiveDecay.cpp
-  sims3ds/src/simantics/engine/VMQueuedAction.cpp
-  sims3ds/src/simantics/engine/VMRoutingFrame.cpp
-  sims3ds/src/simantics/engine/VMSimanticsException.cpp
-  sims3ds/src/simantics/engine/VMSlotParser.cpp
-  sims3ds/src/simantics/engine/VMStackFrame.cpp
-  sims3ds/src/simantics/engine/VMSuitProvider.cpp
-  sims3ds/src/simantics/engine/VMTS1Hierarchy.cpp
-  sims3ds/src/simantics/engine/VMTS1HierarchyState.cpp
-  sims3ds/src/simantics/engine/VMTS1MotiveDecay.cpp
-  sims3ds/src/simantics/engine/VMTS1Neighbourhood.cpp
-  sims3ds/src/simantics/engine/VMTS1Outfits.cpp
-  sims3ds/src/simantics/engine/VMTS1Travel.cpp
-  sims3ds/src/simantics/engine/VMThread.cpp
-  sims3ds/src/simantics/engine/TS1SlotMetadata.cpp
-  sims3ds/src/simantics/engine/TS1SlotGeometry.cpp
-  sims3ds/src/simantics/engine/Routing/VMTS1RoutePath.cpp
-  sims3ds/src/simantics/engine/Routing/VMTS1RouteGraph.cpp
-  sims3ds/src/simantics/engine/Routing/VMTS1RouteScene.cpp
-  sims3ds/src/simantics/engine/Routing/VMTS1RouteWorld.cpp
-  sims3ds/src/simantics/engine/translator/VMTranslator.cpp
-  sims3ds/src/simantics/entities/VMAvatar.cpp
-  sims3ds/src/simantics/entities/VMAvatarBirth.cpp
-  sims3ds/src/simantics/entities/VMAvatarLocomotion.cpp
-  sims3ds/src/simantics/entities/VMAvatarCarry.cpp
-  sims3ds/src/simantics/entities/VMAvatarReach.cpp
-  sims3ds/src/simantics/entities/VMAvatarAnimationEvents.cpp
-  sims3ds/src/simantics/entities/VMAvatarMotiveDecay.cpp
-  sims3ds/src/simantics/entities/VMEntity.cpp
-  sims3ds/src/simantics/entities/VMGameObject.cpp
-  sims3ds/src/simantics/entities/VMMultitileGroup.cpp
-  sims3ds/src/simantics/model/TSOPlatform/VMDefaultValidator.cpp
-  sims3ds/src/simantics/model/TSOPlatform/VMTSOLotState.cpp
-  sims3ds/src/simantics/model/TSOPlatform/VMTSOObjectState.cpp
-  sims3ds/src/simantics/model/VMArchitectureTerrain.cpp
-  sims3ds/src/simantics/model/VMBuildableAreaInfo.cpp
-  sims3ds/src/simantics/model/VMMotiveChange.cpp
-  sims3ds/src/simantics/model/VMObjectQueries.cpp
-  sims3ds/src/simantics/model/VMRoomMap.cpp
-  sims3ds/src/simantics/model/VMTS1Appearance.cpp
-  sims3ds/src/simantics/model/VMTuningCache.cpp
-  sims3ds/src/simantics/primitives/VMAnimateSim.cpp
-  sims3ds/src/simantics/primitives/VMAnimateSimTS1.cpp
-  sims3ds/src/simantics/primitives/VMBreakPoint.cpp
-  sims3ds/src/simantics/primitives/VMChangeSuitOrAccessory.cpp
-  sims3ds/src/simantics/primitives/VMCreateObjectInstance.cpp
-  sims3ds/src/simantics/primitives/VMDialogGlobalStrings.cpp
-  sims3ds/src/simantics/primitives/VMDialogPrivateStrings.cpp
-  sims3ds/src/simantics/primitives/VMDialogSemiGlobalStrings.cpp
-  sims3ds/src/simantics/primitives/VMDrop.cpp
-  sims3ds/src/simantics/primitives/VMDropOnto.cpp
-  sims3ds/src/simantics/primitives/VMExpression.cpp
-  sims3ds/src/simantics/primitives/VMFindBestAction.cpp
-  sims3ds/src/simantics/primitives/VMFindBestObjectForFunction.cpp
-  sims3ds/src/simantics/primitives/VMFindLocationFor.cpp
-  sims3ds/src/simantics/primitives/VMGenericTS1Call.cpp
-  sims3ds/src/simantics/primitives/VMGenericTSOCall.cpp
-  sims3ds/src/simantics/primitives/VMGetDirectionTo.cpp
-  sims3ds/src/simantics/primitives/VMGetDistanceTo.cpp
-  sims3ds/src/simantics/primitives/VMGetTerrainInfo.cpp
-  sims3ds/src/simantics/primitives/VMGosubFoundAction.cpp
-  sims3ds/src/simantics/primitives/VMGotoRelativePosition.cpp
-  sims3ds/src/simantics/primitives/VMGotoRoutingSlot.cpp
-  sims3ds/src/simantics/primitives/VMGrab.cpp
-  sims3ds/src/simantics/primitives/VMIdleForInput.cpp
-  sims3ds/src/simantics/primitives/VMInventoryOperations.cpp
-  sims3ds/src/simantics/primitives/VMInvokePlugin.cpp
-  sims3ds/src/simantics/primitives/VMLookTowards.cpp
-  sims3ds/src/simantics/primitives/VMNotifyOutOfIdle.cpp
-  sims3ds/src/simantics/primitives/VMOnlineJobsCall.cpp
-  sims3ds/src/simantics/primitives/VMPlaySound.cpp
-  sims3ds/src/simantics/primitives/VMPrimitiveTable.cpp
-  sims3ds/src/simantics/primitives/VMPushInteraction.cpp
-  sims3ds/src/simantics/primitives/VMRandomNumber.cpp
-  sims3ds/src/simantics/primitives/VMReach.cpp
-  sims3ds/src/simantics/primitives/VMRefresh.cpp
-  sims3ds/src/simantics/primitives/VMRelationship.cpp
-  sims3ds/src/simantics/primitives/VMRemoveObjectInstance.cpp
-  sims3ds/src/simantics/primitives/VMRunFunctionalTree.cpp
-  sims3ds/src/simantics/primitives/VMRunTreeByName.cpp
-  sims3ds/src/simantics/primitives/VMSetBalloonHeadline.cpp
-  sims3ds/src/simantics/primitives/VMSetMotiveChange.cpp
-  sims3ds/src/simantics/primitives/VMSetToNext.cpp
-  sims3ds/src/simantics/primitives/VMSleep.cpp
-  sims3ds/src/simantics/primitives/VMSnap.cpp
-  sims3ds/src/simantics/primitives/VMSpecialEffect.cpp
-  sims3ds/src/simantics/primitives/VMStopAllSounds.cpp
-  sims3ds/src/simantics/primitives/VMSysLog.cpp
-  sims3ds/src/simantics/primitives/VMTS1Budget.cpp
-  sims3ds/src/simantics/primitives/VMTS1InventoryOperations.cpp
-  sims3ds/src/simantics/primitives/VMTS1MakeNewCharacter.cpp
-  sims3ds/src/simantics/primitives/VMTS1MiscPrimitives.cpp
-  sims3ds/src/simantics/primitives/VMTS1Primitives.cpp
-  sims3ds/src/simantics/primitives/VMTestObjectType.cpp
-  sims3ds/src/simantics/primitives/VMTestSimInteractingWith.cpp
-  sims3ds/src/simantics/primitives/VMTransferFunds.cpp
-  sims3ds/src/simantics/utils/VMArchitectureTools.cpp
-  sims3ds/src/simantics/utils/VMTS1FamilyLoader.cpp
-  sims3ds/src/simantics/utils/VMTS1LotSaver.cpp
-  sims3ds/src/simantics/utils/VMTS1InteractionCheckpoint.cpp
-  sims3ds/src/simantics/utils/VMWorldActivator.cpp
-  sims3ds/src/content/Audio.cpp
-  sims3ds/src/content/ContentManager.cpp
-  sims3ds/src/content/TS1CharacterFiles.cpp
-  sims3ds/src/content/TS1Clothing.cpp
-  sims3ds/src/content/TS1ExpansionContent.cpp
-  sims3ds/src/content/TS1FamilyImport.cpp
-  sims3ds/src/content/TS1JobProvider.cpp
-  sims3ds/src/content/TS1NeighbourProvider.cpp
-  sims3ds/src/content/TS1NeighbourhoodWriter.cpp
-  sims3ds/src/content/TS1SimDesc.cpp
-  sims3ds/src/content/TS1SkinCatalog.cpp
-  sims3ds/src/content/WorldFloorProvider.cpp
-  sims3ds/src/content/WorldRoofProvider.cpp
-  sims3ds/src/content/WorldWallProvider.cpp
-  sims3ds/src/world/World.cpp
-  sims3ds/src/world/World2D.cpp
-  sims3ds/src/world/WorldState.cpp
-  sims3ds/src/world/components/FloorComponent.cpp
-  sims3ds/src/world/components/ObjectComponent.cpp
-  sims3ds/src/world/components/RoofComponent.cpp
-  sims3ds/src/world/components/TerrainComponent.cpp
-  sims3ds/src/world/components/WallComponent.cpp
-  sims3ds/src/world/model/Blueprint.cpp
-  sims3ds/src/world/utils/DGRPRenderer.cpp
-  sims3ds/src/world/utils/TextureGenerator.cpp
-  sims3ds/src/world/utils/TriangleRaster.cpp
-  sims3ds/src/world/utils/_2DWorldBatch.cpp
-  sims3ds/src/vitaboy/Animation.cpp
-  sims3ds/src/vitaboy/Animator.cpp
-  sims3ds/src/vitaboy/Appearance.cpp
-  sims3ds/src/vitaboy/Avatar.cpp
-  sims3ds/src/vitaboy/AvatarRenderer.cpp
-  sims3ds/src/vitaboy/BCF.cpp
-  sims3ds/src/vitaboy/BCFReadProxy.cpp
-  sims3ds/src/vitaboy/CFP.cpp
-  sims3ds/src/vitaboy/HandGroup.cpp
-  sims3ds/src/vitaboy/Mesh.cpp
-  sims3ds/src/vitaboy/Outfit.cpp
-  sims3ds/src/vitaboy/SimAvatar.cpp
-  sims3ds/src/vitaboy/Skeleton.cpp
-  sims3ds/src/vitaboy/Texture.cpp
-  sims3ds/src/vitaboy/content/TS1AvatarProvider.cpp
-  sims3ds/src/common/TS1/TS1Curve.cpp
-  sims3ds/src/common/TS1/TS1RoofGeometry.cpp
-  sims3ds/src/common/TS1/TS1LotPictures.cpp
-  sims3ds/src/hit/AmbiencePlayer.cpp
-  sims3ds/src/hit/FSCPlayer.cpp
-  sims3ds/src/hit/HITInterpreter.cpp
-  sims3ds/src/hit/HITTVOn.cpp
-  sims3ds/src/hit/HITThread.cpp
-  sims3ds/src/hit/HITVM.cpp
-  sims3ds/src/audio/AudioBackend.cpp
-  sims3ds/src/audio/AudioMixer.cpp
-  sims3ds/src/audio/GameAudio.cpp
-  sims3ds/src/audio/Mp3Stream.cpp
-  sims3ds/src/audio/WavFile.cpp
-  sims3ds/src/app/App.cpp
-  sims3ds/src/app/Canvas.cpp
-  sims3ds/src/app/DesktopHUD.cpp
-  sims3ds/src/app/Font.cpp
-  sims3ds/src/app/LotScreen.cpp
-  sims3ds/src/app/LotSession.cpp
-  sims3ds/src/app/PieMenu.cpp
-  sims3ds/src/app/UIStrings.cpp
-  sims3ds/src/app/WorldPicking.cpp
-  sims3ds/src/app/build/UIBuildMode.cpp
-  sims3ds/src/app/build/UIFloorPainter.cpp
-  sims3ds/src/app/build/UITerrainTools.cpp
-  sims3ds/src/app/build/UIWallPainter.cpp
-  sims3ds/src/app/build/UIWallPlacer.cpp
-  sims3ds/src/app/buy/UIBuyMode.cpp
-  sims3ds/src/app/buy/UICatalog.cpp
-  sims3ds/src/app/buy/UIObjectHolder.cpp
-  sims3ds/src/app/cas/CASArt.cpp
-  sims3ds/src/app/cas/CASFamilyWriter.cpp
-  sims3ds/src/app/cas/CASScreen.cpp
-  sims3ds/src/app/cas/DesktopCAS.cpp
-  sims3ds/src/app/cas/CASSimPreview.cpp
-  sims3ds/src/app/cas/CASTextInput.cpp
-  sims3ds/src/app/front/AppFlow.cpp
-  sims3ds/src/app/front/CASBridge.cpp
-  sims3ds/src/app/front/FamilyPicker.cpp
-  sims3ds/src/app/front/FrontAudio.cpp
-  sims3ds/src/app/front/FrontEnd.cpp
-  sims3ds/src/app/front/FrontStrings.cpp
-  sims3ds/src/app/front/FrontUI.cpp
-  sims3ds/src/app/front/GameOptions.cpp
-  sims3ds/src/app/front/IntroScreen.cpp
-  sims3ds/src/app/front/LotSave.cpp
-  sims3ds/src/app/front/NeighbourhoodScreen.cpp
-  sims3ds/src/app/front/NhoodModel.cpp
-  sims3ds/src/app/front/ResGraphics.cpp
-  sims3ds/src/app/front/SaveOverlay.cpp
-  sims3ds/src/app/front/SimDialogView.cpp
-  sims3ds/src/app/front/TS1Font.cpp
-  sims3ds/src/app/front/UserDataSetup.cpp
-  sims3ds/src/app/live/UIHeadlineRenderer.cpp
-  sims3ds/src/app/live/UILiveMode.cpp
-  sims3ds/src/app/live/UIMotiveDisplay.cpp
-  sims3ds/src/app/ui/GameText.cpp
-  sims3ds/src/app/ui/UICheatConsole.cpp
-  sims3ds/src/app/ui/UIGraphics.cpp
-  sims3ds/src/app/ui/UIOptionsPanel.cpp
-  sims3ds/src/app/ui/UIUCP.cpp
+  odh-engine/src/files/FAR1/FAR1Archive.cpp
+  odh-engine/src/files/FAR3/Decompresser.cpp
+  odh-engine/src/files/FAR3/FAR3Archive.cpp
+  odh-engine/src/files/FilePool.cpp
+  odh-engine/src/files/HIT/EVT.cpp
+  odh-engine/src/files/HIT/FSC.cpp
+  odh-engine/src/files/HIT/HITFile.cpp
+  odh-engine/src/files/HIT/HSM.cpp
+  odh-engine/src/files/HIT/Hitlist.cpp
+  odh-engine/src/files/HIT/Hot.cpp
+  odh-engine/src/files/HIT/Patch.cpp
+  odh-engine/src/files/HIT/TLO.cpp
+  odh-engine/src/files/HIT/Track.cpp
+  odh-engine/src/files/Hash.cpp
+  odh-engine/src/files/SafeFile.cpp
+  odh-engine/src/files/Tuning.cpp
+  odh-engine/src/files/UTK/UTKFile2.cpp
+  odh-engine/src/files/XA/XAFile.cpp
+  odh-engine/src/files/formats/iff/IffFieldEncode.cpp
+  odh-engine/src/files/formats/iff/IffFieldEncodeWriter.cpp
+  odh-engine/src/files/formats/iff/IffFile.cpp
+  odh-engine/src/files/formats/iff/IffRawFile.cpp
+  odh-engine/src/files/formats/iff/PIFFRegistry.cpp
+  odh-engine/src/files/formats/iff/chunks/ARRY.cpp
+  odh-engine/src/files/formats/iff/chunks/ARRYWriter.cpp
+  odh-engine/src/files/formats/iff/chunks/BCON.cpp
+  odh-engine/src/files/formats/iff/chunks/BHAV.cpp
+  odh-engine/src/files/formats/iff/chunks/BMP.cpp
+  odh-engine/src/files/formats/iff/chunks/CARR.cpp
+  odh-engine/src/files/formats/iff/chunks/DGRP.cpp
+  odh-engine/src/files/formats/iff/chunks/FAMI.cpp
+  odh-engine/src/files/formats/iff/chunks/FWAV.cpp
+  odh-engine/src/files/formats/iff/chunks/GLOB.cpp
+  odh-engine/src/files/formats/iff/chunks/HOUS.cpp
+  odh-engine/src/files/formats/iff/chunks/NBRS.cpp
+  odh-engine/src/files/formats/iff/chunks/NGBH.cpp
+  odh-engine/src/files/formats/iff/chunks/OBJD.cpp
+  odh-engine/src/files/formats/iff/chunks/OBJM.cpp
+  odh-engine/src/files/formats/iff/chunks/OBJMWriter.cpp
+  odh-engine/src/files/formats/iff/chunks/OBJT.cpp
+  odh-engine/src/files/formats/iff/chunks/OBJf.cpp
+  odh-engine/src/files/formats/iff/chunks/PALT.cpp
+  odh-engine/src/files/formats/iff/chunks/PIFF.cpp
+  odh-engine/src/files/formats/iff/chunks/SIMI.cpp
+  odh-engine/src/files/formats/iff/chunks/SLOT.cpp
+  odh-engine/src/files/formats/iff/chunks/SPR.cpp
+  odh-engine/src/files/formats/iff/chunks/SPR2.cpp
+  odh-engine/src/files/formats/iff/chunks/SPR2FrameEncoder.cpp
+  odh-engine/src/files/formats/iff/chunks/STR.cpp
+  odh-engine/src/files/formats/iff/chunks/THMB.cpp
+  odh-engine/src/files/formats/iff/chunks/TPRP.cpp
+  odh-engine/src/files/formats/iff/chunks/TTAB.cpp
+  odh-engine/src/files/formats/iff/chunks/TTAT.cpp
+  odh-engine/src/files/formats/iff/chunks/WALm.cpp
+  odh-engine/src/files/formats/otf/OTFFile.cpp
+  odh-engine/src/simantics/VM.cpp
+  odh-engine/src/simantics/VMAI.cpp
+  odh-engine/src/simantics/VMArchitecture.cpp
+  odh-engine/src/simantics/VMContext.cpp
+  odh-engine/src/simantics/VMEnvironmentGeometry.cpp
+  odh-engine/src/simantics/VMRoofGeometry.cpp
+  odh-engine/src/simantics/engine/Routing/VMRectRouter.cpp
+  odh-engine/src/simantics/engine/TSOGlobalLink/VMTSOGlobalLinkStub.cpp
+  odh-engine/src/simantics/engine/VMActionCallback.cpp
+  odh-engine/src/simantics/engine/VMAmbientSound.cpp
+  odh-engine/src/simantics/engine/VMChangeActionString.cpp
+  odh-engine/src/simantics/engine/VMDialogHandler.cpp
+  odh-engine/src/simantics/engine/VMMemory.cpp
+  odh-engine/src/simantics/engine/VMMotiveDecay.cpp
+  odh-engine/src/simantics/engine/VMQueuedAction.cpp
+  odh-engine/src/simantics/engine/VMRoutingFrame.cpp
+  odh-engine/src/simantics/engine/VMSimanticsException.cpp
+  odh-engine/src/simantics/engine/VMSlotParser.cpp
+  odh-engine/src/simantics/engine/VMStackFrame.cpp
+  odh-engine/src/simantics/engine/VMSuitProvider.cpp
+  odh-engine/src/simantics/engine/VMTS1Hierarchy.cpp
+  odh-engine/src/simantics/engine/VMTS1HierarchyState.cpp
+  odh-engine/src/simantics/engine/VMTS1MotiveDecay.cpp
+  odh-engine/src/simantics/engine/VMTS1Neighbourhood.cpp
+  odh-engine/src/simantics/engine/VMTS1Outfits.cpp
+  odh-engine/src/simantics/engine/VMTS1Travel.cpp
+  odh-engine/src/simantics/engine/VMThread.cpp
+  odh-engine/src/simantics/engine/TS1SlotMetadata.cpp
+  odh-engine/src/simantics/engine/TS1SlotGeometry.cpp
+  odh-engine/src/simantics/engine/Routing/VMTS1RoutePath.cpp
+  odh-engine/src/simantics/engine/Routing/VMTS1RouteGraph.cpp
+  odh-engine/src/simantics/engine/Routing/VMTS1RouteScene.cpp
+  odh-engine/src/simantics/engine/Routing/VMTS1RouteWorld.cpp
+  odh-engine/src/simantics/engine/translator/VMTranslator.cpp
+  odh-engine/src/simantics/entities/VMAvatar.cpp
+  odh-engine/src/simantics/entities/VMAvatarBirth.cpp
+  odh-engine/src/simantics/entities/VMAvatarLocomotion.cpp
+  odh-engine/src/simantics/entities/VMAvatarCarry.cpp
+  odh-engine/src/simantics/entities/VMAvatarReach.cpp
+  odh-engine/src/simantics/entities/VMAvatarAnimationEvents.cpp
+  odh-engine/src/simantics/entities/VMAvatarMotiveDecay.cpp
+  odh-engine/src/simantics/entities/VMEntity.cpp
+  odh-engine/src/simantics/entities/VMGameObject.cpp
+  odh-engine/src/simantics/entities/VMMultitileGroup.cpp
+  odh-engine/src/simantics/model/TSOPlatform/VMDefaultValidator.cpp
+  odh-engine/src/simantics/model/TSOPlatform/VMTSOLotState.cpp
+  odh-engine/src/simantics/model/TSOPlatform/VMTSOObjectState.cpp
+  odh-engine/src/simantics/model/VMArchitectureTerrain.cpp
+  odh-engine/src/simantics/model/VMBuildableAreaInfo.cpp
+  odh-engine/src/simantics/model/VMMotiveChange.cpp
+  odh-engine/src/simantics/model/VMObjectQueries.cpp
+  odh-engine/src/simantics/model/VMRoomMap.cpp
+  odh-engine/src/simantics/model/VMTS1Appearance.cpp
+  odh-engine/src/simantics/model/VMTuningCache.cpp
+  odh-engine/src/simantics/primitives/VMAnimateSim.cpp
+  odh-engine/src/simantics/primitives/VMAnimateSimTS1.cpp
+  odh-engine/src/simantics/primitives/VMBreakPoint.cpp
+  odh-engine/src/simantics/primitives/VMChangeSuitOrAccessory.cpp
+  odh-engine/src/simantics/primitives/VMCreateObjectInstance.cpp
+  odh-engine/src/simantics/primitives/VMDialogGlobalStrings.cpp
+  odh-engine/src/simantics/primitives/VMDialogPrivateStrings.cpp
+  odh-engine/src/simantics/primitives/VMDialogSemiGlobalStrings.cpp
+  odh-engine/src/simantics/primitives/VMDrop.cpp
+  odh-engine/src/simantics/primitives/VMDropOnto.cpp
+  odh-engine/src/simantics/primitives/VMExpression.cpp
+  odh-engine/src/simantics/primitives/VMFindBestAction.cpp
+  odh-engine/src/simantics/primitives/VMFindBestObjectForFunction.cpp
+  odh-engine/src/simantics/primitives/VMFindLocationFor.cpp
+  odh-engine/src/simantics/primitives/VMGenericTS1Call.cpp
+  odh-engine/src/simantics/primitives/VMGenericTSOCall.cpp
+  odh-engine/src/simantics/primitives/VMGetDirectionTo.cpp
+  odh-engine/src/simantics/primitives/VMGetDistanceTo.cpp
+  odh-engine/src/simantics/primitives/VMGetTerrainInfo.cpp
+  odh-engine/src/simantics/primitives/VMGosubFoundAction.cpp
+  odh-engine/src/simantics/primitives/VMGotoRelativePosition.cpp
+  odh-engine/src/simantics/primitives/VMGotoRoutingSlot.cpp
+  odh-engine/src/simantics/primitives/VMGrab.cpp
+  odh-engine/src/simantics/primitives/VMIdleForInput.cpp
+  odh-engine/src/simantics/primitives/VMInventoryOperations.cpp
+  odh-engine/src/simantics/primitives/VMInvokePlugin.cpp
+  odh-engine/src/simantics/primitives/VMLookTowards.cpp
+  odh-engine/src/simantics/primitives/VMNotifyOutOfIdle.cpp
+  odh-engine/src/simantics/primitives/VMOnlineJobsCall.cpp
+  odh-engine/src/simantics/primitives/VMPlaySound.cpp
+  odh-engine/src/simantics/primitives/VMPrimitiveTable.cpp
+  odh-engine/src/simantics/primitives/VMPushInteraction.cpp
+  odh-engine/src/simantics/primitives/VMRandomNumber.cpp
+  odh-engine/src/simantics/primitives/VMReach.cpp
+  odh-engine/src/simantics/primitives/VMRefresh.cpp
+  odh-engine/src/simantics/primitives/VMRelationship.cpp
+  odh-engine/src/simantics/primitives/VMRemoveObjectInstance.cpp
+  odh-engine/src/simantics/primitives/VMRunFunctionalTree.cpp
+  odh-engine/src/simantics/primitives/VMRunTreeByName.cpp
+  odh-engine/src/simantics/primitives/VMSetBalloonHeadline.cpp
+  odh-engine/src/simantics/primitives/VMSetMotiveChange.cpp
+  odh-engine/src/simantics/primitives/VMSetToNext.cpp
+  odh-engine/src/simantics/primitives/VMSleep.cpp
+  odh-engine/src/simantics/primitives/VMSnap.cpp
+  odh-engine/src/simantics/primitives/VMSpecialEffect.cpp
+  odh-engine/src/simantics/primitives/VMStopAllSounds.cpp
+  odh-engine/src/simantics/primitives/VMSysLog.cpp
+  odh-engine/src/simantics/primitives/VMTS1Budget.cpp
+  odh-engine/src/simantics/primitives/VMTS1InventoryOperations.cpp
+  odh-engine/src/simantics/primitives/VMTS1MakeNewCharacter.cpp
+  odh-engine/src/simantics/primitives/VMTS1MiscPrimitives.cpp
+  odh-engine/src/simantics/primitives/VMTS1Primitives.cpp
+  odh-engine/src/simantics/primitives/VMTestObjectType.cpp
+  odh-engine/src/simantics/primitives/VMTestSimInteractingWith.cpp
+  odh-engine/src/simantics/primitives/VMTransferFunds.cpp
+  odh-engine/src/simantics/utils/VMArchitectureTools.cpp
+  odh-engine/src/simantics/utils/VMTS1FamilyLoader.cpp
+  odh-engine/src/simantics/utils/VMTS1LotSaver.cpp
+  odh-engine/src/simantics/utils/VMTS1InteractionCheckpoint.cpp
+  odh-engine/src/simantics/utils/VMWorldActivator.cpp
+  odh-engine/src/content/Audio.cpp
+  odh-engine/src/content/ContentManager.cpp
+  odh-engine/src/content/TS1CharacterFiles.cpp
+  odh-engine/src/content/TS1Clothing.cpp
+  odh-engine/src/content/TS1ExpansionContent.cpp
+  odh-engine/src/content/TS1FamilyImport.cpp
+  odh-engine/src/content/TS1JobProvider.cpp
+  odh-engine/src/content/TS1NeighbourProvider.cpp
+  odh-engine/src/content/TS1NeighbourhoodWriter.cpp
+  odh-engine/src/content/TS1SimDesc.cpp
+  odh-engine/src/content/TS1SkinCatalog.cpp
+  odh-engine/src/content/WorldFloorProvider.cpp
+  odh-engine/src/content/WorldRoofProvider.cpp
+  odh-engine/src/content/WorldWallProvider.cpp
+  odh-engine/src/world/World.cpp
+  odh-engine/src/world/World2D.cpp
+  odh-engine/src/world/WorldState.cpp
+  odh-engine/src/world/components/FloorComponent.cpp
+  odh-engine/src/world/components/ObjectComponent.cpp
+  odh-engine/src/world/components/RoofComponent.cpp
+  odh-engine/src/world/components/TerrainComponent.cpp
+  odh-engine/src/world/components/WallComponent.cpp
+  odh-engine/src/world/model/Blueprint.cpp
+  odh-engine/src/world/utils/DGRPRenderer.cpp
+  odh-engine/src/world/utils/TextureGenerator.cpp
+  odh-engine/src/world/utils/TriangleRaster.cpp
+  odh-engine/src/world/utils/_2DWorldBatch.cpp
+  odh-engine/src/vitaboy/Animation.cpp
+  odh-engine/src/vitaboy/Animator.cpp
+  odh-engine/src/vitaboy/Appearance.cpp
+  odh-engine/src/vitaboy/Avatar.cpp
+  odh-engine/src/vitaboy/AvatarRenderer.cpp
+  odh-engine/src/vitaboy/BCF.cpp
+  odh-engine/src/vitaboy/BCFReadProxy.cpp
+  odh-engine/src/vitaboy/CFP.cpp
+  odh-engine/src/vitaboy/HandGroup.cpp
+  odh-engine/src/vitaboy/Mesh.cpp
+  odh-engine/src/vitaboy/Outfit.cpp
+  odh-engine/src/vitaboy/SimAvatar.cpp
+  odh-engine/src/vitaboy/Skeleton.cpp
+  odh-engine/src/vitaboy/Texture.cpp
+  odh-engine/src/vitaboy/content/TS1AvatarProvider.cpp
+  odh-engine/src/common/TS1/TS1Curve.cpp
+  odh-engine/src/common/TS1/TS1RoofGeometry.cpp
+  odh-engine/src/common/TS1/TS1LotPictures.cpp
+  odh-engine/src/hit/AmbiencePlayer.cpp
+  odh-engine/src/hit/FSCPlayer.cpp
+  odh-engine/src/hit/HITInterpreter.cpp
+  odh-engine/src/hit/HITTVOn.cpp
+  odh-engine/src/hit/HITThread.cpp
+  odh-engine/src/hit/HITVM.cpp
+  odh-engine/src/audio/AudioBackend.cpp
+  odh-engine/src/audio/AudioMixer.cpp
+  odh-engine/src/audio/GameAudio.cpp
+  odh-engine/src/audio/Mp3Stream.cpp
+  odh-engine/src/audio/WavFile.cpp
+  odh-engine/src/app/App.cpp
+  odh-engine/src/app/Canvas.cpp
+  odh-engine/src/app/DesktopHUD.cpp
+  odh-engine/src/app/Font.cpp
+  odh-engine/src/app/LotScreen.cpp
+  odh-engine/src/app/LotSession.cpp
+  odh-engine/src/app/PieMenu.cpp
+  odh-engine/src/app/UIStrings.cpp
+  odh-engine/src/app/WorldPicking.cpp
+  odh-engine/src/app/build/UIBuildMode.cpp
+  odh-engine/src/app/build/UIFloorPainter.cpp
+  odh-engine/src/app/build/UITerrainTools.cpp
+  odh-engine/src/app/build/UIWallPainter.cpp
+  odh-engine/src/app/build/UIWallPlacer.cpp
+  odh-engine/src/app/buy/UIBuyMode.cpp
+  odh-engine/src/app/buy/UICatalog.cpp
+  odh-engine/src/app/buy/UIObjectHolder.cpp
+  odh-engine/src/app/cas/CASArt.cpp
+  odh-engine/src/app/cas/CASFamilyWriter.cpp
+  odh-engine/src/app/cas/CASScreen.cpp
+  odh-engine/src/app/cas/DesktopCAS.cpp
+  odh-engine/src/app/cas/CASSimPreview.cpp
+  odh-engine/src/app/cas/CASTextInput.cpp
+  odh-engine/src/app/front/AppFlow.cpp
+  odh-engine/src/app/front/CASBridge.cpp
+  odh-engine/src/app/front/FamilyPicker.cpp
+  odh-engine/src/app/front/FrontAudio.cpp
+  odh-engine/src/app/front/FrontEnd.cpp
+  odh-engine/src/app/front/FrontStrings.cpp
+  odh-engine/src/app/front/FrontUI.cpp
+  odh-engine/src/app/front/GameOptions.cpp
+  odh-engine/src/app/front/IntroScreen.cpp
+  odh-engine/src/app/front/LotSave.cpp
+  odh-engine/src/app/front/NeighbourhoodScreen.cpp
+  odh-engine/src/app/front/NhoodModel.cpp
+  odh-engine/src/app/front/ResGraphics.cpp
+  odh-engine/src/app/front/SaveOverlay.cpp
+  odh-engine/src/app/front/SimDialogView.cpp
+  odh-engine/src/app/front/TS1Font.cpp
+  odh-engine/src/app/front/UserDataSetup.cpp
+  odh-engine/src/app/live/UIHeadlineRenderer.cpp
+  odh-engine/src/app/live/UILiveMode.cpp
+  odh-engine/src/app/live/UIMotiveDisplay.cpp
+  odh-engine/src/app/ui/GameText.cpp
+  odh-engine/src/app/ui/UICheatConsole.cpp
+  odh-engine/src/app/ui/UIGraphics.cpp
+  odh-engine/src/app/ui/UIOptionsPanel.cpp
+  odh-engine/src/app/ui/UIUCP.cpp
 )
 
 add_subdirectory(original-ui)
@@ -282,21 +282,21 @@ add_library(odh_engine STATIC ${ODH_ENGINE_SOURCES})
 # Original simulation arithmetic has individual binary32 rounding steps. Keep
 # these consumers independent of platform FMA or relaxed floating-point flags.
 set(ODH_ORIGINAL_ARITHMETIC_SOURCES
-  sims3ds/src/simantics/primitives/VMReach.cpp
-  sims3ds/src/simantics/entities/VMAvatarReach.cpp
-  sims3ds/src/vitaboy/Animator.cpp
-  sims3ds/src/common/TS1/TS1Curve.cpp
-  sims3ds/src/simantics/primitives/VMFindBestAction.cpp
-  sims3ds/src/simantics/engine/TS1SlotMetadata.cpp
-  sims3ds/src/simantics/engine/TS1SlotGeometry.cpp
-  sims3ds/src/simantics/engine/VMSlotParser.cpp
-  sims3ds/src/simantics/engine/Routing/VMTS1RouteGraph.cpp
-  sims3ds/src/simantics/engine/VMRoutingFrame.cpp
-  sims3ds/src/simantics/entities/VMAvatar.cpp
-  sims3ds/src/simantics/entities/VMAvatarBirth.cpp
-  sims3ds/src/simantics/entities/VMAvatarLocomotion.cpp
-  sims3ds/src/simantics/engine/Routing/VMTS1RouteWorld.cpp
-  sims3ds/src/simantics/primitives/VMLookTowards.cpp
+  odh-engine/src/simantics/primitives/VMReach.cpp
+  odh-engine/src/simantics/entities/VMAvatarReach.cpp
+  odh-engine/src/vitaboy/Animator.cpp
+  odh-engine/src/common/TS1/TS1Curve.cpp
+  odh-engine/src/simantics/primitives/VMFindBestAction.cpp
+  odh-engine/src/simantics/engine/TS1SlotMetadata.cpp
+  odh-engine/src/simantics/engine/TS1SlotGeometry.cpp
+  odh-engine/src/simantics/engine/VMSlotParser.cpp
+  odh-engine/src/simantics/engine/Routing/VMTS1RouteGraph.cpp
+  odh-engine/src/simantics/engine/VMRoutingFrame.cpp
+  odh-engine/src/simantics/entities/VMAvatar.cpp
+  odh-engine/src/simantics/entities/VMAvatarBirth.cpp
+  odh-engine/src/simantics/entities/VMAvatarLocomotion.cpp
+  odh-engine/src/simantics/engine/Routing/VMTS1RouteWorld.cpp
+  odh-engine/src/simantics/primitives/VMLookTowards.cpp
   tests/original_autonomy_contract.cpp
   tests/ts1_slot_geometry_contract.cpp
   tests/ts1_quaternion_blend.cpp
@@ -314,33 +314,33 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 target_include_directories(odh_engine PUBLIC "${ODH_ENGINE_SOURCE_ROOT}")
 # Reuse portable presentation services without an old VM dependency.
-target_sources(odh_engine PRIVATE sims3ds/src/app/ui/OriginalPCUI.cpp
-  sims3ds/src/world/utils/TS1LightMap.cpp
-  sims3ds/src/world/utils/TS1TerrainRaster.cpp
-  sims3ds/src/app/ui/DesktopHousePanel.cpp
-  sims3ds/src/app/ui/DesktopOptionsPanel.cpp
-  sims3ds/src/app/ui/DesktopLivePanels.cpp
-  sims3ds/src/app/ui/DesktopExpansionPanels.cpp
-  sims3ds/src/app/ui/DesktopExpansionSelection.cpp
-  sims3ds/src/app/ui/DesktopExpansionPanelsRender.cpp
-  sims3ds/src/app/ui/OriginalTextBackend.cpp
-  sims3ds/src/app/ui/OriginalPhonebook.cpp
-  sims3ds/src/app/ui/OriginalTextEncoding.cpp
-  sims3ds/src/app/ui/OriginalSelectedCrystal.cpp)
+target_sources(odh_engine PRIVATE odh-engine/src/app/ui/OriginalPCUI.cpp
+  odh-engine/src/world/utils/TS1LightMap.cpp
+  odh-engine/src/world/utils/TS1TerrainRaster.cpp
+  odh-engine/src/app/ui/DesktopHousePanel.cpp
+  odh-engine/src/app/ui/DesktopOptionsPanel.cpp
+  odh-engine/src/app/ui/DesktopLivePanels.cpp
+  odh-engine/src/app/ui/DesktopExpansionPanels.cpp
+  odh-engine/src/app/ui/DesktopExpansionSelection.cpp
+  odh-engine/src/app/ui/DesktopExpansionPanelsRender.cpp
+  odh-engine/src/app/ui/OriginalTextBackend.cpp
+  odh-engine/src/app/ui/OriginalPhonebook.cpp
+  odh-engine/src/app/ui/OriginalTextEncoding.cpp
+  odh-engine/src/app/ui/OriginalSelectedCrystal.cpp)
 target_include_directories(odh_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 target_compile_features(odh_engine PUBLIC cxx_std_17)
 target_compile_definitions(odh_engine PUBLIC ST_FILES_REAL)
 target_link_libraries(odh_engine PUBLIC ZLIB::ZLIB odh_original_ui)
-target_sources(odh_engine PRIVATE sims3ds/src/content/TS1CareerDialog.cpp
+target_sources(odh_engine PRIVATE odh-engine/src/content/TS1CareerDialog.cpp
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/property_architecture_value.cpp")
 set_target_properties(odh_engine PROPERTIES CXX_EXTENSIONS OFF)
 
 # Distributions of the application must carry the incorporated source notices.
-install(FILES sims3ds/LICENSE sims3ds/CREDITS.md
+install(FILES odh-engine/LICENSE odh-engine/CREDITS.md
   DESTINATION share/licenses/OpenDollhouse/Sims3DS)
-install(DIRECTORY sims3ds/LICENSES/
+install(DIRECTORY odh-engine/LICENSES/
   DESTINATION share/licenses/OpenDollhouse/Sims3DS)
-install(FILES sims3ds/src/third_party/minimp3/LICENSE
+install(FILES odh-engine/src/third_party/minimp3/LICENSE
   DESTINATION share/licenses/OpenDollhouse/minimp3)
 
 if(ODH_SANITIZERS)
@@ -355,7 +355,7 @@ endif()
 
 # Prepare portable game indexes on a computer before copying them to a card.
 if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$")
-  add_executable(odh-prepare-cache EXCLUDE_FROM_ALL sims3ds/src/tools/simcache.cpp)
+  add_executable(odh-prepare-cache EXCLUDE_FROM_ALL odh-engine/src/tools/simcache.cpp)
   target_link_libraries(odh-prepare-cache PRIVATE odh_engine)
 endif()
 
@@ -388,8 +388,8 @@ if(BUILD_TESTING)
   target_link_libraries(odh-portable-ui-bitmap-exact PRIVATE odh_original_ui)
   add_test(NAME portable-ui-bitmap-exact COMMAND odh-portable-ui-bitmap-exact)
   add_executable(odh-portable-pie-presentation-exact ../tests/original_pie_presentation_exact.cpp
-    sims3ds/src/app/Canvas.cpp)
-  target_include_directories(odh-portable-pie-presentation-exact PRIVATE sims3ds/src)
+    odh-engine/src/app/Canvas.cpp)
+  target_include_directories(odh-portable-pie-presentation-exact PRIVATE odh-engine/src)
   target_link_libraries(odh-portable-pie-presentation-exact PRIVATE odh_original_ui)
   add_test(NAME portable-pie-presentation-exact COMMAND odh-portable-pie-presentation-exact)
   add_executable(odh-portable-original-presentation-exact ../tests/original_presentation.cpp)
@@ -442,12 +442,12 @@ if(BUILD_TESTING)
   add_test(NAME original-money-headline COMMAND odh-original-money-headline)
   add_executable(odh-original-clock-format tests/original_clock_format.cpp)
   target_compile_features(odh-original-clock-format PRIVATE cxx_std_17)
-  target_include_directories(odh-original-clock-format PRIVATE sims3ds/src)
+  target_include_directories(odh-original-clock-format PRIVATE odh-engine/src)
   add_test(NAME original-clock-format COMMAND odh-original-clock-format)
   add_executable(odh-arry-literal-bounds tests/arry_literal_bounds.cpp
-    sims3ds/src/files/formats/iff/chunks/ARRY.cpp)
+    odh-engine/src/files/formats/iff/chunks/ARRY.cpp)
   target_compile_features(odh-arry-literal-bounds PRIVATE cxx_std_17)
-  target_include_directories(odh-arry-literal-bounds PRIVATE sims3ds/src)
+  target_include_directories(odh-arry-literal-bounds PRIVATE odh-engine/src)
   add_test(NAME arry-literal-bounds COMMAND odh-arry-literal-bounds)
   add_executable(odh-room-map-updates tests/room_map_updates.cpp)
   target_link_libraries(odh-room-map-updates PRIVATE odh_engine)
@@ -752,7 +752,7 @@ if(BUILD_TESTING)
   add_test(NAME interaction-checkpoint-route-contract COMMAND odh-interaction-checkpoint-route-contract)
   add_executable(odh-motive-persistence tests/motive_persistence.cpp)
   target_compile_features(odh-motive-persistence PRIVATE cxx_std_17)
-  target_include_directories(odh-motive-persistence PRIVATE sims3ds/src)
+  target_include_directories(odh-motive-persistence PRIVATE odh-engine/src)
   add_test(NAME motive-persistence COMMAND odh-motive-persistence)
   add_executable(odh-objm-person-motive-order tests/objm_person_motive_order.cpp)
   target_link_libraries(odh-objm-person-motive-order PRIVATE odh_engine)
@@ -762,7 +762,7 @@ if(BUILD_TESTING)
   add_test(NAME ts1-rng-scope COMMAND odh-ts1-rng-scope)
   add_executable(odh-ts1-global-definition tests/ts1_global_definition.cpp)
   target_compile_features(odh-ts1-global-definition PRIVATE cxx_std_17)
-  target_include_directories(odh-ts1-global-definition PRIVATE sims3ds/src)
+  target_include_directories(odh-ts1-global-definition PRIVATE odh-engine/src)
   add_test(NAME ts1-global-definition COMMAND odh-ts1-global-definition)
 
   add_executable(odh-simi-clock tests/simi_clock.cpp)
@@ -823,11 +823,11 @@ if(BUILD_TESTING)
   add_test(NAME ts1-offworld-room COMMAND odh-ts1-offworld-room)
   add_executable(odh-environment-score tests/environment_score.cpp)
   target_compile_features(odh-environment-score PRIVATE cxx_std_17)
-  target_include_directories(odh-environment-score PRIVATE sims3ds/src)
+  target_include_directories(odh-environment-score PRIVATE odh-engine/src)
   add_test(NAME environment-score COMMAND odh-environment-score)
   add_executable(odh-environment-geometry tests/environment_geometry.cpp)
   target_compile_features(odh-environment-geometry PRIVATE cxx_std_17)
-  target_include_directories(odh-environment-geometry PRIVATE sims3ds/src)
+  target_include_directories(odh-environment-geometry PRIVATE odh-engine/src)
   add_test(NAME environment-geometry COMMAND odh-environment-geometry)
   add_executable(odh-original-autonomy-contract tests/original_autonomy_contract.cpp)
   target_link_libraries(odh-original-autonomy-contract PRIVATE odh_engine)
@@ -1003,11 +1003,11 @@ if(BUILD_TESTING)
     add_test(NAME desktop-pie-pointer COMMAND odh-desktop-pie-pointer)
     add_executable(odh-desktop-pie-head-motion tests/desktop_pie_head_motion.cpp)
     target_compile_features(odh-desktop-pie-head-motion PRIVATE cxx_std_17)
-    target_include_directories(odh-desktop-pie-head-motion PRIVATE sims3ds/src)
+    target_include_directories(odh-desktop-pie-head-motion PRIVATE odh-engine/src)
     add_test(NAME desktop-pie-head-motion COMMAND odh-desktop-pie-head-motion)
     add_executable(odh-desktop-cursor-refresh tests/desktop_cursor_refresh.cpp)
     target_compile_features(odh-desktop-cursor-refresh PRIVATE cxx_std_17)
-    target_include_directories(odh-desktop-cursor-refresh PRIVATE sims3ds/src)
+    target_include_directories(odh-desktop-cursor-refresh PRIVATE odh-engine/src)
     add_test(NAME desktop-cursor-refresh COMMAND odh-desktop-cursor-refresh)
     add_executable(odh-desktop-pointer-cancellation tests/desktop_pointer_cancellation.cpp)
     target_link_libraries(odh-desktop-pointer-cancellation PRIVATE odh_engine)

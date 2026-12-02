@@ -1,22 +1,21 @@
 # Finding the engine code
 
 The current application links the `odh_engine` library, defined in
-[`engine/CMakeLists.txt`](../../engine/CMakeLists.txt). It combines code
-incorporated from Sims3DS with reused OpenDollhouse services. The directory name
-`sims3ds` records its origin; it does not impose the 3DS interface or screen
-limits on the PC version.
+[`engine/CMakeLists.txt`](../../engine/CMakeLists.txt). The shared engine lives in
+`engine/odh-engine/` and uses platform adapters in `engine/platform/`. See the
+[license notices](../../NOTICE.md) for the provenance of incorporated code.
 
 ## File map
 
 | Where to look | Responsibility |
 | --- | --- |
-| `engine/sims3ds/src/app/` | Screen navigation, the open house, family creation and interface. |
-| `engine/sims3ds/src/content/` | Finding installation resources, characters, families and expansions. |
-| `engine/sims3ds/src/files/` | Reading archives, IFF resources and audio data. |
-| `engine/sims3ds/src/simantics/` | Running object scripts, actions, autonomy, needs and lot rules. |
-| `engine/sims3ds/src/world/` | Composing terrain, walls, objects and the lot view. |
-| `engine/sims3ds/src/vitaboy/` | Character appearance, models and animations. |
-| `engine/sims3ds/src/hit/` | Interpreting and playing audio events. |
+| `engine/odh-engine/src/app/` | Screen navigation, the open house, family creation and interface. |
+| `engine/odh-engine/src/content/` | Finding installation resources, characters, families and expansions. |
+| `engine/odh-engine/src/files/` | Reading archives, IFF resources and audio data. |
+| `engine/odh-engine/src/simantics/` | Running object scripts, actions, autonomy, needs and lot rules. |
+| `engine/odh-engine/src/world/` | Composing terrain, walls, objects and the lot view. |
+| `engine/odh-engine/src/vitaboy/` | Character appearance, models and animations. |
+| `engine/odh-engine/src/hit/` | Interpreting and playing audio events. |
 | `engine/platform/` | Windowing, input, audio, files and startup for each system. |
 | `engine/original-ui/` | Selecting previous readers and services used by the current presentation. |
 | `engine/tests/` and `tests/` | Tests for the engine and reused services. Check the CMake target. |

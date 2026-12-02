@@ -32,14 +32,14 @@ target_link_options(opendollhouse PRIVATE
   "-Wl,--wrap=printf,--wrap=fprintf,--wrap=sprintf,--wrap=snprintf,--wrap=vprintf,--wrap=vfprintf,--wrap=vsprintf,--wrap=vsnprintf")
 vita_create_self(eboot.bin opendollhouse UNSAFE)
 set(odh_notices
-  FILE "${CMAKE_CURRENT_LIST_DIR}/../../sims3ds/LICENSE" "licenses/Sims3DS-MPL-2.0.txt"
-  FILE "${CMAKE_CURRENT_LIST_DIR}/../../sims3ds/CREDITS.md" "licenses/Sims3DS-CREDITS.md"
-  FILE "${CMAKE_CURRENT_LIST_DIR}/../../sims3ds/src/third_party/minimp3/LICENSE" "licenses/minimp3.txt"
+  FILE "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/LICENSE" "licenses/Sims3DS-MPL-2.0.txt"
+  FILE "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/CREDITS.md" "licenses/Sims3DS-CREDITS.md"
+  FILE "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/src/third_party/minimp3/LICENSE" "licenses/minimp3.txt"
   FILE "${ODH_SDL_SOURCE}/LICENSE.txt" "licenses/SDL2.txt"
   FILE "${ODH_ZLIB_SOURCE}/LICENSE" "licenses/zlib.txt"
   FILE "${ODH_VITA_ICONV_ROOT}/share/licenses/libiconv-LGPL-2.1.txt" "licenses/libiconv-LGPL-2.1.txt"
   FILE "${ODH_VITA_ICONV_ROOT}/share/licenses/libiconv-source.txt" "licenses/libiconv-source.txt")
-file(GLOB odh_engine_notices "${CMAKE_CURRENT_LIST_DIR}/../../sims3ds/LICENSES/*" "${CMAKE_CURRENT_LIST_DIR}/licenses/*")
+file(GLOB odh_engine_notices "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/LICENSES/*" "${CMAKE_CURRENT_LIST_DIR}/licenses/*")
 foreach(odh_notice IN LISTS odh_engine_notices)
   get_filename_component(odh_leaf "${odh_notice}" NAME)
   list(APPEND odh_notices FILE "${odh_notice}" "licenses/${odh_leaf}")

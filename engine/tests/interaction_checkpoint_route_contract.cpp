@@ -28,7 +28,7 @@
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMThread.h"
 #undef private
-#include "../sims3ds/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
+#include "../odh-engine/src/simantics/utils/VMTS1InteractionCheckpoint.cpp"
 #include "simantics/primitives/VMExpression.h"
 #include "simantics/primitives/VMDialogPrivateStrings.h"
 #include "simantics/model/VMDialogInfo.h"

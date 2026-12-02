@@ -4,7 +4,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include "../../sims3ds/src/core/DevicePath.h"
+#include "../../odh-engine/src/core/DevicePath.h"
 #include <sys/stat.h>
 
 namespace odh::console {
