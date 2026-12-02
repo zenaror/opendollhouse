@@ -112,6 +112,12 @@ public:
     bool AreaAvailable(Area a) const; // the area's lots exist in this neighbourhood (expansion pack installed)
     bool Unleashed() const;           // Old Town lots present: the Unleashed map
     LotInfo* Lot(int house);
+#ifndef __3DS__
+    std::pair<std::string, std::string> LotDetails(int house) const;
+    bool PrepareLotDetails(int house, const std::string& name, const std::string& desc,
+                                 std::vector<uint8_t>& bytes, std::string& error) const;
+    void CompleteEditorSave(int house, bool descriptionChanged);
+#endif
 
     /// Rollover text of a lot (STR#134) for the selected/moving family.
     std::string Rollover(const LotInfo& lot, const FamilyInfo* movingFamily) const;
@@ -121,8 +127,15 @@ public:
     MoveResult CanMoveIn(int16_t family, int house) const;
     MoveResult PurchaseForEntry(int16_t family, int house, bool confirmed,
                                 std::unique_ptr<LotSession>& opened, std::string& error);
+    bool HasPendingHomePurchase(int house) const;
+    bool PrepareSave(std::vector<uint8_t>& bytes, std::string& error);
+    void CompletePurchasedHomeSave(int house);
     bool FamilyAway(int16_t family) const;
-    bool Evict(int house);
+    bool Evict(int house, bool demolish, std::string& error);
+    bool CanResetTutorial() const;
+    // The caller unloads any open lot and switches back to this neighbourhood
+    // only after the four reset files have been committed together.
+    bool ResetTutorial(std::string& error);
     /// Convert a main-neighbourhood lot only after all UI confirmations.
     /// Prepares demolition/eviction/US zoning, then publishes them together.
     bool Rezone(int house, bool community, std::string& error);
@@ -144,6 +157,8 @@ private:
     std::vector<uint32_t> _RegisteredCharacters;
     std::map<int, std::pair<int, int>> _Positions; // house -> map position, for the current area's table
     std::vector<int16_t> _DeletedFamilies;
+    int _PendingHomeHouse = -1;
+    std::string _TutorialTemplate;
     std::map<int, std::pair<std::string, std::string>> _Desc; // house -> name, description
     void LoadDescriptions();
     void LoadPositions(int table);

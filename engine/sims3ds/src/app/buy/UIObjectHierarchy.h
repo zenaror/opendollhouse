@@ -95,7 +95,7 @@ public:
         }
         return true;
     }
-    bool SourcesCurrent(VM* vm)const{
+    bool SourcesCurrent(VM* vm,bool checkPose=true)const{
         if(!root_||parts_.empty())return false;
         for(auto* group:groups_){
             if(group->Objects.size()!=sizes_.at(group))return false;
@@ -104,10 +104,20 @@ public:
         for(const auto& p:parts_){
             // Resolve identity before dereferencing the retained source pointer.
             if(vm->GetObjectById(p.id)!=p.source)return false;
-            auto* e=p.source;if(e->Dead||e->WorldUI.get()!=p.world||e->MultitileGroup!=p.group||e->Position()!=p.position||e->Direction()!=p.direction||e->Container!=p.parent||(p.parent&&e->ContainerSlot!=p.slot))return false;
+            auto* e=p.source;if(e->Dead||e->WorldUI.get()!=p.world||e->MultitileGroup!=p.group||e->Container!=p.parent||(p.parent&&e->ContainerSlot!=p.slot))return false;
+            if(checkPose&&(e->Position()!=p.position||e->Direction()!=p.direction))return false;
             if(p.parent&&(vm->GetObjectById(p.parentID)!=p.parent||p.parent->GetSlot(p.slot)!=e))return false;
             for(int slot=0;slot<e->TotalSlots();++slot)if(auto* child=e->GetSlot(slot)){auto it=index_.find(child);if(it==index_.end()||parts_[it->second].parent!=e||parts_[it->second].slot!=slot)return false;}
         }
+        return true;
+    }
+    // A committed drag step changes the poses of the existing object graph.
+    // Keep the preview only while its identities and slot links still match.
+    bool RebaseCommitted(VM* vm){
+        if(!SourcesCurrent(vm,false))return false;
+        auto* base=root_->BaseObject();
+        origin_=base->Position();facing_=base->Direction();
+        for(auto& p:parts_){p.position=p.source->Position();p.direction=p.source->Direction();}
         return true;
     }
     void HideSources(VM* vm){

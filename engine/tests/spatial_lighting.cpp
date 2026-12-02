@@ -77,6 +77,7 @@ static void VMEvents(){
     a.Thread=std::make_unique<FSO::SimAntics::Engine::VMThread>(&ctx,&a,8);
     b.Thread=std::make_unique<FSO::SimAntics::Engine::VMThread>(&ctx,&b,8);
     child.Thread=std::make_unique<FSO::SimAntics::Engine::VMThread>(&ctx,&child,8);
+    a.PublishTS1PhysicalSlots({nullptr});
     vm.AddEntity(&a);vm.AddEntity(&b);vm.AddEntity(&child);
     vm.Entities={&b,&child,&a}; // deliberate traversal-order adversary after real admission
     for(auto* e:vm.Entities){e->SetValue(VMStackObjectVariable::FlagField2,0x400);e->SetValue(VMStackObjectVariable::LightSource,1);e->SetValue(VMStackObjectVariable::LightingContribution,50);}
@@ -96,7 +97,7 @@ static void VMEvents(){
     ctx.UnregisterObjectPos(&a);a.Position(LotTilePos(40,56,1));ctx.RegisterObjectPos(&a);
     Check(ctx.SpatialLights.Maps[0][target].Slots[0]==SpatialOffset{-1,0}&&ctx.SpatialLights.Maps[0][target].Slots[1].Dx==127,"intermediate unregister A-B-A survives before publication");
     ctx.PrepareVisualLighting();Check(bp.VisualLight.SpatialMaps[0][target].Slots[1]==SpatialOffset{1,0},"collector restores source only at actual refresh boundary");
-    a.Contained.assign(1,&child);child.Container=&a;child.ContainerSlot=0;
+    Check(a.PlaceInSlot(&child,0,false,&ctx),"register light child on real original source slot");
     a.SetValue(VMStackObjectVariable::LightingContribution,0);ctx.RegisterObjectPos(&child);
     ctx.EnvironmentRooms[env].SpatialTileOrder={3*7+2};ctx.RefreshSpatialObject(&a);ctx.PrepareVisualLighting();
     Check(bp.VisualLight.SpatialMaps[0][target].Slots[1]==SpatialOffset{1,0},"head-root zero then child source follows ascending-slot DFS");
@@ -122,7 +123,7 @@ static void VMEvents(){
     ctx.VisualOverhead[record.CanonicalID]=1;ctx.SpatialSchedule.Dirty.fill(0);ctx.SpatialSchedule.StoryMask=0;
     ctx.RefreshSpatialObject(&a);ctx.FlushSpatialLighting();
     Check(!ctx.SpatialSchedule.Dirty[record.CanonicalID],"current Overhead with old counters avoids spurious changed-factor F1");
-    a.Contained.clear();child.Container=nullptr;
+    a.ClearSlot(0);
     // Real F0 consumer, not the low-level geometry helper: two topology
     // boundaries before a draw must each publish source operations.
     def.ObjectType=OBJDType::Normal;a.SetValue(VMStackObjectVariable::FlagField2,0x400);

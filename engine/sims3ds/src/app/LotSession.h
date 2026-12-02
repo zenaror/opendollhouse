@@ -7,8 +7,11 @@
 // commands (select Sim, pie menu, queue/cancel interactions), mirroring FreeSims' UILotControl /
 // UIPieMenu / UIInteractionQueue and the VMNet*Cmd commands they send.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <unordered_map>
 #include "core/math.h"
 #include <string>
 #include <vector>
@@ -61,6 +64,7 @@ struct PendingDialog {
     std::string ChoicesDiagnostic;
     std::vector<PendingDialogChoice> Choices; // Type 10 contacts or type 9 appearance keys, indices and source GUIDs.
     bool Block = false;
+    bool Tutorial = false;
     int16_t CallerID = 0;
     uint8_t Type = 0;      // VMDialogOperand.Type (TS1 5/7/8/11/13 = lot selection: answer with the house number)
     int16_t IconID = 0;    // VMDialogInfo.Icon (the object whose picture the TS1 dialog shows)
@@ -82,7 +86,8 @@ public:
     // Read-only presentation consumers authenticate retained SIMI/ARRY metadata.
     // The returned resource remains owned by this active session.
     FSO::Files::Formats::IFF::IffFile* LoadedHouseResource() const { return _House.get(); }
-    bool Load(int houseNumber, int viewW, int viewH, int scrollBuffer, std::string& error, bool travel = false);
+    bool Load(int houseNumber, int viewW, int viewH, int scrollBuffer, std::string& error,
+              bool travel = false, bool firstHomeEntry = false);
 
     // A confirmed residential purchase hands the same open IFF to the live loader.
     bool LoadForDemolition(int houseNumber, std::string& error);
@@ -93,12 +98,21 @@ public:
     int SceneScale() const;
     st::Vector2 ScenePoint(int x, int y) const { return st::Vector2(float(x) / SceneScale(), float(y) / SceneScale()); }
     int DisplayZoom() const;
+    uint32_t PlayerScrollRevision = 0;
     PickResult PickDisplayObject(int x, int y, int radius = 3);
-    bool ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std::string& error, bool travel = false);
+    bool ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std::string& error,
+                             bool travel = false, bool firstHomeEntry = false);
 
     // Fixed for this opening, independent of later spawn/death roster changes.
     bool CanEnterLive() const { return _AllowsLive; }
+    int VisitLeaveTextTable() const;
+    bool CanSaveFromOptions() const { return VisitLeaveTextTable() == 0; }
     bool HasFamilyBudget() const { return CanEnterLive(); }
+    bool IsLotEditor() const { return !_AllowsLive && !_PreparingDemolition; }
+    bool IsPublicEditor() const { return _PublicEditor; }
+    bool EditorHasEdits() const { return _EditorEdited; }
+    void MarkEditorEdited() { if (IsLotEditor()) _EditorEdited = true; }
+    void MarkEditorSaved() { _EditorEdited = false; }
     bool CanAfford(int cost) { return !HasFamilyBudget() || cost <= Budget(); }
     int HouseNumber = 0;
     std::string FamilyName;
@@ -135,6 +149,10 @@ public:
     /// ADDED(sims): VMNetArchitectureCmd executed locally (+ the TS1 cost from the family budget). Returns false
     /// (and changes nothing) when the family cannot afford it; `cost` = the cost (negative = refund).
     bool RunArchitecture(std::vector<FSO::SimAntics::Model::VMArchitectureCommand>& commands, int& cost);
+    void EnableBuildHistory(bool enabled);
+    void ClearBuildHistory();
+    bool CanChangeBuildHistory(bool redo);
+    bool ChangeBuildHistory(bool redo);
 
     // ---- view ----
     /// World::Draw into LastFrame() (sized like the view).
@@ -145,17 +163,19 @@ public:
     bool CanChangeLevel(int dir, bool allowEmpty = false) const;
     void ChangeLevel(int dir, bool allowEmpty = false);
     void ScrollScreen(float dxPx, float dyPx); // moves the view by screen pixels
+    void StartTutorial();
+    bool CancelTutorial();
+    bool TutorialCompletionPending = false;
+    bool RetryTutorialCompletionOnLeave = false;
     void CenterOn(FSO::SimAntics::VMEntity* e);
     int WallsMode = 0;          // 0 cutaway (TS1 default "walls cutaway"), 1 walls down, 2 walls up
     void SetWallsMode(int mode);
     void ShowRoof();
     bool RoofView() const { return _RoofView; }
     void UpdateCutaway();
-    /// FreeSims UILotControl.Update "set cutaway around mouse": in walls-cutaway mode the walls in a 5x5 tile
-    /// rectangle around the cursor (shifted towards the camera by CutCheckDir*2) are cut too. Call once per frame
-    /// with the cursor's top-screen pixel; the wall layer is only re-rendered when the cut changes notably.
+    /// Update the local cut from the last valid position in the lot view.
     void UpdateMouseCut(bool shown, int screenX, int screenY);
-    bool CursorCutaway = true; // false: only the room cut (TS1 may not cut walls around the cursor, see world/STUBS.md)
+    bool CursorCutaway = true;
 
     // ---- interaction (FreeSims UILotControl.OnMouse / UIPieMenu) ----
     /// Picks what is under top-screen pixel (x,y). Returns the interaction target (group leader) or the goto
@@ -171,8 +191,18 @@ public:
     bool EntityScreenPos(FSO::SimAntics::VMEntity* e, float& sx, float& sy, float heightTiles = 0.0f);
 
 private:
+    struct BuildEdit;
+    bool _BuildHistoryEnabled = false;
+    std::vector<BuildEdit> _BuildHistory;
+    size_t _BuildCursor = 0;
+    uint64_t _BuildRevision = 0;
+    uint32_t SelectedFamilyGUID() const;
+    void ReconcileFamily(uint32_t priorSelectedGUID, int priorSelectedIndex);
     bool _PreparingDemolition = false;
     bool _AllowsLive = false;
+    bool _PublicEditor = false;
+    bool _VisitingNeighbourhoodCommunity = false;
+    bool _EditorEdited = false;
     int _LastDepreciationDay = -1;
     std::unique_ptr<FSO::LotView::World> _World;
     std::unique_ptr<FSO::SimAntics::VMContext> _Ctx;
@@ -184,9 +214,36 @@ private:
     bool _HalfResolutionLot = false;
     bool _RoofView = false;
     int _DisplayWidth = 0, _DisplayHeight = 0;
-    std::vector<bool> _RoomCuts;           // C# LastCuts: the room cut the rectangle is applied to
-    st::Rectangle _MouseCutRect;           // C# MouseCutRect
-    bool _LastRectCutNotable = false;      // C# LastRectCutNotable
+    std::vector<bool> _RoomCuts;
+    st::Rectangle _MouseCutRect;
+    std::optional<st::Point> _CutPointer;
+    bool _CutScenePointer = false;
+    st::Vector2 _CutCamera;
+    int _CutLevel = 0;
+    int _CutZoom = 0;
+    int _CutRotation = 0;
+    int _CutScale = 0;
+    static constexpr uint16_t NoCutRoom = UINT16_MAX;
+    std::array<uint16_t, 3> _CutRooms{NoCutRoom, NoCutRoom, NoCutRoom};
+    struct LiveCutTarget {
+        uint16_t Room = NoCutRoom;
+        std::optional<st::Point> OutdoorTile;
+    };
+    LiveCutTarget _CutLiveTarget;
+    std::unordered_map<uint16_t, std::optional<std::vector<bool>>> _CutRoomMasks;
+    uint64_t _CutGeometryVersion = 0;
+    uint64_t _CutHeightVersion = 0;
+    int _CutRoomZoom = 0;
+    bool _CutUsesRoomSelection = false;
+    bool _CutLocalEnabled = true;
+    bool _CutWaitingForTerrain = false;
+    bool UsesOriginalRoomSelection() const;
+    uint64_t CurrentCutHeightVersion() const;
+    LiveCutTarget GetLiveCutTarget() const;
+    bool SelectCutRooms(const st::Point& screen);
+    void RebuildRoomCuts();
+    st::Rectangle ProjectLocalCut(const st::Point& screen);
+    st::Rectangle CutDiagonalRectangle(st::Point start, int dx, int dy) const;
     void ApplyMouseCut(bool force);
 };
 

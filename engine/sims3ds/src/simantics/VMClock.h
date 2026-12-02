@@ -28,7 +28,22 @@ public:
         if (Hours < 7) return 3;
         return Hours < 18 ? 0 : 1;
     }
-    int32_t Seconds() const { return (TicksPerMinute == 0) ? 0 : ((MinuteFractions * 60) / TicksPerMinute); }
+    int32_t Seconds() const {
+        if (TicksPerMinute <= 0) return 0;
+        return (MinuteFractions * 60) / TicksPerMinute + (TicksPerMinute == 30 && TS1OddSecond);
+    }
+
+    void SetSeconds(int32_t seconds, bool ts1) {
+        MinuteFractions = TicksPerMinute > 0 ? int32_t(int64_t(seconds) * TicksPerMinute / 60) : 0;
+        TS1OddSecond = ts1 && TicksPerMinute == 30 && (seconds & 1);
+    }
+
+    // The native wire already retains both the fraction and exact TS1
+    // seconds mirror. Preserve their one-second difference across restore.
+    void RestoreTS1SecondPhase(int32_t savedSeconds) {
+        TS1OddSecond = false;
+        TS1OddSecond = TicksPerMinute == 30 && savedSeconds == Seconds() + 1;
+    }
 
     void FinishCalendarCarry() {
         if (DayOfMonth > 30) {
@@ -61,5 +76,10 @@ public:
         this->Ticks++;
     }
     VMClock() {}
+
+private:
+    // The original adds two seconds per owner pass and subtracts 60 on carry.
+    // A valid odd second remains odd, including across day changes.
+    bool TS1OddSecond = false;
 };
 }}

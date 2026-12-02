@@ -34,6 +34,7 @@
 #include "resource.hpp"
 #include "original_live_help.hpp"
 #include "linux_motive_panel.hpp"
+#include "app/live/UILiveMode.h"
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalNeedsPresentation.h"
 #include "simantics/model/VMMotive.h"
@@ -41,6 +42,7 @@
 #include "linux_text_renderer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <charconv>
 #include <map>
 
 namespace simapp { namespace original {
@@ -67,6 +69,7 @@ struct PanelResources {
     std::map<uint32_t,odh_host::CharacterUiImages> portraits;
     std::array<std::string,32> career_help;
     std::array<std::string,2> school_help;
+    std::array<std::string,15> relationship_help;
     front::TS1Font school_grade_font;
     PanelResources(const std::string& r,uint8_t lang):root(r),language(lang),
         art(std::make_shared<odh_host::OriginalControlPanelArt>(r)) {
@@ -96,6 +99,7 @@ struct PanelResources {
         text.salary_unavailable=label(136,8,"");text.performance_unavailable=label(136,9,"");
         for(unsigned i=0;i<career_help.size();++i)career_help[i]=label(137,i,"");
         text.personality=label(131,0,text.personality);text.relationships=label(132,0,text.relationships);
+        for (unsigned i=1;i<relationship_help.size();++i) relationship_help[i]=label(132,i,"");
         text.interests=label(140,0,text.interests);
         for(unsigned i=0;i<19;++i){
             text.interest_names[i]=label(140,i+1,text.interest_names[i]);
@@ -179,11 +183,25 @@ void OfferDesktopNeedsHelp(Canvas& canvas,LotScreen& screen){
         assets.art->find("cpanel\\backgrounds\\tallsubpanel.tga"));
     const bool pet=sim->IsPet();
     for(unsigned i=0;i<geometry.labels.size();++i){const auto& r=geometry.labels[i];
+        const auto& meter=geometry.meters[i];
         const auto help=*odh_host::original_needs_help(i,pet);
+        screen.Hit(Rect(r.x,r.y,r.width,meter.y+meter.height-r.y),"pc_need_"+std::to_string(i));
         screen.OfferDesktopHelp(pet?assets.pet_needs_labels[i]:assets.needs_labels[i],
             pet?assets.pet_needs_help[i]:assets.needs_help[i],"need:"+std::to_string(i),
             "needs",uint64_t(sim->ObjectID),Rect(r.x,r.y,r.width,r.height),{},help.objects);
     }
+}
+void ToggleDesktopNeedsHelp(LotScreen& screen, unsigned need) {
+    auto* sim=screen.S->SelectedSim();
+    if(!sim||sim->Dead)return;
+    const bool pet=sim->IsPet();
+    auto& assets=resources();
+    const auto& labels=pet?assets.pet_needs_labels:assets.needs_labels;
+    if(need>=labels.size())return;
+    const auto& descriptions=pet?assets.pet_needs_help:assets.needs_help;
+    const auto help=odh_host::original_needs_help(need,pet);
+    if(help)screen.ToggleDesktopHelp(labels[need],descriptions[need],"need:"+std::to_string(need),
+        "needs",{},uint64_t(sim->ObjectID),help->objects);
 }
 void OfferDesktopLiveTabHelp(Canvas& canvas,LotScreen& screen){
     auto& assets=resources();const auto common=odh_host::original_control_panel_layout(canvas.Width,canvas.Height);
@@ -346,20 +364,27 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
     const auto common=odh_host::original_control_panel_layout(canvas.Width,canvas.Height);
     const auto layout=odh_host::live_panel_layout(common);
     const auto schoolLayout=odh_host::live_school_layout(common);
-    if(tab==odh_host::LivePanelTab::career)for(unsigned i=0;i<layout.skill_labels.size();++i){
-        if(!snapshot.skills[i])continue;
-        const auto& r=layout.skill_labels[i];
-        screen.OfferDesktopHelp(assets.career_help[2*i],assets.career_help[2*i+1],"skill:"+std::to_string(i),
-            "career-skills",0,Rect(r.x,r.y,r.width,r.height));
+    if (tab==odh_host::LivePanelTab::career) {
+        for (unsigned i=0;i<layout.skill_labels.size();++i) {
+            if (!snapshot.skills[i]) continue;
+            const auto& r=layout.skill_labels[i];
+            const auto id="pc_skill_"+std::to_string(i);
+            screen.Hit(Rect(r.x,r.y,r.width,r.height),id);
+            screen.OfferDesktopHelp(assets.career_help[2*i],assets.career_help[2*i+1],id,
+                "career-skills",help_sim?uint64_t(help_sim->ObjectID):0,Rect(r.x,r.y,r.width,r.height));
+        }
     }
-    if(tab==odh_host::LivePanelTab::personality)for(unsigned i=0;i<layout.personality_labels.size();++i){
-        if(!help_sim||!snapshot.personality[i])continue;
-        const auto h=*odh_host::original_personality_help(i,*snapshot.personality[i],pet);
-        const auto& strings=assets.personality_help[pet?1:0];
-        const auto& r=layout.personality_labels[i];
-        screen.OfferDesktopHelp(strings[h.title],strings[h.description],
-            "personality:"+std::to_string(i)+":"+std::to_string(h.bucket),"personality",uint64_t(help_sim->ObjectID),
-            Rect(r.x,r.y,r.width,r.height),{},{},true);
+    if (tab==odh_host::LivePanelTab::personality) {
+        for (unsigned i=0;i<layout.personality_labels.size();++i) {
+            if (!snapshot.personality[i]) continue;
+            const auto& r=layout.personality_labels[i];
+            const auto id="pc_trait_"+std::to_string(i);
+            screen.Hit(Rect(r.x,r.y,r.width,r.height),id);
+            const auto help=odh_host::original_personality_help(i,*snapshot.personality[i],pet);
+            const auto& bank=assets.personality_help[pet?1:0];
+            screen.OfferDesktopHelp(bank[help->title],bank[help->description],id,
+                "personality",help_sim?uint64_t(help_sim->ObjectID):0,Rect(r.x,r.y,r.width,r.height),{},{},true);
+        }
     }
     careerState.popup.visible=false;
     const auto prior=careerState.selection.selected();
@@ -381,6 +406,7 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
             const auto& person=(*snapshot.relationships)[first+i];
             screen.OfferDesktopHover(person.name,"neighbor:"+std::to_string(person.neighbor_id),"relationships",
                                      uint64_t(person.neighbor_id),rect(layout.relationship_faces[i]));
+            screen.Hit(rect(layout.relationship_faces[i]),"pc_relation_"+std::to_string(person.neighbor_id));
         }
     }
     if(tab==odh_host::LivePanelTab::interests&&snapshot.interests){
@@ -407,6 +433,11 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
                 screen.Hit(Rect(r.x,r.y,r.width,r.height),"pc_career_info"+std::to_string(i));
         };
         hit(career.school?schoolLayout.grade:layout.career_icon,0);
+        if (!career.school && career.employed) {
+            auto name=layout.career_title;
+            name.width=std::min(name.width,layout.skill_labels.front().x-name.x);
+            if (name.width>0) hit(name,0);
+        }
         if(const auto text=view.hover_text(common,screen.P.X,screen.P.Y,snapshot)){
             const auto& box=layout.salary;
             screen.OfferDesktopHover(*text,"career-hours","career",0,Rect(box.x,box.y,box.width,box.height));
@@ -486,8 +517,78 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
         const auto r=popup.layout.panel;
         for(int y=std::max(0,r.y);y<std::min(canvas.Height,r.y+r.height);++y)for(int x=std::max(0,r.x);x<std::min(canvas.Width,r.x+r.width);++x){
             const auto& p=frame.pixels[size_t(y)*canvas.Width+x];canvas.Px[size_t(y)*canvas.Width+x]=RGBA(p[0],p[1],p[2],p[3]);}
-        popup.visible=true;screen.Hit(Rect(r.x,r.y,r.width,r.height),"pc_career_close");
+        popup.visible=true;
+        careerState.visible_sim=help_sim?help_sim->ObjectID:0;
+        screen.Hit(Rect(r.x,r.y,r.width,r.height),"pc_career_close");
     }else careerState.popup.Close();
+}
+bool HandleDesktopLiveHelp(LotScreen& screen,DesktopCareerState& career,const std::string& id) {
+    constexpr std::string_view relationPrefix="pc_relation_";
+    if (id.rfind(relationPrefix,0)==0) {
+        auto* sim=screen.S->SelectedSim();
+        if (!sim || sim->Dead) return true;
+        int neighbor=0;
+        const auto parsed=std::from_chars(id.data()+relationPrefix.size(), id.data()+id.size(), neighbor);
+        if (parsed.ec!=std::errc{} || parsed.ptr!=id.data()+id.size()) return true;
+        const auto snapshot=DesktopLiveSnapshot(*screen.S,odh_host::LivePanelTab::relationships);
+        if (!snapshot.relationships) return true;
+        const auto person=std::find_if(snapshot.relationships->begin(),snapshot.relationships->end(),
+            [neighbor](const auto& entry){return entry.neighbor_id==neighbor;});
+        if (person==snapshot.relationships->end()) return true;
+        bool word1=false,word3=false;
+        if (const auto* owner=Neighborhood::GetNeighbor(Neighborhood::NeighborIDOf(sim))) {
+            const auto found=owner->Relationships.find(neighbor);
+            if (found!=owner->Relationships.end()) {
+                const auto& values=found->second;
+                word1=values.size()>1 && values[1]!=0;
+                word3=values.size()>3 && values[3]!=0;
+            }
+        }
+        const auto title=odh_host::original_relationship_help_title(person->daily.value_or(0),word1,word3);
+        const auto& help=resources().relationship_help;
+        auto description=help[title+1];
+        if (!person->name.empty()) {
+            description+="\n\n"+person->name;
+            if (auto* related=Neighborhood::GetNeighbor(person->neighbor_id)) {
+                const int sign=related->PersonData.size()>70?related->PersonData[70]:0;
+                if (sign>=1 && sign<=12) {
+                    odh_host::GameUiStrings labels(resources().root);
+                    const auto zodiac=labels.get(164,sign-1,resources().language,"");
+                    if (!zodiac.empty()) description+=" ("+zodiac+")";
+                }
+                auto content=FSO::Content::Content::Get();
+                auto object=content->WorldObjects->Get(related->GUID,true);
+                if (object && object->Resource && object->OBJ) {
+                    const auto text=FSO::Content::TS1::ResolvePersonalText(
+                        object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID));
+                    const auto bio=PersonalToUTF8(text.Value(1),text.SourceLanguage,text.UTF8);
+                    if (!bio.empty()) description+=" -- "+bio;
+                }
+            }
+        }
+        screen.ToggleDesktopHelp(help[title],description,id,"relationships",{},uint64_t(sim->ObjectID));
+        return true;
+    }
+    const bool trait=id.rfind("pc_trait_",0)==0;
+    if (!trait && id.rfind("pc_skill_",0)!=0) return false;
+    const auto tab=trait?odh_host::LivePanelTab::personality:odh_host::LivePanelTab::career;
+    auto* sim=screen.S->SelectedSim();
+    if (!sim || sim->Dead || id.size()!=10 || id.back()<'0' || id.back()>'5') return true;
+    const unsigned index=unsigned(id.back()-'0');
+    const auto snapshot=DesktopLiveSnapshot(*screen.S,tab);
+    const auto& assets=resources();
+    if (trait) {
+        if (index>=snapshot.personality.size() || !snapshot.personality[index]) return true;
+        const auto help=odh_host::original_personality_help(index,*snapshot.personality[index],sim->IsPet());
+        const auto& bank=assets.personality_help[sim->IsPet()?1:0];
+        screen.ToggleDesktopHelp(bank[help->title],bank[help->description],id,"personality",{},
+                                 uint64_t(sim->ObjectID),{},true);
+    } else if (snapshot.skills[index]) {
+        career.Close();
+        screen.ToggleDesktopHelp(assets.career_help[2*index],assets.career_help[2*index+1],id,
+                                 "career-skills",{},uint64_t(sim->ObjectID));
+    }
+    return true;
 }
 bool HandleDesktopCareerInput(LotSession& session,DesktopCareerState& state,const std::string& id){
     if(id=="pc_career_close"){state.Close();return true;}

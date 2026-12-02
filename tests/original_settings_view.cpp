@@ -62,7 +62,8 @@ void cases(){
     Temp temp;const auto archive=temp.path/"UIGraphics/UIGraphics.far";
     const std::vector<std::pair<std::string,std::string>> assets{
         {"CPanel/Buttons/optcheckbox.bmp",bmp(120,21)},{"CPanel/Buttons/optradio.bmp",bmp(120,20)},
-        {"CPanel/Buttons/optslideroff.bmp",bmp(44,14,true)},{"CPanel/Buttons/optslideron.bmp",bmp(44,14,true,1)}};
+        {"CPanel/Buttons/optslideroff.bmp",bmp(44,14,true)},{"CPanel/Buttons/optslideron.bmp",bmp(44,14,true,1)},
+        {"CPanel/Buttons/OptTutReset.bmp",bmp(88,30)}};
     write(archive,far(assets));std::filesystem::create_directory(temp.path/"GameData");
     write(temp.path/"GameData/UIText.iff",ui_strings());OriginalSettingsView view(temp.path);
     OriginalSettingsState state;for(auto& value:state.values)value=0;
@@ -173,6 +174,29 @@ void cases(){
         observed.controls[0].rect.y==695,"observed Complete omits AA without moving remaining original rows");
     for(const auto& c:observed.controls)need(c.id!=OriginalSettingId::anti_alias,"hidden AA cannot draw or receive input");
     OriginalSettingsInteraction pointer;
+    OriginalSettingsView with_reset(temp.path,1,false,true);
+    const auto reset_layout=with_reset.layout(800,600,OriginalSettingsPage::play);
+    const auto reset=reset_layout.controls.back();
+    const auto reset_point=center(reset.rect);
+    need(reset.id==OriginalSettingId::tutorial_reset&&reset.kind==OriginalSettingControlKind::button&&
+        reset_point==std::array<int,2>{786,522},"tutorial reset shares the original right-edge button geometry");
+    auto reset_state=state;
+    const auto reset_index=static_cast<std::size_t>(OriginalSettingId::tutorial_reset);
+    reset_state.values[reset_index].reset();
+    auto unavailable=capabilities;
+    unavailable[reset_index]=false;
+    const OriginalSettingsPointerInput reset_press{reset_point[0],reset_point[1],true,true,false,false};
+    const OriginalSettingsPointerInput reset_release{reset_point[0],reset_point[1],false,false,true,false};
+    need(!pointer.update(with_reset,reset_layout,reset_state,unavailable,reset_press)&&!pointer.captured(),
+        "tutorial reset is unavailable without its model capability");
+    need(!pointer.update(with_reset,reset_layout,reset_state,capabilities,reset_press)&&pointer.captured(),
+        "tutorial reset captures without activating on press");
+    need(!pointer.update(with_reset,reset_layout,reset_state,capabilities,{1,1,false,false,true,false})&&!pointer.captured(),
+        "release outside cannot reset the tutorial");
+    pointer.update(with_reset,reset_layout,reset_state,capabilities,reset_press);
+    const auto reset_event=pointer.update(with_reset,reset_layout,reset_state,capabilities,reset_release);
+    need(reset_event&&reset_event->id==OriginalSettingId::tutorial_reset&&!pointer.captured(),
+        "action-only tutorial reset emits once on a valid captured release");
     const auto sound=complete.layout(1024,768,OriginalSettingsPage::sound);
     const auto track=sound.controls[1].rect;const auto mid=center(track);
     auto press=pointer.update(complete,sound,state,capabilities,{mid[0],mid[1],true,true,false,false});

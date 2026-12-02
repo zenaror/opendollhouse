@@ -6,6 +6,7 @@
 // sims front end — see FrontUI.h. TS1(sims).
 #include "app/front/FrontUI.h"
 #include <algorithm>
+#include <utility>
 #ifndef __3DS__
 #include "original_win_button.hpp"
 #include "app/ui/OriginalDialogArt.h"
@@ -149,6 +150,7 @@ void DrawOriginalDialogPanel(Canvas& dst, const Rect& r) {
 
 void FrontDialog::Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons, std::function<void(int)> onResult) {
     Title = title; Message = message;
+    _LotDetails.reset();
     _FirstLine=_MaxFirstLine=0;
     Choices.clear();SelectedChoice=0;
     Buttons.clear();
@@ -165,6 +167,102 @@ void FrontDialog::ShowChoice(const std::string& title,const std::string& message
     for(std::size_t i=0;i<choices.size();++i){TextButton b;b.Label=choices[i];Choices.push_back(b);}
 }
 
+void FrontDialog::ShowLotDetails(const std::string& title, const std::string& description,
+        const std::string& message, const std::vector<std::string>& buttons,
+        std::function<void(int,const std::string&,const std::string&)> onResult) {
+    Show({}, message, buttons, [this, onResult = std::move(onResult)](int result) {
+        auto details = std::move(*_LotDetails);
+        _LotDetails.reset();
+        if (onResult) onResult(result, details.Values[0], details.Values[1]);
+    });
+    _LotDetails.emplace();
+    _LotDetails->Values = {title, description};
+}
+
+static size_t PreviousTextCharacter(const std::string& text, size_t offset) {
+    if (offset == 0) return 0;
+    --offset;
+    while (offset > 0 && (uint8_t(text[offset]) & 0xc0) == 0x80) --offset;
+    return offset;
+}
+
+static size_t NextTextCharacter(const std::string& text, size_t offset) {
+    if (offset >= text.size()) return text.size();
+    ++offset;
+    while (offset < text.size() && (uint8_t(text[offset]) & 0xc0) == 0x80) ++offset;
+    return offset;
+}
+
+bool FrontDialog::UpdateLotDetails(const AppInput& in) {
+    auto& details = *_LotDetails;
+    if (in.TouchDown) {
+        details.Focus = -1;
+        if (_Desktop) for (size_t i = 0; i < details.Fields.size(); ++i) {
+            if (!details.Fields[i].Contains(in.TouchX, in.TouchY)) continue;
+            details.Focus = int(i);
+            details.Cursor = details.Values[i].size();
+            details.RevealCursor = true;
+            break;
+        }
+    }
+    if (details.Fields[1].Contains(in.TouchX, in.TouchY) && in.WheelY)
+        details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine - in.WheelY * 3, 0, details.MaxDescriptionLine);
+    if (details.Focus < 0) return false;
+
+    using Event = AppInput::TextEvent;
+    auto events = in.TextEvents;
+    if (events.empty()) {
+        if (!in.TextUTF8.empty()) events.push_back({Event::Type::Insert, in.TextUTF8});
+        if (in.TextBackspace) events.push_back({Event::Type::Backspace, {}});
+        if (in.TextDelete) events.push_back({Event::Type::Delete, {}});
+        if (in.TextHome) events.push_back({Event::Type::Home, {}});
+        if (in.TextEnd) events.push_back({Event::Type::End, {}});
+        if (in.TextLeft) events.push_back({Event::Type::Left, {}});
+        if (in.TextRight) events.push_back({Event::Type::Right, {}});
+        if (in.TextAccept) events.push_back({Event::Type::Accept, {}});
+        if (in.TextCancel) events.push_back({Event::Type::Cancel, {}});
+    }
+    bool acceptUsed = false;
+    for (const auto& event : events) {
+        if (details.Focus < 0) break;
+        const bool description = details.Focus == 1;
+        auto& value = details.Values[details.Focus];
+        auto& cursor = details.Cursor;
+        const size_t maxBytes = description ? 4096 : 512;
+        auto insert = [&](std::string text) {
+            text.erase(std::remove_if(text.begin(), text.end(), [description](uint8_t byte) {
+                return byte < 32 && (!description || byte != '\n');
+            }), text.end());
+            const size_t room = value.size() < maxBytes ? maxBytes - value.size() : 0;
+            if (text.size() > room) text.resize(PreviousTextCharacter(text, room + 1));
+            value.insert(cursor, text);
+            cursor += text.size();
+        };
+        details.RevealCursor = true;
+        switch (event.Kind) {
+        case Event::Type::Insert: insert(event.Text); break;
+        case Event::Type::Backspace: {
+            const auto previous = PreviousTextCharacter(value, cursor);
+            value.erase(previous, cursor - previous);
+            cursor = previous;
+            break;
+        }
+        case Event::Type::Delete: value.erase(cursor, NextTextCharacter(value, cursor) - cursor); break;
+        case Event::Type::Home: cursor = 0; break;
+        case Event::Type::End: cursor = value.size(); break;
+        case Event::Type::Left: cursor = PreviousTextCharacter(value, cursor); break;
+        case Event::Type::Right: cursor = NextTextCharacter(value, cursor); break;
+        case Event::Type::Accept:
+            if (description) insert("\n");
+            else details.Focus = -1;
+            acceptUsed = true;
+            break;
+        case Event::Type::Cancel: break; // The dialog handles Escape as its last response.
+        }
+    }
+    return acceptUsed;
+}
+
 static const int DLG_W = 280;
 
 bool FrontDialog::Update(const AppInput& in) {
@@ -176,6 +274,7 @@ bool FrontDialog::Update(const AppInput& in) {
         for(auto& b:Choices)b.Update(cancelled);
         return true;
     }
+    const bool acceptUsed = _LotDetails && UpdateLotDetails(in);
     for(std::size_t i=0;i<Choices.size();++i)if(Choices[i].Update(in))SelectedChoice=int(i);
     if(!Choices.empty()){
         if(in.Down&BTN_UP)SelectedChoice=std::max(0,SelectedChoice-1);
@@ -186,13 +285,19 @@ bool FrontDialog::Update(const AppInput& in) {
     }
     int chosen = -1;
     for (size_t i = 0; i < Buttons.size(); i++) if (Buttons[i].Update(in)) chosen = (int)i;
-    if (chosen < 0 && (in.Down & BTN_A) && !Buttons.empty()) chosen = 0;
-    if (chosen < 0 && (in.Down & BTN_B) && !Buttons.empty()) chosen = (int)Buttons.size() - 1;
-    if (chosen >= 0) {
+    if (chosen < 0 && !acceptUsed && (in.Down & BTN_A) && !Buttons.empty()) chosen = 0;
+    const bool cancelText = _LotDetails && (in.TextCancel || std::any_of(in.TextEvents.begin(), in.TextEvents.end(),
+        [](const auto& event) { return event.Kind == AppInput::TextEvent::Type::Cancel; }));
+    const bool cancel = (in.Down & BTN_B) || cancelText;
+    // In this editable form an implicit cancel must never activate Save/OK.
+    const bool cancelOnlyResponse = cancel && _LotDetails && Buttons.size() == 1;
+    if (chosen < 0 && cancel && !Buttons.empty() && !cancelOnlyResponse)
+        chosen = (int)Buttons.size() - 1;
+    if (chosen >= 0 || cancelOnlyResponse) {
         Open = false;
         auto cb = OnResult;
         OnResult = nullptr;
-        if (cb) cb(chosen);
+        if (cb) cb(cancelOnlyResponse ? -1 : chosen);
     }
     return true;
 }
@@ -200,6 +305,10 @@ bool FrontDialog::Update(const AppInput& in) {
 bool FrontDialog::Draw(Canvas& c) {
     if (!Open) return false;
     _Desktop=c.Width>=640;
+    if (_LotDetails) {
+        DrawLotDetails(c);
+        return true;
+    }
 #ifndef __3DS__
     if(_Desktop && !Choices.empty()) {
         // Original DVD zoning dialog: fixed authored PC pixels, one canvas.
@@ -285,6 +394,106 @@ bool FrontDialog::Draw(Canvas& c) {
         bx += bw + 6;
     }
     return true;
+}
+
+void FrontDialog::DrawLotDetails(Canvas& c) {
+    auto& details = *_LotDetails;
+    const int width = std::min(_Desktop ? 432 : 284, c.Width - 12);
+    const int height = std::min(_Desktop ? 254 : 191, c.Height - 12);
+    const Rect panel((c.Width - width) / 2, (c.Height - height) / 2, width, height);
+    c.Dim(0, 0, c.Width, c.Height, 104);
+    c.FillRoundRect(panel, 8, RGBA(9, 21, 56));
+    c.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 8, RGBA(107, 142, 177));
+
+    const Rect question(panel.X + 16, panel.Y + 12, width - 32, 24);
+    const int buttonHeight = _Desktop ? 33 : 22;
+    const int buttonY = panel.Bottom() - buttonHeight - 12;
+    details.Fields[0] = Rect(question.X, question.Bottom() + 8, question.W, _Desktop ? 32 : 22);
+    details.Fields[1] = Rect(question.X, details.Fields[0].Bottom() + 8, question.W,
+        buttonY - details.Fields[0].Bottom() - 20);
+    for (size_t i = 0; i < details.Fields.size(); ++i) {
+        const auto& field = details.Fields[i];
+        c.FillRoundRect(field, 4, RGBA(4, 11, 32));
+        c.StrokeRoundRect(field.X, field.Y, field.W, field.H, 4,
+            details.Focus == int(i) ? RGBA(110, 213, 237) : RGBA(80, 105, 147));
+    }
+#ifndef __3DS__
+    if (_Desktop) {
+        auto frame = original::Raster(c);
+        const auto language = original::TextLanguage();
+        constexpr int fontSize = 15;
+        constexpr int inset = 5;
+        auto label = [&](const Rect& rect) {
+            odh_host::TextOverlayStyle style;
+            style.x = rect.X; style.y = rect.Y;
+            style.width = rect.W; style.height = rect.H;
+            style.font_size_px = fontSize; style.padding = inset;
+            style.background = {0, 0, 0, 0};
+            return style;
+        };
+        (void)odh_host::draw_text_overlay(frame, original::UIString(Message), language, label(question));
+        for (size_t i = 0; i < details.Fields.size(); ++i) {
+            auto display = details.Values[i];
+            if (details.Focus == int(i)) display.insert(details.Cursor, "|");
+            auto style = label(details.Fields[i]);
+            if (i == 1) {
+                style.wrap_lines = true;
+                if (details.Focus == 1 && details.RevealCursor) {
+                    const std::string_view prefix(display.data(), details.Cursor + 1);
+                    const int wrapWidth = style.width - 2 * style.padding;
+                    auto lines = odh_host::text_overlay_line_ranges(prefix, language, fontSize, wrapWidth);
+                    const int caretLine = lines.empty() ? int(std::count(prefix.begin(), prefix.end(), '\n')) : int(lines.size() - 1);
+                    const int visible = std::max(1, (style.height - 2 * inset) / (fontSize + 4));
+                    details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine,
+                        std::max(0, caretLine - visible + 1), caretLine);
+                }
+                style.first_line = details.FirstDescriptionLine;
+            } else if (details.Focus == 0) {
+                if (details.RevealCursor) {
+                    std::vector<size_t> offsets;
+                    for (size_t offset = 0; offset < details.Cursor; offset = NextTextCharacter(display, offset))
+                        offsets.push_back(offset);
+                    const int maxWidth = style.width - 2 * style.padding;
+                    const auto fits = std::partition_point(offsets.begin(), offsets.end(), [&](size_t offset) {
+                        const auto prefix = std::string_view(display).substr(offset, details.Cursor + 1 - offset);
+                        return odh_host::measure_text_overlay(prefix, language, fontSize).width > maxWidth;
+                    });
+                    details.FirstTitleByte = fits == offsets.end() ? details.Cursor : *fits;
+                }
+                display.erase(0, details.FirstTitleByte);
+            }
+            const auto result = odh_host::draw_text_overlay(frame, display, language, style);
+            if (i == 1) {
+                details.FirstDescriptionLine = int(result.first_line);
+                details.MaxDescriptionLine = int(result.max_first_line);
+            }
+        }
+        details.RevealCursor = false;
+        original::Copy(frame, c);
+    } else
+#endif
+    {
+        TextCentered(c, TS1Size::S10, question, Fit(TS1Size::S10, Message, question.W), col::Text, 0);
+        Text(c, TS1Size::S10, details.Fields[0].X + 5, details.Fields[0].Y + 4,
+            Fit(TS1Size::S10, details.Values[0], details.Fields[0].W - 10), col::Text, 0);
+        const auto& desc = details.Fields[1];
+        const int lineHeight = TextH(TS1Size::S10) + 1;
+        int y = desc.Y + 4;
+        for (const auto& line : Wrap(TS1Size::S10, details.Values[1], desc.W - 10)) {
+            if (y + lineHeight > desc.Bottom()) break;
+            Text(c, TS1Size::S10, desc.X + 5, y, line, col::Text, 0);
+            y += lineHeight;
+        }
+    }
+    const int count = int(Buttons.size());
+    constexpr int gap = 7;
+    const int buttonWidth = std::min(110, (width - 36 - gap * std::max(0, count - 1)) / std::max(1, count));
+    int x = panel.X + (width - count * buttonWidth - gap * std::max(0, count - 1)) / 2;
+    for (auto& button : Buttons) {
+        button.R = Rect(x, buttonY, buttonWidth, buttonHeight);
+        button.Draw(c);
+        x += buttonWidth + gap;
+    }
 }
 
 bool FrontDialog::ButtonPos(int index, int& x, int& y) const {

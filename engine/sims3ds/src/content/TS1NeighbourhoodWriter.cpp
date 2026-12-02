@@ -208,6 +208,11 @@ int UpdateNBRS(IffRawFile& file, NBRS* nbrs, std::vector<std::string>* log, std:
             ns.Version = 0xA;
             ns.PersonData.resize(0x200 / 2, 0);
         }
+        if (s.PersonMode > 0 && ns.Version == 0xA && n->PersonMode > s.PersonMode) {
+            ns.PersonMode = n->PersonMode;
+            ns.Prefix.resize(ns.Prefix.size() - 4);
+            Put32(ns.Prefix, (uint32_t)ns.PersonMode);
+        }
         if (s.PersonMode > 0) for (size_t i = 0; i < n->PersonData.size() && i < ns.PersonData.size(); i++) ns.PersonData[i] = n->PersonData[i];
         ns.GUID = n->GUID;
         // relationships: values of saved keys updated in place, new keys appended in their recorded creation order, dropped keys removed
@@ -399,7 +404,15 @@ int UpdateFAMI(IffRawFile& file, TS1NeighborhoodProvider* prov, const std::vecto
             Put32(o, (uint32_t)fami->NetWorth); Put32(o, (uint32_t)fami->FamilyFriends); Put32(o, (uint32_t)fami->Unknown);
             Put32(o, (uint32_t)fami->FamilyGUIDs.size());
             for (auto g : fami->FamilyGUIDs) Put32(o, g);
-            if (after <= d.size()) o.insert(o.end(), d.begin() + (long)after, d.end());
+            if (after <= d.size()) {
+                const auto tailStart = o.size();
+                o.insert(o.end(), d.begin() + (long)after, d.end());
+                // Publishing an ODHV snapshot replaces the imported marker
+                // in the same neighbourhood write. The other words stay raw.
+                if (fami->ClassicVisitHouse() && prov->GameState.SavedVisits.count(int16_t(fami->ChunkID)) &&
+                    LE32(d.data() + 4) == 9 && d.size() - after == 16)
+                    std::fill_n(o.begin() + tailStart, 4, uint8_t(0));
+            }
             if (o == d) continue;
             d = o;
         } else {
@@ -501,7 +514,8 @@ void TS1NeighbourhoodWriter::LoadFamilySpells(TS1NeighborhoodProvider* prov, con
 }
 
 static bool WriteNeighbourhood(TS1NeighborhoodProvider* prov, const std::string& path,
-        const std::vector<int16_t>& deletedFamilies, bool requireInventory, std::string* error, std::vector<std::string>* log) {
+        const std::vector<int16_t>& deletedFamilies, bool requireInventory, std::string* error, std::vector<std::string>* log,
+        std::vector<uint8_t>* prepared = nullptr) {
     if (prov == nullptr || prov->MainResource == nullptr) { if (error) *error = "no neighbourhood"; return false; }
     // ADDED(sims) save progress (files/LoadProgress.h): the app's "Saving..." overlay follows the stages
     auto progress = [](size_t done) { FSO::Files::LoadProgress::Progress("save: neighbourhood", done, 7); };
@@ -529,6 +543,10 @@ static bool WriteNeighbourhood(TS1NeighborhoodProvider* prov, const std::string&
     changed += UpdateVisits(file, prov, deletedFamilies);
     changed += UpdateFamilySpells(file, prov, deletedFamilies, log); // FIX(sims)
     progress(5);
+    if (prepared) {
+        *prepared = file.Write();
+        return true;
+    }
     if (changed == 0) { if (log) log->push_back("neighbourhood unchanged"); return true; }
     return file.Save(path, error);
 }
@@ -540,7 +558,7 @@ bool TS1NeighbourhoodWriter::PrepareEviction(TS1NeighborhoodProvider* prov, int1
     if (!prov || !prov->HasPrivateNeighbourhood() || prov->PreparingPersonTemplate)
         return reject("The converter needs a private neighbourhood");
     const auto family = prov->GetFamilyForHouse(house);
-    if (!family || prov->GameState.SavedVisits.count(int16_t(family->ChunkID)))
+    if (!family || prov->FamilyAway(int16_t(family->ChunkID)))
         return reject("The family is missing or travelling");
     const int64_t value = int64_t(family->Budget) + family->NetWorth;
     if (family->NetWorth < 0 || value < INT32_MIN || value > INT32_MAX)
@@ -618,8 +636,21 @@ bool TS1NeighbourhoodWriter::Save(TS1NeighborhoodProvider* prov, const std::stri
         const std::vector<int16_t>& deletedFamilies, std::string* error, std::vector<std::string>* log) {
     if(prov&&prov->PreparingPersonTemplate){if(error)*error="Template preparation cannot save a neighbourhood";return false;}
     if (!WriteNeighbourhood(prov, path, deletedFamilies, false, error, log)) return false;
+    for (const auto& entry : prov->GameState.SavedVisits)
+        if (auto* family = prov->GetFamily(entry.first)) family->ClearClassicVisitHouse();
     FSO::Files::LoadProgress::Progress("save: neighbourhood", 7, 7);
     return true;
+}
+
+bool TS1NeighbourhoodWriter::PrepareSave(TS1NeighborhoodProvider* prov, const std::string& path,
+        const std::vector<int16_t>& deletedFamilies, std::vector<uint8_t>& bytes, std::string* error) {
+    bytes.clear();
+    if (!prov || prov->PreparingPersonTemplate ||
+        path != prov->UserPath + "/Neighborhood.iff" || !prov->HasPrivateNeighbourhood()) {
+        if (error) *error = "The prepared save destination is outside the writable neighbourhood";
+        return false;
+    }
+    return WriteNeighbourhood(prov, path, deletedFamilies, false, error, nullptr, &bytes);
 }
 
 bool TS1NeighbourhoodWriter::SavePurchase(TS1NeighborhoodProvider* prov, const std::string& path,

@@ -9,7 +9,7 @@ namespace odh_host {
 // illustration bank is empty (Social). Resource requests retain prior support.
 inline bool original_live_panel_help(std::string_view context,bool portrait,
         const std::array<std::uint32_t,2>& objects){
-    return context=="needs"||context=="personality"||portrait||objects[0]||objects[1];
+    return context=="needs"||context=="personality"||context=="career-skills"||context=="relationships"||portrait||objects[0]||objects[1];
 }
 struct OriginalNeedsHelpSelection {
     std::uint16_t table;
@@ -46,4 +46,17 @@ inline std::optional<OriginalPersonalityHelpSelection> original_personality_help
     const unsigned base=1+7*trait;
     return OriginalPersonalityHelpSelection{std::uint16_t(pet?170:131),base,base+1+bucket,base+4+bucket,bucket};
 }
+// Live STR132 pair selector. The five ordinary pairs are not in ascending
+// daily-score order. At the highest scores the source tests the two flags
+// in relationship words 1 and 3, in that order.
+inline unsigned original_relationship_help_title(std::int16_t daily,bool word1,bool word3) {
+    if (daily<=-59) return 1;
+    if (daily<=-19) return 7;
+    if (daily<=20) return 3;
+    if (daily<=60) return 9;
+    if (word1) return 13;
+    if (word3) return 11;
+    return 5;
+}
+
 }

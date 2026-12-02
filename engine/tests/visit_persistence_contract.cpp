@@ -24,6 +24,12 @@ struct Fixture {
         for(int i=1;i<=2;i++){
             auto* family=new Chunks::FAMI();family->ChunkID=(uint16_t)i;family->ChunkProcessed=true;family->HouseNumber=i*5;
             family->FamilyGUIDs={(uint32_t)(100+i)};family->RuntimeSubset=family->FamilyGUIDs;
+            if (i == 1) {
+                family->Version = 9;
+                family->Tail.resize(16);
+                family->Tail[0] = 21;
+                family->Tail[4] = 42;
+            }
             Provider.MainResource->AddChunk(family);Provider.FamilyForHouse[(int16_t)family->HouseNumber]=family;
             st::Writer writer;family->Write(nullptr,writer);file.Set("FAMI",(uint16_t)i,writer.ToArray());
             TS1SavedVisit visit;visit.Home=(int16_t)family->HouseNumber;visit.House=21;visit.Caller=100+i;visit.Generation=i;visit.Party=family->FamilyGUIDs;
@@ -37,12 +43,16 @@ struct Fixture {
 int main(){try{
     Fixture f;std::string error;
     Require(TS1NeighbourhoodWriter::Save(&f.Provider,f.Path(),{},&error),"visit writer failed");
+    Require(f.Provider.GetFamily(1)->ClassicVisitHouse() == 0, "published visit retained stale classic marker in memory");
     f.Provider.GameState.SavedVisits.clear();TS1NeighbourhoodWriter::LoadFamilySpells(&f.Provider,f.Path());
     Require(f.Provider.GameState.SavedVisits.size()==2,"one family's visit replaced the other");
     const auto& first=f.Provider.GameState.SavedVisits.at(1);const auto& second=f.Provider.GameState.SavedVisits.at(2);
     Require(first.Caller==101&&second.Caller==102&&first.House==21&&second.House==21,"visit identities did not survive");
     Require(first.SnapshotPath("profile",1)!=second.SnapshotPath("profile",2),"families share a writable destination snapshot");
     IffRawFile valid;Require(valid.Load(f.Path()),"cannot reload synthetic IFF");
+    const auto* migrated = valid.Find("FAMI", 1);
+    Require(migrated && migrated->Data.size() == 60 && migrated->Data[44] == 0 && migrated->Data[48] == 42,
+            "published visit failed to retire only the classic visit word");
     for(int mutation=0;mutation<5;mutation++){
         auto file=valid;auto* c=file.Find("ODHV",1);Require(c!=nullptr,"writer omitted visit chunk");
         if(mutation==0)c->Data[0]=2; // unsupported version

@@ -7,6 +7,7 @@
 #include "simantics/primitives/VMDialogPrivateStrings.h"
 #include "files/formats/iff/chunks/CTSS.h"
 #include "content/TS1PersonalText.h"
+#include "ts1_offworld_checkpoint_fixture.h"
 #include <filesystem>
 #include <chrono>
 #include <iostream>
@@ -54,11 +55,13 @@ static std::vector<uint8_t> captureVersion7(VM& vm,IffRawFile& house){
 int main(){try{
  VMEntity::UseWorld=false;
  auto content=FSO::Content::Content::Get();const auto oldPath=content->SimsCompleteDir;
- IffFile definitions;FSO::Content::GameObjectResource resource(&definitions,nullptr,nullptr,"text-fixture",true);OBJD definition;definition.GUID=0x12345678;definition.NumAttributes=0;
+ IffFile definitions;FSO::Content::GameObjectResource resource(&definitions,nullptr,nullptr,"text-fixture",true);OBJD definition;definition.GUID=0x12345678;definition.NumAttributes=0;definition.ObjectType=OBJDType::Normal;
  FSO::Content::GameObject object;object.OBJ=&definition;object.GUID=definition.GUID;object.Resource=&resource;
  Entities::VMMultitileGroup callerGroup,fatherGroup,motherGroup;callerGroup.Name="Creator";fatherGroup.Name="Father";motherGroup.Name="Mother";
  VMGameObject caller(&object,nullptr);VMAvatar father(&object),mother(&object);caller.MultitileGroup=&callerGroup;father.MultitileGroup=&fatherGroup;mother.MultitileGroup=&motherGroup;callerGroup.Objects.push_back(&caller);fatherGroup.Objects.push_back(&father);motherGroup.Objects.push_back(&mother);
- VMContext context(nullptr);VM vm(&context,nullptr);vm.TS1=true;vm.GlobalState.assign(38,0);vm.AddEntity(&caller);caller.Thread=std::make_unique<VMThread>(&context,&caller,0);auto& thread=*caller.Thread;
+ VMContext context(nullptr);VM vm(&context,nullptr);vm.TS1=true;vm.GlobalState.assign(38,0);
+ context.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&context));context.RebuildEnvironmentGeometry();
+ vm.AddEntity(&caller);caller.Thread=std::make_unique<VMThread>(&context,&caller,0);auto& thread=*caller.Thread;
  VMStackFrame frame;frame.Thread=&thread;frame.Caller=frame.Callee=&caller;frame.StackObject=&father;frame.CodeOwner=&object;
  for(bool temp1:{false,true})for(int response:{0,1,2}){
   thread.TempRegisters.fill(1234);auto wait=std::make_shared<VMDialogResult>();wait->Type=VMDialogType::YesNoCancel;wait->Responded=true;wait->ResponseCode=response;thread.BlockingState=wait;VMDialogOperand operand;operand.Type=VMDialogType::YesNoCancel;operand.Flags=temp1?VMDialogFlags::UseTemp1:static_cast<VMDialogFlags>(0);
@@ -82,26 +85,38 @@ int main(){try{
  }
  // A synthetic localized UIText table authenticates empty-channel fallback.
  const auto dir=std::filesystem::temp_directory_path()/("odh-text-input-contract-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));Require(std::filesystem::create_directory(dir),"fresh fixture directory");std::filesystem::create_directories(dir/"GameData");IffRawFile ui;CTSS labels;for(int i=0;i<5;++i){STRItem item;item.LanguageCode=14;item.Value=i==4?u8"Criança padrão":"button";labels.LanguageSets[13].Strings.push_back(item);}st::Writer labelsBytes(st::Endian::Little);labels.Write(nullptr,labelsBytes);ui.Set("STR#",142,labelsBytes.ToArray(),"ObjDialogs");std::string error;Require(ui.Save((dir/"GameData/UIText.iff").string(),&error),error.c_str());content->SimsCompleteDir=dir.string();answer(frame,"");Require(vm.TS1TextInput.empty(),"empty answer retained stale name");Require(committedInputName(frame,14,true)==u8"Criança padrão","empty input did not use localized original default");content->SimsCompleteDir=(dir/"absent").string();Require(committedInputName(frame,14,true)=="No childname","missing UIText original fallback changed");content->SimsCompleteDir=oldPath;
- // Full native v8 capture/restore, including empty and UTF8 channel values.
- IffRawFile saved;saved.Set("ObjM",1,{0,0,0,0},"synthetic signature only");
+ // Exercise the historic text-bearing layouts against a real classic companion.
+ IffRawFile saved;odh::test::WriteOffworldCheckpointGraph(context,definition,saved);
  for(const std::string input:{std::string(),std::string(u8"José 雪")}){
   auto liveThread=std::move(caller.Thread);
-  Rejects([&]{VMTS1InteractionCheckpoint::Capture(vm,saved,false);},"v8 capture silently omitted a persistent threadless instance");
+  Rejects([&]{VMTS1InteractionCheckpoint::Capture(vm,saved,false);},"current capture silently omitted a persistent threadless instance");
   caller.Thread=std::move(liveThread);
   vm.TS1TextInput=input;VMTS1InteractionCheckpoint::Capture(vm,saved,false,false,10);const auto odhi=saved.Find("ODHI",1);Require(odhi&&odhi->Data[0]==10,"native name state did not version10");
-  IffFile house;auto objm=new OBJM();objm->ChunkID=1;objm->ChunkProcessed=true;objm->Decoded=true;objm->SourceSignature=FSO::Files::Hash::CalculateHash(saved.Find("ObjM",1)->Data);objm->ObjectData[caller.ObjectID]=OBJM::MappedObject{};house.AddChunk(objm);auto chunk=new ODHI();chunk->ChunkID=1;chunk->ChunkProcessed=true;chunk->Data=odhi->Data;house.AddChunk(chunk);vm.TS1TextInput="changed after capture";VMTS1InteractionCheckpoint::Restore(vm,house);Require(vm.TS1TextInput==input,"native roundtrip lost last text including empty");
-  // Manual decoded fixture must contain the same persistent identity domain.
+  IffFile house;house.Read(saved.Write());
+  auto* types=house.Get<OBJT>(0);
+  auto* objm=house.Get<OBJM>(1);
+  Require(types && objm && objm->Prepare([&](uint16_t id) {
+   OBJMResource resource;
+   if(id==1){resource.OBJT=&types->Entries.front();resource.OBJD=&definition;}
+   return resource;
+  }),"decode classic text fixture");
+  Require(vm.EstablishTS1ObjectManagerOrderFromClassic(*objm),"establish historic classic object order");
+  auto* chunk=house.Get<ODHI>(1);
+  const auto classicCaller=objm->ObjectData.at(caller.ObjectID);
+  vm.TS1TextInput="changed after capture";VMTS1InteractionCheckpoint::Restore(vm,house);
+  Require(vm.TS1TextInput==input,"native roundtrip lost last text including empty");
+  // The classic companion and native records share the same identity domain.
   // Missing/additional IDs are rejected before any execution state publishes.
   const auto preservedThread=caller.Thread.get();const auto preservedTime=context.Clock->Ticks;
   objm->ObjectData[32767]=OBJM::MappedObject{};vm.TS1TextInput="unchanged on incomplete graph";
-  Rejects([&]{VMTS1InteractionCheckpoint::Restore(vm,house);},"v8 accepted a missing participant");
-  Require(caller.Thread.get()==preservedThread&&context.Clock->Ticks==preservedTime&&vm.TS1TextInput=="unchanged on incomplete graph","v8 incomplete graph partially published");
+  Rejects([&]{VMTS1InteractionCheckpoint::Restore(vm,house);},"v10 accepted a missing participant");
+  Require(caller.Thread.get()==preservedThread&&context.Clock->Ticks==preservedTime&&vm.TS1TextInput=="unchanged on incomplete graph","v10 incomplete graph partially published");
   objm->ObjectData.erase(caller.ObjectID);
-  Rejects([&]{VMTS1InteractionCheckpoint::Restore(vm,house);},"v8 accepted different IDs with equal counts");
-  Require(caller.Thread.get()==preservedThread&&vm.TS1TextInput=="unchanged on incomplete graph","v8 changed identity domain partially published");
-  objm->ObjectData.erase(32767);objm->ObjectData[caller.ObjectID]=OBJM::MappedObject{};
+  Rejects([&]{VMTS1InteractionCheckpoint::Restore(vm,house);},"v10 accepted different IDs with equal counts");
+  Require(caller.Thread.get()==preservedThread&&vm.TS1TextInput=="unchanged on incomplete graph","v10 changed identity domain partially published");
+  objm->ObjectData.erase(32767);objm->ObjectData[caller.ObjectID]=classicCaller;
   const auto good=chunk->Data;chunk->Data.push_back(0);vm.TS1TextInput="unchanged on rejection";const auto time=context.Clock->Ticks;Rejects([&]{VMTS1InteractionCheckpoint::Restore(vm,house);},"trailing state accepted");Require(vm.TS1TextInput=="unchanged on rejection"&&context.Clock->Ticks==time,"rejected checkpoint partially published name/clock");chunk->Data=good;
-  // Locate the modern text channel for malformed v8 payload gates.
+  // Locate the modern text channel for malformed payload checks.
   st::Reader reader(good);reader.u32();reader.u32();Archive header(reader);bool departing;header.value(departing);bool schedulerBound;header.value(schedulerBound);VMClock clock;uint64_t seed;ClockState(header,clock,seed);bool a,b,c;header.value(a);header.value(b);header.value(c);std::vector<int16_t> globals;header.vector(globals,4096);const auto start=reader.Position();std::string oldText;header.string(oldText,VM::TS1TextInputMaxBytes);const auto end=reader.Position();
   // Validate the new bounded channel before publishing any object/clock state.
   chunk->Data=good;for(int j=0;j<4;++j)chunk->Data[size_t(start)+j]=uint8_t(4097u>>(j*8));vm.TS1TextInput="unchanged on oversized channel";Rejects([&]{VMTS1InteractionCheckpoint::Restore(vm,house);},"oversized channel accepted");Require(vm.TS1TextInput=="unchanged on oversized channel"&&context.Clock->Ticks==time,"oversized channel partially published");
@@ -119,7 +134,7 @@ int main(){try{
   bool legacyA,legacyB,legacyC;legacyHeader.value(legacyA);legacyHeader.value(legacyB);legacyHeader.value(legacyC);std::vector<int16_t> legacyGlobals;legacyHeader.vector(legacyGlobals,4096);
   const auto legacyStart=legacyReader.Position();std::string legacyText;legacyHeader.string(legacyText,VM::TS1TextInputMaxBytes);const auto legacyEnd=legacyReader.Position();
   chunk->Data=legacy7;chunk->Data.erase(chunk->Data.begin()+legacyStart,chunk->Data.begin()+legacyEnd);chunk->Data[0]=6;
-  objm->ObjectData.clear();vm.TS1TextInput="not present in v6";VMTS1InteractionCheckpoint::Restore(vm,house);Require(vm.TS1TextInput.empty(),"v6 fabricated prior submitted name");
+  vm.TS1TextInput="not present in v6";VMTS1InteractionCheckpoint::Restore(vm,house);Require(vm.TS1TextInput.empty(),"v6 fabricated prior submitted name");
  }
- STR::DefaultLangCode=previousLanguage;std::filesystem::remove_all(dir);std::cout<<"PASS response branches; TS1 Type3->shared UTF8 name->shared creation-name boundary/CTSS (no Make19 Execute dispatch), existing identities intact; direct/TSO rename; localized empty fallback; invalid-response atomicity; nativev8 roundtrip/realv7 graph and name/v6 compatibility/rejected-state atomicity\n";return 0;
+ STR::DefaultLangCode=previousLanguage;std::filesystem::remove_all(dir);std::cout<<"PASS response branches; TS1 Type3->shared UTF8 name->shared creation-name boundary/CTSS (no Make19 Execute dispatch), existing identities intact; direct/TSO rename; localized empty fallback; invalid-response atomicity; nativev10 roundtrip/realv7 graph and name/v6 compatibility/rejected-state atomicity\n";return 0;
 }catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

@@ -8,6 +8,7 @@
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMPrimitiveRegistration.h"
+#include "simantics/utils/VMTS1HierarchyPersistence.h"
 #include "files/formats/iff/chunks/BHAV.h"
 #include <functional>
 #include <algorithm>
@@ -53,6 +54,21 @@ static void TilePromotion(){
  const auto detached=f.Snapshot();f.Context.TS1RemovePlacement(b);Need(f.Snapshot()==detached,"repeated removal changed an already detached source transaction");
  f.Context.TS1RemovePlacement(c);Need(f.Head()==a->ObjectID&&a->ObjectData[26]==0&&a->ObjectData[14]==-1,"head removal lost promoted tile root");
  f.Context.TS1RemovePlacement(a);Need(f.Head()==0,"last tile removal retained a stale head");
+}
+static void BoundaryTileRemoval(){
+ Fixture f;auto* neighbor=f.Make();auto* vehicle=f.Make();
+ const Pos road(24,8,1);
+ neighbor->Position(road);vehicle->Position(road);
+ f.Put(neighbor);f.Put(vehicle);
+ auto& head=f.Context.SpatialTileHeads[0][1];
+ Need(head==vehicle->ObjectID&&f.Context.TS1SourceSlot(vehicle,0)==neighbor,
+      "explicit boundary placement did not retain the road tile chain");
+ f.Machine.RemoveEntity(vehicle);
+ Need(head==neighbor->ObjectID&&neighbor->ObjectData[26]==0&&f.Context.TS1CaptureHierarchy().Records.size()==1,
+      "boundary removal lost the successor or retained the removed vehicle identity");
+ f.Machine.RemoveEntity(neighbor);
+ Need(head==0&&f.Context.TS1CaptureHierarchy().Records.empty(),
+      "last boundary removal left a tile head pointing at a deleted object");
 }
 static void InvalidRequestRemovesOnly(){
  Fixture f;auto* a=f.Make();auto* b=f.Make();auto* c=f.Make();f.Put(a);f.Put(b);f.Put(c);
@@ -194,4 +210,37 @@ static void SourceMetadataConsumers(){
  Need(source2&&!(source2->Flags&2)&&head&&(head->Flags&2)&&head->BoneName=="HEAD","resource rows were ignored when resolving the appended head slot");
  f.Machine.RemoveEntity(&person);
 }
-int main(){try{for(auto test:{TilePromotion,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+static void ClassicGridWithDeletedObject() {
+    using Persistence = FSO::SimAntics::Engine::Utils::VMTS1HierarchyPersistence;
+    Fixture f;
+    auto* object = f.Make();
+    f.Put(object);
+    auto* grid = new ARRY;
+    grid->ChunkID = 3;
+    grid->ChunkProcessed = true;
+    grid->Width = grid->Height = 8;
+    grid->Type = ARRYType::Objects;
+    grid->Data.assign(128, 0);
+    grid->Data[0] = 42;
+    grid->Data[18] = uint8_t(object->ObjectID);
+    f.Iff.AddChunk(grid);
+    OBJM objects;
+    objects.ChunkParent = &f.Iff;
+    objects.ObjectData[object->ObjectID];
+    const auto classic = Persistence::TileHeadSource::ClassicLot;
+    auto import = [&] { return Persistence::Stage(f.Machine, objects, true, classic); };
+
+    Reject([&] { Persistence::Stage(f.Machine, objects); }, "checkpoint admitted a missing tile head");
+    const auto state = import();
+    Need(state.TileHeads[0][0] == 0 && state.TileHeads[0][9] == object->ObjectID && grid->Data[0] == 42,
+         "classic import changed source bytes or lost a live tile head");
+    objects.IDToOBJTMap.emplace(42, 1);
+    Reject(import, "classic import discarded a tile head present in the identity map");
+    objects.IDToOBJTMap.erase(42);
+    objects.ObjectData[42];
+    Reject(import, "classic import discarded a tile head present in the object records");
+    objects.ObjectData.erase(42);
+    grid->Data[1] = 0x80;
+    Reject(import, "classic import admitted an invalid signed tile head");
+}
+int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -14,6 +14,7 @@
 #include "content/TS1NeighbourProvider.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/NBRS.h"
+#include "files/formats/iff/chunks/STR.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace FSO::SimAntics;
@@ -47,12 +48,23 @@ struct Fixture {
  FSO::Content::GameObject Object;Entities::VMMultitileGroup Group;
  NBRS Registry;std::unique_ptr<FSO::Content::TS1::TS1NeighborhoodProvider> Old;
  std::unique_ptr<ObservedAvatar> Actor;Neighbour* Neighbor=nullptr;
- Fixture(){
+ explicit Fixture(int bodyAge=-1,const char* bodyGender=""){
   C.Clock->Ticks=236596;
   V.TS1=true;V.GlobalState.resize(38,0);
   auto* content=FSO::Content::Content::Get();Old=std::move(content->Neighborhood);
   content->Neighborhood=std::make_unique<FSO::Content::TS1::TS1NeighborhoodProvider>(content,false);content->Neighborhood->Neighbors=&Registry;
   Def.GUID=0xf001b124;Def.ObjectType=OBJDType::Person;Def.NumAttributes=8;Object.OBJ=&Def;Object.GUID=Def.GUID;Object.Resource=&Resource;
+  if(bodyAge>=0){
+   Def.BodyStringID=200;
+   auto* body=new STR();body->ChunkID=200;body->ChunkProcessed=true;
+   for(int i=0;i<14;++i){
+    STRItem row;
+    if(i==12)row.Value=bodyGender;
+    if(i==13)row.Value=std::to_string(bodyAge);
+    body->AppendString(row);
+   }
+   Iff.AddChunk(body);
+  }
   auto n=std::make_unique<Neighbour>();Neighbor=n.get();n->NeighbourID=2;n->GUID=Def.GUID;n->PersonMode=10;n->PersonData.assign(88,100);Registry.NeighbourByID[2]=n.get();Registry.DefaultNeighbourByGUID[Def.GUID]=2;Registry.Entries.push_back(std::move(n));
   Actor=std::make_unique<ObservedAvatar>(&Object);Group.AddObject(Actor.get());Actor->MultitileGroup=&Group;V.AddEntity(Actor.get());
   for(int i=0;i<16;++i)Actor->SetMotiveDataFloat((Model::VMMotive)i,20.25f);
@@ -117,6 +129,35 @@ void OrderedBirth(){
  Fixture master;master.Def.MasterID=1;master.Actor->InitTS1FreshBirth(&master.C,true);Need(master.Actor->GetAttribute(0)==1&&master.Actor->FirstTicks==0,"MasterID excludes base Init/Tick but retains person override Init");
  Fixture noTick;noTick.Actor->InitTS1FreshBirth(&noTick.C,false);Need(noTick.Actor->GetAttribute(0)==2&&noTick.Actor->FirstTicks==0,"reset argument0 suppresses first Tick, not second Init");
 }
+void AuthoredAgeAfterReset(){
+ for(const int bodyAge : {8,27}){
+  Fixture f(bodyAge);f.Neighbor->PersonMode=0;f.Neighbor->PersonData.clear();
+  f.Actor->InitTS1FreshBirth(&f.C,false);
+  Need(f.Actor->GetPersonData(VMPersonDataVariable::PersonsAge)==bodyAge,
+       "an empty neighbor profile keeps the age authored in the body strings");
+ }
+ for(const int savedAge : {0,9,41}){
+  Fixture f(27);f.Neighbor->PersonMode=1;f.Neighbor->PersonData[58]=savedAge;
+  f.Actor->InitTS1FreshBirth(&f.C,false);
+  Need(f.Actor->GetPersonData(VMPersonDataVariable::PersonsAge)==savedAge,
+       "a stored profile overrides the authored age even when it is zero");
+ }
+}
+void AuthoredGenderAfterReset(){
+ const char* genders[]={"male","female","dogmale","dogfemale","catmale","catfemale"};
+ for(int gender=0;gender<6;++gender){
+  Fixture f(27,genders[gender]);f.Neighbor->PersonMode=0;f.Neighbor->PersonData.clear();
+  f.Actor->InitTS1FreshBirth(&f.C,false);
+  Need(f.Actor->GetPersonData(VMPersonDataVariable::Gender)==gender,
+       "body gender and species survive reset without a stored profile");
+ }
+ for(const int mode : {2,3}){
+  Fixture f(27,"female");f.Neighbor->PersonMode=mode;f.Neighbor->PersonData[65]=0;
+  f.Actor->InitTS1FreshBirth(&f.C,false);
+  Need(f.Actor->GetPersonData(VMPersonDataVariable::Gender)==(mode==2?1:0),
+       "profile overrides body gender only when it carries the field");
+ }
+}
 void InitializationMigrationOrder(){
  Fixture f;
  // Both source profiles expose old 0..10 interests, enabling virtual3c
@@ -164,4 +205,4 @@ void Migration(){
  for(uint32_t seed=0;seed<256;++seed){Birth::PersonCRTStream rng(seed);Birth::MigratePersonInterests(bank,rng);int counts[3]={};for(int i=46;i<56;++i){Need(bank[i]>=0&&bank[i]<=1000&&bank[i]%100==0,"natural-domain migration bounds");++counts[bank[i]<400?0:bank[i]<700?1:2];}Need(counts[0]==4&&counts[1]==3&&counts[2]==3,"source first quota distribution");}
 }
 }
-int main(){try{VM::UseWorld(false);FiltersAndPets();LegacyHeaderArguments();OrderedBirth();InitializationMigrationOrder();Migration();std::printf("PASS %d original person birth controls\n",checks);return 0;}catch(const std::exception&e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}
+int main(){try{VM::UseWorld(false);FiltersAndPets();LegacyHeaderArguments();OrderedBirth();AuthoredAgeAfterReset();AuthoredGenderAfterReset();InitializationMigrationOrder();Migration();std::printf("PASS %d original person birth controls\n",checks);return 0;}catch(const std::exception&e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

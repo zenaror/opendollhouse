@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/engine/scopes/VMVariableScope.h"
@@ -47,17 +48,7 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
     Animation* animation = nullptr;
 
     const bool originalClock = context->VM()->TS1 && !avatar->TS1ExternalAnimationClock;
-    if (originalClock && !avatar->TS1AnimationController.OriginalLifecycle &&
-        avatar->Animations.empty() && !avatar->CarryAnimationState &&
-        !avatar->TS1BackgroundAnimationState &&
-        avatar->TS1AnimationController.Events.empty()) {
-        // Old saves have no consumed-event/admission history. Retain their
-        // adapter until every channel is absent, including default background.
-        // Retaining an advanced legacy background would replay its properties
-        // with fresh per-binding cursors. Never infer consumed history
-        // from a running clip pointer or its produced-event counter.
-        avatar->TS1AnimationController = VMTS1AnimationControllerState{};
-    }
+    if (originalClock) avatar->AdoptTS1AnimationControllerWhenIdle();
     if (originalClock && avatar->TS1AnimationController.OriginalLifecycle)
         return ExecuteOriginal(context,args);
     // Legacy save/external-controller compatibility path.
@@ -159,14 +150,25 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
         {
             auto cAnim = avatar->CurrentAnimationState();
 
-            //SPECIAL CASE: if we are ending the animation, and the number of events run < expected events
-            //forcefully run those events, with id as their event number. (required for bath drain)
-            if (cAnim->EndReached)
+            // Older classic saves can still use the per-clip event queue.
+            // Honor the same authored interrupt flag as the model-owned path.
+            const bool interrupted = originalClock && (operand->Flags & 8) &&
+                context->Thread->TS1ShouldNotifyIdle();
+            if (originalClock && (cAnim->EndReached || interrupted) && cAnim->EventQueue.empty())
+            {
+                // Both completion paths deliver real events first. Handle one
+                // missing event per poll because the script can change state.
+                const int expected = operand->ExpectedEventCount < 128 ? operand->ExpectedEventCount :
+                    int(operand->ExpectedEventCount) - 256;
+                if (cAnim->EventsRun < expected) {
+                    const int event = cAnim->EventsRun++;
+                    cAnim->EventQueue.push_back(operand->PlayBackwards() ? expected - event - 1 : event);
+                }
+            }
+            else if (!originalClock && cAnim->EndReached)
             {
                 while (cAnim->EventsRun < operand->ExpectedEventCount)
-                {
                     cAnim->EventQueue.push_back(cAnim->EventsRun++);
-                }
             }
 
             if (cAnim->EventQueue.size() > 0) //favor events over end. do not want to miss any.
@@ -179,7 +181,7 @@ VMPrimitiveExitCode VMAnimateSim::Execute(VMStackFrame* context, VMPrimitiveOper
                     VMMemory::SetVariable(context, VMVariableScope::Parameters, 0, code);
                 return VMPrimitiveExitCode::GOTO_FALSE;
             }
-            else if (cAnim->EndReached)
+            else if (cAnim->EndReached || interrupted)
             {
                 avatar->Animations.clear();
                 return VMPrimitiveExitCode::GOTO_TRUE;

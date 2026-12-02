@@ -67,10 +67,15 @@ void UIObjectHolder::SetSelected(Entities::VMMultitileGroup* Group, int price, u
 }
 
 void UIObjectHolder::MoveSelected(st::Vector2 pos, int8_t level) {
-    auto vm = Session->VM();
-    auto World = Session->World();
     Holding->TilePos = pos;
     Holding->Level = level;
+    PlaceSelectedPreview(LotTilePos::FromBigTile(int16_t(std::floor(pos.X)), int16_t(std::floor(pos.Y)),
+        Session->World()->State.Level()), true);
+}
+
+void UIObjectHolder::PlaceSelectedPreview(const LotTilePos& target, bool tryOtherFacings) {
+    auto vm = Session->VM();
+    const auto pos = Holding->TilePos;
 
     //first, eject the object from any slots
     for (auto obj : Holding->Group->Objects) {
@@ -81,11 +86,11 @@ void UIObjectHolder::MoveSelected(st::Vector2 pos, int8_t level) {
     auto dir = Holding->Dir;
     VMPlacementError status = VMPlacementError::Success;
     for (int i = 0; i < 4; i++) {
-        auto res = Holding->Group->ChangePosition(LotTilePos::FromBigTile((int16_t)std::floor(pos.X), (int16_t)std::floor(pos.Y), World->State.Level()), dir, vm->Context);
+        auto res = Holding->Group->ChangePosition(target, dir, vm->Context);
         status = res.Status;
         if (getenv("ST_DEBUG_PLACE")) printf("[holder] place at (%.1f,%.1f) -> %d obstacle %s\n", pos.X, pos.Y, (int)status, res.Object ? res.Object->ToString().c_str() : "-");
-        if (getenv("ST_DEBUG_PLACE") && res.Object && res.Object->Footprint) { auto f = res.Object->Footprint.get(); auto p2 = res.Object->Position(); printf("   obstacle fp %d,%d-%d,%d pos %d,%d L%d\n", f->x1, f->y1, f->x2, f->y2, p2.x, p2.y, (int)p2.Level); auto g = Holding->Group->Objects[0]->GetObstacle(LotTilePos::FromBigTile((int16_t)std::floor(pos.X), (int16_t)std::floor(pos.Y), World->State.Level()), dir); if (g) printf("   mine %d,%d-%d,%d\n", g->x1, g->y1, g->x2, g->y2); }
-        if (status != VMPlacementError::MustBeAgainstWall) break;
+        if (getenv("ST_DEBUG_PLACE") && res.Object && res.Object->Footprint) { auto f = res.Object->Footprint.get(); auto p2 = res.Object->Position(); printf("   obstacle fp %d,%d-%d,%d pos %d,%d L%d\n", f->x1, f->y1, f->x2, f->y2, p2.x, p2.y, (int)p2.Level); auto g = Holding->Group->Objects[0]->GetObstacle(target, dir); if (g) printf("   mine %d,%d-%d,%d\n", g->x1, g->y1, g->x2, g->y2); }
+        if (status != VMPlacementError::MustBeAgainstWall || !tryOtherFacings) break;
         dir = (Direction)(((((int)dir) << 6) & 255) | (((int)dir) >> 2));
     }
     if (Holding->Dir != dir) Holding->Dir = dir;
@@ -100,15 +105,14 @@ void UIObjectHolder::MoveSelected(st::Vector2 pos, int8_t level) {
     if (status != VMPlacementError::Success) {
         Holding->Group->ChangePosition(LotTilePos::OUT_OF_WORLD, Holding->Dir, vm->Context);
         Holding->Group->SetVisualPosition(st::Vector3(std::floor(pos.X), std::floor(pos.Y),
-            (((Holding->Group->Objects[0]->GetValue(VMStackObjectVariable::AllowedHeightFlags) & 1) == 1) ? 0 : 4.0f / 5.0f) + (World->State.Level() - 1) * 2.95f),
+            (((Holding->Group->Objects[0]->GetValue(VMStackObjectVariable::AllowedHeightFlags) & 1) == 1) ? 0 : 4.0f / 5.0f) + (target.Level - 1) * 2.95f),
             //^ if we can't be placed on the floor, default to table height.
             Holding->Dir, vm->Context);
     }
 
     for (size_t i = 0; i < Holding->Group->Objects.size() && i < Holding->CursorTiles.size(); i++) {
-        auto target = Holding->Group->Objects[i];
-        auto tpos = target->VisualPosition();
-        tpos.Z = (World->State.Level() - 1) * 2.95f;
+        auto tpos = Holding->Group->Objects[i]->VisualPosition();
+        tpos.Z = (target.Level - 1) * 2.95f;
         if (Holding->CursorTiles[i]->MultitileGroup != nullptr)
             Holding->CursorTiles[i]->MultitileGroup->SetVisualPosition(tpos, Holding->Dir, vm->Context);
     }
@@ -158,6 +162,7 @@ void UIObjectHolder::Rotate(int dir) {
 
 void UIObjectHolder::CancelPointerGesture() {
     MouseIsDown=MouseWasDown=MouseClicked=false;
+    LastPlacedDragDirection.reset();
     if(Holding)Holding->Clicked=false;
 }
 
@@ -223,6 +228,47 @@ void UIObjectHolder::SellBack() {
     if (OnDelete) OnDelete(sel);
 }
 
+bool UIObjectHolder::IsRotationDrag(int dx, int dy) {
+    constexpr double threshold = 24;
+    return double(dx) * dx + double(dy) * dy > threshold * threshold;
+}
+
+Direction UIObjectHolder::RotationDragFacing(int dx, int dy) const {
+    const int quadrant = dx > 0 ? (dy > 0 ? 1 : 0) : (dy > 0 ? 2 : 3);
+    const int rotation = int(Session->World()->State.Rotation());
+    return Direction(1 << (((quadrant + 4 - rotation) % 4) * 2));
+}
+
+void UIObjectHolder::RotatePlacedDuringDrag(int dx, int dy) {
+    ShowTooltip = false;
+    if (!Holding || !_Hierarchy) return;
+    Holding->Clicked = true;
+    if (!IsRotationDrag(dx, dy)) return;
+    const auto direction = RotationDragFacing(dx, dy);
+    if (LastPlacedDragDirection == direction) return;
+    LastPlacedDragDirection = direction;
+
+    auto vm = Session->VM();
+    if (!_Hierarchy->SourcesCurrent(vm)) { ClearSelected(); return; }
+    auto* base = _Hierarchy->Root()->BaseObject();
+    const auto previous = base->Direction();
+    if (direction == previous) return;
+    const auto anchor = base->Position();
+    Holding->Dir = direction;
+    PlaceSelectedPreview(anchor, false);
+    LastError = Holding->CanPlace;
+    if (LastError == VMPlacementError::Success && MoveObject(Holding->MoveTarget, anchor.x, anchor.y, anchor.Level, direction)) {
+        PlayUISound(UISounds::ObjectRotate);
+        if (!_Hierarchy->RebaseCommitted(vm)) ClearSelected();
+        return;
+    }
+    // Leave the source and visible preview at the last legal orientation.
+    Holding->Dir = previous;
+    PlaceSelectedPreview(anchor, false);
+    ShowTooltip = true;
+    PlayUISound(UISounds::Error);
+}
+
 void UIObjectHolder::Update(int mouseX, int mouseY, bool mouseIsDown) {
     auto World = Session->World();
     MouseIsDown = mouseIsDown;
@@ -234,11 +280,8 @@ void UIObjectHolder::Update(int mouseX, int mouseY, bool mouseIsDown) {
             int xDiff = mouseX - MouseDownX;
             int yDiff = mouseY - MouseDownY;
             // ADDED(sims): 24 px instead of 64 (400x240 screen)
-            if (std::sqrt((double)(xDiff * xDiff + yDiff * yDiff)) > 24) {
-                int dir;
-                if (xDiff > 0) dir = (yDiff > 0) ? 1 : 0;
-                else dir = (yDiff > 0) ? 2 : 3;
-                auto newDir = (Direction)(1 << (((dir + 4 - (int)World->State.Rotation()) % 4) * 2));
+            if (IsRotationDrag(xDiff, yDiff)) {
+                const auto newDir = RotationDragFacing(xDiff, yDiff);
                 if (newDir != Holding->Dir || MouseClicked) {
                     updatePos = true;
                     PlayUISound(UISounds::ObjectRotate); // FIX(sims) SND
@@ -388,6 +431,8 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     Session->SetBudget(Session->Budget() - price);
     Session->ObjectsSpent += salePrice; // TS1(sims): SIMI ObjectsValue
     BoughtThisSession.insert(group->BaseObject()->ObjectID);
+    Session->ClearBuildHistory();
+    Session->MarkEditorEdited();
     if (OnFunds && Session->HasFamilyBudget()) OnFunds(-price, group->BaseObject());
     return true;
 }
@@ -401,6 +446,8 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
         auto r = av->SetPosition(LotTilePos(x, y, level), dir, vm->Context);
         if (r.Status != VMPlacementError::Success) return false;
         av->Reset(vm->Context);
+        Session->ClearBuildHistory();
+        Session->MarkEditorEdited();
         return true;
     }
     UIObjectHierarchy current;
@@ -411,12 +458,21 @@ bool UIObjectHolder::MoveObject(int16_t ObjectID, int16_t x, int16_t y, int8_t l
         if (!current.Capture(obj->MultitileGroup, vm)) { LastError = VMPlacementError::CantBePickedup; return false; }
         hierarchy = &current;
     }
+    auto* base = obj->MultitileGroup->BaseObject();
+    const auto oldPosition = base->Position();
+    const auto oldDirection = base->Direction();
+    const auto* oldContainer = base->Container;
+    const auto oldSlot = base->ContainerSlot;
     auto result = obj->MultitileGroup->ChangePositionForUser(LotTilePos(x, y, level), dir, vm->Context,
         [&] { hierarchy->PrepareCommitted(dir, vm->Context); });
     LastError = result.Status;
     if (result.Status == VMPlacementError::Success) {
         hierarchy->FinishCommitted(vm->Context);
+        if (base->Position() != oldPosition || base->Direction() != oldDirection ||
+            base->Container != oldContainer || base->ContainerSlot != oldSlot)
+            Session->MarkEditorEdited();
         obj->MultitileGroup->ExecuteEntryPoint(11, vm->Context); //User Placement
+        Session->ClearBuildHistory();
         return true;
     }
     return false;
@@ -435,6 +491,8 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
             if (Session->Selected >= 0) Session->Select(Session->Selected);
         }
         av->Delete(true, vm->Context);
+        Session->ClearBuildHistory();
+        Session->MarkEditorEdited();
         return true;
     }
     int refund = SaleValue(obj);
@@ -445,6 +503,8 @@ bool UIObjectHolder::DeleteObject(int16_t ObjectID, bool CleanupAll) {
     // TS1(sims): GlobalLink.PerformTransaction(Maxis -> caller, group.Price) = back into the family budget
     Session->SetBudget(Session->Budget() + refund);
     Session->ObjectsSpent -= refund; // TS1(sims): SIMI ObjectsValue
+    Session->ClearBuildHistory();
+    Session->MarkEditorEdited();
     if (OnFunds && Session->HasFamilyBudget()) OnFunds(refund, nullptr);
     (void)pos;
     return true;

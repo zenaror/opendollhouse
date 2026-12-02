@@ -120,7 +120,7 @@ int main(){try{
  simapp::LotSession session;session._Ctx=std::make_unique<VMContext>(nullptr);session._VM=std::make_unique<VM>(session._Ctx.get(),nullptr);session._VM->TS1=true;
  actor.Thread=std::make_unique<VMThread>(session._Ctx.get(),&actor,8);session.Family={&actor};session.Selected=0;
  auto existing=std::make_shared<VMQueuedAction>();existing->UID=41;existing->Priority=100;existing->Callee=&target;actor.Thread->Queue.push_back(existing);
- simapp::PieChoice choice;choice.ID=7;choice.Param0=19;choice.Name="fixture action";
+ simapp::PieChoice choice;choice.ID=7;choice.Param0=19;choice.Name="Buy.../Honey $20";
  auto rejected=[&](const char* why){const auto before=actor.Thread->Queue;require(!session.PushInteraction(&target,false,choice)&&actor.Thread->Queue==before&&existing->UID==41&&!existing->UserQueued,why);};
  rejected("no interaction table reports false and preserves queue/UID");
  TTAB table;target.TreeTable=&table;rejected("missing interaction reports false and preserves queue/UID");
@@ -131,6 +131,7 @@ int main(){try{
  require(session.PushInteraction(&target,false,choice),"available action reports true through actual enqueue");
  require(actor.Thread->Queue.size()==2&&actor.Thread->Queue[0]==existing&&!existing->UserQueued,"existing queued work retains identity and provenance");
  auto added=actor.Thread->Queue[1];require(added->UID==0&&added->UserQueued&&added->Callee==&target&&added->ActionRoutine&&added->ActionRoutine->ID==4096&&added->InteractionNumber==7&&added->Args==std::vector<int16_t>({19,0,0,0}),"new player action carries actual UID/callee/routine/arguments");
+ require(added->Name==choice.Name,"queue keeps the selected scripted name, submenu and price");
  require(!session.PushInteraction(nullptr,false,choice),"null target rejected");session.Selected=-1;require(!session.PushInteraction(&target,true,choice),"missing selected actor rejects goto before allocation");
  session.Family.clear();actor.Thread.reset();std::puts("player action contract complete; no game assets, simulation updates or saves");return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

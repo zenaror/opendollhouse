@@ -91,11 +91,14 @@ VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity
         entity->Thread->TempRegisters = temp.TempRegisters;
         entity->Thread->TempXL = temp.TempXL;
     }
-    // TS1(sims): FreeSO — add an action string containing any modified ads
-    if (actionStrings != nullptr && actionStrings->size() == 0) {
-        VMPieMenuInteraction item;
-        if (!temp.MotiveAdChanges.empty()) item.MotiveAdChanges = std::make_shared<std::unordered_map<int32_t, int16_t>>(temp.MotiveAdChanges);
-        actionStrings->push_back(item);
+    if (actionStrings != nullptr && (actionStrings->empty() || context->VM->TS1)) {
+        if (actionStrings->empty()) actionStrings->emplace_back();
+        // TS1 scores the completed check's ads independently of a script also
+        // supplying a localized action name. The chooser reads the first entry.
+        if (!temp.MotiveAdChanges.empty()) {
+            actionStrings->front().MotiveAdChanges =
+                std::make_shared<std::unordered_map<int32_t, int16_t>>(std::move(temp.MotiveAdChanges));
+        }
     }
     return (temp.DialogCooldown > 0) ? VMPrimitiveExitCode::RETURN_FALSE : temp.LastStackExitCode;
 }
@@ -488,6 +491,35 @@ int32_t VMThread::TS1NativeUseDepth(int32_t classicDepth) const {
     throw std::runtime_error("invalid classic object use depth");
 }
 
+void VMThread::UnwindLegacyTS1MoveAside(VMEntity* destination) {
+    constexpr uint32_t destinationGuid = 0x000007c4;
+    constexpr uint16_t moveAsideTree = 4107;
+    if (!destination->Object || destination->Object->GUID != destinationGuid) return;
+    for (size_t i = 1; i < Stack.size(); ++i) {
+        const auto& frame = Stack[i];
+        const auto& parent = Stack[i - 1];
+        if (!frame || frame->Callee != destination || frame->Caller != Entity || !frame->CodeOwner ||
+            frame->CodeOwner->GUID != destinationGuid || !frame->Routine ||
+            frame->Routine->ID != moveAsideTree || frame->SpecialResult != VMSpecialResult::Normal ||
+            !parent || !parent->IsRoutingFrame() || parent->Caller != Entity ||
+            static_cast<const VMRoutingFrame*>(parent.get())->State != VMRoutingFrameState::SHOOED)
+            continue;
+        // Older saves can contain a borrowed Destination tree above a route,
+        // with no action boundary or registered use for the Destination.
+        // The suspended route can retry from the blocked Sim's current tile.
+        if (std::any_of(Stack.begin() + i, Stack.end(), [](const auto& child) {
+            return !child || child->SpecialResult == VMSpecialResult::Interaction;
+        })) return;
+        while (Stack.size() > i) {
+            DetachTS1FrameMotion(Stack.back().get());
+            Stack.pop_back();
+            while (!TS1ObjectUses.empty() && TS1ObjectUses.back().StackDepth > int32_t(Stack.size()))
+                RetireTS1ObjectUse();
+        }
+        return;
+    }
+}
+
 void VMThread::TS1ObjectUseTargetRemoved(VMEntity* target) {
     if (!target || !Context || !Context->VM->TS1 || IsCheck) return;
     auto clearLast=[&] {
@@ -502,7 +534,11 @@ void VMThread::TS1ObjectUseTargetRemoved(VMEntity* target) {
     if (kept!=Queue.end()) { Queue.erase(kept,Queue.end());QueueDirty=true; }
     bool matched=TS1FlaggedUseTarget==target;
     for (const auto& use : TS1ObjectUses) if (use.Target==target) matched=true;
-    if (!matched) { clearLast();return; }
+    if (!matched) {
+        UnwindLegacyTS1MoveAside(target);
+        clearLast();
+        return;
+    }
     // The matched native path removes the active interaction and pending
     // actions that reference the deleted target (as callee or icon), then
     // restarts Main at priority zero. Generic Reset() also runs authored Reset3
@@ -736,12 +772,25 @@ void VMThread::NextInstruction() {
         // TS1(sims): a route (Go To Relative Position / Routing Slot) never finishes in the tick it starts, even
         // when the Sim is already there or no route exists. NPC loops such as the Vacation desk clerks' 'Main' (go to
         // the desk, Wait For Notify 0 ticks, again) relied on it and spun until the loop guard reset them.
-        if (rf->HeldResult >= 0) { auto r = (VMPrimitiveExitCode)rf->HeldResult; rf->HeldResult = -1; HandleResult(rf, nullptr, r); return; }
-        auto r = rf->Tick();
-        if (Context->VM->TS1 && (r == VMPrimitiveExitCode::RETURN_TRUE || r == VMPrimitiveExitCode::RETURN_FALSE)
-            && rf->PushTick == Context->Clock->Ticks && !IsCheck) {
-            rf->HeldResult = (int8_t)r;
-            r = VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+        VMPrimitiveExitCode r;
+        if (rf->HeldResult >= 0) {
+            r = static_cast<VMPrimitiveExitCode>(rf->HeldResult);
+            rf->HeldResult = -1;
+        } else {
+            r = rf->Tick();
+            if (Context->VM->TS1 && !IsCheck && rf->PushTick == Context->Clock->Ticks
+                && (r == VMPrimitiveExitCode::RETURN_TRUE || r == VMPrimitiveExitCode::RETURN_FALSE)) {
+                rf->HeldResult = static_cast<int8_t>(r);
+                r = VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+            }
+        }
+        if (Context->VM->TS1 && !IsCheck
+            && (r == VMPrimitiveExitCode::RETURN_TRUE || r == VMPrimitiveExitCode::RETURN_FALSE)
+            && rf->IsOutermostRoute() && TS1RouteDefaultsCount == 0) {
+            // DVD 0045b9ec: signal completion when the last route record retires.
+            auto avatar = dynamic_cast<VMAvatar*>(rf->Caller);
+            if (avatar && avatar->GetPersonData(VMPersonDataVariable::MultipleRoutes) == 0)
+                avatar->SetPersonData(VMPersonDataVariable::RoutingComplete, 1);
         }
         HandleResult(rf, nullptr, r);
     }
@@ -1023,6 +1072,19 @@ bool VMThread::Push(std::shared_ptr<VMStackFrame> frame) {
     return true;
 }
 
+void VMThread::EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPriority) {
+    // DVD45c09a builds row 3 for the blocker with the requester's current
+    // priority. Ordinary queue activation runs the authored check and owns
+    // the Destination for the lifetime of the interaction.
+    auto action = destination->GetAction(3, Entity, Context);
+    if (action) {
+        action->Priority = requesterPriority;
+        if (EnqueueAction(action)) return;
+    }
+    if (!Context->VM->QueueTS1Removal(destination))
+        destination->Delete(true, Context);
+}
+
 /// Add an item to the action queue
 // TS1(sims): FreeSO VMThread.EnqueueAction (TS1: no leapfrog, queue skip of lower priority items).
 bool VMThread::EnqueueAction(std::shared_ptr<VMQueuedAction> invocation) {
@@ -1221,7 +1283,13 @@ bool VMThread::ExecuteAction(std::shared_ptr<VMQueuedAction> action) {
     if (avatar != nullptr) avatar->SetPersonData(VMPersonDataVariable::Priority, action->Priority);
     auto frame = action->ToStackFrame(Entity);
     frame->SpecialResult = VMSpecialResult::Interaction;
-    return Push(frame);
+    if (!Push(frame)) return false;
+    if (avatar && Context->VM->TS1 && !IsCheck && action->Callee) {
+        // DVD 0045e888: installing the active interaction resets both signals.
+        avatar->SetPersonData(VMPersonDataVariable::MultipleRoutes, 0);
+        avatar->SetPersonData(VMPersonDataVariable::RoutingComplete, 0);
+    }
+    return true;
 }
 
 // TS1(sims): FreeSO VMThread.CheckTS1Action.
@@ -1241,45 +1309,36 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std:
             if (avatar->IsDog() && (action->Flags & TTABFlags::TS1AllowDogs) == 0) return nullptr;
         } else if (avatar->IsPet()) return nullptr; //not allowed
 
-        auto isVisitor = avatar->GetPersonData(VMPersonDataVariable::PersonType) == 1 && avatar->GetPersonData(VMPersonDataVariable::GreetStatus) < 2;
-        //avatar.ObjectID != Context.VM.GetGlobalValue(3);
-        // FIX(sims): the player's own Sims are never visitors for the TTAB permission: on a Downtown/Vacation/community
-        // lot the arriving traveller is spawned as person type 1, greet 1, so every interaction without the visitor
-        // flag (Greet, the waiter, ...) was refused and the socials' 'get social eligibility' (selected Sim + target not
-        // greeted) failed: no Talk/Greet/Flirt at all on any community lot. Members of the active family who are on
-        // the lot (FAMI.RuntimeSubset: the travellers) count as residents.
-        if (isVisitor && Context->VM->TS1) {
-            auto fam = Utils::VMTS1Neighbourhood::CurrentFamily(Context->VM);
-            if (fam != nullptr && avatar->GetPersonData((VMPersonDataVariable)Utils::VMTS1Neighbourhood::PD_FAMILY_NUMBER) == (int16_t)fam->ChunkID
-                && std::find(fam->RuntimeSubset.begin(), fam->RuntimeSubset.end(), avatar->Object->OBJ->GUID) != fam->RuntimeSubset.end())
-                isVisitor = false;
-        }
-        auto debugTrees = false;
+        if ((action->Flags & TTABFlags::Debug) != 0) return nullptr;
 
         const auto age = avatar->GetPersonData(VMPersonDataVariable::PersonsAge);
         const bool child = age > 0 && age < 18;
-        TTABFlags ts1State = (TTABFlags)(
-              (int32_t)((isVisitor) ? TTABFlags::AllowVisitors : (TTABFlags)0)
-            | (int32_t)(child ? TTABFlags::TS1NoChild : (TTABFlags)0)
-            | (int32_t)((!child && !avatar->IsPet()) ? TTABFlags::TS1NoAdult : (TTABFlags)0));
+        if (child && (action->Flags & TTABFlags::TS1NoChild) != 0) return nullptr;
+        if (!child && !avatar->IsPet() && (action->Flags & TTABFlags::TS1NoAdult) != 0)
+            return nullptr;
 
-        //DEBUG: enable debug interction for all CSRs.
-        if ((action->Flags & TTABFlags::Debug) > 0) {
-            if (!isVisitor && debugTrees)
-                return result; //do not bother running check
-            else
-                return nullptr; //disable debug for everyone else.
+        // DVD 458485: the same admission rule applies to menu and autonomy checks.
+        if (avatar->GetPersonData(VMPersonDataVariable::PersonType) != 0 &&
+            (action->Flags & TTABFlags::AllowVisitors) == 0) {
+            const auto lot = Context->VM->GetGlobalValue(Utils::VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE);
+            const auto content = FSO::Content::Content::Get();
+            auto* neighbourhood = content ? content->Neighborhood.get() : nullptr;
+            constexpr auto communityVisitor = static_cast<TTABFlags>(1 << 5);
+            const bool allowedOnPublicLot = neighbourhood && lot > 0 &&
+                (action->Flags & communityVisitor) != 0 && neighbourhood->GetZoning(lot) != 0;
+            if (!allowedOnPublicLot) {
+                const auto category = action->Callee->GetValue(VMStackObjectVariable::Category);
+                if (!neighbourhood || (category != 4 && category != 7)) return nullptr;
+                const auto nid = avatar->GetPersonData(VMPersonDataVariable::NeighborId);
+                const auto* inventory = neighbourhood->GetInventoryByNID(nid);
+                if (!inventory) return nullptr;
+                const auto key = std::find_if(inventory->begin(), inventory->end(), [](const InventoryItem& item) {
+                    return item.Type == 0 && item.GUID == 0x3AC022D6; // Hotel key.
+                });
+                // The original inventory lookup returns the first record's signed count.
+                if (key == inventory->end() || key->Count == 0 || key->Count > 0x7fff) return nullptr;
+            }
         }
-
-        //NEGATIVE EFFECTS:
-        auto pos = (TTABFlags)(ts1State & (TTABFlags::TS1NoChild | TTABFlags::TS1NoAdult));
-        auto ts1Compare = action->Flags;
-        if ((pos & ts1Compare) > 0) return nullptr;
-
-        auto negMask = (TTABFlags::AllowVisitors);
-
-        auto negatedFlags = (TTABFlags)((~(int32_t)ts1Compare) & (int32_t)negMask);
-        if ((negatedFlags & ts1State) > 0) return nullptr; //we are disallowed
     }
     if (action->CheckRoutine != nullptr) {
         auto frame = std::make_shared<VMStackFrame>();

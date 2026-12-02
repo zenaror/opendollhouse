@@ -76,12 +76,30 @@ public:
     void ShowChoice(const std::string& title,const std::string& message,
         const std::vector<std::string>& choices,const std::vector<std::string>& buttons,
         std::function<void(int,int)> onResult);
+    // Editable fields and result values use UTF-8.
+    void ShowLotDetails(const std::string& title, const std::string& description,
+        const std::string& message, const std::vector<std::string>& buttons,
+        std::function<void(int,const std::string&,const std::string&)> onResult);
+    bool WantsTextInput() const { return Open && _LotDetails && _LotDetails->Focus >= 0; }
     /// Feeds input; returns true when the dialog consumed it.
     bool Update(const AppInput& in);
     /// Returns whether this dialog reached its drawing path in this call.
     bool Draw(Canvas& c);
     bool ButtonPos(int index, int& x, int& y) const;
 private:
+    struct LotDetails {
+        std::array<std::string,2> Values;
+        std::array<Rect,2> Fields;
+        int Focus = -1;
+        std::size_t Cursor = 0;
+        std::size_t FirstTitleByte = 0;
+        int FirstDescriptionLine = 0;
+        int MaxDescriptionLine = 0;
+        bool RevealCursor = false;
+    };
+    bool UpdateLotDetails(const AppInput& in);
+    void DrawLotDetails(Canvas& c);
+    std::optional<LotDetails> _LotDetails;
     std::optional<std::array<int,2>> _Pointer;
     int _FirstLine = 0, _MaxFirstLine = 0;
     bool _Desktop = false;

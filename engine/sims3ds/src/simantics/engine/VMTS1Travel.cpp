@@ -54,6 +54,12 @@ using Model::VMMotive;
 static const VMMotive SimDataMotives[7] = { VMMotive::Bladder, VMMotive::Comfort, VMMotive::Energy, VMMotive::Fun,
                                             VMMotive::Hunger, VMMotive::Hygiene, VMMotive::Social };
 
+static constexpr bool IsStudioTownLot(int house) { return house >= 81 && house <= 89; }
+
+static constexpr bool UsesTransferredVisitTime(int house) {
+    return VMTS1Travel::IsDowntownLot(house) || IsStudioTownLot(house) || VMTS1Travel::IsMagicTownVisitLot(house);
+}
+
 std::vector<InventoryItem>& VMTS1Travel::InitInventory(int16_t neighbour)
 {
     return VMTS1Neighbourhood::Provider()->InitInventoryForNID(neighbour);
@@ -345,8 +351,22 @@ bool VMTS1Travel::RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMSt
         for (int m = 0; m < 7; m++) SaveSimData(nid, (uint32_t)m, person->GetMotiveData(SimDataMotives[m]));
         if (crossData.LotTransitInfo > 1 && family != nullptr) SaveSimData(nid, SLOT_FAMILY_SIZE, (int16_t)family->FamilyGUIDs.size());
         if (pi++ == 0) {
-            SaveSimData(nid, SLOT_HOURS, (int16_t)vm->Context->Clock->Hours);
-            SaveSimData(nid, SLOT_MINUTES, (int16_t)vm->Context->Clock->Minutes);
+            const auto& clock = *vm->Context->Clock;
+            int hour = clock.Hours;
+            int minute = clock.Minutes;
+            if (origin && UsesTransferredVisitTime(destination)) {
+                // DVD 45a8f1: Call 17 adds the authored offsets without changing the date.
+                const auto& temp = origin->Thread->TempRegisters;
+                minute += temp[2];
+                if (minute >= 60) {
+                    ++hour;
+                    minute %= 60;
+                }
+                hour += temp[1];
+                if (hour >= 24) hour %= 24;
+            }
+            SaveSimData(nid, SLOT_HOURS, int16_t(hour));
+            SaveSimData(nid, SLOT_MINUTES, int16_t(minute));
         }
         // the motive/neighbour state the travellers take with them (FreeSO saves the family on lot exit)
         VMTS1Neighbourhood::SavePersistentData(person);
@@ -466,7 +486,12 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
         result = loader.LoadFamily(house, home ? family : nullptr);
         if (log) for (auto& l : loader.Log) log->push_back(l);
         if (travelling) {
-            // the tail of the original's resumed "Go Downtown"/"Go On Vacation" interaction (see header)
+            // The DVD resumes the saved home clock after visits to these areas.
+            const bool oldTownCommunity = gs.VisitingHouse >= 50 && gs.VisitingHouse <= 80 &&
+                prov->GetZoning(gs.VisitingHouse) != 0;
+            const bool resumeHomeClock = UsesTransferredVisitTime(gs.VisitingHouse) ||
+                (gs.VisitingHouse >= 40 && gs.VisitingHouse <= 49) || oldTownCommunity;
+            // Apply the returning travellers' state to the saved home lot.
             VMAvatar* returning = nullptr;
             for (auto a : result) if (a->Object->OBJ->GUID == gs.DowntownSimGUID) returning = a;
             for (auto a : result) {
@@ -492,7 +517,7 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
                 if (any) a->SnapshotMotiveData();
                 bool fh = false, fm = false;
                 auto hh = GetSimData(nid, SLOT_HOURS, &fh), mm = GetSimData(nid, SLOT_MINUTES, &fm);
-                if (fh && fm) {
+                if (!resumeHomeClock && fh && fm) {
                     // "Get Downtown Time From SO's Inventory": time at home moves on to when the Sim left
                     auto clock = vm->Context->Clock.get();
                     if (gs.TravelDay > 0) { // FIX(sims): continue from the date the travellers left the other lot
@@ -549,7 +574,23 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
     else family->SelectOneMember(gs.DowntownSimGUID);
     ActivateFamily(vm, family);
     if (IsWholeFamilyTransit(gs.LotTransitInfo)) VerifyFamily(vm);
-    if (gs.TravelDay > 0) { // FIX(sims): same calendar date as the lot the family came from (hours: Generic Sims Call 23)
+    if (UsesTransferredVisitTime(house)) {
+        int16_t nid = 0;
+        if (prov->GetNeighborIDForGUID(gs.DowntownSimGUID, nid)) {
+            bool foundHour = false, foundMinute = false;
+            const auto hour = GetSimData(nid, SLOT_HOURS, &foundHour);
+            const auto minute = GetSimData(nid, SLOT_MINUTES, &foundMinute);
+            if (foundHour && foundMinute && hour >= 0 && hour < 24 && minute >= 0 && minute < 60) {
+                // Only the minute of day travels. Keep the destination date, tick and seconds phase.
+                auto& clock = *vm->Context->Clock;
+                clock.Hours = hour;
+                clock.Minutes = minute;
+                vm->SetGlobalValue(0, hour);
+                vm->SetGlobalValue(5, minute);
+                vm->SetGlobalValue(4, int16_t(clock.TimeOfDay()));
+            }
+        }
+    } else if (gs.TravelDay > 0) {
         auto clock = vm->Context->Clock.get();
         clock->DayOfMonth = gs.TravelDay; clock->Month = gs.TravelMonth; clock->Year = gs.TravelYear;
     }
@@ -872,7 +913,7 @@ int VMTS1Travel::EnsureTownies(VM* vm, int house, std::vector<std::string>* log)
     bool downtown = house >= 21 && house <= 39, vacation = house >= 40 && house <= 49, oldTown = house >= 50 && house <= 80;
     if (downtown || oldTown) made += EnsureDowntownies(vm, log);
     if (vacation || oldTown) made += EnsureTourists(vm, log);
-    if (house >= 81 && house <= 89) made += EnsureStudioTownies(vm, log);
+    if (IsStudioTownLot(house)) made += EnsureStudioTownies(vm, log);
     if (house >= 90 && house <= 99) made += EnsureMagicTownies(vm, log);
     return made;
 }

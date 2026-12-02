@@ -65,14 +65,21 @@ void UIWallPainter::MouseUp(LotControlState& state) {
     Drawing = false;
 }
 
-void UIWallPainter::Release() {
-    // Discard this gesture as well as its preview; retain the selected tool.
-    Drawing=false; Commands.clear(); _WasDisallowed=false; LastPlaced=false; LastCost=0;
-    auto arch = Session->Context()->Architecture();
-    if (WallCursor != nullptr) WallCursor->Delete(Session->VM()->Context);
-    WallCursor = nullptr;
+void UIWallPainter::ClearPreview() {
+    Drawing = false;
+    Commands.clear();
+    _WasDisallowed = false;
+    LastPlaced = false;
+    LastCost = 0;
+    auto* arch = Session->Context()->Architecture();
     arch->Commands.clear();
     arch->SignalRedraw();
+}
+
+void UIWallPainter::Release() {
+    ClearPreview();
+    if (WallCursor) WallCursor->Delete(Session->VM()->Context);
+    WallCursor = nullptr;
 }
 
 void UIWallPainter::Update(LotControlState& state, bool scrolled) {

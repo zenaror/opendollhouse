@@ -2117,8 +2117,15 @@ void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool d
             Require(saved != objects.ObjectData.end() && saved->second.Instance &&
                     saved->second.Instance->OBJT && saved->second.Instance->OBJT->GUID == e->Object->OBJ->GUID,
                     "scheduler binding instance identity changed");
-            if(schedulerWordsBound)Require(TS1SavedSchedulerState(*saved->second.Instance, objects.Version, 9) == e->TS1SchedulerState,
-                    "scheduler binding manager word changed");
+            if (schedulerWordsBound) {
+                const auto& instance = *saved->second.Instance;
+                const auto captured = TS1SavedSchedulerState(instance, objects.Version, 9);
+                if (captured != e->TS1SchedulerState)
+                    throw std::runtime_error("Interaction checkpoint: scheduler binding manager word changed for instance " +
+                        std::to_string(e->ObjectID) + " GUID " + std::to_string(instance.OBJT->GUID) +
+                        " (live " + std::to_string(e->TS1SchedulerState) + ", saved " + std::to_string(captured) +
+                        ", tail " + std::to_string(instance.HasSchedulerStateTail) + ")");
+            }
             if (schedulerWordsBound && dynamic_cast<VMAvatar*>(e) && !e->Container && e->Footprint &&
                 e->Position() != LotView::Model::LotTilePos::OUT_OF_WORLD) {
                 const auto& b = saved->second.Instance->Footprint;
@@ -2250,6 +2257,80 @@ void VMTS1InteractionCheckpoint::Capture(VM& vm, IffRawFile& destination, bool d
     destination=std::move(house);
 }
 
+bool VMTS1InteractionCheckpoint::ClearSavedTutorial(IffRawFile& house) {
+    constexpr size_t tutorial = 26;
+    constexpr size_t classicGlobal = 12 + tutorial * 2;
+    auto uniqueChunk = [&](const char* type) -> IffRawFile::Chunk* {
+        IffRawFile::Chunk* match = nullptr;
+        for (auto& chunk : house.Chunks) if (chunk.Type == type) {
+            Require(!match && chunk.ID == 1, std::string("ambiguous ") + type);
+            match = &chunk;
+        }
+        return match;
+    };
+    auto* simi = uniqueChunk("SIMI");
+    Require(simi && simi->Data.size() >= classicGlobal + 2, "missing tutorial SIMI field");
+    st::Reader classic(simi->Data);
+    classic.seek(4);
+    const auto simiVersion = classic.u32();
+    Require(simiVersion >= 0x12 && classic.cstr(4) == "IMIS" &&
+        simi->Data.size() >= 12 + SIMI::SerializedGlobalCount(simiVersion) * 2,
+        "unsupported tutorial SIMI layout");
+    classic.seek(classicGlobal);
+    const auto savedFlag = classic.s16();
+    if (!savedFlag) return false;
+
+    if (auto* native = uniqueChunk("ODHI")) {
+        st::Reader input(native->Data);
+        const auto version = input.u32();
+        Require(version >= 2 && version <= CurrentVersion, "unsupported ODHI version");
+        const auto objmHash = input.u32();
+        auto* objm = uniqueChunk("ObjM");
+        Require(objm && Files::Hash::CalculateHash(objm->Data) == objmHash, "ObjM changed since capture");
+        Archive fields(input);
+        bool departing = false;
+        if (version >= 3) fields.value(departing);
+        if (departing) {
+            TS1Departure departure;
+            DepartureState(fields, departure);
+        }
+        if (version >= 10) input.skip(1); // scheduler binding
+        bool financeBound = version >= 11;
+        if (version >= 12) fields.value(financeBound);
+        size_t financeHashOffset = 0;
+        if (financeBound) {
+            const auto length = input.u32();
+            financeHashOffset = input.pos();
+            Require(length == simi->Data.size() && input.u32() == Files::Hash::CalculateHash(simi->Data),
+                "SIMI changed since financial capture");
+        }
+        VMClock clock;
+        uint64_t seed = 0;
+        ClockState(fields, clock, seed);
+        if (version >= 14) input.skip(sizeof(uint64_t)); // simulation RNG
+        input.skip(3); // ready, alternate tick and build/buy state
+        const auto count = fields.count(0, 4096);
+        Require(count > tutorial && size_t(count) * 2 <= input.size() - input.pos(), "invalid saved global bank");
+        const auto nativeGlobal = input.pos() + tutorial * 2;
+        input.seek(nativeGlobal);
+        Require(input.s16() == savedFlag, "native and classic tutorial fields differ");
+
+        auto* marker = uniqueChunk("ODMP");
+        const bool boundMarker = marker && MotivePersistence::ReadMarker(marker->Data, objmHash,
+            Files::Hash::CalculateHash(native->Data), native->Data.size(), clock.Ticks).matching;
+        auto putHash = [](std::vector<uint8_t>& data, size_t offset, uint32_t hash) {
+            for (size_t i = 0; i < 4; ++i) data[offset + i] = uint8_t(hash >> (8 * i));
+        };
+        simi->Data[classicGlobal] = simi->Data[classicGlobal + 1] = 0;
+        native->Data[nativeGlobal] = native->Data[nativeGlobal + 1] = 0;
+        if (financeBound) putHash(native->Data, financeHashOffset, Files::Hash::CalculateHash(simi->Data));
+        if (boundMarker) putHash(marker->Data, 8, Files::Hash::CalculateHash(native->Data));
+    } else {
+        simi->Data[classicGlobal] = simi->Data[classicGlobal + 1] = 0;
+    }
+    return true;
+}
+
 bool VMTS1InteractionCheckpoint::PreflightLegacyBudget(IffFile& house) {
     auto native=house.List<ODHI>();
     if(native.empty()) return false;
@@ -2357,6 +2438,7 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
     std::vector<int16_t> globals;
     fields.vector(globals,4096);
     Require(globals.size()==vm.GlobalState.size(),"global bank size changed");
+    if (vm.TS1 && globals.size() > 6) clock.RestoreTS1SecondPhase(globals[6]);
     if (finance) Require(globals.size()>14 && finance->GlobalData.size()>14 &&
         globals[13]==finance->GlobalData[13] && globals[14]==finance->GlobalData[14],
         "native and classic budget mirrors differ");

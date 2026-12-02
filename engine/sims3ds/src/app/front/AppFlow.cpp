@@ -38,6 +38,7 @@
 #include "files/formats/iff/IffFile.h"
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "app/ui/UIGraphics.h"
+#include "app/ui/GameText.h"
 #include "app/buy/UICatalog.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/live/UIHeadlineRenderer.h"
@@ -60,6 +61,9 @@ static bool FlowFileExists(const std::string& p) {
 static bool SaveLotAndNeighbourhood(LotSession& session, front::FrontEnd& front,
                                     std::string& error, std::string& log, bool departing = false) {
     try {
+        auto& model = front.Model();
+        if (model.HasPendingHomePurchase(session.HouseNumber))
+            return front::SaveLot(session, error, log, departing, &model);
         if (!front::SaveLot(session, error, log, departing)) return false;
         if (front.SaveNeighbourhood()) return true;
         error = front.Error;
@@ -108,6 +112,7 @@ void App::UnloadLot() {
         }
     }
 #endif
+    _PendingLotDetails.reset();
     _Lot.reset();
     _Session.reset();
     front::FrontLotUnloaded();
@@ -176,7 +181,7 @@ void App::ApplyPlaySettings() {
             if (!state.OriginalAvatarLighting) {
                 state.OriginalAvatarLighting = true;
                 blueprint->AvatarLight.Active = true;
-                _Session->Context()->VisualLightingDirty = true;
+                if (auto* context = _Session->Context()) context->VisualLightingDirty = true;
             }
             state.CharacterDetail = st.CharacterDetail;
             state.CharacterDetailRevision = st.CharacterDetailRevision;
@@ -288,16 +293,18 @@ bool App::TravelFlow(const AppInput& in, double dtMs) {
             // always a balloon drifting nearby. Call back..." in Magic Town's, empty in Studio Town's. The map title now
             // comes from UIText STR# 213 'Vacation Dialog Strings' / 212 'Go Downtown Dialog Strings' (the EXE's tables).
             auto& FS = front::FrontStrings::Get();
-            std::string title = VMTS1Travel::LotMapForDialog(d.Type) == 3 ? FS.Get(213, 0, "Where would you like to stay?")
-                                                                           : FS.Get(212, 0, "Where would you like to go?");
+            const auto map = VMTS1Travel::LotMapForDialog(d.Type);
+            std::string title = map == 3 ? FS.Get(213, 0, "Where would you like to stay?")
+                                         : FS.Get(212, 0, "Where would you like to go?");
             while (!title.empty() && (unsigned char)title.back() <= 32) title.pop_back();
             if (title.empty()) {
                 title = ToLatin1(d.Message.empty() ? d.Title : d.Message);
                 size_t nl = title.find('\n');
                 if (nl != std::string::npos) title.resize(nl);
             }
-            _Front->BeginLotPick(VMTS1Travel::LotMapForDialog(d.Type), title, [this](int house) {
+            _Front->BeginLotPick(map, title, [this, map](int house) {
                 if (!_Session) return;
+                if (map == 5 && house <= 0) _AudioLotMode = -1; // Restore origin audio after the Studio picker.
                 // Both pinned Simitone HouseSelected handlers return the signed lot, including -1.
                 _Session->RespondDialog(house > 0 ? 1 : 0, std::to_string(house));
             });
@@ -614,6 +621,15 @@ void App::FrontFrame(const AppInput& in, double dtMs) {
                 gs.TravelDay=v.Day;gs.TravelMonth=v.Month;gs.TravelYear=v.Year;gs.ResumeVisit=true;
                 _LoadHouse=v.House;_LoadTravel=true;_TravelFrom=v.Home;
                 Log+="travel: resume saved visit to house "+std::to_string(v.House)+"\n";
+            } else if (const auto destination = family->ClassicVisitHouse()) {
+                gs.ActiveFamily = family;
+                gs.ReturnHouse = int16_t(_LoadHouse);
+                gs.VisitingHouse = destination;
+                gs.ResumeVisit = gs.ResumeClassicVisit = true;
+                _TravelFrom = _LoadHouse;
+                _LoadHouse = destination;
+                _LoadTravel = true;
+                Log += "travel: resume classic visit to house " + std::to_string(destination) + "\n";
             }
         }
         _LoadFrames = 0;
@@ -621,7 +637,25 @@ void App::FrontFrame(const AppInput& in, double dtMs) {
     }
 }
 
+void App::FlushTutorialCompletion(bool leaving) {
+    if (!_Session || (!_Session->TutorialCompletionPending &&
+        !(leaving && _Session->RetryTutorialCompletionOnLeave))) return;
+    _Session->TutorialCompletionPending = false;
+    std::string error;
+    const bool saved = front::PersistTutorialCompletion(*_Session, error);
+    _Session->RetryTutorialCompletionOnLeave = !saved && !leaving;
+    if (!saved) Log += "tutorial completion could not be saved: " + error + "\n";
+}
+
 void App::FinishLeave(bool save, bool quit) {
+    FlushTutorialCompletion(true);
+    const bool discardingVisit = _Session && !_Session->CanSaveFromOptions();
+    auto destination = front::Area::Neighbourhood;
+    if (discardingVisit && _Session->VisitLeaveTextTable() == 147) {
+        const auto home = FSO::SimAntics::Engine::Utils::VMTS1Travel::ResolveLot(-1);
+        if (home >= 90 && home <= 92 && _Front->Model().AreaAvailable(front::Area::MagicTown))
+            destination = front::Area::MagicTown; // DVD 517263: the family's home is in Magic Town.
+    }
     int16_t family = -1;
     int budget = -1;
     if (_Session) {
@@ -629,33 +663,95 @@ void App::FinishLeave(bool save, bool quit) {
         auto c = FSO::Content::Content::Get();
         auto fam = c && c->Neighborhood ? c->Neighborhood->GetFamilyForHouse((int16_t)_Session->HouseNumber) : nullptr;
         if (fam) family = (int16_t)fam->ChunkID;
-        if (save) {
-            if (_Lot && _Lot->Holder->Holding) _Lot->Holder->ClearSelected();
-            // TS1(sims): the house file and the lot's Sims (front/LotSave); ReturnFromLot then writes the neighbourhood
-            BeginSaveOverlay(); // ADDED(sims) save progress (closed once the neighbourhood is written)
-            std::string err;
-            if (family >= 0) _Front->Model().SetBudget(family,budget);
-            bool saved = SaveLotAndNeighbourhood(*_Session, *_Front, err, Log);
-            if (!saved) {
-                Log += "save failed; keeping the active lot: " + err + "\n";
-                EndSaveOverlay();
-                auto& T = front::FrontStrings::Get();
-                _LotDialog->Show(T.Get(153,15,"Save House"),
-                    T.Get(153,14,"An error was encountered saving the house."),
-                    { T.Get(152,0,"OK") },nullptr);
-                return;
-            }
-        }
+        if (save && !SaveOpenLot(true)) return;
     }
     UnloadLot();
     FSO::Files::LoadProgress::Step("front: back to the neighbourhood"); // TS1(sims) hardware pass
-    _Front->ReturnFromLot(family, budget, save, save);
+    if (discardingVisit) _Front->ReturnFromLot(family, budget, save, save, destination);
+    else _Front->ReturnFromLot(family, budget, save, save);
     EndSaveOverlay(); // ADDED(sims) save progress
     FSO::Files::LoadProgress::Step("front: neighbourhood ready");
     if (!_Front->Log.empty()) { Log += _Front->Log; _Front->Log.clear(); }
     Log += std::string("left the lot") + (save ? " (saved)" : "") + "\n";
     if (quit) { QuitRequested = true; return; }
     _Mode = Mode::Front;
+}
+
+void App::FinishTutorialReset(bool save) {
+    if (!_Session || !_Front->Model().CanResetTutorial()) return;
+    if (save && !SaveOpenLot(false)) return;
+
+    BeginSaveOverlay();
+    std::string error;
+    if (!_Front->Model().ResetTutorial(error)) {
+        EndSaveOverlay();
+        Log += "tutorial reset failed: " + error + "\n";
+        auto& strings = front::FrontStrings::Get();
+        _LotDialog->Show(strings.Get(153, 7, "Reset Tutorial"),
+            strings.Get(153, 9, "The tutorial could not be reset."),
+            { strings.Get(152, 0, "OK") }, nullptr);
+        return;
+    }
+    UnloadLot();
+    _Front->ReturnFromLot(-1, -1, false, false, front::Area::Neighbourhood);
+    EndSaveOverlay();
+    _Mode = Mode::Front;
+    Log += "tutorial reset; returned to neighbourhood\n";
+}
+
+/// The lot and neighborhood use the same save and error handling from all game buttons.
+bool App::SaveOpenLot(bool leaving) {
+    if (!_Session || !_Session->CanSaveFromOptions()) return false;
+    if (leaving && _Lot && _Lot->Holder->Holding) _Lot->Holder->ClearSelected();
+    auto content = FSO::Content::Content::Get();
+    auto family = content && content->Neighborhood ?
+        content->Neighborhood->GetFamilyForHouse(int16_t(_Session->HouseNumber)) : nullptr;
+    if (family) _Front->Model().SetBudget(int16_t(family->ChunkID), _Session->Budget());
+
+    BeginSaveOverlay();
+    std::string error;
+    bool saved = false;
+#ifndef __3DS__
+    if (_PendingLotDetails) {
+        const auto& [name, description] = *_PendingLotDetails;
+        try {
+            auto& model = _Front->Model();
+            std::vector<uint8_t> details;
+            if (model.PrepareLotDetails(_Session->HouseNumber, name, description, details, error)) {
+                saved = front::SaveEditorLot(*_Session, model, std::move(details), error, Log);
+            }
+        } catch (const std::exception& ex) {
+            error = ex.what();
+        }
+    } else
+#endif
+    {
+        saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log);
+    }
+    if (saved) {
+        _Session->MarkEditorSaved();
+        _PendingLotDetails.reset();
+        if (!leaving) {
+            EndSaveOverlay();
+            Log += "saved house and neighbourhood\n";
+        }
+        return true;
+    }
+
+    Log += std::string(leaving ? "save failed; keeping the active lot: " : "house save failed: ") + error + "\n";
+    EndSaveOverlay();
+    auto& strings = front::FrontStrings::Get();
+    _LotDialog->Show(strings.Get(153, 15, "Save House"),
+        strings.Get(153, 14, "An error was encountered saving the house."),
+        { strings.Get(152, 0, "OK") }, nullptr);
+    return false;
+}
+
+void App::ConfirmLotQuit() {
+    auto& strings = front::FrontStrings::Get();
+    _LotDialog->Show(strings.Get(153, 1, "Quit?"), strings.Get(153, 2, "Are you sure you want to quit?"),
+        { strings.Get(152, 0, "OK"), strings.Get(152, 1, "Cancel") },
+        [this](int result) { if (result == 0) _PendingLeave = 4; });
 }
 
 /// Before the lot UI sees the input: the options panel's game buttons and their dialogs. True = input consumed.
@@ -666,38 +762,95 @@ bool App::LotFlow(const AppInput& in) {
     if (_Lot && _Lot->LeaveRequested) { _Lot->LeaveRequested = false; act = front::GameOptions::Action::Neighbourhood; }
     if (_Lot && _Lot->QuitRequested) { _Lot->QuitRequested = false; act = front::GameOptions::Action::Quit; }
     std::vector<std::string> ync = { T.Get(152, 2, "Yes"), T.Get(152, 3, "No"), T.Get(152, 1, "Cancel") };
+    const bool editorLot = _Session && _Session->IsLotEditor();
+    const int visitLeaveText = _Session ? _Session->VisitLeaveTextTable() : 0;
+    const bool uneditedEditorLot = editorLot && !_Session->EditorHasEdits() && !_PendingLotDetails;
+#ifndef __3DS__
+    auto editorSaveDialog = [&](const std::string& message, const std::vector<std::string>& buttons) {
+        auto details = _PendingLotDetails ? *_PendingLotDetails
+            : _Front->Model().LotDetails(_Session->HouseNumber);
+        _LotDialog->ShowLotDetails(details.first, details.second, message, buttons,
+            [this, act](int result, const std::string& name, const std::string& description) {
+                if (result == 0) {
+                    _PendingLotDetails.emplace(name, description);
+                    if (act == front::GameOptions::Action::Neighbourhood) {
+                        _PendingLeave = 1;
+                    } else if (SaveOpenLot(false) && act == front::GameOptions::Action::Quit) {
+                        ConfirmLotQuit();
+                    }
+                } else if (result == 1) {
+                    if (act == front::GameOptions::Action::Neighbourhood) _PendingLeave = 2;
+                    if (act == front::GameOptions::Action::Quit) ConfirmLotQuit();
+                }
+            });
+    };
+#endif
     switch (act) {
+        case front::GameOptions::Action::ResetTutorial:
+            if (!_Cfg.Desktop || !_Session || !_Front->Model().CanResetTutorial()) return true;
+            _LotDialog->Show(T.Get(153, 7, "Reset Tutorial"),
+                T.Get(153, 8, "Reset the tutorial? The family living on the tutorial lot will be evicted."),
+                { T.Get(152, 0, "OK"), T.Get(152, 1, "Cancel") }, [this, ync](int result) {
+                    if (result != 0) return;
+                    auto& strings = front::FrontStrings::Get();
+                    _LotDialog->Show(strings.Get(153, 3, "Save"),
+                        strings.Get(153, 4, "Do you want to save the game?"), ync, [this](int answer) {
+                            if (answer == 0 || answer == 1) _PendingTutorialReset = answer == 0;
+                        });
+                });
+            return true;
         case front::GameOptions::Action::Neighbourhood:
+            if (visitLeaveText) {
+                const auto& text = GameText::Get();
+                // Magic Town gives distinct return instructions for the balloon and the hole.
+                const int body = visitLeaveText == 147 && _Session->VM()->GetGlobalValue(34) != 1 ? 2 : 0;
+                _LotDialog->Show(text.Live(visitLeaveText, 1, "Leaving?"),
+                    text.Live(visitLeaveText, body,
+                        "Leaving now discards changes from this visit. Use a public phone to go home and keep them."),
+                    { T.Get(152, 0, "OK"), T.Get(152, 1, "Cancel") },
+                    [this](int result) { if (result == 0) _PendingLeave = 2; });
+                return true;
+            }
+            if (uneditedEditorLot) {
+                _PendingLeave = 2;
+                return true;
+            }
+#ifndef __3DS__
+            if (_Cfg.Desktop && editorLot) {
+                editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);
+                return true;
+            }
+#endif
             _LotDialog->Show(T.Get(153, 3, "Save"), T.Get(153, 4, "Do you want to save the game?"), ync, [this](int r) {
                 if (r == 2) return;
                 _PendingLeave = r == 0 ? 1 : 2;
             });
             return true;
         case front::GameOptions::Action::Quit:
+            if (uneditedEditorLot || visitLeaveText) {
+                ConfirmLotQuit();
+                return true;
+            }
+#ifndef __3DS__
+            if (_Cfg.Desktop && editorLot) {
+                editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);
+                return true;
+            }
+#endif
             _LotDialog->Show(T.Get(153, 5, "Quit?"), T.Get(153, 6, "Do you want to save before quitting?"), ync, [this](int r) {
                 if (r == 2) return;
                 _PendingLeave = r == 0 ? 3 : 4;
             });
             return true;
-        case front::GameOptions::Action::Save: {
-            int16_t family = -1;
-            auto c = FSO::Content::Content::Get();
-            auto fam = c && c->Neighborhood && _Session ? c->Neighborhood->GetFamilyForHouse((int16_t)_Session->HouseNumber) : nullptr;
-            if (fam) family = (int16_t)fam->ChunkID;
-            if (family >= 0) _Front->Model().SetBudget(family, _Session->Budget());
-            // TS1(sims): the house (objects, walls/floors, Sims' state, time, picture: front/LotSave ->
-            // VMTS1LotSaver), then the neighbourhood (NhoodModel::Save -> TS1NeighbourhoodWriter).
-            BeginSaveOverlay(); // ADDED(sims) save progress: "Saving..." with the bar while the house is saved
-            std::string err;
-            bool ok = _Session && SaveLotAndNeighbourhood(*_Session, *_Front, err, Log);
-            if (!ok) Log += "house save failed: " + err + "\n";
-            EndSaveOverlay();
-            // ADDED(sims) save progress: like TS1, a successful save just returns to the game (the overlay was the
-            // feedback; the port's "The game has been saved." box is gone); a failure keeps the game's error box
-            if (!ok) _LotDialog->Show(T.Get(153, 15, "Save House"), T.Get(153, 14, "An error was encountered saving the house."), { T.Get(152, 0, "OK") }, nullptr);
-            Log += ok ? "saved house and neighbourhood\n" : "save failed\n";
+        case front::GameOptions::Action::Save:
+#ifndef __3DS__
+            if (_Cfg.Desktop && editorLot) {
+                editorSaveDialog(T.Get(153, 15, "Save House"), { T.Get(152, 0, "OK") });
+                return true;
+            }
+#endif
+            SaveOpenLot(false);
             return true;
-        }
         default:
             break;
     }

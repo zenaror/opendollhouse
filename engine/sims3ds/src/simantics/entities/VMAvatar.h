@@ -91,6 +91,7 @@ public:
     float TS1MotionRate = 1.f;
     int64_t TS1MotionRateTick = -1;
     int32_t TS1AnimationTimestamp() const;
+    void AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture = false);
     void StartTS1Animation(const std::shared_ptr<Model::VMAnimationState>& state, float rate = 1.f);
     bool StartTS1ReachAnimation(float convertedHeight);
     bool TS1ReachAnimationComplete() const;
@@ -266,6 +267,7 @@ private:
     uint64_t _BodyOutfit = 0;
     uint64_t _HeadOutfit = 0;
     FSO::Vitaboy::AppearanceType _SkinTone = FSO::Vitaboy::AppearanceType::Light;
+    void ApplyBodyDemographics(FSO::Files::Formats::IFF::Chunks::STR* data, bool ts1);
     FSO::Files::Formats::IFF::Chunks::STR* BodyStrings = nullptr;
     VMAvatarType AvatarType = VMAvatarType::Adult;
 

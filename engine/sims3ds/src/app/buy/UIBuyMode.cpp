@@ -46,6 +46,44 @@ static const char* SubsortFile[4] = { "BuySubSortOne.BMP", "BuySubSortTwo.bmp", 
 static const char* FunctionNames[8] = { "Seating", "Surfaces", "Decorative", "Electronics", "Appliances", "Plumbing", "Lighting", "Miscellaneous" };
 static const char* RoomNames[8] = { "Living Room", "Dining Room", "Bedroom", "Study", "Kitchen", "Bathroom", "Outside", "Miscellaneous" };
 
+struct PublicCatalogArt {
+    const char* Category[5];
+    const char* Back[5];
+    int Tooltips[5];
+    const char* FunctionFamily;
+};
+
+static const PublicCatalogArt* GetPublicCatalogArt(CatalogType type) {
+    static const PublicCatalogArt downtown = {
+        {"BuyDDining.BMP", "BuyDShops.bmp", "BuyDOutdoor.bmp", "BuyDStreet.bmp", "BuyDMisc.bmp"},
+        {"BackDDining.bmp", "BackDShops.bmp", "BackDOutdoor.bmp", "BackDStreet.bmp", "BackDMisc.bmp"},
+        {16, 17, 18, 19, 23}, "Downtown"};
+    static const PublicCatalogArt community = {
+        {"BuyCOne.BMP", "BuyCTwo.bmp", "BuyCThree.bmp", "BuyCFour.bmp", "BuyCMisc.bmp"},
+        {"BackCOne.bmp", "BackCTwo.bmp", "BackCThree.bmp", "BackCFour.bmp", "BackCMisc.bmp"},
+        {32, 33, 34, 35, 39}, "Community"};
+    static const PublicCatalogArt vacation = {
+        {"BuyVOne.BMP", "BuyVTwo.bmp", "BuyVThree.bmp", "BuyVFour.bmp", "BuyVMisc.bmp"},
+        {"BackVOne.bmp", "BackVTwo.bmp", "BackVThree.bmp", "BackVFour.bmp", "BackVMisc.bmp"},
+        {24, 25, 26, 27, 31}, "Vacation"};
+    static const PublicCatalogArt studio = {
+        {"BuySTDining.bmp", "BuySTShops.bmp", "BuySTStudio.bmp", "BuySTSpa.bmp", "BuySTMisc.bmp"},
+        {"BackDDining.bmp", "BackDShops.bmp", "BackSStudio.bmp", "BackSSpa.bmp", "BackDMisc.bmp"},
+        {40, 41, 42, 43, 47}, "Downtown"};
+    static const PublicCatalogArt magic = {
+        {"BuyDDining.BMP", "BuyDShops.bmp", "BuyMTmagic.bmp", "BuyMOutdoor.bmp", "BuyDMisc.bmp"},
+        {"BackDDining.bmp", "BackDShops.bmp", "BackMMagic.bmp", "BackDOutdoor.bmp", "BackDMisc.bmp"},
+        {16, 17, 44, 18, 23}, "Downtown"};
+    switch (type) {
+    case CatalogType::Downtown: return &downtown;
+    case CatalogType::Community: return &community;
+    case CatalogType::Vacation: return &vacation;
+    case CatalogType::StudioTown: return &studio;
+    case CatalogType::MagicTown: return &magic;
+    default: return nullptr;
+    }
+}
+
 UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {}
 
 void UIBuyMode::Activate() {
@@ -62,6 +100,7 @@ void UIBuyMode::Activate() {
 void UIBuyMode::Deactivate() {
     DesktopQueryVisible=false;
     _DesktopPressStarted=false;
+    _DesktopPickupPress.reset();
     // C# Destroy: delete the object that hasn't been placed yet
     if (L->Holder->Holding) L->Holder->ClearSelected();
     Selection = -1;
@@ -69,6 +108,7 @@ void UIBuyMode::Deactivate() {
 }
 
 void UIBuyMode::Refresh() {
+    _DesktopPickupPress.reset();
     DesktopQueryUnaffordable=false;DesktopQueryItem=nullptr;
     if(L->Desktop && L->Holder->Holding)L->Holder->ClearSelected();
     DesktopQueryVisible=false;
@@ -81,9 +121,25 @@ void UIBuyMode::Refresh() {
         cat.Type = CatalogTypeForLot(L->S->HouseNumber, zoning, vm ? vm->GetGlobalValue(32) : 0);
     }
     Current.clear();
+    _PublicFunctions = 0;
     if(cat.Type!=CatalogType::Residential && Category>4)Category=-1;
     if (Category >= 0) Current = cat.Type!=CatalogType::Residential ? cat.ByPublicCategory(Category) :
         RoomCategories ? cat.ByRoom(Category) : cat.ByFunction(Category, Subsort);
+    if (L->Desktop && cat.Type != CatalogType::Residential && Category >= 0) {
+        for (const auto* item : Current) _PublicFunctions |= item->FunctionFlags;
+        if (Subsort < 0 || Subsort >= 8 || !(_PublicFunctions & UICatalog::FunctionBits[Subsort])) {
+            // The initial function is Seating. If unavailable (for example
+            // Old Town Street), wait for the player to pick an enabled tab.
+            Subsort = (_PublicFunctions & UICatalog::FunctionBits[0]) ? 0 : -1;
+        }
+        if (Subsort >= 0) {
+            const auto mask = UICatalog::FunctionBits[Subsort];
+            Current.erase(std::remove_if(Current.begin(), Current.end(),
+                [mask](const UICatalogElement* item) { return !(item->FunctionFlags & mask); }), Current.end());
+        } else {
+            Current.clear();
+        }
+    }
     Page = 0;
     Selection = -1;
     cat.TrimDetails();
@@ -306,31 +362,44 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
     if (L->Desktop) {
         // PC catalog observations in tools/buy_mode_view.cpp: original frames, two rows, no price labels.
         static const int order[8] = {0,1,4,3,5,2,7,6};
-        static const char* downtown[]{"BuyDDining.BMP","BuyDShops.bmp","BuyDOutdoor.bmp","BuyDStreet.bmp","BuyDMisc.bmp"};
-        static const char* community[]{"BuyCOne.BMP","BuyCTwo.bmp","BuyCThree.bmp","BuyCFour.bmp","BuyCMisc.bmp"};
-        static const char* vacation[]{"BuyVOne.BMP","BuyVTwo.bmp","BuyVThree.bmp","BuyVFour.bmp","BuyVMisc.bmp"};
-        static const char* studio[]{"BuySTDining.bmp","BuySTShops.bmp","BuySTStudio.bmp","BuySTSpa.bmp","BuySTMisc.bmp"};
-        static const char* magic[]{"BuyDDining.BMP","BuyDShops.bmp","BuyMTmagic.bmp","BuyMOutdoor.bmp","BuyDMisc.bmp"};
-        const auto type=UICatalog::Get().Type;
-        const char* const* publicArt=type==CatalogType::Downtown?downtown:type==CatalogType::Community?community:
-            type==CatalogType::Vacation?vacation:type==CatalogType::StudioTown?studio:type==CatalogType::MagicTown?magic:nullptr;
-        const int count=publicArt?5:8;
-        for(int k=0;k<count;++k) {
-            const int i=publicArt?k:order[k]; const Rect r(a.X+10+(k%4)*31,a.Y+4+(k/4)*43,30,38);
-            const auto art=std::string("cpanel/Catalog/")+(publicArt?publicArt[i]:RoomCategories?RoomArt[i]:FunctionArt[i]);
-            UIGraphics::Get().DrawButtonFit(c,art,L->ArtState(r,"cat"+std::to_string(i),Category==i),r);
-            L->Hit(r,"cat"+std::to_string(i));
-            static const int downtownTips[]{16,17,18,19,-1},communityTips[]{32,33,34,35,-1},vacationTips[]{24,25,26,27,-1},
-                studioTips[]{40,41,42,43,-1},magicTips[]{16,17,44,18,-1};
-            const int* tips=type==CatalogType::Downtown?downtownTips:type==CatalogType::Community?communityTips:
-                type==CatalogType::Vacation?vacationTips:type==CatalogType::StudioTown?studioTips:magicTips;
-            auto label=publicArt?(tips[i]>=0?GameText::Get().UI(150,tips[i],""):std::string{}):
-                GameText::Get().UI(150,RoomCategories?i:8+i,RoomCategories?RoomNames[i]:FunctionNames[i]);
+        const auto* publicArt = GetPublicCatalogArt(UICatalog::Get().Type);
+        auto drawCategory = [&](const Rect& rect, const std::string& art, const std::string& id,
+                                std::string label, bool selected = false, bool disabled = false) {
+            UIGraphics::Get().DrawButtonFit(c, "cpanel/Catalog/" + art, L->ArtState(rect, id, selected, disabled), rect);
+            if (!disabled) L->Hit(rect, id);
 #ifndef __3DS__
             label=original::LegacyToUTF8(label);
 #endif
-            L->OfferDesktopHover(label,"buy-category:"+std::to_string(i),
-                "buy-categories:"+std::to_string(RoomCategories)+":"+std::to_string(Category),uint64_t(Category+1),r);
+            L->OfferDesktopHover(label, "buy-category:" + id,
+                "buy-categories:" + std::to_string(RoomCategories) + ":" + std::to_string(Category),
+                uint64_t(Subsort + 1), rect);
+        };
+        if (publicArt && Category >= 0) {
+            drawCategory(Rect(a.X + 1, a.Y + 36, 32, 26), std::string("BackButtons/") + publicArt->Back[Category],
+                "catalog_back", GameText::Get().UI(210, 0, "Back"));
+            const std::string family = publicArt->FunctionFamily;
+            const std::string functionPrefix = "SubSortIcons/" + family + "Subsort/BuySubSort" + family;
+            for (int i = 0; i < 8; ++i) {
+                const Rect rect(a.X + 36 + (i % 4) * 31, a.Y + 4 + (i / 4) * 43, 30, 38);
+                const char* iconName = i == 7 ? "Misc" : FunctionNames[i];
+                drawCategory(rect, functionPrefix + iconName + ".bmp", "sub" + std::to_string(i),
+                    GameText::Get().UI(150, 8 + i, FunctionNames[i]), Subsort == i,
+                    !(_PublicFunctions & UICatalog::FunctionBits[i]));
+            }
+        } else if (publicArt) {
+            for (int i = 0; i < 5; ++i) {
+                const Rect rect(a.X + 10 + std::min(i, 3) * 31, a.Y + (i == 4 ? 47 : 4), 30, 38);
+                drawCategory(rect, publicArt->Category[i], "cat" + std::to_string(i),
+                    GameText::Get().UI(150, publicArt->Tooltips[i], ""));
+            }
+        } else {
+            for (int k = 0; k < 8; ++k) {
+                const int i = order[k];
+                const Rect rect(a.X + 10 + (k % 4) * 31, a.Y + 4 + (k / 4) * 43, 30, 38);
+                drawCategory(rect, RoomCategories ? RoomArt[i] : FunctionArt[i], "cat" + std::to_string(i),
+                    GameText::Get().UI(150, RoomCategories ? i : 8 + i,
+                        RoomCategories ? RoomNames[i] : FunctionNames[i]), Category == i);
+            }
         }
         _GridRect=Rect(a.X+160,a.Y+3,std::max(45,a.W-170),93);
         _Pages=DrawCatalogPage(L,c,_GridRect,Current,Page,Selection,"item",L->S->HasFamilyBudget()?L->S->Budget():-1);
@@ -425,6 +494,7 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
 
 bool UIBuyMode::Select(int index) {
     if (index < 0 || index >= (int)Current.size()) return false;
+    _DesktopPickupPress.reset();
     auto item = Current[(size_t)index];
     if (!L->S->CanAfford((int)item->Price)) {
         PlayUISound(UISounds::Error); // FIX(sims) SND: C# Catalog_OnSelectionChange
@@ -461,16 +531,28 @@ bool UIBuyMode::Select(int index) {
 
 bool UIBuyMode::Tap(const std::string& id) {
     auto& H = *L->Holder;
-    if (id == "sort_function" || id == "sort_room") {
-        // Destination catalogs keep their own groups; the residential room
-        // switch must not silently clear a public selection.
-        if (L->Desktop && UICatalog::Get().Type != CatalogType::Residential) return true;
-        bool room = id == "sort_room";
+    const bool publicDesktop = L->Desktop && UICatalog::Get().Type != CatalogType::Residential;
+    const bool repeatedPointerClick = id == "active_buy_pointer";
+    if (publicDesktop && repeatedPointerClick) return true;
+    if (publicDesktop && (id == "catalog_back" || id == "sort_function" || id == "sort_room")) {
+        // F2 and Back return to the destination's categories without
+        // switching to residential room sort.
+        if (Category >= 0) { Category = -1; Subsort = -1; Refresh(); }
+        return true;
+    }
+    if (repeatedPointerClick || id == "sort_function" || id == "sort_room") {
+        const bool room = repeatedPointerClick ? !RoomCategories : id == "sort_room";
         if (room != RoomCategories) { RoomCategories = room; Category = -1; Subsort = -1; Refresh(); }
         return true;
     }
     if (id.rfind("cat", 0) == 0) { Category = atoi(id.c_str() + 3); Subsort = -1; Refresh(); return true; }
-    if (id.rfind("sub", 0) == 0) { Subsort = atoi(id.c_str() + 3); Refresh(); return true; }
+    if (id.rfind("sub", 0) == 0) {
+        const int function = atoi(id.c_str() + 3);
+        if (!publicDesktop || (function >= 0 && function < 8 && (_PublicFunctions & UICatalog::FunctionBits[function]))) {
+            Subsort = function; Refresh();
+        }
+        return true;
+    }
     if (id == "prev") { if (Page > 0) { Page--; DesktopQueryVisible=false; } UICatalog::Get().TrimDetails(); return true; }
     if (id == "next") { if (Page + 1 < _Pages) { Page++; DesktopQueryVisible=false; } UICatalog::Get().TrimDetails(); return true; }
     if (id.rfind("item", 0) == 0) { Select(atoi(id.c_str() + 4)); return true; }
@@ -492,8 +574,13 @@ bool UIBuyMode::Buttons(const AppInput& in) {
     auto& H = *L->Holder;
     if (L->Desktop) {
         if (in.MouseRightDown || (in.Down & BTN_B)) {
+            _DesktopPickupPress.reset();
             DesktopQueryVisible=false;
-            if(H.Holding) { H.ClearSelected(); Selection=-1; return true; }
+            // A new catalog preview stays in hand during the Buy camera drag.
+            // Escape still cancels it, as does changing catalog category.
+            if(H.Holding && (!in.MouseRightDown || L->CurrentMode!=LotScreen::Mode::Buy || H.Holding->IsBought())) {
+                H.ClearSelected(); Selection=-1; return true;
+            }
         }
         if(H.Holding) {
             if(in.DesktopRotateLeft)H.Rotate(-1);
@@ -518,7 +605,12 @@ void UIBuyMode::PointerUpdate() {
     auto& P = L->P;
     auto& H = *L->Holder;
     if (!P.Active) {
-        if(L->Desktop) { _DesktopPressStarted=false; H.CancelPointerGesture(); }
+        if (L->Desktop) {
+            _DesktopPressStarted = false;
+            if (_DesktopPickupPress) H.ClearSelected();
+            _DesktopPickupPress.reset();
+            H.CancelPointerGesture();
+        }
         return;
     }
     if (L->Desktop && P.Down) DesktopQueryVisible=false;
@@ -538,25 +630,57 @@ void UIBuyMode::PointerUpdate() {
                 _TapPlaceArmed = false;
             }
         } else {
+            const auto release = [&] {
+                H.MouseUp(P.X, P.Y);
+                if (H.Holding) L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170,0,0));
+                else Selection = -1;
+            };
+            if (_DesktopPickupPress) {
+                auto& press = *_DesktopPickupPress;
+                // The first press picks up the item. A drag from that press
+                // turns it in place, while a short click leaves it in hand.
+                if (!P.Down && (P.Held || P.Up)) {
+                    if (!press.Rotating && UIObjectHolder::IsRotationDrag(P.X - press.X, P.Y - press.Y)) {
+                        press.Rotating = true;
+                        DesktopQueryVisible = false;
+                    }
+                    if (press.Rotating) {
+                        H.RotatePlacedDuringDrag(P.X - press.X, P.Y - press.Y);
+                        if (H.ShowTooltip)
+                            L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170,0,0));
+                        if (P.Up || !H.Holding) {
+                            _DesktopPickupPress.reset();
+                            H.ClearSelected();
+                            Selection = -1;
+                        }
+                        return;
+                    }
+                    if (!P.Up) return;
+                }
+                if (press.Rotating) H.ClearSelected();
+                _DesktopPickupPress.reset();
+                H.CancelPointerGesture();
+                if (!H.Holding) return;
+            }
             // cursor + A = the mouse (C# MouseDown / Update / MouseUp: hold A and move to rotate)
             if (P.Down) { H.MouseDown(P.X, P.Y); _DesktopPressStarted=true; }
             H.Update(P.X, P.Y, P.Held && (!L->Desktop || _DesktopPressStarted));
             if (P.Up && (!L->Desktop || _DesktopPressStarted)) {
                 _DesktopPressStarted=false;
-                bool had = H.Holding != nullptr;
-                H.MouseUp(P.X, P.Y);
-                if (had && H.Holding) L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170, 0, 0));
-                if (!H.Holding) Selection = -1;
+                release();
             }
         }
         return;
     }
+    _DesktopPickupPress.reset();
     if (P.Click) {
         // hand tool: pick up what is under the pointer (move / sell)
         if (H.PickUpAt(P.X, P.Y)) {
             auto tile = L->S->World()->State.WorldSpace.GetTileAtPosWithScroll(L->S->ScenePoint(P.X, P.Y));
             _LastTileX = (int)std::floor(tile.X + H.Holding->TilePosOffset.X); _LastTileY = (int)std::floor(tile.Y + H.Holding->TilePosOffset.Y);
             H.Update(P.X, P.Y, false);
+            if (L->Desktop && !H.Holding->IsSim)
+                _DesktopPickupPress = DesktopPickupPress{P.X, P.Y};
             DesktopQueryVisible=L->Desktop;
             DesktopQueryUnaffordable=false;DesktopQueryItem=nullptr;
 #ifndef __3DS__

@@ -20,7 +20,8 @@ std::size_t index(OriginalSettingId id){return static_cast<std::size_t>(id);}
 int maximum(OriginalSettingControlKind kind){return kind==OriginalSettingControlKind::slider?10:kind==OriginalSettingControlKind::radio?2:1;}
 bool enabled(const OriginalSettingControl& control,const OriginalSettingsState& state,const OriginalSettingsCapabilities& capabilities){
     const auto i=index(control.id);
-    return i<original_setting_count&&capabilities[i]&&state.values[i]&&*state.values[i]>=0&&*state.values[i]<=maximum(control.kind);
+    return i<original_setting_count&&capabilities[i]&&(control.kind==OriginalSettingControlKind::button ||
+        (state.values[i]&&*state.values[i]>=0&&*state.values[i]<=maximum(control.kind)));
 }
 int thumb_width(const BuyUiRect& rect){return std::min(rect.width,std::max(1,int(std::lround(rect.height*8./14))));}
 }
@@ -128,6 +129,11 @@ OriginalSettingsLayout OriginalSettingsView::layout(std::uint32_t width,std::uin
         out.controls.erase(std::remove_if(out.controls.begin(),out.controls.end(),[](const auto& c){return c.id==OriginalSettingId::anti_alias;}),out.controls.end());
         out.labels.erase(std::remove_if(out.labels.begin(),out.labels.end(),[](const auto& l){return l.string_index==14;}),out.labels.end());
     }
+    if(page==OriginalSettingsPage::play && show_tutorial_reset_){
+        const auto scaled=[&](int n){return int(std::lround(n*out.scale));};
+        out.controls.push_back({OriginalSettingId::tutorial_reset,OriginalSettingControlKind::button,
+            {int(width)-scaled(25),int(height)-scaled(93),scaled(22),scaled(30)},0});
+    }
     return out;
 }
 std::optional<std::size_t> OriginalSettingsView::hit(const OriginalSettingsLayout& layout,int x,int y,
@@ -142,7 +148,8 @@ std::optional<OriginalSettingsEvent> OriginalSettingsView::activate(const Origin
     const auto& control=layout.controls[selected];
     if(!enabled(control,state,capabilities)||control.rect.width<=0||control.rect.height<=0)return {};
     int value;
-    if(control.kind==OriginalSettingControlKind::checkbox)value=1-*state.values[index(control.id)];
+    if(control.kind==OriginalSettingControlKind::button)value=0;
+    else if(control.kind==OriginalSettingControlKind::checkbox)value=1-*state.values[index(control.id)];
     else if(control.kind==OriginalSettingControlKind::radio){
         if(control.value<0||control.value>2)return {};
         value=control.value;
@@ -163,7 +170,12 @@ void OriginalSettingsView::draw(odh::RasterFrame& frame,OriginalSettingsPage pag
     for(std::size_t i=0;i<layout.controls.size();++i){
         const auto& control=layout.controls[i];const auto available=enabled(control,state,capabilities);
         const auto value=state.values[index(control.id)];
-        if(control.kind==OriginalSettingControlKind::slider){
+        if(control.kind==OriginalSettingControlKind::button){
+            const bool hover=hovered==i;
+            const int cell=!available?3:(pressed==i&&hover)?1:hover?2:0;
+            odh::blit_color_keyed_bitmap(frame,art_.at(tutorial_reset),control.rect,
+                odh::UiBitmapRect{cell*22,0,22,30},{255,0,255});
+        }else if(control.kind==OriginalSettingControlKind::slider){
             // The original switches this artwork for mute/nonzero, not hover.
             const auto& image=art_.at(available&&value&&*value>0?slider_on:slider_off);
             odh::blit_color_keyed_bitmap(frame,image,control.rect,odh::UiBitmapRect{0,0,33,14},{255,0,255});
@@ -179,13 +191,6 @@ void OriginalSettingsView::draw(odh::RasterFrame& frame,OriginalSettingsPage pag
             odh::blit_color_keyed_bitmap(frame,image,control.rect,
                 odh::UiBitmapRect{int(cell)*20,0,20,int(image.height)},{255,0,255});
         }
-    }
-    if(page==OriginalSettingsPage::play && show_tutorial_reset_){
-        // Original frame0 matched observed1024x768 ink at999,675. Keep the
-        // source strip's unavailable frame, with no invented tutorial action.
-        const auto scaled=[&](int n){return int(std::lround(n*layout.scale));};
-        const BuyUiRect rect{int(frame.width)-scaled(25),int(frame.height)-scaled(93),scaled(22),scaled(30)};
-        odh::blit_color_keyed_bitmap(frame,art_.at(tutorial_reset),rect,odh::UiBitmapRect{66,0,22,30},{255,0,255});
     }
     for(const auto& label:layout.labels){
         if(label.string_index>=strings_.size()||strings_[label.string_index].empty())continue;

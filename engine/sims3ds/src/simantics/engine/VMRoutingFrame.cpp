@@ -191,22 +191,24 @@ bool VMRoutingFrame::DoRoomRoute(VMFindLocationResult* route) {
         else return false; //???
     }
 
-    // The original relative planner rejects an ordinary cross-room request
-    // before executing any portal. A later candidate-only gate would run
-    // after the actor had already crossed the doorway and miss this case.
+    // The DVD relative planner enters its portal state on a room mismatch
+    // (45aecf state 2). Local relative candidates are planned after crossing.
     if (Slot != nullptr && Slot->RoutingPolicy == SLOTRoutingPolicy::TS1RelativePosition) {
         auto* context = VM()->Context;
         auto* actor = dynamic_cast<VMAvatar*>(Caller);
         if (!actor || context->IsOutOfBounds(Caller->Position()) || context->IsOutOfBounds(dest)) return false;
         const bool exceptionalRoom = (actor->GetPersonData(VMPersonDataVariable::IsGhost) & 1) ||
             (actor->GetPersonData(static_cast<VMPersonDataVariable>(84)) & 1);
-        if (!exceptionalRoom && context->GetEnvironmentRoomAt(Caller->Position()) != context->GetEnvironmentRoomAt(dest))
+        if (exceptionalRoom ||
+            context->GetEnvironmentRoomAt(Caller->Position()) == context->GetEnvironmentRoomAt(dest)) {
+            IgnoreRooms = false;
+            return true;
+        }
+        // The room graph cannot supply an edge when both positions alias the
+        // same routing room, even if the original room lookup distinguishes them.
+        if (!actor->GetFlag(VMEntityFlags::CanWalk) ||
+            context->GetRoomAt(Caller->Position()) == context->GetRoomAt(dest))
             return false;
-        // Candidate admission still belongs to the caller's room for the
-        // exceptional actors. The target is a reference point, not a request
-        // to traverse its room's portals first.
-        IgnoreRooms = false;
-        return true;
     }
 
     auto DestRoom = VM()->Context->GetRoomAt(dest);
@@ -1094,7 +1096,15 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                 }
                 const float step = Routing::TS1MotionStep(locomotion->Distance,
                     locomotion->Duration, animation->Speed);
-                if ((!UsesTS1SourceLookahead() || WalkTo->empty()) && remaining <= step) {
+                // A running model can take its full last stride. The stop
+                // window consumes the fractional position on a later update,
+                // possibly after a turn back toward the anchor.
+                const bool useTerminalGait = original && UsesTS1SourceLookahead() && WalkTo->empty() &&
+                    CurRoute && avatar->OwnsTS1MotionRequest(this) &&
+                    avatar->TS1ModelMotion.Status == 1 && avatar->TS1AnimationController.MotionCode == 21 &&
+                    Caller->GetValue(VMStackObjectVariable::RoutePrefference) == 0 &&
+                    avatar->GetPersonData(static_cast<VMPersonDataVariable>(64)) == 0;
+                if (!useTerminalGait && (!UsesTS1SourceLookahead() || WalkTo->empty()) && remaining <= step) {
                     analyticalStepX = CurrentWaypoint.x - motionX;
                     analyticalStepY = CurrentWaypoint.y - motionY;
                     motionX = CurrentWaypoint.x;
@@ -1235,26 +1245,15 @@ VMPrimitiveExitCode VMRoutingFrame::ResolveMovementCollision(int16_t status, VME
                         //failed to walk around the object
                         if (colAvatar != nullptr) {
                             WalkTo = oldWalk;
-                            //if they're a person, shoo them away.
-                            //if they're in a routing frame we can push the tree directly onto their stack
-                            //otherwise we push an interaction and just hope they move (todo: does tso do this?)
-
-                            //DO NOT push tree if:
-                            // - sim is already being shooed. (the parent of the top routing frame is in state "SHOOED" or shoo interaction is present)
-                            // - we are being shooed.
-                            // - sim is waiting on someone they just shooed. (presumably can move out of our way once they finish waiting)
-                            //instead just wait a small duration and try again later.
-
-                            //cases where we cannot continue moving increase the retry count. if this is greater than RETRY_COUNT then we fail.
-                            //not sure how the original game works.
-
                             if (CanShooAvatar(colAvatar)) {
                                 AvatarsToConsider.erase(colAvatar);
-                                auto group = VM()->Context->CreateObjectInstance(GOTO_GUID, LotTilePos(result.Object->Position()), FSO::LotView::Model::Direction::NORTH, false);
+                                auto* group = VM()->Context->CreateObjectInstance(GOTO_GUID, colAvatar->Position(),
+                                    FSO::LotView::Model::Direction::NORTH, VM()->TS1);
                                 VMEntity* callee = (group == nullptr || group->Objects.empty()) ? nullptr : group->Objects[0];
-                                if (callee == nullptr) {
-                                    WalkInterrupt(60);
-                                } else if (colRoute != nullptr) {
+                                if (callee && VM()->TS1) {
+                                    colAvatar->Thread->EnqueueTS1MoveAside(callee,
+                                        avatar->GetPersonData(VMPersonDataVariable::Priority));
+                                } else if (callee && colRoute != nullptr) {
                                     colRoute->State = VMRoutingFrameState::SHOOED;
                                     colRoute->WalkTo = nullptr;
                                     colRoute->AvatarsToConsider.insert(avatar); //just to make sure they don't try route through us.
@@ -1274,14 +1273,11 @@ VMPrimitiveExitCode VMRoutingFrame::ResolveMovementCollision(int16_t status, VME
                                         }
                                     }
 
-                                    WalkInterrupt(60);
-                                } else {
+                                } else if (callee) {
                                     callee->PushUserInteraction(SHOO_INTERACTION, result.Object, VM()->Context);
-                                    WalkInterrupt(60);
                                 }
-                            } else {
-                                WalkInterrupt(60); //wait for a little while, they're moving out of the way.
                             }
+                            WalkInterrupt(60);
                             return VMPrimitiveExitCode::CONTINUE;
                         }
                         SoftFail(VMRouteFailCode::DestTileOccupied, result.Object);
@@ -1295,6 +1291,7 @@ VMPrimitiveExitCode VMRoutingFrame::ResolveMovementCollision(int16_t status, VME
 }
 
 bool VMRoutingFrame::CanShooAvatar(VMAvatar* avatar) {
+    if (VM()->TS1 && (Thread->IsCheck || !avatar->Thread)) return false;
     VMRoutingFrame* topRoute = nullptr;
     //look for top frame
     if (avatar->Thread != nullptr) {
@@ -1302,6 +1299,7 @@ bool VMRoutingFrame::CanShooAvatar(VMAvatar* avatar) {
             auto frame = avatar->Thread->Stack[i].get();
             if (frame->IsRoutingFrame()) {
                 topRoute = (VMRoutingFrame*)frame;
+                break;
             }
         }
     }
@@ -1316,7 +1314,8 @@ bool VMRoutingFrame::CanShooAvatar(VMAvatar* avatar) {
     //interaction id must match.
     if (avatar->Thread != nullptr)
         for (auto& x : avatar->Thread->Queue)
-            if (x->Callee != nullptr && x->Callee->Object->GUID == GOTO_GUID && x->InteractionNumber == SHOO_INTERACTION) return false;
+            if (x && x->Callee && x->Callee->Object && x->Callee->Object->GUID == GOTO_GUID &&
+                x->InteractionNumber == SHOO_INTERACTION) return false;
 
     return true;
 }
@@ -1357,6 +1356,36 @@ void VMRoutingFrame::BeginWalk() { //faces the avatar towards the initial walk d
         // state. Ordinary walking can steer through a small mismatch; only
         // a sharp heading difference enters the standing turn FSM.
         auto avatar = static_cast<VMAvatar*>(Caller);
+        if (TS1SharedModelRouting && avatar->IsPet() && !Thread->IsCheck &&
+            !avatar->TS1ExternalAnimationClock && Thread->TS1RouteDefaultsKnown &&
+            Thread->TS1RouteDefaultsCount == 0 && avatar->TS1ModelMotion.Kind == Routing::TS1MotionKind::None) {
+            // A pet's classic retry can create a fresh model request while
+            // preserving any active legacy animation or event.
+            avatar->AdoptTS1AnimationControllerWhenIdle(true);
+        }
+        if (hardStart && TS1SharedModelRouting && avatar->IsPet() && avatar->UsesTS1OriginalLocomotion()
+            && !Thread->IsCheck && WalkTo && !WalkTo->empty() && PreviousPosition != LotTilePos::OUT_OF_WORLD
+            && CurrentWaypoint != LotTilePos::OUT_OF_WORLD) {
+            // The initial turn uses the same rounded segment sample as the
+            // gait update. Leave the path cursor untouched until motion starts.
+            const auto position = Caller->Position();
+            const auto& names = InPool() ? avatar->SwimAnimations : avatar->WalkAnimations;
+            const size_t gaitCode = WalkStyle() == 1 ? 21 : 20;
+            const auto content = FSO::Content::Content::Get();
+            if (content && content->AvatarAnimations && gaitCode < names.size() && PreviousPosition.Level == position.Level
+                && CurrentWaypoint.Level == position.Level) {
+                const auto gait = content->AvatarAnimations->Get(names[gaitCode] + ".anim");
+                if (gait) {
+                    const float radius = gait->Distance * 0.5f * (16.0f / 3.0f);
+                    const auto sample = Routing::TS1SegmentLookahead(position.x, position.y,
+                        PreviousPosition.x, PreviousPosition.y, CurrentWaypoint.x, CurrentWaypoint.y, radius);
+                    if (sample.Found && (sample.X != position.x || sample.Y != position.y)) {
+                        TargetDirection = std::atan2(float(sample.X - position.x), -float(sample.Y - position.y));
+                        directionDiff = DirectionUtils::Difference(Caller->RadianDirection(), TargetDirection);
+                    }
+                }
+            }
+        }
         const bool pet = avatar->GetPersonData(VMPersonDataVariable::Gender) > 1;
         const float factor = avatar->TS1MotionRate < 1.0f ? avatar->TS1MotionRate : 1.0f;
         const float threshold = pet ? 0.8f : 2.0f / factor;

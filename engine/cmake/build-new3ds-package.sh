@@ -22,8 +22,11 @@ for p in sorted((root/'include/odh').rglob('*')):
  if not p.is_file():continue
  rel=p.relative_to(root/'include');data=p.read_bytes();files[str(p.relative_to(root))]=hashlib.sha256(data).hexdigest();q=dest/rel;q.parent.mkdir(parents=True,exist_ok=True)
  if not q.exists() or q.read_bytes()!=data:shutil.copyfile(p,q)
-p=root/'src/pose.cpp';q=dest/'common/odh_pose.cpp';data=p.read_bytes();files[str(p.relative_to(root))]=hashlib.sha256(data).hexdigest()
-if not q.exists() or q.read_bytes()!=data:shutil.copyfile(p,q)
+shared_sources={'src/pose.cpp':'common/odh_pose.cpp',
+                'src/property_architecture_value.cpp':'common/odh_property_architecture_value.cpp'}
+for path, target in shared_sources.items():
+ p=root/path;q=dest/target;data=p.read_bytes();files[path]=hashlib.sha256(data).hexdigest()
+ if not q.exists() or q.read_bytes()!=data:shutil.copyfile(p,q)
 p=root/'tools/json.hpp';q=dest/'json.hpp';data=p.read_bytes();files[str(p.relative_to(root))]=hashlib.sha256(data).hexdigest()
 if not q.exists() or q.read_bytes()!=data:shutil.copyfile(p,q)
 # Remove only obsolete source files named by this build's previous mirror manifest.
@@ -32,12 +35,12 @@ for old in previous:
  except ValueError:
   try:rel=pathlib.Path('odh')/pathlib.Path(old).relative_to('include/odh')
   except ValueError:
-   if old=='src/pose.cpp':rel=pathlib.Path('common/odh_pose.cpp')
+   if old in shared_sources:rel=pathlib.Path(shared_sources[old])
    elif old=='tools/json.hpp':rel=pathlib.Path('json.hpp')
    else:continue
  if '..' in rel.parts:raise SystemExit('Invalid previous source mirror path')
  if old not in files and (dest/rel).is_file():(dest/rel).unlink()
-for p in [*list((root/'include/odh').rglob('*')),root/'src/pose.cpp',root/'tools/json.hpp',*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/build-new3ds-package.sh',root/'engine/sims3ds/LICENSE',root/'engine/sims3ds/CREDITS.md',*list((root/'engine/sims3ds/LICENSES').rglob('*'))]:
+for p in [*list((root/'include/odh').rglob('*')),root/'src/pose.cpp',root/'src/property_architecture_value.cpp',root/'tools/json.hpp',*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/build-new3ds-package.sh',root/'engine/sims3ds/LICENSE',root/'engine/sims3ds/CREDITS.md',*list((root/'engine/sims3ds/LICENSES').rglob('*'))]:
  if p.is_file():files[str(p.relative_to(root))]=hashlib.sha256(p.read_bytes()).hexdigest()
 (out/'source-inputs-before.json').write_text(json.dumps(files,indent=2)+'\n')
 PY
@@ -51,7 +54,7 @@ cp "$odh_root/engine/platform/new3ds/README.md" "$odh_build/package/3ds/OpenDoll
 python3 - "$odh_root" "$odh_build" <<'PY'
 import pathlib,sys,json,hashlib
 root,out=map(pathlib.Path,sys.argv[1:]);before=json.loads((out/'source-inputs-before.json').read_text());after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/'engine/sims3ds/src').rglob('*') if p.is_file()};
-for p in [*list((root/'include/odh').rglob('*')),root/'src/pose.cpp',root/'tools/json.hpp',*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/build-new3ds-package.sh',root/'engine/sims3ds/LICENSE',root/'engine/sims3ds/CREDITS.md',*list((root/'engine/sims3ds/LICENSES').rglob('*'))]:
+for p in [*list((root/'include/odh').rglob('*')),root/'src/pose.cpp',root/'src/property_architecture_value.cpp',root/'tools/json.hpp',*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/build-new3ds-package.sh',root/'engine/sims3ds/LICENSE',root/'engine/sims3ds/CREDITS.md',*list((root/'engine/sims3ds/LICENSES').rglob('*'))]:
  if p.is_file():after[str(p.relative_to(root))]=hashlib.sha256(p.read_bytes()).hexdigest()
 (out/'source-inputs-after.json').write_text(json.dumps(after,indent=2)+'\n')
 if before!=after:raise SystemExit('Sources changed during build: rerun incrementally before accepting this package.')

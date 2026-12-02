@@ -97,6 +97,11 @@ void cases(){
             "drawn original dividers never become option actions");
         require(pixel(idle,center(layout.horizontal_divider))==divider_color&&pixel(idle,center(layout.vertical_divider))==divider_color,
             "both original divider resources appear at their scaled authored positions");
+        auto visit=baseline;
+        view.draw(visit,all,center(layout.buttons[0]),0,std::nullopt,false);
+        require(pixel(visit,center(layout.buttons[0]))==background&&
+            pixel(visit,center(layout.buttons[1]))==ink(1,0)&&pixel(visit,center(layout.buttons[2]))==ink(2,0),
+            "a live Downtown visit leaves the save space empty and retains neighborhood and quit art");
         for(unsigned n=0;n<6;++n){
             const auto box=layout.buttons[n];const auto inside=center(box);
             const std::array<int,2> transparent{{box.x+1,box.y+1}};

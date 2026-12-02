@@ -415,9 +415,11 @@ PatternReplaceCount VMArchitectureTools::FloorPatternFill(VMArchitecture* target
             if ((flags & 1) == 1 && wall.TopLeftPattern != pattern) {
                 floorsCovered.Add(wall.TopLeftPattern);
                 wall.TopLeftPattern = pattern;
+                target->MarkCommittedWallChange();
             } else if ((flags & 2) == 2 && wall.TopLeftStyle != pattern) {
                 floorsCovered.Add(wall.TopLeftStyle);
                 wall.TopLeftStyle = pattern;
+                target->MarkCommittedWallChange();
             }
 
             walls[item.X + item.Y * width] = wall;

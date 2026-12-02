@@ -6,7 +6,9 @@
 // TS1(sims): writes the running lot back into its The Sims 1 house file. See VMTS1LotSaver.h.
 // The conversions mirror FreeSO tso.simantics/Utils/VMTS1ActivatorNew.cs (the TS1 house reader) field by field.
 #include "simantics/utils/VMTS1LotSaver.h"
+#include "odh/property_architecture_value.hpp"
 #include "simantics/utils/VMTS1ObjectNames.h"
+#include "simantics/utils/VMTS1PropertyObjects.h"
 #include "files/Hash.h"
 #include "files/formats/iff/chunks/SIMI.h"
 #include "simantics/primitives/VMTS1Budget.h"
@@ -307,7 +309,14 @@ std::unordered_map<uint8_t, uint16_t> BuildDict(const std::vector<std::pair<std:
 /// FLRm/WALm payload: header (pad, version, magic), count, entries (name, pad, int32, id byte, 5 + 2*chunkid bytes).
 struct WALmRaw {
     std::vector<uint8_t> Header;
-    struct Entry { std::string Name; uint8_t ID = 0; std::vector<uint8_t> Raw; };
+    struct Entry {
+        std::string Name;
+        uint8_t ID = 0;
+        uint16_t FullID = 0;
+        uint32_t ResourceCount = 0;
+        uint16_t ResourceID = 0;
+        std::vector<uint8_t> Raw;
+    };
     std::vector<Entry> Entries;
     std::vector<uint8_t> Tail;
     uint16_t ChunkID = 0;
@@ -323,11 +332,13 @@ struct WALmRaw {
             while (p < d.size() && d[p] != 0) e.Name += (char)d[p++];
             p++;
             if (e.Name.size() % 2 == 0) p++;
-            p += 4;
-            if (p >= d.size()) return false;
-            e.ID = d[p++];
-            p += 5 + chunkId * 2;
-            if (p > d.size()) return false;
+            const auto entryBytes = 10 + size_t(chunkId) * 2;
+            if (p > d.size() || d.size() - p < entryBytes) return false;
+            e.ResourceCount = LE32(d.data() + p);
+            e.FullID = LE16(d.data() + p + 4);
+            e.ID = d[p + 4];
+            if (chunkId == 1) e.ResourceID = LE16(d.data() + p + 6);
+            p += entryBytes;
             e.Raw.assign(d.begin() + (long)s, d.begin() + (long)p);
             Entries.push_back(std::move(e));
         }
@@ -335,7 +346,12 @@ struct WALmRaw {
         return true;
     }
     void Add(const std::string& name, uint8_t id) {
-        Entry e; e.Name = name; e.ID = id;
+        Entry e;
+        e.Name = name;
+        e.ID = id;
+        e.FullID = 256 + id;
+        e.ResourceCount = 1;
+        e.ResourceID = ChunkID == 1 ? 1 : 0;
         auto& o = e.Raw;
         for (char c : name) o.push_back((uint8_t)c);
         o.push_back(0);
@@ -363,6 +379,102 @@ bool DecodeARRY(IffRawFile& f, uint16_t id, ARRY& out) {
     out.ChunkID = id;
     out.Read(nullptr, r);
     return true;
+}
+
+// The staged classic grids preserve independent floor flags and raw wall
+// records that the rendering representation normalizes.
+std::optional<int32_t> AppraiseArchitecture(IffRawFile& file, unsigned width) {
+    const auto* content = FSO::Content::Content::Get();
+    if (!content || !content->WorldFloors || !content->WorldWalls || width == 0 || width > 64)
+        return std::nullopt;
+    auto& floorCatalog = *content->WorldFloors;
+    auto& wallCatalog = *content->WorldWalls;
+    if (!floorCatalog.Globals() || !wallCatalog.Globals()) return std::nullopt;
+
+    odh::SavedArchitecture snapshot;
+    snapshot.width = snapshot.height = width;
+    snapshot.advanced = file.Find("Arry", 11) != nullptr;
+    const auto grid = [&](uint16_t id, int stride) -> std::vector<uint8_t> {
+        ARRY array;
+        if (!DecodeARRY(file, id, array) || array.Width != array.Height ||
+            array.Width < int(width) || array.Width > 64 || array.ByteSize() != stride ||
+            array.Data.size() != size_t(array.Width) * array.Height * stride) return {};
+        auto data = array.TransposeData();
+        for (unsigned y = 1; y < width; ++y) {
+            auto source = data.begin() + y * array.Width * stride;
+            std::copy_n(source, width * stride, data.begin() + y * width * stride);
+        }
+        data.resize(size_t(width) * width * stride);
+        return data;
+    };
+    const int floorStride = snapshot.advanced ? 2 : 1;
+    const int wallStride = snapshot.advanced ? 14 : 8;
+    for (int story = 0; story < 2; ++story) {
+        auto& level = snapshot.levels[size_t(story)];
+        const auto floors = grid((snapshot.advanced ? 11 : 1) + story * 100, floorStride);
+        const auto walls = grid((snapshot.advanced ? 12 : 2) + story * 100, wallStride);
+        auto flags = grid(8 + story * 100, 1);
+        if (floors.empty() || walls.empty() || flags.empty()) return std::nullopt;
+        level.flags = std::move(flags);
+        const size_t cells = size_t(width) * width;
+        level.floors.resize(cells);
+        level.walls.resize(cells);
+        for (size_t n = 0; n < cells; ++n) {
+            const auto* floor = floors.data() + n * floorStride;
+            const auto* wall = walls.data() + n * wallStride;
+            level.floors[n] = snapshot.advanced ? LE16(floor) : *floor;
+            const auto field = [&](int index) -> uint16_t {
+                return snapshot.advanced ? LE16(wall + 2 + 2 * index) : wall[2 + index];
+            };
+            level.walls[n] = {wall[0], wall[1], field(0), field(1), field(2), field(3), field(4), field(5)};
+        }
+    }
+    snapshot.pools = grid(9, 1);
+    if (snapshot.pools->empty()) return std::nullopt;
+
+    odh::PropertyArchitecturePrices prices;
+    for (uint16_t style = 0; style < 256; ++style) prices.structural[style] = 0;
+    for (const auto style : FSO::Content::WorldWallProvider::WallStyleIDs) {
+        const auto* entry = wallCatalog.GetWallStyle(style);
+        if (!entry || entry->Price < 0) return std::nullopt;
+        prices.structural[style] = entry->Price;
+    }
+    prices.structural[255] = prices.structural.at(1);
+    if (const auto pool = floorCatalog.Entries.find(65535); pool != floorCatalog.Entries.end())
+        prices.pool_tile_price = pool->second.Price;
+
+    // Apply the localized catalog to the IDs used in the raw save. Older
+    // byte-wide grids can only refer to the low byte of a declared alias.
+    const auto bind = [&](const char* type, bool floor, const auto& catalog, const auto& byName, auto& table) {
+        for (const auto& entry : catalog) if (entry.first < 256) table[entry.first] = entry.second.Price;
+        const auto* map = file.Find(type, 1);
+        if (!map) map = file.Find(type, 0);
+        if (!map) return true;
+        WALmRaw raw;
+        if (!raw.Parse(map->Data, map->ID)) return false;
+        std::set<uint16_t> ids;
+        for (const auto& entry : raw.Entries) {
+            const uint16_t id = snapshot.advanced ? entry.FullID : entry.ID;
+            if (entry.ResourceCount != 1 || (map->ID == 1 && entry.ResourceID != 1) ||
+                !ids.insert(id).second) return false;
+            if (id == 65535 || id == 255 || id < (floor ? 30 : 31) ||
+                (!floor && id >= 248 && id < 255)) return false;
+            table.erase(id);
+            const auto name = FSO::Content::ToLowerInvariant(entry.Name.substr(0, entry.Name.rfind('.')));
+            const auto alias = byName.find(name);
+            if (alias == byName.end()) continue;
+            const auto found = catalog.find(alias->second);
+            if (found != catalog.end()) table[id] = found->second.Price;
+        }
+        return true;
+    };
+    if (!bind("FLRm", true, floorCatalog.Entries, floorCatalog.DynamicFloorFromID, prices.floors) ||
+        !bind("WALm", false, wallCatalog.Entries, wallCatalog.DynamicWallFromID, prices.wallpaper))
+        return std::nullopt;
+    prices.wallpaper[0] = 0;
+    const auto result = odh::inspect_property_architecture_value(snapshot, prices);
+    return result.status == odh::PropertyArchitectureValueStatus::resolved
+        ? std::optional<int32_t>(result.total) : std::nullopt;
 }
 
 } // namespace
@@ -698,6 +810,9 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
         // Complete live manager word, including the signed delay and unknown
         // high bits; ODHI9 binds this tail to its exact execution graph.
         inst.UnknownInt = static_cast<int32_t>(e->TS1SchedulerState);
+        // A stock placeholder may omit the tail, but a live instance written
+        // in the current format must keep its scheduler state across reopening.
+        inst.HasSchedulerStateTail = true;
         inst.OBJT = nullptr; // set after the objt table is final (pointer into ownedEntries below)
 
         // position (FreeSO: Position = X,Y,Level or OUT_OF_WORLD for -16,-16); contained objects carry the root
@@ -1040,6 +1155,9 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
             // saved state names interaction steps that no longer run there), so the VM does not own their saved state:
             // the saved record is written back, with the tile list / position this save computed.
             OBJMInstance keep = base->Inst;
+            // The manager still owns live scheduling even for these historical records.
+            keep.UnknownInt = inst.UnknownInt;
+            keep.HasSchedulerStateTail = inst.HasSchedulerStateTail;
             keep.X = inst.X; keep.Y = inst.Y; keep.Level = inst.Level; keep.Footprint = inst.Footprint;
             keep.LinkedSlot = inst.LinkedSlot;
             if(sourceHierarchy){keep.Slots=inst.Slots;keep.SavedSlotRecordCount=inst.SavedSlotRecordCount;keep.ObjectData[67]=inst.ObjectData[67];}
@@ -1203,19 +1321,33 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
         auto localId = [&](uint16_t contentId, bool floor, const std::set<int>& used) -> int {
             if (contentId < 256 && !(floor ? floorDict.count((uint8_t)contentId) : wallDict.count((uint8_t)contentId))) return contentId;
             auto& dict = floor ? floorDict : wallDict;
-            for (auto& kv : dict) if (kv.second == contentId) return kv.first;
+            auto& map = floor ? flrm : walm;
+            const auto& byName = floor ? content->WorldFloors->DynamicFloorFromID
+                                       : content->WorldWalls->DynamicWallFromID;
+            std::set<uint8_t> reserved;
+            std::set<uint8_t> ambiguous;
+            for (const auto& entry : map.Entries)
+                if (!reserved.insert(entry.ID).second) ambiguous.insert(entry.ID);
+            for (const auto& entry : map.Entries) {
+                if (ambiguous.count(entry.ID)) continue;
+                const auto name = FSO::Content::ToLowerInvariant(entry.Name.substr(0, entry.Name.rfind('.')));
+                const auto alias = byName.find(name);
+                if (alias != byName.end() && alias->second == contentId)
+                    return adv ? entry.FullID : entry.ID;
+            }
             std::string name;
             // the file name the loader maps back (VMWorldActivator::BuildFloorDict/BuildWallDict: name before the dot)
             if (floor) { for (auto& kv : content->WorldFloors->DynamicFloorFromID) if (kv.second == contentId) { name = kv.first; break; } }
             else { for (auto& kv : content->WorldWalls->DynamicWallFromID) if (kv.second == contentId) { name = kv.first; break; } }
             if (name.empty() || !(floor ? hasFlrm : hasWalm)) return -1;
             if (name.find('.') == std::string::npos) name += floor ? ".flr" : ".wll";
-            for (int id = 255; id > 30; id--) {
-                if (used.count(id) || dict.count((uint8_t)id)) continue;
+            const int lastAlias = floor ? 254 : 247;
+            for (int id = lastAlias; id > 30; id--) {
+                if (used.count(id) || reserved.count(uint8_t(id))) continue;
                 if (floor) { flrm.Add(name, (uint8_t)id); flrmChanged = true; }
                 else { walm.Add(name, (uint8_t)id); walmChanged = true; }
                 dict[(uint8_t)id] = contentId;
-                return id;
+                return adv ? 256 + id : id;
             }
             return -1;
         };
@@ -1477,11 +1609,27 @@ bool VMTS1LotSaver::BuildHouse(const std::string& sourcePath, std::vector<uint8_
             for (size_t k = 0; k < 4; ++k) d[simulationAt + k] = uint8_t(simulationState >> (8 * k));
             // Value fields follow the DWORD counter, a short cursor and four ints.
             size_t lv = 12 + (size_t)items * 2 + 2 + 4 * 5;
-            if (lv + 12 <= d.size() && (ArchitectureDelta != 0 || ObjectsDelta != 0 || SetArchitectureValue >= 0 || SetObjectsValue >= 0)) {
+            auto objectsValue = SetObjectsValue;
+            auto architectureValue = SetArchitectureValue;
+            if (ReappraiseProperty && lv + 12 <= d.size()) {
+                const auto geometry = AppraiseArchitecture(file, arch->Width);
+                const auto objects = FSO::SimAntics::Utils::AppraiseTS1PropertyObjects(*VM);
+                const auto architecture = geometry && objects ? int64_t(*geometry) + objects->second : -1;
+                if (architecture >= 0 && architecture <= INT32_MAX && objects->first >= 0) {
+                    if (objectsValue < 0) objectsValue = objects->first;
+                    if (architectureValue < 0) architectureValue = int32_t(architecture);
+                    Log.push_back("property appraisal: objects " + std::to_string(objectsValue) +
+                        ", architecture " + std::to_string(architectureValue));
+                } else {
+                    Log.push_back("property appraisal unavailable; retaining saved values with this session's edits");
+                }
+            }
+            if (lv + 12 <= d.size() && (ArchitectureDelta != 0 || ObjectsDelta != 0 ||
+                                          architectureValue >= 0 || objectsValue >= 0)) {
                 auto put = [&](size_t at, int32_t v) { for (int k = 0; k < 4; k++) d[at + (size_t)k] = (uint8_t)((uint32_t)v >> (8 * k)); };
                 int32_t objects = (int32_t)LE32(d.data() + lv + 4), archv = (int32_t)LE32(d.data() + lv + 8);
-                objects = SetObjectsValue >= 0 ? SetObjectsValue : std::max<int32_t>(0, objects + ObjectsDelta);
-                archv = SetArchitectureValue >= 0 ? SetArchitectureValue : std::max<int32_t>(0, archv + ArchitectureDelta);
+                objects = objectsValue >= 0 ? objectsValue : std::max<int32_t>(0, objects + ObjectsDelta);
+                archv = architectureValue >= 0 ? architectureValue : std::max<int32_t>(0, archv + ArchitectureDelta);
                 put(lv + 4, objects); put(lv + 8, archv);
             }
         }

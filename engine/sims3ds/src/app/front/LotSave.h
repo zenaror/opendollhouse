@@ -16,6 +16,7 @@ namespace simapp { class LotSession; }
 class VMTS1LotSaver;
 
 namespace simapp { namespace front {
+class NhoodModel;
 
 /// Prepares the lot's map pictures in memory, restoring the live view afterward.
 /// Does not write a save or advance the simulation.
@@ -23,7 +24,11 @@ void RenderPictures(LotSession& session, const std::string& source, VMTS1LotSave
 
 /// Writes <UserData>/Houses/HouseNN.iff (never the install or a template) and updates the neighbourhood in memory.
 /// Returns false with `error` set; `log` gets the saver's notes.
-bool SaveLot(LotSession& session, std::string& error, std::string& log, bool departing = false);
+bool SaveLot(LotSession& session, std::string& error, std::string& log, bool departing = false,
+             NhoodModel* purchase = nullptr);
+bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> details,
+                              std::string& error, std::string& log);
+bool PersistTutorialCompletion(const LotSession& session, std::string& error);
 
 /// TS1(sims): "Bulldoze" of an unoccupied house in the neighbourhood: loads the lot, removes every object on the
 /// buildable area except the mailbox and the outdoor trash can (what TS1 leaves on an empty lot), all walls, floors
@@ -32,5 +37,7 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, bool dep
 bool BulldozeLot(int houseNumber, std::string& error, std::string& log);
 /// Prepare the same demolition without saving, spawning a family or replaying actions.
 bool PrepareBulldozedLot(int houseNumber, std::vector<uint8_t>& bytes, std::string& error, std::string& log);
+/// Prepare the property left after an eviction without writing it or changing the neighborhood.
+bool PrepareVacatedLot(int houseNumber, std::vector<uint8_t>& bytes, std::string& error, std::string& log);
 
 }}

@@ -276,7 +276,6 @@ void OriginalPCUI::DrawPanel(Canvas& c,odh_host::OriginalPanelMode mode,const od
     if(mode!=odh_host::OriginalPanelMode::live){
         P->last_state.live_tabs.fill(false);
         P->last_state.inventory_enabled=false;
-        P->last_state.simulation_speed.reset();
     }
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     // Canvas RGBA bytes match the original artwork renderer on these targets.

@@ -157,6 +157,14 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     require(starts.size()==beforeFailure+1 && audio.ActiveVoices()>0 &&
             starts.back().find("bkground_nhood1:")==0,
             "quick load failure restores map music even while its previous song fades");
+    simapp::front::FrontMusic("StudioPicker");advance(3200);
+    require(starts.back().find("music_superstar_transition:")==0,
+            "Studio visitor picker uses the Studio map track");
+    simapp::front::FrontMusic("Live");advance(3200);
+    require(audio.ActiveVoices()==0,"cancelling the Studio picker restores live audio");
+    audio.SetMusicMode(MusicMode::Buy);advance(3200);
+    require(starts.back().find("bkground_buy1:")==0,
+            "visiting the Studio picker does not change the home lot's Buy music");
     audio.SetNeighbourhood(NeighbourhoodKind::StudioTown);
     audio.SetMusicMode(MusicMode::Neighborhood);advance(3200);
     require(starts.back().find("music_superstar_transition:")==0 &&

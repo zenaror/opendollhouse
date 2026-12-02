@@ -383,7 +383,7 @@ void World2D::PreDraw(WorldState& state) {
         if (!CutDirtyRect(state, cutRect)) redrawWall = true;
         if (getenv("WORLD_DAMAGE")) printf("cut change: rect %d,%d %dx%d full %d\n", cutRect.X, cutRect.Y, cutRect.Width, cutRect.Height, (int)redrawWall);
     }
-    if (redrawWall || cutRect.Width > 0) { LastCut = Blueprint->Cutaway; LastCutLevel = state.Level(); }
+    if (redrawWall || cutChanged) { LastCut = Blueprint->Cutaway; LastCutLevel = state.Level(); }
     // FSO_CPP: World3D drew the roof every frame when State.DrawRoofs; here it lives in the cached wall layer.
     if (state.DrawRoofs != LastDrawRoofs) { LastDrawRoofs = state.DrawRoofs; redrawWall = true; }
 
@@ -629,35 +629,102 @@ void World2D::PreDraw(WorldState& state) {
     _2d->Target = nullptr;
 }
 
-// FSO_CPP: world-pixel bounds of the walls whose cut changed since the wall layer was rendered. A tile's walls (and
-// the junctions/end caps its neighbours draw) lie within the tiles around it, from the floor of the current level up
-// to wall height. Returns false when the whole layer should be redrawn (no previous cut, level change, larger than
-// the buffer).
+// World-pixel bounds of the walls whose cut changed since the wall layer was rendered.
+// Returns false if a full wall repaint is required.
 bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
     out = st::Rectangle();
     auto& cut = Blueprint->Cutaway;
-    if (LastCut.size() != cut.size() || LastCutLevel != state.Level() || Blueprint->Width <= 0) return false;
-    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
-    int w = Blueprint->Width, n = 0;
-    float z0 = (state.Level() - 1) * 2.95f;
+    const int width = Blueprint->Width, height = Blueprint->Height;
+    const int level = state.Level();
+    if (LastCut.size() != cut.size() || LastCutLevel != level || width <= 0 || height <= 0 ||
+        cut.size() != size_t(width) * height || level < 1 || Blueprint->Walls == nullptr ||
+        Blueprint->WallsAt == nullptr || size_t(level) > Blueprint->Walls->size() ||
+        size_t(level) > Blueprint->WallsAt->size()) return false;
+    int minTileX = width, minTileY = height, maxTileX = -1, maxTileY = -1;
     for (size_t i = 0; i < cut.size(); i++) {
         if (cut[i] == LastCut[i]) continue;
-        n++;
-        int tx = (int)(i % (size_t)w), ty = (int)(i / (size_t)w);
-        for (int cx = 0; cx < 2; cx++) for (int cy = 0; cy < 2; cy++) {
-            auto p = state.WorldSpace.GetScreenFromTile(st::Vector3((float)(tx - 1 + cx * 3), (float)(ty - 1 + cy * 3), z0));
-            minX = std::min(minX, p.X); maxX = std::max(maxX, p.X); minY = std::min(minY, p.Y); maxY = std::max(maxY, p.Y);
+        const int x = int(i % size_t(width)), y = int(i / size_t(width));
+        // Cut lookups and junctions can wrap across columns at the lot border.
+        if (x <= 1 || x >= width - 2) return false;
+        minTileX = std::min(minTileX, x); maxTileX = std::max(maxTileX, x);
+        minTileY = std::min(minTileY, y); maxTileY = std::max(maxTileY, y);
+    }
+    if (maxTileX < 0) return true;
+
+    const auto changedNear = [&](int x, int y) {
+        if (x < minTileX - 1 || x > maxTileX + 1 || y < minTileY - 1 || y > maxTileY + 1) return false;
+        for (int dy = std::max(0, y - 1); dy <= std::min(height - 1, y + 1); dy++)
+            for (int dx = std::max(0, x - 1); dx <= std::min(width - 1, x + 1); dx++) {
+                const size_t offset = size_t(dy) * width + dx;
+                if (cut[offset] != LastCut[offset]) return true;
+            }
+        return false;
+    };
+
+    auto& projection = state.WorldSpace;
+    const auto rotation = state.Rotation();
+    const bool readsEast = rotation == WorldRotation::BottomRight || rotation == WorldRotation::BottomLeft;
+    const bool readsSouth = rotation == WorldRotation::TopRight || rotation == WorldRotation::BottomRight;
+    const float story = (level - 1) * 2.95f;
+    const float infinity = std::numeric_limits<float>::infinity();
+    float minX = infinity, minY = infinity, maxX = -infinity, maxY = -infinity;
+    const auto include = [&](float x0, float y0, float x1, float y1) {
+        minX = std::min(minX, x0); minY = std::min(minY, y0);
+        maxX = std::max(maxX, x1); maxY = std::max(maxY, y1);
+    };
+    const auto includeJunction = [&](int x, int y) {
+        if (x >= width || y >= height) return;
+        const float floor = story + Blueprint->GetAltitude(x, y);
+        const auto upper = projection.GetScreenFromTile(st::Vector3(x - 0.5f, y - 0.5f, floor + 2.95f));
+        const auto lower = projection.GetScreenFromTile(st::Vector3(x - 0.5f, y - 0.5f, floor + 0.3f));
+        const float spriteTop = projection.CadgeBaseLine - projection.TilePxHeightHalf + 1;
+        include(upper.X, upper.Y + spriteTop, lower.X + projection.CadgeWidth,
+                lower.Y + spriteTop + projection.TilePxHeight);
+    };
+    for (const int offset : (*Blueprint->WallsAt)[size_t(level - 1)]) {
+        if (offset < 0 || size_t(offset) >= cut.size()) continue;
+        const int x = offset % width, y = offset / width;
+        const bool changesCut = changedNear(x, y);
+        // WallComponent::RotateCuts can read the east/south tile instead of its own.
+        if (changesCut || (readsEast && changedNear(x + 1, y)) || (readsSouth && changedNear(x, y + 1))) {
+            const float floor = story + Blueprint->GetAltitude(x, y);
+            const auto anchor = projection.GetScreenFromTile(st::Vector3(float(x), float(y), floor));
+            // The body's sprite stays inside the cadge vertically. The end
+            // cap can extend slightly past the horizontal cadge boundaries.
+            const float capMargin = projection.TilePxWidth / 8;
+            include(anchor.X - capMargin, anchor.Y,
+                    anchor.X + projection.CadgeWidth + capMargin, anchor.Y + projection.CadgeHeight);
+        }
+        if (changesCut) {
+            const auto segments = Blueprint->GetWall(x, y, level).Segments;
+            if (segments == WallSegments::VerticalDiag) {
+                includeJunction(x, y);
+                includeJunction(x + 1, y + 1);
+            } else if (segments == WallSegments::HorizontalDiag) {
+                includeJunction(x + 1, y);
+                includeJunction(x, y + 1);
+            } else {
+                includeJunction(x, y);
+                if (int(segments) & int(WallSegments::TopRight)) includeJunction(x + 1, y);
+                if (int(segments) & int(WallSegments::TopLeft)) includeJunction(x, y + 1);
+            }
         }
     }
-    if (n == 0) return true; // nothing visible changed
-    // walls rise one story above the floor (FreeSims wall heights: 57 / 115 / 231 px at far / medium / near)
-    int32_t wallH = state.Zoom() == WorldZoom::Far ? 57 : (state.Zoom() == WorldZoom::Medium ? 115 : 231);
-    int32_t m = (int32_t)(state.WorldSpace.TilePxWidth / 2);
-    // same space as ObjectScreenBounds (GetScreenFromTile, buffer pixel = value - Origin)
-    out = st::Rectangle((int32_t)std::floor(minX) - m, (int32_t)std::floor(minY) - wallH - m,
-                        (int32_t)std::ceil(maxX - minX) + 2 * m, (int32_t)std::ceil(maxY - minY) + wallH + 2 * m);
-    int64_t bw = (int64_t)state.WorldSpace.WorldPxWidth + SCROLL_BUFFER, bh = (int64_t)state.WorldSpace.WorldPxHeight + SCROLL_BUFFER;
-    return (int64_t)out.Width * out.Height < bw * bh;
+    if (minX == infinity) return true;
+
+    // Use the upcoming cache origin. Strips newly entering this buffer are
+    // already painted from current walls by the scroll path.
+    const auto scroll = projection.GetScreenOffset();
+    const auto origin = GetBufferOrigin(st::Vector2(-scroll.X, -scroll.Y));
+    const int bw = int(projection.WorldPxWidth) + SCROLL_BUFFER;
+    const int bh = int(projection.WorldPxHeight) + SCROLL_BUFFER;
+    const int x0 = std::max(int(origin.X), int(std::floor(minX)));
+    const int y0 = std::max(int(origin.Y), int(std::floor(minY)));
+    const int x1 = std::min(int(origin.X) + bw, int(std::ceil(maxX)));
+    const int y1 = std::min(int(origin.Y) + bh, int(std::ceil(maxY)));
+    if (x0 >= x1 || y0 >= y1) return true;
+    out = st::Rectangle(x0, y0, x1 - x0, y1 - y0);
+    return out.Width < bw || out.Height < bh;
 }
 
 st::Rectangle World2D::ObjectScreenBounds(ObjectComponent* obj, WorldState& state) {

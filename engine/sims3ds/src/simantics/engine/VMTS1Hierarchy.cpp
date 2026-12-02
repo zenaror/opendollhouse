@@ -121,6 +121,14 @@ VMTS1RawPlacementLink VMContext::TS1CaptureRawLink(const VMEntity* e) const {
     Need(e!=nullptr,"Cannot capture a missing original placement");
     VMTS1RawPlacementLink link;link.Position=e->Position();link.Valid=Interior(c,link.Position);
     auto* parent=TS1SourceParent(e);link.ParentID=parent?parent->ObjectID:0;
+    // Road objects can own a published tile on the outer row. A movement
+    // query still treats it as outside, but removing the existing link must
+    // clear its head and preserve the successor at that same cell.
+    if (!link.Valid && !parent && e->ObjectID > 0) {
+        size_t cell=0;
+        link.Valid=GridCell(c,link.Position,cell) &&
+            SpatialTileHeads[size_t(link.Position.Level-1)][cell]==e->ObjectID;
+    }
     link.SourceSlot=e->ObjectData[HierarchyWord];return link;
 }
 

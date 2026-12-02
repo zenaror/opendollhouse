@@ -28,6 +28,7 @@ public:
 class VMFindBestObjectForFunctionOperand : public Engine::VMPrimitiveOperand {
 public:
     uint16_t Function = 0;
+    uint8_t Flags = 0;
 
     // VMPrimitiveOperand Members
     void Read(const uint8_t* bytes) override;

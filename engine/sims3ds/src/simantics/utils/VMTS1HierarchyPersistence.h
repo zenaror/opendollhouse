@@ -16,6 +16,7 @@ struct VMTS1HierarchyPersistence {
     using State=VMTS1HierarchyState;
     using OBJM=Files::Formats::IFF::Chunks::OBJM;
     using OBJMInstance=Files::Formats::IFF::Chunks::OBJMInstance;
+    enum class TileHeadSource { NativeCheckpoint, ClassicLot };
     static void Need(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
     struct PublicationScope {
         VMContext& Context; bool Previous;
@@ -29,7 +30,8 @@ struct VMTS1HierarchyPersistence {
         Need(result==0 || result==instance.Slots.size()+1,"ObjM source slot extent disagrees with decoded prefix");
         return result;
     }
-    static State Stage(VM& vm,const OBJM& objects,bool readHeads=true) {
+    static State Stage(VM& vm,const OBJM& objects,bool readHeads=true,
+                       TileHeadSource source=TileHeadSource::NativeCheckpoint) {
         auto state=vm.Context->TS1CaptureHierarchy();
         for(const auto& saved:objects.ObjectData) {
             const auto& instance=saved.second.Instance;
@@ -61,7 +63,13 @@ struct VMTS1HierarchyPersistence {
                 auto& heads=state.TileHeads[story];heads.assign(size_t(arch->Width)*arch->Height,0);
                 for(int y=0;y<arch->Height&&y<layer->Height;++y)for(int x=0;x<arch->Width&&x<layer->Width;++x){
                     const size_t offset=(size_t(y)*layer->Width+x)*2;
-                    heads[size_t(y)*arch->Width+x]=int16_t(uint16_t(data[offset])|(uint16_t(data[offset+1])<<8));
+                    const auto id=uint16_t(data[offset])|(uint16_t(data[offset+1])<<8);
+                    // Shipped Studio lots contain stale grid heads whose objects
+                    // are absent from both classic identity tables. The original
+                    // lookup returns an empty cell for these heads.
+                    if(source==TileHeadSource::ClassicLot && id>0 && id<=32767 &&
+                       !objects.IDToOBJTMap.count(id) && !objects.ObjectData.count(id)) continue;
+                    heads[size_t(y)*arch->Width+x]=int16_t(id);
                 }
                 // Saved arrays do not authorize dropping a newly created
                 // bootstrap root. OOW bootstrap records are retained without

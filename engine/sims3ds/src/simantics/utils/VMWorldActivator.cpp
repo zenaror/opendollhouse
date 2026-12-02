@@ -38,6 +38,7 @@
 #include "simantics/engine/VMAmbientSound.h"
 #include "content/ContentManager.h"
 #include <algorithm>
+#include <array>
 #include <set>
 #include <stdexcept>
 
@@ -62,7 +63,7 @@ VMWorldActivator::VMWorldActivator(FSO::SimAntics::VM* vm, FSO::LotView::World* 
     World = world;
 }
 
-void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm) {
+void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit) {
     if (!vm || !vm->TS1 || FSO::SimAntics::Utils::VMLotDemolitionScope::Active(vm)) return;
     vm->ValidateTS1ObjectManagerOrder();
     if (!vm->TS1ObjectManagerOrderKnown)
@@ -72,8 +73,34 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm) {
     auto* current = vm->TS1ObjectManagerOrder.empty() ? nullptr : vm->TS1ObjectManagerOrder.front();
     while (current) {
         if (current->Object && current->Object->OBJ &&
-            current->Object->OBJ->ObjectType != OBJDType::Person)
+            current->Object->OBJ->ObjectType != OBJDType::Person) {
+            constexpr uint32_t downtownArrivalMarker = 0xBC17335C;
+            constexpr int arrivalPendingAttribute = 3;
+            const auto guid = current->Object->OBJ->GUID;
+            const auto& attributes = current->AttributeData();
+            const bool preservePending = resumingDowntownVisit && guid == downtownArrivalMarker &&
+                attributes.size() > arrivalPendingAttribute;
+            // The cheap and expensive podium masters and main tiles share Load 4097.
+            // That routine clears the staff IDs, which a fresh lot will fill again.
+            const bool preserveStaff = resumingDowntownVisit && attributes.size() >= 3 &&
+                (guid == 0x4DEEFC68 || guid == 0x2D5F0D6C || guid == 0xB88F84AA || guid == 0x73BFB075);
+            const int16_t pending = preservePending ? attributes[arrivalPendingAttribute] : 0;
+            const std::array<int16_t, 3> staff = preserveStaff
+                ? std::array<int16_t, 3>{attributes[0], attributes[1], attributes[2]}
+                : std::array<int16_t, 3>{};
             current->ExecuteEntryPoint(2, vm->Context, true);
+            // PedMarkers Load 4109 arms a new arrival. The restored marker
+            // already owns the pending bit for the in-progress visit.
+            if (preservePending && !current->Dead)
+                current->SetAttribute(arrivalPendingAttribute, pending);
+            if (preserveStaff && !current->Dead) {
+                for (size_t role = 0; role < staff.size(); ++role) {
+                    if (staff[role] <= 0 || current->GetAttribute(int(role)) != 0) continue;
+                    const auto* person = dynamic_cast<VMAvatar*>(vm->GetObjectById(staff[role]));
+                    if (person && !person->Dead) current->SetAttribute(int(role), staff[role]);
+                }
+            }
+        }
         // The source base post-load tail runs even for a missing Load routine
         // and for Person2, whose authored Load is skipped above.
         current->TS1PublishSimIndependent();
@@ -217,7 +244,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     const auto ticksPerMinute = VM->Context->Clock->TicksPerMinute;
     if (seconds < 0 || seconds >= 60 || ticksPerMinute <= 0)
         throw std::runtime_error("The saved lot clock has an invalid seconds value");
-    VM->Context->Clock->MinuteFractions = static_cast<int32_t>(int64_t(seconds) * ticksPerMinute / 60);
+    VM->Context->Clock->SetSeconds(seconds, VM->TS1);
     VM->Context->Clock->Month = VM->GlobalState[7];
     VM->Context->Clock->Year = VM->GlobalState[8];
 
@@ -790,7 +817,10 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm) {
     std::unique_ptr<Engine::VMTS1HierarchyState> sourceHierarchy;
     std::unique_ptr<Engine::Utils::VMTS1HierarchyPersistence::PublicationScope> hierarchyPublication;
     if(VM->TS1){
-        sourceHierarchy=std::make_unique<Engine::VMTS1HierarchyState>(Engine::Utils::VMTS1HierarchyPersistence::Stage(*VM,*objm));
+        using Persistence = Engine::Utils::VMTS1HierarchyPersistence;
+        const bool hasCheckpoint = objm->ChunkParent && objm->ChunkParent->HasChunkType<ODHI>();
+        const auto source = hasCheckpoint ? Persistence::TileHeadSource::NativeCheckpoint : Persistence::TileHeadSource::ClassicLot;
+        sourceHierarchy=std::make_unique<Engine::VMTS1HierarchyState>(Persistence::Stage(*VM,*objm,true,source));
         hierarchyPublication=std::make_unique<Engine::Utils::VMTS1HierarchyPersistence::PublicationScope>(*ctx);
     }
     // Identity, pose and room are installed/derived by this loader. All other

@@ -29,6 +29,7 @@ static Box shifted(Box b,LotTilePos delta){return {b[0]+delta.x,b[1]+delta.y,b[2
 int main(){try{
  VM::UseWorld(false);VMContext ctx(nullptr);VM vm(&ctx,nullptr);vm.TS1=true;
  ctx.Architecture(std::make_unique<VMArchitecture>(16,16,nullptr,&ctx));ctx.Architecture()->Rooms[0].Map.assign(256,0);ctx.RoomInfo.resize(1);
+ ctx.RebuildEnvironmentGeometry();
  IffFile iff;FSO::Content::GameObjectResource resource(&iff,nullptr,nullptr,"self-snap-fixture",true);
  auto slots=new Chunks::SLOT();slots->ChunkID=128;slots->ChunkProcessed=true;slots->Slots[3].resize(1);iff.AddChunk(slots);
  auto& slot=slots->Slots[3][0];slot.Type=3;slot.Offset=st::Vector3(0,-6,0);
@@ -38,7 +39,8 @@ int main(){try{
  Entities::VMMultitileGroup group;group.MultiTile=true;
  group.AddDynamicObject(&b,LotTilePos(0,16,0));group.AddDynamicObject(&a,LotTilePos(0,0,0));group.AddDynamicObject(&c,LotTilePos(16,32,0));
  for(auto e:{&a,&b,&c}){e->MultitileGroup=&group;e->SetValue(VMStackObjectVariable::Flags,258);e->SetValue(VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));e->SetValue(VMStackObjectVariable::AllowedHeightFlags,1);e->SetAttribute(0,42);}
- a.ObjectID=1;b.ObjectID=2;c.ObjectID=3;target.ObjectID=4;target.Position(LotTilePos(144,144,1));
+ for(auto* entity:{&a,&b,&c,&target}) vm.AddEntity(entity);
+ target.Position(LotTilePos(144,144,1));
  VMThread thread(&ctx,&a,8);VMStackFrame frame;frame.Caller=&a;frame.Callee=&a;frame.StackObject=&a;frame.Thread=&thread;
  Primitives::VMSnap snap;Primitives::VMSnapOperand op;op.Mode=Primitives::VMSnapSlotScope::Literal;
  auto publish=[&](){for(auto e:{&a,&b,&c})e->PositionChange(&ctx,true);};
@@ -67,7 +69,7 @@ int main(){try{
  a.Position(LotTilePos(80,24,1));b.Position(LotTilePos(80,8,1));c.Position(LotTilePos(96,8,1));
  a.Direction(Direction::NORTH);slot.Offset=st::Vector3(0,-16,0);publish();
  const std::array<Box,3> boundaryFeet{box(a),box(b),box(c)};
- const std::array<Routing::VMObstacle*,3> boundaryPointers{a.Footprint.get(),b.Footprint.get(),c.Footprint.get()};
+ const std::array<Model::Routing::VMObstacle*,3> boundaryPointers{a.Footprint.get(),b.Footprint.get(),c.Footprint.get()};
  const auto pa=a.Position(),pb=b.Position(),pc=c.Position();const auto da=a.Direction(),db=b.Direction(),dc=c.Direction();
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_FALSE,"child outside lot rejects whole self-snap");
  check(a.Position()==pa&&b.Position()==pb&&c.Position()==pc&&a.Direction()==da&&b.Direction()==db&&c.Direction()==dc,"rejected translation returns every tile and facing unchanged");
@@ -90,7 +92,7 @@ int main(){try{
  target.SetValue(VMStackObjectVariable::Flags,int16_t(VMEntityFlags::HasZeroExtent));target.SetValue(VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));target.SetValue(VMStackObjectVariable::AllowedHeightFlags,1);
  frame.Caller=&target;frame.StackObject=&target;slot.Offset=st::Vector3(0,-6,0);target.Direction(Direction::NORTH);auto pt=target.Position();
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE&&target.Position()==pt+LotTilePos(0,-6,0),"single-part object self-snap unchanged");
- VMAvatar avatar(&object);Entities::VMMultitileGroup ag;ag.AddDynamicObject(&avatar,LotTilePos());avatar.MultitileGroup=&ag;avatar.Position(LotTilePos(112,112,1));avatar.Direction(Direction::NORTH);avatar.SetValue(VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));frame.Caller=&avatar;frame.StackObject=&avatar;
+ VMAvatar avatar(&object);Entities::VMMultitileGroup ag;ag.AddDynamicObject(&avatar,LotTilePos());avatar.MultitileGroup=&ag;vm.AddEntity(&avatar);avatar.Position(LotTilePos(112,112,1));avatar.Direction(Direction::NORTH);avatar.SetValue(VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));frame.Caller=&avatar;frame.StackObject=&avatar;
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE&&avatar.Position()==LotTilePos(112,106,1),"avatar self-snap unchanged");
  // Asymmetric masks exercise the distinction between facing and physical shape.
  frame.Caller=&a;frame.StackObject=&a;slot.Offset=st::Vector3(0,-6,0);slot.Rsflags=(Chunks::SLOTFlags)0;
@@ -98,21 +100,21 @@ int main(){try{
  check(group.ChangePosition(LotTilePos(128,128,1),Direction::NORTH,&ctx).Status==VMPlacementError::Success,"establish asymmetric solid group through normal placement");
  check(group.CanTranslate(),"coherent asymmetric masks are eligible, not just square masks");
  Chunks::OBJD blockerDef;FSO::Content::GameObject blockerObject;blockerObject.OBJ=&blockerDef;blockerObject.Resource=&resource;
- VMGameObject blocker(&blockerObject,nullptr);blocker.ObjectID=9;Entities::VMMultitileGroup blockerGroup;blockerGroup.AddDynamicObject(&blocker,LotTilePos());blocker.MultitileGroup=&blockerGroup;
+ VMGameObject blocker(&blockerObject,nullptr);Entities::VMMultitileGroup blockerGroup;blockerGroup.AddDynamicObject(&blocker,LotTilePos());blocker.MultitileGroup=&blockerGroup;vm.AddEntity(&blocker);
  auto blockAt=[&](LotTilePos pos){blocker.Position(pos);blocker.Footprint=blocker.GetObstacle(pos,Direction::NORTH);ctx.RoomInfo[0].Entities.push_back(&blocker);};
  auto unblock=[&](){auto& es=ctx.RoomInfo[0].Entities;es.erase(std::remove(es.begin(),es.end(),&blocker),es.end());};
  const std::array<Box,3> asymBefore{box(a),box(b),box(c)};const std::array<LotTilePos,3> asymPose{a.Position(),b.Position(),c.Position()};
- const std::array<Routing::VMObstacle*,3> asymPointers{a.Footprint.get(),b.Footprint.get(),c.Footprint.get()};
+ const std::array<Model::Routing::VMObstacle*,3> asymPointers{a.Footprint.get(),b.Footprint.get(),c.Footprint.get()};
  blockAt(LotTilePos(128,138,1));
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_FALSE,"real blocker of a child rejects coherent asymmetric translation");
  check(a.Position()==asymPose[0]&&b.Position()==asymPose[1]&&c.Position()==asymPose[2]&&box(a)==asymBefore[0]&&box(b)==asymBefore[1]&&box(c)==asymBefore[2],"blocked asymmetric translation returns positions and mask bounds unchanged");
  check(a.Footprint.get()==asymPointers[0]&&b.Footprint.get()==asymPointers[1]&&c.Footprint.get()==asymPointers[2],"blocked asymmetric translation restores original footprint objects");
- check(a.GetValue(VMStackObjectVariable::PrimitiveResultID)==9,"real blocker identity reaches normal Snap failure consumer");unblock();
+ check(a.GetValue(VMStackObjectVariable::PrimitiveResultID)==blocker.ObjectID,"real blocker identity reaches normal Snap failure consumer");unblock();
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_TRUE,"coherent asymmetric translation succeeds after blocker removed");
  const auto asymDelta=a.Position()-asymPose[0];check(box(a)==shifted(asymBefore[0],asymDelta)&&box(b)==shifted(asymBefore[1],asymDelta)&&box(c)==shifted(asymBefore[2],asymDelta),"successful asymmetric translation preserves complete mask geometry");
  check(group.ChangePosition(LotTilePos(128,128,1),Direction::NORTH,&ctx).Status==VMPlacementError::Success,"restore authored NORTH orientation for pending-rotation regression");
  const std::array<Box,3> pendingFeet{box(a),box(b),box(c)};const std::array<LotTilePos,3> pendingPose{a.Position(),b.Position(),c.Position()};
- const std::array<Routing::VMObstacle*,3> pendingPointers{a.Footprint.get(),b.Footprint.get(),c.Footprint.get()};
+ const std::array<Model::Routing::VMObstacle*,3> pendingPointers{a.Footprint.get(),b.Footprint.get(),c.Footprint.get()};
  a.Direction(Direction::EAST);check(!group.CanTranslate(),"caller-only facing write with stale NORTH mask does not qualify as translation");
  blockAt(LotTilePos(118,128,1));
  check(snap.Execute(&frame,&op)==VMPrimitiveExitCode::GOTO_FALSE,"pending asymmetric rotation uses ordinary placement and detects its actual child blocker");

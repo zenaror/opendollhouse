@@ -63,7 +63,8 @@ App::~App() {
 }
 
 bool App::WantsTextInput() const {
-    return Cheats.Open || (_Mode == Mode::Front && _Front && _Front->WantsTextInput());
+    return Cheats.Open || (_LotDialog && _LotDialog->WantsTextInput()) ||
+        (_Mode == Mode::Front && _Front && _Front->WantsTextInput());
 }
 
 static bool FileExists(const std::string& p) {
@@ -197,6 +198,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         _Lot->Log = &Log;
         _Lot->NowMs = [this]() { return Now(); };
         _Lot->ThumbInterval = _Cfg.ThumbInterval;
+        s.StartTutorial();
     }
     entryMark("construct");
     auto& lot = *_Lot;
@@ -205,10 +207,18 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     if (_PendingLeave) { int p = _PendingLeave; _PendingLeave = 0; FinishLeave(p == 1 || p == 3, p >= 3); return; }
     front::GameOptions::Get().FE = _Front.get();
     bool flowConsumed = LotFlow(in);
+    if (_PendingTutorialReset.has_value()) {
+        const bool save = *_PendingTutorialReset;
+        _PendingTutorialReset.reset();
+        FinishTutorialReset(save);
+        return;
+    }
     if (TravelFlow(in, dtMs)) return; // expansion-pack trips and lot selection maps (front/AppFlow.cpp)
     if (!flowConsumed && _SimDialog->Update(s, in)) flowConsumed = true; // TS1 dialogs, both screens
     if (_PendingLeave) { int p = _PendingLeave; _PendingLeave = 0; FinishLeave(p == 1 || p == 3, p >= 3); return; }
-    lot.DesktopPendingHelpOnly = _Cfg.Desktop && !s.Dialogs.empty() && s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block && _SimDialog->PendingHelpOnly();
+    lot.DesktopPendingHelpOnly = _Cfg.Desktop && !s.Dialogs.empty() &&
+        s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block &&
+        (s.Dialogs.front().Tutorial || _SimDialog->PendingHelpOnly());
     lot.Speed = s.CanEnterLive() ? Speed : 0;
     lot.ShowStats = _Cfg.ShowStats;
     // TS1(sims): cheats that act on the running lot (app/ui/CheatState.h)
@@ -238,6 +248,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         case LotScreen::Mode::Options: originalMode = 3; break;
         }
         machine->SetGlobalValue(19, originalMode);
+        machine->SetGlobalValue(2, int16_t(s.DisplayZoom()));
         // Mode changes do not change the player's Pause preference. Public
         // editors cannot enter Live and have no observed player pause control.
         if (s.CanEnterLive()) {
@@ -248,6 +259,8 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
             machine->SetGlobalValue(17, pause);
         }
     }
+    lot.SetDesktopHoverModal((_LotDialog && _LotDialog->Open) || Cheats.Open);
+    lot.PollTutorial();
     PickMsLast = lot.PickMsLast;
     // lot.LeaveRequested / QuitRequested are answered by LotFlow next frame (the TS1 "Save?" dialogs)
 
@@ -322,11 +335,21 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     Stats.Vm = Now() - t0;
     entryMark("vm");
 
+    FlushTutorialCompletion();
+
     // ---------------- render
     double t1 = Now();
     // FreeSims: walls cut around the mouse. ADDED(sims): around the pointer or the stylus, whichever is in use;
     // with the pointer hidden and no touch the last cut stays.
-    if (lot.CutFollow) s.UpdateMouseCut(true, lot.CutX, lot.CutY);
+    if (in.PointerCancelled)
+        s.UpdateMouseCut(false, -1, -1);
+    else if (in.DesktopPointer) {
+        // A PC mouse gesture keeps the last sampled room until release.
+        if (!in.Touching || in.TouchUp)
+            s.UpdateMouseCut(lot.CutFollow && !flowConsumed, in.TouchX, in.TouchY);
+    } else if (lot.CutFollow) {
+        s.UpdateMouseCut(true, lot.CutX, lot.CutY);
+    }
     if (s.World()->State.OriginalAvatarLighting)
         s.World()->State.AvatarLightClockMs = uint32_t(uint64_t(std::max(0.0, _Time)));
     s.Draw();
@@ -338,7 +361,6 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         snprintf(sb, sizeof sb, "vm %.1f ms (%d upd)  world %.1f  ui %.1f  pick %.1f", Stats.Vm, Stats.Updates, Stats.World, Stats.Ui, PickMsLast);
         lot.StatsLine = sb;
     }
-    lot.SetDesktopHoverModal((_LotDialog && _LotDialog->Open) || Cheats.Open);
     lot.Draw();
     if (lot.CheatRequested) { lot.CheatRequested = false; OpenCheats(); } // TS1(sims): Options panel "Cheat"
     const bool simDialogDrawn = _SimDialog->Draw(s, lot, Top, UI());
@@ -479,7 +501,8 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             s->SetHalfResolutionLot(_Cfg.HalfResolutionLot);
             std::string err;
             double tl = Now();
-            bool travel = _LoadTravel;
+            const bool travel = _LoadTravel;
+            const bool firstHomeEntry = !travel && _Front->Model().HasPendingHomePurchase(_LoadHouse);
             // FIX(sims) FB1: _LoadTravel stays set during the blocking load (the progress redraws show the trip's
             // picture, not the home lot's), cleared once the load returns
             bool loaded = false;
@@ -487,7 +510,8 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             // retrying the load every frame
             try {
                 loaded = purchased ? s->ActivateOpenedHouse(Top.Width, Top.Height, _Cfg.ScrollBuffer, err)
-                                   : s->Load(_LoadHouse, Top.Width, Top.Height, _Cfg.ScrollBuffer, err, travel);
+                                   : s->Load(_LoadHouse, Top.Width, Top.Height, _Cfg.ScrollBuffer, err,
+                                             travel, firstHomeEntry);
             }
             catch (std::bad_alloc&) { err = "Out of memory while loading house " + std::to_string(_LoadHouse) + " (step: " + _LoadStep + ")"; }
             catch (std::exception& e) { err = std::string("Lot load failed: ") + e.what() + " (step: " + _LoadStep + ")"; }
@@ -593,7 +617,14 @@ void App::AudioFrame(double dtMs) {
                 ga.BeginResidentialLoad();
             else if (!_LoadTravel && _Front && _Front->Model().CurrentArea == front::Area::StudioTown)
                 ga.SetMusicMode(simaudio::MusicMode::Buy);
-            else ga.SetMusicMode(simaudio::MusicMode::Load);
+            else if (_LoadTravel && _AudioMode == Mode::Live &&
+                     front::FrontEnd::AreaOfHouse(_LoadHouse) == front::Area::StudioTown)
+                ga.SetMusicMode(simaudio::MusicMode::Fade); // DVD 565b39, visitor entry
+            // A Studio visit's return leaves the lot audio transition alone.
+            else if (!(_LoadTravel && _AudioMode == Mode::Live &&
+                       front::FrontEnd::AreaOfHouse(_TravelFrom) == front::Area::StudioTown &&
+                       front::FrontEnd::AreaOfHouse(_LoadHouse) == front::Area::Neighbourhood))
+                ga.SetMusicMode(simaudio::MusicMode::Load);
         }
         _AudioMode = _Mode;
         _AudioLotMode = -1;

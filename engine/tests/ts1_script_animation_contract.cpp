@@ -240,10 +240,58 @@ void LegacyStillInFlight() {
     check(!state.OriginalLifecycle&&state.Events==std::vector<int32_t>{77777}
         &&f.Actor->CurrentAnimationState()==f.Foreground.get(),
         "in-flight historic adapter is not promoted and does not consume the new model FIFO");
+    auto pending=std::make_shared<VMQueuedAction>();
+    pending->Priority=50;
+    f.Actor->Thread->Queue={pending};
+    f.Actor->SetPersonData(VMPersonDataVariable::Priority,50);
+    check(f.Execute(0,1,1,8)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+        "an equal-priority action cannot wake an interruptible legacy clip");
+    f.Actor->SetPersonData(VMPersonDataVariable::Priority,0);
+    check(f.Execute(0,1,1)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+        "an uninterruptible legacy clip finishes normally despite the pending action");
+    f.Foreground->EventQueue={100};
+    check(f.Execute(0,1,1,8)==VMPrimitiveExitCode::GOTO_FALSE&&f.Frame.Args[0]==100&&
+        f.Foreground->EventsRun==0&&f.Foreground->EventQueue.empty(),
+        "legacy interrupt drains real events before synthesizing fallback events");
+    f.Actor->Thread->Queue.clear();
+    check(f.Execute(0,1,1,8)==VMPrimitiveExitCode::CONTINUE_NEXT_TICK&&f.Foreground->EventsRun==0,
+        "a cleared notification leaves the interrupted event budget and clip intact");
+    f.Actor->Thread->Queue={pending};
+    check(f.Execute(0,1,1,8)==VMPrimitiveExitCode::GOTO_FALSE&&f.Frame.Args[0]==0,
+        "interruptible legacy clip completes its expected event before yielding to input");
+    check(f.Execute(0,1,1,8)==VMPrimitiveExitCode::GOTO_TRUE&&f.Actor->Animations.empty(),
+        "interruptible legacy clip releases the foreground after events");
+    check(!state.OriginalLifecycle&&state.Events==std::vector<int32_t>{77777}&&
+        f.Actor->Thread->Queue.front()==pending,
+        "legacy interrupt preserves the model event bank and pending action");
+}
+void LegacyTerminalEvents() {
+    Fixture f;
+    f.Actor->TS1AnimationController.OriginalLifecycle = false;
+    f.Foreground->EndReached = true;
+    f.Foreground->PlayingBackwards = true;
+    f.Foreground->EventsRun = 1;
+    f.Foreground->EventQueue = {100};
+    check(f.Execute(0, 1, 3, 2) == VMPrimitiveExitCode::GOTO_FALSE && f.Frame.Args[0] == 100 &&
+        f.Foreground->EventsRun == 1,
+        "legacy natural completion drains a pending event without advancing synthetic events");
+    for (int expected : {1, 0}) {
+        check(f.Execute(0, 1, 3, 2) == VMPrimitiveExitCode::GOTO_FALSE && f.Frame.Args[0] == expected,
+            "legacy natural completion emits remaining events in reverse order");
+    }
+    check(f.Execute(0, 1, 3, 2) == VMPrimitiveExitCode::GOTO_TRUE,
+        "legacy reverse animation completes when its event budget is exhausted");
+    for (unsigned raw : {128u, 255u}) {
+        f.Foreground->EventsRun = 0;
+        f.Foreground->EventQueue.clear();
+        f.Actor->Animations = {f.Foreground};
+        check(f.Execute(0, 1, raw) == VMPrimitiveExitCode::GOTO_TRUE && f.Foreground->EventsRun == 0,
+            "legacy natural completion does not fabricate events for negative counts");
+    }
 }
 }
 int main(){try{
     const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
-    VM::UseWorld(false);Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();
+    VM::UseWorld(false);Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
     std::printf("PASS %d TS1 script animation controls\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

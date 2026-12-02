@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "app/Canvas.h"
@@ -121,7 +122,8 @@ public:
     std::unique_ptr<LotSession> PurchasedSession;
     void EnteredLot();
     /// Back from a lot: family budget to keep (or -1), whether the player chose to save.
-    void ReturnFromLot(int16_t family, int budget, bool save, bool neighbourhoodAlreadySaved = false);
+    void ReturnFromLot(int16_t family, int budget, bool save, bool neighbourhoodAlreadySaved = false,
+                       std::optional<Area> destination = std::nullopt);
     /// Draws vehicle/handheld loading art; desktop homes retain the completed canvas.
     void DrawLotLoading(int house, Canvas& top, Canvas& bottom);
     /// True when a desktop residential load keeps the previously completed canvas.

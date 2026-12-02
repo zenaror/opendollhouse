@@ -4,6 +4,7 @@
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
+#include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
@@ -304,7 +305,7 @@ static void realRemovalDuringInit() {
                 Primitives::VMRemoveObjectInstance handler;Primitives::VMRemoveObjectInstanceOperand operand;
                 operand.Target=0;operand.ReturnImmediately(immediately);
                 const auto result=handler.Execute(frame,&operand);
-                need(result==(immediately?VMPrimitiveExitCode::GOTO_TRUE:VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK),
+                need(result==(immediately?VMPrimitiveExitCode::GOTO_TRUE:VMPrimitiveExitCode::CONTINUE_NEXT_TICK),
                     "ordinary self-removal lost its source flag0 yield policy");
                 need(!object->Dead&&f.Machine.HasTS1PendingRemovals(),"normal removal did not retain identity until drain");
                 return result;
@@ -530,6 +531,67 @@ static void freshIndependentPublication() {
     }
 }
 
+static void downtownArrivalLoad() {
+    Fixture f;
+    f.Machine.TS1ObjectManagerOrderKnown=true;
+    f.define(0xBC17335C);
+    f.define(0xf02000b1, 101);
+    auto* marker=f.create(0xBC17335C)->BaseObject();
+    auto* unrelated=f.create(0xf02000b1)->BaseObject();
+    for(auto* object:{marker,unrelated}) object->EntryPoints[2].ActionFunction=4096;
+    f.Init=[](VMStackFrame* frame) {
+        frame->Caller->SetAttribute(3,1);
+        frame->Caller->SetAttribute(1,42);
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    };
+    marker->SetAttribute(3,0);
+    VMWorldActivator::RunTS1LoadCallbacks(&f.Machine,true);
+    need(marker->GetAttribute(3)==0,"resuming a Downtown visit rearmed its consumed arrival");
+    need(marker->GetAttribute(1)==42&&unrelated->GetAttribute(3)==1,
+         "arrival preservation suppressed other load callback effects");
+    marker->SetAttribute(3,1);
+    VMWorldActivator::RunTS1LoadCallbacks(&f.Machine,true);
+    need(marker->GetAttribute(3)==1,"resume lost an arrival that was still pending");
+    marker->SetAttribute(3,0);
+    VMWorldActivator::RunTS1LoadCallbacks(&f.Machine);
+    need(marker->GetAttribute(3)==1,"fresh entry suppressed the authored arrival");
+}
+
+static void downtownStaffLoad() {
+    Fixture f;
+    f.Machine.TS1ObjectManagerOrderKnown=true;
+    f.define(0x73BFB075);
+    f.define(0xB88F84AA,101);
+    auto* expensive=f.create(0x73BFB075)->BaseObject();
+    auto* cheap=f.create(0xB88F84AA)->BaseObject();
+    OBJD staffDefinition;
+    staffDefinition.GUID=0xf02000b2;
+    staffDefinition.ObjectType=OBJDType::Person;
+    FSO::Content::GameObject staffResource;
+    staffResource.OBJ=&staffDefinition;
+    staffResource.GUID=staffDefinition.GUID;
+    staffResource.Resource=&f.Resource;
+    VMAvatar staff(&staffResource);
+    f.Machine.AddEntity(&staff);
+    for(auto* podium:{expensive,cheap}) {
+        podium->EntryPoints[2].ActionFunction=4096;
+        podium->SetAttribute(1,staff.ObjectID);
+        podium->SetAttribute(2,32000); // stale just-cleared saved assignment
+    }
+    f.Init=[](VMStackFrame* frame) {
+        for(int i=0;i<3;++i) frame->Caller->SetAttribute(i,0);
+        frame->Caller->SetAttribute(3,42);
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    };
+    VMWorldActivator::RunTS1LoadCallbacks(&f.Machine,true);
+    for(auto* podium:{expensive,cheap})
+        need(podium->GetAttribute(1)==staff.ObjectID&&podium->GetAttribute(2)==0&&podium->GetAttribute(3)==42,
+             "resumed restaurant lost its live staff, resurrected a missing assignment, or suppressed other callback effects");
+    VMWorldActivator::RunTS1LoadCallbacks(&f.Machine);
+    need(expensive->GetAttribute(1)==0&&cheap->GetAttribute(1)==0,"fresh entry suppressed the authored staff reset");
+    f.Machine.RemoveEntity(&staff);
+}
+
 static void legacyAndRestoreBoundaries() {
     Fixture f(false);f.define(0xf0200030);
     f.Init=[](VMStackFrame* frame) {need(frame->Thread->IsCheck,"TS1 initializer mode leaked into TSO");return VMPrimitiveExitCode::GOTO_TRUE;};
@@ -550,7 +612,7 @@ int main(){try{
     VM::UseWorld(false);
     for(auto run:{singleAndNestedCreation,groupPhases,blockingInitRestoresMain,creationInOwnerDispatch,
                  groupMutationAndSelfDeletion,realNestedSubroutines,realRemovalDuringInit,
-                 realRemovalDuringInitialMain,nestedInitializerOverridesOwnerMode,sameMachineLoad,loadArgumentBank,loadRemovalAndLiveQueueMutation,restoredLoadPhaseOrder,freshIndependentPublication,legacyAndRestoreBoundaries}){
+                 realRemovalDuringInitialMain,nestedInitializerOverridesOwnerMode,sameMachineLoad,loadArgumentBank,loadRemovalAndLiveQueueMutation,restoredLoadPhaseOrder,freshIndependentPublication,downtownArrivalLoad,downtownStaffLoad,legacyAndRestoreBoundaries}){
         run();need(VM::ReleaseAssembled(),"fixture leaked its VM into routine cache cleanup");
     }
     std::printf("PASS %d TS1 fresh-object lifecycle checks\n",checks);return 0;

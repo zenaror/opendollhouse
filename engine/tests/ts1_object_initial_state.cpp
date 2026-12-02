@@ -6,6 +6,8 @@
 #include "simantics/VMArchitecture.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMThread.h"
 #include "simantics/primitives/VMExpression.h"
 #include "simantics/utils/VMTS1ObjectAge.h"
 #include "content/ContentManager.h"
@@ -187,9 +189,58 @@ static void nonTS1Creation() {
           "TS1 post-Init pricing leaked into non-TS1 creation");
 }
 
+static void expressionBitwiseOperations() {
+    using namespace Primitives;
+    Fixture fixture;
+    fixture.definition(0xf0100040,100);
+    auto* object=fixture.create(0xf0100040)->BaseObject();
+    Engine::VMStackFrame frame;
+    frame.Thread=object->Thread.get();
+    frame.Caller=frame.Callee=frame.StackObject=object;
+    VMExpression expression;
+    VMExpressionOperand operand;
+    operand.Operator=VMExpressionOperator::Push;
+    operand.LhsOwner=operand.RhsOwner=Scope::Temps;
+    operand.RhsData=3;
+    auto& temps=frame.Thread->TempRegisters;
+    const int16_t input[]={0x0080,0x00ff,0x007f};
+    const int16_t mask[]={-256,-256,0};
+    const int16_t expected[]={-128,-1,127};
+    for (int16_t index=0;index<3;++index) {
+        operand.LhsData=index;
+        temps[index]=input[index];temps[3]=mask[index];
+        check(expression.Execute(&frame,&operand)==Engine::VMPrimitiveExitCode::GOTO_TRUE &&
+            temps[index]==expected[index] && temps[3]==mask[index],
+            "TS1 operation 18 did not OR the two scalar operands");
+    }
+    operand.Operator=VMExpressionOperator::Pop;
+    operand.LhsData=2;
+    temps[2]=-32768;temps[3]=32767;
+    check(expression.Execute(&frame,&operand)==Engine::VMPrimitiveExitCode::GOTO_TRUE &&
+        temps[2]==-1 && temps[3]==32767,
+        "TS1 operation 19 did not XOR the two scalar operands");
+    fixture.vm.TS1=false;
+    operand.Operator=VMExpressionOperator::Push;
+    operand.LhsOwner=Scope::MyList;
+    operand.LhsData=1;
+    temps[3]=27;
+    check(expression.Execute(&frame,&operand)==Engine::VMPrimitiveExitCode::GOTO_TRUE &&
+        object->MyList.size()==1 && object->MyList.back()==27,
+        "non-TS1 operation 18 did not push to its list");
+    operand.Operator=VMExpressionOperator::Pop;
+    operand.LhsOwner=Scope::Temps;
+    operand.LhsData=3;
+    operand.RhsOwner=Scope::MyList;
+    operand.RhsData=0;
+    temps[3]=0;
+    check(expression.Execute(&frame,&operand)==Engine::VMPrimitiveExitCode::GOTO_TRUE &&
+        object->MyList.empty() && temps[3]==27,
+        "non-TS1 operation 19 did not pop from its list");
+}
+
 int main() { try {
     VM::UseWorld(false);
-    for(auto run:{freshSingle,freshMultitile,ageAfterInit,ageOnlyAndLegacyCreation,nonTS1Creation}) {
+    for(auto run:{freshSingle,freshMultitile,ageAfterInit,ageOnlyAndLegacyCreation,nonTS1Creation,expressionBitwiseOperations}) {
         run();
         // Resource addresses may be reused by the next fixture. Drop compiled
         // BHAVs only after its VM has gone, using the normal public cache API.

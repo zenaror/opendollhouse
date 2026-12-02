@@ -162,16 +162,19 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
     auto fe=front::GameOptions::Get().FE;
     DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S&&lot.S->VM()?std::optional<bool>{lot.S->VM()->FreeWillEnabled}:std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
     p_->update(lot.Time,fe && fe->Settings().InterfaceEffects);
+    snapshot.capabilities[index(Id::tutorial_reset)]=fe &&
+        p_->visible_page==odh_host::OriginalSettingsPage::play && fe->Model().CanResetTutorial();
     auto& frame=p_->frame;frame.width=unsigned(canvas.Width);frame.height=unsigned(canvas.Height);frame.pixels.resize(canvas.Px.size());
     const int top=std::max(0,canvas.Height-100);
     for(int y=top;y<canvas.Height;++y)for(int x=0;x<canvas.Width;++x){const auto v=canvas.Px[size_t(y)*canvas.Width+x];
         frame.pixels[size_t(y)*canvas.Width+x]={uint8_t(v),uint8_t(v>>8),uint8_t(v>>16),uint8_t(v>>24)};}
-    const std::array<bool,6> enabled{{bool(fe),bool(fe),bool(fe),true,true,true}};
+    const bool showSave = lot.S && lot.S->CanSaveFromOptions();
+    const std::array<bool,6> enabled{{bool(fe)&&showSave,bool(fe),bool(fe),true,true,true}};
     const auto mouse=lot.DesktopPointerPosition();
     std::optional<size_t> pressed;const auto control=lot.DesktopPressedControl();
     if(control.size()==7&&control.compare(0,6,"pcopt_")==0&&control[6]>='0'&&control[6]<='5')pressed=size_t(control[6]-'0');
     std::optional<size_t> selected;if(p_->page)selected=size_t(*p_->page)+3;
-    p_->actions->draw(frame,enabled,mouse,pressed,selected);
+    p_->actions->draw(frame,enabled,mouse,pressed,selected,showSave);
     const auto layout=odh_host::original_options_layout(frame.width,frame.height);
     for(size_t i=0;i<layout.buttons.size();++i)if(enabled[i]){const auto& r=layout.buttons[i];
         lot.Hit(Rect(r.x,r.y,r.width,r.height),"pcopt_"+std::to_string(i));
@@ -206,6 +209,13 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
         // checkbox/radio/slider glyphs only change the preference.
         for(const auto& label:settings.labels)for(unsigned i=0;i<sizeof(captions)/sizeof(*captions);++i)
             if(captions[i]==label.string_index)offer(i,label.rect);
+        for(const auto& control:settings.controls) {
+            if(control.id!=Id::tutorial_reset || !snapshot.capabilities[index(control.id)])continue;
+            const auto& r=control.rect;
+            const Rect hit(r.x,r.y,r.width,r.height);
+            lot.Hit(hit,"pcopt_tutorial_reset");
+            lot.OfferDesktopHover(p_->text[69],"tutorial-reset","settings",uint64_t(*p_->page)+1,hit);
+        }
     }
     if(!blending){copyBacking();return;}
     for(size_t at=size_t(top)*canvas.Width;at<canvas.Px.size();++at){
@@ -223,7 +233,9 @@ void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
     p_->resources();auto fe=front::GameOptions::Get().FE;if(!p_->settings || !fe || !lot.Top){p_->pointer.reset();return;}
     p_->update(lot.Time,fe->Settings().InterfaceEffects);
     if(!p_->pageAcceptsInput())return;
-    const auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S&&lot.S->VM()?std::optional<bool>{lot.S->VM()->FreeWillEnabled}:std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
+    auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S&&lot.S->VM()?std::optional<bool>{lot.S->VM()->FreeWillEnabled}:std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
+    snapshot.capabilities[index(Id::tutorial_reset)]=*p_->page==odh_host::OriginalSettingsPage::play &&
+        fe->Model().CanResetTutorial();
     const auto layout=p_->settings->layout(lot.Top->Width,lot.Top->Height,*p_->page);
     const auto captionAt=[&]()->std::optional<unsigned>{
         for(const auto& label:layout.labels)if(Rect(label.rect.x,label.rect.y,label.rect.width,label.rect.height).Contains(in.TouchX,in.TouchY))
@@ -234,18 +246,23 @@ void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
     if(in.TouchUp){
         const auto released=captionAt();
         if(released&&released==p_->help_press){const auto id=*released;const auto text=captions[id];
-            lot.ToggleDesktopSettingsHelp(p_->text[text+1],p_->text[text+2],"setting:"+std::to_string(id),
+            lot.ToggleDesktopHelp(p_->text[text+1],p_->text[text+2],"setting:"+std::to_string(id),
                 "settings:"+std::to_string(unsigned(*p_->page)),helpArt(id));}
         p_->help_press.reset();
     }
     const auto event=p_->pointer.update(*p_->settings,layout,snapshot.state,snapshot.capabilities,
         {in.TouchX,in.TouchY,in.TouchDown,in.Touching,in.TouchUp,in.PointerCancelled});
+    if(event && event->id==Id::tutorial_reset){
+        front::GameOptions::Get().Pending=front::GameOptions::Action::ResetTutorial;
+        return;
+    }
     if(event && ApplyDesktopOption(fe->Settings(),*event,snapshot.capabilities)){
         const auto& st=fe->Settings();front::FrontVolumes(st.SoundVolume,st.MusicVolume,st.VoxVolume);
         fe->SaveSettings(); // Existing SafeFile persistence + actual current-VM FreeWill callback.
     }
 }
 bool DesktopOptionsPanel::Tap(const std::string& id,double timeMs){
+    if(id=="pcopt_tutorial_reset")return true; // Activated by the captured release in Input.
     if(id.size()!=7 || id.compare(0,6,"pcopt_") || id[6]<'0' || id[6]>'5')return false;
     const unsigned choice=unsigned(id[6]-'0');auto& options=front::GameOptions::Get();p_->pointer.reset();p_->help_press.reset();p_->clear_help=true;
     if(choice<3){if(!options.FE)return true;

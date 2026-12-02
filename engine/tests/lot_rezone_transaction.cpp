@@ -40,6 +40,69 @@ int main(){
  for(unsigned fail=1;fail<=4;++fail){reset();auto v=changes();assert(!Tx::Commit(root.string(),56,v,error,[&](unsigned step){return step==fail;}));old();++cases;}
  for(unsigned crash=1;crash<=4;++crash){reset();auto v=changes();try{Tx::Commit(root.string(),56,v,error,[&](unsigned step)->bool{if(step==crash)throw std::runtime_error("crash");return false;});assert(false);}catch(const std::runtime_error&){}assert(fs::exists(root/".odh-rezone-journal"));assert(Tx::Recover(root.string(),error));old();++cases;}
  reset();auto v=changes();assert(Tx::Commit(root.string(),56,v,error));for(auto& c:v)assert(read(root/Tx::Relative(c.Slot,56))==c.After);assert(!fs::exists(root/".odh-rezone-journal"));++cases;
+ // Eviction publishes the family and old property together, without zoning.
+ for(unsigned step=1;step<=3;++step){
+  reset();v=changes();v.pop_back();
+  assert(!Tx::Commit(root.string(),56,v,error,[&](unsigned n){return n==step;}));
+  old();++cases;
+ }
+ reset();v=changes();v.pop_back();
+ try {
+  Tx::Commit(root.string(),56,v,error,[](unsigned n)->bool{
+   if(n==2)throw std::runtime_error("interrupted eviction");
+   return false;
+  });
+  assert(false);
+ } catch(const std::runtime_error&) {}
+ assert(Tx::Recover(root.string(),error));old();++cases;
+ reset();v=changes();v.pop_back();
+ assert(Tx::Commit(root.string(),56,v,error));
+ assert(read(root/"Neighborhood.iff")==iff(11));
+ assert(read(root/"Houses/House56.iff")==iff(12));
+ assert(!fs::exists(root/"LotZoning.iff")&&!fs::exists(root/".odh-rezone-journal"));++cases;
+ // A direct editor publishes its house and locale-specific description together.
+ for (int house : {68, 85}) {
+  const auto editedHouse = root / ("Houses/House" + std::to_string(house) + ".iff");
+  const auto description = root / (house == 68 ? "Houses/NeighborhoodDesc.iff" : "Houses/STDesc.iff");
+  auto editingChanges = [&]{
+   reset();
+   put(editedHouse, iff(20));
+   put(description, iff(30));
+   std::vector<Tx::Change> result;
+   for (auto slot : {1u, 2u, 4u}) {
+    Tx::Change change;
+    assert(Tx::Capture(root.string(), house, slot, iff(40 + slot), change, error));
+    result.push_back(std::move(change));
+   }
+   return result;
+  };
+  for (auto step : {3u, 4u}) {
+   auto edits = editingChanges();
+   assert(!Tx::Commit(root.string(), house, edits, error, [&](unsigned n){return n == step;}));
+   assert(read(root / "Neighborhood.iff") == iff(1));
+   assert(read(editedHouse) == iff(20));
+   assert(read(description) == iff(30));
+   assert(!fs::exists(root / ".odh-rezone-journal"));
+   ++cases;
+  }
+  auto edits = editingChanges();
+  assert(Tx::Commit(root.string(), house, edits, error));
+  assert(read(editedHouse) == iff(42));
+  assert(read(description) == iff(44));
+  assert(!fs::exists(root / "LotZoning.iff"));
+  ++cases;
+ }
+ // A failed house write must not rewrite the unchanged house during rollback.
+ reset();v=changes();v.pop_back();
+ const auto housePath=root/"Houses/House56.iff";
+ fs::last_write_time(housePath,fs::file_time_type::clock::now()-std::chrono::hours(1));
+ const auto beforeFault=fs::last_write_time(housePath);
+ assert(!Tx::Commit(root.string(),56,v,error,[](unsigned n){return n==2;}));
+ assert(fs::last_write_time(housePath)==beforeFault);
+ old();++cases;
+ // A journal may never change ownership and zoning without the old property.
+ reset();v=changes();v.erase(v.begin()+1);
+ assert(!Tx::Commit(root.string(),56,v,error));old();++cases;
  // Actorless vacant lots do not touch Neighborhood.iff; a template-only
  // house is published as a private override and can also roll back to absence.
  reset();v=changes();v.erase(v.begin());assert(Tx::Commit(root.string(),56,v,error));

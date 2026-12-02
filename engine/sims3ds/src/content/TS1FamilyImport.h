@@ -85,6 +85,8 @@ public:
     };
     static bool Read(const std::string& path, TS1FamFile& out, std::string* err = nullptr);
     static Result Import(const std::string& userDir, const TS1FamFile& fam, const Options& opts);
+    /// Publish a fresh tutorial family and its saved house together.
+    static bool ResetTutorial(const std::string& userDir, const std::string& tutorialPath, std::string& error);
     // Consume only explicit per-neighbourhood installer work. Preserve each
     // completed source as .applied. An exact installed-template receipt may
     // repair its byte-identical installer lot; deleted/moved/edited state wins.

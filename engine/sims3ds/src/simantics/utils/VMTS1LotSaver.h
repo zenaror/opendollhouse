@@ -84,8 +84,10 @@ public:
     /// The house file path of this lot inside the user data folder the neighbourhood provider uses (never a template
     /// or the install): <UserPath>/Houses/HouseNN.iff. Empty without a neighbourhood.
     static std::string UserHousePath(int16_t houseNumber);
-    /// TS1(sims): SIMI lot values (what the neighbourhood shows as the house price): the build / buy mode
-    /// spending of the session is added to the saved ArchitectureValue / ObjectsValue; Bulldoze sets them.
+    /// Recalculate residential property values from the saved lot and live
+    /// objects. Use session spending only when the appraisal is unavailable.
+    bool ReappraiseProperty = false;
+    // Demolition and eviction can explicitly replace one or both totals.
     int32_t ArchitectureDelta = 0, ObjectsDelta = 0;
     int32_t SetArchitectureValue = -1, SetObjectsValue = -1;
 

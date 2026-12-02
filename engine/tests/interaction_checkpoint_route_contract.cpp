@@ -764,6 +764,32 @@ int main(){try{
  auto pending=std::make_shared<VMQueuedAction>();pending->Callee=&live;pending->UID=44;thread.Queue.push_back(pending);thread.TempRegisters[2]=73;thread.Stack.push_back(mainFrame);read(bytes,*frame);thread.Stack.push_back(frame);thread.NextInstruction();
  check(thread.Stack.size()==1&&thread.Stack[0]==mainFrame&&mainFrame->InstructionPointer==2&&mainFrame->Args==std::vector<int16_t>{42}&&mainFrame->Locals==std::vector<int16_t>{123},"real VMThread preserves Main and takes authored false edge");
  check(thread.Queue.size()==1&&thread.Queue[0]==pending&&thread.TempRegisters[2]==73&&thread.ActiveQueueBlock==-1,"failed route leaves pending work and thread registers intact");
+
+ // A person sees completion of the last route even when it returns failure.
+ using PersonData = Model::VMPersonDataVariable;
+ VMThread avatarThread(&context,&standing,16);
+ auto consumeHeldRoute = [&](VMPrimitiveExitCode result) {
+  auto routeFrame = std::make_shared<VMRoutingFrame>();
+  read(bytes,*routeFrame);
+  routeFrame->Thread = &avatarThread;
+  routeFrame->Caller = &standing;
+  routeFrame->HeldResult = static_cast<int8_t>(result);
+  avatarThread.Stack.push_back(routeFrame);
+  avatarThread.NextInstruction();
+  check(avatarThread.Stack.empty() && avatarThread.LastStackExitCode == result,
+        "publishing route completion preserves the authored return code");
+ };
+ standing.SetPersonData(PersonData::RoutingComplete,0);
+ standing.SetPersonData(PersonData::MultipleRoutes,1);
+ consumeHeldRoute(VMPrimitiveExitCode::RETURN_TRUE);
+ check(standing.GetPersonData(PersonData::RoutingComplete)==0,"multiple-route mode suppresses the completion signal");
+ standing.SetPersonData(PersonData::MultipleRoutes,0);
+ avatarThread.TS1RouteDefaultsCount = 1;
+ consumeHeldRoute(VMPrimitiveExitCode::RETURN_TRUE);
+ check(standing.GetPersonData(PersonData::RoutingComplete)==0,"a remaining saved route suppresses the completion signal");
+ avatarThread.TS1RouteDefaultsCount = 0;
+ consumeHeldRoute(VMPrimitiveExitCode::RETURN_FALSE);
+ check(standing.GetPersonData(PersonData::RoutingComplete)==1,"last failed route publishes the completion signal");
  portalPreviewContract();
  legacyPhysicalSlotPrefixContract();
  reachContinuationPolicyContract();

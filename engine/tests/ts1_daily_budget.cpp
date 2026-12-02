@@ -37,5 +37,15 @@ int main(){try{
  payer.SetValue(V::BirthYear,2000);payer.SetValue(V::BirthMonth,12);payer.SetValue(V::BirthDay,1);
  vm.InternalTick();need(c.DayOfMonth==1&&c.Month==1&&c.Year==2001,"calendar carry did not follow original 30-day months");
  need(payer.GetValue(V::AgeInMonths)==0,"daily callback observed normalized next month instead of pre-carry date");
+ // The DVD owner's two-second step preserves the phase of a loaded 59.
+ c.DayOfMonth=18;c.Hours=23;c.Minutes=59;c.SetSeconds(59,true);
+ need(c.Seconds()==59,"classic restore truncated an odd second");
+ vm.InternalTick();
+ need(payer.globalSecond==59&&c.Seconds()==1&&vm.GlobalState[6]==1&&c.DayOfMonth==19,
+      "odd phase or its global mirror was lost at midnight");
+ c.SetSeconds(0,true);c.RestoreTS1SecondPhase(1);
+ need(c.Seconds()==1,"matching native seconds mirror did not restore the phase");
+ c.RestoreTS1SecondPhase(13);
+ need(c.Seconds()==0,"unrelated native seconds mirror changed the clock");
  vm.TS1=false;c.Ticks=500;vm.InternalTick();need(payer.tick==501,"TSO clock/dispatch order changed");vm.Entities.clear();std::puts("PASS ordinary TS1 daily accounting boundary");return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

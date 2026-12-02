@@ -72,18 +72,14 @@ static void writeFamily(IffRawFile& file, uint16_t id, std::vector<uint32_t> mem
 }
 
 static void writeHouse(const fs::path& root, int id, int flag, int architecture) {
-    // Plain legacy SIMI with 32 shorts. Exercise the reader at the map boundary.
+    SIMI simi;
+    simi.Version = 0x3e;
+    simi.GlobalData.resize(32);
+    simi.GlobalData[22] = flag;
+    simi.LotValue = 500;
+    simi.ArchitectureValue = architecture;
     st::Writer w(st::Endian::Little);
-    w.WriteUInt32(0);
-    w.WriteUInt32(0x3e);
-    w.WriteCString("IMIS", 4);
-    for (int i = 0; i < 32; ++i) w.WriteInt16(i == 22 ? flag : 0);
-    w.WriteInt16(0);
-    for (int i = 0; i < 5; ++i) w.WriteInt32(0);
-    w.WriteInt32(500);
-    w.WriteInt32(0);
-    w.WriteInt32(architecture);
-    for (int i = 0; i < 6; ++i) w.WriteInt32(0);
+    require(simi.Write(nullptr, w), "encode SIMI");
     IffRawFile house;
     house.Set("SIMI", 1, w.ToArray());
     require(house.Save((root / "Houses" / ("House" + std::to_string(id) + ".iff")).string()), "write SIMI");
@@ -315,8 +311,6 @@ int main(int argc, char** argv) {
         fs::create_directory(path.string() + ".new");
         require(model.PurchaseForEntry(1, 90, true, session, error) == Result::SaveFailed && !error.empty(),
                 "reject failed publication after opening real house");
-        require(model.PurchaseForEntry(3, 8, true, session, error) == Result::SaveFailed &&
-                p.GetFamily(3)->HouseNumber == 0 && p.GetFamily(3)->Budget == 1400, "ordinary write failure rolls back");
         fs::remove(path.string() + ".new");
         checkUnchanged();
         // No progress callback or portrait reconstruction may turn a published
@@ -366,10 +360,18 @@ int main(int argc, char** argv) {
         require(model.PurchaseForEntry(2, 92, true, session, error) == Result::Ok && session &&
                 other->Budget == 830 && p.GetMagicoinsForFamily(*other) == 0, "land spends only cash");
         session.reset();
+        const auto beforeOrdinary = bytes(path);
+        fs::create_directory(path.string() + ".new");
         require(model.PurchaseForEntry(3, 8, true, session, error) == Result::Ok && !session &&
-                p.GetFamily(3)->HouseNumber == 8 && p.GetFamily(3)->Budget == 900, "ordinary purchase before normal load");
-        IffFile common(path.string());
-        require(common.Get<FAMI>(3)->HouseNumber == 8 && common.Get<FAMI>(3)->Budget == 900, "ordinary home persisted");
+                model.HasPendingHomePurchase(8) && model.Dirty &&
+                p.GetFamily(3)->HouseNumber == 8 && p.GetFamily(3)->Budget == 900,
+                "ordinary purchase stages even when the neighbourhood cannot be written");
+        fs::remove(path.string() + ".new");
+        require(bytes(path) == beforeOrdinary && !model.Save(&error) && bytes(path) == beforeOrdinary,
+                "ordinary home cannot publish through a neighbourhood-only save");
+        require(model.Switch(0, setup, error) && !model.HasPendingHomePurchase(8) &&
+                p.GetFamily(3)->HouseNumber == 0 && p.GetFamily(3)->Budget == 1400 &&
+                bytes(path) == beforeOrdinary, "discard reload restores ordinary housing and funds");
         std::cout << "Magic residential purchase and persistence passed\n";
         return 0;
     } catch (const std::exception& e) {

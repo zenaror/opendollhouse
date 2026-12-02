@@ -71,6 +71,7 @@ public:
     /// House the family is currently visiting (0 = at home).
     int16_t VisitingHouse = 0;
     bool ResumeVisit = false; // only the first load of a persisted visit
+    bool ResumeClassicVisit = false; // the destination lives in Houses, not Visits
     std::map<int16_t, TS1SavedVisit> SavedVisits;
     /// FIX(sims): the calendar date when the travellers left (day 0 = none): the next lot continues from it, so the
     /// home lot and the community lots no longer show different days of the month.
@@ -153,6 +154,7 @@ public:
 
     /// Family by its chunk id (the "family number" in person data 61 and in global 9 "Current Family").
     FAMI* GetFamily(int16_t familyNumber);
+    bool FamilyAway(int16_t familyNumber);
     /// Family name: the FAMs string table with the same chunk id as the FAMI.
     std::string GetFamilyName(int16_t familyNumber);
     TS1PersonalText GetFamilyText(int16_t familyNumber);

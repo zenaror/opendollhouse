@@ -251,6 +251,7 @@ public:
     std::vector<FSO::Common::TS1::TS1Curve> HouseScore;
     struct AutonomyTunings {
         float FamilyMinimum = 0.2f, VisitorMinimum = 0.05f, SittingMinimum = 0.2f;
+        float FunctionalDistanceAttenuation = 3.0f;
         int RandomSelectionCount = 10;
     } Autonomy;
     struct MotiveDecayTunings {

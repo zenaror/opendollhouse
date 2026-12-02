@@ -487,6 +487,11 @@ void TS1NeighborhoodProvider::SetTATT(uint32_t guid, int32_t index, int16_t valu
 
 // ---------------------------------------------------------------- TS1(sims) additions
 
+bool TS1NeighborhoodProvider::FamilyAway(int16_t familyNumber) {
+    const auto* family = GetFamily(familyNumber);
+    return GameState.SavedVisits.count(familyNumber) || (family && family->ClassicVisitHouse());
+}
+
 FAMI* TS1NeighborhoodProvider::GetFamily(int16_t familyNumber)
 {
     if (MainResource == nullptr || familyNumber < 0) return nullptr;

@@ -10,6 +10,7 @@
 #include <list>
 #include <algorithm>
 #include "core/io.h"
+#include "simantics/VM.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMMemory.h"
@@ -83,6 +84,19 @@ std::string VMExpression::OperatorToString(VMExpressionOperator op)
 VMPrimitiveExitCode VMExpression::Execute(VMStackFrame* context, VMPrimitiveOperand* args)
 {
     auto operand = static_cast<VMExpressionOperand*>(args);
+
+    const auto op = operand->Operator;
+    if ((op == VMExpressionOperator::Push || op == VMExpressionOperator::Pop) && context->VM()->TS1) {
+        // TS1 expression 18/19 are 16-bit OR/XOR assignments. The later
+        // interpreter uses these same numbers for list push and pop.
+        const auto lhs = uint16_t(VMMemory::GetVariable(context, operand->LhsOwner, operand->LhsData));
+        const auto rhs = uint16_t(VMMemory::GetVariable(context, operand->RhsOwner, operand->RhsData));
+        const uint16_t bits = op == VMExpressionOperator::Push ? lhs | rhs : lhs ^ rhs;
+        const auto value = int16_t(bits < 0x8000 ? int32_t(bits) : int32_t(bits) - 0x10000);
+        if (!VMMemory::SetVariable(context, operand->LhsOwner, operand->LhsData, value))
+            throw VMSimanticsException("Bitwise expression destination is not writable.", context);
+        return VMPrimitiveExitCode::GOTO_TRUE;
+    }
 
     int32_t rhsValue = 0;
     int32_t lhsValue = 0;

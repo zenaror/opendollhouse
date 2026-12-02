@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 #include "core/math.h"
@@ -75,6 +76,8 @@ public:
     void Rotate(int dir);
 
     // mouse in top-screen pixels (C# UpdateState.MouseState); the platform maps the cursor / stylus onto it
+    static bool IsRotationDrag(int dx, int dy);
+    void RotatePlacedDuringDrag(int dx, int dy);
     void MouseDown(int x, int y);
     void MouseUp(int x, int y);
     void Update(int mouseX, int mouseY, bool mouseIsDown);
@@ -97,6 +100,9 @@ private:
     int MouseDownX = 0, MouseDownY = 0;
     bool MouseIsDown = false, MouseWasDown = false, MouseClicked = false;
     FSO::LotView::Model::Direction Rotation = FSO::LotView::Model::Direction::NORTH;
+    std::optional<FSO::LotView::Model::Direction> LastPlacedDragDirection;
+    FSO::LotView::Model::Direction RotationDragFacing(int dx, int dy) const;
+    void PlaceSelectedPreview(const FSO::LotView::Model::LotTilePos& target, bool tryOtherFacings);
     bool BuyHolding();
     // ADDED(sims): the VMNet*Cmd Execute bodies
     bool BuyObject(uint32_t guid, int16_t x, int16_t y, int8_t level, FSO::LotView::Model::Direction dir, int price);

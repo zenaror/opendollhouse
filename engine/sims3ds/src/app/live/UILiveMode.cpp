@@ -67,7 +67,13 @@ bool UILiveMode::Tap(const std::string& id) {
     auto& s = *L->S;
     if (id.rfind("sim", 0) == 0) {
         int i = atoi(id.c_str() + 3);
-        if (i == s.Selected) s.CenterOn(s.SelectedSim()); // TS1: clicking the selected portrait centres the view
+        if (i == s.Selected && s.World()) {
+            const auto before = s.World()->State.CenterTile();
+            const auto level = s.World()->State.Level();
+            s.CenterOn(s.SelectedSim());
+            if (before != s.World()->State.CenterTile() || level != s.World()->State.Level())
+                ++s.PlayerScrollRevision;
+        }
         s.Select(i);
         return true;
     }

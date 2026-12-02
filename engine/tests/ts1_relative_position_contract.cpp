@@ -178,8 +178,9 @@ static void realConsumerContracts() {
         return route.InitRoutes(&north,f.Target.get());
     };
     const auto beforeRoute=f.Actor->Position();
+    f.Actor->SetFlag(VMEntityFlags::CanWalk,true);
     check(!initRoute() && f.Actor->Position()==beforeRoute && f.Actor->Thread->Stack.empty(),
-        "relative request rejects canonical room mismatch before portal execution or candidate parsing");
+        "relative request rejects an original-room mismatch without a distinct routing room for a portal");
     f.Context.Architecture()->Rooms[0].Map[4*8+4]=1;
     f.Actor->SetPersonData(static_cast<VMPersonDataVariable>(84),1);
     check(initRoute(),"raw PD84 bit0 preserves early exception without traversing target room portals");

@@ -331,7 +331,8 @@ target_include_directories(odh_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../in
 target_compile_features(odh_engine PUBLIC cxx_std_17)
 target_compile_definitions(odh_engine PUBLIC ST_FILES_REAL)
 target_link_libraries(odh_engine PUBLIC ZLIB::ZLIB odh_original_ui)
-target_sources(odh_engine PRIVATE sims3ds/src/content/TS1CareerDialog.cpp)
+target_sources(odh_engine PRIVATE sims3ds/src/content/TS1CareerDialog.cpp
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/property_architecture_value.cpp")
 set_target_properties(odh_engine PROPERTIES CXX_EXTENSIONS OFF)
 
 # Distributions of the application must carry the incorporated source notices.

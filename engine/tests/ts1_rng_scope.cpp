@@ -14,6 +14,7 @@
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "ts1_offworld_checkpoint_fixture.h"
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -224,7 +225,7 @@ void captureDuringDispatch() {
     f.sweep();
     need(captured&&!f.Machine.EntityTickRunning(),"capture refusal leaked dispatch scope");
     IffRawFile house;
-    house.Set("ObjM",1,{1,2,3});
+    odh::test::WriteOffworldCheckpointGraph(f.Context, f.Definition, house);
     Utils::VMTS1InteractionCheckpoint::Capture(f.Machine,house,false);
         const auto snapshot = house.Find("ODHI", 1);
         need(snapshot && snapshot->Data.size() >= 67, "completed-dispatch Capture omitted the RNG header");

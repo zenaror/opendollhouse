@@ -357,6 +357,10 @@ bool VMTS1Neighbourhood::SavePersistentData(VMAvatar* avatar)
         if (neigh->PersonData[i] != 0) extra = true;
     }
     if (extra && neigh->Version == 0x4) { neigh->Version = 0xA; neigh->Unknown3 = 9; }
+    // The DVD promotes the saved profile on the first Studio trip after
+    // signing. The mode admits the expansion fields when the Sim arrives.
+    if (neigh->PersonData[80] || neigh->PersonData[81] || neigh->PersonData[82])
+        neigh->PersonMode = std::max<int32_t>(neigh->PersonMode, 9);
     auto prov = Provider();
     if (prov != nullptr) prov->DirtyAvatars.insert(neigh->GUID);
     return true;

@@ -2,9 +2,13 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O1 -DST_FILES_REAL -Isrc -w -MMD -MP
 SRC := $(shell find src/files src/simantics src/content src/world src/vitaboy src/common src/hit src/audio -name '*.cpp' 2>/dev/null | grep -v -e selftest.cpp)
-OBJ := $(patsubst %.cpp,build-port/%.o,$(SRC))
+OBJ := $(patsubst %.cpp,build-port/%.o,$(SRC)) build-port/odh_property_architecture_value.o
 build-port/simrun: $(OBJ) build-port/src/tools/simrun.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
+build-port/src/simantics/utils/VMTS1LotSaver.o: CXXFLAGS += -I../../include
+build-port/odh_property_architecture_value.o: ../../src/property_architecture_value.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -I../../include -c $< -o $@
 build-port/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@

@@ -423,6 +423,12 @@ bool VM::QueueTS1Removal(VMEntity* entity, bool scriptRequest) {
     for (const auto& pending : TS1PendingRemovals)
         if (pending.ID == entity->ObjectID && pending.Identity == entity) return true;
     TS1PendingRemovals.push_back({entity->ObjectID,entity});
+    // TS1 442f82 unplaces the target before the next script instruction.
+    // Publish the freed container or tile successor while the target's
+    // ID and outstanding uses are still valid.
+    // Register the request first so pickup callbacks can request it again.
+    if (scriptRequest && (entity->Container || Context->TS1SourceSlot(entity, 0)))
+        entity->UnplaceTS1(Context);
     return true;
 }
 
@@ -505,7 +511,65 @@ void VM::DrainTS1Removals() {
     draining.Complete=true;
 }
 
+bool VM::RegisterTS1Tutorial(VMEntity* controller) {
+    // 00444c08 accepts the first registration and rejects a second request.
+    if (!TS1 || TS1TutorialController || !controller || controller->Dead ||
+        GetObjectById(controller->ObjectID) != controller) return false;
+    TS1TutorialController = controller;
+    if (OnTS1TutorialRegistration) OnTS1TutorialRegistration(true);
+    return true;
+}
+
+bool VM::UnregisterTS1Tutorial(VMEntity* controller) {
+    if (!controller || TS1TutorialController != controller) return false;
+    TS1TutorialController = nullptr;
+    if (OnTS1TutorialRegistration) OnTS1TutorialRegistration(false);
+    return true;
+}
+
+bool VM::RunTS1TutorialTree(VMEntity* controller, const char* name) {
+    if (!controller || controller->Dead || !controller->Thread || !controller->TreeByName) return false;
+    const auto tree = controller->TreeByName->find(name);
+    if (tree == controller->TreeByName->end() || !tree->second.bhav) return false;
+    auto frame = std::make_shared<Engine::VMStackFrame>();
+    frame->Caller = frame->Callee = frame->StackObject = controller;
+    frame->StackObjectRawID = controller->ObjectID;
+    frame->CodeOwner = controller->Object;
+    frame->Routine = Assemble(tree->second.bhav);
+    auto& thread = *controller->Thread;
+    const auto count = size_t(frame->Routine->Arguments);
+    if (count > thread.TempRegisters.size()) return false;
+    frame->Args.assign(std::max<size_t>(4, count), 0);
+    std::copy_n(thread.TempRegisters.begin(), count, frame->Args.begin());
+    return thread.RunTS1SynchronousCall(std::move(frame));
+}
+
+void VM::PollTS1Tutorial(const std::function<bool(int16_t, int16_t)>& isSatisfied) {
+    auto* controller = TS1TutorialController;
+    if (!controller) return;
+    // 00476675 asks the authored controller for its outstanding event and then
+    // calls its acknowledgement only on a matching observation of the UI.
+    if (!RunTS1TutorialTree(controller, "query wait event") || TS1TutorialController != controller) {
+        isSatisfied(0, 0); // The original poll resets its observation when no event is offered.
+        return;
+    }
+    const auto& temps = controller->Thread->TempRegisters;
+    if (isSatisfied(temps[0], temps[1]) && TS1TutorialController == controller)
+        RunTS1TutorialTree(controller, "got wait event");
+}
+
+int16_t VM::CancelTS1Tutorial() {
+    auto* controller = TS1TutorialController;
+    if (!controller) return 0;
+    const auto id = controller->ObjectID;
+    // 00429f1a calls the authored restore before removing the controller.
+    if (GetObjectById(id) != controller || !RunTS1TutorialTree(controller, "cancel tutorial")) return 0;
+    if (GetObjectById(id) == controller && !controller->Dead) controller->Delete(false, Context);
+    return id;
+}
+
 void VM::RemoveEntity(VMEntity* entity) {
+    UnregisterTS1Tutorial(entity);
     const auto registered = entity ? ObjectsById.find(entity->ObjectID) : ObjectsById.end();
     if (TS1 && entity && !entity->GhostImage && entity->Object && entity->Object->OBJ &&
         registered != ObjectsById.end() && registered->second == entity) {

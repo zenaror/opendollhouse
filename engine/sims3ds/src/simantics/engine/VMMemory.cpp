@@ -45,6 +45,22 @@ static VMEntity* NotNull(VMEntity* e, VMStackFrame* context) {
     return e;
 }
 
+static int16_t GetScriptObjectData(VMStackFrame* frame, VMEntity* entity, int16_t data) {
+    const auto field = static_cast<VMStackObjectVariable>(data);
+    const auto value = entity->GetValue(field);
+    if (field != VMStackObjectVariable::Room || value <= 0 || !frame->VM()->TS1) return value;
+
+    // Authored ground-outdoors checks use room zero. Routing and drawing still
+    // need the engine's positive room index, so translate only the script read.
+    auto* context = frame->Thread->Context;
+    const auto room = context->GetEnvironmentRoomAt(entity->Position());
+    if (room > 0 && size_t(room) < context->EnvironmentRooms.size() &&
+        context->EnvironmentRooms[room].CanonicalID == 0 && context->GetObjectRoom(entity) == value) {
+        return 0;
+    }
+    return value;
+}
+
 // TS1(sims): FreeSO VMMemory.GetTreeAd.
 int16_t VMMemory::GetTreeAd(VMStackFrame* context, int32_t type, uint16_t data) {
     // first - try to get the tree ad we've set
@@ -86,11 +102,11 @@ int16_t VMMemory::GetVariable(VMStackFrame* context, VMVariableScope scope, int1
             throw VMSimanticsException("Target Object is Deprecated!", context);
 
         case VMVariableScope::MyObject: //3
-            return context->Caller->GetValue((VMStackObjectVariable)data);
+            return GetScriptObjectData(context, context->Caller, data);
 
         case VMVariableScope::StackObject: //4
             if (context->StackObject != nullptr) {
-                return context->StackObject->GetValue((VMStackObjectVariable)data);
+                return GetScriptObjectData(context, context->StackObject, data);
             }
             return 0;
 
@@ -170,8 +186,14 @@ int16_t VMMemory::GetVariable(VMStackFrame* context, VMVariableScope scope, int1
             return NotNull(context->StackObject, context)->GetAttribute((uint16_t)At(context->Args, data, context));
 
         case VMVariableScope::RoomByTemp0: { //23
-            //returns information on the selected room. Right now we don't have a room system, so always return the same values. (everywhere is indoors, not a pool)
-            auto& roomInfo = context->VM()->Context->RoomInfo;
+            auto* lot = context->VM()->Context;
+            if (context->VM()->TS1 && data == 1 && temps[0] == 0 &&
+                lot->EnvironmentRooms.size() > 1 && lot->EnvironmentRooms[1].CanonicalID == 0) {
+                // The original's ground room zero is the first real environment
+                // room. Index zero in RoomInfo is reserved for off-world objects.
+                return lot->EnvironmentRooms[1].Outside ? 1 : 0;
+            }
+            auto& roomInfo = lot->RoomInfo;
             if (roomInfo.empty()) throw VMSimanticsException("Invalid room data!", context);
             auto roomID = std::max(0, std::min((int)roomInfo.size() - 1, (int)temps[0]));
             auto& room = roomInfo[roomID];

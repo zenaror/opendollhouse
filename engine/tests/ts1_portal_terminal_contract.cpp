@@ -256,6 +256,17 @@ void CollisionAndOrdinaryWindow(){
   "failed proposal must preserve committed/model pose and owning script stack");
  Check(a.TS1AnimationController.MotionStepKnown&&Near(a.TS1AnimationController.MotionStepX,.56448f)&&Near(a.TS1AnimationController.MotionStepY,.75264f),
   "source analytical proposal is recorded before placement query even when the resulting move is rejected");
+ const auto pending=m.PendingCollisionStatus;
+ const auto status=m.Status;
+ const auto publications=a.Publications;
+ a.Reject=false;
+ f.Step();
+ Check(m.PendingCollisionStatus==pending&&m.Status==status&&a.Publications==publications
+  &&a.Position()==pose&&Near(a.TS1MotionX,24)&&Near(a.TS1MotionY,24),
+  "route model must hold its position and outcome until the owning frame handles the pending collision");
+ f.Route->Tick();
+ Check(a.TS1ModelMotion.PendingCollisionStatus==-1&&!a.OwnsTS1MotionRequest(f.Route.get()),
+  "the owning frame must consume the collision and retire the held request");
  Fixture normal;auto& b=*normal.Actor;b.SetValue(VMStackObjectVariable::RoutePrefference,0);
  normal.Foreground->TS1ScriptInterruptible=1;
  b.TS1ModelMotion.StopDistance1=b.TS1ModelMotion.StopDistance2=4;

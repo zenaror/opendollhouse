@@ -44,6 +44,15 @@ using FSO::LotView::Components::ObjectComponent;
 using FSO::Common::Utils::DirectionUtils;
 using FSO::Vitaboy::AppearanceType;
 
+static int TS1PostureAnimationCode(int posture) {
+    switch (posture) {
+        case 0: return 3;
+        case 1: return 1;
+        case 2: return 2;
+        default: return -1;
+    }
+}
+
 static void PublishOriginalAvatarMaterialFlags(VMAvatar& actor) {
     if(!actor.UseWorld || !actor.WorldUI || !actor.Thread || !actor.Thread->Context || !actor.Thread->Context->VM ||
        !actor.Thread->Context->VM->TS1) return;
@@ -317,6 +326,23 @@ bool VMAvatar::StopTS1MotionRequest(uint64_t token) {
     return true;
 }
 
+void VMAvatar::AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture) {
+    if (TS1AnimationController.OriginalLifecycle || !Animations.empty() || CarryAnimationState ||
+        !TS1AnimationController.Events.empty()) return;
+    if (const auto& background = TS1BackgroundAnimationState) {
+        const auto posture = GetPersonData(VMPersonDataVariable::Posture);
+        const int code = TS1PostureAnimationCode(posture);
+        if (!allowPassivePosture || TS1BackgroundPosture != posture || code < 0 ||
+            size_t(code) >= WalkAnimations.size() || !background->Anim ||
+            background->Anim->Name != WalkAnimations[code] ||
+            !background->TS1Clock || !background->Loop || background->TS1ScriptAnimation ||
+            background->TS1CompositionPriority != -10 ||
+            !background->TimePropertyLists.empty() || !background->EventQueue.empty()) return;
+    }
+    // Preserve a generated posture loop independently of obsolete event state.
+    TS1AnimationController = Model::VMTS1AnimationControllerState{};
+}
+
 void VMAvatar::DetachTS1MotionRequest(uint64_t token) {
     auto& model = TS1ModelMotion;
     if (!token || model.Token != token) return;
@@ -366,6 +392,9 @@ void VMAvatar::UpdateTS1ModelMotion() {
         || !OwnsTS1MotionRequest(Thread->Stack[model.OwnerFrame].get())) {
         DetachTS1MotionRequest(model.Token); return;
     }
+    // A child can keep the owning route off the top of the interpreter stack.
+    // Hold the placement result until that route can handle the collision.
+    if (model.Kind == TS1MotionKind::Route && model.PendingCollisionStatus >= 0) return;
     model.LastModelTick = tick;
     struct PublishModelState {
         VMAvatar& Avatar;
@@ -678,14 +707,26 @@ void VMAvatar::SetAvatarType(STR* data) {
     }
 }
 
+void VMAvatar::ApplyBodyDemographics(STR* data, bool ts1) {
+    if (!data) return;
+    const auto gender = data->GetString(12);
+    const auto genVar = int(VMPersonDataVariable::Gender);
+    if (EqualsIgnoreCase(gender, "male")) PersonData[genVar] = 0;
+    else if (EqualsIgnoreCase(gender, "female")) PersonData[genVar] = 1;
+    // FIX(sims): TS1 encodes pets as 2..5 (see IsPet); FreeSO's 8/9/16/17 never reach a TS1 BHAV or a saved file.
+    else if (EqualsIgnoreCase(gender, "dogmale")) PersonData[genVar] = ts1 ? 2 : 8;
+    else if (EqualsIgnoreCase(gender, "dogfemale")) PersonData[genVar] = ts1 ? 3 : 9;
+    else if (EqualsIgnoreCase(gender, "catmale")) PersonData[genVar] = ts1 ? 4 : 16;
+    else if (EqualsIgnoreCase(gender, "catfemale")) PersonData[genVar] = ts1 ? 5 : 17;
+
+    PersonData[int(VMPersonDataVariable::PersonsAge)] = int16_t(std::atoi(data->GetString(13).c_str()));
+}
+
 void VMAvatar::SetAvatarBodyStrings(STR* data, VMContext* context) {
     if (data == nullptr) return;
 
     auto body = data->GetString(1);
     auto randBody = data->GetString(10);
-
-    auto gender = data->GetString(12);
-    auto genVar = (int)VMPersonDataVariable::Gender;
 
     try {
         if (randBody != "") {
@@ -723,21 +764,13 @@ void VMAvatar::SetAvatarBodyStrings(STR* data, VMContext* context) {
         }
     }
 
-    if (EqualsIgnoreCase(gender, "male")) PersonData[genVar] = 0;
-    else if (EqualsIgnoreCase(gender, "female")) PersonData[genVar] = 1;
-    // FIX(sims): TS1 encodes pets as 2..5 (see IsPet); FreeSO's 8/9/16/17 never reach a TS1 BHAV or a saved file.
-    else if (EqualsIgnoreCase(gender, "dogmale")) PersonData[genVar] = context->VM->TS1 ? 2 : 8;
-    else if (EqualsIgnoreCase(gender, "dogfemale")) PersonData[genVar] = context->VM->TS1 ? 3 : 9;
-    else if (EqualsIgnoreCase(gender, "catmale")) PersonData[genVar] = context->VM->TS1 ? 4 : 16;
-    else if (EqualsIgnoreCase(gender, "catfemale")) PersonData[genVar] = context->VM->TS1 ? 5 : 17;
+    ApplyBodyDemographics(data, context->VM->TS1);
 
     auto names = data->GetString(11);
     if (names != "") {
         auto nameSpl = Split(names, ';');
         Name(nameSpl[context->NextRandom((uint64_t)nameSpl.size())]);
     }
-
-    PersonData[(int)VMPersonDataVariable::PersonsAge] = (int16_t)atoi(data->GetString(13).c_str());
 
     auto skinTone = data->GetString(14);
     if (EqualsIgnoreCase(skinTone, "lgt")) SkinTone(AppearanceType::Light);
@@ -1256,7 +1289,7 @@ void VMAvatar::UpdateTS1BackgroundAnimation() {
     if (!Object || !Object->OBJ || (Object->OBJ->TS1ModelFlags & 4) ||
         (TS1BackgroundAnimationState && GetPersonData(VMPersonDataVariable::Gender) <= 1)) return;
     TS1BackgroundPosture = posture;
-    const int code = posture == 0 ? 3 : posture == 1 ? 1 : posture == 2 ? 2 : -1;
+    const int code = TS1PostureAnimationCode(posture);
     auto content = FSO::Content::Content::Get();
     if (code < 0 || size_t(code) >= WalkAnimations.size() || WalkAnimations[code].empty() ||
         !content || !content->AvatarAnimations) return;

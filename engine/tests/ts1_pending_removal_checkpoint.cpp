@@ -16,7 +16,7 @@
 #include "files/formats/iff/chunks/ODHI.h"
 #include "files/formats/iff/chunks/ODMP.h"
 #include "files/formats/iff/chunks/SIMI.h"
-#include "files/Hash.h"
+#include "ts1_offworld_checkpoint_fixture.h"
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -29,7 +29,6 @@ using Checkpoint=Utils::VMTS1InteractionCheckpoint;
 static int checks=0;
 static void need(bool ok,const char* why){if(!ok)throw std::runtime_error(why);++checks;}
 template<class F>static void rejected(F f,const char* why){bool caught=false;try{f();}catch(const std::exception&){caught=true;}need(caught,why);}
-static OBJTEntry type(uint32_t guid){st::Writer w(st::Endian::Little);w.WriteUInt32(guid);for(int i=0;i<4;++i)w.WriteUInt16(0);w.WriteUInt16(1);w.WriteUInt16(uint16_t(OBJDType::Normal));w.WriteByte('x');w.WriteByte(0);auto bytes=w.ToArray();st::Reader r(bytes);return OBJTEntry(r,2);}
 struct Probe:VMGameObject{
  std::function<void()> Removing;
  explicit Probe(FSO::Content::GameObject* object):VMGameObject(object,nullptr){}
@@ -39,11 +38,12 @@ struct Probe:VMGameObject{
 struct Fixture{
  VMContext Context{nullptr};VM Machine{&Context,nullptr};IffFile Iff;
  FSO::Content::GameObjectResource Resource{&Iff,nullptr,nullptr,"pending-checkpoint",true};
- OBJD Def;FSO::Content::GameObject Object;OBJTEntry Type;
+ OBJD Def;FSO::Content::GameObject Object;
  Entities::VMMultitileGroup Groups[3];std::unique_ptr<Probe> Objects[3];
- Fixture():Type(type(0x1234abcd)){
+ Fixture(){
   Machine.GlobalState.assign(64,0);Context.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&Context));
   Context.Architecture()->Rooms[0].Map.assign(64,0);Context.RoomInfo.resize(1);
+  Context.RebuildEnvironmentGeometry();
   Def.GUID=0x1234abcd;Object.OBJ=&Def;Object.GUID=Def.GUID;Object.Resource=&Resource;
   for(int i=0;i<3;++i){auto& e=Objects[i];e=std::make_unique<Probe>(&Object);e->MultitileGroup=&Groups[i];Groups[i].AddObject(e.get());Machine.AddEntity(e.get());e->Thread=std::make_unique<VMThread>(&Context,e.get(),16);e->SetRoom(0);}
   // Production placement normalizes the out-of-world script room sentinel.
@@ -54,18 +54,20 @@ struct Fixture{
  std::vector<int16_t> ids()const{return {Objects[2]->ObjectID,Objects[0]->ObjectID};}
  void pending(){for(auto id:ids())need(Machine.QueueTS1Removal(Machine.GetObjectById(id),true),"completed Init request rejected");}
  IffRawFile raw(){
-  IffRawFile result;result.Set("ObjM",1,{1,2,3});
+  IffRawFile result;odh::test::WriteOffworldCheckpointGraph(Context,Def,result);
   SIMI simi;simi.Version=0x49;simi.GlobalData.resize(38);simi.GlobalTail.resize(26);simi.BudgetDays.resize(6);
   st::Writer bytes(st::Endian::Little);simi.Write(nullptr,bytes);result.Set("SIMI",1,bytes.ToArray());return result;
  }
  std::unique_ptr<IffFile> house(IffRawFile& raw){
-  auto result=std::make_unique<IffFile>();auto objm=new OBJM();objm->ChunkID=1;objm->ChunkProcessed=true;objm->Decoded=true;objm->Version=0x49;
-  objm->SourceSignature=FSO::Files::Hash::CalculateHash(raw.Find("ObjM",1)->Data);
-  for(auto& e:Objects){auto inst=std::make_shared<OBJMInstance>();inst->OBJT=&Type;inst->HasSchedulerStateTail=true;inst->UnknownInt=0x10002;objm->ObjectData[e->ObjectID].Instance=inst;}
-  result->AddChunk(objm);
-  auto native=new ODHI();native->ChunkID=1;native->ChunkProcessed=true;native->Data=raw.Find("ODHI",1)->Data;result->AddChunk(native);
-  if(auto source=raw.Find("ODMP",1)){auto marker=new ODMP();marker->ChunkID=1;marker->ChunkProcessed=true;marker->Data=source->Data;result->AddChunk(marker);}
-  auto simi=new SIMI();simi->ChunkID=1;simi->ChunkProcessed=true;st::Reader bytes(raw.Find("SIMI",1)->Data);simi->Read(nullptr,bytes);result->AddChunk(simi);
+  auto result=std::make_unique<IffFile>();
+  result->Read(raw.Write());
+  auto* objects=result->Get<OBJM>(1);
+  auto* types=result->Get<OBJT>(0);
+  need(objects && types && objects->Prepare([&](uint16_t id) {
+   OBJMResource resource;
+   if(id==1){resource.OBJT=&types->Entries.front();resource.OBJD=&Def;}
+   return resource;
+  }),"decode the saved classic object graph");
   return result;
  }
 };
@@ -128,6 +130,7 @@ static void oldDefaultAndPreparedCommit(){
  Fixture source;auto raw=source.raw();
  for(uint32_t version:{10u,12u,13u,14u,15u,16u}){
   Checkpoint::Capture(source.Machine,raw,false,false,version);Fixture target;target.pending();auto house=target.house(raw);
+  need(target.Machine.EstablishTS1ObjectManagerOrderFromClassic(*house->Get<OBJM>(1)),"bind classic object order for legacy import");
   Checkpoint::Restore(target.Machine,*house);need(!target.Machine.HasTS1PendingRemovals(),"old native snapshot inferred pending requests");
  }
  Fixture target;target.pending();auto prepared=target.Machine.PrepareTS1PendingRemovalRestore({target.Objects[1]->ObjectID});

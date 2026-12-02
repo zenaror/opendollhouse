@@ -11,6 +11,7 @@ namespace original {
 struct DesktopCareerState {
     odh_host::LiveCareerSelection selection;
     DesktopExpansionPopupViewport popup;
+    int16_t visible_sim=0;
     void Close()noexcept{selection.close();popup.Close();}
     void Reset(){selection.reconcile({});popup.Close();}
 };
@@ -19,6 +20,8 @@ void DrawDesktopNeedsPanel(Canvas&,LotSession&);
 void DrawDesktopNeedsPanel(Canvas&,LotSession&,const std::array<int,8>& change_arrows);
 void OfferDesktopControlHelp(Canvas&,LotScreen&);
 void OfferDesktopNeedsHelp(Canvas&,LotScreen&);
+void ToggleDesktopNeedsHelp(LotScreen&, unsigned need);
+bool HandleDesktopLiveHelp(LotScreen&,DesktopCareerState&,const std::string&);
 void OfferDesktopLiveTabHelp(Canvas&,LotScreen&);
 // The same resource-derived Needs window used by painting. Other live tabs,
 // family controls and other locales retain their existing control-panel bounds.

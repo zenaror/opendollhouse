@@ -35,6 +35,9 @@ public:
     // TS1(sims): the bytes after the member list (version 8: 4, version 9: 16), written back as read
     std::vector<uint8_t> Tail;
 
+    int16_t ClassicVisitHouse() const;
+    void ClearClassicVisitHouse();
+
     std::vector<uint32_t> RuntimeSubset; //the members of this family currently active. don't save!
 
     void SelectWholeFamily()

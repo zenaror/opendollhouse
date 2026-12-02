@@ -27,6 +27,7 @@ public:
     void MouseUp(LotControlState& state) override;
     void Update(LotControlState& state, bool scrolled) override;
     void Release() override;
+    void ClearPreview();
     int LastCost = 0;
     bool LastPlaced = false;
 

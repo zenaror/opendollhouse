@@ -16,6 +16,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "app/Canvas.h"
@@ -131,10 +132,16 @@ private:
     std::unique_ptr<front::FrontDialog> _LotDialog;
     int _LoadHouse = -1, _LoadFrames = 0;
     int _PendingLeave = 0; // 1 save+leave, 2 leave, 3 save+quit, 4 quit (set by the dialogs)
+    std::optional<std::pair<std::string, std::string>> _PendingLotDetails;
+    std::optional<bool> _PendingTutorialReset; // Confirmed reset, with optional save of the open lot.
     bool FrontBoot();
     void FrontFrame(const AppInput& in, double dtMs);
     bool LotFlow(const AppInput& in);
     void FinishLeave(bool save, bool quit);
+    bool SaveOpenLot(bool leaving);
+    void FinishTutorialReset(bool save);
+    void ConfirmLotQuit();
+    void FlushTutorialCompletion(bool leaving = false);
     void UnloadLot();
     // expansion-pack travel (VMTS1Travel) + the TS1 dialog view (front/AppFlow.cpp, front/SimDialogView.h)
     std::unique_ptr<front::SimDialogView> _SimDialog;

@@ -32,10 +32,14 @@ std::optional<std::size_t> OriginalOptionsView::hit(const OriginalOptionsLayout&
     return {};
 }
 void OriginalOptionsView::draw(odh::RasterFrame& frame,const std::array<bool,6>& enabled,
-        std::optional<std::array<int,2>> pointer,std::optional<std::size_t> pressed,std::optional<std::size_t> selected)const{
+        std::optional<std::array<int,2>> pointer,std::optional<std::size_t> pressed,
+        std::optional<std::size_t> selected,bool showSave)const{
     const auto layout=original_options_layout(frame.width,frame.height);
-    const auto hovered=pointer?hit(layout,(*pointer)[0],(*pointer)[1],enabled):std::nullopt;
+    auto interactive=enabled;
+    interactive[0] &= showSave;
+    const auto hovered=pointer?hit(layout,(*pointer)[0],(*pointer)[1],interactive):std::nullopt;
     for(std::size_t i=0;i<layout.buttons.size();++i){
+        if(i==0 && !showSave)continue;
         const auto hover=hovered==i;
         const unsigned state=!enabled[i]?3:(pressed==i&&hover)||selected==i?1:hover?2:0;
         const auto& image=art_.at(keys[i]);

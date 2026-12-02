@@ -14,6 +14,7 @@
 #include "content/ContentManager.h"
 #include <cmath>
 #include <algorithm>
+#include <tuple>
 namespace FSO { namespace SimAntics {
 using namespace FSO::LotView::Model;
 using namespace FSO::SimAntics::Model;
@@ -344,6 +345,7 @@ int32_t VMArchitecture::RunCommands(std::vector<VMArchitectureCommand>& commands
                 if (pattern == nullptr && com.pattern != 0) break;
                 auto pfCount = VMArchitectureTools::WallPatternFill(this, st::Point(com.x, com.y), com.pattern, com.level);
                 if (pfCount.Total > 0) {
+                    MarkCommittedWallChange();
                     cost -= pfCount.Cost - pfCount.Cost / 5;
                     cost += (pattern == nullptr) ? 0 : pattern->Price * pfCount.Total;
                 }
@@ -528,8 +530,25 @@ bool VMArchitecture::RaycastWall(const st::Point& p1, const st::Point& p2, int8_
     return false;
 }
 
+void VMArchitecture::MarkCommittedWallChange() {
+    if (!RealMode) return;
+    ++_CommittedRevision;
+}
+
 void VMArchitecture::SetWall(int16_t tileX, int16_t tileY, int8_t level, const WallTile& wall) {
     int32_t off = GetOffset(tileX, tileY);
+
+    if (RealMode) {
+        const auto fields = [](const WallTile& value) {
+            return std::tie(value.Segments, value.TopLeftPattern, value.TopRightPattern,
+                            value.BottomLeftPattern, value.BottomRightPattern,
+                            value.TopLeftStyle, value.TopRightStyle, value.ObjSetTLStyle,
+                            value.ObjSetTRStyle, value.TopLeftDoor, value.TopRightDoor,
+                            value.OccupiedWalls);
+        };
+        const WallTile replacement = wall.Segments > 0 ? wall : WallTile();
+        if (fields(Walls[level - 1][off]) != fields(replacement)) MarkCommittedWallChange();
+    }
 
     if (RealMode && Context && Context->VM && Context->VM->TS1) {
         const auto& before = Walls[level - 1][off];
@@ -605,6 +624,7 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
 
     // Pool/water tools replace the drawing pattern while the saved PC floor
     // underneath is retained. Keep that distinction for environment scoring.
+    bool changed = Floors[level - 1][offset].Pattern != floor.Pattern;
     if (RealMode && Context && Context->VM && Context->VM->TS1) {
         auto& present = TS1FloorPresent[level - 1];
         if (present.size() != Floors[level - 1].size()) {
@@ -612,7 +632,10 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
             for (size_t i = 0; i < present.size(); ++i)
                 present[i] = Floors[level - 1][i].Pattern != 0 && Floors[level - 1][i].Pattern < 65534;
         }
-        if (floor.Pattern < 65534) present[offset] = floor.Pattern != 0;
+        if (floor.Pattern < 65534) {
+            changed |= present[offset] != (floor.Pattern != 0);
+            present[offset] = floor.Pattern != 0;
+        }
         if (level == 1) {
             if (TS1PoolTiles.size() != Floors[0].size()) {
                 TS1PoolTiles.resize(Floors[0].size());
@@ -630,6 +653,7 @@ bool VMArchitecture::SetFloor(int16_t tileX, int16_t tileY, int8_t level, const 
         }
     }
     Floors[level - 1][offset] = floor;
+    if (RealMode && changed) ++_CommittedRevision;
 
     if (RealMode) FloorsDirty = true;
     Redraw = true;
@@ -644,6 +668,7 @@ bool VMArchitecture::GetTerrainSloped(int16_t tileX, int16_t tileY) {
 
 void VMArchitecture::SetTerrainHeight(int16_t tileX, int16_t tileY, int16_t height) {
     auto off = (size_t)GetOffset(tileX, tileY);
+    if (RealMode && Terrain->Heights[off] != height) ++_CommittedRevision;
     Terrain->Heights[off] = height;
     TerrainDirty = true;
     Redraw = true;
@@ -654,7 +679,9 @@ int16_t VMArchitecture::GetTerrainHeight(int16_t tileX, int16_t tileY) {
 }
 
 void VMArchitecture::SetTerrainGrass(int16_t tileX, int16_t tileY, uint8_t grass) {
-    Terrain->GrassState[(size_t)GetOffset(tileX, tileY)] = grass;
+    const size_t off = GetOffset(tileX, tileY);
+    if (RealMode && Terrain->GrassState[off] != grass) ++_CommittedRevision;
+    Terrain->GrassState[off] = grass;
     TerrainDirty = true;
     Redraw = true;
 }

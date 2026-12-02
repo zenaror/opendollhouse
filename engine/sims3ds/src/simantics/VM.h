@@ -46,6 +46,8 @@ struct VMTS1ObjectIdentity {
     uint32_t GUID;
 };
 
+enum class TS1TutorialEffect { Control, ObjectControl, RelationshipPanel };
+
 class VMSandboxRestoreState {
 public:
     std::vector<VMEntity*> Entities;
@@ -149,6 +151,15 @@ public:
     // TS1(sims): UI events raised by expansion pack calls (VMTS1Travel::Event*: build/buy enabled, selected Sim
     // changed, cancel pie menu, head flush). FreeSO VM.SignalGenericVMEvt.
     std::function<void(int32_t evt, int32_t value)> OnTS1Event;
+    std::function<void(bool active)> OnTS1TutorialRegistration;
+    std::function<void(TS1TutorialEffect target, int16_t value, bool enabled)> OnTS1TutorialEffect;
+    std::function<bool()> HasTS1TutorialBuyCursor;
+    bool RegisterTS1Tutorial(VMEntity* controller);
+    bool UnregisterTS1Tutorial(VMEntity* controller);
+    bool HasTS1Tutorial() const { return TS1TutorialController != nullptr; }
+    bool IsTS1TutorialController(const VMEntity* entity) const { return entity && entity == TS1TutorialController; }
+    void PollTS1Tutorial(const std::function<bool(int16_t event, int16_t data)>& isSatisfied);
+    int16_t CancelTS1Tutorial();
     bool TS1BuildBuyEnabled = true; // TS1(sims): Generic Sims Call 10/11 (FreeSO Architecture.BuildBuyEnabled)
 
     // TS1(sims): saved object ids. VMWorldActivator restores The Sims 1 house state (OBJM) with the ids the
@@ -244,6 +255,8 @@ public:
     Entities::VMMultitileGroup* OwnGroup(Entities::VMMultitileGroup* group);
 
 private:
+    VMEntity* TS1TutorialController = nullptr;
+    bool RunTS1TutorialTree(VMEntity* controller, const char* name);
     std::unordered_map<int16_t, VMEntity*> ObjectsById;
     int16_t ObjectId = 1;
     int32_t LastFrameSpeed = 1;

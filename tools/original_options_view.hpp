@@ -15,7 +15,8 @@ public:
     std::optional<std::size_t> hit(const OriginalOptionsLayout&,int x,int y,
         const std::array<bool,6>& enabled)const;
     void draw(odh::RasterFrame&,const std::array<bool,6>& enabled,
-        std::optional<std::array<int,2>> pointer={},std::optional<std::size_t> pressed={},std::optional<std::size_t> selected={})const;
+        std::optional<std::array<int,2>> pointer={},std::optional<std::size_t> pressed={},
+        std::optional<std::size_t> selected={},bool showSave=true)const;
 private:
     OriginalUiArt art_;
 };

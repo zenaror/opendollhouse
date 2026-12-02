@@ -55,7 +55,9 @@ int main(){
   const auto code=nextTick?(falseBranch?VMPrimitiveExitCode::GOTO_FALSE_NEXT_TICK:VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK):(falseBranch?VMPrimitiveExitCode::GOTO_FALSE:VMPrimitiveExitCode::GOTO_TRUE);
   thread.HandleResult(leaf.get(),&leafRoutine.Instructions[0],code);
   const bool originalResult=original&&kind==Kind::Interaction&&primitiveState==0;
-  const bool expected=!nextTick&&(kind!=Kind::Interaction||originalResult);
+  // The original retries a state1 Idle parent in the same owner visit.
+  // An explicit NEXT_TICK still yields, whichever parent receives the return.
+  const bool expected=!nextTick&&(kind!=Kind::Interaction||original);
   const bool branch=kind==Kind::Ordinary||originalResult;
   const auto pc=branch?(edge==254?1:2):0;
   const auto state=original&&branch?0:primitiveState;

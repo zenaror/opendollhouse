@@ -48,7 +48,50 @@ static VMEntity* NotNull(VMEntity* e, VMStackFrame* context)
 }
 
 static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* context,
-                                bool sameRoomOnly, bool restoreFailedPlacement);
+                                bool sameRoomOnly, bool restoreFailedPlacement, bool editableOnly = false);
+
+static bool FindTS1LocationAlongAxis(VMEntity* obj, VMEntity* reference, VMContext* context,
+                                    int heading, const VMFindLocationForOperand& operand)
+{
+    auto& arch = *context->Architecture();
+    const auto anchor = reference->Position();
+    if (arch.Width < 3 || arch.Height < 3 || anchor.Level < 1 || anchor.Level > arch.Stories)
+        return false;
+
+    const int x = std::clamp(int(anchor.TileX()), 1, arch.Width - 2);
+    const int y = std::clamp(int(anchor.TileY()), 1, arch.Height - 2);
+    const auto room = context->GetRoomAt(LotTilePos::FromBigTile(x, y, anchor.Level));
+    const auto facing = obj->Direction();
+    const auto level = size_t(anchor.Level - 1);
+    const auto& heads = context->SpatialTileHeads;
+    auto tryTile = [&](int tileX, int tileY) {
+        if (tileX < 1 || tileX >= arch.Width - 1 || tileY < 1 || tileY >= arch.Height - 1) return false;
+        const auto pos = LotTilePos::FromBigTile(tileX, tileY, anchor.Level);
+        const auto index = size_t(tileX + tileY * arch.Width);
+        if (!operand.AllowIntersection() && level < heads.size() &&
+            index < heads[level].size() && heads[level][index] != 0) return false;
+        if (context->GetRoomAt(pos) != room) return false;
+        if ((arch.GetWall(tileX, tileY, anchor.Level).Segments &
+             FSO::LotView::Model::WallSegments::AnyDiag) > 0) return false;
+        if (level == 0 && index < arch.TS1PoolTiles.size() && arch.TS1PoolTiles[index]) return false;
+        if (operand.UserEditableTilesOnly() && context->IsUserOutOfBounds(pos)) return false;
+        return obj->SetPosition(pos, facing, context).Status == VMPlacementError::Success;
+    };
+
+    // DVD 00434c8e: test the center, then alternate positive and negative
+    // tile offsets on the selected axis. The placed object keeps its facing.
+    if (tryTile(x, y)) return true;
+    if (heading & 1) return false; // a diagonal heading does not advance
+    const bool alongX = (heading & 2) != 0;
+    const int limit = alongX ? std::max(x - 1, arch.Width - 2 - x)
+                             : std::max(y - 1, arch.Height - 2 - y);
+    for (int distance = 1; distance <= limit; ++distance) {
+        const int dx = alongX ? distance : 0;
+        const int dy = alongX ? 0 : distance;
+        if (tryTile(x + dx, y + dy) || tryTile(x - dx, y - dy)) return true;
+    }
+    return false;
+}
 
 VMPrimitiveExitCode VMFindLocationFor::Execute(VMStackFrame* context, VMPrimitiveOperand* args)
 {
@@ -69,8 +112,9 @@ VMPrimitiveExitCode VMFindLocationFor::Execute(VMStackFrame* context, VMPrimitiv
             if (context->VM()->TS1 && placementContext->Architecture() != nullptr) {
                 // The original default search tries the reference room first,
                 // then repeats without the room restriction if that fails.
-                const bool placed = FindLocationForPass(obj, reference, placementContext, true, true)
-                    || FindLocationForPass(obj, reference, placementContext, false, true);
+                const bool editableOnly = operand->UserEditableTilesOnly();
+                const bool placed = FindLocationForPass(obj, reference, placementContext, true, true, editableOnly)
+                    || FindLocationForPass(obj, reference, placementContext, false, true, editableOnly);
                 return placed ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE;
             }
             return FindLocationFor(obj, reference, placementContext)
@@ -93,9 +137,14 @@ VMPrimitiveExitCode VMFindLocationFor::Execute(VMStackFrame* context, VMPrimitiv
         case 4: {
             //along object vector
             // C#: (int)Math.Round(Math.Log((double)refObj.Direction, 2)) — Math.Round is round-half-even, like nearbyint.
-            auto intDir = (int32_t)std::nearbyint(std::log((double)(int32_t)NotNull(refObj, context)->Direction()) / std::log(2.0));
+            auto reference = NotNull(refObj, context);
+            auto intDir = (int32_t)std::nearbyint(std::log((double)(int32_t)reference->Direction()) / std::log(2.0));
             if (operand->Mode == 4) intDir = (intDir + 2) % 8; //lateral to object vector
-            if (FindLocationVector(obj, refObj, context->VM()->Context, intDir)) return VMPrimitiveExitCode::GOTO_TRUE;
+            auto placementContext = context->VM()->Context;
+            if (context->VM()->TS1 && placementContext->Architecture() != nullptr)
+                return FindTS1LocationAlongAxis(obj, reference, placementContext, intDir, *operand)
+                    ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE;
+            if (FindLocationVector(obj, reference, placementContext, intDir)) return VMPrimitiveExitCode::GOTO_TRUE;
             else return VMPrimitiveExitCode::GOTO_FALSE;
         }
         case 5: {
@@ -137,11 +186,21 @@ bool VMFindLocationFor::FindLocationVector(VMEntity* obj, VMEntity* refObj, VMCo
 }
 
 static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* context,
-                                bool sameRoomOnly, bool restoreFailedPlacement)
+                                bool sameRoomOnly, bool restoreFailedPlacement, bool editableOnly)
 {
+    const auto* arch = context->Architecture();
+    auto origin = refObj->Position();
+    if (restoreFailedPlacement) {
+        if (arch->Width < 3 || arch->Height < 3) return false;
+        const auto x = std::clamp(int(origin.TileX()), 1, arch->Width - 2);
+        const auto y = std::clamp(int(origin.TileY()), 1, arch->Height - 2);
+        origin = LotTilePos::FromBigTile(int16_t(x), int16_t(y), origin.Level);
+    }
     // Legacy callers never query rooms, including before architecture is loaded.
-    const uint16_t referenceRoom = sameRoomOnly ? context->GetRoomAt(refObj->Position()) : 0;
+    const uint16_t referenceRoom = sameRoomOnly ? context->GetRoomAt(origin) : 0;
     auto evaluate = [&](const LotTilePos& position, DirectionT direction) {
+        // DVD 00434bee applies the lot's editable mask in both room passes.
+        if (editableOnly && (context->IsOutOfBounds(position) || context->IsUserOutOfBounds(position))) return false;
         if (sameRoomOnly && context->GetRoomAt(position) != referenceRoom) return false;
         // Failed search candidates must not run placement callbacks. Reuse the
         // existing group rollback; an admitted candidate still notifies normally.
@@ -150,7 +209,24 @@ static bool FindLocationForPass(VMEntity* obj, VMEntity* refObj, VMContext* cont
             : obj->SetPosition(position, direction, context);
         return result.Status == VMPlacementError::Success;
     };
-    // Keep the existing candidate order here; this is not the original spiral.
+    if (restoreFailedPlacement) {
+        const auto direction = obj->Direction();
+        int x = 0, y = 0;
+        // DVD 00434c56: centered tiles and fixed facing. The first step
+        // changes the X coordinate, beginning on the west side.
+        for (int step = 0, outside = 0; step < 4096 && outside < arch->Width * 8; ++step) {
+            const int tileX = origin.TileX() + x, tileY = origin.TileY() + y;
+            const bool interior = tileX > 0 && tileY > 0 && tileX < arch->Width - 1 && tileY < arch->Height - 1;
+            outside = interior ? 0 : outside + 1;
+            if (interior && evaluate(LotTilePos::FromBigTile(int16_t(tileX), int16_t(tileY), origin.Level), direction))
+                return true;
+            if (y <= -x && y <= x) --x;
+            else if (y >= -x && y > x) ++x;
+            else if (y > -x) --y;
+            else ++y;
+        }
+        return false;
+    }
 
     for (int32_t i = 0; i < 10; i++)
     {

@@ -56,6 +56,7 @@ public:
 
     /// Input for one frame (before the app runs the simulation at EffectiveSpeed()).
     void Input(const AppInput& in, double dtMs, double timeMs);
+    void PollTutorial();
     /// Both screens (after the simulation and World::Draw).
     void Draw();
 
@@ -78,9 +79,9 @@ public:
         const std::string& identity,const std::string& context,uint64_t selection,const Rect& bounds,
         const std::string& illustration={},const std::array<std::uint32_t,2>& objects={},bool selectedPortrait=false);
     void SetDesktopHoverModal(bool modal);
-    // F5 caption clicks select illustrated help independently of Quick Tips.
-    void ToggleDesktopSettingsHelp(const std::string& title,const std::string& description,
-        const std::string& identity,const std::string& context,const std::string& illustration);
+    void ToggleDesktopHelp(const std::string& title,const std::string& description,
+        const std::string& identity,const std::string& context,const std::string& illustration,
+        uint64_t selection=0,const std::array<std::uint32_t,2>& objects={},bool selectedPortrait=false);
     void ClearDesktopSettingsHelp();
     // Presentation-only observation precedes modal dispatch. Neutral game input
     // cannot replace the physical pointer or activate a captured control.
@@ -195,6 +196,12 @@ public:
     static const Rect PanelRect;    // right part (mode panel)
 
 private:
+    int16_t TutorialObservedEvent = 0;
+    uint32_t TutorialObservedValue = 0;
+    int16_t TutorialLastControl = 0;
+    int16_t TutorialLastPortrait = 0;
+    bool TutorialLivePanelOpen = true;
+    std::string TutorialHighlight;
     struct Popup { int Amount; float X, Y; double Start; float Lift = 1.6f; bool Head = false; float Z = 0; int SX = -1, SY = -1; };
     std::vector<Popup> _Popups;
     std::map<int16_t, uint32_t> _MoneyHeadlineSerial; // VMAvatar::MoneyHeadlineSerial last seen, per Sim

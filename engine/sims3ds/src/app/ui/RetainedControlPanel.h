@@ -18,7 +18,7 @@ class RetainedControlPanel {
     static auto inputs(const odh_host::OriginalPanelState& s) {
         return std::tie(s.paused,s.walls_down,s.build_buy_enabled,s.mood,s.show_family_funds,
             s.can_level_up,s.can_level_down,s.cutaway,s.options_enabled,s.options_open,
-            s.inventory_enabled,s.inventory_selected,s.live_tabs,s.live_tab,s.simulation_speed,
+            s.inventory_enabled,s.inventory_selected,s.details_visible,s.live_tabs,s.live_tab,s.simulation_speed,
             s.pressed_simulation_speed,s.hovered_simulation_speed,s.live_enabled,s.pointer,s.press_origin);
     }
 public:

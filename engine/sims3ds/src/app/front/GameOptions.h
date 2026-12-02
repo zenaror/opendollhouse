@@ -29,7 +29,7 @@ public:
     FrontEnd* FE = nullptr;              // set by the App (settings, saving)
     enum class Page { Graphics, Sound, Play };
     Page Current = Page::Play;
-    enum class Action { None, Neighbourhood, Save, Quit };
+    enum class Action { None, Neighbourhood, Save, Quit, ResetTutorial };
     /// Set by a tap on Neighborhood / Save / Quit; the App takes it (TakeAction) and runs the TS1 dialogs.
     Action Pending = Action::None;
     Action TakeAction() { Action a = Pending; Pending = Action::None; return a; }
@@ -38,7 +38,8 @@ public:
     double HelpTime = 0;
 
     /// Draws into r; hit(rect, id) registers the touch areas ("gopt_*").
-    void Draw(Canvas& c, const Rect& r, const std::function<void(const Rect&, const std::string&)>& hit);
+    void Draw(Canvas& c, const Rect& r, const std::function<void(const Rect&, const std::string&)>& hit,
+              bool showSave);
     /// A tap on a "gopt_*" id. Returns false for ids that are not ours.
     bool Tap(const std::string& id, int touchX = -1);
     /// Slider drags: the touch x within the last drawn slider of `id`.

@@ -718,6 +718,7 @@ void WorldGlobalProvider::InitCurves() {
                 if (record.name == "min autonomy score for family") autonomy.FamilyMinimum = record.value;
                 else if (record.name == "min autonomy score for visitors") autonomy.VisitorMinimum = record.value;
                 else if (record.name == "min autonomy score for sitting") autonomy.SittingMinimum = record.value;
+                else if (record.name == "functional distance attenuation") autonomy.FunctionalDistanceAttenuation = record.value;
                 else if (record.name == "random selection count") {
                     if (double(record.value) < std::numeric_limits<int>::min() ||
                         double(record.value) > std::numeric_limits<int>::max())

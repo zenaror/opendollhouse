@@ -425,6 +425,7 @@ void NeighbourhoodScreen::BeginPick(Area a, const std::string& title, std::funct
     _PickDone = done;
     _PickTitle = title;
     Enter(a);
+    if (a == Area::StudioTown && _FE->Music) _FE->Music("StudioPicker");
     // start on the first lot that can be visited
     auto& M = _FE->Model();
     for (size_t i = 0; i < M.Lots.size(); i++) if (M.Lots[i].Community) { _Sel = (int)i; break; }
@@ -436,6 +437,7 @@ void NeighbourhoodScreen::FinishPick(int house) {
     _PickDone = nullptr;
     _PickTitle.clear();
     BuildButtons();
+    if (house > 0 && _Area == Area::StudioTown && _FE->Music) _FE->Music("Fade");
     if (cb) cb(house);
 }
 
@@ -648,7 +650,7 @@ void NeighbourhoodScreen::TryMoveIn(int16_t fam, int house) {
                         {strings.Get(152,0,"OK")}, nullptr);
             return;
         }
-        _FE->RequestedLot = house; // The purchase is already durable.
+        _FE->RequestedLot = house; // The live lot receives the new owner and balance.
         Sound("ui_buy_place");
         SetToolMode(Mode::Normal); _MovingFamily = -1;
         if (!_FE->PurchasedSession) { RefreshLots(); SelectHouse(house); }
@@ -668,17 +670,41 @@ void NeighbourhoodScreen::TryEvict(int house) {
             Dialog.Show(T.Get(131,17,"Not So Fast!"),T.Get(131,16,"This family is currently on vacation. Strict laws forbid evictions of Sims while they are away from home."),ok,nullptr);
             return;
         }
-        auto f = M.Family(lot->Family);
-        int worth = f ? f->Budget + f->NetWorth : 0;
-        Dialog.Show(InterfaceLabel(T.Get(131, 2, "Evict Family?")), Format(InterfaceLabel(T.Get(131, 3, "The %s family has net worth of %s.  Do you want to evict them?")), { f ? PersonalFamilyLabel(*f) : "", InterfaceLabel(Simoleons(worth)) }),
-                    { T.Get(152, 2, "Yes"), T.Get(152, 3, "No") }, [this, house](int r) {
-            if (r != 0) return;
-            if (_FE->Model().Evict(house)) {
-                _FE->SaveNeighbourhood();
-                Sound("ui_nhood_bdoze_evict");
-                RefreshLots();
-                _FE->Log += "evicted " + std::to_string(house) + "\n";
+        const auto family = lot->Family;
+        auto f = M.Family(family);
+        if (!f) return;
+        const auto worth = int64_t(f->Budget) + f->NetWorth;
+        if (worth < INT32_MIN || worth > INT32_MAX) return;
+        const auto evict = [this, house, family](bool demolish) {
+            auto& model = _FE->Model();
+            const auto* current = model.Lot(house);
+            if (!current || current->Family != family) return;
+            std::string error;
+            if (!model.Evict(house, demolish, error)) {
+                auto& strings = FrontStrings::Get();
+                Dialog.Show(strings.Get(131, 10, "Error"), error,
+                            {strings.Get(152, 0, "OK")}, nullptr);
+                return;
             }
+            Sound("ui_nhood_bdoze_evict");
+            RefreshLots();
+            _FE->Log += "evicted " + std::to_string(house) + "\n";
+        };
+        const bool built = !lot->EmptyLot;
+        Dialog.Show(InterfaceLabel(T.Get(131, 2, "Evict Family?")),
+                    Format(InterfaceLabel(T.Get(131, 3, "The %s family has net worth of %s.  Do you want to evict them?")),
+                           {PersonalFamilyLabel(*f), InterfaceLabel(Simoleons(int(worth)))}),
+                    {T.Get(152, 2, "Yes"), T.Get(152, 3, "No")}, [this, evict, built](int answer) {
+            if (answer != 0) return;
+            if (!built) {
+                evict(false);
+                return;
+            }
+            auto& strings = FrontStrings::Get();
+            Dialog.Show(InterfaceLabel(strings.Get(131, 0, "Bulldoze House?")),
+                        InterfaceLabel(strings.Get(131, 1, "Do you want to bulldoze this house?")),
+                        {strings.Get(152, 2, "Yes"), strings.Get(152, 3, "No")},
+                        [evict](int choice) { if (choice == 0 || choice == 1) evict(choice == 0); });
         });
     } else if (!lot->EmptyLot) {
         Dialog.Show(T.Get(131, 0, "Bulldoze House?"), T.Get(131, 1, "Do you want to bulldoze this house?"), { T.Get(152, 2, "Yes"), T.Get(152, 3, "No") }, [this, &T, house](int r) {

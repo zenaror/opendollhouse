@@ -10,6 +10,8 @@
 #include <climits>
 #include <memory>
 #include <algorithm>
+#include "common/TS1/TS1AutonomyFloat.h"
+#include "content/ContentManager.h"
 #include "core/io.h"
 #include "world/model/LotTilePos.h"
 #include "simantics/engine/VMStackFrame.h"
@@ -64,8 +66,97 @@ const std::array<VMStackObjectVariable, 15> VMFindBestObjectForFunction::ScoreVa
     VMStackObjectVariable::Invalid
 };
 
+namespace {
+
+using FSO::Common::TS1::AutonomyFloat::Round;
+
+float FunctionalDistance(const VMEntity& caller, const VMEntity& candidate) {
+    using FSO::Files::Formats::IFF::Chunks::OBJDType;
+    if (candidate.Object->OBJ->ObjectType == OBJDType::SimType) return 0.f;
+    const auto position = [](const VMEntity& entity) {
+        const auto pos = entity.Position();
+        // The DVD uses (-16, -16) rather than the engine's int16 sentinel.
+        return pos == LotTilePos::OUT_OF_WORLD ? LotTilePos(-16, -16, pos.Level) : pos;
+    };
+    const auto from = position(caller);
+    const auto to = position(candidate);
+    const int64_t x = int32_t(to.x) - from.x;
+    const int64_t y = int32_t(to.y) - from.y;
+    const float z = float((int(to.Level) - from.Level) * 20);
+    const float flat = Round(Round(float(x*x + y*y)) / 256.f);
+    return Round(std::sqrt(Round(flat + Round(z*z))));
+}
+
+VMPrimitiveExitCode FindUnfilteredTS1Function(VMStackFrame& context, size_t entryIndex,
+                                            VMStackObjectVariable scoreVariable) {
+    auto* vm = context.VM();
+    auto* caller = context.Caller;
+    auto* globals = FSO::Content::Content::Get()->WorldObjectGlobals.get();
+    globals->InitCurves();
+    const auto attenuation = globals->Autonomy.FunctionalDistanceAttenuation;
+    // DVD 44f2ff follows the manager's linked order and retains the first
+    // candidate at an equal score. Older profiles can lack that order.
+    const auto candidates = vm->TS1ObjectManagerOrderKnown ? vm->TS1ObjectManagerOrder : vm->Entities;
+    VMEntity* best = nullptr;
+    float bestScore = 0.f;
+    for (auto* candidate : candidates) {
+        if (!candidate || candidate->Dead || candidate->GhostImage || !candidate->Object ||
+            !candidate->Object->OBJ || candidate->EntryPoints.size() <= entryIndex) continue;
+        if (candidate->GetValue(VMStackObjectVariable::LockoutCount) > 0 ||
+            candidate->GetFlag(VMEntityFlags::Burning)) continue;
+        const auto entry = candidate->EntryPoints[entryIndex];
+        if (entry.ActionFunction == 0) continue;
+
+        const auto initialScore = candidate->GetValue(scoreVariable);
+        // An object check can reject the candidate or change its score. The
+        // caller retains the last value written during the scan.
+        caller->SetValue(VMStackObjectVariable::FunctionScore, initialScore);
+        if (initialScore == 0) continue;
+        if (entry.ConditionFunction != 0) {
+            const auto behavior = candidate->GetBHAVWithOwner(entry.ConditionFunction, vm->Context);
+            if (!behavior) continue;
+            auto check = std::make_shared<VMStackFrame>();
+            check->Caller = caller;
+            check->Callee = candidate;
+            check->StackObject = candidate;
+            check->StackObjectRawID = candidate->ObjectID;
+            check->CodeOwner = behavior->owner;
+            check->Routine = vm->Assemble(behavior->bhav);
+            auto& thread = *context.Thread;
+            const auto argumentCount = size_t(check->Routine->Arguments);
+            if (argumentCount > thread.TempRegisters.size()) continue;
+            check->Args.assign(std::max<size_t>(4, argumentCount), 0);
+            std::copy_n(thread.TempRegisters.begin(), argumentCount, check->Args.begin());
+            const bool accepted = thread.IsCheck
+                ? VMThread::EvaluateCheck(vm->Context, caller, check) == VMPrimitiveExitCode::RETURN_TRUE
+                : thread.RunTS1SynchronousCall(std::move(check));
+            if (!accepted) continue;
+        }
+        const auto score = caller->GetValue(VMStackObjectVariable::FunctionScore);
+        if (score == 0 || candidate->Dead) continue;
+        const auto penalty = Round(attenuation * FunctionalDistance(*caller, *candidate));
+        const auto weighted = std::max(1.f, Round(float(score) - penalty));
+        if (weighted > bestScore) {
+            bestScore = weighted;
+            best = candidate;
+        }
+    }
+    if (!best || best->Dead) return VMPrimitiveExitCode::GOTO_FALSE;
+    context.StackObject = best;
+    context.StackObjectRawID = best->ObjectID;
+    return VMPrimitiveExitCode::GOTO_TRUE;
+}
+
+} // namespace
+
 VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, VMPrimitiveOperand* args) {
     auto operand = static_cast<VMFindBestObjectForFunctionOperand*>(args);
+    // Dining and gardening use the DVD's unfiltered search. In particular,
+    // a dining check belongs to one table part, even while another part of
+    // that same table is in use. The authored check owns that decision.
+    const auto function = operand->Function;
+    if (context->VM()->TS1 && (function == 7 || function == 12) && (operand->Flags & 0x0f) == 0)
+        return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function], ScoreVar[function]);
 
     auto& entities = context->VM()->Entities;
 
@@ -140,6 +231,7 @@ VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, 
 void VMFindBestObjectForFunctionOperand::Read(const uint8_t* bytes) {
     st::Reader io(bytes, OPERAND_SIZE, st::Endian::Little);
     Function = io.u16();
+    Flags = bytes[6];
 }
 
 void VMFindBestObjectForFunctionOperand::Write(uint8_t* bytes) {
@@ -147,6 +239,7 @@ void VMFindBestObjectForFunctionOperand::Write(uint8_t* bytes) {
     io.WriteUInt16(Function);
     auto& a = io.ToArray();
     std::memcpy(bytes, a.data(), std::min(a.size(), OPERAND_SIZE));
+    bytes[6] = Flags;
 }
 
 }}}

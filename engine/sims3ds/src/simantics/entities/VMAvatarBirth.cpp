@@ -31,6 +31,8 @@ void VMAvatar::InitTS1FreshBirth(VMContext* context, bool runFirstTick) {
     Animations.clear();TS1AnimationController.Events.clear();
     TS1AnimationController.ScriptActive=0;TS1AnimationController.CarrySuppressed=0;
     const bool legacyInterests=Common::TS1::LegacyInterestBank(PersonData);
+    // DVD 459aa8 -> 588907: bind the body demographics before importing the profile.
+    ApplyBodyDemographics(BodyStrings, true);
     VMTS1Neighbourhood::ApplyBirthProfile(this); //4258ed, before base reset
     PrepareTS1Fresh(context); //Main is installed before the first Init.
     if(Object->OBJ->MasterID==0){

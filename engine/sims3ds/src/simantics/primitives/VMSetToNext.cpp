@@ -55,6 +55,20 @@ VMPrimitiveExitCode VMSetToNext::Execute(VMStackFrame* context, VMPrimitiveOpera
     if (targetValue == 0 && !context->Thread->IsCheck && context->Thread->TicksThisFrame > VMThread::MAX_CHECK_LOOP_COUNT)
         return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
 
+    auto& vm = *context->VM();
+    // Stock Tutorial 4101 uses the result only as a presence check, returning
+    // immediately on its true edge. The holder's visual cursor has no VM ID.
+    // Expose its real lifetime here without publishing it into object searches
+    // used by other trees or into saved lots.
+    if (vm.TS1 && targetValue == 0 && operand->GUID == 0x437 &&
+        operand->SearchType() == VMSetToNextSearchType::ObjectOfType &&
+        operand->TargetOwner == Engine::Scopes::VMVariableScope::StackObjectID && operand->TargetData == 0 &&
+        vm.IsTS1TutorialController(context->Caller) && context->CodeOwner == context->Caller->Object &&
+        context->Routine && context->Routine->ID == 4101 && context->InstructionPointer == 1 &&
+        context->Routine->Instructions.size() > 1 && context->Routine->Instructions[1].TruePointer == 254 &&
+        vm.HasTS1TutorialBuyCursor && vm.HasTS1TutorialBuyCursor())
+        return VMPrimitiveExitCode::GOTO_TRUE;
+
     //re-evaluation of what this actually does:
     //tries to find the next object id (from the previous) that meets a specific condition.
     //the previous object id is supplied via the target variable

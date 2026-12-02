@@ -7,6 +7,7 @@
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
+#include "simantics/engine/VMChangeActionString.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMQueuedAction.h"
 #include "simantics/engine/VMSimanticsException.h"
@@ -283,6 +284,70 @@ int main(){try{
         f.actor->SetPersonData(VMPersonDataVariable::Gender,1);
         Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),"female humans share the self-interaction exclusion");
     });
+    Scenario("community visitor permissions precede authored autonomy checks",[]{
+        Fixture f;f.Add(0);f.vm.SetGlobalValue(10,21);
+        auto content=FSO::Content::Content::Get();
+        content->Neighborhood=std::make_unique<FSO::Content::TS1::TS1NeighborhoodProvider>(content,false);
+        struct ProviderReset {
+            FSO::Content::Content* content;
+            ~ProviderReset(){content->Neighborhood.reset();}
+        } reset{content};
+        f.target->SetValue(VMStackObjectVariable::Category,20);
+        f.actor->SetPersonData(VMPersonDataVariable::PersonType,2);
+        f.actor->SetPersonData(VMPersonDataVariable::GreetStatus,1);
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),
+                "community NPC must not consider an unflagged household interaction");
+        f.actor->SetPersonData(VMPersonDataVariable::PersonType,1);
+        f.actor->SetPersonData(VMPersonDataVariable::GreetStatus,2);
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_FALSE&&f.order.empty(),
+                "greeting does not grant private autonomy on a community lot");
+        f.actor->SetPersonData(VMPersonDataVariable::GreetStatus,1);
+        f.table.Interactions[0]->Flags=static_cast<TTABFlags>(0x20);
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_TRUE&&f.order==std::vector<int>({4200}),
+                "community visitor flag reaches the original availability script");
+        f.table.Interactions[0]->Flags=TTABFlags::AllowVisitors;
+        Require(f.Choose()==VMPrimitiveExitCode::GOTO_TRUE&&f.order==std::vector<int>({4200}),
+                "the ordinary visitor flag still admits the action");
+
+        const auto checkBoth = [&](bool allowed) {
+            const auto action = f.target->GetAction(0, f.actor.get(), &f.context);
+            for (const bool autonomous : {false, true}) {
+                f.order.clear();
+                Require(bool(f.actor->Thread->CheckTS1Action(action, autonomous)) == allowed,
+                        "menu and autonomy agree about permission");
+                Require(f.order.size() == (allowed ? 1u : 0u),
+                        "permission decides whether the authored check runs");
+            }
+        };
+        f.actor->SetPersonData(VMPersonDataVariable::GreetStatus, 2);
+        checkBoth(true);
+        f.table.Interactions[0]->Flags=static_cast<TTABFlags>(0x20);
+        checkBoth(true);
+        content->Neighborhood->ZoningDictionary[21] = 0;
+        checkBoth(false);
+        f.table.Interactions[0]->Flags=static_cast<TTABFlags>(0);
+        f.actor->SetPersonData(VMPersonDataVariable::NeighborId, 17);
+        auto& inventory = content->Neighborhood->InitInventoryForNID(17);
+        InventoryItem key;
+        key.GUID = 0x3AC022D6;
+        key.Count = 1;
+        inventory.push_back(key);
+        checkBoth(false);
+        for (const int category : {4, 7}) {
+            f.target->SetValue(VMStackObjectVariable::Category, category);
+            inventory.front().Type = 7;
+            checkBoth(false);
+            inventory.front().Type = 0;
+            inventory.front().Count = 0xffff;
+            inventory.push_back(key);
+            checkBoth(false);
+            inventory.erase(inventory.begin());
+            checkBoth(true);
+        }
+        inventory.clear();
+        f.actor->SetPersonData(VMPersonDataVariable::PersonType, 0);
+        checkBoth(true);
+    });
     for(int species: {2,3,4,5})for(int personType: {0,1,2})Scenario(
         "self species="+std::to_string(species)+" person="+std::to_string(personType),[=]{
         Fixture f;f.Add(0);f.actor->TreeTable=&f.table;f.actor->TreeTableStrings=&f.strings;f.vm.Entities={f.actor.get()};
@@ -483,6 +548,43 @@ int main(){try{
         f.target->SetValue(VMStackObjectVariable::Room,4);
         Require(f.Choose()==VMPrimitiveExitCode::GOTO_TRUE&&f.actor->GetValue(VMStackObjectVariable::TreeTableEntry)==1,
             "cross-room Room adjustment makes the unchanged Hunger-only row win");
+    });
+    Scenario("named-check-keeps-hunger-advertisement",[]{
+        Fixture f;
+        f.Add(0,50,0);
+        auto& hunger=f.table.Interactions[0]->MotiveEntries[7];
+        hunger.EffectRangeMaximum=4500;
+        for(auto motive:VMFindBestAction::WeightMotives) f.actor->SetMotiveDataFloat(motive,0);
+        auto names=new STR();
+        names->ChunkID=300;
+        names->ChunkProcessed=true;
+        for(const char* value:{"Dinner","Other Dinner"}) {
+            STRItem text;
+            text.Value=value;
+            names->AppendString(text);
+        }
+        f.iff.AddChunk(names);
+        const auto label=[](uint8_t id,uint8_t next){
+            BHAVInstruction instruction;
+            instruction.Opcode=50;
+            instruction.TruePointer=next;
+            instruction.FalsePointer=255;
+            VMChangeActionStringOperand text;
+            text.StringTable=300;
+            text.StringID=id;
+            text.Write(instruction.Operand.data());
+            return instruction;
+        };
+        f.iff.Get<BHAV>(4200)->Instructions={
+            AssignCheckValue(Scopes::VMVariableScope::TreeAdRange,7,9000,1),
+            label(1,2),label(2,254)
+        };
+        const auto action=f.target->GetAction(0,f.actor.get(),&f.context);
+        const auto choices=f.actor->Thread->CheckTS1Action(action,true);
+        Require(choices&&choices->size()==2&&choices->at(0).Name=="Dinner"&&choices->at(1).Name=="Other Dinner",
+            "authored names survive check evaluation without a placeholder row");
+        RequireChooserScore(f,1.0f);
+        Require(hunger.EffectRangeMaximum==4500,"the check advertisement must not modify the shared TTAB row");
     });
     Scenario("join-proxy-keeps-person-distance-and-normal-object-record",[]{
         JoinFixture f;Require(f.Run()==VMPrimitiveExitCode::GOTO_TRUE,"actual mixed chooser must select");

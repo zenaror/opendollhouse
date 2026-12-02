@@ -219,7 +219,7 @@ OriginalPanelAction OriginalControlPanelArt::hit(const OriginalControlPanelLayou
     if(state.cutaway&&visible("dynacut",l.walls_cutaway))return OriginalPanelAction::walls_cutaway;
     if(state.roof&&visible("levroof",l.roof))return OriginalPanelAction::roof;
     if(state.options_enabled&&visible("options",l.options))return OriginalPanelAction::options;
-    if(!state.options_open&&state.simulation_speed&&
+    if(state.live_enabled&&state.simulation_speed&&
        (*state.simulation_speed==1||*state.simulation_speed==3||*state.simulation_speed==10)){
         const OriginalPanelAction speed_actions[]{OriginalPanelAction::speed_normal,
             OriginalPanelAction::speed_fast,OriginalPanelAction::speed_ultra};
@@ -267,15 +267,15 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
             static_cast<int>(std::lround(52*l.scale)),l.base.height});
     // PanelBack's authored rounded corner must cover the backing overlap.
     // Reversing these layers exposes BackPatch's straight right edge as a tip.
-    const auto& panel_back=at("cpanel\\backgrounds\\panelback.bmp");
-    backdrop(panel_back,l.panel_background);
-    // Larger desktop canvases retain authored UI pixels. Continue the actual
-    // background's right edge across the additional panel area, rather than
-    // exposing the world behind a bitmap authored for a 1024px display.
-    const int right=l.panel_background.x+l.panel_background.width;
-    if(right<int(frame.width))paint(panel_back,
-        {right,l.panel_background.y,int(frame.width)-right,l.panel_background.height},
-        {int(panel_back.width)-1,0,1,int(panel_back.height)});
+    if(state.details_visible){
+        const auto& panel_back=at("cpanel\\backgrounds\\panelback.bmp");
+        backdrop(panel_back,l.panel_background);
+        // Extend the backing's last column on wider windows.
+        const int right=l.panel_background.x+l.panel_background.width;
+        if(right<int(frame.width))paint(panel_back,
+            {right,l.panel_background.y,int(frame.width)-right,l.panel_background.height},
+            {int(panel_back.width)-1,0,1,int(panel_back.height)});
+    }
     const auto baseline=static_cast<float>(frame.height)-600*l.scale;
     const auto patch=[&](const char* key,int h,int inset=0){const auto& image=at(key);backdrop(image,{static_cast<std::int32_t>(std::lround(inset*l.scale)),static_cast<std::int32_t>(std::lround(baseline+(600-h)*l.scale)),static_cast<std::int32_t>(std::lround(image.width*l.scale)),static_cast<std::int32_t>(std::lround(h*l.scale))});};
     const auto* universal=art_.find("cpanel\\backgrounds\\universalback.tga");
@@ -318,7 +318,7 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
     // UIDesktopUCP maps the three speed choices to actual VM multipliers
     // 1/3/10. Pausing selects Pause, not the remembered running-speed button.
     const unsigned multipliers[]{1,3,10};
-    const bool speed_enabled=mode==OriginalPanelMode::live&&!state.options_open&&state.simulation_speed&&
+    const bool speed_enabled=state.live_enabled&&state.simulation_speed&&
         (*state.simulation_speed==1||*state.simulation_speed==3||*state.simulation_speed==10);
     for(unsigned n=0;n<3;++n){
         const bool hover=state.hovered_simulation_speed==multipliers[n];
@@ -327,7 +327,7 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
         button(("speed"+std::to_string(n+1)).c_str(),l.speeds[n],
             !speed_enabled?3U:selected||pressed?1U:hover?2U:0U);
     }
-    if(mode==OriginalPanelMode::live){
+    if(mode==OriginalPanelMode::live&&state.details_visible){
         optional_image("cpanel\\backgrounds\\livegadget.bmp",l.live_gadget);
         // Greenbars/Redbars are opposing 27x25 mood gauges cut to the
         // curved divider; the eight individual needs are straight meters.

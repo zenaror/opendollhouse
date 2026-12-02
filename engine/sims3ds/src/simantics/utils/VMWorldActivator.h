@@ -38,7 +38,7 @@ public:
 
     /// DVD post-load pass over the live manager chain. Call after the complete
     /// saved execution graph is restored, before ordinary simulation dispatch.
-    static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm);
+    static void RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resumingDowntownVisit = false);
 
     std::vector<FloorTile> DecodeFloors(const std::vector<uint8_t>& data);
     std::vector<FloorTile> DecodeAdvFloors(const std::vector<uint8_t>& data);

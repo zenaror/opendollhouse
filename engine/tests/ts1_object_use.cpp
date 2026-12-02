@@ -35,7 +35,7 @@ struct ResultDispatch {
 };
 template struct Access<ResultDispatch,&VMThread::HandleResult>;
 struct RouteFailure {
-    using Type=void (VMRoutingFrame::*)(Routing::VMRouteFailCode,VMEntity*);
+    using Type=void (VMRoutingFrame::*)(Model::Routing::VMRouteFailCode,VMEntity*);
     friend Type field(RouteFailure);
 };
 template struct Access<RouteFailure,&VMRoutingFrame::HardFail>;
@@ -286,6 +286,98 @@ static void removedPendingIcon() {
     need(f.thread().Stack.size()==1,"pending icon removal reset an unrelated running stack");
 }
 
+static void moveAsideDestinationLifetime() {
+    for (const bool full : {false, true}) {
+        TTAB table;
+        Fixture f;
+        f.object.GUID = f.objectDef.GUID = 0x000007c4;
+        f.target->TreeTable = &table;
+        auto row = std::make_unique<TTABInteraction>();
+        row->TTAIndex = 3;
+        row->ActionFunction = 4107;
+        row->Flags = static_cast<TTABFlags>(0x421);
+        table.InteractionByIndex.emplace(3, row.get());
+        table.Interactions.push_back(std::move(row));
+        auto tree = new BHAV();
+        tree->ChunkID = 4107;
+        tree->ChunkProcessed = true;
+        tree->Instructions.resize(1);
+        f.iff.AddChunk(tree);
+        f.frame();
+        f.thread().Stack.back()->Callee = f.actor.get();
+        auto route = std::make_shared<VMRoutingFrame>();
+        route->Thread = &f.thread();
+        route->Caller = route->Callee = f.actor.get();
+        f.thread().Stack.push_back(route);
+        for (int i = 0; full && i < 8; ++i) {
+            auto retained = std::make_shared<VMQueuedAction>();
+            retained->Callee = f.actor.get();
+            retained->Priority = 50;
+            f.thread().Queue.push_back(retained);
+        }
+        const auto markerID = f.target->ObjectID;
+        f.thread().EnqueueTS1MoveAside(f.target.get(), 37);
+        need(f.thread().Stack.size() == 2 && f.thread().Stack.back() == route &&
+             route->State == VMRoutingFrameState::INITIAL, "move-aside request modified the blocked route stack");
+        if (full) {
+            need(f.thread().Queue.size() == 8 && f.vm.GetObjectById(markerID) == nullptr,
+                 "rejected move-aside kept its Destination or changed the full ordinary queue");
+        } else {
+            need(f.thread().Queue.size() == 1 && f.thread().ActiveQueueBlock == -1 &&
+                 f.vm.GetObjectById(markerID) == f.target.get(), "move-aside did not install an ordinary pending action");
+            auto action = f.thread().Queue.front();
+            need(action->Callee == f.target.get() && action->Priority == 37 && action->InteractionNumber == 3 &&
+                 action->ActionRoutine->ID == 4107 && !action->UserQueued && action->Mode == VMQueueMode::Normal,
+                 "move-aside did not preserve the authored action or requester priority");
+            f.vm.RemoveEntity(f.target.get());
+            need(f.thread().Queue.empty() && f.thread().Stack.size() == 2 &&
+                 f.thread().Stack.back() == route, "pending Destination removal interrupted an unrelated route");
+        }
+    }
+}
+
+static void removedLegacyMoveAside() {
+    for (const bool substitutedStackObject : {false, true}) {
+        Fixture f;
+        f.object.GUID = f.objectDef.GUID = 0x000007c4;
+        f.frame();
+        f.thread().Stack.back()->Callee = f.actor.get();
+        auto route = std::make_shared<VMRoutingFrame>();
+        route->Thread = &f.thread();
+        route->Caller = route->Callee = f.actor.get();
+        route->State = VMRoutingFrameState::SHOOED;
+        f.thread().Stack.push_back(route);
+        VMRoutine moveAside;
+        moveAside.ID = 4107;
+        moveAside.Instructions.resize(1);
+        f.frame();
+        auto borrowed = f.thread().Stack.back();
+        borrowed->Routine = &moveAside;
+        borrowed->StackObject = substitutedStackObject ? static_cast<VMEntity*>(f.actor.get()) : f.target.get();
+        auto child = std::make_shared<VMRoutingFrame>();
+        child->Thread = &f.thread();
+        child->Caller = f.actor.get();
+        child->Callee = f.target.get();
+        f.thread().Stack.push_back(child);
+        const auto token = f.actor->StartTS1MotionRequest(child.get(), Engine::Routing::TS1MotionKind::Route,
+            {{64, 64}, {80, 64}, {96, 64}});
+        need(token != 0 && f.actor->OwnsTS1MotionRequest(child.get()), "legacy route fixture did not own its motion");
+        auto active = std::make_shared<VMQueuedAction>();
+        active->Callee = f.actor.get();
+        auto pending = std::make_shared<VMQueuedAction>();
+        pending->Callee = f.actor.get();
+        f.thread().Queue = {active, pending};
+        f.thread().ActiveQueueBlock = 0;
+        f.actor->SetPersonData(VMPersonDataVariable::Priority, 50);
+        f.vm.RemoveEntity(f.target.get());
+        need(f.thread().Stack.size() == 2 && f.thread().Stack.back() == route && child->TS1MotionToken == 0 &&
+             !f.actor->OwnsTS1MotionRequest(child.get()), "legacy Destination retirement did not unwind its borrowed motion");
+        need(f.thread().ActiveQueueBlock == 0 && f.thread().Queue.size() == 2 && f.thread().Queue[0] == active &&
+             f.thread().Queue[1] == pending && f.actor->GetPersonData(VMPersonDataVariable::Priority) == 50,
+             "legacy Destination retirement discarded unrelated action state");
+    }
+}
+
 static void failureUsesStackObject() {
     Fixture f;
     auto bhav=new BHAV();bhav->ChunkID=398;bhav->ChunkProcessed=true;bhav->Args=4;
@@ -296,7 +388,7 @@ static void failureUsesStackObject() {
     auto route=std::make_shared<VMRoutingFrame>();route->Thread=&f.thread();route->Caller=f.actor.get();
     route->Callee=f.actor.get();route->StackObject=f.target.get();route->CodeOwner=&f.object;
     route->CallFailureTrees=true;f.thread().Stack.push_back(route);
-    (route.get()->*field(RouteFailure{}))(Routing::VMRouteFailCode::NoPath,nullptr);
+    (route.get()->*field(RouteFailure{}))(Model::Routing::VMRouteFailCode::NoPath,nullptr);
     need(f.thread().Stack.size()==3&&f.thread().TS1ObjectUses.size()==1,"failure feedback did not acquire an authored child");
     const auto& use=f.thread().TS1ObjectUses.front();
     need(use.Target==f.target.get()&&use.StackDepth==3&&use.Flag==0,"failure feedback acquired Callee instead of routed StackObject");
@@ -307,7 +399,8 @@ static void failureUsesStackObject() {
 
 int main() {
     try {VM::UseWorld(false);duplicateReturns();functionalFlags();retainedContextIcon();isolationAndAbandonment();
-        removedTarget();removedPetRestartsMainWithoutReset3();removedIconOnly();removedPendingIcon();failureUsesStackObject();
+        removedTarget();removedPetRestartsMainWithoutReset3();removedIconOnly();removedPendingIcon();
+        moveAsideDestinationLifetime();removedLegacyMoveAside();failureUsesStackObject();
         std::printf("TS1 object-use lifecycle: %d checks passed\n",checks);return 0;
     } catch(const std::exception& e) {std::fprintf(stderr,"TS1 object-use: %s\n",e.what());return 1;}
 }

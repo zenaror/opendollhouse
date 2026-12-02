@@ -158,8 +158,12 @@ bool UICheatConsole::ExecuteOne(const std::string& cheat, std::vector<std::strin
             auto clock = vm->Context->Clock.get();
             clock->Hours = h % 24;
             clock->Minutes = 0;
-            clock->MinuteFractions = 0;
-            if (vm->GlobalState.size() > 5) { vm->GlobalState[0] = (int16_t)clock->Hours; vm->GlobalState[5] = 0; }
+            clock->SetSeconds(0, vm->TS1);
+            if (vm->GlobalState.size() > 6) {
+                vm->GlobalState[0] = (int16_t)clock->Hours;
+                vm->GlobalState[5] = 0;
+                vm->GlobalState[6] = 0;
+            }
         }
         return true;
     }

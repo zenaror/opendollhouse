@@ -92,12 +92,14 @@ UIBuildMode::UIBuildMode(LotScreen* owner) : UIModePanel(owner) {}
 UIBuildMode::~UIBuildMode() { Control.reset(); }
 
 void UIBuildMode::Activate() {
+    L->S->EnableBuildHistory(L->Desktop);
     auto content = FSO::Content::Content::Get();
     if (!UICatalog::Get().Ready() && content) UICatalog::Get().Init(content->CacheDir.empty() ? content->SimsCompleteDir : content->CacheDir);
     Refresh();
 }
 
 void UIBuildMode::Deactivate() {
+    L->S->EnableBuildHistory(false);
     ReleaseControl();
     if (L->Holder->Holding) L->Holder->ClearSelected();
     Selection = -1;
@@ -247,6 +249,9 @@ void UIBuildMode::SetRoof(float pitch, int style) {
     auto arch = L->S->Context()->Architecture();
     if (pitch < 0) pitch = arch->RoofPitch;
     uint32_t st = style < 0 ? arch->RoofStyle : (uint32_t)style;
+    const bool roofChanged = pitch != arch->RoofPitch || st != arch->RoofStyle;
+    if (roofChanged || !arch->RoofUserSet) L->S->ClearBuildHistory();
+    if (roofChanged) L->S->MarkEditorEdited();
     arch->SetRoof(pitch, st);
     arch->RoofUserSet = true;
     L->S->ShowRoof();
@@ -254,6 +259,17 @@ void UIBuildMode::SetRoof(float pitch, int style) {
 }
 
 bool UIBuildMode::Tap(const std::string& id) {
+    if (id == "build_undo" || id == "build_redo") {
+        if (!L->Desktop || L->Holder->Holding || _WasHeld) return false;
+        if (!L->S->ChangeBuildHistory(id == "build_redo")) return false;
+        if (auto* painter = dynamic_cast<UIWallPainter*>(Control.get())) painter->ClearPreview();
+        else if (Control) Control->Release();
+        ControlState.Tooltip.clear();
+        ControlState.TooltipError = false;
+        L->S->Context()->Architecture()->Tick();
+        L->S->UpdateCutaway();
+        return true;
+    }
     if (id.rfind("sub", 0) == 0) { SelectSub(atoi(id.c_str() + 3)); return true; }
     if (id.rfind("roofstyle", 0) == 0) { SetRoof(-1.0f, atoi(id.c_str() + 9)); return true; }
     if (id == "roofprev") { if (_RoofPage > 0) _RoofPage--; return true; }
@@ -368,13 +384,34 @@ void UIBuildMode::PointerUpdate() {
 
 void UIBuildMode::Draw(Canvas& c, const Rect& a) {
     if (L->Desktop) {
+        for (bool redo : {false, true}) {
+            const char* id = redo ? "build_redo" : "build_undo";
+            const Rect r(a.X + 7, a.Y + (redo ? 54 : 16), 32, 24);
+            const bool enabled = !L->Holder->Holding && !_WasHeld && L->S->CanChangeBuildHistory(redo);
+            const uint32_t ink = enabled ? theme::TextBright : theme::TextDim;
+            const uint32_t background = enabled && L->DesktopButtonHovered(r)
+                ? theme::ButtonHi : theme::ButtonBg;
+            c.FillRoundRect(r, 5, background);
+            const int x = r.X + r.W / 2, y = r.Y + r.H / 2, side = redo ? 1 : -1;
+            c.Line(x + side * 7, y - 2, x - side * 2, y - 2, ink);
+            c.Line(x - side * 2, y - 2, x - side * 6, y + 1, ink);
+            c.Line(x - side * 6, y + 1, x - side * 6, y + 4, ink);
+            c.Line(x + side * 7, y - 2, x + side * 2, y - 7, ink);
+            c.Line(x + side * 7, y - 2, x + side * 2, y + 3, ink);
+            if (enabled) L->Hit(r, id);
+            using namespace FSO::Files::Formats::IFF::Chunks;
+            const bool ptBr = STR::DefaultLangCode == STRLangCode::Portuguese;
+            const char* label = redo ? (ptBr ? "Refazer" : "Redo")
+                                    : (ptBr ? "Desfazer" : "Undo");
+            L->OfferDesktopHover(label, id, "build-history", redo, r);
+        }
         // Keep native tool art at its original aspect ratio; the world remains the mouse's only placement view.
         for(int k=0;k<12;++k) {
             const int i=(int)ToolOrder[k];
             const auto* strip=UIGraphics::Get().Image(ToolArt[i]);
             if(!strip || strip->Width<4 || !strip->Height)continue;
             const int w=strip->Width/4,h=strip->Height;
-            const Rect r(a.X+10+(k%6)*45+(43-w)/2,a.Y+4+(k/6)*46+(41-h)/2,w,h);
+            const Rect r(a.X+47+(k%6)*40+(40-w)/2,a.Y+4+(k/6)*46+(41-h)/2,w,h);
             UIGraphics::Get().DrawButton(c,ToolArt[i],L->ArtState(r,"tool"+std::to_string(i),(int)CurrentTool==i),r);
             L->Hit(r,"tool"+std::to_string(i));
             L->OfferDesktopHover(DesktopBuildLabel(GameText::Get().UI(139,ToolTip[i],ToolNames[i])),"build-tool:"+std::to_string(i),

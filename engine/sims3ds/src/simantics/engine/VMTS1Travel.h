@@ -82,6 +82,8 @@ public:
     static constexpr bool IsWholeFamilyTransit(int16_t transit) { return transit == 1; }
     /// -1 resolves the active family's home; other nonpositive IDs are invalid.
     static int16_t ResolveLot(int16_t lotId);
+    static constexpr bool IsDowntownLot(int house) { return house >= 21 && house <= 30; }
+    static constexpr bool IsMagicTownVisitLot(int house) { return house >= 93 && house <= 98; }
     /// After LoadFromIff on the destination lot. See the header comment.
     static std::vector<VMAvatar*> Arrive(VM* vm, int16_t house, std::vector<std::string>* log = nullptr);
     /// Lot map (TS1NeighborhoodProvider::LotMaps id) for a lot selection dialog type; 0 = not a lot selection.

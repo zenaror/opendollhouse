@@ -51,7 +51,10 @@ VMPrimitiveExitCode VMRemoveObjectInstance::Execute(VMStackFrame* context, VMPri
     // its removal request follows TRUE without suspending or deleting inline.
     const bool yieldSelf=obj && obj==context->Caller &&
         (!ts1 || (!immediate && !operand->ReturnImmediately()));
-    return yieldSelf ? VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK : VMPrimitiveExitCode::GOTO_TRUE;
+    if (!yieldSelf) return VMPrimitiveExitCode::GOTO_TRUE;
+    // TS1 raw result 2 suspends at this instruction (474cae). If restricted
+    // scans delay the drain, the next scan retries the same idempotent request.
+    return ts1 ? VMPrimitiveExitCode::CONTINUE_NEXT_TICK : VMPrimitiveExitCode::GOTO_TRUE_NEXT_TICK;
 }
 
 void VMRemoveObjectInstanceOperand::Read(const uint8_t* bytes)

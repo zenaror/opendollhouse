@@ -42,20 +42,24 @@ void LotScreen::DrawDesktop() {
     odh_host::OriginalPanelState state;
     state.live_enabled=S->CanEnterLive();
     state.pointer=DesktopPointerPosition();state.press_origin=DesktopPressOrigin();
-    state.paused=Speed==0;state.simulation_speed=Speed==1?1:Speed==2?3:Speed==3?10:1;
+    state.paused=Speed==0;
+    const int preset=state.paused?LastSpeed:Speed;
+    if(state.live_enabled)state.simulation_speed=preset==2?3:preset==3?10:1;
     state.walls_down=S->WallsMode==1;state.cutaway=S->WallsMode==0;
     state.roof=S->RoofView();
     state.options_enabled=true;state.options_open=CurrentMode==Mode::Options;
+    state.details_visible=CurrentMode!=Mode::Live||TutorialLivePanelOpen;
     state.can_level_up=S->CanChangeLevel(1,CurrentMode==Mode::Build);
     state.can_level_down=S->CanChangeLevel(-1,CurrentMode==Mode::Build);
     const auto selected=S->SelectedSim();
     // The VM supplies every interest word for each living human. Fetch the
     // values only when the player actually opens the interests tab.
-    state.live_tabs={true,true,true,true,selected && !selected->Dead && !selected->IsPet(),true};
+    if(state.details_visible)
+        state.live_tabs={true,true,true,true,selected && !selected->Dead && !selected->IsPet(),true};
     if(Live->CurrentTab==UILiveMode::Tab::Interests&&!state.live_tabs[4]){
         Live->CurrentTab=UILiveMode::Tab::Mood;Live->_InterestScroll=0;
     }
-    state.inventory_enabled=true;state.inventory_selected=Live->CurrentTab==UILiveMode::Tab::Inventory;
+    state.inventory_enabled=state.details_visible;state.inventory_selected=Live->CurrentTab==UILiveMode::Tab::Inventory;
     switch(Live->CurrentTab){case UILiveMode::Tab::Job:state.live_tab=LT::career;break;case UILiveMode::Tab::Personality:state.live_tab=LT::personality;break;case UILiveMode::Tab::Relationships:state.live_tab=LT::relationships;break;case UILiveMode::Tab::House:state.live_tab=LT::house;break;case UILiveMode::Tab::Interests:state.live_tab=LT::interests;break;default:state.live_tab=LT::needs;}
     if(auto sim=S->SelectedSim())state.mood=sim->GetMotiveData(FSO::SimAntics::Model::VMMotive::Mood);
     PM mode=CurrentMode==Mode::Live?PM::live:CurrentMode==Mode::Options?PM::options:CurrentMode==Mode::Buy?PM::buy:PM::build;
@@ -83,7 +87,7 @@ void LotScreen::DrawDesktop() {
     if(S->HasFamilyBudget())front::DrawPanelLabel(c,front::TS1Size::S11,Rect(96,577+dy,92,18),UIUCP::Money(S->Budget()),RGBA(0,255,100));
     if(const auto friends=original::DesktopFamilyFriendsSnapshot(*S))
         front::DrawFamilyFriendsCounter(c,std::to_string(*friends));
-    if (CurrentMode == Mode::Live) {
+    if (CurrentMode == Mode::Live && state.details_visible) {
         Live->UpdateMotiveDisplay();
         // The same preserved queue layout supplies drawing and current UID hits.
         Live->_QueueUIDs.clear();
@@ -139,8 +143,8 @@ void LotScreen::DrawDesktop() {
         }
     } else if(CurrentMode==Mode::Options) Options->Draw(c,Rect(220,500+dy,580,100));
     else if(CurrentMode==Mode::Buy) Buy->Draw(c,Rect(220,500+dy,c.Width-220,100));
-    else Build->Draw(c,Rect(220,500+dy,c.Width-220,100));
-    if(S->CanEnterLive() && Speed==0 && (CurrentMode==Mode::Live || CurrentMode==Mode::Options))
+    else if(CurrentMode==Mode::Build) Build->Draw(c,Rect(220,500+dy,c.Width-220,100));
+    if(S->CanEnterLive() && (Speed==0 || CurrentMode!=Mode::Live))
         original.DrawPauseLabel(c,Str?Str->Get(148,0,"Paused"):"Paused");
     if (Pie.IsOpen) Pie.Draw(c,S->SelectedSim()?FaceFor(S->SelectedSim(),0):nullptr);
 }

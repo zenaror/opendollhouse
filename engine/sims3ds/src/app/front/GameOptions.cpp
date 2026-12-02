@@ -55,7 +55,8 @@ void GameOptions::Changed() {
     FE->SaveSettings(); // also fires FrontEnd::SettingsChanged (free will / autonomy for the simulation)
 }
 
-void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(const Rect&, const std::string&)>& hit) {
+void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(const Rect&, const std::string&)>& hit,
+                       bool showSave) {
     LoadArt();
     const bool desktop = FE && FE->IsDesktop();
     Rect r = area;
@@ -83,6 +84,10 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         } else if (i == 3) x += 10;
         b.Btn->X = x; b.Btn->Y = y;
         b.Btn->Selected = b.Sel;
+        if (b.Btn == &g_Save && !showSave) {
+            x += (b.Btn->Texture.Width > 0 ? b.Btn->Width() : 36) + 4;
+            continue;
+        }
         if (b.Btn->Texture.Width > 0) b.Btn->Draw(c);
         else { c.FillRoundRect(x, y, 36, 28, 6, b.Sel ? RGBA(90, 140, 220) : RGBA(40, 70, 140)); TextCentered(c, TS1Size::S9, Rect(x, y, 36, 28), b.Label.substr(0, 5), RGBA(255, 255, 255)); }
         int w = b.Btn->Texture.Width > 0 ? b.Btn->Width() : 36, h = b.Btn->Texture.Width > 0 ? b.Btn->Height() : 28;

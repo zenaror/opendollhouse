@@ -25,6 +25,7 @@ struct OriginalPanelState {bool paused=false,walls_down=false,build_buy_enabled=
     std::optional<bool> roof;
     bool options_enabled=false,options_open=false;
     bool inventory_enabled=false,inventory_selected=false;
+    bool details_visible=true;
     std::array<bool,6> live_tabs{};
     LivePanelTab live_tab=LivePanelTab::needs;
     // Actual host multiplier from the pinned TS1 UI (normal1, fast3, ultra10).

@@ -24,6 +24,8 @@ public:
     // Verify v11 SIMI binding before publishing globals or constructing a lot.
     // Structural preflight only: never proves origin or admits a legacy candidate.
     static bool PreflightLegacyBudget(Files::Formats::IFF::IffFile& house);
+    // Complete the tutorial in the last saved house without capturing the live world.
+    static bool ClearSavedTutorial(Files::Formats::IFF::IffRawFile& house);
     static void ValidateFinanceBinding(Files::Formats::IFF::IffFile& house);
     static bool IsDeparture(Files::Formats::IFF::IffFile& house);
     static void Restore(VM& vm, Files::Formats::IFF::IffFile& house, bool resumeDispatch = false,

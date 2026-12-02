@@ -33,6 +33,10 @@ public:
     /// Prepare an eviction using the existing FAMI serializer; no provider mutation/publication.
     static bool PrepareEviction(TS1NeighborhoodProvider* prov, int16_t house,
                                 std::vector<uint8_t>& bytes, std::string* error);
+    /// Serialize the current neighbourhood without modifying the saved file.
+    static bool PrepareSave(TS1NeighborhoodProvider* prov, const std::string& path,
+                            const std::vector<int16_t>& deletedFamilies, std::vector<uint8_t>& bytes,
+                            std::string* error);
     /// Writes `path` (normally <prov->UserPath>/Neighborhood.iff). Returns false with *error set.
     static bool Save(TS1NeighborhoodProvider* prov, const std::string& path, const std::vector<int16_t>& deletedFamilies,
                      std::string* error = nullptr, std::vector<std::string>* log = nullptr);

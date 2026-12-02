@@ -11,6 +11,7 @@
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "files/LoadProgress.h"
 #include "content/TS1FamilyImport.h"
+#include "content/WorldContentFiles.h"
 #include <cstdio>
 #include "app/front/NhoodModel.h"
 #include "odh/lot_picture_placement.hpp"
@@ -37,8 +38,9 @@
 #ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalPCUI.h"
-#include <exception>
+#include "content/TS1CharacterFiles.h"
 #endif
+#include <exception>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -274,6 +276,8 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
     if(registered)FSO::Files::LoadProgress::Step("front: registered "+std::to_string(registered)+" missing person templates");
     Current = index;
     UserDir = prov->UserPath;
+    _TutorialTemplate = FSO::Content::WorldContentFiles::Find(UserDir, "Tutorial.FAM");
+    _PendingHomeHouse = -1;
     _DeletedFamilies.clear();
     Dirty = false;
     RefreshFamilies();
@@ -386,22 +390,188 @@ std::vector<const FamilyInfo*> NhoodModel::Bin() const {
 
 void NhoodModel::LoadDescriptions() {
     _Desc.clear();
+    std::set<int> authoritative;
     // TS1NeighborhoodProvider.GetHouseNameDesc reads NeighborhoodDesc/STDesc/MTDesc (STR# 2000+house: name, desc);
     // Downtown (DTDesc) and Vacation (VIDesc) work the same way.
     static const char* files[] = { "NeighborhoodDesc.iff", "DTDesc.iff", "VIDesc.iff", "STDesc.iff", "MTDesc.iff" };
     for (auto f : files) {
-        auto iff = OpenIff(ReadNeighbourhoodPath(UserDir, std::string("Houses/") + f));
+        const std::string relative = std::string("Houses/") + f;
+        auto iff = OpenIff(ReadNeighbourhoodPath(UserDir, relative));
         if (!iff) continue;
         for (auto str : iff->List<STR>()) {
             int house = (int)str->ChunkID - 2000;
             if (house < 0 || house > 99 || str->Length() < 1) continue;
             std::string name = str->GetString(0), desc = str->Length() > 1 ? str->GetString(1) : "";
             while (!name.empty() && (name.back() == ' ' || name.back() == ':')) name.pop_back();
-            if (name.empty() && desc.empty()) continue;
-            if (!_Desc.count(house) || _Desc[house].first.empty()) _Desc[house] = std::make_pair(name, desc);
+            const bool primary = relative == FSO::Files::LotRezoneTransaction::LotDescriptionRelative(house);
+            if (!primary && name.empty() && desc.empty()) continue;
+            const auto old = _Desc.find(house);
+            if (primary || (!authoritative.count(house) && (old == _Desc.end() || old->second.first.empty())))
+                _Desc[house] = {std::move(name), std::move(desc)};
+            if (primary) authoritative.insert(house);
         }
     }
 }
+
+#ifndef __3DS__
+static std::unique_ptr<IffFile>& LotDescriptionResource(TS1NeighborhoodProvider& provider,
+                                                           int house) {
+    if (house >= 21 && house <= 39) return provider.DTDesc;
+    if (house >= 40 && house <= 49) return provider.VIDesc;
+    if (house >= 81 && house <= 89) return provider.STDesc;
+    if (house >= 90) return provider.MTDesc;
+    return provider.NeighbourhoodDesc;
+}
+
+std::pair<std::string, std::string> NhoodModel::LotDetails(int house) const {
+    auto* provider = Prov();
+    if (!provider || provider->UserPath != UserDir || house < 1 || house > 99) return {};
+    const auto& resource = LotDescriptionResource(*provider, house);
+    auto* table = resource ? resource->Get<STR>(uint16_t(2000 + house)) : nullptr;
+    if ((!table || table->Length() == 0) && provider->NeighbourhoodDesc)
+        table = provider->NeighbourhoodDesc->Get<STR>(uint16_t(2000 + house));
+    if (!table) {
+        const auto fallback = _Desc.find(house);
+        if (fallback == _Desc.end()) return {};
+        return {original::LegacyToUTF8(fallback->second.first), original::LegacyToUTF8(fallback->second.second)};
+    }
+    const auto value = [&](int index) {
+        const auto* row = table->GetStringEntry(index);
+        return row ? original::LegacyToUTF8(row->Value, row->LanguageCode) : std::string{};
+    };
+    return {value(0), value(1)};
+}
+
+bool NhoodModel::PrepareLotDetails(int house, const std::string& name,
+                                        const std::string& desc, std::vector<uint8_t>& bytes,
+                                        std::string& error) const {
+    bytes.clear();
+    error.clear();
+    auto* provider = Prov();
+    const auto relative = FSO::Files::LotRezoneTransaction::LotDescriptionRelative(house);
+    if (!provider || provider->UserPath != UserDir || relative.empty() ||
+        !provider->HasPrivateNeighbourhood()) {
+        error = "No private neighbourhood is available for lot details";
+        return false;
+    }
+    const auto current = LotDetails(house);
+    if (name == current.first && desc == current.second) return true;
+    if (name.find('\0') != std::string::npos || desc.find('\0') != std::string::npos) {
+        error = "Lot details cannot contain null characters";
+        return false;
+    }
+
+    IffRawFile file;
+    const auto path = provider->FindUserOrTemplate(relative);
+    if (!path.empty() && !file.Load(path, &error)) return false;
+    const uint16_t id = uint16_t(2000 + house);
+    auto* chunk = file.Find("STR#", id);
+    const uint8_t language = original::TextLanguage();
+    const auto finish = [&](std::vector<uint8_t> serialized) {
+        if (!FSO::Files::SafeFile::IffComplete(serialized, "STR#")) {
+            error = "Cannot serialize the lot description safely";
+            return false;
+        }
+        bytes = std::move(serialized);
+        return true;
+    };
+    if (!chunk) {
+        // Rezoning can make a public lot whose metadata did not previously
+        // exist. Use the installed description table whenever it is present.
+        try {
+            using namespace FSO::Content::TS1;
+            auto payload = RawIff::MakeSTRFormat3(
+                {original::UTF8ToLegacy(name), original::UTF8ToLegacy(desc)}, language);
+            const std::string label = "Lot " + std::to_string(house);
+            if (path.empty()) return finish(RawIff::Build({{"STR#", id, 0x10, label, std::move(payload)}}));
+            file.Set("STR#", id, payload, label);
+            return finish(file.Write());
+        } catch (const std::exception& e) {
+            error = e.what();
+            return false;
+        }
+    }
+    if (chunk->Data.size() < 4 || chunk->Data[0] != 0xfd || chunk->Data[1] != 0xff) {
+        error = "The lot has no supported multilingual description table";
+        return false;
+    }
+    const auto& source = chunk->Data;
+    const uint16_t rows = uint16_t(source[2] | uint16_t(source[3]) << 8);
+    const std::string* text[] = {&name, &desc};
+    const std::string* oldText[] = {&current.first, &current.second};
+    std::vector<uint8_t> replacement(source.begin(), source.begin() + 4);
+    replacement.reserve(source.size());
+    size_t pos = 4;
+    unsigned selected = 0;
+    const auto encode = [&](const std::string& value) {
+        const auto data = original::UTF8ToLegacy(value);
+        replacement.insert(replacement.end(), data.begin(), data.end());
+        replacement.push_back(0);
+    };
+    try {
+        for (unsigned i = 0; i < rows; ++i) {
+            if (pos == source.size()) throw std::runtime_error("Truncated lot description record");
+            const size_t start = pos++;
+            const auto valueEnd = std::find(source.begin() + pos, source.end(), 0);
+            if (valueEnd == source.end()) throw std::runtime_error("Unterminated lot description value");
+            const auto commentStart = valueEnd + 1;
+            const auto commentEnd = std::find(commentStart, source.end(), 0);
+            if (commentEnd == source.end()) throw std::runtime_error("Unterminated lot description comment");
+            const auto tag = source[start] ? source[start] : 1;
+            if (tag == language && selected < 2) {
+                replacement.push_back(source[start]);
+                if (*text[selected] == *oldText[selected])
+                    replacement.insert(replacement.end(), source.begin() + pos, commentStart);
+                else
+                    encode(*text[selected]);
+                replacement.insert(replacement.end(), commentStart, commentEnd + 1);
+                ++selected;
+            } else {
+                replacement.insert(replacement.end(), source.begin() + start, commentEnd + 1);
+            }
+            pos = size_t(commentEnd + 1 - source.begin());
+        }
+        const unsigned count = unsigned(rows) + 2 - selected;
+        if (count > UINT16_MAX) throw std::runtime_error("Lot description table has too many records");
+        // Install only the edited locale if a custom lot previously fell back
+        // to English. The original's existing locale rows remain untouched.
+        for (; selected < 2; ++selected) {
+            replacement.push_back(language);
+            encode(*text[selected]);
+            replacement.push_back(0); // Newly added rows have no source comment.
+        }
+        replacement[2] = uint8_t(count);
+        replacement[3] = uint8_t(count >> 8);
+        replacement.insert(replacement.end(), source.begin() + pos, source.end());
+        if (replacement == source) return true;
+        chunk->Data = std::move(replacement);
+        return finish(file.Write());
+    } catch (const std::exception& e) {
+        error = e.what();
+        bytes.clear();
+        return false;
+    }
+}
+
+void NhoodModel::CompleteEditorSave(int house, bool descriptionChanged) {
+    _DeletedFamilies.clear();
+    Dirty = false;
+    RefreshFamilies();
+    if (!descriptionChanged) return;
+    auto* provider = Prov();
+    const auto relative = FSO::Files::LotRezoneTransaction::LotDescriptionRelative(house);
+    if (!provider || provider->UserPath != UserDir || relative.empty()) return;
+    auto replacement = OpenIff(ReadNeighbourhoodPath(UserDir, relative));
+    if (!replacement) return;
+    LotDescriptionResource(*provider, house) = std::move(replacement);
+    LoadDescriptions();
+    if (auto* lot = Lot(house)) {
+        const auto details = _Desc.find(house);
+        lot->Name = details != _Desc.end() ? details->second.first : std::string{};
+        lot->Desc = details != _Desc.end() ? details->second.second : std::string{};
+    }
+}
+#endif
 
 void NhoodModel::LoadPositions(int table) {
     _Positions.clear();
@@ -659,6 +829,7 @@ NhoodModel::MoveResult NhoodModel::CanMoveIn(int16_t family, int house) const {
 NhoodModel::MoveResult NhoodModel::PurchaseForEntry(int16_t family, int house, bool confirmed,
         std::unique_ptr<LotSession>& opened, std::string& error) {
     if (!confirmed) return MoveResult::Cancelled;
+    if (_PendingHomeHouse >= 0) return MoveResult::Missing;
     auto* lot = Lot(house);
     auto* prov = Prov();
     if (!lot || !prov) return MoveResult::Missing;
@@ -689,7 +860,24 @@ NhoodModel::MoveResult NhoodModel::PurchaseForEntry(int16_t family, int house, b
     if (!fami || fami->HouseNumber != 0) return MoveResult::Missing;
     if (prov->GetFamilyForHouse(int16_t(house))) return MoveResult::Occupied;
     if (fami->Budget < lot->Value) return MoveResult::CantAfford;
-    const int price = magic && lot->MagicHouseFlag ? MagicPrice(house) : 0;
+    if (!magic) {
+        // Display the new home and charge the live household immediately.
+        // Leaving without saving reloads the previous neighbourhood from disk.
+        prov->FamilyForHouse.insert_or_assign(int16_t(house), fami);
+        fami->HouseNumber = house;
+        fami->Budget -= lot->Value;
+        fami->NetWorth = lot->Value;
+        lot->Family = family;
+        for (auto& preview : Families) if (preview.ChunkID == family) {
+            preview.House = house;
+            preview.Budget = fami->Budget;
+            preview.NetWorth = fami->NetWorth;
+        }
+        _PendingHomeHouse = house;
+        Dirty = true;
+        return MoveResult::Ok;
+    }
+    const int price = lot->MagicHouseFlag ? MagicPrice(house) : 0;
     // Prepare copies before mutating the neighbourhood. Only paying residents
     // and the three existing FAMI purchase fields change.
     struct Wallet { std::vector<InventoryItem>* Live; std::vector<InventoryItem> Paid; };
@@ -746,8 +934,50 @@ NhoodModel::MoveResult NhoodModel::PurchaseForEntry(int16_t family, int house, b
     return MoveResult::Ok;
 }
 
+bool NhoodModel::HasPendingHomePurchase(int house) const {
+    return house > 0 && _PendingHomeHouse == house;
+}
+
+bool NhoodModel::PrepareSave(std::vector<uint8_t>& bytes, std::string& error) {
+    return FSO::Content::TS1::TS1NeighbourhoodWriter::PrepareSave(
+        Prov(), UserDir + "/Neighborhood.iff", _DeletedFamilies, bytes, &error);
+}
+
+void NhoodModel::CompletePurchasedHomeSave(int house) {
+    if (!HasPendingHomePurchase(house)) return;
+    _PendingHomeHouse = -1;
+    _DeletedFamilies.clear();
+    Dirty = false;
+    RefreshFamilies();
+}
+
 bool NhoodModel::FamilyAway(int16_t family) const {
-    auto prov=Prov(); return prov && prov->GameState.SavedVisits.count(family);
+    auto prov=Prov(); return prov && prov->FamilyAway(family);
+}
+
+bool NhoodModel::CanResetTutorial() const {
+    auto* provider = Prov();
+    if (Current < 0 || !provider || !provider->MainResource || provider->UserPath != UserDir ||
+        provider->PreparingPersonTemplate || provider->GameState.VisitingHouse != 0 ||
+        provider->GetZoning(7) != 0 || _TutorialTemplate.empty() || _PendingHomeHouse >= 0 ||
+        Dirty || !_DeletedFamilies.empty())
+        return false;
+    const auto* occupant = provider->GetFamilyForHouse(7);
+    return !occupant || !FamilyAway(int16_t(occupant->ChunkID));
+}
+
+bool NhoodModel::ResetTutorial(std::string& error) {
+    auto* provider = Prov();
+    if (!CanResetTutorial() || !provider->HasPrivateNeighbourhood()) {
+        error = "This neighbourhood cannot reset the tutorial";
+        return false;
+    }
+    try {
+        return FSO::Content::TS1::TS1FamilyImport::ResetTutorial(UserDir, _TutorialTemplate, error);
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
 }
 
 bool NhoodModel::Rezone(int house, bool community, std::string& error) {
@@ -822,25 +1052,50 @@ bool NhoodModel::Rezone(int house, bool community, std::string& error) {
     return true;
 }
 
-bool NhoodModel::Evict(int house) {
-    auto prov = Prov();
-    if (prov == nullptr) return false;
-    auto fami = prov->GetFamilyForHouse((int16_t)house);
-    if (fami == nullptr) return false;
-    // The travelling family still owns its home; resume and return before moving it.
-    if (prov->GameState.SavedVisits.count((int16_t)fami->ChunkID)) return false;
-    // FAMI offset24 is ValueInArch, not total assets. Realize that stored
-    // property cache exactly once (Simitone TS1GameScreen.EvictLot), then clear
-    // it. Do not guess repairs from a fresh house quote or the family's cash.
-    const auto refunded=std::int64_t(fami->Budget)+fami->NetWorth;
-    if(fami->NetWorth<0||refunded<std::numeric_limits<int32_t>::min()||refunded>std::numeric_limits<int32_t>::max())return false;
-    for (auto& l : Lots) if (l.House == house) l.Family = -1;
-    fami->Budget = static_cast<int32_t>(refunded);
-    fami->NetWorth = 0;
-    fami->HouseNumber = 0;
-    prov->FamilyForHouse.erase((int16_t)house);
-    Dirty = true;
+bool NhoodModel::Evict(int house, bool demolish, std::string& error) {
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    auto provider = Prov();
+    auto lot = Lot(house);
+    if (!provider || provider->UserPath != UserDir || !provider->HasPrivateNeighbourhood() ||
+        CurrentArea != Area::Neighbourhood || !lot || !lot->Exists ||
+        house < 1 || house > 80 || (house >= 21 && house <= 49)) {
+        error = "This family cannot be evicted from this map";
+        return false;
+    }
+    auto family = provider->GetFamilyForHouse(int16_t(house));
+    if (!family || FamilyAway(int16_t(family->ChunkID)) || Dirty || !_DeletedFamilies.empty()) {
+        error = "The neighbourhood is not ready to evict this family";
+        return false;
+    }
+    if (!Transaction::Recover(UserDir, error)) return false;
+
+    // Publish the refund and prepared house together. A failed write leaves
+    // both the original property and the original family balance intact.
+    Transaction::Change neighbourhood, property;
+    if (!Transaction::Capture(UserDir, house, 1, {}, neighbourhood, error) ||
+        !Transaction::Capture(UserDir, house, 2, {}, property, error))
+        return false;
+    if (!FSO::Content::TS1::TS1NeighbourhoodWriter::PrepareEviction(
+            provider, int16_t(house), neighbourhood.After, &error))
+        return false;
+    std::string log;
+    const auto prepare = demolish ? PrepareBulldozedLot : PrepareVacatedLot;
+    if (!prepare(house, property.After, error, log)) return false;
+
+    // PrepareEviction checked the recorded amount and its int32 range.
+    const auto refund = int32_t(int64_t(family->Budget) + family->NetWorth);
+    std::vector<Transaction::Change> changes;
+    changes.push_back(std::move(neighbourhood));
+    changes.push_back(std::move(property));
+    if (!Transaction::Commit(UserDir, house, changes, error)) return false;
+
+    family->Budget = refund;
+    family->NetWorth = 0;
+    family->HouseNumber = 0;
+    provider->FamilyForHouse.erase(int16_t(house));
+    lot->Family = -1;
     RefreshFamilies();
+    if (!log.empty()) std::printf("%s", log.c_str());
     return true;
 }
 
@@ -882,6 +1137,10 @@ void NhoodModel::SetBudget(int16_t family, int budget) {
 }
 
 bool NhoodModel::Save(std::string* error) {
+    if (_PendingHomeHouse >= 0) {
+        if (error) *error = "The purchased home must be saved with its neighbourhood";
+        return false;
+    }
     auto prov = Prov();
     if (prov == nullptr || prov->MainResource == nullptr) { if (error) *error = "no neighbourhood"; return false; }
     std::string path = UserDir + "/Neighborhood.iff";

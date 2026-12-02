@@ -304,7 +304,10 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
                     speed_state.paused=true;
                     require(art->hit(speed_layout,x,y,speed_state)==actions[i],"paused speed choice must remain available to resume");
                     speed_state.paused=false;speed_state.options_open=true;
-                    require(art->hit(speed_layout,x,y,speed_state)==OriginalPanelAction::none,"options cannot leak speed requests");
+                    require(art->hit(speed_layout,x,y,speed_state)==actions[i],"residential options accept an original speed choice");
+                    speed_state.live_enabled=false;
+                    require(art->hit(speed_layout,x,y,speed_state)==OriginalPanelAction::none,"lot editors without a household ignore speed input");
+                    speed_state.live_enabled=true;
                     speed_state.options_open=false;
                 }
             }
@@ -330,9 +333,15 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
                 "paused display does not pretend a remembered running speed is active");
             actual.paused=false;
             for(const auto mode:{OriginalPanelMode::buy,OriginalPanelMode::build,OriginalPanelMode::options}){
+                actual.options_open=mode==OriginalPanelMode::options;
                 art->draw(speed_frame,mode,actual);
+                for(std::size_t i=0;i<3;++i)require(ink(i)==(i==selected?
+                    std::array<std::uint8_t,4>{90,70,50,255}:std::array<std::uint8_t,4>{70,50,30,255}),
+                    "residential editor shows the remembered original speed selection");
+                actual.live_enabled=false;art->draw(speed_frame,mode,actual);
                 for(std::size_t i=0;i<3;++i)require(ink(i)==std::array<std::uint8_t,4>{130,110,90,255},
-                    "editor/options rendering disables speed strips even if given remembered multiplier");
+                    "lot editors without a household draw disabled controls");
+                actual.live_enabled=true;
             }
         }
     }
@@ -356,8 +365,8 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
         require(ink(0)==active&&ink(1)==hovered,"actual running selection remains distinct from hovered pending choice");
         actual.pressed_simulation_speed=3;actual.simulation_speed.reset();art->draw(speed_frame,OriginalPanelMode::live,actual);
         for(std::size_t i=0;i<3;++i)require(ink(i)==disabled,"missing consumer overrides hover and captured button appearance");
-        actual.simulation_speed=1;art->draw(speed_frame,OriginalPanelMode::buy,actual);
-        for(std::size_t i=0;i<3;++i)require(ink(i)==disabled,"editor mode ignores stale hover and captured speed appearance");
+        actual.simulation_speed=1;actual.live_enabled=false;art->draw(speed_frame,OriginalPanelMode::buy,actual);
+        for(std::size_t i=0;i<3;++i)require(ink(i)==disabled,"lot editor without a household ignores stale hover and pressed speed state");
     }
     {
         // The three authored wall choices select exactly one button. In

@@ -172,6 +172,8 @@ public:
 
     /// Add an item to the action queue
     bool EnqueueAction(std::shared_ptr<VMQueuedAction> invocation);
+    /// Queue the ordinary TS1 move-aside action for a newly created Destination.
+    void EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPriority);
     void CancelAction(uint16_t actionUID);
 
     /// Returns null (nullptr) when the action is not allowed, otherwise the (possibly empty) list of action strings.
@@ -196,6 +198,7 @@ private:
     uint16_t ActionUID = 0;
 
     void EvaluateQueuePriorities();
+    void UnwindLegacyTS1MoveAside(VMEntity* destination);
     void EndCurrentInteraction(); // TS1(sims): FreeSO
     void NextInstruction();
     void ExecuteInstruction(VMStackFrame* frame);

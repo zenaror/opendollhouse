@@ -9,6 +9,17 @@
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks {
 
+int16_t FAMI::ClassicVisitHouse() const {
+    if (HouseNumber <= 0 || Version != 9 || Tail.size() != 16 || Tail[1] || Tail[2] || Tail[3] ||
+        Tail[0] > 99 || Tail[0] == HouseNumber)
+        return 0;
+    return Tail[0];
+}
+
+void FAMI::ClearClassicVisitHouse() {
+    if (ClassicVisitHouse()) Tail[0] = 0;
+}
+
 void FAMI::Read(IffFile* iff, st::Reader& stream)
 {
     (void)iff;

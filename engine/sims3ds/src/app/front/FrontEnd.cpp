@@ -365,7 +365,8 @@ void FrontEnd::EnteredLot() {
     _Nhood->ReleaseArt(); // TS1(sims): memory; ReturnFromLot / BeginLotPick rebuild it (NeighbourhoodScreen::Enter)
 }
 
-void FrontEnd::ReturnFromLot(int16_t family, int budget, bool save, bool neighbourhoodAlreadySaved) {
+void FrontEnd::ReturnFromLot(int16_t family, int budget, bool save, bool neighbourhoodAlreadySaved,
+                            std::optional<Area> destination) {
     _State = State::Neighbourhood;
     RequestedLot = -1;
     if (save) {
@@ -374,10 +375,14 @@ void FrontEnd::ReturnFromLot(int16_t family, int budget, bool save, bool neighbo
     } else {
         // discard what the session changed in memory (the VM writes neighbours/families directly)
         std::string err;
-        _Model.Switch(_Model.Current, _Setup, err);
+        if (!_Model.Switch(_Model.Current, _Setup, err)) {
+            Error = err;
+            _State = State::Error;
+            return;
+        }
     }
-    Area a = _Nhood->CurrentArea();
-    int house = _Nhood->SelectedHouse();
+    const Area a = destination.value_or(_Nhood->CurrentArea());
+    const int house = destination ? -1 : _Nhood->SelectedHouse();
     FSO::Files::LoadProgress::Step("front: neighbourhood map"); // ADDED(sims): the map's art and lots (~3.5 s on the 3DS)
     _Nhood->Enter(a);
     _Nhood->SelectHouse(house);

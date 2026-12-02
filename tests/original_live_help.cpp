@@ -44,6 +44,14 @@ int main(){try{
  auto settings=help;settings.live_help=original_live_panel_help("settings",false,{});settings.live_language=19;
  require(catalog_info_layout(1024,768,settings).description.width==530,"settings default text geometry preserved");
  ordinary.live_language=19;require(catalog_info_layout(1024,768,ordinary).description.width==373,"catalog geometry ignores live language");
+ require(original_relationship_help_title(-59,false,false)==1&&original_relationship_help_title(-58,false,false)==7,
+         "relationship localized pairs preserve the first two negative bands");
+ require(original_relationship_help_title(-19,false,false)==7&&original_relationship_help_title(-18,false,false)==3&&
+         original_relationship_help_title(20,false,false)==3&&original_relationship_help_title(21,false,false)==9,
+         "relationship localized pairs select the correct middle bands");
+ require(original_relationship_help_title(60,true,true)==9&&original_relationship_help_title(61,false,false)==5&&
+         original_relationship_help_title(61,false,true)==11&&original_relationship_help_title(61,true,true)==13,
+         "relationship highs use ordinary or source-priority special pairs");
  bool refused=false;try{help.price="10";catalog_info_layout(1024,768,help);}catch(const odh::FormatError&){refused=true;}require(refused,"help refuses purchase fields");
  std::cout<<"original_live_help PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -37,13 +37,13 @@ struct Fixture{
  FSO::Content::GameObjectResource Resource{&Iff,nullptr,nullptr,"deferred-removal",true};
  OBJD Def;FSO::Content::GameObject Object;Entities::VMMultitileGroup ActorGroup,AGroup,BGroup,CGroup;
  std::unique_ptr<Probe> Actor,A,B,C;VMRoutine Routine;
- Fixture(){
+ explicit Fixture(bool actorHasSlot = false){
   Machine.GlobalState.assign(64,0);
   Context.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&Context));
   Context.Architecture()->Rooms[0].Map.assign(64,0);Context.RoomInfo.resize(1);
   Def.GUID=0x1234abcd;Object.OBJ=&Def;Object.GUID=Def.GUID;Object.Resource=&Resource;
-  auto add=[&](std::unique_ptr<Probe>& p,Entities::VMMultitileGroup& g){p=std::make_unique<Probe>(&Object);p->MultitileGroup=&g;g.AddObject(p.get());Machine.AddEntity(p.get());p->Thread=std::make_unique<VMThread>(&Context,p.get(),16);};
-  add(Actor,ActorGroup);add(A,AGroup);add(B,BGroup);add(C,CGroup);
+  auto add=[&](std::unique_ptr<Probe>& p,Entities::VMMultitileGroup& g, bool hasSlot = false){p=std::make_unique<Probe>(&Object);if(hasSlot)p->PublishTS1PhysicalSlots({nullptr});p->MultitileGroup=&g;g.AddObject(p.get());Machine.AddEntity(p.get());p->Thread=std::make_unique<VMThread>(&Context,p.get(),16);};
+  add(Actor,ActorGroup,actorHasSlot);add(A,AGroup);add(B,BGroup);add(C,CGroup);
   Routine.Instructions.resize(1);Routine.Instructions[0].TruePointer=254;Routine.Instructions[0].FalsePointer=255;
  }
  std::shared_ptr<VMStackFrame> frame(VMEntity* target){
@@ -110,4 +110,75 @@ static void preservedImmediatePaths(){
  {Fixture f;f.Actor->Body=[&]{f.A->Delete(true,&f.Context);need(f.A->Dead&&!f.Machine.HasTS1PendingRemovals(),"internal rollback delete was deferred");};f.Machine.InternalTick();}
  {Fixture f;f.Machine.TS1=false;auto frame=f.frame(f.A.get());f.Actor->Body=[&]{f.request(frame.get());need(f.A->Dead&&!f.Machine.HasTS1PendingRemovals(),"non-TS1 delete was deferred");};f.Machine.InternalTick();}
 }
-int main(){try{VM::UseWorld(false);ordinaryBoundary();isolatedSandbox();identityAndGroup();failedDrainBlocksPublication();preservedImmediatePaths();std::cout<<"PASS TS1 deferred removal: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+
+static void replaceContainedTargetBeforeDrain() {
+    Fixture f(true);
+    f.Actor->Position(FSO::LotView::Model::LotTilePos::FromBigTile(2, 2, 1));
+    f.Context.SpatialTileHeads[0].assign(64, 0);
+    f.Context.SpatialTileHeads[1].assign(64, 0);
+    f.Context.TS1CommitPhysicalPlacement(f.Actor.get(), f.Context.TS1PhysicalRequest(f.Actor.get(), nullptr, -1));
+    const auto place = [&](Probe* child) {
+        f.Context.TS1CommitPhysicalPlacement(child, f.Context.TS1PhysicalRequest(child, f.Actor.get(), 0));
+    };
+    place(f.A.get());
+    const auto removedId = f.A->ObjectID;
+    auto frame = f.frame(f.A.get());
+    bool triedAgain = false;
+    f.A->BeforeRemoval = [&] {
+        if (triedAgain) return;
+        triedAgain = true;
+        need(f.request(frame.get()) == VMPrimitiveExitCode::GOTO_TRUE, "nested request must continue");
+    };
+    need(f.request(frame.get()) == VMPrimitiveExitCode::GOTO_TRUE, "contained removal must continue");
+    need(f.Actor->GetSlot(0) == nullptr && f.A->Container == nullptr,
+         "queued removal kept the container occupied for the next instruction");
+    need(triedAgain && f.Machine.GetTS1PendingRemovalIDs() == std::vector<int16_t>{removedId},
+         "the detach callback must not add a duplicate request");
+    need(f.Machine.GetObjectById(removedId) == f.A.get() && !f.A->Dead,
+         "contained target identity retired before the removal boundary");
+    place(f.B.get());
+    f.Machine.InternalTick();
+    need(f.A->Dead && !f.Machine.GetObjectById(removedId), "detached object did not retire");
+    need(f.Actor->GetSlot(0) == f.B.get() && f.B->Container == f.Actor.get() && !f.B->Dead,
+         "draining the original object removed the replacement from its container");
+}
+
+static void keepTileSuccessorWhenMarkerExpires() {
+    Fixture f;
+    f.Context.SpatialLights.Initialize(8, 8);
+    f.Context.SpatialTileHeads[0].assign(64, 0);
+    f.Context.SpatialTileHeads[1].assign(64, 0);
+    const auto tile = FSO::LotView::Model::LotTilePos::FromBigTile(2, 2, 1);
+    for (auto* object : {f.A.get(), f.B.get()}) {
+        object->Position(tile);
+        f.Context.TS1CommitPhysicalPlacement(object, f.Context.TS1PhysicalRequest(object, nullptr, -1));
+    }
+    const auto tileIndex = size_t(tile.TileY()) * 8 + tile.TileX();
+    const auto markerId = f.B->ObjectID;
+    need(f.Context.SpatialTileHeads[0][tileIndex] == markerId &&
+         f.Context.TS1SourceSlot(f.B.get(), 0) == f.A.get(),
+         "fixture must have a genuine tile successor under the retiring marker");
+    VMStackFrame expiry;
+    expiry.Caller = f.B.get();
+    expiry.Thread = f.B->Thread.get();
+    VMRemoveObjectInstance handler;
+    VMRemoveObjectInstanceOperand op;
+    op.Target = 0;
+    op.Flags = 3;
+    need(handler.Execute(&expiry, &op) == VMPrimitiveExitCode::GOTO_TRUE, "expiry must accept self removal");
+    need(f.Context.SpatialTileHeads[0][tileIndex] == f.A->ObjectID &&
+         f.Context.TS1SourceParent(f.A.get()) == nullptr &&
+         f.A->Position() == tile,
+         "request must promote the tile successor without moving it");
+    need(f.Machine.GetObjectById(markerId) == f.B.get(), "expiry recycled the marker ID inline");
+    f.Machine.InternalTick();
+    need(f.B->Dead && !f.Machine.GetObjectById(markerId), "expired marker did not retire");
+    Probe replacement(&f.Object);
+    f.Machine.AddEntity(&replacement);
+    need(replacement.ObjectID == markerId, "fixture did not reuse the marker ID");
+    need(f.Context.TS1SourceParent(f.A.get()) == nullptr, "new identity adopted the marker's successor");
+    need(f.Context.SpatialTileHeads[0][tileIndex] == f.A->ObjectID,
+         "final removal lost the promoted tile head");
+}
+
+int main(){try{VM::UseWorld(false);ordinaryBoundary();isolatedSandbox();identityAndGroup();failedDrainBlocksPublication();preservedImmediatePaths();replaceContainedTargetBeforeDrain();keepTileSuccessorWhenMarkerExpires();std::cout<<"PASS TS1 deferred removal: "<<checks<<" checks\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

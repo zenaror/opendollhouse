@@ -7,6 +7,22 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- The Studio Town travel map plays its own score and fades out as the visit loads.
+  Returning home keeps the lot audio instead of playing the startup music.
+- Magic Town visits use their own warning when leaving through the neighborhood
+  button. Return through the lot to preserve changes from the visit.
+- Magic Town visits use the trip's arrival time and keep the home clock paused
+  until the family returns.
+- Visitors only see and choose actions their lot and inventory permit. The
+  public Magic Town janitor no longer shows blank dismissal options.
+- Queued actions keep the selected menu wording, including product names and prices.
+- Newly created Sims and pets retain their authored age and species when
+  their saved profile lacks those fields.
+- Vehicles looking for an open spot along the road now follow the original
+  order and keep their intended facing.
+- Studio Town visits begin at the time set by the trip, as in the original game.
+- Sims look for an open spot in the original order when they enter near an
+  object. In Studio Town, this lets the janitor arrive beside the public phone.
 - Sims respond to daylight, room lighting and nearby lamps on both floors at
   medium and high Character Detail on PC. Seated Sims use room light too.
 - A lamp being moved no longer lights its old spot while held in Buy or Build
@@ -87,6 +103,54 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Studio Town lots with leftover references to deleted objects open for visits
+  and editing. During a Studio Town visit, use the public phone to return home
+  before saving. Studio Town and Old Town visit warnings use the installed translation.
+- Sims keep the fame progress from signing with an agent when they travel to
+  Studio Town. The visit uses the destination lot's calendar date.
+
+- Old Town community visits use the visit-specific exit warning and keep the
+  home clock where it was before the trip. Use the public phone to go home
+  before saving. Community lots still save normally when edited from the map.
+
+- Leaving a public lot without edits returns directly to its map. After an
+  edit, the PC save dialog lets you keep or discard the changes and update the
+  lot's name and description.
+- A vacant home uses the editable lot form too. Saving updates its purchase
+  price, and returning to the map after saving skips a second prompt.
+- The Studio Town editor can save lots that contain an old placeholder object
+  and reopen them with their edits intact.
+- Public-lot catalogs let you narrow a category by object type and return to
+  the category list.
+- Undo and redo ordinary floor, straight wall, and wallpaper edits in order
+  on PC. In occupied homes this also restores the associated cost or refund.
+  Empty homes and public lots keep their own build history.
+- Cutaway walls repaint consistently as the pointer moves. The renderer
+  refreshes the affected area, including wall ends and corners.
+- Cutaway walls follow the rooms recently pointed at. In Live mode they
+  also reveal the selected Sim, even when the cursor stays still. Turning
+  the camera keeps the pointer's room selection, and changing floors starts
+  a new selection. Dragging furniture in Buy mode keeps the cut in place
+  until the mouse button is released. Landscaping refreshes the cutaway
+  after the new terrain is applied.
+- Pressing Space to select the next Sim also focuses the camera on that
+  Sim and shows their floor. Floors can still be changed manually.
+- Speed shortcuts and HUD buttons remember the next running speed in Buy,
+  Build, and Options while the lot stays paused.
+- Reset the tutorial from Gameplay Options. The previous household moves to
+  the family bin with its residents and the value of its home.
+- Continue a trip saved in the PC DVD edition by selecting the travelling
+  household's home on the neighborhood map.
+- On classic saves, interruptible idle animations can give way to a Sim's
+  queued action without waiting for the clip to finish.
+- Newspapers and tabloids delivered outdoors offer Bring In when the original
+  object rules allow it.
+- Sims consider the advertised benefits of an action even when its name changes,
+  including the meal options on the fridge.
+- After loading a classic save, pets resume running and finish their turns.
+  Cats playing tag now face the path before starting the next run.
+- Sims can find an available place at a dining table even when another
+  Sim is using a different part of it.
 - Sims can plan a path while seated and leave the chair to reach another object,
   including a bed.
 - Preserve the saved position information used by pathfinding for carried and

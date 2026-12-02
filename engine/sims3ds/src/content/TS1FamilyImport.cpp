@@ -8,6 +8,7 @@
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
 #include "content/WorldContentFiles.h"
+#include "files/LotRezoneTransaction.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "core/io.h"
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -150,10 +152,8 @@ static TS1FamilyImport::Result RepairAppliedHouse(const std::string& userDir,
     result.Skipped = result.Files.empty(); return result;
 }
 
-bool TS1FamilyImport::Read(const std::string& path, TS1FamFile& fam, std::string* err) {
-    std::vector<uint8_t> bytes;
-    std::vector<RawIffChunk> chunks;
-    if (!RawIff::ReadFile(path, bytes) || !RawIff::Parse(bytes, chunks)) { if (err) *err = "cannot read " + path; return false; }
+static bool ParseFamily(const std::string& path, const std::vector<RawIffChunk>& chunks,
+        TS1FamFile& fam, std::string* err) {
     fam = TS1FamFile();
     fam.Path = path;
     const RawIffChunk* fami = nullptr;
@@ -193,7 +193,11 @@ bool TS1FamilyImport::Read(const std::string& path, TS1FamFile& fam, std::string
             if (c.Type == "CTSS" && c.ID == (uint16_t)(2000 + id)) m.CTSS = c;
         }
         // the plain CTSS #id: name, bio with the "Filename:" line
-        if (auto c = RawIff::Find(chunks, "CTSS", id)) {
+        const auto plain = std::find_if(chunks.begin(), chunks.end(), [id](const auto& c) {
+            return c.Type == "CTSS" && c.ID == id;
+        });
+        if (plain != chunks.end()) {
+            const auto* c = &*plain;
             auto v = RawIff::ReadSTRValues(c->Data);
             if (v.size() > 0) m.FirstName = v[0];
             if (v.size() > 1) { m.Bio = v[1]; auto f = m.Bio.find("\r\n\nFilename:"); if (f != std::string::npos) m.Bio = m.Bio.substr(0, f + 2); }
@@ -212,6 +216,16 @@ bool TS1FamilyImport::Read(const std::string& path, TS1FamFile& fam, std::string
         }
     }
     return !fam.Members.empty();
+}
+
+bool TS1FamilyImport::Read(const std::string& path, TS1FamFile& fam, std::string* err) {
+    std::vector<uint8_t> bytes;
+    std::vector<RawIffChunk> chunks;
+    if (!RawIff::ReadFile(path, bytes) || !RawIff::Parse(bytes, chunks)) {
+        if (err) *err = "cannot read " + path;
+        return false;
+    }
+    return ParseFamily(path, chunks, fam, err);
 }
 
 TS1FamilyImport::Result TS1FamilyImport::Import(const std::string& userDir, const TS1FamFile& fam, const Options& opts) {
@@ -383,6 +397,178 @@ TS1FamilyImport::Result TS1FamilyImport::Import(const std::string& userDir, cons
 
     res.Ok = true;
     return res;
+}
+
+bool TS1FamilyImport::ResetTutorial(const std::string& userDir, const std::string& tutorialPath, std::string& error) {
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    constexpr int tutorialHouse = 7;
+    const auto reject = [&](const char* message) {
+        error = message;
+        return false;
+    };
+    auto* content = Content::Get();
+    auto* provider = content ? content->Neighborhood.get() : nullptr;
+    if (!provider || provider->UserPath != userDir || !provider->HasPrivateNeighbourhood() ||
+        provider->PreparingPersonTemplate || provider->GameState.VisitingHouse != 0 ||
+        provider->GetZoning(tutorialHouse) != 0 || tutorialPath.empty() ||
+        tutorialPath != WorldContentFiles::Find(userDir, "Tutorial.FAM"))
+        return reject("Tutorial reset needs the current private neighbourhood");
+
+    if (!Transaction::Recover(userDir, error)) return false;
+    Transaction::Change neighbourhood, house;
+    if (!Transaction::Capture(userDir, tutorialHouse, 1, {}, neighbourhood, error) ||
+        !Transaction::Capture(userDir, tutorialHouse, 2, {}, house, error)) return false;
+    std::vector<uint8_t> source;
+    std::vector<RawIffChunk> property, saved;
+    if (!RawIff::ReadFile(tutorialPath, source) || !RawIff::Parse(source, property))
+        return reject("Cannot read the tutorial template");
+    TS1FamFile family;
+    if (!ParseFamily(tutorialPath, property, family, &error) || family.HouseNumber != tutorialHouse ||
+        family.Members.size() != 2 || family.GUIDs.size() != 2 || LE32(family.FAMIData, 36) != 2 ||
+        family.GUIDs[0] == family.GUIDs[1] || RawIff::Find(property, "Gtab", 1) ||
+        !RawIff::Find(property, "SIMI", 1) || !RawIff::Find(property, "HOUS", 0) ||
+        !RawIff::Find(property, "objt", 0) || !RawIff::Find(property, "ObjM", 1))
+        return reject("Tutorial template is incomplete or already rebound");
+    if (!neighbourhood.Existed || !RawIff::Parse(neighbourhood.Before, saved))
+        return reject("Cannot read the current neighbourhood");
+
+    auto* roster = RawIff::Find(saved, "NBRS", 1);
+    NBRS neighbours;
+    if (!roster || !ParseNBRS(roster->Data, neighbours))
+        return reject("Cannot read the current neighbour records");
+    std::set<uint16_t> familyIds;
+    int32_t latestFamilyNumber = 0;
+    RawIffChunk* occupant = nullptr;
+    for (auto& chunk : saved) {
+        if (chunk.Type != "FAMI") continue;
+        if (chunk.Data.size() < 40 || uint32_t(LE32(chunk.Data, 36)) > (chunk.Data.size() - 40) / 4 ||
+            !familyIds.insert(chunk.ID).second)
+            return reject("Invalid saved family record");
+        latestFamilyNumber = std::max(latestFamilyNumber, LE32(chunk.Data, 16));
+        if (LE32(chunk.Data, 12) != tutorialHouse) continue;
+        if (occupant || !LE32(chunk.Data, 36))
+            return reject("Invalid ownership of the tutorial house");
+        occupant = &chunk;
+    }
+    const auto* liveOccupant = provider->GetFamilyForHouse(tutorialHouse);
+    if ((liveOccupant == nullptr) != (occupant == nullptr) ||
+        (liveOccupant && (liveOccupant->ChunkID != occupant->ID ||
+            provider->FamilyAway(int16_t(occupant->ID)))))
+        return reject("The tutorial house ownership changed or its family is away");
+    if (occupant) {
+        const auto propertyValue = LE32(occupant->Data, 24);
+        const int64_t refund = int64_t(LE32(occupant->Data, 20)) + propertyValue;
+        if (propertyValue < 0 || refund < std::numeric_limits<int32_t>::min() ||
+            refund > std::numeric_limits<int32_t>::max())
+            return reject("Cannot refund the old tutorial house");
+        SetLE32(occupant->Data, 12, 0);
+        SetLE32(occupant->Data, 20, int32_t(refund));
+        SetLE32(occupant->Data, 24, 0);
+    }
+    if (latestFamilyNumber == std::numeric_limits<int32_t>::max())
+        return reject("No tutorial family number is available");
+    unsigned familyId = 1;
+    while (familyId <= 32767 && familyIds.count(uint16_t(familyId))) ++familyId;
+    if (familyId > 32767) return reject("No tutorial family identity is available");
+
+    std::map<int32_t, int16_t> neighbourMap;
+    std::set<uint32_t> usedGuids(family.GUIDs.begin(), family.GUIDs.end());
+    std::set<std::string> usedNames;
+    size_t nextNeighbour = neighbours.Entries.size() + 1;
+    for (const auto& existing : neighbours.Entries) {
+        if (!existing || existing->Unknown1 != 1) continue;
+        if (existing->NeighbourID > 0)
+            nextNeighbour = std::max(nextNeighbour, size_t(existing->NeighbourID) + 1);
+        usedGuids.insert(existing->GUID);
+        usedNames.insert(Lower(existing->Name));
+    }
+    for (const auto& member : family.Members) {
+        if (nextNeighbour > 32767 || !neighbourMap.emplace(member.OldNeighbourID, int16_t(nextNeighbour++)).second)
+            return reject("No tutorial neighbour identity is available");
+    }
+    for (const auto& entry : family.OldNeighbourGUIDs) {
+        const auto existing = neighbours.DefaultNeighbourByGUID.find(entry.second);
+        if (existing != neighbours.DefaultNeighbourByGUID.end())
+            neighbourMap.emplace(entry.first, existing->second);
+    }
+
+    std::vector<Transaction::Change> changes;
+    RawIffChunk guidMap;
+    guidMap.Type = "Gtab";
+    guidMap.ID = 1;
+    guidMap.Data.resize(16 + 8 * family.Members.size(), 0);
+    SetLE32(guidMap.Data, 8, 0x47746162);
+    SetLE32(guidMap.Data, 12, int32_t(family.Members.size()));
+    auto familyRecord = *RawIff::Find(property, "FAMI", uint16_t(family.FamilyID));
+    familyRecord.ID = uint16_t(familyId);
+    SetLE32(familyRecord.Data, 16, latestFamilyNumber + 1);
+    std::vector<RawIffChunk> templatePerson;
+    if (!TS1CharacterFiles::LoadObjectIff(TS1CharacterFiles::TEMPLATE_PERSON_GUID, source) ||
+        !RawIff::Parse(source, templatePerson)) return reject("Cannot read the tutorial person template");
+    for (size_t i = 0; i < family.Members.size(); ++i) {
+        const auto& member = family.Members[i];
+        if (member.Pet() || member.GUID != family.GUIDs[i]) return reject("Invalid tutorial member");
+        TS1CharacterFiles::NewCharacter character;
+        character.GUID = TS1CharacterFiles::NewGUID(nullptr, usedGuids);
+        if (!character.GUID) return reject("No tutorial character GUID is available");
+        usedGuids.insert(character.GUID);
+        character.FirstName = member.FirstName;
+        character.Bio = member.Bio;
+        character.BodyStrings = member.BodyStrings;
+        if (!member.CTSS.Type.empty()) {
+            auto attributes = member.CTSS;
+            attributes.ID = 2000;
+            attributes.Label.clear();
+            character.Extra.push_back(std::move(attributes));
+        }
+        if (!member.Thumbnail.Type.empty()) {
+            auto thumbnail = member.Thumbnail;
+            thumbnail.ID = 2004;
+            thumbnail.Label = "thumbnail";
+            character.Extra.push_back(std::move(thumbnail));
+        }
+        int fileNumber = -1;
+        const auto userName = TS1CharacterFiles::NextUserName(userDir + "/Characters", usedNames, -1, &fileNumber);
+        if (fileNumber < 0 || userName.empty()) return reject("No tutorial character filename is available");
+        usedNames.insert(userName);
+        Transaction::Change characterFile;
+        if (!Transaction::CaptureTutorialCharacter(userDir, unsigned(5 + i), unsigned(fileNumber), characterFile, error))
+            return false;
+        characterFile.After = RawIff::Build(TS1CharacterFiles::Clone(templatePerson, character, userName));
+        changes.push_back(std::move(characterFile));
+
+        auto neighbour = std::make_unique<Neighbour>();
+        neighbour->Name = userName;
+        neighbour->GUID = character.GUID;
+        neighbour->NeighbourID = neighbourMap.at(member.OldNeighbourID);
+        neighbour->PersonMode = member.PersonMode;
+        neighbour->PersonData = member.PersonData;
+        neighbour->PersonData.resize(std::max<size_t>(88, neighbour->PersonData.size()), 0);
+        neighbour->PersonData[TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER] = int16_t(familyId);
+        for (const auto& relation : member.Relationships) {
+            const auto target = neighbourMap.find(relation.first);
+            if (target != neighbourMap.end()) neighbour->Relationships.emplace(target->second, relation.second);
+        }
+        neighbours.NeighbourByID[neighbour->NeighbourID] = neighbour.get();
+        neighbours.Entries.push_back(std::move(neighbour));
+        SetLE32(familyRecord.Data, 40 + i * 4, int32_t(character.GUID));
+        SetLE32(guidMap.Data, 16 + i * 8, int32_t(member.GUID));
+        SetLE32(guidMap.Data, 20 + i * 8, int32_t(character.GUID));
+    }
+    st::Writer rosterOutput(st::Endian::Little);
+    neighbours.Write(nullptr, rosterOutput);
+    roster->Data = rosterOutput.ToArray();
+    saved.push_back(std::move(familyRecord));
+    for (auto chunk : family.FamilyChunks) {
+        chunk.ID = uint16_t(familyId);
+        saved.push_back(std::move(chunk));
+    }
+    property.push_back(std::move(guidMap));
+    house.After = RawIff::Build(property);
+    neighbourhood.After = RawIff::Build(saved);
+    changes.push_back(std::move(house));
+    changes.push_back(std::move(neighbourhood));
+    return Transaction::Commit(userDir, tutorialHouse, changes, error);
 }
 
 std::vector<TS1FamilyImport::Result> TS1FamilyImport::ApplyPendingPatches(const std::string& userDir, const std::string& installRoot) {

@@ -114,8 +114,11 @@ public:
     bool SetFloor(int16_t tileX, int16_t tileY, int8_t level, const FSO::LotView::Model::FloorTile& floor, bool force);
     uint16_t GetOffset(int32_t tileX, int32_t tileY) { return (uint16_t)((tileY * Width) + tileX); }
     void RegenWallsAt();
+    uint64_t CommittedRevision() const { return _CommittedRevision; }
+    void MarkCommittedWallChange();
 
 private:
+    uint64_t _CommittedRevision = 0;
     FSO::LotView::Model::Blueprint* WorldUI;
     bool RealMode;
     bool WallsDirty;

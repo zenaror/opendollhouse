@@ -544,6 +544,14 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
 
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     if (s.Dialogs.empty() || IsLotSelection(s.Dialogs.front().Type)) return false;
+    if (_DesktopWidth && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
+        // A tutorial hint only captures its response button. The lot owns
+        // Escape even if the pointer happens to be over that button.
+        if (in.TextCancel && (in.Down & BTN_B) && !in.MouseRightDown) return false;
+        if (_DesktopPressed < 0 && std::none_of(_Btns.begin(), _Btns.end(), [&](const TextButton& button) {
+                return button.R.Contains(in.TouchX, in.TouchY);
+            })) return false;
+    }
     if (_DesktopWidth && s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block && !_DesktopHelpOpen && _DesktopHelpButton.Width) {
         const Rect button(_DesktopWidth - _DesktopHelpButton.Width, 0, _DesktopHelpButton.Width, _DesktopHelpButton.Height);
         if (in.PointerCancelled) _DesktopPressed = -1;
@@ -757,7 +765,7 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
         _DesktopFirstLine=0;_DesktopInput.clear();_DesktopPressed=-1;_DesktopMessageIdentity=identity;
         _DesktopHelpOpen=false;_DesktopHelpButton=Canvas();
         if (dialog.Type == 4) {
-            _DesktopHelpOpen = dialog.Block;
+            _DesktopHelpOpen = dialog.Block || dialog.Tutorial;
             // The original question button is the initiating help object's own
             // BMP500, not the unrelated small HelpButton strip in UIGraphics.
             if (auto vm=s.VM()) if (auto caller=vm->GetObjectById(dialog.CallerID))

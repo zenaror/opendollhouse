@@ -233,15 +233,14 @@ static void importContract(int16_t seed) {
                   "import retains existing posture/priority policies");
             const int limit = version == 0x4 ? 80 : 88;
             for (int i = 0; i < limit; ++i) {
-                // IsHousemate is computed from permissions; RenderDisplayFlags
-                // has its existing presentation setter policy. Neither is changed here.
-                if (i == 0 || i == 21 || i == 33 || i == 59 || i == 74) continue;
+                // IsHousemate is computed from permissions. TS1 person mode 9
+                // imports the stored model flags at field 74 from NBRS.
+                if (i == 0 || i == 21 || i == 33 || i == 59) continue;
                 check(f.actor->GetPersonData(VMPersonDataVariable(i)) == raw[size_t(i)],
                       "import retains durable person field " + std::to_string(i));
             }
-            for (int i : {21, 74})
-                check(f.actor->GetPersonData(VMPersonDataVariable(i)) == oldPerson[size_t(i)],
-                      "import retains computed/presentation field policy " + std::to_string(i));
+            check(f.actor->GetPersonData(VMPersonDataVariable::IsHousemate) == oldPerson[21],
+                  "import retains computed housemate permission");
             for (int i = limit; i <= 100; ++i)
                 check(f.actor->GetPersonData(VMPersonDataVariable(i)) == oldPerson[size_t(i)],
                       "import preserves words absent from NBRS " + std::to_string(i));

@@ -57,17 +57,23 @@ struct TS1FacingGuard {
     VMEntity* Actor;
     VMAvatar* Avatar;
     float Radians;
+    FSO::LotView::Model::Direction Heading;
     TS1FacingGuard(VMEntity* actor, bool enabled)
         : Actor(enabled ? actor : nullptr), Avatar(dynamic_cast<VMAvatar*>(Actor)),
-          Radians(Actor ? Actor->RadianDirection() : 0.f) {
+          Radians(Avatar ? Avatar->RadianDirection() : 0.f),
+          Heading(Actor ? Actor->Direction() : FSO::LotView::Model::Direction::NORTH) {
         if (Avatar) {
             const auto requested = Avatar->GetPersonData(VMPersonDataVariable::RouteFootprintMask);
             Avatar->SetPersonData(VMPersonDataVariable::FootprintExtension, requested);
         }
     }
     ~TS1FacingGuard() {
-        if (Avatar) Avatar->SetPersonData(VMPersonDataVariable::FootprintExtension, 0);
-        if (Actor) Actor->RadianDirection(Radians);
+        if (Avatar) {
+            Avatar->SetPersonData(VMPersonDataVariable::FootprintExtension, 0);
+            Avatar->RadianDirection(Radians);
+        } else if (Actor) {
+            Actor->Direction(Heading);
+        }
     }
 };
 }
