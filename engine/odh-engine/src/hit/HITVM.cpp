@@ -298,15 +298,37 @@ std::shared_ptr<HITSound> HITVM::PlaySoundEvent(std::string evt)
             return nullptr;
         }
 
+        if (evtent.EventType == HITEvents::kSoundobCancelNote) {
+            // The classic Next Song event cancels the current notes of these
+            // station tracks. Their own playback loops select the next song.
+            constexpr uint32_t radioTracks[] = {260, 269, 270, 280, 6681, 6682, 6683, 6684, 6685, 100100};
+            for (auto id : radioTracks) {
+                auto active = ObjectStations.find(id);
+                if (active == ObjectStations.end()) continue;
+                auto station = active->second.lock();
+                if (station && !station->Dead && (!station->EverHadOwners || station->HasOwners()))
+                    station->CancelCurrentNote();
+            }
+            return nullptr;
+        }
+
         if (evtent.EventType == HITEvents::kTurnOnTV)
         {
+            // Cheap, midrange and expensive stereos can name the same
+            // station differently. The classic mixer shares it by track ID.
+            auto& active = ObjectStations[evtent.TrackID];
+            if (auto station = active.lock(); station && !station->Dead) {
+                if (!station->EverHadOwners || station->HasOwners()) return station;
+                station->Kill();
+            }
+
             auto thread = std::make_shared<HITTVOn>(evtent.TrackID, this);
             thread->Name = evt;
             // C#: VolGroup = FX. TS1(sims): radio stations follow the music slider, TV the sound one
             auto st = content->StationPaths().find(evtent.TrackID);
             thread->VolGroup = (st != content->StationPaths().end() && !st->second.TV) ? HITVolumeGroup::MUSIC : HITVolumeGroup::FX;
             Threads.push_back(thread);
-            ActiveEvents[evt] = thread;
+            active = thread;
             return thread;
         }
         else if (evtent.EventType == HITEvents::kSetMusicMode)
@@ -384,7 +406,7 @@ std::shared_ptr<HITSound> HITVM::PlaySoundEvent(std::string evt)
         else if (evtent.EventType != HITEvents::kSoundobPlay && evtent.EventType != HITEvents::kSequenceTrackHitList
             && evtent.EventType != HITEvents::kPlayPiano)
         {
-            // TS1(sims): kKillInstance (tv_turn_off, stereo_turnoff), kSndobCancelNote (radio_next_song),
+            // TS1(sims): kKillInstance (tv_turn_off, stereo_turnoff),
             // kSndobStop/Kill act on the calling object's sounds: VMPlaySound handles them with GetEvent().
             return nullptr;
         }

@@ -111,6 +111,7 @@ public:
     VMRoutingFrame() {}
     bool IsRoutingFrame() const override { return true; }
     bool IsOutermostRoute() const { return ParentRoute == nullptr; }
+    const VMEntity* PendingTS1Chair() const;
 
     // ADDED(primitives): keeps alive a SLOTItem a primitive built on the fly (C# `new SLOTItem{...}` passed to InitRoutes
     // stayed alive through GC because `Slot` referenced it). Set it before InitRoutes(OwnedSlot.get(), ...).

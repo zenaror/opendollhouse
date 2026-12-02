@@ -1,8 +1,8 @@
 # Experimental New Nintendo 3DS adapter
 
 This target uses the same C++ engine with the dual-screen libctru adapter.
-Building requires New Nintendo 3DS support, devkitARM, libctru and the devkitPro
-3DS tools. The script looks for the SDK in `~/Tools/devkitpro`; set `DEVKITPRO`
+Building requires New Nintendo 3DS support, devkitARM, libctru, the devkitPro
+3DS tools and the 3DS libiconv portlib. The script looks for the SDK in `~/Tools/devkitpro`. Set `DEVKITPRO`
 and `DEVKITARM` if needed.
 
 ```sh

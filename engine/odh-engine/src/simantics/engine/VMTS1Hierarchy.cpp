@@ -103,7 +103,7 @@ void VMContext::TS1EnsureHierarchy(VMEntity* e) {
         if(found!=e->Slots->Slots.end()) physical=found->second.size();
     }
     if(dynamic_cast<VMAvatar*>(e)) physical+=5; //459797, after resource slots.
-    physical=std::max(physical,size_t(std::max(0,e->TotalSlots())));
+    physical=std::max(physical,size_t(std::max<int32_t>(0,e->TotalSlots())));
     Need(physical<32767,"Original hierarchy constructor exceeds the classic slot domain");
     VMTS1HierarchyNode node;node.Slots.assign(physical+1,0);node.NeedsPlacement=true;
     node.Metadata=TS1BuildEntitySlotMetadata(*e,physical+1);

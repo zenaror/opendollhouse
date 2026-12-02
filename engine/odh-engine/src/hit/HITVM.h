@@ -72,6 +72,7 @@ private:
     std::unique_ptr<TS1AmbiencePlayer> Ambience;
 
     std::map<std::string, std::shared_ptr<HITSound>> ActiveEvents; //events that are active are reused for all objects calling that event.
+    std::unordered_map<uint32_t, std::weak_ptr<HITTVOn>> ObjectStations;
     std::vector<std::shared_ptr<HITSound>> Threads;
     std::vector<int32_t> Globals; //SimSpeed 0x64 to CampfireSize 0x87.
 

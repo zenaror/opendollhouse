@@ -60,9 +60,9 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
     if (int64_t(*extremes.second)-*extremes.first > 255) return; // Four source bytes share a baseline.
 
     const st::Rectangle view = sourceClip ? *sourceClip : st::Rectangle(0, 0, fb.Width, fb.Height);
-    const int x0 = std::max({0, fb.ClipX0, view.Left()});
+    const int x0 = std::max<int32_t>({0, fb.ClipX0, view.Left()});
     const int x1 = std::min({fb.Width, fb.ClipX1, view.Right()});
-    const int y0 = std::max({0, fb.ClipY0, view.Top()});
+    const int y0 = std::max<int32_t>({0, fb.ClipY0, view.Top()});
     const int y1 = std::min({fb.Height, fb.ClipY1, view.Bottom()});
     if (x0 >= x1 || y0 >= y1) return;
 
@@ -108,8 +108,8 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
             const int64_t firstY = sideY + k*topStep;
             if (firstY+height <= y0 || firstY >= int64_t(y1)+bladeReach) continue;
             const int top = int(firstY);
-            const int start = std::max(top, view.Top());
-            const int end = std::min(top+height, view.Bottom());
+            const int start = std::max<int32_t>(top, view.Top());
+            const int end = std::min<int32_t>(top+height, view.Bottom());
             const int progress = k + (side == 2 ? 1 : 0);
             const auto shade = Interpolate(int(v.v),int(corners[1].v),int(corners[3].v),progress,strips,height);
             const auto grass = Interpolate(int(v.u),int(corners[1].u),int(corners[3].u),progress,strips,height);

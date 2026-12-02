@@ -28,6 +28,7 @@ struct VmDialogAppearance {
     // Native response-button presentation only; never part of a VM ticket/save.
     std::optional<std::array<int,2>> response_pointer;
     std::optional<std::size_t> pressed_response;
+    const TextOverlayBackend* body_text=nullptr; // Optional matched measurement and paint for the message body.
 };
 
 struct VmMessageDialogLayout {

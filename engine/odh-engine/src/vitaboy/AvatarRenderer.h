@@ -142,6 +142,11 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
                             const AvatarDrawOptions& options = AvatarDrawOptions());
 
 /// Convenience overload: world tile x/y (avatar centre, e.g. LotTilePos.x/16) and floor level (1 = ground).
+using AvatarDepthWriter = void (*)(void*, int32_t, int32_t, float);
+AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
+                            const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options,
+                            AvatarDepthWriter writer, void* context);
+
 inline AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
                                    float worldX, float worldY, int32_t level, float radianDirection,
                                    const AvatarDrawOptions& options = AvatarDrawOptions()) {

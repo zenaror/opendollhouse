@@ -257,6 +257,11 @@ bool HITTVOn::PlayNext()
     }
 }
 
+void HITTVOn::CancelCurrentNote()
+{
+    if (Instance != 0 && VM && VM->Mixer && VM->Mixer->IsPlaying(Instance)) KillLast();
+}
+
 void HITTVOn::Pause()
 {
     Paused = true;

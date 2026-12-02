@@ -251,8 +251,28 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     entryMark("flow-and-setup");
     lot.Input(flowConsumed ? passive : in, dtMs, _Time);
     entryMark("input");
+    const bool pausing = Speed != 0 && lot.Speed == 0;
     Speed = lot.Speed;
     if (auto machine = s.VM(); machine && machine->TS1) {
+        // The DVD's Live panel samples the lot models (4b1de9) before
+        // changing the manual pause flag. Preserve that pose and its
+        // callbacks without an extra person tick or clock advance.
+        if (pausing && !machine->TS1RestrictedDispatch() &&
+            lot.CurrentMode == LotScreen::Mode::Live && s.World()) {
+            const auto floor = s.World()->State.Level();
+            const auto* architecture = s.Context()->Architecture();
+            for (auto* person : s.Context()->SetToNextCache->TS1Persons) {
+                auto* avatar = dynamic_cast<VMAvatar*>(person);
+                if (!avatar || avatar->Dead || avatar->GhostImage) continue;
+                const auto pos = avatar->Position();
+                const bool onVisibleFloor = pos.Level > 0 && pos.Level <= floor &&
+                    pos.TileX() > 0 && pos.TileX() < architecture->Width - 1 &&
+                    pos.TileY() > 0 && pos.TileY() < architecture->Height - 1;
+                const bool onStairsAbove = pos.Level == floor + 1 &&
+                    avatar->GetPersonData(Model::VMPersonDataVariable::WalkingUpStairs) != 0;
+                if (onVisibleFloor || onStairsAbove) avatar->SampleTS1AnimationPose();
+            }
+        }
         // Original HUD observation: Live0, Build1, Buy2, Options3. The
         // frontend enum uses Buy1/Build2, so its ordinal is not the VM mode.
         int16_t originalMode = 0;
@@ -371,7 +391,8 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         const bool reproject = lot.CutReproject && !flowConsumed && !Cheats.Open &&
             !in.MouseRightHeld && !in.MouseRightDown;
         if (reproject || !in.Touching || in.TouchUp)
-            s.UpdateMouseCut(lot.CutFollow && !flowConsumed, in.TouchX, in.TouchY, reproject);
+            s.UpdateMouseCut(lot.CutFollow && !flowConsumed, in.TouchX, in.TouchY, reproject,
+                             lot.CutBorderBlocked && !flowConsumed);
     } else if (lot.CutFollow) {
         s.UpdateMouseCut(true, lot.CutX, lot.CutY);
     }

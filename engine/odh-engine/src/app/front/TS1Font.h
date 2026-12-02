@@ -27,6 +27,7 @@ public:
 #ifndef __3DS__
     // Dedicated variablesans_48 caption face; other font profiles are unchanged.
     bool LoadCaption(const std::vector<uint8_t>& data);
+    bool LoadTutorialBody(const std::vector<uint8_t>& data);
     // Original HUD counter: independent 10 pt face and authored FFN advance.
     bool LoadPanelCounter(const std::vector<uint8_t>& data);
     bool CanDraw(const std::string& text) const;
@@ -62,6 +63,8 @@ void DrawPanelLabel(Canvas&, TS1Size, const Rect&, const std::string&, uint32_t 
 #ifndef __3DS__
 Rect FamilyFriendsCounterBounds(int canvasHeight);
 void DrawFamilyFriendsCounter(Canvas&, const std::string&);
+const TS1Font* TutorialBodyFont();
+std::vector<std::string> Wrap(const TS1Font&, const std::string&, int maxWidth);
 #endif
 std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth);
 std::string Fit(TS1Size s, const std::string& text, int maxWidth);

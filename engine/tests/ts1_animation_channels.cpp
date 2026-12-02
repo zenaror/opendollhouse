@@ -214,6 +214,25 @@ void PoseOrder() {
     check(bone->Translation.X==3,"fractional rendering retains background/foreground/carry order");
 
     f.Actor->CarryAnimationState.reset();
+    f.Foreground.Motions[0].HasRotation = true;
+    f.Foreground.RotationCount = 1;
+    f.Foreground.Rotations = {VB::Quaternion(0, 0, 1, 0)};
+    f.ForegroundState->Weight = .25f;
+    f.ForegroundState->TS1RootTranslationMode = -1;
+    for (const bool original : {true, false}) {
+        f.Actor->TS1AnimationController.OriginalLifecycle = original;
+        bone->Rotation = VB::Quaternion();
+        f.Actor->AdvanceAnimations(false);
+        check(bone->Translation.X == 1 && bone->Rotation.Z == 1,
+              "the VM passes the root modes for a source-clock animation");
+        bone->Rotation = VB::Quaternion();
+        f.Actor->FractionalAnim(.5f);
+        check(bone->Translation.X == 1 && bone->Rotation.Z == 1,
+              "the between-tick draw passes the same modes for a source-clock animation");
+    }
+    f.Actor->TS1AnimationController.OriginalLifecycle = true;
+    f.ForegroundState->Weight = 1.f;
+    f.ForegroundState->TS1RootTranslationMode = 1;
     f.Foreground.Motions[0].FrameCount=2;
     f.Foreground.TranslationCount=2;
     f.Foreground.Translations={VB::Vector3(2,0,0),VB::Vector3(7,0,0)};
@@ -250,9 +269,19 @@ void PoseOrder() {
     f.Background.Translations={VB::Vector3(0,0,0),VB::Vector3(10,0,0)};
     f.BackgroundState->Loop=true;
     f.BackgroundState->EndReached=true;
+    f.BackgroundState->AdvanceTS1Clock(f.BackgroundState->TS1Timestamp+50);
     f.BackgroundState->TS1Phase=.25f;
+    f.BackgroundState->SyncTS1Frame();
     f.Actor->FractionalAnim(.5f);
     check(std::abs(bone->Translation.X-5.5f)<.001f,"a wrapped background loop still interpolates");
+    f.BackgroundState->AdvanceTS1Clock(f.BackgroundState->TS1Timestamp);
+    f.Actor->FractionalAnim(.75f);
+    check(bone->Translation.X == 5 && f.BackgroundState->TS1Phase == .25f,
+          "a repeated sample interpolates its keys without predicting a later pose");
+    f.BackgroundState->TS1InterpolatePose = false;
+    f.Actor->FractionalAnim(.75f);
+    check(bone->Translation.X == 0 && f.BackgroundState->TS1Phase == .25f,
+          "drawing between samples retains the discrete key and the simulation phase");
 
     // Same opcode path as the seated Novato clips after a classic house load.
     f.Seed();

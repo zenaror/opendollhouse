@@ -70,9 +70,9 @@ public:
     /// <param name="weight">The amount to apply this animation to the skeleton.</param>
     /// <returns>Status of animation.</returns>
     static AnimationStatus RenderFrame(Avatar* avatar, Animation* animation, int32_t frame, float fraction, float weight);
-    /// Original TS1 preview sampling: loop endpoints and its 1% quaternion
-    /// interpolation cutoff. Ordinary world sampling remains unchanged.
-    static AnimationStatus RenderFrameTS1(Avatar* avatar, Animation* animation, int32_t frame, float fraction, float weight, bool loop);
+    /// TS1 pose sampling, including independent modes for bones that cannot blend.
+    static AnimationStatus RenderFrameTS1(Avatar* avatar, Animation* animation, int32_t frame,
+        float fraction, float weight, bool loop, int32_t translationMode = 1, int32_t rotationMode = 1);
     // Missing native bones skip only the visual overlay, never fabricate a pose.
     static std::optional<Quaternion> CalculateHeadSeek(Avatar* avatar, const Vector3& target, float radians);
     static bool ApplyHeadSeek(SimAvatar* avatar, const Quaternion& rotation, float weight);

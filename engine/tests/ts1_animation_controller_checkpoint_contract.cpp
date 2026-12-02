@@ -83,6 +83,29 @@ void ResidentialForwardPhase() {
           clip.TS1EventCursor == 3 && clip.TS1Timestamp == 12345,
           "restoring progress changed event cursors or restarted the clock");
 }
+void RootCompositionPersistence() {
+    Fixture f;
+    FSO::Vitaboy::Animation animation;
+    animation.Name = "motion";
+    animation.Duration = 1000.f;
+    auto clip = ClassicAnimation(&animation, "motion;6;1000;300;1000;0;-1;0", 0, 50);
+    Check(clip->TS1CompositionPriority == 6 && clip->TS1RootTranslationMode == -1 &&
+          clip->TS1RootRotationMode == 0 && !clip->Loop,
+          "classic load must preserve signed composition modes separately from priority and loop");
+    const auto current = VMTS1InteractionCheckpoint::CurrentVersion;
+    const auto bytes = f.Timing(*clip, current);
+    Model::VMAnimationState restored(&animation, false);
+    f.ReadTiming(bytes, restored, current);
+    Check(restored.TS1RootTranslationMode == -1 && restored.TS1RootRotationMode == 0 &&
+          restored.TS1CompositionPriority == 6,
+          "native roundtrip lost per-instance modes");
+    Reject([&] { f.Timing(*clip, 30); }, "old writer silently lost nondefault modes");
+    clip->TS1RootTranslationMode = clip->TS1RootRotationMode = 1;
+    f.ReadTiming(f.Timing(*clip, 30), restored, 30);
+    Check(!restored.HasTS1RootCompositionModes() && restored.TS1CompositionPriority == 6,
+          "old native save must retain its priority without inferring new fields");
+}
+
 void ClassicPoseEventPersistence() {
     Fixture f;
     AvatarRecord classic;
@@ -319,4 +342,4 @@ void Compatibility(){
 
 }
 }
-int main(){try{VM::UseWorld(false);Persistence();ResidentialForwardPhase();ClassicPoseEventPersistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);Persistence();ResidentialForwardPhase();RootCompositionPersistence();ClassicPoseEventPersistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

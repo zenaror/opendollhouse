@@ -210,18 +210,26 @@ VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS
             //TODO: this is a pre-unleashed system I believe. likely need to add this if we want to support older TS1 versions (need testers)
             return VMPrimitiveExitCode::GOTO_TRUE;
         case VMGenericTS1CallMode::GetDowntownTimeFromSOInventory: { //23
-            // TS1(sims): FreeSO left this empty. GoDowntownPhonePlugin / VacationPhonePlugin 'Interaction - Go
-            // Downtown' call it after the trip and advance the clock until it matches (hours in T0, minutes in T1),
-            // from the sim data the trip saved (Generic Sims Call 17).
-            auto eperson = dynamic_cast<VMAvatar*>(context->StackObject);
-            if (eperson == nullptr) eperson = dynamic_cast<VMAvatar*>(context->Caller);
-            if (eperson == nullptr) return VMPrimitiveExitCode::GOTO_TRUE;
-            auto nid = eperson->GetPersonData(VMPersonDataVariable::NeighborId);
-            bool fh = false, fm = false;
-            auto h = VMTS1Travel::GetSimData(nid, VMTS1Travel::SLOT_HOURS, &fh), m = VMTS1Travel::GetSimData(nid, VMTS1Travel::SLOT_MINUTES, &fm);
-            context->Thread->TempRegisters[0] = fh ? h : (int16_t)vm->Context->Clock->Hours;
-            context->Thread->TempRegisters[1] = fm ? m : (int16_t)vm->Context->Clock->Minutes;
-            return VMPrimitiveExitCode::GOTO_TRUE; //UNUSED?
+            // DVD 450b6b reads the caller's hour, consumes it, then checks
+            // the minute. An absent entry leaves the corresponding temp
+            // unchanged. Call 21 deliberately leaves both clock records.
+            auto* person = AvatarCast(context->Caller, context);
+            auto* inventory = person && prov
+                ? prov->GetInventoryByNID(person->GetPersonData(VMPersonDataVariable::NeighborId)) : nullptr;
+            if (!inventory) return VMPrimitiveExitCode::GOTO_TRUE;
+            const auto take = [&](uint32_t slot, int16_t& value) {
+                const auto found = std::find_if(inventory->begin(), inventory->end(), [slot](const auto& item) {
+                    return item.Type == int32_t(VMTS1Travel::SIMDATA_TYPE) && item.GUID == slot;
+                });
+                if (found == inventory->end()) return false;
+                value = int16_t(found->Count);
+                inventory->erase(found);
+                return true;
+            };
+            auto& temps = context->Thread->TempRegisters;
+            if (take(VMTS1Travel::SLOT_HOURS, temps[0]))
+                take(VMTS1Travel::SLOT_MINUTES, temps[1]);
+            return VMPrimitiveExitCode::GOTO_TRUE;
         }
         case VMGenericTS1CallMode::HotDateChangeSuitsPermanentlyCall: { //24
             //temp 0: outfit type

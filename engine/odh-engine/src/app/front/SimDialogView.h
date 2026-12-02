@@ -43,6 +43,7 @@ private:
     std::string _DesktopMessageIdentity;
     std::vector<uint8_t> _IndexedBytes;
     Canvas _IndexedIcon;
+    Canvas _RelationshipIcon;
     Canvas _DesktopHelpButton;
     Canvas _SituationHelpButton;
     const FSO::SimAntics::VMEntity* _SituationHelpTarget = nullptr;

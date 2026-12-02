@@ -34,6 +34,21 @@ int main() {
   check(looping.AdvanceTS1Clock(1050)&&near(looping.TS1Phase,.05f),"loop wraps only beyond the endpoint");
   VMAnimationState backwards(&asset,true);backwards.StartTS1Clock(0,1);backwards.AdvanceTS1Clock(42);
   check(near(backwards.TS1Phase,.958f),"reverse animation starts at one and uses forty-two-millisecond clock");
+  FSO::Vitaboy::Animation poseAsset;
+  poseAsset.Duration = 4000;
+  poseAsset.Motions.resize(1);
+  poseAsset.Motions[0].FrameCount = 160;
+  VMAnimationState sampled(&poseAsset, false);
+  sampled.StartTS1Clock(0, 1.f);
+  sampled.AdvanceTS1Clock(42);
+  check(sampled.TS1InterpolatePose && sampled.TS1SampleHasElapsed && near(sampled.TS1Phase, .0105f),
+        "a sample below two key periods interpolates without changing time");
+  sampled.AdvanceTS1Clock(92);
+  check(!sampled.TS1InterpolatePose && sampled.TS1SampleHasElapsed && near(sampled.TS1Phase, .023f),
+        "exactly two key periods uses the discrete key without changing time");
+  sampled.AdvanceTS1Clock(92);
+  check(sampled.TS1InterpolatePose && !sampled.TS1SampleHasElapsed && near(sampled.TS1Phase, .023f),
+        "the same-clock sample can interpolate without advancing the clip");
   VMAnimationState retained(&asset,false);retained.StartTS1Clock(5000,1);retained.AdvanceTS1Clock(4242);
   check(near(retained.TS1Phase,-.758f),"absolute model-clock change retains its signed delta without invented rebasing");
 
@@ -85,6 +100,22 @@ int main() {
   check(boundedReversal->EventQueue==std::vector<int16_t>({0,1,2}),"clock reversal skips out-of-duration ending properties");
   auto legacy=std::make_shared<VMAnimationState>(&asset,false);legacy->Speed=1.2f;actor.Animations={legacy};actor.AdvanceAnimations(false);
   check(!legacy->TS1Clock&&near(legacy->CurrentFrame,1.2f),"legacy clip keeps its original frame policy after a new clock flag");
+
+  FSO::Vitaboy::Skeleton skeleton;
+  actor.Avatar=std::make_unique<FSO::Vitaboy::SimAvatar>(&skeleton);
+  actor.TS1RawAnimationClock=false;
+  context.Clock->Ticks=200;
+  auto paused=std::make_shared<VMAnimationState>(&asset,false);
+  actor.StartTS1Animation(paused);
+  actor.Animations={paused,legacy};
+  context.Clock->Ticks=202;
+  actor.SampleTS1AnimationPose();
+  check(context.Clock->Ticks==202&&near(paused->TS1Phase,.1f)&&near(legacy->CurrentFrame,1.2f),
+        "pause pose samples the current counter without running a legacy frame");
+  actor.SampleTS1AnimationPose();
+  check(paused->EventQueue==std::vector<int16_t>({0,1}),
+        "sampling the same pause pose does not repeat animation callbacks");
+  actor.Avatar.reset();
   std::printf("PASS %d TS1 animation clock contracts\n",count);return 0;
  } catch(const std::exception& error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
 }

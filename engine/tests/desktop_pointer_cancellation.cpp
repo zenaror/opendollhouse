@@ -3,14 +3,102 @@
 #include "app/App.h"
 #include "app/build/UIBuildMode.h"
 #include "app/build/UIFloorPainter.h"
+#include "app/buy/UICatalog.h"
+#include "content/ContentManager.h"
+#include "files/formats/iff/IffRawFile.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
+#include "simantics/utils/VMTS1LotSaver.h"
+#include <algorithm>
+#include <cstring>
 #include <cstdlib>
 #include "app/buy/UIObjectHolder.h"
 #include <cstdio>
 #include <stdexcept>
 
 static void Require(bool value,const char* message){if(!value)throw std::runtime_error(message);}
+
+static void RoofBuildHistory(simapp::App& app) {
+    auto& session = *app.Session();
+    auto& build = *app.Lot()->Build;
+    auto* arch = session.Context()->Architecture();
+    auto* roofs = FSO::Content::Content::Get()->WorldRoofs.get();
+    const auto originalPitch = arch->RoofPitch;
+    const auto originalStyle = arch->RoofStyle;
+    const bool originalUserSet = arch->RoofUserSet;
+    Require(roofs && roofs->Count() > 1 && originalStyle < uint32_t(roofs->Count()),
+            "fixture requires two or more roof styles");
+
+    using namespace FSO::SimAntics::Model;
+    const auto pattern = build.Current[1]->ResID;
+    int floorX = 0, floorY = 0;
+    for (int y = 2; y + 2 < arch->Height && floorY == 0; ++y) {
+        for (int x = 2; x + 2 < arch->Width; ++x) {
+            if (arch->GetFloor(x, y, 1).Pattern != 0) continue;
+            VMArchitectureCommand floor;
+            floor.Type = VMArchitectureCommandType::FLOOR_RECT;
+            floor.x = x;
+            floor.y = y;
+            floor.level = 1;
+            floor.pattern = pattern;
+            std::vector<VMArchitectureCommand> commands{floor};
+            int cost = 0;
+            if (!session.RunArchitecture(commands, cost) || arch->GetFloor(x, y, 1).Pattern != pattern) continue;
+            floorX = x;
+            floorY = y;
+            break;
+        }
+    }
+    Require(floorY != 0 && session.CanChangeBuildHistory(false), "fixture floor must enter history");
+    const int budget = session.Budget();
+    const int spent = session.ArchitectureSpent;
+
+    build.SetTool(simapp::UIBuildMode::Tool::Roof);
+    const auto pitchButton = originalPitch == 1.0f ? "sub0" : "sub2";
+    const float newPitch = originalPitch == 1.0f ? 0.4f : 1.0f;
+    const uint32_t newStyle = (originalStyle + 1u) % uint32_t(roofs->Count());
+    const std::string styleButton = "roofstyle" + std::to_string(newStyle);
+    const auto matches = [&](float pitch, uint32_t style) {
+        return arch->RoofPitch == pitch && arch->RoofStyle == style;
+    };
+    Require(build.Tap(pitchButton) && matches(newPitch, originalStyle), "pitch must preserve style");
+    Require(build.Tap(styleButton) && matches(newPitch, newStyle), "style must preserve pitch");
+    Require(build.Tap(styleButton), "click the selected style again");
+    Require(build.Tap("build_undo") && matches(newPitch, originalStyle), "Undo restores only the style");
+    Require(build.Tap(pitchButton) && session.CanChangeBuildHistory(true),
+            "clicking the selected pitch must preserve Redo");
+    Require(build.Tap("build_undo") && matches(originalPitch, originalStyle) &&
+            arch->RoofUserSet == originalUserSet && arch->GetFloor(floorX, floorY, 1).Pattern == pattern &&
+            session.Budget() == budget && session.ArchitectureSpent == spent,
+            "Undo restores original roof and leaves prior floor and purse intact");
+    Require(build.Tap("build_undo") && arch->GetFloor(floorX, floorY, 1).Pattern == 0,
+            "floor must remain the next undo after both roof entries");
+    Require(build.Tap("build_redo") && arch->GetFloor(floorX, floorY, 1).Pattern == pattern &&
+            build.Tap("build_redo") && matches(newPitch, originalStyle) &&
+            build.Tap("build_redo") && matches(newPitch, newStyle) && arch->RoofUserSet &&
+            session.Budget() == budget && session.ArchitectureSpent == spent &&
+            !session.CanChangeBuildHistory(true), "Redo restores floor, pitch and style in order");
+
+    // Exercise the real house writer in memory, without publishing to the fixture profile.
+    VMTS1LotSaver saver(session.VM());
+    std::vector<uint8_t> bytes;
+    FSO::Files::Formats::IFF::IffRawFile house;
+    Require(saver.BuildHouse(session.LoadedHousePath, bytes) && house.Parse(bytes),
+            "cannot serialize the redone house");
+    const auto* chunk = house.Find("HOUS", 0);
+    Require(chunk && chunk->Data.size() >= 39, "fixture has no roof save metadata");
+    const auto& roof = chunk->Data;
+    const uint32_t bits = uint32_t(roof[34]) | (uint32_t(roof[35]) << 8) |
+                          (uint32_t(roof[36]) << 16) | (uint32_t(roof[37]) << 24);
+    float savedPitch;
+    std::memcpy(&savedPitch, &bits, sizeof savedPitch);
+    const auto nameEnd = std::find(roof.begin() + 38, roof.end(), uint8_t(0));
+    Require(nameEnd != roof.end() && savedPitch == newPitch &&
+            uint32_t(roofs->NameToID(std::string(roof.begin() + 38, nameEnd) + ".bmp")) == newStyle,
+            "writer must persist the redone roof pitch and style");
+    std::puts("PASS floor, roof pitch and style Undo/Redo, unchanged selections and HOUS save metadata");
+}
+
 // Optional protected-data fixture: DATA_ROOT SAVE_ROOT CACHE_ROOT HOUSE.
 // No Save call. This supplements the no-data routing cases in ordinary CTest.
 static void ArmedBuildReturn(char** argv){
@@ -113,6 +201,7 @@ static void ArmedBuildReturn(char** argv){
     lot.Build->Control->Release();
     lot.Build->Control.reset();
     std::puts("PASS F5 cancels the old stroke and F3 restores the remembered floor ready for a new click");
+    RoofBuildHistory(app);
 }
 int main(int argc,char** argv){try{
     // Protected data needs a fresh process, before the no-data case

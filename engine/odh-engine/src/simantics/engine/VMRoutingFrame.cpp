@@ -623,6 +623,10 @@ double VMRoutingFrame::GetDist(const LotTilePos& pos1, const LotTilePos& pos2) {
     return std::sqrt(std::pow(pos1.x - pos2.x, 2) + std::pow(pos1.y - pos2.y, 2)) / 16.0 + std::abs(pos1.Level - pos2.Level) * 10;
 }
 
+const VMEntity* VMRoutingFrame::PendingTS1Chair() const {
+    return State == VMRoutingFrameState::INITIAL && AttemptedChair && CurRoute ? CurRoute->Chair : nullptr;
+}
+
 bool VMRoutingFrame::PushEntryPoint(int32_t entryPoint, VMEntity* ent, std::optional<uint8_t> chairExit) {
     if (ent == nullptr) return false;
     if (ent->EntryPoints[entryPoint].ActionFunction != 0) {
@@ -1610,8 +1614,16 @@ VMPrimitiveExitCode VMRoutingFrame::TickCore() {
                     const float factor = avatar->TS1MotionRate < 1.0f ? avatar->TS1MotionRate : 1.0f;
                     const float turnThreshold = pet ? 0.8f : 2.0f / factor;
                     if (difference >= turnThreshold || difference <= -turnThreshold) {
+                        float turnDifference = difference;
                         TargetDirection = desired;
-                        if (Turn(difference * (M_PI / 4.0))) {
+                        if (original) {
+                            const float target = Routing::TS1SteeringHeadingUnits(dx, dy);
+                            const auto current = Routing::TS1ModelHeadingUnits(avatar->RadianDirection());
+                            turnDifference = target - float(DirectionUtils::PosMod(current, 8.0));
+                            TargetDirection = (target > 4.f ? target - 8.f : target) * (M_PI / 4.0);
+                        }
+                        if (Turn(turnDifference * (M_PI / 4.0))) {
+                            if (original) avatar->TS1AnimationController.Moving = 0;
                             State = VMRoutingFrameState::BEGIN_TURN;
                             return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
                         }

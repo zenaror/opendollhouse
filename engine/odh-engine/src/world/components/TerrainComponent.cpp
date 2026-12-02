@@ -228,7 +228,7 @@ int TerrainComponent::OriginalGrassSample(int x,int y) const {
         return value<128 ? value : value-256;
     }
     if(GrassWidth<=0 || GrassState.empty()) return 0;
-    x=std::clamp(x,0,GrassWidth-1); y=std::clamp(y,0,GrassWidth-1);
+    x=std::clamp<int32_t>(x,0,GrassWidth-1); y=std::clamp<int32_t>(y,0,GrassWidth-1);
     const size_t index=size_t(y)*GrassWidth+x;
     return index<GrassState.size() ? 127-int(GrassState[index]) : 0;
 }
@@ -364,7 +364,7 @@ bool TerrainComponent::BuildOriginalShades(int period,int rotation,int sourceWid
         OriginalStripHeights.fill(0);
         // Source geometry-wide bounds are independent of the current dirty
         // scissor. Retained scrolling needs the old fringe even on small draws.
-        const int x0=std::max(Area.Left(),1), y0=std::max(Area.Top(),1);
+        const int x0=std::max<int32_t>(Area.Left(),1), y0=std::max<int32_t>(Area.Top(),1);
         const int x1=std::min(Area.Right(),HeightWidth-1), y1=std::min(Area.Bottom(),HeightWidth-1);
         for(int x=x0;x<x1;++x) for(int y=y0;y<y1;++y) {
             const auto h=TerrainRotateCorners(OriginalHeightQuad(x,y),rotation);

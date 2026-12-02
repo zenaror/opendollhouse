@@ -5,6 +5,7 @@
  */
 // AvatarRenderer - software rasterizer for Vitaboy avatars (see AvatarRenderer.h)
 #include "vitaboy/AvatarRenderer.h"
+#include <type_traits>
 #include "vitaboy/AvatarPoseNormals.h"
 #include <algorithm>
 #include <cmath>
@@ -131,6 +132,8 @@ struct RasterTarget {
     bool bilinear, depthTest, depthWrite;
     AvatarCullMode cull;
     AvatarDrawResult* stats;
+    AvatarDepthWriter depthWriter = nullptr;
+    void* depthContext = nullptr;
     float zLo = 0.0f, zHi = 1.0f; // clip range of the stored depth
 };
 
@@ -147,7 +150,7 @@ uint8_t LightOriginalChannel(unsigned texel, float factor) {
     return ExpandColorChannel<Bits>(lit);
 }
 
-template<RasterColor Color>
+template<RasterColor Color, bool Capture>
 void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0, const ScreenVert& c0,
                     const Vector2& ta0, const Vector2& tb0, const Vector2& tc0,
                     const FSO::Common::TS1::AvatarRGB* ca=nullptr,
@@ -251,7 +254,10 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
                 p[2] = (uint8_t)((((col >> 16) & 255) * tb2) >> 8);
                 }
                 p[3] = (uint8_t)((((col >> 24) & 255) * ta2) >> 8);
-                if (depthWrite) zp[x] = z;
+                if (depthWrite) {
+                    zp[x] = z;
+                    if constexpr (Capture) t.depthWriter(t.depthContext,x,y,z);
+                }
                 drawn++;
             }
             e0 += e0dx; e1 += e1dx; e2 += e2dx;
@@ -269,6 +275,12 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
 
 AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
                             const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options) {
+    return DrawAvatar(color,depth,camera,avatar,tilePosition,radianDirection,options,nullptr,nullptr);
+}
+
+AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
+                            const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options,
+                            AvatarDepthWriter writer, void* context) {
     AvatarDrawResult result;
     if (color.Pixels == nullptr || color.Width <= 0 || color.Height <= 0) return result;
     auto& skelBones = avatar.SkelBones();
@@ -302,6 +314,8 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
     t.depthWrite = options.DepthWrite;
     t.cull = options.Cull;
     t.stats = &result;
+    t.depthWriter = writer;
+    t.depthContext = context;
     const float dS = options.DepthScale, dO = options.DepthOffset;
     t.zLo = std::min(dO, dS + dO); t.zHi = std::max(dO, dS + dO);
 
@@ -363,6 +377,16 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
                     *options.OriginalLighting);
         }
         auto& ib = mesh->IndexBuffer;
+        const auto raster = [&](auto color, int i0,int i1,int i2,
+                const FSO::Common::TS1::AvatarRGB* a=nullptr, const FSO::Common::TS1::AvatarRGB* b=nullptr,
+                const FSO::Common::TS1::AvatarRGB* c=nullptr) {
+            constexpr auto mode=decltype(color)::value;
+            if (writer) RasterTriangle<mode,true>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,
+                vb[i1].TextureCoordinate,vb[i2].TextureCoordinate,a,b,c);
+            else RasterTriangle<mode,false>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,
+                vb[i1].TextureCoordinate,vb[i2].TextureCoordinate,a,b,c);
+        };
+
         int32_t nv = (int32_t)vb.size();
         for (size_t f = 0; f + 2 < ib.size(); f += 3) {
             int32_t i0 = ib[f], i1 = ib[f + 1], i2 = ib[f + 2];
@@ -370,11 +394,11 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
             result.Triangles++;
             if(visible) {
                 if (gouraud)
-                    RasterTriangle<RasterColor::OriginalLit>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate,&factors[i0],&factors[i1],&factors[i2]);
+                    raster(std::integral_constant<RasterColor,RasterColor::OriginalLit>{},i0,i1,i2,&factors[i0],&factors[i1],&factors[i2]);
                 else if (haveRig && textureOnly)
-                    RasterTriangle<RasterColor::OriginalTexture>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate);
+                    raster(std::integral_constant<RasterColor,RasterColor::OriginalTexture>{},i0,i1,i2);
                 else
-                    RasterTriangle<RasterColor::Tint>(t,sv[i0],sv[i1],sv[i2],vb[i0].TextureCoordinate,vb[i1].TextureCoordinate,vb[i2].TextureCoordinate);
+                    raster(std::integral_constant<RasterColor,RasterColor::Tint>{},i0,i1,i2);
             }
         }
     }

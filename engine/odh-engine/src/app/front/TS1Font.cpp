@@ -61,6 +61,25 @@ bool TS1Font::LoadCaption(const std::vector<uint8_t>& data) {
     for(auto& glyph:_G){glyph.Left=glyph.Right;glyph.Right=0;}
     return true;
 }
+bool TS1Font::LoadTutorialBody(const std::vector<uint8_t>& data) {
+    if(!LoadCaption(data))return false;
+    int top=0,bottom=0;
+    for(int ch=33;ch<256;++ch){
+        const auto& glyph=_G[ch];
+        if(ch==160||!glyph.W||!glyph.H)continue;
+        top=std::min(top,int(glyph.Top));
+        bottom=std::max(bottom,glyph.Top+glyph.H);
+    }
+    if(bottom<=top){_Atlas.clear();return false;}
+    for(int ch=33;ch<256;++ch){
+        auto& glyph=_G[ch];
+        if(ch==160||!glyph.W||!glyph.H)continue;
+        if(glyph.Top-top>127){_Atlas.clear();return false;}
+        glyph.Top=int8_t(glyph.Top-top);
+    }
+    _Line=bottom-top;
+    return true;
+}
 bool TS1Font::CanDraw(const std::string& text) const {
     if(!Loaded() || text.empty())return false;
     for(unsigned char ch:text)if(ch!=' ' && (ch<32 || !_G[ch].W))return false;
@@ -243,9 +262,22 @@ void DrawFamilyFriendsCounter(Canvas& c,const std::string& text) {
     DrawPanelLabelWithFont(c,font,TS1Size::S10,FamilyFriendsCounterBounds(c.Height),text,
                            RGBA(41,231,90),PanelLabelSlot::FamilyFriends,true);
 }
+
+const TS1Font* TutorialBodyFont() {
+    static TS1Font face;
+    static unsigned loadedGeneration=0;
+    if(!g_Loaded)return nullptr;
+    if(loadedGeneration!=g_FontGeneration){
+        face.LoadTutorialBody(ResGraphics::Get().Raw("Fonts/variablesans_12.ffn"));
+        loadedGeneration=g_FontGeneration;
+    }
+    return face.Loaded()?&face:nullptr;
+}
 #endif
 
-std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth) {
+template<class Measure>
+static std::vector<std::string> WrapLines(const std::string& text,int maxWidth,
+                                         Measure measure,bool splitLongWords) {
     std::vector<std::string> lines;
     size_t start = 0;
     while (start <= text.size()) {
@@ -258,8 +290,14 @@ std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth) 
             size_t sp = para.find(' ', p);
             std::string word = para.substr(p, sp == std::string::npos ? std::string::npos : sp - p);
             std::string cand = line.empty() ? word : line + " " + word;
-            if (!line.empty() && TextW(s, cand) > maxWidth) { lines.push_back(line); line = word; }
+            if (!line.empty() && measure(cand) > maxWidth) { lines.push_back(line); line = word; }
             else line = cand;
+            while(splitLongWords && line.size()>1 && measure(line)>maxWidth){
+                size_t end=1;
+                while(end<line.size()&&measure(line.substr(0,end+1))<=maxWidth)++end;
+                lines.push_back(line.substr(0,end));
+                line.erase(0,end);
+            }
             if (sp == std::string::npos) break;
             p = sp + 1;
         }
@@ -269,6 +307,16 @@ std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth) 
     }
     return lines;
 }
+
+std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth) {
+    return WrapLines(text,maxWidth,[s](const std::string& line){return TextW(s,line);},false);
+}
+
+#ifndef __3DS__
+std::vector<std::string> Wrap(const TS1Font& font,const std::string& text,int maxWidth) {
+    return WrapLines(text,maxWidth,[&font](const std::string& line){return font.Width(line);},true);
+}
+#endif
 
 std::string Fit(TS1Size s, const std::string& text, int maxWidth) {
     if (TextW(s, text) <= maxWidth) return text;

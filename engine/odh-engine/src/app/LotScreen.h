@@ -126,6 +126,7 @@ public:
     struct HitBox { Rect R; std::string Id; };
     std::vector<HitBox> Hits;           // filled while drawing the bottom screen, read by the next frame's taps
     void Hit(const Rect& r, const std::string& id) { Hits.push_back({ r, id }); }
+    void OfferTutorialRelationshipTarget(const Rect& face) { TutorialRelationshipTarget=face; }
     std::string HitAt(int x, int y) const;
     /// Original-art button (UIGraphics strip) with a Theme fallback (label or icon drawer).
     void DrawArtButton(Canvas& c, const Rect& r, const std::string& art, int frames, bool selected, bool disabled,
@@ -157,6 +158,7 @@ public:
     // shown, the stylus position while it touches the lot in the touch view; CutFollow false = keep the last cut.
     bool CutFollow = true; int CutX = TOP_W / 2, CutY = TOP_H / 2;
     bool CutReproject = false;
+    bool CutBorderBlocked = false;
     struct Pointer { bool Active = false, Down = false, Held = false, Up = false, Click = false, FromTouch = false, Shift = false; int X = 0, Y = 0; };
     Pointer P;
 
@@ -215,6 +217,8 @@ private:
     }
     std::optional<st::Point> DesktopCameraViewport() const;
     std::string TutorialHighlight;
+    Rect TutorialRelationshipTarget{};
+    double TutorialHighlightSince=-1;
     struct Popup { int Amount; float X, Y; double Start; int SX = -1, SY = -1; };
     std::vector<Popup> _Popups;
     int _LastBudget = -1;
@@ -229,6 +233,7 @@ private:
     void HandleInput(const AppInput& in, double dtMs);
     void HandleButtons(const AppInput& in);
     void RotateCamera(int dir);
+    void ZoomCamera(int dir);
     void HandleTap(const std::string& id);
     void DrawTop();
     void DrawBottom();

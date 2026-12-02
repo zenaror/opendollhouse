@@ -62,6 +62,7 @@ private:
 
 public:
     bool PlayNext();
+    void CancelCurrentNote();
     void DiscardRadioTrack();
 
     void Pause() override;
@@ -70,6 +71,7 @@ public:
 
     // TS1(sims)
     const std::string& StationName() const { return Station; }
+    bool IsObjectStation() const { return !IsScore; }
     std::string NowPlaying;   // the file/clip on air
     bool IsMusicStream() const { return IsMusic; }
 };

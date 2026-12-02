@@ -111,6 +111,38 @@ void Admission() {
         "active foreground poll does not dereference an asset owner or resolve an invalid clip ID");
     check(f.Actor->CurrentAnimationState()==started,"asset-free active poll retains foreground identity");
 }
+void ForegroundTransfer() {
+    Fixture f;
+    auto& model = f.Actor->TS1AnimationController;
+    model.MotionForegroundTransfer = 1;
+    check(f.Execute(1) == VMPrimitiveExitCode::GOTO_TRUE &&
+          f.Execute(2) == VMPrimitiveExitCode::GOTO_TRUE &&
+          model.MotionForegroundTransfer == 1,
+          "background and carry starts preserve the pending foreground transfer");
+    check(f.Execute() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK &&
+          f.Actor->CurrentAnimationState() == f.Foreground.get() &&
+          model.MotionForegroundTransfer == 1,
+          "polling the active foreground leaves the transfer pending");
+
+    model.ScriptActive = 0;
+    check(f.Execute() == VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+          "new foreground begins after the motion");
+    const auto* clip = f.Actor->CurrentAnimationState();
+    check(clip && clip != f.Foreground.get() && clip->TS1CompositionPriority == 6 &&
+          clip->TS1RootTranslationMode == 0 && clip->TS1RootRotationMode == 0 &&
+          model.MotionForegroundTransfer == 0,
+          "new foreground applies the transfer once");
+    check(f.Actor->CarryAnimationState && f.Actor->CarryAnimationState->TS1CompositionPriority == 10,
+          "the transfer preserves the independent carry channel");
+
+    model.ScriptActive = 0;
+    check(f.Execute(0, 2) == VMPrimitiveExitCode::CONTINUE_NEXT_TICK,
+          "another foreground begins without a new motion");
+    clip = f.Actor->CurrentAnimationState();
+    check(clip && clip->Anim == f.B && clip->TS1CompositionPriority == 1 &&
+          !clip->HasTS1RootCompositionModes(), "the next foreground uses ordinary composition");
+}
+
 void SharedEvents() {
     Fixture f;auto& state=f.Actor->TS1AnimationController;
     state.Events={1,0,65536,100,-1,-65536};
@@ -459,6 +491,6 @@ void LegacyTerminalEvents() {
 }
 int main(){try{
     const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
-    VM::UseWorld(false);RemoveClassicAccessory();Admission();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();ParameterAnimationBank();PairedForegroundAnimationBank();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
+    VM::UseWorld(false);RemoveClassicAccessory();Admission();ForegroundTransfer();SharedEvents();ReverseAndSignedCounts();TerminalAndReset();CustomCarryAndGate();FallbackAndPromotion();MissingOptionalClip();ParameterAnimationBank();PairedForegroundAnimationBank();AnimationBankLanguage();InterruptibleAndPosture();SharedOwnedModel();LegacyStillInFlight();LegacyTerminalEvents();
     std::printf("PASS %d TS1 script animation controls\n",checks);return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

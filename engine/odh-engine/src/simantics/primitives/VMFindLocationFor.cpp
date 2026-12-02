@@ -71,8 +71,8 @@ static bool FindTS1LocationAlongAxis(VMEntity* obj, VMEntity* reference, VMConte
     if (arch.Width < 3 || arch.Height < 3 || anchor.Level < 1 || anchor.Level > arch.Stories)
         return false;
 
-    const int x = std::clamp(int(anchor.TileX()), 1, arch.Width - 2);
-    const int y = std::clamp(int(anchor.TileY()), 1, arch.Height - 2);
+    const int x = std::clamp<int32_t>(anchor.TileX(), 1, arch.Width - 2);
+    const int y = std::clamp<int32_t>(anchor.TileY(), 1, arch.Height - 2);
     const auto room = context->GetRoomAt(LotTilePos::FromBigTile(x, y, anchor.Level));
     const auto facing = obj->Direction();
     auto tryTile = [&](int tileX, int tileY) {
@@ -93,8 +93,8 @@ static bool FindTS1LocationAlongAxis(VMEntity* obj, VMEntity* reference, VMConte
     if (tryTile(x, y)) return true;
     if (heading & 1) return false; // a diagonal heading does not advance
     const bool alongX = (heading & 2) != 0;
-    const int limit = alongX ? std::max(x - 1, arch.Width - 2 - x)
-                             : std::max(y - 1, arch.Height - 2 - y);
+    const int limit = alongX ? std::max<int32_t>(x - 1, arch.Width - 2 - x)
+                             : std::max<int32_t>(y - 1, arch.Height - 2 - y);
     for (int distance = 1; distance <= limit; ++distance) {
         const int dx = alongX ? distance : 0;
         const int dy = alongX ? 0 : distance;
@@ -268,8 +268,8 @@ static bool FindLocationForPass(VMEntity* obj, LotTilePos origin, VMContext* con
     const auto* arch = context->Architecture();
     if (restoreFailedPlacement) {
         if (arch->Width < 3 || arch->Height < 3) return false;
-        const auto x = std::clamp(int(origin.TileX()), 1, arch->Width - 2);
-        const auto y = std::clamp(int(origin.TileY()), 1, arch->Height - 2);
+        const auto x = std::clamp<int32_t>(origin.TileX(), 1, arch->Width - 2);
+        const auto y = std::clamp<int32_t>(origin.TileY(), 1, arch->Height - 2);
         origin = LotTilePos::FromBigTile(int16_t(x), int16_t(y), origin.Level);
     }
     // Legacy callers never query rooms, including before architecture is loaded.

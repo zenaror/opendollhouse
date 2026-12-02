@@ -14,7 +14,7 @@ namespace Engine { namespace Utils {
 struct TS1Departure;
 class VMTS1InteractionCheckpoint {
 public:
-    static constexpr uint32_t CurrentVersion = 30;
+    static constexpr uint32_t CurrentVersion = 31;
     static uint32_t SaveVersion(const VM& vm);
     static void PresentDialogs(VM& vm);
     static void RestoreClassic(VM& vm, Files::Formats::IFF::IffFile& house);

@@ -16,9 +16,14 @@ inline st::Vector2 ArchitecturePixelOrigin(WorldState& world, const st::Vector3&
 
 inline st::Vector2 JunctionPixelOrigin(WorldState& world, const st::Vector3& tile) {
     auto origin = ArchitecturePixelOrigin(world, tile);
-    // Keep the medium cap on its authored row on both sides of world Y=0.
-    // Sprite submission otherwise truncates negative fractional rows toward zero.
-    if (world.Zoom() == WorldZoom::Medium) origin.Y = std::floor(origin.Y);
+    // Close-up junctions start one pixel left and one row above the
+    // shared origin. Snap before scrolling so negative rows place correctly.
+    if (world.Zoom() == WorldZoom::Near) {
+        origin.X -= 1.f;
+        origin.Y = std::floor(origin.Y) - 1.f;
+    } else if (world.Zoom() == WorldZoom::Medium) {
+        origin.Y = std::floor(origin.Y);
+    }
     return origin;
 }
 

@@ -8,6 +8,7 @@ export DEVKITARM=${DEVKITARM:-"$DEVKITPRO/devkitARM"}
 export CTRULIB="$DEVKITPRO/libctru"
 export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
 [[ -f "$DEVKITARM/3ds_rules" && -f "$CTRULIB/lib/libctru.a" ]] || { echo 'Set DEVKITPRO/DEVKITARM to devkitARM + libctru.' >&2; exit 2; }
+[[ -f "$DEVKITPRO/portlibs/3ds/include/iconv.h" && -f "$DEVKITPRO/portlibs/3ds/lib/libiconv.a" ]] || { echo 'Install the devkitPro 3DS libiconv portlib.' >&2; exit 2; }
 mkdir -p "$odh_build"
 python3 - "$odh_root" "$odh_build" <<'PY'
 import pathlib,sys,hashlib,json,shutil
@@ -23,7 +24,18 @@ for p in sorted((root/'include/odh').rglob('*')):
  rel=p.relative_to(root/'include');data=p.read_bytes();files[str(p.relative_to(root))]=hashlib.sha256(data).hexdigest();q=dest/rel;q.parent.mkdir(parents=True,exist_ok=True)
  if not q.exists() or q.read_bytes()!=data:shutil.copyfile(p,q)
 shared_sources={'src/pose.cpp':'common/odh_pose.cpp',
-                'src/property_architecture_value.cpp':'common/odh_property_architecture_value.cpp'}
+                'src/property_architecture_value.cpp':'common/odh_property_architecture_value.cpp',
+                'src/formats.cpp':'common/odh_formats.cpp',
+                'src/animation.cpp':'common/odh_animation.cpp',
+                'src/bcf_sections.hpp':'bcf_sections.hpp',
+                'src/read_cursor.hpp':'read_cursor.hpp',
+                'src/career.cpp':'common/odh_career.cpp',
+                'src/named_float_constants.cpp':'common/odh_named_float_constants.cpp',
+                'src/sha256.cpp':'common/odh_sha256.cpp',
+                'tools/career_dialog_text.cpp':'common/odh_career_dialog_text.cpp',
+                'tools/career_dialog_text.hpp':'career_dialog_text.hpp',
+                'tools/linux_text_codec.cpp':'common/odh_legacy_text_codec.cpp',
+                'tools/linux_text_codec.hpp':'linux_text_codec.hpp'}
 for path, target in shared_sources.items():
  p=root/path;q=dest/target;data=p.read_bytes();files[path]=hashlib.sha256(data).hexdigest()
  if not q.exists() or q.read_bytes()!=data:shutil.copyfile(p,q)
@@ -42,7 +54,7 @@ for old in previous:
    else:continue
  if '..' in rel.parts:raise SystemExit('Invalid previous source mirror path')
  if old not in files and (dest/rel).is_file():(dest/rel).unlink()
-for p in [*list((root/'include/odh').rglob('*')),root/'src/pose.cpp',root/'src/property_architecture_value.cpp',root/'tools/json.hpp',*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/build-new3ds-package.sh',root/'engine/odh-engine/LICENSE',root/'engine/odh-engine/CREDITS.md',*list((root/'engine/odh-engine/LICENSES').rglob('*'))]:
+for p in [*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/build-new3ds-package.sh',root/'engine/odh-engine/LICENSE',root/'engine/odh-engine/CREDITS.md',*list((root/'engine/odh-engine/LICENSES').rglob('*'))]:
  if p.is_file():files[str(p.relative_to(root))]=hashlib.sha256(p.read_bytes()).hexdigest()
 (out/'source-inputs-before.json').write_text(json.dumps(files,indent=2)+'\n')
 PY
@@ -55,9 +67,12 @@ cp "$odh_root/engine/platform/new3ds/licenses/"* "$odh_build/package/3ds/OpenDol
 cp "$odh_root/engine/platform/new3ds/README.md" "$odh_build/package/3ds/OpenDollhouse/README.md"
 python3 - "$odh_root" "$odh_build" <<'PY'
 import pathlib,sys,json,hashlib
-root,out=map(pathlib.Path,sys.argv[1:]);before=json.loads((out/'source-inputs-before.json').read_text());after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/'engine/odh-engine/src').rglob('*') if p.is_file()};
-for p in [*list((root/'include/odh').rglob('*')),root/'src/pose.cpp',root/'src/property_architecture_value.cpp',root/'tools/json.hpp',*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/build-new3ds-package.sh',root/'engine/odh-engine/LICENSE',root/'engine/odh-engine/CREDITS.md',*list((root/'engine/odh-engine/LICENSES').rglob('*'))]:
- if p.is_file():after[str(p.relative_to(root))]=hashlib.sha256(p.read_bytes()).hexdigest()
+root,out=map(pathlib.Path,sys.argv[1:])
+before=json.loads((out/'source-inputs-before.json').read_text())
+paths=set(before)
+for directory in ('engine/odh-engine/src','include/odh','engine/platform/new3ds','engine/odh-engine/LICENSES'):
+ paths.update(str(p.relative_to(root)) for p in (root/directory).rglob('*') if p.is_file())
+after={path:hashlib.sha256((root/path).read_bytes()).hexdigest() for path in sorted(paths) if (root/path).is_file()}
 (out/'source-inputs-after.json').write_text(json.dumps(after,indent=2)+'\n')
 if before!=after:raise SystemExit('Sources changed during build: rerun incrementally before accepting this package.')
 pkg=out/'package';manifest={str(p.relative_to(pkg)):hashlib.sha256(p.read_bytes()).hexdigest() for p in pkg.rglob('*') if p.is_file() and p.name!='MANIFEST.json'};(pkg/'MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')

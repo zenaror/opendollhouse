@@ -42,8 +42,10 @@
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalPCUI.h"
 #include "app/ui/OriginalDialogArt.h"
+#include "app/ui/DesktopLivePanels.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalDialogText.h"
+#include "app/ui/OriginalTextBackend.h"
 #endif
 
 namespace simapp { namespace front {
@@ -833,6 +835,11 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     if(identity!=_DesktopMessageIdentity) {
         _DesktopFirstLine=0;_DesktopInput.clear();_DesktopPressed=-1;_DesktopMessageIdentity=identity;
         _DesktopHelpOpen=false;_DesktopHelpButton=Canvas();_DesktopTutorialTogglePressed=false;
+#ifndef __3DS__
+        _RelationshipIcon={};
+        if(dialog.IconMode==4&&dialog.IconDescriptor=="rel")
+            _RelationshipIcon=original::DesktopTutorialRelationshipPortrait(s);
+#endif
         if (dialog.Type == 4) {
             _DesktopHelpOpen = dialog.Block || dialog.Tutorial;
             if (auto vm = s.VM()) LoadHelpButton(vm->GetObjectById(dialog.CallerID),
@@ -873,7 +880,10 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
         bool catalog = false;
         const Canvas* named = nullptr;
 #ifndef __3DS__
-        if (dialog.IconMode == 4) named = NamedDialogImage(dialog.IconDescriptor,lot,catalog);
+        if (dialog.IconMode == 4) {
+            if(dialog.IconDescriptor=="rel")named=_RelationshipIcon.Width?&_RelationshipIcon:nullptr;
+            else named=NamedDialogImage(dialog.IconDescriptor,lot,catalog);
+        }
 #endif
         auto* entity = dialog.IconMode == 0 && dialog.IconID ? s.VM()->GetObjectById(dialog.IconID) : nullptr;
         auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
@@ -939,6 +949,8 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     if(_DesktopPressed>=0)appearance.pressed_response=std::size_t(_DesktopPressed);
     appearance.center_title=true;appearance.phonebook_cancel_button=_DesktopType==10;appearance.tutorial_corner=_DesktopType==4;
     appearance.tutorial_hint=foldableLesson;
+    if(foldableLesson&&lot.Desktop&&canvas.Height>=240)
+        appearance.body_text=original::TutorialBodyTextBackend(state.prompt.message,original::TextLanguage());
     auto image=illustration?original::Bitmap(*illustration):odh::BitmapImage{};
     if(illustration)appearance.illustration=&image;
     const auto layout=odh_host::vm_message_dialog_layout(canvas.Width,canvas.Height,state,original::TextLanguage(),appearance);

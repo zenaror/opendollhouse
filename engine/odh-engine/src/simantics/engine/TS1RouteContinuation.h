@@ -7,6 +7,7 @@
 #include <vector>
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMRoutingFrame.h"
+#include "simantics/entities/VMEntity.h"
 
 namespace FSO { namespace SimAntics { namespace Engine {
 
@@ -14,6 +15,20 @@ namespace FSO { namespace SimAntics { namespace Engine {
 // lower prefix; live native descriptors, if any, form the upper suffix. They
 // must never be inferred from an old native save's retained classic template.
 inline constexpr uint32_t TS1RouteDefaultsLimit = 1024;
+inline constexpr int32_t TS1RouteChairCallbackState = 4;
+
+inline VMStackFrame* TS1PendingChairEntry(const VMThread& thread, size_t routeIndex,
+                                         const VMRoutingFrame& route) {
+    constexpr size_t sitEntryPoint = 26;
+    const auto* chair = route.PendingTS1Chair();
+    if (!chair || routeIndex + 1 >= thread.Stack.size()) return nullptr;
+    auto* callback = thread.Stack[routeIndex + 1].get();
+    if (!callback || callback->IsRoutingFrame() || callback->Caller != route.Caller ||
+        callback->Callee != chair || !callback->Routine || chair->EntryPoints.size() <= sitEntryPoint ||
+        callback->Routine->ID != chair->EntryPoints[sitEntryPoint].ActionFunction)
+        return nullptr;
+    return callback;
+}
 
 class TS1RouteSavePlan {
 public:
@@ -88,12 +103,16 @@ inline TS1RouteSavePlan BuildTS1RouteSavePlan(const VMThread& thread, bool ts1,
                 route->HeldResult == -1 && ownsAuthoredRoute(*thread.Stack[i-1], *route)) {
                 // The DVD writes a default record for each nested route. A
                 // nonzero authored state lets it consume that record at retry.
-                // The suspended portal and movement-poll states are distinct.
+                // Portal, movement and a suspended chair callback each use
+                // their own authored state.
                 if (route->State == VMRoutingFrameState::ROOM_PORTAL)
                     plan.classicRouteStates.emplace(thread.Stack[i-1].get(), 2);
                 else if (route->State == VMRoutingFrameState::WALKING) {
                     plan.ClassicTargetLossPending = route->HasTS1TargetLossStop();
                     plan.classicRouteStates.emplace(thread.Stack[i-1].get(), plan.ClassicTargetLossPending ? VMRoutingFrame::TS1LostTargetState : 3);
+                } else if (thread.Stack[i-1]->Routine->Instructions[thread.Stack[i-1]->InstructionPointer].Opcode == 45 &&
+                           TS1PendingChairEntry(thread, i, *route)) {
+                    plan.classicRouteStates.emplace(thread.Stack[i-1].get(), TS1RouteChairCallbackState);
                 }
             }
         }

@@ -546,7 +546,18 @@ bool VMTS1Travel::RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMSt
             VMTS1Neighbourhood::SavePersistentData(companion);
         }
     }
-    int pi = 0;
+    // The DVD's whole-family return writes the clock to the first FAMI
+    // member. The recorded phone-arrival action consumes it even when
+    // another member made the call from the vacation lot.
+    const bool returningVacationFamily = origin && family && IsVacationLot(here) &&
+        destination == family->HouseNumber && IsWholeFamilyTransit(crossData.LotTransitInfo);
+    auto* clockOwner = people.empty() ? nullptr : people.front();
+    if (returningVacationFamily && !family->FamilyGUIDs.empty()) {
+        const auto first = family->FamilyGUIDs.front();
+        const auto member = std::find_if(people.begin(), people.end(),
+            [first](const auto* person) { return person->Object->GUID == first; });
+        if (member != people.end()) clockOwner = *member;
+    }
     for (auto person : people) {
         auto nid = person->GetPersonData(VMPersonDataVariable::NeighborId);
         RemoveSimData(nid, TS1ClassicVacationOutfitKey);
@@ -554,7 +565,11 @@ bool VMTS1Travel::RequestLotSwitch(VM* vm, VMAvatar* caller, int16_t lotId, VMSt
         RemoveSimData(nid, TS1ClassicStudioFameFirstKey + 1);
         for (int m = 0; m < 7; m++) SaveSimData(nid, (uint32_t)m, person->GetMotiveData(SimDataMotives[m]));
         if (crossData.LotTransitInfo > 1 && family != nullptr) SaveSimData(nid, SLOT_FAMILY_SIZE, (int16_t)family->FamilyGUIDs.size());
-        if (pi++ == 0) {
+        if (returningVacationFamily) {
+            RemoveSimData(nid, SLOT_HOURS);
+            RemoveSimData(nid, SLOT_MINUTES);
+        }
+        if (person == clockOwner) {
             const auto& clock = *vm->Context->Clock;
             int hour = clock.Hours;
             int minute = clock.Minutes;

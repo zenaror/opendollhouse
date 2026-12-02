@@ -8,11 +8,83 @@ namespace {
 int checks=0;
 void check(bool ok,const char* name) { if(!ok) throw std::runtime_error(name); ++checks; }
 bool near(float a,float b) { return std::fabs(a-b)<0.000001f; }
+
+void CompositionModes() {
+    Skeleton skeleton;
+    Animation clip;
+    clip.Name = "synthetic-pose-modes";
+    clip.Duration = 1000;
+    clip.TranslationCount = clip.RotationCount = 2;
+    clip.Translations = {Vector3(10, 0, 0), Vector3(20, 0, 0)};
+    clip.Rotations = {Quaternion(0, 0, 1, 0), Quaternion()};
+    for (const char* name : {"ROOT", "PELVIS", "R_HAND"}) {
+        auto bone = std::make_unique<Bone>();
+        bone->Name = name;
+        bone->CanTranslate = bone->CanRotate = 1;
+        bone->CanBlend = bone->Name == "R_HAND";
+        if (!skeleton.RootBone) skeleton.RootBone = bone.get();
+        else bone->ParentName = "ROOT";
+        skeleton.Bones.push_back(std::move(bone));
+        AnimationMotion motion;
+        motion.BoneName = name;
+        motion.FrameCount = 2;
+        motion.HasTranslation = motion.HasRotation = true;
+        clip.Motions.push_back(motion);
+    }
+
+    Avatar avatar(&skeleton);
+    auto* root = avatar.Skeleton->GetBone("ROOT");
+    auto* pelvis = avatar.Skeleton->GetBone("PELVIS");
+    auto* hand = avatar.Skeleton->GetBone("R_HAND");
+    const auto reset = [&] {
+        for (auto* bone : {root, pelvis, hand}) {
+            bone->Translation = Vector3();
+            bone->Rotation = Quaternion();
+        }
+    };
+    for (const float fraction : {-1.f, .5f}) {
+        const float translation = fraction < 0 ? 10.f : 15.f;
+        const float rotation = fraction < 0 ? 1.f : .707106781f;
+        reset();
+        Animator::RenderFrameTS1(&avatar, &clip, 0, fraction, .25f, false, -1, 1);
+        for (auto* bone : {root, pelvis})
+            check(bone->Translation.X == 0 && near(bone->Rotation.Z, rotation),
+                  "unblendable bone keeps disabled translation and copies sampled rotation");
+        check(near(hand->Translation.X, translation * .25f) &&
+              hand->Rotation.Z > 0 && hand->Rotation.Z < rotation,
+              "blendable bone applies layer weight despite the root translation mode");
+        reset();
+        Animator::RenderFrameTS1(&avatar, &clip, 0, fraction, .25f, false, 0, -1);
+        for (auto* bone : {root, pelvis})
+            check(near(bone->Translation.X, translation) && bone->Rotation.Z == 0,
+                  "unblendable bone copies translation and keeps disabled rotation");
+        check(near(hand->Translation.X, translation * .25f) && hand->Rotation.Z > 0,
+              "blendable bone applies rotation despite the root rotation mode");
+    }
+    reset();
+    Animator::RenderFrameTS1(&avatar, &clip, 0, -1, 0, false, 0, 0);
+    check(root->Translation.X == 0 && root->Rotation.Z == 0, "zero weight writes neither root channel");
+    Animator::RenderFrameTS1(&avatar, &clip, 0, -1, .005f, false, 0, 0);
+    check(root->Translation.X == 10 && root->Rotation.Z == 1 && hand->Rotation.Z == 0,
+          "tiny positive weight applies unblendable bone but skips blendable rotation");
+    Animator::RenderFrameTS1(&avatar, &clip, 0, -1, 1.2f, false);
+    check(hand->Translation.X == 10, "weight above one copies the source translation");
+    reset();
+    root->CanBlend = 1;
+    Animator::RenderFrameTS1(&avatar, &clip, 0, -1, .25f, false, -1, -1);
+    check(root->Translation.X == 2.5f && root->Rotation.Z > 0 && root->Rotation.Z < 1,
+          "blendable pet root ignores the per-channel modes");
+    reset();
+    root->CanBlend = 0;
+    Animator::RenderFrame(&avatar, &clip, 0, -1, .25f);
+    check(root->Translation.X == 2.5f && root->Rotation.Z > 0 && root->Rotation.Z < 1,
+          "ordinary legacy sampling still blends an unblendable source bone");
+}
 }
 int main() {
     try {
         Skeleton skeleton;
-        auto bone=std::make_unique<Bone>(); bone->Name="ROOT"; bone->CanRotate=1;
+        auto bone=std::make_unique<Bone>(); bone->Name="ROOT"; bone->CanRotate=1; bone->CanBlend=1;
         skeleton.RootBone=bone.get(); skeleton.Bones.push_back(std::move(bone));
         Avatar avatar(&skeleton);
         Animation clip; clip.Name="synthetic-quaternion"; clip.Duration=1000;
@@ -46,6 +118,7 @@ int main() {
             "one-percent layer gate leaves existing pose untouched");
         Animator::RenderFrameTS1(&avatar,&clip,0,0.5f,1.1f,false);
         check(sampled->Rotation.W==2,"layer weight above one copies sampled pose");
+        CompositionModes();
         std::printf("PASS %d TS1 quaternion render controls\n",checks); return 0;
     } catch(const std::exception& e) { std::fprintf(stderr,"FAIL %s\n",e.what()); return 1; }
 }

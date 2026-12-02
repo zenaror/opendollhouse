@@ -18,6 +18,7 @@
 #include <vector>
 #include "app/ui/UIModePanel.h"
 #include "app/buy/UICatalog.h"
+#include "world/model/Direction.h"
 
 namespace simapp {
 
@@ -35,8 +36,8 @@ public:
     std::string CursorArt() const override;
 
     bool RoomCategories = false;
-    int Category = -1;   // 0..7 (UI order), -1 = none open
-    int Subsort = -1;    // Desktop filter index 0..7. Portable: -1 all, 0..3, 4 other.
+    int Category = -1;   // -1 closed, 0..4 public, 0..7 residential
+    int Subsort = -1;    // Public/desktop filter index 0..7; compact residential -1 all, 0..4 a sub-sort.
     void ResetDesktopPages() { _DesktopPages = {}; }
     int Page = 0;
     bool HandView = false;
@@ -78,6 +79,8 @@ private:
         bool Rotating = false;
     };
     std::optional<DesktopPickupPress> _DesktopPickupPress;
+    uint32_t _PlacementDirectionGUID = 0;
+    FSO::LotView::Model::Direction _PlacementDirection = FSO::LotView::Model::Direction::WEST;
     bool SelectItem(const UICatalogElement* item, int index, bool describe);
     void Refresh(bool keepPreview = false);
 };

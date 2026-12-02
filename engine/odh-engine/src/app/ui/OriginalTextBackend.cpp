@@ -58,22 +58,38 @@ odh_host::TextOverlayExtent Measure(std::string_view text,uint8_t language,int p
     int width=0;for(const auto& line:lines)width=std::max(width,front::TextW(font,line));
     return {width,int(lines.size())*std::max(1,front::TextH(font))};
 }
-odh_host::TextOverlayResult Draw(odh::RasterFrame& frame,std::string_view text,
-                               uint8_t language,odh_host::TextOverlayStyle style) {
+std::string TutorialBytes(std::string_view text, uint8_t language) {
+    auto bytes = odh_host::utf8_to_legacy_text(text, language);
+    std::replace(bytes.begin(), bytes.end(), '\t', ' ');
+    return bytes;
+}
+
+odh_host::TextOverlayExtent MeasureTutorial(std::string_view text,uint8_t language,int,int width) {
+    if(text.empty())return {};
+    const auto& face=*front::TutorialBodyFont();
+    const auto lines=front::Wrap(face,TutorialBytes(text,language),width>0?width:std::numeric_limits<int>::max()/2);
+    int extent=0;
+    for(const auto& line:lines)extent=std::max(extent,face.Width(line));
+    return {extent,int(lines.size())*face.LineHeight()};
+}
+
+odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedText& encoded,
+        odh_host::TextOverlayStyle style,const front::TS1Font* authored=nullptr) {
     odh_host::TextOverlayResult result;
     if(style.width<=0 || style.height<=0 || style.width>3840 || style.height>2160 ||
        frame.pixels.size()!=uint64_t(frame.width)*frame.height)return result;
-    const auto encoded=Encode(text,language);result.glyphs=encoded.glyphs;result.missing_glyphs=encoded.missing;
+    result.glyphs=encoded.glyphs;result.missing_glyphs=encoded.missing;
     // Preserve the existing original-font coverage on non-shaping hosts. A
     // missing glyph is reported, never mistaken for full language coverage.
     static bool reported=false;
     if(encoded.missing && !reported){std::fprintf(stderr,"[ui] Original font backend lacks some requested glyphs; host shaping is not installed\n");reported=true;}
-    const auto font=Font(style.font_size_px);const int height=std::max(1,front::TextH(font));
+    const auto font=Font(style.font_size_px);
+    const int height=authored?authored->LineHeight():std::max(1,front::TextH(font));
     const int padding=std::clamp(style.padding,0,std::min(style.width,style.height)/2);
     const int innerWidth=std::max(1,style.width-2*padding),innerHeight=std::max(0,style.height-2*padding);
     auto singleLine=encoded.bytes;
     if(!style.wrap_lines)for(auto& ch:singleLine)if(ch=='\r'||ch=='\n')ch=' ';
-    auto lines=style.wrap_lines?Lines(font,encoded.bytes,innerWidth):
+    auto lines=authored?front::Wrap(*authored,encoded.bytes,innerWidth):style.wrap_lines?Lines(font,encoded.bytes,innerWidth):
         std::vector<std::string>{front::Fit(font,singleLine,innerWidth)};
     result.line_count=lines.size();
     const size_t rows=std::max<size_t>(1,innerHeight/height);
@@ -96,10 +112,13 @@ odh_host::TextOverlayResult Draw(odh::RasterFrame& frame,std::string_view text,
         const int y=style.wrap_lines?padding+int(line)*height-offset:(style.height-height)/2;
         if(y>=style.height-padding)break;
         if(y+height<=padding)continue;
-        int x=padding;const int width=front::TextW(font,lines[line]);
+        int x=padding;const int width=authored?authored->Width(lines[line]):front::TextW(font,lines[line]);
         if(style.centered)x+=(innerWidth-width)/2;
         else if(style.right_aligned)x+=innerWidth-width;
-        front::Text(canvas,font,x,y,lines[line],RGBA(fg[0],fg[1],fg[2],fg[3]));++result.visible_lines;
+        const auto color=RGBA(fg[0],fg[1],fg[2],fg[3]);
+        if(authored)authored->Draw(canvas,x,y,lines[line],color);
+        else front::Text(canvas,font,x,y,lines[line],color);
+        ++result.visible_lines;
     }
     result.has_more=style.wrap_lines && offset+innerHeight<int(lines.size())*height;
     for(int y=0;y<style.height;++y)for(int x=0;x<style.width;++x) {
@@ -111,8 +130,34 @@ odh_host::TextOverlayResult Draw(odh::RasterFrame& frame,std::string_view text,
     }
     return result;
 }
+odh_host::TextOverlayResult Draw(odh::RasterFrame& frame,std::string_view text,
+                               uint8_t language,odh_host::TextOverlayStyle style) {
+    return DrawEncoded(frame,Encode(text,language),style);
+}
+odh_host::TextOverlayResult DrawTutorial(odh::RasterFrame& frame,std::string_view text,
+                               uint8_t language,odh_host::TextOverlayStyle style) {
+    auto bytes=TutorialBytes(text,language);
+    const auto glyphs=std::count_if(bytes.begin(),bytes.end(),[](unsigned char c){return c>=32;});
+    return DrawEncoded(frame,{std::move(bytes),size_t(glyphs),0},style,front::TutorialBodyFont());
+}
 }
 odh_host::TextOverlayBackend GameFontTextBackend() { return {Measure,Draw}; }
+const odh_host::TextOverlayBackend* TutorialBodyTextBackend(std::string_view text,uint8_t language) {
+    // The asset is a single-byte Western font. Keep the host shaper for text
+    // that requires other code pages or glyphs absent from that font.
+    if(language>11&&language!=14)return nullptr;
+    const auto* face=front::TutorialBodyFont();
+    if(!face)return nullptr;
+    try {
+        auto bytes=TutorialBytes(text,language);
+        for(auto& c:bytes)if(c=='\r'||c=='\n')c=' ';
+        if(!face->CanDraw(bytes))return nullptr;
+    }catch(const std::invalid_argument&){
+        return nullptr;
+    }
+    static const odh_host::TextOverlayBackend tutorial{MeasureTutorial,DrawTutorial};
+    return &tutorial;
+}
 void InstallTextBackendIfNeeded() {
     if(!odh_host::text_overlay_backend_available())odh_host::set_text_overlay_backend(GameFontTextBackend());
 }

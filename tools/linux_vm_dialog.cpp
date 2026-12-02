@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <stdexcept>
 
 namespace odh_host {
@@ -45,10 +46,14 @@ constexpr int choice_row_height=22;
 constexpr int content_margin=18;
 constexpr int tutorial_margin=22;
 constexpr int tutorial_hint_font=17;
+constexpr int tutorial_lesson_font=16;
+constexpr int authored_lesson_margin=21;
+constexpr int dialog_image_gap=12;
+constexpr int tutorial_image_gap=18;
 
-int message_offset(bool compact,bool hint,bool has_title){
+int message_offset(bool compact,bool hint,bool has_title,bool authored){
     if(compact)return has_title?26:6;
-    if(hint)return has_title?46:22;
+    if(hint)return has_title?46:authored?authored_lesson_margin:tutorial_margin;
     return has_title?40:16;
 }
 
@@ -57,30 +62,38 @@ struct IllustratedTextFlow {
     int prefix_height=0,tail_y=0,tail_height=0,total_height=0;
 };
 IllustratedTextFlow illustrated_text_flow(std::string_view text,std::uint8_t language,
-        int font,int narrow_width,int full_width,int overlap){
+        int font,int narrow_width,int full_width,int overlap,bool lesson,
+        decltype(TextOverlayBackend::measure) measure_text){
     struct Cache {
-        std::string text;std::uint8_t language;int font,narrow,full,overlap;
+        std::string text;std::uint8_t language;int font,narrow,full,overlap;bool lesson;
+        decltype(TextOverlayBackend::measure) measure_text;
         IllustratedTextFlow flow;
     };
     static thread_local std::optional<Cache> cache;
     if(cache&&cache->text==text&&cache->language==language&&cache->font==font&&
-       cache->narrow==narrow_width&&cache->full==full_width&&cache->overlap==overlap)return cache->flow;
+       cache->narrow==narrow_width&&cache->full==full_width&&cache->overlap==overlap&&
+       cache->lesson==lesson&&cache->measure_text==measure_text)return cache->flow;
     IllustratedTextFlow flow;
     if(text.empty())return flow;
     const auto measure=[&](std::string_view part,int width){return part.empty()?0:
-        measure_text_overlay(part,language,font,width).height;};
-    if(overlap>0){
-        // Keep the same shaped font metrics for both regions. A row beginning
-        // beside the image stays narrow until that complete row has finished.
-        const int line_height=std::max(1,measure_text_overlay("Ag",language,font).height);
-        const int top_height=((overlap+line_height-1)/line_height)*line_height;
+        measure_text(part,language,font,width).height;};
+    const int exclusion=lesson?overlap+tutorial_image_gap:overlap;
+    int exclusion_height=0;
+    if(exclusion>0){
+        const int line_height=std::max(1,measure_text("Ag",language,font,0).height);
+        // Desktop lessons reserve breathing room below the illustration and
+        // snap its exclusion to the closest complete text row, ties down.
+        const int rows=lesson?(2*exclusion+line_height-1)/(2*line_height):
+            (exclusion+line_height-1)/line_height;
+        const int top_height=rows*line_height;
+        exclusion_height=top_height;
         std::vector<std::size_t> boundaries{0};
         for(std::size_t at=1;at<text.size();++at)
             if((static_cast<unsigned char>(text[at])&0xc0)!=0x80)boundaries.push_back(at);
         boundaries.push_back(text.size());
         std::size_t low=0,high=boundaries.size()-1;
         while(low<high){const auto middle=low+(high-low+1)/2;
-            if(measure(text.substr(0,boundaries[middle]),narrow_width)<=top_height)low=middle;
+            if(narrow_width>0&&measure(text.substr(0,boundaries[middle]),narrow_width)<=top_height)low=middle;
             else high=middle-1;
         }
         auto cut=boundaries[low];
@@ -92,7 +105,7 @@ IllustratedTextFlow illustrated_text_flow(std::string_view text,std::uint8_t lan
             const auto word_end=next==std::string_view::npos?text.size():next;
             // A normal word moves intact to the wide region; genuinely long
             // words retain the renderer's character-wrap behavior, UTF8-safe.
-            if(measure_text_overlay(text.substr(word_begin,word_end-word_begin),language,font).width<=narrow_width)
+            if(measure_text(text.substr(word_begin,word_end-word_begin),language,font,0).width<=narrow_width)
                 cut=word_begin;
         }
         while(cut<text.size()&&(text[cut]==' '||text[cut]=='\t'))++cut;
@@ -107,11 +120,11 @@ IllustratedTextFlow illustrated_text_flow(std::string_view text,std::uint8_t lan
         flow.prefix_height=measure(text.substr(0,flow.prefix_draw_bytes),narrow_width);
     }
     if(flow.prefix_bytes<text.size()){
-        flow.tail_y=flow.prefix_bytes?std::max(flow.prefix_height,overlap+2):std::max(0,overlap+2);
+        flow.tail_y=std::max(flow.prefix_height,lesson?exclusion_height:overlap+2);
         flow.tail_height=measure(text.substr(flow.prefix_bytes),full_width);
     }
     flow.total_height=flow.tail_height?flow.tail_y+flow.tail_height:flow.prefix_height;
-    cache=Cache{std::string(text),language,font,narrow_width,full_width,overlap,flow};return flow;
+    cache=Cache{std::string(text),language,font,narrow_width,full_width,overlap,lesson,measure_text,flow};return flow;
 }
 
 odh::UiBitmapRect illustration_extent(int fw,int fh,const odh::DialogState& state,const VmDialogAppearance& appearance){
@@ -120,7 +133,8 @@ odh::UiBitmapRect illustration_extent(int fw,int fh,const odh::DialogState& stat
     const bool compact=fh<240;
     const int rows=std::min<std::size_t>(4,state.prompt.choices.size());
     const auto max_width=std::min(appearance.tutorial_corner?563:520,fw-32),max_height=std::min(312,fh-32);
-    constexpr int text_column_min=72,image_gap=12;
+    constexpr int text_column_min=72;
+    const int image_gap=appearance.tutorial_hint&&!compact?tutorial_image_gap:dialog_image_gap;
     const auto w=max_width-2*content_margin-image_gap-text_column_min;
     const auto h=max_height-(compact?8:content_margin)-(appearance.tutorial_hint?0:33)-(compact?8:12)-8-
         (state.instruction.operands[5]==3?36:0)-(rows?rows*choice_row_height+8:0);
@@ -133,7 +147,11 @@ VmMessageDialogLayout content_layout(int fw,int fh,const odh::DialogState& state
         std::uint8_t language,const VmDialogAppearance& appearance){
     const bool compact=fh<240;
     const bool tutorial_card=appearance.tutorial_card||appearance.tutorial_hint;
-    const int fontsize=compact?11:tutorial_card?tutorial_hint_font:(appearance.tutorial_corner?19:15);
+    const bool desktop_lesson=appearance.tutorial_hint&&!compact;
+    const bool authored=appearance.body_text!=nullptr;
+    const auto measure_body=authored?appearance.body_text->measure:measure_text_overlay;
+    const int fontsize=compact?11:desktop_lesson?tutorial_lesson_font:
+        tutorial_card?tutorial_hint_font:(appearance.tutorial_corner?19:15);
     const auto& title=state.prompt.title;const auto& message=state.prompt.message;
     if(title.size()>4096||message.size()>4096)throw std::invalid_argument("dialog text outside layout budget");
     const int rows=std::min<std::size_t>(4,state.prompt.choices.size());
@@ -141,25 +159,67 @@ VmMessageDialogLayout content_layout(int fw,int fh,const odh::DialogState& state
         state.instruction.operands[5]==10&&appearance.phonebook_cancel_button?2:static_cast<int>(vm_dialog_button_count(state.instruction.operands[5]));
     const int button_w=count>1?104:92;
     const int max_w=std::min(appearance.tutorial_corner?563:520,fw-32);
-    const int margin=tutorial_card?tutorial_margin:content_margin;
+    const int margin=authored?authored_lesson_margin:tutorial_card?tutorial_margin:content_margin;
     const int controls_min_w=std::max(tutorial_card?260:280,count*(button_w+16)+24);
     auto illustration=illustration_extent(fw,fh,state,appearance);
-    const int image_w=illustration.width?illustration.width+12:0;
+    const int image_gap=desktop_lesson?tutorial_image_gap:dialog_image_gap;
+    const int image_w=illustration.width?illustration.width+image_gap:0;
     const int image_top=compact?8:margin;
-    const int min_w=std::min(max_w,std::max(controls_min_w,image_w+2*margin+76));
+    const int min_w=std::min(max_w,authored?
+        2*margin+(illustration.width?illustration.width:100):
+        std::max(controls_min_w,image_w+2*margin+76));
     const bool input=state.instruction.operands[5]==3;
     const int title_h=title.empty()?0:(compact?22:28);
     const auto wanted_height=[&](int width){
-        const int column=width-2*margin-image_w-2;
+        const int full_width=width-2*margin-(authored?0:2);
+        const int column=full_width-image_w;
         const auto body_h=message.empty()?fontsize:illustration.width?
-            illustrated_text_flow(message,language,fontsize,column,width-2*margin-2,
-                image_top+illustration.height-message_offset(compact,tutorial_card,!title.empty())).total_height:
-            measure_text_overlay(message,language,fontsize,std::max(20,column-2)).height;
-        return 2*margin+(count?43:0)+std::max(title_h+body_h+8,illustration.height)
+            illustrated_text_flow(message,language,fontsize,column,full_width,
+                image_top+illustration.height-message_offset(compact,tutorial_card,!title.empty(),authored),
+                desktop_lesson,measure_body).total_height:
+            measure_body(message,language,fontsize,std::max(20,column-(desktop_lesson?0:2))).height;
+        return 2*margin+(count?43:0)+std::max(title_h+body_h+(authored?9:8),illustration.height)
             +(input?36:0)+(rows?rows*choice_row_height+8:0);
     };
     int width=max_w;
-    if(tutorial_card&&!compact){
+    if(authored){
+        // Start with the illustration width (or a text-only minimum). Grow the
+        // text area until both sides of the desired aspect have been sampled.
+        constexpr double target=2;
+        const auto aspect=[&](int candidate){return double(candidate)/wanted_height(candidate);};
+        int lo=min_w,hi=min_w;
+        double low=aspect(lo),high=low;
+        while(hi<max_w&&high<target&&std::abs(low-target)>.05){
+            hi=std::min(max_w,2*hi-2*margin);
+            high=aspect(hi);
+        }
+        if(high>=target){
+            while(hi-lo>20){
+                const int mid=lo+(hi-lo)/2;
+                const auto ratio=aspect(mid);
+                if(ratio<target){lo=mid;low=ratio;}
+                else {hi=mid;high=ratio;}
+            }
+        }
+        width=std::abs(low-target)<std::abs(high-target)?lo:hi;
+    }else if(desktop_lesson){
+        // Choose the closer shape across the ratio, since a wrap can cause a
+        // discontinuous jump in height. Keep an initial fit within tolerance.
+        const auto aspect=[&](int candidate){return double(candidate)/wanted_height(candidate);};
+        constexpr double target=2;
+        width=std::clamp(300,min_w,max_w);
+        const double initial=aspect(width);
+        if(std::abs(initial-target)>.05){
+            int lo=initial<target?width:min_w;
+            int hi=initial<target?max_w:width;
+            while(hi-lo>20){
+                const int mid=lo+(hi-lo)/2;
+                if(aspect(mid)<target)lo=mid;
+                else hi=mid;
+            }
+            width=std::abs(aspect(lo)-target)<std::abs(aspect(hi)-target)?lo:hi;
+        }
+    }else if(tutorial_card&&!compact){
         // The DVD's observed lesson cards are about twice as wide as tall.
         // Fit the localized text to that shape, within the available viewport.
         int lo=min_w,hi=max_w;
@@ -195,6 +255,7 @@ std::optional<VmMessageDialogLayout> vm_message_dialog_layout(
         std::uint8_t language,type;
         std::size_t choices;
         bool corner,hint;
+        const TextOverlayBackend* body_text;
         std::string title,message;
         VmMessageDialogLayout layout;
     };
@@ -206,10 +267,12 @@ std::optional<VmMessageDialogLayout> vm_message_dialog_layout(
     if(previous&&previous->width==fw&&previous->height==fh&&previous->art_width==aw&&previous->art_height==ah&&
        previous->language==language&&previous->type==type&&previous->choices==choices&&
        previous->corner==appearance.tutorial_corner&&previous->hint==appearance.tutorial_hint&&
+       previous->body_text==appearance.body_text&&
        previous->title==state.prompt.title&&
        previous->message==state.prompt.message)return previous->layout;
     const auto layout=content_layout(fw,fh,state,language,appearance);
     previous=TutorialLayout{fw,fh,aw,ah,language,type,choices,appearance.tutorial_corner,appearance.tutorial_hint,
+        appearance.body_text,
         state.prompt.title,state.prompt.message,layout};
     return layout;
 }
@@ -283,29 +346,37 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
 
     TextOverlayStyle style;
     const bool tutorial_card=appearance.tutorial_card||appearance.tutorial_hint;
-    const auto margin=tutorial_card?tutorial_margin:content_margin;
+    const bool desktop_lesson=appearance.tutorial_hint&&!compact_input;
+    const bool authored=appearance.body_text!=nullptr;
+    const auto draw_body=authored?appearance.body_text->draw:draw_text_overlay;
+    const auto measure_body=authored?appearance.body_text->measure:measure_text_overlay;
+    const auto margin=authored?authored_lesson_margin:tutorial_card?tutorial_margin:content_margin;
     style.x=layout->x+margin;style.width=layout->width-2*margin;style.padding=2;
     style.foreground={246,244,231,255};style.background={68,72,75,0};
     const auto icon=layout->illustration;
     if(icon.width)odh::blit_color_keyed_bitmap(frame,*appearance.illustration,icon,
         std::nullopt,{255,0,255});
-    if(icon.width){style.x+=icon.width+12;style.width-=icon.width+12;}
+    if(icon.width){
+        const int image_w=icon.width+(desktop_lesson?tutorial_image_gap:dialog_image_gap);
+        style.x+=image_w;style.width-=image_w;
+    }
     if(!title.empty()){
         style.y=layout->y+(compact_input?6:12);style.height=compact_input?20:26;
         style.font_size_px=compact_input?11:(appearance.tutorial_corner?21:15);
         style.centered=appearance.center_title;
         (void)draw_text_overlay(frame,title,language,style);
     }
-    style.y=layout->y+message_offset(compact_input,tutorial_card,!title.empty());
+    style.y=layout->y+message_offset(compact_input,tutorial_card,!title.empty(),authored);
     const auto default_bottom=text_input?input_y(*layout)-4:layout->ok_y-4;
     style.height=body_bottom_limit.value_or(default_bottom)-style.y;
-    style.font_size_px=compact_input?11:tutorial_card?tutorial_hint_font:(appearance.tutorial_corner?19:15);
-    style.padding=1;
+    style.font_size_px=compact_input?11:desktop_lesson?tutorial_lesson_font:
+        tutorial_card?tutorial_hint_font:(appearance.tutorial_corner?19:15);
+    style.padding=authored?0:1;
     if(style.height<=style.padding*2)throw std::invalid_argument("VM dialog has no room for message text");
     if(icon.width){
         const auto flow=illustrated_text_flow(message,language,style.font_size_px,
             style.width-2*style.padding,layout->width-2*margin-2*style.padding,
-            icon.y+icon.height-style.y);
+            icon.y+icon.height-style.y,desktop_lesson,measure_body);
         if(flow.total_height+2*style.padding<=style.height){
             TextOverlayResult complete{};complete.line_count=0;complete.visible_lines=0;
             const auto append=[&](const TextOverlayResult& part){
@@ -315,22 +386,22 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
             };
             style.wrap_lines=true;style.first_line=0;style.centered=false;
             if(flow.prefix_draw_bytes){auto top=style;top.height=flow.prefix_height+2*style.padding;
-                append(draw_text_overlay(frame,message.substr(0,flow.prefix_draw_bytes),language,top));}
+                append(draw_body(frame,message.substr(0,flow.prefix_draw_bytes),language,top));}
             if(flow.prefix_bytes<message.size()){auto tail=style;
                 tail.x=layout->x+margin;tail.width=layout->width-2*margin;
                 tail.y+=flow.tail_y;tail.height=flow.tail_height+2*style.padding;
-                append(draw_text_overlay(frame,message.substr(flow.prefix_bytes),language,tail));}
+                append(draw_body(frame,message.substr(flow.prefix_bytes),language,tail));}
             complete.first_line=0;complete.max_first_line=0;complete.has_more=false;return complete;
         }
     }
     if(!text_input&&!body_bottom_limit&&style.height>=48&&
-       measure_text_overlay(message,language,style.font_size_px,style.width-2*style.padding).height>
+       measure_body(message,language,style.font_size_px,style.width-2*style.padding).height>
             style.height-2*style.padding)style.height-=20;
     style.wrap_lines=true;style.first_line=first_line;
     // Genuine overflow/compact input retains the existing complete, scrollable
     // text column instead of dropping words to force the illustrated layout.
     style.centered=!icon.width&&!tutorial_card;
-    const auto page=draw_text_overlay(frame,message,language,style);
+    const auto page=draw_body(frame,message,language,style);
 
     return page;
 }

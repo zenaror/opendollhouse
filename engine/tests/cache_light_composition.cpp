@@ -21,6 +21,7 @@
 #include "files/formats/iff/chunks/OBJD.h"
 #include "world/utils/TriangleRaster.h"
 #include "world/utils/TS1SpriteBlend.h"
+#include "world/utils/MosaicDepth.h"
 #include "simantics/VM.h"
 #include "simantics/entities/VMGameObject.h"
 
@@ -245,6 +246,71 @@ void EnableOriginalAmbient(Fixture& f){
     auto& light=f.blueprint.VisualLight;light.Enabled=true;light.Width=4;light.Height=2;
     light.Generation=light.GeometryGeneration=1;light.Maps.emplace_back(8,uint32_t(1)|(uint32_t(1)<<16));
     light.Tones.assign(4,16);light.Grid.assign(8,0);
+}
+void MosaicFragmentOrder() {
+    Framebuffer target(3,3);
+    Utils::_2DWorldBatch batch;
+    Utils::WorldCamera camera;
+    batch.Target = &target;
+    auto color = st::Color(123,82,41,255);
+    const uint8_t texel = 128;
+    Texture2D pixels, depth;
+    pixels.Width = pixels.Height = depth.Width = depth.Height = 1;
+    pixels.Data = &color;
+    depth.Alpha8 = &texel;
+    MosaicDepth capture({1,1,1,1},3,0,0);
+    capture.AuthoredObjects = {7};
+    const int expected = MosaicDepth::SpriteCode(capture.SpriteBase({0,0,0}),texel);
+    Check(expected != MosaicDepth::Unknown,"fixture needs an authored depth");
+    const auto submit = [&](bool supported,_2DBatchRenderMode mode,int16_t id = 7) {
+        batch.SetObjID(id);
+        auto* sprite = batch.NewSprite(mode);
+        sprite->Pixel = &pixels;
+        sprite->Depth = &depth;
+        sprite->SrcRect = sprite->DestRect = {0,0,1,1};
+        sprite->WorldPosition = {supported ? 0.f : 1.5f,0,0};
+        batch.OffsetTile({supported ? 0.f : -.5f,0,0});
+        batch.OffsetPixel({1,1});
+        batch.Draw(sprite);
+    };
+    const auto paint = [&](bool lastSupported) {
+        batch.Begin(&camera);
+        submit(!lastSupported,_2DBatchRenderMode::Z_BUFFER);
+        submit(lastSupported,_2DBatchRenderMode::Z_BUFFER);
+        batch.End(&capture);
+    };
+    paint(false);
+    Check(capture.Codes[0]==MosaicDepth::Unknown,"equal-depth later unsupported fragment must discard the old code");
+    paint(true);
+    Check(capture.Codes[0]==expected,"equal-depth later authored fragment must write its code");
+    batch.Begin(&camera);
+    submit(true,_2DBatchRenderMode::Z_BUFFER);
+    submit(true,_2DBatchRenderMode::Z_BUFFER,8);
+    batch.End(&capture);
+    Check(capture.Codes[0]==MosaicDepth::Unknown,"non-authored sprite must not supply source depth");
+    paint(true);
+    const auto originalDepth=target.Depth;
+    const auto originalColor=target.Color;
+    for (auto layer : {MosaicDepth::Layer::CachedObjects,MosaicDepth::Layer::ResolvedObjects}) {
+        capture.Layers[0] = layer;
+        batch.Begin(&camera);
+        submit(true,_2DBatchRenderMode::Z_BUFFER);
+        submit(false,_2DBatchRenderMode::Z_BUFFER);
+        batch.End(&capture,uint8_t(layer));
+        Check(capture.Codes[0]==MosaicDepth::Unknown,"object re-emission preserves accepted tie order");
+        Check(target.Depth==originalDepth && target.Color==originalColor,"object re-emission must not paint the target");
+    }
+    paint(true);
+    color.A=2;
+    batch.Begin(&camera);
+    submit(false,_2DBatchRenderMode::Z_BUFFER);
+    batch.End(&capture);
+    Check(capture.Codes[0]==expected,"discarded alpha must preserve depth ownership");
+    color.A=255;
+    batch.Begin(&camera);
+    submit(false,_2DBatchRenderMode::NO_DEPTH);
+    batch.End(&capture);
+    Check(capture.Codes[0]==expected,"no-depth sprite must preserve depth ownership");
 }
 void OriginalFractionalSprite(){
     const auto from565=[](unsigned value){
@@ -647,5 +713,5 @@ void DiagonalWallCut(){
 int main(){try{
     for(bool palette:{false,true})for(bool mix:{false,true})
         for(uint32_t bg:{0xff000000u,0xff3c2814u})CacheCases(palette,mix,bg);
-    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();OriginalFractionalSprite();OriginalLotBackdrop();OriginalObjectPosition();DiagonalWallCut();return 0;
+    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();MosaicFragmentOrder();OriginalFractionalSprite();OriginalLotBackdrop();OriginalObjectPosition();DiagonalWallCut();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

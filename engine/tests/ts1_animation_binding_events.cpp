@@ -105,5 +105,26 @@ int main() {try {
  actor.CarryAnimationState->TS1CompositionPriority=-20;
  actor.AdvanceAnimations(false);
  check(fifo==std::vector<int32_t>({1003,1002,1001}),"real update honors stable sorted persisted priorities beyond the ordinary channel defaults");
+ Animation sample;sample.Name="sample";sample.Duration=1000;
+ motion(sample,"a",{event(100,"101"),event(700,"102")});
+ motion(sample,"b",{event(120,"101")});
+ state=start(sample);state->TS1Phase=.25f;
+ state->TS1BindingEventCursors={1,1};state->TS1BindingPreviousEventTime=250;
+ actor.TS1AnimationController.EventsRun=1;
+ actor.RestoreTS1PoseEvents({"","other;1",""});
+ check(fifo.empty()&&state->TS1BindingEventCursors==std::vector<int32_t>({1,1}),
+       "a mismatched classic clip cannot restore events");
+ actor.RestoreTS1PoseEvents({"","sample;1",""});
+ check(fifo==std::vector<int32_t>({101,101})&&actor.TS1AnimationController.EventsRun==1&&
+       !actor.TS1AnimationController.ClassicPoseEventsPending,
+       "native pose restore retains equal authored events and the consumed count");
+ actor.RestoreTS1PoseEvents({"","sample;1",""});
+ check(fifo==std::vector<int32_t>({101,101}),"reopening a saved pending FIFO does not add callbacks");
+ actor.DispatchTS1AnimationEvents(state.get(),state->TS1BindingPreviousEventTime,700,false);
+ check(fifo==std::vector<int32_t>({101,101,102}),"the next sweep emits only the still-future cue");
+ state=start(sample,true);state->TS1Phase=.6f;state->TS1BindingEventCursors={0,-1};
+ actor.RestoreTS1PoseEvents({"","sample;1",""});
+ check(fifo==std::vector<int32_t>({102})&&state->TS1BindingEventCursors==std::vector<int32_t>({0,0}),
+       "native reverse restore samples only the reached tail");
  std::printf("PASS %d original per-binding animation event contracts\n",checks);return 0;
  } catch(const std::exception& e) {std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

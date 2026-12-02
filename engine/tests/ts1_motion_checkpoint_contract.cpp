@@ -181,8 +181,9 @@ void OwnershipContracts(){
 }
 void ResidentialLeafContracts() {
     using RouteState = VMRoutingFrameState;
-    enum class Case { Turn, Walk, MismatchedState, Passage };
-    for (const auto scenario : {Case::Turn, Case::Walk, Case::MismatchedState, Case::Passage}) {
+    enum class Case { Turn, Walk, Run, MismatchedState, RunMismatchedState, Passage };
+    for (const auto scenario : {Case::Turn, Case::Walk, Case::Run, Case::MismatchedState,
+                               Case::RunMismatchedState, Case::Passage}) {
         OwnershipFixture fixture;
         fixture.Machine.TS1 = true;
         fixture.Routine.Instructions[0].Opcode = 45;
@@ -214,7 +215,8 @@ void ResidentialLeafContracts() {
         auto& motion = avatar.modelMotion;
         motion.Kind = TS1MotionKind::Route;
         motion.Status = 1;
-        motion.ModelState = scenario == Case::Turn ? 4 : 9;
+        const bool running = scenario == Case::Run || scenario == Case::RunMismatchedState;
+        motion.ModelState = scenario == Case::Turn ? 4 : running ? 10 : 9;
         motion.OwnerFrame = 1;
         motion.NextToken = 100;
 
@@ -228,7 +230,8 @@ void ResidentialLeafContracts() {
         classic.Stack.emplace_back();
         classic.Stack[0].TreeID = fixture.Routine.ID;
         const int state = scenario == Case::Turn ? 1 : 3;
-        classic.Stack[0].PrimitiveState = scenario == Case::MismatchedState ? 2 : state;
+        const bool mismatched = scenario == Case::MismatchedState || scenario == Case::RunMismatchedState;
+        classic.Stack[0].PrimitiveState = mismatched ? 2 : state;
         OBJT types;
         st::Writer typeBytes(st::Endian::Little);
         typeBytes.WriteUInt32(fixture.Def.GUID);
@@ -246,7 +249,7 @@ void ResidentialLeafContracts() {
         Check(thread.Queue.size() == 1 && thread.Queue.front() == pending &&
               thread.TS1ObjectUses.size() == 1 && thread.TS1ObjectUses[0].StackDepth == 1,
               "residential route projection lost a queued action or object use");
-        if (scenario == Case::Turn || scenario == Case::Walk) {
+        if (scenario == Case::Turn || scenario == Case::Walk || scenario == Case::Run) {
             Check(thread.Stack.size() == 1 && thread.Stack.front() == owner &&
                   owner->PrimitiveState == state && thread.TS1RouteDefaultsCount == 1,
                   "residential route did not become a classic placeholder");

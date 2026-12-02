@@ -63,6 +63,7 @@ public:
     st::Rectangle SpatialFrame;
     int32_t SpatialReferenceTop = 0;
     bool SpatialFrameExact = false;
+    bool MosaicStraightWall = false;
     int16_t SpatialX = 0, SpatialY = 0, SpatialStory = 0;
     st::Point SpatialFrameScreen;
     int32_t SpatialReferenceScreenY = 0;
@@ -93,6 +94,7 @@ public:
         LogicalHalf = -1;
         SpatialSurface = 0;
         SpatialFrameExact = false;
+        MosaicStraightWall = false;
         SpatialX = SpatialY = SpatialStory = 0;
         PlacementRejected = false;
         OriginalFractionalObject = false;

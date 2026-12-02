@@ -49,6 +49,9 @@ public:
     // Retire a completed trip when the family leaves the property it returned to.
     static bool RetireSavedHomeReturn(TS1NeighborhoodProvider& prov, int16_t family,
                                     Files::Formats::IFF::IffRawFile& file, std::string* error);
+    /// Check the import transaction's preimage while preserving completed return records.
+    static bool ValidateLotImportVisits(TS1NeighborhoodProvider& prov, int16_t house,
+                                        const std::vector<uint8_t>& saved, std::string& error);
     /// Serialize the current neighbourhood without modifying the saved file.
     static bool PrepareSave(TS1NeighborhoodProvider* prov, const std::string& path,
                             const std::vector<int16_t>& deletedFamilies, std::vector<uint8_t>& bytes,

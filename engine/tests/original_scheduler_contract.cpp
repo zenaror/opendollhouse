@@ -379,6 +379,55 @@ static void breakpointRecovery(VM& vm, VMContext& context, FSO::Content::GameObj
     vm.OnDialog = nullptr;
 }
 
+static void scheduledBreakpoints(FSO::Content::GameObject& object) {
+    VMContext context(nullptr);
+    VM vm(&context, nullptr);
+    vm.GlobalState.resize(64, 0);
+    context.Architecture(std::make_unique<VMArchitecture>(8, 8, nullptr, &context));
+    context.Architecture()->Rooms[0].Map.assign(64, 0);
+    context.RoomInfo.resize(1);
+    context.RebuildEnvironmentGeometry();
+
+    CountedObject earlier(&object), later(&object);
+    SleepingObject first(&object), second(&object);
+    VMRoutine fault;
+    auto& breakpoint = fault.Instructions.emplace_back();
+    breakpoint.Opcode = 15;
+    auto condition = std::make_unique<VMBreakPointOperand>();
+    condition->Scope = Scopes::VMVariableScope::Literal;
+    condition->Data = 1;
+    breakpoint.Operand = std::move(condition);
+
+    vm.AddEntity(&earlier);
+    for (auto* entity : {&first, &second}) {
+        vm.AddEntity(entity);
+        auto frame = std::make_shared<VMStackFrame>();
+        entity->Thread = std::make_unique<VMThread>(&context, entity, 16);
+        frame->Routine = &fault;
+        frame->Thread = entity->Thread.get();
+        frame->Caller = entity;
+        frame->Callee = entity;
+        entity->Thread->Stack.push_back(frame);
+        entity->SetAttribute(0, 99);
+    }
+    vm.AddEntity(&later);
+
+    const auto start = context.Clock->Ticks;
+    vm.InternalTick();
+    check(context.Clock->Ticks == start && earlier.visits == 1 && second.visits == 0 && later.visits == 0,
+          "the first script fault suspends the current sweep");
+    check(first.GetAttribute(0) == 0 && second.GetAttribute(0) == 99 && !vm.CanCaptureTS1RemovalState(),
+          "recovery only reinitializes the faulted object and protects the partial sweep from capture");
+
+    vm.InternalTick();
+    check(context.Clock->Ticks == start && earlier.visits == 1 && later.visits == 0 && second.GetAttribute(0) == 0,
+          "the next fault suspends the same sweep without dispatching earlier slots again");
+
+    vm.InternalTick();
+    check(context.Clock->Ticks == start + 1 && earlier.visits == 1 && later.visits == 1 && vm.CanCaptureTS1RemovalState(),
+          "the finished sweep advances time once and can be captured again");
+}
+
 int main(){try{
     VM::UseWorld(false);
     VMContext context(nullptr);VM vm(&context,nullptr);vm.GlobalState.resize(64,0);
@@ -387,6 +436,7 @@ int main(){try{
     FSO::Files::Formats::IFF::Chunks::OBJD definition;definition.GUID=0x12345678;
     FSO::Content::GameObject object;object.OBJ=&definition;object.GUID=definition.GUID;object.Resource=&resource;
     breakpointRecovery(vm, context, object, iff);
+    scheduledBreakpoints(object);
     CountedObject actor(&object);actor.Thread=std::make_unique<VMThread>(&context,&actor,16);
     VMStackFrame frame;frame.Thread=actor.Thread.get();frame.Caller=&actor;frame.Callee=&actor;
     VMSleep sleep;VMSleepOperand operand;

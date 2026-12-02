@@ -888,53 +888,14 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
             return;
         }
 
-        const auto* group = Entity->MultitileGroup;
-        const auto recoverUnplacedObjects = [&](const auto& parts) {
-            using FSO::LotView::Model::LotTilePos;
-            const auto canReinitialize = [](const auto* part) {
-                return part && !part->Dead && !part->GhostImage && part->Thread &&
-                    !part->Thread->TS1SynchronousCallRunning() &&
-                    dynamic_cast<const VMGameObject*>(part) &&
-                    part->Position() == LotTilePos::OUT_OF_WORLD && !part->Container &&
-                    part->EntryPoints[3].ActionFunction == 0;
-            };
-            if (parts.empty() || !std::all_of(parts.begin(), parts.end(), canReinitialize))
-                return false;
+        // The manager handles faults after the running interpreter has unwound.
+        // Checks and factory/initializer calls keep their own recovery boundary.
+        if (Context->VM->TS1DispatchingThread == this && !TS1SynchronousCallRunning()) {
+            Entity->TS1SchedulerState |= VM::TS1BreakpointPending;
+            return;
+        }
 
-            // Without Cleanup, DVD 4320db/4231a8 clears each part's state
-            // and prepares each Main before calling any part's Init.
-            // Keep the current machine alive while this Tick unwinds.
-            for (auto* part : parts) {
-                for (size_t i = 0; i < part->AttributeData().size(); ++i)
-                    part->SetAttribute(int32_t(i), 0);
-                auto& thread = *part->Thread;
-                thread.TempRegisters.fill(0);
-                thread.TempXL.fill(0);
-                thread.DetachTS1StackMotion();
-                thread.DropFrames();
-                thread.TS1CallWords.reset();
-                thread.TS1CallBase = 0;
-                part->Reset(Context);
-            }
-            for (auto* part : parts) {
-                if (part->Dead || part->MultitileGroup != group) continue;
-                try {
-                    part->RunTS1InitEntry(Context, false);
-                } catch (const Primitives::VMTS1Breakpoint&) {
-                    // Init aborted. Its prepared Main can still run next visit.
-                } catch (const std::exception& error) {
-                    if (Context->VM->OnSimanticsException)
-                        Context->VM->OnSimanticsException(part, part, error.what());
-                }
-                if (!part->Dead) part->TS1PublishSimIndependent();
-            }
-            return true;
-        };
-        // Init can change group membership while publishing objects.
-        const bool reinitialized = group
-            ? recoverUnplacedObjects(std::vector<VMEntity*>(group->Objects))
-            : recoverUnplacedObjects(std::array<VMEntity*, 1>{Entity});
-        if (!reinitialized) Entity->Reset(Context);
+        RecoverTS1Breakpoint(false);
     } catch (std::exception& e) {
         if (!resetOnError) throw; // isolated caller owns recovery; never start a gameplay reset
         if (Stack.size() == 0) return; //???
@@ -960,6 +921,74 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
             if (Delete) Entity->Delete(true, context->VM()->Context);
         } else {
             DropFrames(); // TS1(sims): FreeSO — an exception in a check tree fails the check, it does not reset anything
+        }
+    }
+}
+
+void VMThread::RecoverTS1Breakpoint(bool scheduled) {
+    using FSO::LotView::Model::LotTilePos;
+    const auto* group = Entity->MultitileGroup;
+    // Init can change group membership while publishing objects.
+    const auto parts = group ? group->Objects : std::vector<VMEntity*>{Entity};
+    const auto* definition = Entity->Object ? Entity->Object->OBJ : nullptr;
+    const bool immediate = scheduled && parts.size() == 1 && definition && definition->MasterID == 0;
+    const auto canReinitialize = [immediate](const VMEntity* part) {
+        return part && !part->Dead && !part->GhostImage && part->Thread &&
+            !part->Thread->TS1SynchronousCallRunning() && dynamic_cast<const VMGameObject*>(part) &&
+            part->EntryPoints[3].ActionFunction == 0 &&
+            (immediate || (part->Position() == LotTilePos::OUT_OF_WORLD && !part->Container));
+    };
+    if (parts.empty() || !std::all_of(parts.begin(), parts.end(), canReinitialize)) {
+        Entity->Reset(Context);
+        return;
+    }
+
+    // DVD 4320db preserves a simple object's physical placement while
+    // reinitializing it and running the first Main visit out of the world.
+    VMTS1PhysicalPlacement placement;
+    VMEntity* support = nullptr;
+    const auto direction = Entity->Direction();
+    if (immediate) {
+        placement = Context->TS1ResolvePhysicalPlacement(Entity, true);
+        support = Context->VM->GetObjectById(placement.ParentID);
+        if (placement.Valid || placement.ParentID) Entity->UnplaceTS1(Context);
+        if (Entity->Dead) return;
+    }
+
+    // DVD 431c90/4231a8 prepare each part's clean state and Main before Init.
+    for (auto* part : parts) {
+        for (size_t i = 0; i < part->AttributeData().size(); ++i)
+            part->SetAttribute(int32_t(i), 0);
+        auto& thread = *part->Thread;
+        thread.TempRegisters.fill(0);
+        thread.TempXL.fill(0);
+        thread.DetachTS1StackMotion();
+        thread.DropFrames();
+        thread.TS1CallWords.reset();
+        thread.TS1CallBase = 0;
+        part->Reset(Context);
+    }
+    for (auto* part : parts) {
+        if (part->Dead || part->MultitileGroup != group) continue;
+        try {
+            part->RunTS1InitEntry(Context, false);
+            if (immediate && !part->Dead) part->Thread->RunTS1FreshTick();
+        } catch (const Primitives::VMTS1Breakpoint&) {
+            // Init aborted. Its prepared Main can still run next visit.
+        } catch (const std::exception& error) {
+            if (Context->VM->OnSimanticsException)
+                Context->VM->OnSimanticsException(part, part, error.what());
+        }
+        if (part->Dead) continue;
+        if (immediate) part->TS1SetSchedulerDelay(-1);
+        part->TS1PublishSimIndependent();
+        if (placement.Valid && (!placement.ParentID ||
+            (support && !support->Dead && Context->VM->GetObjectById(placement.ParentID) == support))) {
+            Context->TS1PreflightPhysicalPlacement(part, placement);
+            part->PrePositionChange(Context);
+            part->SetIndivPosition(placement.Position, direction, Context, {});
+            Context->TS1CommitPhysicalPlacement(part, placement);
+            part->PositionChange(Context, false);
         }
     }
 }
@@ -1039,8 +1068,15 @@ void VMThread::NextInstruction() {
                             rf->TS1OriginalGraphRouting &&
                             static_cast<VMAvatar*>(rf->Caller)->GetPersonData(VMPersonDataVariable::RouteResult) ==
                                 int16_t(Model::Routing::VMRouteFailCode::DestTileOccupiedPerson);
+                        // A fixed-offset relative request with no active route can
+                        // return to its authored fallback before the next actor is dispatched.
+                        const bool rejectedDirectionalGoal = relative && instruction.Opcode == 27 &&
+                            rf->TS1OriginalGraphRouting && !rf->CurRoute &&
+                            rf->OwnedSlot->MinProximity == rf->OwnedSlot->MaxProximity &&
+                            (static_cast<uint32_t>(rf->OwnedSlot->Rsflags) & 0xffu) != 0;
                         const bool rejectedQuietly = !rf->CallFailureTrees && (authoredSlot ||
                             (relative && (portalRelative || personBlockedRelative ||
+                                rejectedDirectionalGoal ||
                                 rf->OwnedSlot->MaxProximity > rf->OwnedSlot->MinProximity)));
                         // DVD 45c903 returns false immediately after the
                         // outer relative route's feedback has already returned.

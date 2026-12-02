@@ -33,6 +33,8 @@
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks { class SPRFrame; class SPR2Frame; } } } } }
 
+namespace FSO::LotView { class MosaicDepth; }
+
 namespace FSO { namespace LotView { namespace Utils {
 
 class _2DWorldBatch {
@@ -73,6 +75,7 @@ public:
     void Resume() { Begin(WorldCamera_); }
     /// Processes the accumulated draw commands and paints Target.
     void End();
+    void End(MosaicDepth* capture, uint8_t replayLayer = 0);
 
     st::Rectangle GetSpriteListBounds();
 
@@ -115,7 +118,8 @@ private:
     // scratch for the rasterizer (texel lookup per destination column/row)
     std::vector<int32_t> ColPx, ColZ, ColM, RowPx, RowZ, RowM;
 
-    void RenderSprite(_2DSprite* sprite);
+    template<bool Capture>
+    void RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_t replayLayer);
 };
 
 }}}

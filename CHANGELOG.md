@@ -35,6 +35,15 @@ Notable changes for players and contributors, following
 - Raising and lowering terrain uses the original height step and price. In
   desktop Build mode, Undo and Redo restore the terrain, lawn and household funds.
   Terrain updates while the button is held, and the whole stroke takes one Undo.
+- Desktop Build mode can undo and redo roof pitch and style changes alongside
+  earlier edits to the lot.
+- Pets use the intended training amounts when learning skills such as pouncing.
+- After reopening a home, a queued action can interrupt a resumed animation
+  as it does in the original game.
+- Pausing Live mode captures the current pose of Sims on the displayed floor
+  for the scene and the next save.
+- Watching television resumes at the right point after reopening a save
+  made while a Sim was sitting down.
 - The desktop camera follows the original lot boundaries. Rotating when the
   view points beyond the playable lot brings the camera back over the terrain.
 - The desktop lot shows its paused indicator when switching away from the
@@ -174,6 +183,11 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- The desktop tutorial uses an animated arrow for its guide targets. The
+  Relationships hint shows the neutral portrait of the Sim selected by the
+  lesson. Its arrow follows the Relationships tab and the page's final slot
+  when the slot is visible.
+
 - The Novato tutorial shows the phone and Career button illustrations in
   their lessons. Tutorial confirmations leave the scene visible behind them.
 
@@ -192,6 +206,13 @@ Notable changes for players and contributors, following
 
 - Sims and pets resume walking after a turn when they are already slowing
   to stop, keeping their position consistent for nearby Sims.
+- Foreground actions such as sitting or reaching use the original animation
+  priority after a turn or stop. Saving preserves the active animation's
+  composition settings.
+- Sim animations follow the original rules for how bones receive each layer
+  of a pose and when to hold a keyframe.
+- The first frame after opening a lot or starting an idle animation stays
+  at the current animation phase.
 
 - In an occupied home, you can place another copy of a catalog item after
   buying it.
@@ -202,6 +223,10 @@ Notable changes for players and contributors, following
 - Residential Buy mode offers subcategories when browsing by function or
   room, including the full list for each function. The Back button returns
   to the category list.
+- Public lots on New Nintendo 3DS show their own Buy categories and filter
+  items by function. Leaving the hand tool returns to the same catalog page.
+- The Studio Town Buy catalog uses the Dining, Shops and Miscellaneous
+  icons referenced by the installed game data.
 
 - Object shadows line up with the floor tiles beneath them.
 

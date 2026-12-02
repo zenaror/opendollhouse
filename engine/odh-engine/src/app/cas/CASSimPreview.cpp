@@ -201,7 +201,8 @@ struct CASSimPreview::OriginalIdle {
         const auto render = [&](const Layer& layer, float weight) {
             if (!layer.State->Anim || weight == 0 || layer.IsBase) return;
             const float frame = layer.Frame(DrawingTime);
-            Animator::RenderFrameTS1(avatar,layer.State->Anim,int(frame),std::fmod(frame,1.0f),weight,layer.State->Loop);
+            Animator::RenderFrameTS1(avatar,layer.State->Anim,int(frame),std::fmod(frame,1.0f),weight,
+                layer.State->Loop,layer.State->TS1RootTranslationMode,layer.State->TS1RootRotationMode);
         };
         // Weights are absolute per bone. Normalizing the first layer to 1
         // discards the original 200ms outgoing envelope and creates a snap.

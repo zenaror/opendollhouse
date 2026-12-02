@@ -642,6 +642,35 @@ bool TS1NeighbourhoodWriter::RetireSavedHomeReturn(TS1NeighborhoodProvider& prov
     return true;
 }
 
+bool TS1NeighbourhoodWriter::ValidateLotImportVisits(TS1NeighborhoodProvider& prov, int16_t house,
+        const std::vector<uint8_t>& saved, std::string& error) {
+    IffRawFile file;
+    if (!file.Parse(saved, &error)) return false;
+    std::set<int16_t> expected;
+    for (const auto& [family, visit] : prov.GameState.SavedVisits) {
+        if (visit.Home == house || visit.House == house) expected.insert(family);
+    }
+
+    auto reject = [&] {
+        error = "The destination has an active or changed saved visit.";
+        return false;
+    };
+    std::set<int16_t> matched;
+    for (const auto& record : file.Chunks) {
+        if (record.Type != "ODHV") continue;
+        const auto* data = record.Data.data();
+        if (record.Data.size() < 32 || LE32(data) != 1) return reject();
+        const auto family = int16_t(record.ID);
+        const bool known = expected.count(family) != 0;
+        if (!known && int16_t(LE16(data + 4)) != house && int16_t(LE16(data + 6)) != house) continue;
+        if (!known || !matched.insert(family).second ||
+            record.Data != SavedVisitPayload(prov.GameState.SavedVisits.at(family)) ||
+            prov.FamilyAway(family)) return reject();
+    }
+    if (matched != expected) return reject();
+    return true;
+}
+
 bool TS1NeighbourhoodWriter::PrepareEviction(TS1NeighborhoodProvider* prov, int16_t house,
         std::vector<uint8_t>& bytes, std::string* error) {
     bytes.clear();

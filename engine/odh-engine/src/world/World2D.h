@@ -34,6 +34,7 @@
 namespace FSO { namespace LotView {
 
 class WorldState;
+class MosaicDepth;
 namespace Model { class Blueprint; }
 class WorldComponent;
 namespace Components { class ObjectComponent; }
@@ -76,6 +77,7 @@ public:
     void PreDraw(WorldState& state);
     /// Paint to screen. Fills the whole target (composite copy) and draws the dynamic objects.
     void Draw(WorldState& state, Framebuffer& target, bool retain = false);
+    void Draw(WorldState& state, Framebuffer& target, bool retain, MosaicDepth* capture);
     // Screen pixels painted over the static composite, with exclusive upper bounds.
     void MarkDynamic(int x0, int y0, int x1, int y1);
 
@@ -145,6 +147,7 @@ private:
     /// Merges layers and resolves ambiguous coverage inside rect (buffer coordinates).
     void BuildComposite(const st::Rectangle& rect, WorldState& state);
     void ResolveComposite(const st::Rectangle& rect, WorldState& state);
+    void CaptureMosaicDepth(WorldState& state, Framebuffer& target, MosaicDepth& capture, st::Point offset);
     struct ObjectView {
         Components::ObjectComponent* Object = nullptr;
         const void* Graphic = nullptr;

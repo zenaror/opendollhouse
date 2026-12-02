@@ -292,6 +292,10 @@ private:
     } TS1ImmediateInteraction;
     bool AlternateTick = false;
     bool EntityTickActive = false; // transient execution context; never saved
+    Engine::VMThread* TS1DispatchingThread = nullptr;
+    int16_t TS1InterruptedSlot = 0;
+    static constexpr uint32_t TS1BreakpointPending = 0x00040000u;
+    void RecoverTS1Breakpoint(VMEntity& entity);
     uint32_t TS1InterpreterCalls = 0; // transient; snapshots require zero
     std::deque<VMTS1RemovalRequest> TS1PendingRemovals;
     bool TS1DrainingRemovals = false;

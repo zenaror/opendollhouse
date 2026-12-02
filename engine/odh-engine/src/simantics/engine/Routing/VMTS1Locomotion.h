@@ -110,6 +110,16 @@ inline float TS1ModelHeadingUnits(double radians) {
     return units;
 }
 
+inline float TS1SteeringHeadingUnits(float dx, float dy) {
+    // The route model forms the target in octants before subtracting the
+    // current heading. Preserve the source operation order at half turns.
+    constexpr float fullCircle = 2.f * 3.14159265358979323846f;
+    const double angle = std::atan2(double(dy), double(dx));
+    const float scaled = angle < 0.0 ? float(angle + fullCircle) * 8.f : float(angle * 8.0);
+    const float heading = scaled / fullCircle + 2.f;
+    return heading >= 8.f ? heading - 8.f : heading;
+}
+
 // DVD state3 at 0058df41/0058f4f2. These boundaries select the authored
 // root-turn clip; state4 applies only the residual to the model heading.
 inline TS1TurnSelection TS1SelectTurn(float difference, float rate, int species) {

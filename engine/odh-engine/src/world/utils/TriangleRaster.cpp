@@ -166,9 +166,9 @@ static void DrawSampledTriangle(Framebuffer& fb, const RasterVertex& a, const Ra
                 if ((rrow && fb.ResolvePrelit && fb.IsPrelit(pixel)) ||
                     (fb.DeferredOutsideTint && room == Framebuffer::OUTSIDE_LIGHT_ROOM)) {
                     const auto light = fb.CachedLight(room);
-                    r = (std::clamp(r, 0, 255) * (light.R + (light.R >> 7))) >> 8;
-                    g = (std::clamp(g, 0, 255) * (light.G + (light.G >> 7))) >> 8;
-                    bb = (std::clamp(bb, 0, 255) * (light.B + (light.B >> 7))) >> 8;
+                    r = (std::clamp<int32_t>(r, 0, 255) * (light.R + (light.R >> 7))) >> 8;
+                    g = (std::clamp<int32_t>(g, 0, 255) * (light.G + (light.G >> 7))) >> 8;
+                    bb = (std::clamp<int32_t>(bb, 0, 255) * (light.B + (light.B >> 7))) >> 8;
                 }
                 crow[x] = Framebuffer::Pack((uint8_t)std::min<int32_t>(255, std::max<int32_t>(0, r)), (uint8_t)std::min<int32_t>(255, std::max<int32_t>(0, g)),
                                             (uint8_t)std::min<int32_t>(255, std::max<int32_t>(0, bb)), 255);

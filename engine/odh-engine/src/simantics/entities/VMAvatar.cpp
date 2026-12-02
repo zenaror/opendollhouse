@@ -1289,10 +1289,7 @@ void VMAvatar::Tick() {
 
     if (avatar->CarryAnimationState != nullptr && !avatar->CarryAnimationState->TS1Clock) {
         auto& carry = avatar->CarryAnimationState;
-        const float pose = carry->TS1Clock ? carry->TS1PoseFrame() : carry->CurrentFrame;
-        if (carry->TS1Clock) FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), carry->Anim,
-            int(pose), std::fmod(pose, 1.f), 1.f, carry->Loop);
-        else FSO::Vitaboy::Animator::RenderFrame(avatar->Avatar.get(), carry->Anim, int(carry->CurrentFrame), 0.f, 1.f);
+        FSO::Vitaboy::Animator::RenderFrame(avatar->Avatar.get(), carry->Anim, int(carry->CurrentFrame), 0.f, 1.f);
     }
 
     if (Thread && Thread->Context->VM->TS1) {
@@ -1342,6 +1339,21 @@ void VMAvatar::UpdateTS1MotionRate(int modelState) {
 void VMAvatar::StartTS1Animation(const std::shared_ptr<VMAnimationState>& state, float rate) {
     if (state && !TS1ExternalAnimationClock && Thread && Thread->Context && Thread->Context->VM->TS1)
         state->StartTS1Clock(TS1AnimationTimestamp(), rate);
+}
+
+void VMAvatar::StartTS1ForegroundAnimation(const std::shared_ptr<VMAnimationState>& state, float rate) {
+    StartTS1Animation(state, rate);
+    Animations.push_back(state);
+
+    // A turn or stop leaves a transfer for the next foreground instance.
+    // Starting a posture or carry animation leaves the transfer pending.
+    auto& controller = TS1AnimationController;
+    if (state->TS1Clock && controller.OriginalLifecycle && controller.MotionForegroundTransfer) {
+        controller.MotionForegroundTransfer = 0;
+        state->TS1CompositionPriority += 5;
+        state->TS1RootTranslationMode = 0;
+        state->TS1RootRotationMode = 0;
+    }
 }
 
 void VMAvatar::UpdateTS1BackgroundAnimation() {
@@ -1405,13 +1417,30 @@ void VMAvatar::ApplyTS1LegacyTerminalPose(float totalWeight) {
     if (state.TS1Clock) {
         const float pose = state.TS1PoseFrame();
         FSO::Vitaboy::Animator::RenderFrameTS1(Avatar.get(), state.Anim, int(pose),
-            std::fmod(pose, 1.f), state.Weight, false);
+            std::fmod(pose, 1.f), state.Weight, false, state.TS1RootTranslationMode, state.TS1RootRotationMode);
     } else {
         RenderLegacyAnimationEndPose(Avatar.get(), state, totalWeight + state.Weight);
     }
 }
 
 void VMAvatar::QueueClassicTS1PoseEvents() {
+    CollectTS1PoseEvents(nullptr);
+    TS1AnimationController.ClassicPoseEventsPending = !TS1AnimationController.Events.empty();
+}
+
+void VMAvatar::RestoreTS1PoseEvents(const std::array<std::string_view, 3>& savedChannels) {
+    // An exact native FIFO can contain callbacks from a previous sample or
+    // two identical values from different bindings. Preserve its order.
+    const auto hasPending = [](const auto& channel) {
+        return channel && !channel->EventQueue.empty();
+    };
+    if (!TS1AnimationController.Events.empty() || TS1AnimationController.ClassicPoseEventsPending ||
+        hasPending(TS1BackgroundAnimationState) || hasPending(CarryAnimationState) ||
+        std::any_of(Animations.begin(), Animations.end(), hasPending)) return;
+    CollectTS1PoseEvents(&savedChannels);
+}
+
+void VMAvatar::CollectTS1PoseEvents(const std::array<std::string_view, 3>* savedChannels) {
     const TS1AnimationChannelOrder order(*this, true);
     for (size_t i = 0; i < order.count; ++i) {
         const auto channel = order.data[i];
@@ -1419,20 +1448,43 @@ void VMAvatar::QueueClassicTS1PoseEvents() {
             : channel == int64_t(Animations.size()) ? CarryAnimationState.get()
             : Animations[size_t(channel)].get();
         if (!state || state->TimePropertyLists.empty()) continue;
+        auto previous = state->TS1BindingPreviousEventTime;
+        if (savedChannels) {
+            const auto recorded = (*savedChannels)[channel == -1 ? 0 :
+                channel == int64_t(Animations.size()) ? 2 : 1];
+            const auto nameEnd = recorded.find(';');
+            if (nameEnd == std::string_view::npos || !state->TS1Clock || !state->Anim ||
+                recorded.substr(0, nameEnd) != state->Anim->Name) continue;
+            // The loaded DVD model creates fresh binding cursors and samples
+            // them at the saved pose before the first script sweep.
+            std::fill(state->TS1BindingEventCursors.begin(), state->TS1BindingEventCursors.end(), 0);
+            previous = 0;
+        }
         const auto time = state->TS1EventTime();
-        DispatchTS1AnimationEvents(state, state->TS1BindingPreviousEventTime, time,
-            false, &TS1AnimationController.Events);
+        DispatchTS1AnimationEvents(state, previous, time, false, &TS1AnimationController.Events);
         state->TS1BindingPreviousEventTime = time;
     }
-    TS1AnimationController.ClassicPoseEventsPending = !TS1AnimationController.Events.empty();
 }
 
 void VMAvatar::AdvanceAnimations(bool allowSound) {
+    AdvanceAnimationChannels(allowSound, false);
+}
+
+void VMAvatar::SampleTS1AnimationPose() {
+    if (!Avatar || TS1ExternalAnimationClock) return;
+    // The lot view can sample the source clock without running the person's
+    // update. There is no elapsed legacy frame or locomotion step.
+    AdvanceAnimationChannels(true, true);
+    ApplyHeadSeek(Avatar->HeadSeek.last_fraction);
+    Avatar->ReloadSkeleton();
+}
+
+void VMAvatar::AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly) {
     //animation update for avatars
     VMAvatar* avatar = this;
     const bool holdLegacyEnd = Thread && Thread->Context && Thread->Context->VM->TS1 &&
         !TS1ExternalAnimationClock;
-    if (TS1LegacyTerminalPose && !CanApplyTS1LegacyTerminalPose(false))
+    if (!sourceClockOnly && TS1LegacyTerminalPose && !CanApplyTS1LegacyTerminalPose(false))
         TS1LegacyTerminalPose.reset();
     float totalWeight = 0.0f;
     const TS1AnimationChannelOrder order(*this);
@@ -1440,11 +1492,11 @@ void VMAvatar::AdvanceAnimations(bool allowSound) {
         const auto channel=order.data[i];
         const bool background = channel == -1;
         const bool carry = channel == int64_t(Animations.size());
-        if (carry) ApplyTS1LegacyTerminalPose(totalWeight);
+        if (carry && (!sourceClockOnly || CanApplyTS1LegacyTerminalPose(true)))
+            ApplyTS1LegacyTerminalPose(totalWeight);
         auto state = background ? TS1BackgroundAnimationState.get()
             : carry ? CarryAnimationState.get() : Animations[size_t(channel)].get();
-        if (background && (!state || !state->TS1Clock)) continue;
-        if (carry && (!state || !state->TS1Clock)) continue;
+        if (!state || (!state->TS1Clock && (sourceClockOnly || carry || background))) continue;
         if (carry || background) totalWeight = 1.f;
         else totalWeight += state->Weight;
         if (state->TS1Clock) {
@@ -1454,13 +1506,14 @@ void VMAvatar::AdvanceAnimations(bool allowSound) {
                 //597c54 samples the clock but skips phase and event history
                 // when none of the resource's bones bind to this skeleton.
                 state->TS1Timestamp=TS1AnimationTimestamp();
+                state->TS1SampleHasElapsed=false;
                 continue;
             }
             if (original || !state->EndReached || state->Loop) {
                 const int32_t previousEventTime = original ? state->TS1BindingPreviousEventTime : state->TS1EventTime();
                 state->AdvanceTS1Clock(TS1AnimationTimestamp());
                 if (original && state->EndReached && !state->Loop) state->Speed=0;
-                if (!carry && channel == 0 && TS1ModelMotion.BlendActive
+                if (!sourceClockOnly && !carry && channel == 0 && TS1ModelMotion.BlendActive
                     && TS1ModelMotion.ForegroundAnimation == state->Anim->Name)
                     state->Weight = Engine::Routing::TS1AdvanceStopBlend(TS1ModelMotion, TS1AnimationTimestamp());
                 const int32_t eventTime = state->TS1EventTime();
@@ -1493,14 +1546,15 @@ void VMAvatar::AdvanceAnimations(bool allowSound) {
                     }
                     emit(eventTime, false);
                 }
-            } else if (!carry && channel == 0 && TS1ModelMotion.BlendActive
+            } else if (!sourceClockOnly && !carry && channel == 0 && TS1ModelMotion.BlendActive
                 && TS1ModelMotion.ForegroundAnimation == state->Anim->Name) {
                 state->Weight = Engine::Routing::TS1AdvanceStopBlend(TS1ModelMotion, TS1AnimationTimestamp());
             }
             const float poseFrame = state->TS1PoseFrame();
             FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim,
-                int(poseFrame), std::fmod(poseFrame, 1.f),
-                carry || background ? 1.f : state->Weight, state->Loop);
+                int(poseFrame), state->TS1InterpolatePose ? std::fmod(poseFrame, 1.f) : -1.f,
+                carry || background ? 1.f : state->Weight, state->Loop,
+                state->TS1RootTranslationMode, state->TS1RootRotationMode);
             continue;
         }
         if (state->EndReached) {
@@ -1630,7 +1684,8 @@ void VMAvatar::FractionalAnim(float fraction) {
             if (!carry) continue;
             const float pose=carry->TS1Clock ? carry->TS1PoseFrame() : carry->CurrentFrame;
             if(carry->TS1Clock)FSO::Vitaboy::Animator::RenderFrameTS1(Avatar.get(),carry->Anim,
-                int(pose),std::fmod(pose,1.f),1.f,carry->Loop);
+                int(pose),carry->TS1InterpolatePose ? std::fmod(pose,1.f) : -1.f,1.f,carry->Loop,
+                carry->TS1RootTranslationMode,carry->TS1RootRotationMode);
             else FSO::Vitaboy::Animator::RenderFrame(Avatar.get(),carry->Anim,int(pose),0.f,1.f);
             continue;
         }
@@ -1639,7 +1694,8 @@ void VMAvatar::FractionalAnim(float fraction) {
         totalWeight += state->Weight;
         if (state->TS1Clock) {
             float visualFrame = state->TS1PoseFrame();
-            if ((!state->EndReached || state->Loop) && state->Anim->Duration > 0.f) {
+            if (state->TS1InterpolatePose && state->TS1SampleHasElapsed &&
+                (!state->EndReached || state->Loop) && state->Anim->Duration > 0.f) {
                 const float change = fraction * float(TS1RawAnimationClock ? 42 : 50) * state->Speed / state->Anim->Duration;
                 float phase = state->TS1Phase;
                 phase += state->PlayingBackwards ? -change : change;
@@ -1650,7 +1706,8 @@ void VMAvatar::FractionalAnim(float fraction) {
             // The foreground still owns its final pose until the simulation
             // replaces it. Reapply it after the posture loop on every draw.
             FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim, int(visualFrame),
-                std::fmod(visualFrame, 1.f), state->Weight, state->Loop);
+                state->TS1InterpolatePose ? std::fmod(visualFrame, 1.f) : -1.f, state->Weight, state->Loop,
+                state->TS1RootTranslationMode, state->TS1RootRotationMode);
             continue;
         }
         if (state->EndReached) {

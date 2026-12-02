@@ -5,6 +5,7 @@
  */
 // Translated from FreeSims SimsVille/SimsAntics/primitives/VMPlaySound.cs
 #include "simantics/primitives/VMPlaySound.h"
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -59,7 +60,7 @@ VMPrimitiveExitCode VMPlaySound::Execute(VMStackFrame* context, VMPrimitiveOpera
     }
 
     // TS1(sims): events that act on the calling object's own sounds instead of starting one:
-    // tv_turn_off / stereo_turnoff (kKillInstance), radio_next_song (kSndobCancelNote), kSndobStop / kSndobKill.
+    // tv_turn_off / stereo_turnoff (kKillInstance), kSndobStop / kSndobKill.
     if (fwav != nullptr && HITVM::Get() != nullptr)
     {
         auto reg = HITVM::Get()->GetEvent(fwav->Name);
@@ -79,21 +80,26 @@ VMPrimitiveExitCode VMPlaySound::Execute(VMStackFrame* context, VMPrimitiveOpera
             if (HITVM::Get()->EventLog) HITVM::Get()->EventLog(fwav->Name, "kill instance " + std::to_string(owner->ObjectID));
             return VMPrimitiveExitCode::GOTO_TRUE;
         }
-        if (reg != nullptr && reg->EventType == HITEvents::kSoundobCancelNote)
-        {
-            for (auto& t : owner->SoundThreads)
-            {
-                auto tv = std::dynamic_pointer_cast<FSO::HIT::HITTVOn>(t.Sound);
-                if (tv != nullptr) tv->PlayNext(); // next song / next clip
-            }
-            return VMPrimitiveExitCode::GOTO_TRUE;
-        }
     }
 
     if (fwav != nullptr && lastThread == nullptr && HITVM::Get() != nullptr) {
         auto thread = HITVM::Get()->PlaySoundEvent(fwav->Name);
         if (thread != nullptr) {
-            if (owner == nullptr) return VMPrimitiveExitCode::GOTO_TRUE;
+            using FSO::HIT::HITTVOn;
+            auto station = dynamic_cast<HITTVOn*>(thread.get());
+            if (station && station->IsObjectStation()) {
+                // A retune replaces this object's source registration and
+                // leaves other objects on the old station until they retune.
+                auto& sounds = owner->SoundThreads;
+                sounds.erase(std::remove_if(sounds.begin(), sounds.end(), [&](const VMSoundEntry& entry) {
+                    auto previous = dynamic_cast<HITTVOn*>(entry.Sound.get());
+                    if (!previous || !previous->IsObjectStation() || previous == station) return false;
+                    previous->RemoveOwner(owner->ObjectID);
+                    return true;
+                }), sounds.end());
+                if (std::any_of(sounds.begin(), sounds.end(), [&](const VMSoundEntry& entry) { return entry.Sound == thread; }))
+                    return VMPrimitiveExitCode::GOTO_TRUE;
+            }
             if (!thread->AlreadyOwns(owner->ObjectID)) thread->AddOwner(owner->ObjectID);
 
             auto ava = dynamic_cast<VMAvatar*>(owner);

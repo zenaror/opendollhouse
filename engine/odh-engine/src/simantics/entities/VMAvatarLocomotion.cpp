@@ -49,12 +49,7 @@ VMAnimationState* VMAvatar::SelectTS1MotionAnimation(int32_t code, bool loop, bo
     // Model-created locomotion starts with the default interruption value.
     // The clip's time properties can override it after playback starts.
     state->TS1ScriptInterruptible = -1;
-    StartTS1Animation(state, reverse ? -TS1MotionRate : TS1MotionRate);
-    if (controller.MotionForegroundTransfer) {
-        state->TS1CompositionPriority += 5;
-        controller.MotionForegroundTransfer = 0;
-    }
-    Animations.push_back(state);
+    StartTS1ForegroundAnimation(state, reverse ? -TS1MotionRate : TS1MotionRate);
     controller.MotionCode = code;
     TS1ModelMotion.ForegroundAnimation = animation->Name;
     TS1ModelMotion.ForegroundInterruptible = state->TS1ScriptInterruptible;

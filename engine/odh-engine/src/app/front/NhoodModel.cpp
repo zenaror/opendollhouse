@@ -604,8 +604,8 @@ bool NhoodModel::CanImportEditorLot(int house, bool residential) const {
         provider->GetFamilyForHouse(int16_t(house))) return false;
     if (CurrentArea != Area::Neighbourhood && (residential || !target->Community)) return false;
     const auto& visits = provider->GameState.SavedVisits;
-    return std::none_of(visits.begin(), visits.end(), [house](const auto& visit) {
-        return visit.second.House == house || visit.second.Home == house;
+    return std::none_of(visits.begin(), visits.end(), [house, provider](const auto& visit) {
+        return (visit.second.House == house || visit.second.Home == house) && provider->FamilyAway(visit.first);
     });
 }
 
@@ -652,6 +652,8 @@ bool NhoodModel::ImportEditorLot(int house, bool residential, const std::array<s
             return false;
         }
     }
+    if (!FSO::Content::TS1::TS1NeighbourhoodWriter::ValidateLotImportVisits(
+            *Prov(), int16_t(house), neighborhood.Before, error)) return false;
     neighborhood.After = neighborhood.Before;
     const auto relative = Transaction::LotDescriptionRelative(house);
     if (!PrepareLotDescription(Prov()->FindUserOrTemplate(relative), uint16_t(2000 + house),

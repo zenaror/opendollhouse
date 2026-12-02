@@ -18,6 +18,7 @@
 #include "simantics/engine/VMThread.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/primitives/VMPlaySound.h"
+#include "simantics/primitives/VMStopAllSounds.h"
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -269,7 +270,9 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     std::ofstream(root / "SoundData/test.hot") <<
         "[EventMappingEquate]\nkSetMusicMode=36\n[EventMapping]\nbkground_buy1=kSetMusicMode,1\nbkground_build=kSetMusicMode,2\nbkground_live=kSetMusicMode,0\nbkground_nhood1=kSetMusicMode,3\nbkground_fade=kSetMusicMode,9\nstation_unleashed=kSetMusicMode,12\nstation_superstar=kSetMusicMode,13\nmusic_superstar_transition=kSetMusicMode,14\nmusic_magictown=kSetMusicMode,15\n"
         "station_dtnhood=kSetMusicMode,10\nstation_dtbuy=kSetMusicMode,10\nstation_ezexp=30,65537\nsetambience_downtown=52,2\n"
-        "station_vacation=kSetMusicMode,11\nkill_all_objectsounds=105\n";
+        "station_vacation=kSetMusicMode,11\nkill_all_objectsounds=105\n"
+        "stereo_rock_cheap=30,280\nstereo_rock_mod=30,280\nstereo_country=30,260\n"
+        "speakers_unl_exp=30,22901\nradio_next_song=19\n";
     auto track = std::make_shared<SoundBuffer>();
     track->Channels=1;track->Rate=48000;track->Samples.assign(48000,500);
     for (const char* mode : {"Buy", "Build", "Superstar"}) {
@@ -285,6 +288,12 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     require(WriteWavFile((root / "Music/Stations/Superstar/map.wav").string(),*track),"Studio map song");
     std::filesystem::create_directories(root / "Music/Stations/UnlSpeak");
     require(WriteWavFile((root / "Music/Stations/UnlSpeak/map.wav").string(),*track),"Old Town map song");
+    for (const char* station : {"Rock", "Country"}) {
+        const auto folder = root / "Music/Stations" / station;
+        std::filesystem::create_directories(folder);
+        require(WriteWavFile((folder / "a.wav").string(), *track) &&
+                WriteWavFile((folder / "b.wav").string(), *track), "two songs per radio station");
+    }
     const auto magicMusic = root / "Music/Modes/MakinMagic";
     std::filesystem::create_directories(magicMusic);
     require(WriteWavFile((magicMusic / "map.wav").string(),*track),"Magic Town map song");
@@ -563,6 +572,100 @@ static void checkEditingMusic(const std::filesystem::path& root) {
     audio.LeaveLot();
     advance(34);
     require(audio.ActiveVoices() == 1, "leaving the lot releases detached tails and preserves the map music");
+    const auto addStationEvent = [&](uint16_t id, const char* name) {
+        auto* event = new Chunks::FWAV();
+        event->ChunkID = id;
+        event->ChunkProcessed = true;
+        event->Name = name;
+        iff.AddChunk(event);
+    };
+    addStationEvent(2, "stereo_rock_cheap");
+    addStationEvent(3, "stereo_rock_mod");
+    addStationEvent(4, "speakers_unl_exp");
+    addStationEvent(5, "stereo_country");
+    addStationEvent(6, "radio_next_song");
+    VMGameObject secondRadio(&object, nullptr);
+    secondRadio.ObjectID = 8;
+    secondRadio.Thread = std::make_unique<Engine::VMThread>(&context, &secondRadio, 16);
+    const auto setSource = [&](VMGameObject& source) {
+        frame.Thread = source.Thread.get();
+        frame.Caller = frame.StackObject = &source;
+    };
+    const auto requestStation = [&](VMGameObject& source, uint16_t id) {
+        setSource(source);
+        playLoop.EventID = id;
+        playSound.Execute(&frame, &playLoop);
+        require(source.SoundThreads.size() == 1, "one source association per station");
+        return source.SoundThreads.front().Sound;
+    };
+    const auto stopStation = [&](VMGameObject& source) {
+        setSource(source);
+        Primitives::VMStopAllSounds stop;
+        Primitives::VMStopAllSoundsOperand operand;
+        stop.Execute(&frame, &operand);
+    };
+    auto rock = requestStation(radio, 2);
+    require(requestStation(secondRadio, 3) == rock, "Rock aliases must share one station player");
+    require(requestStation(radio, 3) == rock, "the same object must not register the station twice");
+    advance(100);
+    require(rock->AlreadyOwns(7) && rock->AlreadyOwns(8) && audio.ActiveVoices() == 2,
+            "both stereos share one audible station independent of background music");
+    stopStation(radio);
+    advance(34);
+    require(!rock->Dead && !rock->AlreadyOwns(7) && rock->AlreadyOwns(8) && audio.ActiveVoices() == 2,
+            "turning off one stereo keeps the other source playing");
+    auto independent = requestStation(radio, 4);
+    advance(34);
+    require(independent != rock && audio.ActiveVoices() == 3, "different station IDs play independently");
+    VMGameObject countryRadio(&object, nullptr);
+    countryRadio.ObjectID = 9;
+    countryRadio.Thread = std::make_unique<Engine::VMThread>(&context, &countryRadio, 16);
+    auto country = requestStation(countryRadio, 5);
+    advance(300);
+    const auto fileOnStation = [](const auto& thread) {
+        auto station = std::dynamic_pointer_cast<FSO::HIT::HITTVOn>(thread);
+        require(station && !station->NowPlaying.empty(), "station has an audible song");
+        return station->NowPlaying;
+    };
+    const auto previousRock = fileOnStation(rock);
+    const auto previousCountry = fileOnStation(country);
+    const auto speakerFile = fileOnStation(independent);
+    const auto nextSong = [&] {
+        setSource(secondRadio);
+        playLoop.EventID = 6;
+        playSound.Execute(&frame, &playLoop);
+    };
+    require(audio.ActiveVoices() == 4, "three live stations and the background score");
+    nextSong();
+    nextSong();
+    // Let the mixer's short anti-click release finish without ticking HIT.
+    int16_t released[960];
+    audio.Mixer()->Mix(released, 480);
+    require(audio.ActiveVoices() == 2 && fileOnStation(rock) == previousRock &&
+            fileOnStation(country) == previousCountry, "Next Song cancels both eligible notes before the audio tick");
+    advance(34);
+    require(fileOnStation(rock) != previousRock && fileOnStation(country) != previousCountry &&
+            fileOnStation(independent) == speakerFile && audio.ActiveVoices() == 4,
+            "two active residential stations advance once, leaving the public speaker and score alone");
+    require(requestStation(countryRadio, 3) == rock && !country->HasOwners(),
+            "retuning replaces the source's previous station association");
+    advance(34);
+    require(country->Dead && rock->AlreadyOwns(8) && rock->AlreadyOwns(9) && audio.ActiveVoices() == 3,
+            "retuning leaves the shared station and releases the unused one");
+    stopStation(countryRadio);
+    nextSong();
+    advance(34);
+    require(country->Dead && audio.ActiveVoices() == 3, "Next Song does not restart the stopped station");
+    stopStation(secondRadio);
+    stopStation(radio);
+    auto freshRock = requestStation(radio, 3);
+    require(freshRock != rock, "a request after the last source stops cannot reuse the same playback");
+    advance(34);
+    require(rock->Dead && independent->Dead && audio.ActiveVoices() == 2,
+            "the new Rock voice plays alongside the same background score");
+    stopStation(radio);
+    advance(34);
+    require(audio.ActiveVoices() == 1, "stopping the last station preserves the background score");
     VM::UseWorld(useWorld);
     const auto vacationTracks = starts.size();
     simapp::front::FrontMusic("Live");

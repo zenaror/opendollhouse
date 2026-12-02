@@ -182,6 +182,15 @@ int main() { try {
         "source in-place turn threshold depends on model rate");
     check(TS1SelectTurn(0.1f,1.4f,2).Animate,
         "pet in-place orientation uses its smaller source threshold");
+    constexpr float routeX = 376.709259033203125f, routeY = 218.1627960205078125f;
+    const float routeHeading = TS1ModelHeadingUnits(-2.896579742431640625f) + 8.f;
+    const float reversal = TS1SteeringHeadingUnits(377.f - routeX, 217.f - routeY);
+    check(reversal - routeHeading == -4.f && TS1SelectTurn(reversal - routeHeading, 1.4f, 2).ClipCode == 5,
+        "exact route reversal uses the counterclockwise clip");
+    const float besideReversal = std::nextafter(routeX, 377.f);
+    const float nearby = TS1SteeringHeadingUnits(377.f - besideReversal, 217.f - routeY);
+    check(TS1SelectTurn(nearby - routeHeading, 1.4f, 2).ClipCode == 4,
+        "adjacent route coordinates keep the clockwise turn");
     Fixture f;f.step();
     check(f.Actor->Animations.size()==1 && f.Actor->Animations.front()->TS1Clock,"actual TS1 route keeps one authored source-clock clip");
     check(near(f.Actor->TS1MotionX,24.9408f) && f.Actor->Position().x==25,"actual route rounds physical placement while retaining fractional source displacement");

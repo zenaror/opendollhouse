@@ -120,6 +120,10 @@ void WallComponent::InitJunctionMap() {
 
 static inline bool HasSeg(WallSegments s, WallSegments f) { return ((int)s & (int)f) == (int)f; }
 
+static bool HorizontalDiagonalInView(WallSegments segments, WorldRotation rotation) {
+    return (segments == WallSegments::HorizontalDiag) != (int(rotation) % 2 != 0);
+}
+
 void WallComponent::Draw(WorldState& world) {
     InitJunctionMap();
     if (WallZBuffers == nullptr) WallZBuffers = &TextureGenerator::GetWallZBuffer();
@@ -152,12 +156,6 @@ void WallComponent::Draw(WorldState& world) {
                     auto myCuts = Cuts[(size_t)off];
 
                     if ((uint8_t)comp.Segments < 16) myCuts = RotateCuts(rotation, myCuts, x, y);
-                    else if ((int)rotation > 1) { //for diagonals, just flip cuts on two furthest rotations
-                        if (myCuts.TLCut == WallCut::DownRightUpLeft) myCuts.TLCut = WallCut::DownLeftUpRight;
-                        else if (myCuts.TLCut == WallCut::DownLeftUpRight) myCuts.TLCut = WallCut::DownRightUpLeft;
-                        if (myCuts.TRCut == WallCut::DownRightUpLeft) myCuts.TRCut = WallCut::DownLeftUpRight;
-                        else if (myCuts.TRCut == WallCut::DownLeftUpRight) myCuts.TRCut = WallCut::DownRightUpLeft;
-                    }
 
                     if (HasSeg(comp.Segments, WallSegments::TopLeft) && !((int)myCuts.TLCut > 0 && comp.TopLeftDoor)) {
                         //draw top left and top right relative to this rotation
@@ -187,6 +185,8 @@ void WallComponent::Draw(WorldState& world) {
                         auto tlStyle = GetStyle(styleID);
 
                         auto _Sprite = GetWallSprite(tlPattern, tlStyle, 0, down, world);
+                        _Sprite->MosaicStraightWall = myCuts.TLCut == WallCut::Up && styleID == 1 &&
+                            !comp.TopLeftDoor && _Sprite->SpatialFrameExact;
                         if (_Sprite->Pixel != nullptr) {
                             world._2D->Draw(_Sprite);
 
@@ -646,28 +646,27 @@ void WallComponent::GenerateWallData(const std::vector<WallTile>& walls, const s
                 }
             }
 
-            if (wall.TopRightStyle == 1) { //NOTE: top right style also includes diagonals!
-                if (wall.Segments == WallSegments::HorizontalDiag) {
-                    if (cuts != 0) {
-                        auto cutOnLeft = (cuts & (CE(PositiveY) | CE(NegativeX))) > 0;
-                        auto cutOnRight = (cuts & (CE(NegativeY) | CE(PositiveX))) > 0;
-                        if (cutOnLeft && cutOnRight) result.TRCut = WallCut::Down;
-                        else if (cutOnLeft) result.TRCut = WallCut::DownRightUpLeft;
-                        else if (cutOnRight) result.TRCut = WallCut::DownLeftUpRight;
-                        else result.TRCut = WallCut::Down;
-                    } else {
-                        result.TRCut = WallCut::Down;
-                    }
-                } else if (wall.Segments == WallSegments::VerticalDiag) {
-                    if (cuts != 0) { //this info is not useful for front rotation, but is useful for sides.
-                        auto cutOnLeft = (cuts & (CE(PositiveY) | CE(PositiveX))) > 0;
-                        auto cutOnRight = (cuts & (CE(NegativeY) | CE(NegativeX))) > 0;
-                        if (cutOnLeft && cutOnRight) result.TRCut = WallCut::Down;
-                        else if (cutOnLeft) result.TRCut = WallCut::DownRightUpLeft;
-                        else if (cutOnRight) result.TRCut = WallCut::DownLeftUpRight;
-                        else result.TRCut = WallCut::Down;
-                    } else {
-                        result.TRCut = WallCut::Down;
+            if (wall.TopRightStyle == 1) {
+                if (diagonal) {
+                    result.TRCut = WallCut::Down;
+                    if (world.DynamicCutaway) {
+                        const auto rotation = world.Rotation();
+                        const bool horizontal = HorizontalDiagonalInView(wall.Segments, rotation);
+                        // A transition belongs to the lowered segment and rises
+                        // toward an uncut neighbor in the same diagonal run.
+                        // The corresponding end is left on screen for a horizontal
+                        // sprite and nearer the camera for a vertical one.
+                        const auto nearEnd = RotateOffset(rotation, st::Vector3(horizontal ? -1 : 1, 1, 0));
+                        const auto raisedNeighbor = [&](int nx, int ny) {
+                            if (nx < 0 || nx >= width || ny < 0 || ny >= height) return false;
+                            const auto& neighbor = walls[size_t(ny * width + nx)];
+                            return neighbor.Segments == wall.Segments && neighbor.TopRightStyle == 1 &&
+                                !DiagonalSelected(nx, ny, neighbor.Segments, rotation);
+                        };
+                        if (raisedNeighbor(x + int(nearEnd.X), y + int(nearEnd.Y)))
+                            result.TRCut = WallCut::DownRightUpLeft;
+                        else if (raisedNeighbor(x - int(nearEnd.X), y - int(nearEnd.Y)))
+                            result.TRCut = WallCut::DownLeftUpRight;
                     }
                 } else {
                     if (cuts != 0) {
@@ -750,7 +749,7 @@ bool WallComponent::DiagonalSelected(int x, int y, WallSegments segments, WorldR
         const int u = x + int(offset.X), v = y + int(offset.Y);
         return u >= 0 && u < blueprint->Width && v >= 0 && v < blueprint->Height && WallsDownAt(u, v);
     };
-    const bool horizontal = (segments == WallSegments::HorizontalDiag) != (int(rotation) % 2 != 0);
+    const bool horizontal = HorizontalDiagonalInView(segments, rotation);
     // The view's horizontal run starts one corner south of its tile.
     // A vertical run starts at its tile and checks both farther neighbors.
     if (horizontal) return selected(0, 1) && (selected(-1, 0) || selected(0, -1));

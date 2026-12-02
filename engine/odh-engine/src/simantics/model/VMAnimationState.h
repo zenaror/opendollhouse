@@ -33,10 +33,17 @@ public:
     float TS1Phase = 0;
     int32_t TS1Timestamp = 0;
     int32_t TS1EventCursor = 0;
+    bool TS1InterpolatePose = true; // derived from the last drawing interval
+    bool TS1SampleHasElapsed = false; // a fresh or repeated sample can still interpolate its keys
     // Original instance+14 and+58 are separate: normal script clips have
     // priority1 but do not claim/mask the bones they bind.
     int32_t TS1CompositionPriority = 1;
     bool TS1ClaimsBonePriority = false;
+    int32_t TS1RootTranslationMode = 1;
+    int32_t TS1RootRotationMode = 1;
+    bool HasTS1RootCompositionModes() const {
+        return TS1RootTranslationMode != 1 || TS1RootRotationMode != 1;
+    }
     std::vector<int32_t> TS1BindingEventCursors; // resource Motion index; initial0 even backwards
     int32_t TS1BindingPreviousEventTime = 0; // source instance+34, not phase-before-update
     // Derived binding cache: never serialized, rebuilt against the live skeleton.
@@ -71,6 +78,8 @@ public:
     void StartTS1Clock(int32_t timestamp, float rate) {
         TS1Clock = true;
         TS1Timestamp = timestamp;
+        TS1InterpolatePose = true;
+        TS1SampleHasElapsed = false;
         TS1BindingPreviousEventTime = 0;
         TS1BindingSkeleton = nullptr;
         TS1BindingAnimation = nullptr;
@@ -87,8 +96,16 @@ public:
         const uint32_t bits = uint32_t(timestamp) - uint32_t(TS1Timestamp);
         const int64_t delta = bits <= 0x7fffffff ? int64_t(bits) : int64_t(bits) - 0x100000000LL;
         TS1Timestamp = timestamp;
+        TS1SampleHasElapsed = delta != 0;
         if (!Anim || Anim->NumFrames() == 0 || Anim->Motions.empty()) return false;
         const float duration = std::abs(Speed) > 1e-6f ? std::abs(Anim->Duration / Speed) : 0.f;
+        // At the default key stride, the DVD samples a single key if the
+        // drawing interval reaches two key periods. A stopped clip keeps
+        // its phase and uses the DVD's long stationary duration for posing.
+        const auto keys = Anim->Motions.front().FrameCount;
+        const float poseDuration = std::abs(Speed) <= 1e-6f ? 100000000.f : duration;
+        TS1InterpolatePose = keys > 0 && poseDuration > 0.f && std::isfinite(poseDuration) &&
+            double(delta) * keys < 2.0 * poseDuration;
         // Malformed zero-duration resources cannot define a finite phase.
         // Keep their last pose rather than making rendering decide completion.
         if (!(duration > 0.f) || !std::isfinite(duration)) return false;

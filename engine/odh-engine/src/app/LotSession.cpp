@@ -46,6 +46,7 @@
 #include "simantics/utils/VMBuildWallHistory.h"
 #include "simantics/utils/VMTS1FamilyLoader.h"
 #include "common/TS1/TS1LotPictures.h"
+#include "common/TS1/TS1RoofLighting.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -140,6 +141,14 @@ struct LotSession::BuildEdit {
         size_t Offset;
         int16_t BeforeHeight, AfterHeight;
     };
+    struct RoofState {
+        float Pitch;
+        uint32_t Style;
+        bool UserSet;
+    };
+    struct RoofChange {
+        RoofState Before, After;
+    };
     std::vector<FloorCell> Floors;
     std::vector<TerrainCell> Terrain;
     std::vector<uint8_t> TerrainGrass;
@@ -152,6 +161,7 @@ struct LotSession::BuildEdit {
     std::vector<PoolRimCell> PoolRim;
     std::vector<uint8_t> BeforePoolShape, AfterPoolShape;
     std::vector<int8_t> BeforePond, AfterPond;
+    std::optional<RoofChange> Roof;
     int64_t BeforeBudget = 0, AfterBudget = 0;
     int BeforeSpent = 0, AfterSpent = 0;
     bool RestoreObjectEditBudget = false;
@@ -1038,15 +1048,39 @@ void LotSession::RecordBuildObjectEdit(int beforeBudget, std::function<bool(bool
     RecordBuildEdit(std::move(edit));
 }
 
-void LotSession::RecordBuildEdit(BuildEdit edit) {
+bool LotSession::RecordBuildEdit(BuildEdit edit) {
     if (!FinalizeBuildRange(_BuildCursor)) {
         _BuildHistoryFinalizePending = true;
-        return;
+        return false;
     }
     _BuildHistory.resize(_BuildCursor);
     _BuildHistory.push_back(std::move(edit));
     _BuildCursor = _BuildHistory.size();
     _BuildRevision = _Ctx->Architecture()->CommittedRevision();
+    return true;
+}
+
+bool LotSession::SetBuildRoof(float pitch, uint32_t style) {
+    auto* arch = _Ctx->Architecture();
+    const auto currentPitch = arch->RoofPitch;
+    if (!FSO::Common::TS1::RoofPitchReplacesFactory(currentPitch, pitch)) pitch = currentPitch;
+    if (pitch == currentPitch && style == arch->RoofStyle) return true;
+
+    const auto history = BeginBuildObjectEdit();
+    if (history == BuildObjectHistory::Blocked) return false;
+    if (history == BuildObjectHistory::Ready) {
+        // DVD roof changes join the same history as floors and walls.
+        BuildEdit edit;
+        edit.Roof = BuildEdit::RoofChange{{currentPitch, arch->RoofStyle, arch->RoofUserSet},
+                                          {pitch, style, true}};
+        edit.BeforeBudget = edit.AfterBudget = Budget();
+        edit.BeforeSpent = edit.AfterSpent = ArchitectureSpent;
+        if (!RecordBuildEdit(std::move(edit))) return false;
+    }
+    arch->SetRoof(pitch, style);
+    arch->RoofUserSet = true;
+    MarkLotEdited();
+    return true;
 }
 
 std::vector<LotSession::StairFloorCell> LotSession::CaptureStairFloor() const {
@@ -1080,7 +1114,7 @@ int LotSession::FinishStairEdit(const std::vector<StairFloorCell>& before, int p
         if (old.Pattern == now.Pattern && old.Present == now.Present) continue;
         edit.Floors.push_back({uint16_t(offset), 1, old.Pattern, now.Pattern, old.Present, now.Present});
         if (old.Present && !now.Present && old.Pattern != 0 && old.Pattern < 65534)
-            removedValue += std::max(0, Utils::PatternReplaceCount::GetFloorPrice(old.Pattern));
+            removedValue += std::max<int32_t>(0, Utils::PatternReplaceCount::GetFloorPrice(old.Pattern));
     }
     // Installing or moving a stair refunds the floor it opens.
     const auto refund = std::min({(4 * removedValue + 2) / 5, int64_t(INT32_MAX) - (edit.BeforeBudget - price),
@@ -1115,6 +1149,26 @@ bool LotSession::ChangeBuildHistory(bool redo) {
         return false;
     }
     auto* arch = _Ctx->Architecture();
+    const auto finish = [&] {
+        if (redo) ++_BuildCursor;
+        else --_BuildCursor;
+        _BuildRevision = arch->CommittedRevision();
+        arch->SignalRedraw();
+        return true;
+    };
+    if (edit.Roof) {
+        const auto& previous = redo ? edit.Roof->Before : edit.Roof->After;
+        if (arch->RoofPitch != previous.Pitch || arch->RoofStyle != previous.Style ||
+            arch->RoofUserSet != previous.UserSet) {
+            ClearBuildHistory();
+            return false;
+        }
+        const auto& next = redo ? edit.Roof->After : edit.Roof->Before;
+        arch->SetRoof(next.Pitch, next.Style);
+        arch->RoofUserSet = next.UserSet;
+        MarkLotEdited();
+        return finish();
+    }
     if (edit.ChangeObject) {
         const auto targetBudget = redo ? edit.AfterBudget : edit.BeforeBudget;
         if (edit.RestoreObjectEditBudget && (targetBudget < 0 || targetBudget > std::numeric_limits<int>::max()))
@@ -1132,11 +1186,7 @@ bool LotSession::ChangeBuildHistory(bool redo) {
             entry.BeforeBudget += adjustment;
             entry.AfterBudget += adjustment;
         }
-        if (redo) ++_BuildCursor;
-        else --_BuildCursor;
-        _BuildRevision = arch->CommittedRevision();
-        arch->SignalRedraw();
-        return true;
+        return finish();
     }
     const auto targetBudget = redo ? edit.AfterBudget : edit.BeforeBudget;
     if (targetBudget < 0 || targetBudget > std::numeric_limits<int>::max()) return false;
@@ -1181,11 +1231,7 @@ bool LotSession::ChangeBuildHistory(bool redo) {
         Utils::FinalizeBuildWallEdits(*arch, topologyChanged);
     SetBudget(int(targetBudget));
     ArchitectureSpent = redo ? edit.AfterSpent : edit.BeforeSpent;
-    if (redo) ++_BuildCursor;
-    else --_BuildCursor;
-    _BuildRevision = arch->CommittedRevision();
-    arch->SignalRedraw();
-    return true;
+    return finish();
 }
 
 void LotSession::PaintDesktopGrass(int x, int y, int signedDelta) {
@@ -1554,38 +1600,47 @@ void LotSession::ConstrainDesktopCamera(st::Point viewportSize) {
         state.CenterTile(state.CenterTile() + state.WorldSpace.GetTileFromScreen(origin - bounded));
 }
 
-void LotSession::Rotate(int dir, std::optional<st::Point> viewportSize) {
-    auto& st = _World->State;
-    const int previousRotation = int(st.Rotation());
-    const int rotation = (previousRotation + (dir > 0 ? 1 : 3)) & 3;
-    const int scale = SceneScale();
+st::Point LotSession::DesktopCameraAnchor(st::Point viewportSize) {
+    auto& state = _World->State;
+    ConstrainDesktopCamera(viewportSize);
+    const st::Point center(viewportSize.X / 2, viewportSize.Y / 2);
     st::Point anchor{-1, -1};
-    st::Point center;
-    if (viewportSize) {
-        ConstrainDesktopCamera(*viewportSize);
-        center = {viewportSize->X / 2, viewportSize->Y / 2};
-        Utils::PickOriginalWallTile(st, *Blueprint, center, scale, &anchor);
-        // The outer row of terrain is visible but is outside the camera's
-        // playable anchor area. Recenter on the old view's interior quarter.
-        if (_World->DesktopCameraConstrained && (anchor.X < 16 || anchor.Y < 16 ||
-            anchor.X >= (Blueprint->Width - 1) * 16 || anchor.Y >= (Blueprint->Height - 1) * 16)) {
-            using Utils::OriginalRoomCutDetail::Rotate;
-            const auto min = Rotate({0, 0}, previousRotation, 64 - Blueprint->Width);
-            const int quarter = Blueprint->Width / 4 * 16 + 8;
-            anchor = Rotate({min.X * 16 + quarter, min.Y * 16 + quarter},
-                (4 - previousRotation) & 3, 64 * 16 - 1);
-        }
+    Utils::PickOriginalWallTile(state, *Blueprint, center, SceneScale(), &anchor);
+    // The outer terrain row is visible but lies outside the camera's
+    // playable anchor area. Use the old view's interior quarter instead.
+    if (_World->DesktopCameraConstrained && (anchor.X < 16 || anchor.Y < 16 ||
+        anchor.X >= (Blueprint->Width - 1) * 16 || anchor.Y >= (Blueprint->Height - 1) * 16)) {
+        using Utils::OriginalRoomCutDetail::Rotate;
+        const int rotation = int(state.Rotation());
+        const auto min = Rotate({0, 0}, rotation, 64 - Blueprint->Width);
+        const int quarter = Blueprint->Width / 4 * 16 + 8;
+        anchor = Rotate({min.X * 16 + quarter, min.Y * 16 + quarter},
+            (4 - rotation) & 3, 64 * 16 - 1);
     }
-    st.Rotation(WorldRotation(rotation));
-    if (viewportSize && anchor.X >= 0 && anchor.Y >= 0 &&
-        anchor.X < Blueprint->Width * 16 && anchor.Y < Blueprint->Height * 16) {
-        // Keep the terrain point under the center of the visible PC lot.
-        auto desired = center - Utils::ProjectOriginalCameraAnchor(st, *Blueprint, anchor, scale);
-        desired.X = (desired.X + 1) & ~3;
-        const auto delta = Utils::OriginalRoomCutDetail::CameraOrigin(st, scale) - desired;
-        st.CenterTile(st.CenterTile() + st.WorldSpace.GetTileFromScreen(ScenePoint(delta.X, delta.Y)));
-        ConstrainDesktopCamera(*viewportSize);
-    }
+    return anchor;
+}
+
+void LotSession::CenterDesktopCameraOn(st::Point viewportSize, st::Point anchor) {
+    if (anchor.X < 0 || anchor.Y < 0 ||
+        anchor.X >= Blueprint->Width * 16 || anchor.Y >= Blueprint->Height * 16) return;
+
+    // Keep the terrain point at the center of the visible lot, above the HUD.
+    auto& state = _World->State;
+    const int scale = SceneScale();
+    const st::Point center(viewportSize.X / 2, viewportSize.Y / 2);
+    auto desired = center - Utils::ProjectOriginalCameraAnchor(state, *Blueprint, anchor, scale);
+    desired.X = (desired.X + 1) & ~3;
+    const auto delta = Utils::OriginalRoomCutDetail::CameraOrigin(state, scale) - desired;
+    state.CenterTile(state.CenterTile() + state.WorldSpace.GetTileFromScreen(ScenePoint(delta.X, delta.Y)));
+    ConstrainDesktopCamera(viewportSize);
+}
+
+void LotSession::Rotate(int dir, std::optional<st::Point> viewportSize) {
+    auto& state = _World->State;
+    const int rotation = (int(state.Rotation()) + (dir > 0 ? 1 : 3)) & 3;
+    const auto anchor = viewportSize ? DesktopCameraAnchor(*viewportSize) : st::Point{-1, -1};
+    state.Rotation(WorldRotation(rotation));
+    if (viewportSize) CenterDesktopCameraOn(*viewportSize, anchor);
     UpdateCutaway();
 }
 
@@ -1615,10 +1670,11 @@ std::optional<st::Point> LotSession::EditorCameraScroll() const {
     return st::Point(int32_t(scroll.X), int32_t(scroll.Y));
 }
 
-void LotSession::Zoom(int dir) {
+void LotSession::Zoom(int dir, std::optional<st::Point> viewportSize) {
     auto& st = _World->State;
     const int z = DisplayZoom() + (dir > 0 ? 1 : -1);
     if (z < 1 || z > 3) return;
+    const auto anchor = viewportSize ? DesktopCameraAnchor(*viewportSize) : st::Point{-1, -1};
     // Far is the smallest authored sprite set. Use it at 1:1 at the widest
     // zoom so all three zoom levels keep their original field of view.
     const int scale = _HalfResolutionLot && z > 1 && _DisplayWidth % 2 == 0 && _DisplayHeight % 2 == 0 ? 2 : 1;
@@ -1636,6 +1692,7 @@ void LotSession::Zoom(int dir) {
         return;
     }
     st.Zoom(assetZoom);
+    if (viewportSize) CenterDesktopCameraOn(*viewportSize, anchor);
     // TS1(sims): sprite memory. An object's SPR2 holds the frames of all three zooms and decoded frames stay in
     // memory (near ones are 4x the medium ones: +17 MB on a full house). The zoom change above cleared the world's
     // texture cache and invalidated every object renderer, so no decoded pixels are referenced right now: drop them
@@ -1938,7 +1995,9 @@ void LotSession::UpdateCutaway() {
         Blueprint->Cutaway.assign(size_t(arch->Width) * arch->Height, true);
         st.DynamicCutaway = false;
     } else if (WallsMode == 0) {
-        if (CursorCutaway && _CutPointer) {
+        // Rotation and zoom invalidate the local rectangle. At a blocked
+        // edge the DVD rebuilds from the retained rooms and selected Sim.
+        if (CursorCutaway && _CutPointer && !_CutBorderBlocked) {
             if (_CutUsesRoomSelection && resetRooms && _CutScenePointer) SelectCutRooms(*_CutPointer);
             if (_CutUsesRoomSelection || _CutScenePointer) _MouseCutRect = ProjectLocalCut(*_CutPointer);
         }
@@ -1999,7 +2058,7 @@ st::Rectangle LotSession::CutDiagonalRectangle(st::Point start, int dx, int dy) 
                          std::abs(last.X - first->X), std::abs(last.Y - first->Y));
 }
 
-void LotSession::UpdateMouseCut(bool shown, int screenX, int screenY, bool reproject) {
+void LotSession::UpdateMouseCut(bool shown, int screenX, int screenY, bool reproject, bool borderBlocked) {
     if (_World == nullptr || Blueprint == nullptr) return;
     const auto& state = _World->State;
     const auto camera = state.CenterTile();
@@ -2012,6 +2071,7 @@ void LotSession::UpdateMouseCut(bool shown, int screenX, int screenY, bool repro
     const bool samePointer = _CutPointer && _CutPointer->X == screenX && _CutPointer->Y == screenY;
     const bool stationary = shown && _CutScenePointer && samePointer;
     _CutScenePointer = shown;
+    _CutBorderBlocked = borderBlocked && inClient;
     if (inClient) _CutPointer.emplace(screenX, screenY);
     else _CutPointer.reset();
     if (WallsMode != 0) return;

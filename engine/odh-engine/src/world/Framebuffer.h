@@ -78,8 +78,8 @@ public:
             if (!(previous[tile >> 6] & (uint64_t{1} << (tile & 63)))) continue;
             const int x0 = std::max(0, x * TRANSPARENCY_TILE + sx);
             const int y0 = std::max(0, y * TRANSPARENCY_TILE + sy);
-            const int x1 = std::min(Width, (x + 1) * TRANSPARENCY_TILE + sx);
-            const int y1 = std::min(Height, (y + 1) * TRANSPARENCY_TILE + sy);
+            const int x1 = std::min<int>(Width, (x + 1) * TRANSPARENCY_TILE + sx);
+            const int y1 = std::min<int>(Height, (y + 1) * TRANSPARENCY_TILE + sy);
             for (int yy = y0 / TRANSPARENCY_TILE; yy * TRANSPARENCY_TILE < y1; ++yy)
                 for (int xx = x0 / TRANSPARENCY_TILE; xx * TRANSPARENCY_TILE < x1; ++xx)
                     MarkTransparency(size_t(yy * TRANSPARENCY_TILE) * Width + xx * TRANSPARENCY_TILE);

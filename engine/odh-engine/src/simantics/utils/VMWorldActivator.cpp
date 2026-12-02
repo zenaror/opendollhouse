@@ -167,7 +167,7 @@ static bool PrepareStockPublicEditor(OBJM& objects, IffFile& house, VM& vm) {
         if (found == objects.ObjectData.end() || absentActors.count(id) || found->second.Instance->ObjectData.at(useCount) < count)
             return false;
     }
-    auto* placeholder = definitions.Get(0x3c08965fu, false);
+    auto* placeholder = definitions.Get(uint32_t{0x3c08965f}, false);
     if (!placeholder || !placeholder->OBJ || placeholder->OBJ->ObjectType != OBJDType::Normal) return false;
 
     for (const auto& [id, count] : releasedUses)

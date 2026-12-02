@@ -12,6 +12,7 @@
 #define private public
 #include "world/World2D.h"
 #include "world/utils/_2DWorldBatch.h"
+#include "world/utils/WorldCamera.h"
 #undef private
 using namespace FSO::LotView;
 using namespace FSO::LotView::Utils;
@@ -74,8 +75,16 @@ static void Fragments(){
     _2DSprite sprite;sprite.Pixel=&tex;sprite.SrcRect={0,0,4,2};sprite.AbsoluteDestRect={0,0,4,2};
     sprite.SpatialSurface=1;sprite.SpatialFrameExact=true;sprite.SpatialFrameScreen={0,0};sprite.SpatialStory=1;
     sprite.VisualSample=VisualLighting::FirstKey;
+    WorldCamera camera;
+    auto paint=[&](Framebuffer& target) {
+        batch.Target = &target;
+        batch.Begin(&camera);
+        // This fixture supplies a resolved light sample and projected origin.
+        batch.Sprites[int(sprite.RenderMode)].push_back(&sprite);
+        batch.End();
+    };
     auto draw=[&](bool cached){Framebuffer f(4,2);f.Clear(cached?0:0xff203040u);if(cached)f.EnableRoom(true);
-        batch.Target=&f;batch.RenderSprite(&sprite);return f;};
+        paint(f);return f;};
     for(int alpha:{255,128})for(int q:{128,135,255}){
         for(auto& p:pixels)p.A=uint8_t(alpha);light.Intensities[0]=uint8_t(q);light.Tones[0]=uint8_t(q>>3);
         auto direct=draw(false),layer=draw(true);Framebuffer joined(4,2);joined.Clear(0xff203040u);
@@ -87,7 +96,7 @@ static void Fragments(){
             // intermediate integer rounding and is not the final image.
             Check(layer.IsTransparentTile(0),"partial spatial cache requests fragment replay");
             Framebuffer replay(4,2);replay.Clear(0xff203040u);replay.ResolvePrelit=true;
-            batch.Target=&replay;batch.RenderSprite(&sprite);
+            paint(replay);
             Check(direct.Color==replay.Color,"partial spatial source replay");
         }
         const auto lit=PresentVisual565(pixels[0],uint8_t(std::min(q+16,255)>>3));

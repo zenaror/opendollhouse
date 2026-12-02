@@ -32,8 +32,7 @@ bool VMAvatar::StartTS1ReachAnimation(float height) {
     //589ef7 owns model1a4, not the separate AnimateSim script latch+a0.
     TS1AnimationController.CarrySuppressed = 1;
     TS1HurryableAnimation = false;
-    StartTS1Animation(clip, 1.f);
-    Animations.push_back(std::move(clip));
+    StartTS1ForegroundAnimation(clip);
     SetTS1MotionModelState(0);
     if (TS1ModelMotion.Kind != Engine::Routing::TS1MotionKind::None)
         TS1ModelMotion.ForegroundAnimation = animation->Name;

@@ -60,17 +60,18 @@ int main(){try{
         for(size_t i=0;i<result.size();++i)result[i]=person.GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable(i));
         return result;};
     auto run=[&](VMTS1InventoryMode mode,bool tempTarget,int16_t targetID,bool expectedTrue,
-                 int16_t count=1,uint32_t guid=0xaabbccdd,int type=7){
+                 int16_t count=1,uint32_t guid=0xaabbccdd,int type=7,int countTemp=0){
         caller.Thread=std::make_unique<VMThread>(&context,&caller,0);
         auto& thread=*caller.Thread;thread.TempRegisters.fill(777);
-        thread.TempRegisters[0]=count;thread.TempRegisters[4]=targetID;
+        thread.TempRegisters[0]=145;
+        thread.TempRegisters[countTemp]=count;thread.TempRegisters[4]=targetID;
         thread.TempXL.fill(123456);
         auto beforeTemps=thread.TempRegisters;auto beforeXL=thread.TempXL;
         const auto before=ledger(data);const auto personData=personSnapshot();
         const auto objectData=caller.ObjectData;
         VMRoutine routine;routine.ID=4096;routine.Rti.Name="inventory target refusal/continuation";
         auto op=std::make_unique<VMTS1InventoryOperationsOperand>();
-        op->Mode=mode;op->GUID=guid;op->TokenType=type;op->Flags=3;op->UseObjectInTemp4(tempTarget);
+        op->Mode=mode;op->GUID=guid;op->TokenType=type;op->Flags=3|(countTemp<<2);op->UseObjectInTemp4(tempTarget);
         VMInstruction instruction;instruction.Opcode=51;instruction.TruePointer=1;instruction.FalsePointer=2;
         instruction.Operand=std::move(op);routine.Instructions.push_back(std::move(instruction));
         // Observe the actual false/true continuation, not just handler return.
@@ -118,7 +119,11 @@ int main(){try{
     run(VMTS1InventoryMode::RemoveToken,true,3,false,4);
     run(VMTS1InventoryMode::RemoveToken,true,3,true,-1);
     need(items.empty(),"remove-all no longer removes the token");
+    run(VMTS1InventoryMode::AddToken,true,3,true,500,0x607fb751,6,2);
+    need(items.size()==1&&items[0].Count==500,"pet skill addition must use the count in Temp 2");
+    run(VMTS1InventoryMode::RemoveToken,true,3,true,40,0x607fb751,6,3);
+    need(items.size()==1&&items[0].Count==460,"removal must use the selected count register");
     content->Neighborhood=std::move(oldProvider);
-    std::cout<<"PASS opcode51 invalid targets take false continuation without reset/mutation; valid add/find/remove preserved\n";
+    std::cout<<"PASS opcode51 target guards and authored count registers for inventory mutations\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

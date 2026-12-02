@@ -208,6 +208,9 @@ private:
     VMEntity* Entity;
     bool ContinueExecution = false;
     friend class FSO::SimAntics::Engine::Utils::InteractionCheckpointCodec;
+    friend class FSO::SimAntics::VM;
+    void RecoverTS1Breakpoint(bool scheduled);
+
     uint16_t ActionUID = 0;
 
     void EvaluateQueuePriorities();

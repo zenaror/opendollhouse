@@ -55,8 +55,12 @@ VMPrimitiveExitCode VMAnimateSim::ExecuteOriginal(VMStackFrame* context, VMPrimi
         auto clip = std::make_shared<VMAnimationState>(animation,backwards);
         clip->TS1ScriptAnimation = true;
         avatar.TS1RawAnimationClock = operand.RawTS1Clock();
-        if (foreground) avatar.TS1HurryableAnimation = operand.Hurryable();
-        avatar.StartTS1Animation(clip,foreground && operand.Hurryable() ? avatar.TS1MotionRate : 1.f);
+        if (foreground) {
+            avatar.TS1HurryableAnimation = operand.Hurryable();
+            avatar.StartTS1ForegroundAnimation(clip, operand.Hurryable() ? avatar.TS1MotionRate : 1.f);
+        } else {
+            avatar.StartTS1Animation(clip);
+        }
         return clip;
     };
     if (mode == 1 || mode == 2) {
@@ -95,7 +99,6 @@ VMPrimitiveExitCode VMAnimateSim::ExecuteOriginal(VMStackFrame* context, VMPrimi
             avatar.TS1ModelMotion.ForegroundAnimation = animation->Name;
             avatar.TS1ModelMotion.ForegroundInterruptible = clip->TS1ScriptInterruptible;
         }
-        avatar.Animations.push_back(std::move(clip));
         if (mode == 3) {
             avatar.CarryAnimationState.reset(); model.CarryCachedIndex = -1; model.CarrySuppressed = 1;
         }

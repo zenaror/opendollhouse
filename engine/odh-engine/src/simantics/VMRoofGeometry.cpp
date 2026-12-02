@@ -71,7 +71,7 @@ void RoofPreviewRooms(const VMContext& context, std::vector<VMEnvironmentRoom>& 
     const auto* arch = context.Architecture();
     const auto* blueprint = context.Blueprint;
     const size_t count = size_t(arch->Width) * arch->Height;
-    const int stories = std::min(2,arch->Stories);
+    const int stories = std::min<int32_t>(2, arch->Stories);
     rooms.emplace_back(); maps.resize(size_t(stories)); floorPresent.resize(size_t(stories));
     std::vector<EnvironmentGeometryTile> tiles(count);
     for (int story = 0; story < stories; ++story) {
@@ -181,7 +181,7 @@ void VMContext::PrepareRoofGeometry() {
     std::vector<RoofAdmissionLevel> levels;
     std::vector<uint8_t> stairs(count);
     for (size_t i = 0; i < count; ++i) stairs[i] = uint8_t(objects[0][i].Stair);
-    for (int story = 1; story <= std::min(2,arch->Stories); ++story) {
+    for (int story = 1; story <= std::min<int32_t>(2, arch->Stories); ++story) {
         RoofAdmissionLevel level; level.Story = story; level.Width = 128;
         level.Eligible.resize(128*128); level.Blocked.resize(128*128);
         if (size_t(story) <= maps.size()) for (int y = 0; y < std::min(64,height); ++y)

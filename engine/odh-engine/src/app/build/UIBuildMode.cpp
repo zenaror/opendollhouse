@@ -307,7 +307,9 @@ bool UIBuildMode::Select(int index, bool automatic) {
             break;
         default: {
             if (!quoteOnly) {
-                auto group = L->S->VM()->Context->CreateObjectInstance(e->GUID, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true, true);
+                auto* vm = L->S->VM();
+                const auto facing = desktop && vm->TS1 && CurrentTool == Tool::Fireplace ? Direction::WEST : Direction::NORTH;
+                auto group = vm->Context->CreateObjectInstance(e->GUID, LotTilePos::OUT_OF_WORLD, facing, true, true);
                 if (group == nullptr || group->Objects.empty()) { Selection = -1; return false; }
                 L->Holder->SetSelected(group, (int)e->Price, e->GUID);
                 L->Holder->Update(L->CursorX, L->CursorY, false);
@@ -352,11 +354,7 @@ void UIBuildMode::SetRoof(float pitch, int style) {
     auto arch = L->S->Context()->Architecture();
     if (pitch < 0) pitch = arch->RoofPitch;
     uint32_t st = style < 0 ? arch->RoofStyle : (uint32_t)style;
-    const bool roofChanged = pitch != arch->RoofPitch || st != arch->RoofStyle;
-    if (roofChanged || !arch->RoofUserSet) L->S->ClearBuildHistory();
-    if (roofChanged) L->S->MarkLotEdited();
-    arch->SetRoof(pitch, st);
-    arch->RoofUserSet = true;
+    if (!L->S->SetBuildRoof(pitch, st)) return;
     L->S->ShowRoof();
     if (L->Log) { char b[96]; snprintf(b, sizeof b, "build: roof pitch %.2f style %u\n", pitch, st); *L->Log += b; }
 }
@@ -758,9 +756,15 @@ const Canvas* UIBuildMode::RoofIcon(int style) {
 // (GameData/Roofs/*.bmp drawn into cpanel\Build\roofpatterntemplate.bmp)
 void UIBuildMode::DrawRoofPanel(Canvas& c, const Rect& grid) {
     auto arch = L->S->Context()->Architecture();
+    const bool desktop = L->Desktop;
     static const float pitches[4] = { 0.4f, 0.6f, 1.0f, 0.0f };
-    for (size_t i = 0; i < SubTools.size() && i < 4; i++) {
-        Rect r(grid.X + (int)i * 62, grid.Y, 58, 22);
+    static const int desktopPitchOrder[4] = { 2, 1, 0, 3 };
+    const int pitchWidth = desktop ? std::min(62, grid.W / 4) : 58;
+    for (size_t row = 0; row < SubTools.size() && row < 4; row++) {
+        const int i = desktop ? desktopPitchOrder[row] : int(row);
+        const Rect r = desktop
+            ? Rect(grid.X, grid.Y + int(row) * 23, pitchWidth, 22)
+            : Rect(grid.X + i * 62, grid.Y, pitchWidth, 22);
         bool sel = std::fabs(arch->RoofPitch - pitches[i]) < 0.05f;
         if (sel) c.FillRoundRect(r, 4, RGBA(30, 60, 160));
         if (!UIGraphics::Get().DrawButtonFit(c, SubTools[i].Art, L->Desktop?L->ArtState(r,"sub"+std::to_string(i),sel):(sel ? ButtonState::Highlight : ButtonState::Normal), r))
@@ -771,21 +775,26 @@ void UIBuildMode::DrawRoofPanel(Canvas& c, const Rect& grid) {
     }
     auto content = FSO::Content::Content::Get();
     int count = content ? content->WorldRoofs->Count() : 0;
-    const int perPage = L->Desktop ? std::max(1,grid.W/48) : 10;
+    const int columns = desktop ? 4 : 5;
+    const int perPage = columns * 2;
+    const int patternsX = desktop ? grid.X + pitchWidth + 16 : grid.X;
+    const int patternsY = desktop ? grid.Y : grid.Y + 26;
+    const int stride = desktop ? std::clamp((grid.Right() - 14 - patternsX) / columns, 12, 48) : 48;
     int pages = std::max(1, (count + perPage - 1) / perPage);
     if (_RoofPage >= pages) _RoofPage = pages - 1;
     for (int k = 0; k < perPage; k++) {
         int idx = _RoofPage * perPage + k;
         if (idx >= count) break;
-        Rect r(grid.X + (L->Desktop ? k : k % 5) * 48, grid.Y + 26 + (L->Desktop ? 0 : k / 5) * 46, 44, 44);
+        const Rect r(patternsX + (k % columns) * stride, patternsY + (k / columns) * 46, stride - 4, 44);
         bool sel = (uint32_t)idx == arch->RoofStyle;
         UIGraphics::Get().DrawButtonFit(c, "cpanel/Build/roofpatterntemplate.bmp", L->Desktop?L->ArtState(r,"roofstyle"+std::to_string(idx),sel):(sel ? ButtonState::Pressed : ButtonState::Normal), r);
-        if (auto icon = RoofIcon(idx)) c.BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect(r.X + 5, r.Y + 5, r.W - 10, r.H - 10), false);
+        const int inset = std::min(5, r.W / 4);
+        if (auto icon = RoofIcon(idx)) c.BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect(r.X + inset, r.Y + 5, r.W - 2 * inset, r.H - 10), false);
         if (sel) c.StrokeRoundRect(r.X, r.Y, r.W, r.H, 6, RGBA(0, 255, 255));
         L->Hit(r, "roofstyle" + std::to_string(idx));
     }
     if (pages > 1) {
-        Rect pr(grid.Right() - 12, grid.Y + 26, 12, L->Desktop ? 49 : 90), pl(grid.X - 13, grid.Y + 26, 12, L->Desktop ? 49 : 90);
+        const Rect pr(grid.Right() - 12, patternsY, 12, 90), pl(patternsX - 13, patternsY, 12, 90);
         if (_RoofPage + 1 < pages) { UIGraphics::Get().DrawButtonFit(c, "cpanel/Buttons/ScrollRight.BMP", L->Desktop?L->ArtState(pr,"roofnext"):ButtonState::Normal, pr); L->Hit(pr, "roofnext"); }
         if (_RoofPage > 0) { UIGraphics::Get().DrawButtonFit(c, "cpanel/Buttons/ScrollLeft.BMP", L->Desktop?L->ArtState(pl,"roofprev"):ButtonState::Normal, pl); L->Hit(pl, "roofprev"); }
     }

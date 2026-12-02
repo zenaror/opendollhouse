@@ -6,6 +6,7 @@
 // FSO.LotView.World2D (World/World2D.cs)
 #include "world/utils/ArchitectureProjection.h"
 #include "world/World2D.h"
+#include "world/utils/MosaicDepth.h"
 #include "world/WorldState.h"
 #include "common/TS1/TS1TerrainLighting.h"
 #include "world/model/Blueprint.h"
@@ -39,10 +40,10 @@ static std::vector<st::Rectangle> TerrainPanAreas(const st::Rectangle& old, cons
     std::vector<st::Rectangle> areas;
     const int dx = view.X-old.X, dy = view.Y-old.Y;
     if (!dx && !dy) return areas;
-    const int left = std::max(0,std::min(old.Left(),view.Left()));
-    const int top = std::max(0,std::min(old.Top(),view.Top()));
-    const int right = std::min(bufferWidth,std::max(old.Right(),view.Right()));
-    const int bottom = std::min(bufferHeight,std::max(old.Bottom(),view.Bottom()));
+    const int left = std::max<int32_t>(0,std::min(old.Left(),view.Left()));
+    const int top = std::max<int32_t>(0,std::min(old.Top(),view.Top()));
+    const int right = std::min<int32_t>(bufferWidth,std::max(old.Right(),view.Right()));
+    const int bottom = std::min<int32_t>(bufferHeight,std::max(old.Bottom(),view.Bottom()));
     const auto add = [&](int x0, int y0, int x1, int y1) {
         if (x1>x0 && y1>y0) areas.emplace_back(x0,y0,x1-x0,y1-y0);
     };
@@ -51,10 +52,10 @@ static std::vector<st::Rectangle> TerrainPanAreas(const st::Rectangle& old, cons
     // terrain, so redraw their normal layer order across the changed view.
     const int marginX = dx ? 3 : 0;
     const int marginY = dy ? stripHeight+4 : 0;
-    const int x0 = std::max(left,std::max(old.Left(),view.Left())+marginX);
-    const int y0 = std::max(top,std::max(old.Top(),view.Top())+marginY);
-    const int x1 = std::min(right,std::min(old.Right(),view.Right())-marginX);
-    const int y1 = std::min(bottom,std::min(old.Bottom(),view.Bottom())-marginY);
+    const int x0 = std::max<int32_t>(left,std::max<int32_t>(old.Left(),view.Left())+marginX);
+    const int y0 = std::max<int32_t>(top,std::max<int32_t>(old.Top(),view.Top())+marginY);
+    const int x1 = std::min<int32_t>(right,std::min<int32_t>(old.Right(),view.Right())-marginX);
+    const int y1 = std::min<int32_t>(bottom,std::min<int32_t>(old.Bottom(),view.Bottom())-marginY);
     if ((dy%2)!=0 || x1<=x0 || y1<=y0) {
         add(left,top,right,bottom);
     } else {
@@ -164,10 +165,10 @@ bool World2D::PrepareResolvedGroups(bool& memberChanged) {
         }
         const auto extent = [&](const ObjectView& view) {
             const auto& b = view.Bounds;
-            const int x0 = std::clamp((b.X - int(Origin.X) - 2) / tile, 0, columns);
-            const int y0 = std::clamp((b.Y - int(Origin.Y) - 2) / tile, 0, rows);
-            const int x1 = std::clamp((b.Right() - int(Origin.X) + 2 + tile - 1) / tile, 0, columns);
-            const int y1 = std::clamp((b.Bottom() - int(Origin.Y) + 2 + tile - 1) / tile, 0, rows);
+            const int x0 = std::clamp<int32_t>((b.X - int(Origin.X) - 2) / tile, 0, columns);
+            const int y0 = std::clamp<int32_t>((b.Y - int(Origin.Y) - 2) / tile, 0, rows);
+            const int x1 = std::clamp<int32_t>((b.Right() - int(Origin.X) + 2 + tile - 1) / tile, 0, columns);
+            const int y1 = std::clamp<int32_t>((b.Bottom() - int(Origin.Y) + 2 + tile - 1) / tile, 0, rows);
             return st::Rectangle(x0, y0, x1 - x0, y1 - y0);
         };
         const auto mark = [&](const st::Rectangle& r) {
@@ -217,15 +218,15 @@ bool World2D::PrepareResolvedGroups(bool& memberChanged) {
         if (ResolveRegions.size() > 8) {
             int x0 = Composite.Width, y0 = Composite.Height, x1 = 0, y1 = 0;
             for (const auto& r : ResolveRegions) {
-                x0 = std::min(x0, r.Left()); y0 = std::min(y0, r.Top());
-                x1 = std::max(x1, r.Right()); y1 = std::max(y1, r.Bottom());
+                x0 = std::min<int32_t>(x0, r.Left()); y0 = std::min<int32_t>(y0, r.Top());
+                x1 = std::max<int32_t>(x1, r.Right()); y1 = std::max<int32_t>(y1, r.Bottom());
             }
             bool expanded = true;
             while (expanded) {
                 expanded = false;
                 for (const auto& view : FrameObjects) if (view.Eligible) {
-                    const int bx0 = std::max(0, view.Bounds.X - int(Origin.X) - 2);
-                    const int by0 = std::max(0, view.Bounds.Y - int(Origin.Y) - 2);
+                    const int bx0 = std::max<int32_t>(0, view.Bounds.X - int(Origin.X) - 2);
+                    const int by0 = std::max<int32_t>(0, view.Bounds.Y - int(Origin.Y) - 2);
                     const int bx1 = std::min(Composite.Width, view.Bounds.Right() - int(Origin.X) + 2);
                     const int by1 = std::min(Composite.Height, view.Bounds.Bottom() - int(Origin.Y) + 2);
                     if (bx0 >= x1 || by0 >= y1 || bx1 <= x0 || by1 <= y0) continue;
@@ -610,8 +611,8 @@ void World2D::PreDraw(WorldState& state) {
             for (size_t i = 0; i < FrameObjects.size(); ++i) {
                 const auto& current = FrameObjects[i]; const auto& old = PreviousObjects[i];
                 if (!current.Changed || !old.Resolved || !current.Object->renderInfo.Composited) continue;
-                const int x0 = std::max(0, std::min(old.Bounds.Left(), current.Bounds.Left()) - int(Origin.X) - 2);
-                const int y0 = std::max(0, std::min(old.Bounds.Top(), current.Bounds.Top()) - int(Origin.Y) - 2);
+                const int x0 = std::max<int32_t>(0, std::min(old.Bounds.Left(), current.Bounds.Left()) - int(Origin.X) - 2);
+                const int y0 = std::max<int32_t>(0, std::min(old.Bounds.Top(), current.Bounds.Top()) - int(Origin.Y) - 2);
                 const int x1 = std::min(bw, std::max(old.Bounds.Right(), current.Bounds.Right()) - int(Origin.X) + 2);
                 const int y1 = std::min(bh, std::max(old.Bounds.Bottom(), current.Bounds.Bottom()) - int(Origin.Y) + 2);
                 if (x1 > x0 && y1 > y0) {
@@ -630,8 +631,8 @@ void World2D::PreDraw(WorldState& state) {
     if (!compositeAll && !ResolveRegions.empty() && compositeRects.size() > 1) {
         int x0 = bw, y0 = bh, x1 = 0, y1 = 0;
         for (const auto& r : compositeRects) {
-            x0 = std::min(x0, r.Left()); y0 = std::min(y0, r.Top());
-            x1 = std::max(x1, r.Right()); y1 = std::max(y1, r.Bottom());
+            x0 = std::min<int32_t>(x0, r.Left()); y0 = std::min<int32_t>(y0, r.Top());
+            x1 = std::max<int32_t>(x1, r.Right()); y1 = std::max<int32_t>(y1, r.Bottom());
         }
         // One damage crop avoids traversing source geometry once per changed
         // member. The existing region cap still bounds the number of replays.
@@ -715,8 +716,9 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
         const int x = offset % width, y = offset / width;
         const auto segments = Blueprint->GetWall(x, y, level).Segments;
         const bool diagonal = segments == WallSegments::VerticalDiag || segments == WallSegments::HorizontalDiag;
-        // Vertical faces can read selection two tiles from the wall's tile.
-        const bool changesCut = changedNear(x, y, diagonal && state.DynamicCutaway ? 2 : 1);
+        // A diagonal transition depends on the next segment in its run.
+        // That segment's selection can read a further two tiles away.
+        const bool changesCut = changedNear(x, y, diagonal && state.DynamicCutaway ? 3 : 1);
         // WallComponent::RotateCuts can read the east/south tile instead of its own.
         if (changesCut || (readsEast && changedNear(x + 1, y)) || (readsSouth && changedNear(x, y + 1))) {
             const float floor = story + Blueprint->GetAltitude(x, y);
@@ -1051,7 +1053,7 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
         const auto projected = state.WorldSpace.GetScreenFromTile(st::Vector3(caster.X, caster.Y, screenHeight));
         const int left = int(projected.X + shadowOffsetX) - int(Origin.X);
         const int top = int(projected.Y + tile.Y) - int(Origin.Y);
-        const int x0 = std::max(left, rect.X), y0 = std::max(top, rect.Y);
+        const int x0 = std::max<int32_t>(left, rect.X), y0 = std::max<int32_t>(top, rect.Y);
         const int x1 = std::min(left + tile.Width, rect.Right()), y1 = std::min(top + tile.Height, rect.Bottom());
         if (x0 >= x1 || y0 >= y1) continue;
         const auto* mask = ShadowMasks->Get(RotateObjectShadowPattern(caster.Pattern, unsigned(state.Rotation())));
@@ -1155,7 +1157,106 @@ void World2D::MarkDynamic(int x0, int y0, int x1, int y1) {
     }
 }
 
+void World2D::CaptureMosaicDepth(WorldState& state, Framebuffer& target, MosaicDepth& capture, st::Point offset) {
+    using Layer = MosaicDepth::Layer;
+    for (const auto* object : Blueprint->Objects) {
+        if (object->Level == 1 && object->ObjectID > 0 && object->AuthoredTS1Object)
+            capture.AuthoredObjects.push_back(object->ObjectID);
+    }
+    std::sort(capture.AuthoredObjects.begin(),capture.AuthoredObjects.end());
+    const auto area = capture.Area;
+    const auto& objects = StaticObjects.Buffer;
+    // The static-object layer was merged last. Its actual coverage and depth
+    // determine where an object can own the resulting depth, including ties.
+    if (!ResolveAllObjects) {
+        for (int y = area.Top(); y < area.Bottom(); ++y) {
+            const int cy = y + offset.Y;
+            if (cy < 0 || cy >= objects.Height) continue;
+            for (int x = area.Left(); x < area.Right(); ++x) {
+                const int cx = x + offset.X;
+                if (cx < 0 || cx >= objects.Width) continue;
+                const size_t pos = size_t(cy) * objects.Width + cx;
+                if ((objects.Color[pos] >> 24) >= 3 && objects.Depth[pos] == target.Depth[size_t(y)*target.Width+x])
+                    capture.Layers[capture.Index(x,y)] = Layer::CachedObjects;
+            }
+        }
+    }
+
+    auto* batch = state._2D;
+    // A wall may own the final depth wherever neither a later object nor a roof
+    // won. Replay only the clipped mosaic area in the original wall order.
+    const auto& walls = StaticWall.Buffer;
+    bool replayWalls = false;
+    // Mixed-height and lowered views can change which face supplies the
+    // visible fragment. Use the straight-wall depth only with all walls up.
+    if (!state.DrawRoofs && !state.DynamicCutaway && Blueprint->Walls && Blueprint->WallsAt &&
+        std::none_of(Blueprint->Cutaway.begin(), Blueprint->Cutaway.end(), [](bool cut) { return cut; })) {
+        for (int y = area.Top(); y < area.Bottom(); ++y) {
+            const int cy = y + offset.Y;
+            if (cy < 0 || cy >= walls.Height) continue;
+            for (int x = area.Left(); x < area.Right(); ++x) {
+                const int cx = x + offset.X;
+                if (cx < 0 || cx >= walls.Width) continue;
+                auto& layer = capture.Layers[capture.Index(x,y)];
+                const size_t pos = size_t(cy) * walls.Width + cx;
+                if (layer == Layer::Other && (walls.Color[pos] >> 24) >= 3 &&
+                    walls.Depth[pos] == target.Depth[size_t(y) * target.Width + x]) {
+                    layer = Layer::CachedWalls;
+                    replayWalls = true;
+                }
+            }
+        }
+    }
+    if (replayWalls) {
+        batch->Begin(state.Camera());
+        Blueprint->WallComp->Draw(state);
+        batch->End(&capture, uint8_t(Layer::CachedWalls));
+    }
+
+    if (!ResolveAllObjects) {
+        for (const auto& rect : ResolveRegions) {
+            const int top = std::max(area.Top(), rect.Top() - offset.Y);
+            const int bottom = std::min(area.Bottom(), rect.Bottom() - offset.Y);
+            const int left = std::max(area.Left(), rect.Left() - offset.X);
+            const int right = std::min(area.Right(), rect.Right() - offset.X);
+            if (top >= bottom || left >= right) continue;
+            for (int y = top; y < bottom; ++y)
+                std::fill_n(capture.Layers.begin() + capture.Index(left,y), right-left, Layer::ResolvedObjects);
+        }
+    } else {
+        std::fill(capture.Layers.begin(),capture.Layers.end(),Layer::ResolvedObjects);
+    }
+
+    const auto scroll = batch->GetScroll();
+    for (auto layer : {Layer::CachedObjects, Layer::ResolvedObjects}) {
+        if (std::find(capture.Layers.begin(),capture.Layers.end(),layer) == capture.Layers.end()) continue;
+        batch->Begin(state.Camera());
+        for (auto* obj : Blueprint->Objects) {
+            if (obj->Level > state.Level() ||
+                (layer == Layer::CachedObjects && obj->renderInfo.Layer != WorldObjectRenderLayer::STATIC)) continue;
+            const auto b = ObjectScreenBounds(obj,state);
+            const int x = b.X - int(scroll.X), y = b.Y - int(scroll.Y);
+            // Destination coordinates truncate after adding fractional offsets.
+            if (b.Width <= 0 || b.Height <= 0 || x > area.Right() || y > area.Bottom() ||
+                x + b.Width < area.Left() || y + b.Height < area.Top())
+                continue;
+            const auto position = obj->DrawPosition();
+            batch->OffsetPixel(state.WorldSpace.GetScreenFromTile(position));
+            batch->OffsetTile(position);
+            batch->SetObjID(obj->ObjectID);
+            obj->Draw(state);
+        }
+        // Both paths paint the object group after its architecture. Reemit the
+        // same object order and tag only writers at the final accepted Z.
+        batch->End(&capture, uint8_t(layer));
+    }
+}
+
 void World2D::Draw(WorldState& state, Framebuffer& target, bool retain) {
+    Draw(state,target,retain,nullptr);
+}
+
+void World2D::Draw(WorldState& state, Framebuffer& target, bool retain, MosaicDepth* capture) {
     if (Blueprint == nullptr || !CompositeValid) { RetainedTarget = nullptr; target.Clear(ClearColor); return; }
     auto _2d = state._2D;
     auto pxOffset = state.WorldSpace.GetScreenOffset();
@@ -1206,6 +1307,7 @@ void World2D::Draw(WorldState& state, Framebuffer& target, bool retain) {
      */
     _2d->Target = &target;
     _2d->SetScroll(pxOffset);
+    if (capture) CaptureMosaicDepth(state,target,*capture,offset);
     _2d->Begin(state.Camera());
 
     st::Rectangle worldBounds((int32_t)pxOffset.X, (int32_t)pxOffset.Y, (int32_t)state.WorldSpace.WorldPxWidth, (int32_t)state.WorldSpace.WorldPxHeight);
@@ -1229,7 +1331,7 @@ void World2D::Draw(WorldState& state, Framebuffer& target, bool retain) {
             obj->Draw(state);
         }
     }
-    _2d->End();
+    _2d->End(capture);
     _2d->Target = nullptr;
 }
 

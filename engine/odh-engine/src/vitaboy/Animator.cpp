@@ -60,18 +60,24 @@ void Animator::Update(int64_t timeMs) {
     }
 }
 
-namespace { AnimationStatus RenderFrameProfile(Avatar*, Animation*, int32_t, float, float, bool, bool); }
-
-AnimationStatus Animator::RenderFrame(Avatar* avatar, Animation* animation, int32_t frame, float fraction, float weight) {
-    return RenderFrameProfile(avatar, animation, frame, fraction, weight, false, false);
+namespace {
+AnimationStatus RenderFrameProfile(Avatar*, Animation*, int32_t, float, float, bool, bool, int32_t, int32_t);
 }
 
-AnimationStatus Animator::RenderFrameTS1(Avatar* avatar, Animation* animation, int32_t frame, float fraction, float weight, bool loop) {
-    return RenderFrameProfile(avatar, animation, frame, fraction, weight, loop, true);
+AnimationStatus Animator::RenderFrame(Avatar* avatar, Animation* animation, int32_t frame, float fraction, float weight) {
+    return RenderFrameProfile(avatar, animation, frame, fraction, weight, false, false, 1, 1);
+}
+
+AnimationStatus Animator::RenderFrameTS1(Avatar* avatar, Animation* animation, int32_t frame,
+                                        float fraction, float weight, bool loop,
+                                        int32_t translationMode, int32_t rotationMode) {
+    return RenderFrameProfile(avatar, animation, frame, fraction, weight, loop, true, translationMode, rotationMode);
 }
 
 namespace {
-AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t frame, float fraction, float weight, bool loop, bool originalQuaternionKeys) {
+AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t frame,
+                                   float fraction, float weight, bool loop, bool originalPose,
+                                   int32_t translationMode, int32_t rotationMode) {
     if (animation == nullptr) return AnimationStatus::COMPLETED;
     int32_t numFrames = animation->NumFrames();
     bool completed = (frame < 0 || frame > numFrames);
@@ -79,7 +85,8 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
 
     // 3DS: keyframes are loaded on first use (see Animation::EnsureKeyframes). Without them (or
     // without a skeleton) only the completion status is computed, which is all the VM needs.
-    if (avatar != nullptr && avatar->Skeleton != nullptr && avatar->Skeleton->Bones.size() > 0 && animation->EnsureKeyframes()) {
+    if ((!originalPose || weight > 0.f) && avatar != nullptr && avatar->Skeleton != nullptr &&
+        !avatar->Skeleton->Bones.empty() && animation->EnsureKeyframes()) {
         auto& T = animation->Translations;
         auto& R = animation->Rotations;
         for (auto& motion : animation->Motions) {
@@ -92,7 +99,10 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                 motionFrame = (int32_t)motion.FrameCount - 1;
             }
 
-            if (motion.HasTranslation) {
+            // The DVD either skips or applies a non-blending bone's channel
+            // directly. ROOT and PELVIS use this rule in the human skeleton.
+            const bool direct = originalPose && !bone->CanBlend;
+            if (motion.HasTranslation && (!direct || translationMode != -1)) {
                 size_t i1 = (size_t)motion.FirstTranslationIndex + motionFrame;
                 if (i1 < T.size()) {
                     Vector3 trans;
@@ -105,11 +115,11 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                     } else {
                         trans = T[i1];
                     }
-                    if (weight == 1) bone->Translation = trans;
+                    if (direct || weight == 1.f || (originalPose && weight > 1.f)) bone->Translation = trans;
                     else bone->Translation = Vector3::Lerp(bone->Translation, trans, weight);
                 }
             }
-            if (motion.HasRotation && (!originalQuaternionKeys || weight > 0.01f)) {
+            if (motion.HasRotation && (!originalPose || (direct ? rotationMode != -1 : weight > 0.01f))) {
                 size_t i1 = (size_t)motion.FirstRotationIndex + motionFrame;
                 if (i1 < R.size()) {
                     Quaternion quat;
@@ -121,7 +131,7 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                         // The original skips quaternion interpolation when the first key
                         // contributes <=1%, retaining that key. This differs from
                         // ordinary sampling near integer-frame boundaries.
-                        if (originalQuaternionKeys) {
+                        if (originalPose) {
                             quat = quat1;
                             const float firstWeight = TS1QuaternionRound(1.0f - fraction);
                             if (firstWeight > 0.01f && (quat1.X != quat2.X || quat1.Y != quat2.Y
@@ -131,8 +141,8 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                     } else {
                         quat = R[i1];
                     }
-                    if (originalQuaternionKeys) {
-                        if (weight >= 1.0f) bone->Rotation = quat;
+                    if (originalPose) {
+                        if (direct || weight >= 1.0f) bone->Rotation = quat;
                         else if (quat.X != bone->Rotation.X || quat.Y != bone->Rotation.Y
                             || quat.Z != bone->Rotation.Z || quat.W != bone->Rotation.W)
                             TS1BlendQuaternion(quat, bone->Rotation, weight, bone->Rotation);

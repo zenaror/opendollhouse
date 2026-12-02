@@ -285,6 +285,7 @@ static std::string FirstName(const std::string& n) {
     return s == std::string::npos ? n : n.substr(0, s);
 }
 
+static constexpr char TutorialRelationshipSlot[] = "tutorial_relationship_slot";
 static constexpr std::pair<int16_t, const char*> TutorialControls[] = {
     {2008, "mode_buy"}, {2009, "mode_options"}, {2010, "mode_live"},
     {2011, "rotate_right"}, {2012, "rotate_left"}, {2013, "zoom_in"},
@@ -316,6 +317,7 @@ LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* b
         vm->OnTS1TutorialRegistration = [this](bool registered) {
             TutorialObservedEvent = TutorialLastControl = TutorialLastPortrait = 0;
             TutorialHighlight.clear();
+            TutorialHighlightSince=-1;
             TutorialLivePanelOpen = !registered;
         };
         vm->OnTS1TutorialEffect = [this](FSO::SimAntics::TS1TutorialEffect target, int16_t value, bool enabled) {
@@ -323,6 +325,10 @@ LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* b
             std::string control;
             if (target == Effect::Control) {
                 for (const auto& [id, key] : TutorialControls) if (id == value) { control = key; break; }
+            } else if (target == Effect::RelationshipPanel && Desktop) {
+                // The DVD finds the first relationship child in reverse
+                // insertion order. The last slot may be hidden on a short page.
+                control = TutorialRelationshipSlot;
             } else if (target == Effect::ObjectControl) {
                 for (size_t i = 0; i < S->Family.size(); ++i)
                     if (S->Family[i] && !S->Family[i]->Dead &&
@@ -331,7 +337,10 @@ LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* b
                         break;
                     }
             }
-            if (!control.empty()) TutorialHighlight = enabled ? std::move(control) : std::string();
+            if (!control.empty()) {
+                TutorialHighlight = enabled ? std::move(control) : std::string();
+                if(!enabled)TutorialHighlightSince=-1;
+            }
         };
     }
     _LastBudget = S->Budget();
@@ -1013,8 +1022,8 @@ void LotScreen::HandleTap(const std::string& id) {
     if (id == "funds" || id == "clock") return;
     if (id == "rotate_left") { RotateCamera(-1); return; }
     if (id == "rotate_right") { RotateCamera(1); return; }
-    if (id == "zoom_in") { S->Zoom(1); return; }
-    if (id == "zoom_out") { S->Zoom(-1); return; }
+    if (id == "zoom_in") { ZoomCamera(1); return; }
+    if (id == "zoom_out") { ZoomCamera(-1); return; }
     if (id == "level_up") { S->ChangeLevel(1, CurrentMode == Mode::Build); return; }
     if (id == "level_down") { S->ChangeLevel(-1, CurrentMode == Mode::Build); return; }
     if (id == "roof") { S->ShowRoof(); return; }
@@ -1036,6 +1045,10 @@ void LotScreen::ConstrainDesktopCamera() {
 
 void LotScreen::RotateCamera(int dir) {
     S->Rotate(dir, DesktopCameraViewport());
+}
+
+void LotScreen::ZoomCamera(int dir) {
+    S->Zoom(dir, DesktopCameraViewport());
 }
 
 void LotScreen::HandleButtons(const AppInput& in) {
@@ -1070,8 +1083,8 @@ void LotScreen::HandleButtons(const AppInput& in) {
                 SelectSpeedPreset(in.DesktopAction == C::SpeedNormal ? 1 : in.DesktopAction == C::SpeedFast ? 2 : 3);
             }
             break;
-        case C::ZoomIn: S->Zoom(1); break;
-        case C::ZoomOut: S->Zoom(-1); break;
+        case C::ZoomIn: ZoomCamera(1); break;
+        case C::ZoomOut: ZoomCamera(-1); break;
         case C::WallsUp: case C::WallsDown: {
             // In dedicated Roof view, the DVD leaves both Home and End
             // unchanged. Explicit wall-view buttons remain available.
@@ -1109,8 +1122,8 @@ void LotScreen::HandleButtons(const AppInput& in) {
         if (in.Down & BTN_L) RotateCamera(-1);
         if (in.Down & BTN_R) RotateCamera(+1);
     }
-    if (in.Down & BTN_UP) S->Zoom(+1);
-    if (in.Down & BTN_DOWN) S->Zoom(-1);
+    if (in.Down & BTN_UP) ZoomCamera(+1);
+    if (in.Down & BTN_DOWN) ZoomCamera(-1);
     if (in.Down & BTN_ZL) S->ChangeLevel(-1, CurrentMode == Mode::Build);
     if (in.Down & BTN_ZR) S->ChangeLevel(+1, CurrentMode == Mode::Build);
     if (in.Down & BTN_SELECT) S->SetWallsMode(S->WallsMode + 1);
@@ -1123,6 +1136,7 @@ void LotScreen::HandleButtons(const AppInput& in) {
 
 void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
     CutReproject = false;
+    CutBorderBlocked = false;
     if (!S->CanEnterLive()) {
         Speed = 0;
         if (CurrentMode == Mode::Live) SetMode(Mode::Build);
@@ -1325,6 +1339,14 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         const auto queue=OriginalPCUI::Get().QueueTiles(s.SelectedSim(),Top->Width,Top->Height);
         const bool cameraCanvas=P.Active && !odh_host::queue_tile_at(queue,CursorX,CursorY);
         auto fe=front::GameOptions::Get().FE;
+        const bool edgeScrolling=fe && fe->Settings().EdgeScrolling;
+        // With edge scrolling enabled, the original viewer keeps its last
+        // room and local cut while the pointer is in the 32-pixel border.
+        constexpr int cutBorder=32;
+        CutBorderBlocked = CutFollow && edgeScrolling &&
+            (CursorX < cutBorder || CursorX >= Top->Width - cutBorder ||
+             CursorY < cutBorder || CursorY >= lotBottom - cutBorder);
+        if (CutBorderBlocked) CutFollow = false;
         // Reuse the previous camera consumer's original HUD geometry for the
         // playable lower edge, plus this screen's actual hit/silhouette gate.
         const auto hud=odh_host::original_control_panel_layout(Top->Width,Top->Height);
@@ -1332,7 +1354,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
         if(needsPanel&&CursorX>=needsPanel->x&&CursorX<needsPanel->x+needsPanel->width)
             playableHeight=std::min(playableHeight,needsPanel->y);
         const auto edge=odh_host::lot_camera_edge(CursorX,CursorY,Top->Width,playableHeight);
-        const auto motion=Camera.Update(in,cameraCanvas,modal || popupOwnsRightPress,fe&&fe->Settings().EdgeScrolling,edge,dtMs);
+        const auto motion=Camera.Update(in,cameraCanvas,modal || popupOwnsRightPress,edgeScrolling,edge,dtMs);
         if (motion.right_click && CurrentMode == Mode::Live && !Holder->Holding) {
             const auto hit = s.PickDisplayObject(CursorX, CursorY);
             auto* sim = hit.IsAvatar ? s.VM()->GetObjectById(hit.ObjectID) : nullptr;
@@ -1518,15 +1540,38 @@ void LotScreen::Draw() {
         }
     }
 #endif
+    TutorialRelationshipTarget={};
     if (Desktop) DrawDesktop(); else DrawBottom();
-    if (!TutorialHighlight.empty()) {
-        const auto target = std::find_if(Hits.begin(), Hits.end(), [&](const HitBox& hit) {
-            return hit.Id == TutorialHighlight;
+
+    Rect guide{};
+    if (TutorialHighlight==TutorialRelationshipSlot) {
+        guide=TutorialRelationshipTarget;
+        if(!guide.W)TutorialHighlight.clear();
+    } else if (!TutorialHighlight.empty()) {
+        const auto target=std::find_if(Hits.begin(),Hits.end(),[&](const HitBox& hit){
+            return hit.Id==TutorialHighlight;
         });
-        if (target != Hits.end()) {
-            const auto& r = target->R;
-            Bottom->StrokeRect(r.X - 2, r.Y - 2, r.W + 4, r.H + 4, RGBA(255, 213, 57));
-            Bottom->StrokeRect(r.X - 1, r.Y - 1, r.W + 2, r.H + 2, RGBA(255, 213, 57));
+        if(target!=Hits.end())guide=target->R;
+    }
+    if(!guide.W)TutorialHighlightSince=-1;
+    else {
+        const Canvas* arrow=nullptr;
+        if(Desktop){
+            auto& graphics=UIGraphics::Get();
+            constexpr auto path="CPanel/TutHigh.bmp";
+            const auto* strip=graphics.Image(path);
+            if(strip && strip->Width%3==0 && strip->Width>=3){
+                if(TutorialHighlightSince<0)TutorialHighlightSince=Time;
+                constexpr int frames[]{0,1,2,1};
+                const auto phase=std::size_t((Time-TutorialHighlightSince)*6/1000)%std::size(frames);
+                arrow=graphics.Frame(path,3,frames[phase],strip->Width/3,strip->Height);
+            }
+        }
+        if(arrow)Bottom->Blit(arrow->Px.data(),arrow->Width,arrow->Height,
+            guide.X+(guide.W-arrow->Width)/2,guide.Y-arrow->Height-3,true);
+        else {
+            Bottom->StrokeRect(guide.X-2,guide.Y-2,guide.W+4,guide.H+4,RGBA(255,213,57));
+            Bottom->StrokeRect(guide.X-1,guide.Y-1,guide.W+2,guide.H+2,RGBA(255,213,57));
         }
     }
 #ifndef __3DS__

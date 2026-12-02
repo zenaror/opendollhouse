@@ -85,7 +85,11 @@ VMPrimitiveExitCode VMTS1InventoryOperations::Execute(VMStackFrame* context, VMP
     if (target == nullptr) return VMPrimitiveExitCode::GOTO_FALSE;
     auto neighbour = target->GetPersonData(Model::VMPersonDataVariable::NeighborId);
     auto inventory = neighbourhood->GetInventoryByNID(neighbour);
-    int32_t count = (operand->CountInTemp()) ? context->Thread->TempRegisters[0] : 1;
+    // Authored inventory mutations select one of the first four temps for the
+    // input count. Pet skill setup, for example, keeps the target ID in Temp 0
+    // and the initial token count in Temp 2.
+    int32_t count = operand->CountInTemp()
+        ? context->Thread->TempRegisters[operand->CountTemp()] : 1;
     int32_t type = operand->TokenType; //type 0 on find of type indicates "any type".
     int32_t index = context->Thread->TempRegisters[operand->IndexTemp()];
 

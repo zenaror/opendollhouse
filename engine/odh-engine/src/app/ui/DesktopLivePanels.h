@@ -31,6 +31,8 @@ bool HandleDesktopCareerInput(LotSession&,DesktopCareerState&,const std::string&
 std::optional<int> DesktopFamilyFriendsSnapshot(LotSession&);
 // Presentation DTO only: the current Sims3DS VM remains the sole authority.
 odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession&, odh_host::LivePanelTab);
+// Neutral illustration selected when a named relationship tutorial card opens.
+Canvas DesktopTutorialRelationshipPortrait(LotSession&);
 void DrawDesktopLivePanel(Canvas&, LotScreen&, odh_host::LivePanelTab,
                           const odh_host::LivePanelSnapshot&, int& relationshipPage, int& interestPage, DesktopCareerState&);
 }}

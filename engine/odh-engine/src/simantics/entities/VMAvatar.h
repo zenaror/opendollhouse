@@ -9,6 +9,7 @@
 #pragma once
 namespace FSO { namespace SimAntics { namespace Engine { namespace Utils { class InteractionCheckpointCodec; }}}}
 #include <array>
+#include <string_view>
 #include <unordered_set>
 #include "simantics/entities/VMEntity.h"
 #include "simantics/model/VMMotive.h"
@@ -94,6 +95,7 @@ public:
     int32_t TS1AnimationTimestamp() const;
     void AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture = false);
     void StartTS1Animation(const std::shared_ptr<Model::VMAnimationState>& state, float rate = 1.f);
+    void StartTS1ForegroundAnimation(const std::shared_ptr<Model::VMAnimationState>& state, float rate = 1.f);
     bool StartTS1ReachAnimation(float convertedHeight);
     bool TS1ReachAnimationComplete() const;
     void EndTS1ReachAnimation();
@@ -201,12 +203,14 @@ public:
     /// Advance authored animation channels/events without a household tick.
     /// World Tick calls this same block; isolated UI previews can reuse it.
     void AdvanceAnimations(bool allowSound = true);
+    void SampleTS1AnimationPose();
     void UpdateTS1BackgroundAnimation();
     void UpdateTS1CarryAnimation();
     void DispatchTS1AnimationEvents(Model::VMAnimationState* state,
         int32_t previousTime, int32_t eventTime, bool allowSound,
         std::vector<int32_t>* classicPoseEvents = nullptr);
     void QueueClassicTS1PoseEvents();
+    void RestoreTS1PoseEvents(const std::array<std::string_view, 3>& savedChannels);
     bool PrepareTS1AnimationBindings(Model::VMAnimationState& state);
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp, bool allowSound, Model::VMAnimationState* eventOwner);
     void UserLeaveLot();
@@ -250,6 +254,8 @@ public:
     void* GetIcon(void* gd, int32_t store) override; // STUB(3ds)
 
 private:
+    void AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly);
+    void CollectTS1PoseEvents(const std::array<std::string_view, 3>* savedChannels);
     int32_t MoneyHeadlineValue = 0;
     int64_t MoneyHeadlineStartTick = 0;
     bool TS1FreshPersonTick = false; // synchronous Tick(0) argument; never model clock/persistent state

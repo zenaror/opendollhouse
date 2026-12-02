@@ -6,6 +6,7 @@
 // FSO.LotView.Utils._2DWorldBatch — software translation, see _2DWorldBatch.h
 #include "world/utils/_2DWorldBatch.h"
 #include "world/utils/TS1SpriteBlend.h"
+#include "world/utils/MosaicDepth.h"
 #include "world/WorldState.h"
 #include "files/formats/iff/chunks/SPR.h"
 #include "files/formats/iff/chunks/SPR2.h"
@@ -103,14 +104,20 @@ st::Vector3 _2DWorldBatch::BackOffForRot(WorldRotation rot) {
     return st::Vector3(0, 0, 0);
 }
 
-void _2DWorldBatch::End() {
+void _2DWorldBatch::End() { End(nullptr); }
+
+void _2DWorldBatch::End(MosaicDepth* capture, uint8_t replayLayer) {
     SpritesDrawn = 0;
     if (WorldCamera_ == nullptr || Target == nullptr) { for (auto& l : Sprites) l.clear(); return; }
     // C# draw order inside one sprite group: NO_DEPTH, Z_BUFFER, WALL, RESTORE_DEPTH (scroll buffers are
     // composited by World2D directly, see World2D.cpp).
     static const int order[3] = { (int)_2DBatchRenderMode::NO_DEPTH, (int)_2DBatchRenderMode::Z_BUFFER, (int)_2DBatchRenderMode::WALL };
     for (int m : order) {
-        for (auto spr : Sprites[m]) RenderSprite(spr);
+        if (capture) {
+            for (auto* sprite : Sprites[m]) RenderSprite<true>(sprite,capture,replayLayer);
+        } else {
+            for (auto* sprite : Sprites[m]) RenderSprite<false>(sprite,nullptr,0);
+        }
         SpritesDrawn += (int32_t)Sprites[m].size();
     }
     for (auto& l : Sprites) l.clear();
@@ -185,22 +192,32 @@ void _2DWorldBatch::PrepareCoverage(Texture2D& tex) {
     coverageBytes += size_t(tex.Height) * sizeof(Texture2D::Coverage);
 }
 
-void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
+template<bool Capture>
+void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_t replayLayer) {
     Texture2D* px = sprite->Pixel;
     if (px == nullptr || !px->HasColor() || px->Width <= 0 || px->Height <= 0) return;
     auto& dst = sprite->AbsoluteDestRect;
     if (dst.Width <= 0 || dst.Height <= 0 || sprite->SrcRect.Width <= 0 || sprite->SrcRect.Height <= 0) return;
 
+    if constexpr (!Capture) {
+        capture = nullptr;
+        replayLayer = 0;
+    }
     Framebuffer& fb = *Target;
     // the view matrix maps world pixel (x,y) to target pixel (x - scroll.x, y - scroll.y)
     int32_t sx0 = dst.X - (int32_t)Scroll.X;
     int32_t sy0 = dst.Y - (int32_t)Scroll.Y;
     int32_t cx0 = std::max<int32_t>(std::max<int32_t>(0, fb.ClipX0), sx0), cy0 = std::max<int32_t>(std::max<int32_t>(0, fb.ClipY0), sy0);
     int32_t cx1 = std::min<int32_t>(std::min<int32_t>(fb.Width, fb.ClipX1), sx0 + dst.Width), cy1 = std::min<int32_t>(std::min<int32_t>(fb.Height, fb.ClipY1), sy0 + dst.Height);
+    if (replayLayer != 0) {
+        cx0 = std::max(cx0, capture->Area.Left()); cx1 = std::min(cx1, capture->Area.Right());
+        cy0 = std::max(cy0, capture->Area.Top()); cy1 = std::min(cy1, capture->Area.Bottom());
+    }
     if (cx0 >= cx1 || cy0 >= cy1) return;
 
     auto mode = sprite->RenderMode;
     bool useDepth = (mode == _2DBatchRenderMode::Z_BUFFER || mode == _2DBatchRenderMode::WALL);
+    if (replayLayer != 0 && !useDepth) return;
     Texture2D* zt = useDepth ? sprite->Depth : nullptr;
     Texture2D* mt = (mode == _2DBatchRenderMode::WALL) ? sprite->Mask : nullptr;
     if (zt != nullptr && zt->Alpha8 == nullptr) zt = nullptr;
@@ -208,7 +225,7 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
 
     const auto& src = sprite->SrcRect;
     const bool clipRows = !mt && src.Width == dst.Width && src.X >= 0 && src.X <= px->Width - src.Width;
-    if (clipRows && px->drawsUntilCoverage && --px->drawsUntilCoverage == 0) PrepareCoverage(*px);
+    if (!replayLayer && clipRows && px->drawsUntilCoverage && --px->drawsUntilCoverage == 0) PrepareCoverage(*px);
     const auto* covered = clipRows ? px->coveredRows : nullptr;
 
     // Native-sized sprites share one coordinate across the colour, depth and mask
@@ -249,9 +266,26 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
     auto* terrainReceivers = fb.TerrainShadowReceivers.empty() ? nullptr : fb.TerrainShadowReceivers.data();
     const bool visual = VisualLight && sprite->VisualSample >= 0;
     const bool originalFractional = visual && !roomBuf && !grayscale && !OBJIDMode &&
+        replayLayer != uint8_t(MosaicDepth::Layer::CachedObjects) &&
         sprite->OriginalFractionalObject && !sprite->PlacementRejected &&
         mode == _2DBatchRenderMode::Z_BUFFER && zt && px->Palette;
-    if (visual && sprite->SpatialSurface) fb.HasSpatialSurface = true;
+    const auto local = sprite->WorldPosition;
+    const bool spriteDepth = capture && zt && mode == _2DBatchRenderMode::Z_BUFFER &&
+        local.X == 0 && local.Y == 0 && local.Z == 0 && !sprite->PlacementRejected &&
+        capture->IsAuthoredObject(sprite->ObjectID);
+    const int sourceBase = spriteDepth ? capture->SpriteBase(sprite->AbsoluteWorldPosition) : MosaicDepth::Unknown;
+    int wallAnchor = 0, wallBase = 0;
+    int wallWidth = 0, wallOrigin = 0;
+    double wallStep = 0;
+    if (replayLayer == uint8_t(MosaicDepth::Layer::CachedWalls) &&
+        sprite->MosaicStraightWall && !sprite->FlipHorizontally && !sprite->FlipVertically &&
+        sprite->SpatialFrame.Width == (8 << capture->Zoom) &&
+        capture->Base(sprite->AbsoluteWorldPosition + st::Vector3(1.5f,0,1.5f), wallAnchor, wallBase)) {
+        wallWidth = sprite->SpatialFrame.Width;
+        wallOrigin = sprite->SpatialFrameScreen.X - int(Scroll.X);
+        wallStep = MosaicDepth::SqrtSix * MosaicDepth::Scale / wallWidth;
+    }
+    if (!replayLayer && visual && sprite->SpatialSurface) fb.HasSpatialSurface = true;
     // At most two immutable authored views per sprite. Pixel coordinates stay
     // in the unflipped full raster through source crops and viewport clipping.
     struct MaskSample { TS1LightMask View; int X = 0, Y = 0; } masks[2];
@@ -283,7 +317,7 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
     const bool spatial = maskCount != 0;
     const uint16_t roomId = spatial ? uint16_t(65535) : visual ? uint16_t(sprite->VisualSample) :
         ((!useDepth || grayscale) ? (uint16_t)65535 : sprite->Room);
-    if (roomBuf) fb.CacheLight = AmbientLight;
+    if (roomBuf && !replayLayer) fb.CacheLight = AmbientLight;
     if (roomBuf) { lr = lg = lb = la = 256; }
 
     // FIX(sims) memory: RGBA texels (Data) or palettised ones (Index/Alpha/Palette: SPR#/SPR2 frames, see SPR.h /
@@ -303,6 +337,7 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
         constexpr bool PAL = decltype(palTag)::value;
     for (int32_t y = cy0; y < cy1; y++) {
         int32_t iy = y - sy0;
+        const int wallRow = wallWidth ? wallBase + MosaicDepth::OldRound((y - wallAnchor) * wallStep / 2) : 0;
         const int py = DIRECT ? (sprite->FlipVertically ? src.Y + src.Height - 1 - iy : src.Y + iy)
                               : RowPx[(size_t)iy];
         size_t poff = (size_t)py * pw;
@@ -342,8 +377,27 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite) {
                 if (a <= 2 || (originalFractional && (a >> 3) < 8)) continue;
                 uint32_t z = zrow ? zrow[DIRECT ? ci : ColZ[(size_t)ix]] : 0;
                 d = backDepth + (float)(255 - (int32_t)z) * frontStep;
+                if (replayLayer != 0) {
+                    const auto pos = capture->Index(x,y);
+                    if (d == drow[x] && uint8_t(capture->Layers[pos]) == replayLayer) {
+                        int code = MosaicDepth::SpriteCode(sourceBase,z);
+                        if (wallWidth) {
+                            const int column = x - wallOrigin;
+                            // Straight faces add their column depth to the row.
+                            // Edge fragments use the ordinary scene depth.
+                            if (column > 0 && column < wallWidth) {
+                                const int wallCode = wallRow + int(column * wallStep);
+                                if (wallCode >= 0 && wallCode <= UINT16_MAX) code = wallCode;
+                            }
+                        }
+                        capture->Codes[pos] = code;
+                    }
+                    continue;
+                }
                 if (d > drow[x]) continue; // LessEqual depth test
                 drow[x] = d;
+                if (capture && capture->Contains(x,y))
+                    capture->Codes[capture->Index(x,y)] = MosaicDepth::SpriteCode(sourceBase,z);
             } else {
                 if (a == 0) continue;
             }

@@ -933,7 +933,8 @@ VMPlacementResult VMEntity::PositionValid(const LotTilePos& pos, DirectionT dire
             const auto node=context->VM->Context->TS1HierarchyNodes.find(part->ObjectID);
             if(node==context->VM->Context->TS1HierarchyNodes.end() || node->second.NeedsPlacement)continue;
             const int rotate=(8-(DirectionToWallOff(part->Direction())+1))%4;
-            const auto mask=RotateWallSegs(static_cast<WallSegments>(int(part->ObjectData[int(VMStackObjectVariable::WallPlacementFlags)])%15),rotate);
+            const auto flags = part->ObjectData[int(VMStackObjectVariable::WallPlacementFlags)];
+            const auto mask = RotateWallSegs(WallSegments(flags & int(WallSegments::AnyAdj)), rotate);
             wall.OccupiedWalls &= static_cast<WallSegments>(~mask);
         }
     }
@@ -1043,12 +1044,13 @@ void VMEntity::SetWallUse(VMArchitecture* arch, bool set) {
 
     auto placeFlags = (WallPlacementFlags)ObjectData[(int)VMStackObjectVariable::WallPlacementFlags];
     int rotate = (8 - (DirectionToWallOff(Direction()) + 1)) % 4;
-    uint8_t rotPart = (uint8_t)RotateWallSegs((WallSegments)((int)placeFlags % 15), rotate);
+    // Only the four required wall faces contribute to the attachment.
+    uint8_t rotPart = (uint8_t)RotateWallSegs(WallSegments(int(placeFlags) & int(WallSegments::AnyAdj)), rotate);
     SetValue(VMStackObjectVariable::WallAdjacencyFlags, (int16_t)RotateWallSegs(wall.Segments, rotate));
 
-    if (rotPart == 0) return;
-
     if (UseWorld && WorldUI) ((FSO::LotView::Components::ObjectComponent*)WorldUI.get())->AdjacentWall = (WallSegments)rotPart;
+
+    if (rotPart == 0) return;
 
     if (arch->Context && arch->Context->VM && arch->Context->VM->TS1 && !TS1ReservesWall(*this)) return;
     if (set) wall.OccupiedWalls |= (WallSegments)rotPart;

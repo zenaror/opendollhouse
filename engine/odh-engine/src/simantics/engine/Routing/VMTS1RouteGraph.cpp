@@ -36,7 +36,7 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r){
  const auto tooLarge=[&]{return o.LimitSize&&(r.X2-r.X1>o.MaxSize||r.Y2-r.Y1>o.MaxSize);};
  const int initial=Filter(r);
  if(tooLarge()||(initial>=0&&State.Weights[initial].Weight==INT32_MAX)||Region(r)>=0)return false;
- const int step=o.LimitSize?std::max(1,o.MaxSize/4):32;
+ const int step=o.LimitSize?std::max<int32_t>(1,o.MaxSize/4):32;
  int steps[4]={-step,-step,step,step};int zeros=0;
  for(int attempt=0;attempt<200&&zeros<4;++attempt){
   const int side=attempt&3;bool accepted=false;
@@ -58,10 +58,10 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r){
   const int w=r.X2-r.X1,h=r.Y2-r.Y1;
   if(h<w&&Round(float(o.MaxAspect))<Round(float(w)/float(h))){
    const int width=o.MaxAspect*h;const int x=(seed.X1+seed.X2)/2-width/2;
-   r.X1=std::clamp(x,r.X1,r.X2-width);r.X2=r.X1+width;
+   r.X1=std::clamp<int32_t>(x,r.X1,r.X2-width);r.X2=r.X1+width;
   }else if(w<=h&&Round(float(o.MaxAspect))<Round(float(h)/float(w))){
    const int height=o.MaxAspect*w;const int y=(seed.Y1+seed.Y2)/2-height/2;
-   r.Y1=std::clamp(y,r.Y1,r.Y2-height);r.Y2=r.Y1+height;
+   r.Y1=std::clamp<int32_t>(y,r.Y1,r.Y2-height);r.Y2=r.Y1+height;
   }
  }
  return r.X1<r.X2&&r.Y1<r.Y2;

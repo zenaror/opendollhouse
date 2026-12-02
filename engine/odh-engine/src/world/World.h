@@ -97,8 +97,10 @@ private:
 
     void InternalDraw(Framebuffer& target, bool retain);
     void DrawAvatarComponents(Framebuffer& target);
+    void DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldCamera& cam,
+                              MosaicDepth* capture);
     void DrawAvatarShadow(Framebuffer& target, const st::Vector3& tilePos, float radius);
-    void DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, const FSO::Vitaboy::WorldCamera& cam, int minX, int minY, int maxX, int maxY);
+    void DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, const FSO::Vitaboy::WorldCamera& cam, int minX, int minY, int maxX, int maxY, const MosaicDepth* capture);
 };
 
 }}

@@ -5,11 +5,13 @@
  */
 // FSO.LotView.World (World/World.cs)
 #include "world/World.h"
+#include "world/utils/MosaicDepth.h"
 #include "world/utils/AvatarRasterOffset.h"
 #include "vitaboy/AvatarRenderer.h"
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "world/components/AvatarComponent.h"
+#include "world/components/TerrainComponent.h"
 #include "world/utils/TriangleRaster.h"
 #include "common/TS1/TS1Random.h"
 #include "common/TS1/TS1AvatarSourceView.h"
@@ -21,6 +23,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <array>
+#include <optional>
 
 namespace FSO { namespace LotView {
 
@@ -220,11 +223,92 @@ void World::Draw(Framebuffer& target, bool retain) {
     InternalDraw(target, retain && !AvatarDrawHook);
 }
 
+static FSO::Vitaboy::WorldCamera LotAvatarCamera(WorldState& state, const Framebuffer& target) {
+    auto& ws = state.WorldSpace;
+    FSO::Vitaboy::WorldCamera cam;
+    cam.Zoom = (FSO::Vitaboy::WorldZoom)(int)state.Zoom();
+    cam.Rotation = state.Rotation();
+    cam.CenterTile = state.CenterTile();
+    cam.ViewDimensions = st::Vector2((float)target.Width, (float)target.Height);
+    cam.PreciseZoom = 1.0f;
+    // align with the 2D placement: GetScreenOffset() rounds the scroll; the 3D camera does not.
+    // Object sprites hang off GetScreenFromTile(pos) + GetScreenOffset() + (CadgeWidth/2, CadgeBaseLine) - rotAdj,
+    // The camera puts the same point at (W/2,H/2) + GetScreenFromTile(pos - center).
+    auto so = ws.GetScreenOffset();
+    auto c = ws.GetScreenFromTile(state.CenterTile());
+    st::Vector2 unrounded(-c.X + ws.WorldPxWidth / 2.0f - ws.CadgeWidth / 2.0f, -c.Y + ws.WorldPxHeight / 2.0f - ws.CadgeBaseLine);
+    switch (state.Rotation()) {
+        case WorldRotation::TopLeft: unrounded.Y += ws.TilePxHeightHalf; break;
+        case WorldRotation::TopRight: unrounded.X -= ws.TilePxWidthHalf; break;
+        case WorldRotation::BottomRight: unrounded.Y -= ws.TilePxHeightHalf; break;
+        case WorldRotation::BottomLeft: unrounded.X += ws.TilePxWidthHalf; break;
+    }
+    cam.PixelOffset = so - unrounded + AvatarRasterOffset(state);
+
+    return cam;
+}
+
+static st::Rectangle CensorMeshBounds(Components::AvatarComponent& actor, const FSO::Vitaboy::Matrix& projection);
+
+static st::Rectangle LotCensorBounds(WorldState& state, const Framebuffer& target,
+    Components::AvatarComponent& actor, const FSO::Vitaboy::WorldCamera& cam,
+    const FSO::Vitaboy::Matrix& world, st::Rectangle fallback) {
+    const int pad = (1 << int(cam.Zoom)) / 2;
+    auto censorCamera = cam;
+    censorCamera.PixelOffset = cam.PixelOffset - AvatarRasterOffset(state);
+    const auto parts = CensorMeshBounds(actor,world*censorCamera.ViewProjectionViewport());
+    if (parts.Width > 0 && parts.Height > 0) {
+        // The effect viewport sits three pixels higher at the far zoom.
+        fallback = {parts.X, parts.Y - 3*pad, parts.Width, parts.Height};
+    } else if (fallback.Width <= 0 || fallback.Height <= 0) return {};
+    const int left = std::max<int32_t>(0,fallback.Left()-pad), right = std::min(target.Width,fallback.Right()+pad);
+    const int top = std::max<int32_t>(0,fallback.Top()+2*pad), bottom = std::min(target.Height,fallback.Bottom()+4*pad);
+    return {left,top,right-left,bottom-top};
+}
+
+static st::Rectangle MosaicBounds(const Framebuffer& target, Model::Blueprint& blueprint,
+    WorldState& state, const FSO::Vitaboy::WorldCamera& cam) {
+    st::Rectangle combined;
+    for (auto* actor : blueprint.Avatars) {
+        if (!actor || !actor->Avatar || !actor->Avatar->Skeleton || !actor->Visible ||
+            !actor->CensorFlags || actor->Level != 1) continue;
+        const auto position = actor->DrawPosition();
+        if (position.X < -2043 && position.Y < -2043) continue;
+        const auto world = FSO::Vitaboy::Matrix::CreateRotationY(float(M_PI - actor->RadianDirection)) *
+            FSO::Vitaboy::Matrix::CreateTranslation(FSO::Vitaboy::WorldCamera::GetWorldFromTile(position));
+        const auto next = LotCensorBounds(state,target,*actor,cam,world,{});
+        if (next.Width <= 0 || next.Height <= 0) continue;
+        if (combined.Width <= 0) { combined = next; continue; }
+        const int x = std::min(combined.Left(),next.Left()), y = std::min(combined.Top(),next.Top());
+        combined = {x,y,std::max(combined.Right(),next.Right())-x,std::max(combined.Bottom(),next.Bottom())-y};
+    }
+    return combined;
+}
+
 void World::InternalDraw(Framebuffer& target, bool retain) {
     State._2D->OutputDepth = true;
     // World2D fills the whole target from its composite of the static layers (FSO_CPP, see World2D.h)
-    _2DWorld.Draw(State, target, retain);
-    if (DrawAvatars) DrawAvatarComponents(target);
+    if (DrawAvatars && Blueprint && !Blueprint->Avatars.empty()) {
+        const auto camera = LotAvatarCamera(State,target);
+        std::optional<MosaicDepth> capture;
+        if (State.CharacterDetail >= 0 && !State.RenderingThumbnail && State.Level() == 1 &&
+            Blueprint->Terrain && Blueprint->Terrain->OriginalGridWidth() == 64) {
+            const auto area = MosaicBounds(target,*Blueprint,State,camera);
+            if (area.Width > 0 && area.Height > 0) {
+                const int zoom = int(camera.Zoom);
+                const int rotation = int(State.Rotation());
+                constexpr int cornerY[] = {0,64,128,64};
+                const auto offset = State.WorldSpace.GetScreenOffset();
+                const auto origin = Utils::TileProjectionOrigin(State,{-offset.X,-offset.Y});
+                capture.emplace(area,zoom,rotation,int(std::lround(origin.Y)) - cornerY[rotation] * (4 << zoom));
+            }
+        }
+        auto* depth = capture ? &*capture : nullptr;
+        _2DWorld.Draw(State,target,retain,depth);
+        DrawAvatarComponents(target,camera,depth);
+    } else {
+        _2DWorld.Draw(State,target,retain);
+    }
     if (AvatarDrawHook) AvatarDrawHook(*this, target);
     State._2D->OutputDepth = false;
 }
@@ -312,32 +396,16 @@ static bool BuildActorRig(const Blueprint& blueprint, const WorldState& state,
 }
 
 void World::DrawAvatarComponents(Framebuffer& target) {
+    DrawAvatarComponents(target,LotAvatarCamera(State,target),nullptr);
+}
+
+void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldCamera& cam,
+                                 MosaicDepth* capture) {
     if (Blueprint == nullptr || Blueprint->Avatars.empty()) return;
     State.AvatarSourceFrame.Bound = false;
     if (State.OriginalAvatarLighting && State.CharacterDetail >= 0 &&
         !State.RenderingThumbnail && Blueprint->AvatarLight.ResourceReady)
         BindAvatarSourceView(State, target.Width, target.Height);
-    auto& ws = State.WorldSpace;
-    FSO::Vitaboy::WorldCamera cam;
-    cam.Zoom = (FSO::Vitaboy::WorldZoom)(int)State.Zoom();
-    cam.Rotation = State.Rotation();
-    cam.CenterTile = State.CenterTile();
-    cam.ViewDimensions = st::Vector2((float)target.Width, (float)target.Height);
-    cam.PreciseZoom = 1.0f;
-    // align with the 2D placement: GetScreenOffset() rounds the scroll; the 3D camera does not.
-    // Object sprites hang off GetScreenFromTile(pos) + GetScreenOffset() + (CadgeWidth/2, CadgeBaseLine) - rotAdj,
-    // The camera puts the same point at (W/2,H/2) + GetScreenFromTile(pos - center).
-    auto so = ws.GetScreenOffset();
-    auto c = ws.GetScreenFromTile(State.CenterTile());
-    st::Vector2 unrounded(-c.X + ws.WorldPxWidth / 2.0f - ws.CadgeWidth / 2.0f, -c.Y + ws.WorldPxHeight / 2.0f - ws.CadgeBaseLine);
-    switch (State.Rotation()) {
-        case WorldRotation::TopLeft: unrounded.Y += ws.TilePxHeightHalf; break;
-        case WorldRotation::TopRight: unrounded.X -= ws.TilePxWidthHalf; break;
-        case WorldRotation::BottomRight: unrounded.Y -= ws.TilePxHeightHalf; break;
-        case WorldRotation::BottomLeft: unrounded.X += ws.TilePxWidthHalf; break;
-    }
-    cam.PixelOffset = so - unrounded + AvatarRasterOffset(State);
-
     // ndc = a * depth + b. FSO_CPP: instead of converting the whole depth buffer to NDC and back (2 passes over the
     // frame), the avatar renderer writes depth * (1/a) - b/a, i.e. the world's own depth space.
     st::Vector3 p0(0, 0, 0), p1(30, 7, 50);
@@ -375,20 +443,24 @@ void World::DrawAvatarComponents(Framebuffer& target) {
         Common::TS1::AvatarLightingSnapshot rig;
         if (State.AvatarSourceFrame.Bound && BuildActorRig(*Blueprint, State, *ava, pos, rig))
             opt.OriginalLighting = &rig;
-        auto r = FSO::Vitaboy::DrawAvatar(fb, zb, cam, *ava->Avatar, pos, ava->RadianDirection, opt);
+        const auto recordDepth = [](void* context, int32_t x, int32_t y, float value) {
+            static_cast<MosaicDepth*>(context)->WriteAvatar(x,y,value);
+        };
+        auto r = FSO::Vitaboy::DrawAvatar(fb,zb,cam,*ava->Avatar,pos,ava->RadianDirection,opt,
+            capture ? +recordDepth : nullptr,capture);
         if (r.Pixels > 0) _2DWorld.MarkDynamic(r.MinX, r.MinY, r.MaxX + 1, r.MaxY + 1);
         if (ava->CensorFlags != 0) {
             if (originalCensor && r.TrianglesDrawn > 0)
                 censorRegions.emplace_back(ava, st::Rectangle(r.MinX, r.MinY, r.MaxX-r.MinX, r.MaxY-r.MinY));
             else if (!originalCensor && r.Pixels > 0)
-                DrawCensor(target, ava, cam, r.MinX, r.MinY, r.MaxX, r.MaxY);
+                DrawCensor(target, ava, cam, r.MinX, r.MinY, r.MaxX, r.MaxY, nullptr);
         }
         if (getenv("WORLD_DEBUG")) printf("avatar #%d at %.2f,%.2f,%.2f: %d/%d tris, %d px, bounds %d,%d-%d,%d\n", ava->ObjectID, pos.X, pos.Y, pos.Z,
                                           r.TrianglesDrawn, r.Triangles, r.Pixels, r.MinX, r.MinY, r.MaxX, r.MaxY);
     }
     // The PC overlay samples the finished world and all Sims at each pixel.
     for (const auto& [actor, bounds] : censorRegions)
-        DrawCensor(target, actor, cam, bounds.X, bounds.Y, bounds.Right(), bounds.Bottom());
+        DrawCensor(target, actor, cam, bounds.X, bounds.Y, bounds.Right(), bounds.Bottom(), capture);
 }
 
 static st::Rectangle CensorMeshBounds(Components::AvatarComponent& actor,
@@ -431,20 +503,30 @@ static st::Rectangle CensorMeshBounds(Components::AvatarComponent& actor,
 }
 
 static void DrawDepthMosaic(Framebuffer& target, st::Rectangle rect, int block,
-                            float depthAtAnchor, float anchorY, float depthPerRow, uint64_t random) {
+                            float depthAtAnchor, float anchorY, float depthPerRow, uint64_t random,
+                            const MosaicDepth* capture, const st::Vector3& anchor) {
     using namespace FSO::Common::TS1;
     // The DVD repeats the first block's row-depth sequence in each block row.
     std::array<float,8> rowDepths;
     for (int row = 0; row < block; ++row)
         rowDepths[row] = depthAtAnchor + (rect.Y + row - anchorY)*depthPerRow;
+    std::array<int,8> sourceRows;
+    const bool source = capture && capture->Plane(anchor,rect.Top(),block,sourceRows);
+    const auto eligible = [&](int x,int y,int row,size_t i) {
+        if (source && capture->Contains(x,y)) {
+            const int depth = capture->Codes[capture->Index(x,y)];
+            if (depth != MosaicDepth::Unknown) return depth > sourceRows[row];
+        }
+        return target.Depth[i] > rowDepths[row];
+    };
     for (int by = rect.Y; by < rect.Bottom(); by += block) {
-        const int endY = std::min(by + block, rect.Bottom());
+        const int endY = std::min<int32_t>(by + block, rect.Bottom());
         for (int bx = rect.X; bx < rect.Right(); bx += block) {
-            const int endX = std::min(bx + block, rect.Right());
+            const int endX = std::min<int32_t>(bx + block, rect.Right());
             unsigned red = 0, green = 0, blue = 0, count = 0;
             for (int y = by; y < endY; ++y) for (int x = bx; x < endX; ++x) {
                 const size_t i = size_t(y)*target.Width + x;
-                if (!(target.Depth[i] > rowDepths[y-by])) continue;
+                if (!eligible(x,y,y-by,i)) continue;
                 const uint32_t value = target.Color[i];
                 // Sample the original surface precision before taking the mean.
                 red += value & 0xf8;
@@ -461,7 +543,7 @@ static void DrawDepthMosaic(Framebuffer& target, st::Rectangle rect, int block,
             const auto pixel = Framebuffer::Pack(average.R,average.G,average.B,average.A);
             for (int y = by; y < endY; ++y) for (int x = bx; x < endX; ++x) {
                 const size_t i = size_t(y)*target.Width + x;
-                if (target.Depth[i] > rowDepths[y-by]) target.Color[i] = pixel;
+                if (eligible(x,y,y-by,i)) target.Color[i] = pixel;
             }
         }
     }
@@ -469,7 +551,7 @@ static void DrawDepthMosaic(Framebuffer& target, st::Rectangle rect, int block,
 
 // TS1 actions supply a part mask or a full-body flag. The desktop pass uses
 // authored bounds and scene depth. The handheld pass keeps its cheaper boxes.
-void World::DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, const FSO::Vitaboy::WorldCamera& cam, int minX, int minY, int maxX, int maxY) {
+void World::DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, const FSO::Vitaboy::WorldCamera& cam, int minX, int minY, int maxX, int maxY, const MosaicDepth* capture) {
     auto skel = ava->Avatar->Skeleton;
     if (skel == nullptr) return;
     const auto pos = ava->DrawPosition();
@@ -477,19 +559,9 @@ void World::DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, co
     const auto world = FSO::Vitaboy::Matrix::CreateRotationY(float(M_PI-ava->RadianDirection)) *
                        FSO::Vitaboy::Matrix::CreateTranslation(origin);
     if (State.CharacterDetail >= 0 && !State.RenderingThumbnail) {
-        st::Rectangle bounds(minX,minY,maxX-minX,maxY-minY);
         const int block = 1 << int(cam.Zoom);
-        const int pad = block/2;
-        auto censorCamera = cam;
-        censorCamera.PixelOffset = cam.PixelOffset - AvatarRasterOffset(State);
-        const auto parts = CensorMeshBounds(*ava, world*censorCamera.ViewProjectionViewport());
-        if (parts.Width > 0 && parts.Height > 0) {
-            // The effect viewport sits three pixels higher at the far zoom.
-            bounds = {parts.X, parts.Y - 3*pad, parts.Width, parts.Height};
-        }
-        const int left = std::max(0,bounds.X-pad), right = std::min(target.Width,bounds.Right()+pad);
-        const int top = std::max(0,bounds.Y+2*pad), bottom = std::min(target.Height,bounds.Bottom()+4*pad);
-        if (left >= right || top >= bottom) return;
+        const auto bounds = LotCensorBounds(State,target,*ava,cam,world,{minX,minY,maxX-minX,maxY-minY});
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
         const auto* pelvis = skel->GetBone("PELVIS");
         const auto anchor = pelvis ? FSO::Vitaboy::Transform(pelvis->AbsolutePosition,world) : origin;
         const auto screen = cam.ProjectWorld(anchor);
@@ -497,9 +569,9 @@ void World::DrawCensor(Framebuffer& target, Components::AvatarComponent* ava, co
         const auto camera = State.Camera();
         const float depth = camera->Depth(anchor);
         const float slope = (camera->Depth(above)-depth)/(cam.ProjectWorld(above).Y-screen.Y);
-        _2DWorld.MarkDynamic(left,top,right,bottom);
-        DrawDepthMosaic(target,{left,top,right-left,bottom-top},block,depth,screen.Y,slope,
-                        uint64_t(State.AvatarLightClockMs) ^ uint64_t(ava->ObjectID));
+        _2DWorld.MarkDynamic(bounds.Left(),bounds.Top(),bounds.Right(),bounds.Bottom());
+        DrawDepthMosaic(target,bounds,block,depth,screen.Y,slope,
+                        uint64_t(State.AvatarLightClockMs) ^ uint64_t(ava->ObjectID),pelvis ? capture : nullptr,anchor);
         return;
     }
     float tpw = State.WorldSpace.TilePxWidth;

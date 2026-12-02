@@ -436,6 +436,111 @@ static OBJTEntry classicType(uint32_t guid,uint16_t type) {
  bytes.WriteUInt16(type);bytes.WriteUInt16(uint16_t(OBJDType::Normal));bytes.WriteByte('x');bytes.WriteByte(0);
  auto raw=bytes.TakeArray();st::Reader input(raw);return OBJTEntry(input,2);
 }
+
+static void seatedRouteReopenContract() {
+    VMContext context(nullptr);
+    VM vm(&context, nullptr);
+    vm.TS1 = true;
+    IffFile iff;
+    FSO::Content::GameObjectResource resource(&iff, nullptr, nullptr, "chair route", true);
+    OBJD definition;
+    definition.GUID = 0x71c7;
+    FSO::Content::GameObject object;
+    object.OBJ = &definition;
+    object.Resource = &resource;
+    VMAvatar actor(&object);
+    VMGameObject chair(&object, nullptr);
+    chair.ObjectID = 2;
+    chair.EntryPoints[26].ActionFunction = 4100;
+    VMRoutine approach, sit;
+    approach.ID = 4121;
+    approach.Instructions.resize(1);
+    approach.Instructions[0].Opcode = 45;
+    sit.ID = 4100;
+    sit.Instructions.resize(1);
+    sit.Instructions[0].Opcode = 44;
+    FSO::Vitaboy::Animation sitAnimation;
+    OBJT types;
+    types.Entries.push_back(classicType(definition.GUID, 1));
+    st::Writer bytes(st::Endian::Little);
+    Archive archive(bytes);
+    InteractionCheckpointCodec codec(vm, archive, 28);
+
+    for (const int savedState : {TS1RouteChairCallbackState, 0, 3}) {
+        Record record;
+        record.entity = &actor;
+        record.avatar = std::make_unique<AvatarRecord>();
+        auto& controller = record.avatar->animationController;
+        controller.ScriptActive = controller.MotionForegroundTransfer = 1;
+        controller.ModelState = 0;
+        auto clip = std::make_shared<Model::VMAnimationState>(&sitAnimation, false);
+        clip->TS1Clock = clip->TS1ScriptAnimation = true;
+        record.avatar->animations = {clip};
+        record.position = VMEntity::LotTilePos(32, 48, 1);
+        record.preparedThread = std::make_unique<VMThread>(&context, &actor, 16);
+        auto& thread = *record.preparedThread;
+        thread.TS1RouteDefaultsKnown = true;
+        auto owner = std::make_shared<VMStackFrame>();
+        auto route = std::make_shared<VMRoutingFrame>();
+        auto callback = std::make_shared<VMStackFrame>();
+        for (auto* frame : {owner.get(), static_cast<VMStackFrame*>(route.get()), callback.get()}) {
+            frame->Caller = &actor;
+            frame->Callee = frame->StackObject = &chair;
+            frame->Thread = &thread;
+            frame->CodeOwner = &object;
+        }
+        owner->Routine = route->Routine = &approach;
+        callback->Routine = &sit;
+        route->TS1OriginalGraphRouting = route->TS1SharedModelRouting = true;
+        route->AttemptedChair = true;
+        route->CurRoute = std::make_shared<VMFindLocationResult>();
+        route->CurRoute->Chair = &chair;
+        thread.Stack = {owner, route, callback};
+        thread.TS1ObjectUses.push_back({&chair, 3, 0});
+        const auto plan = BuildTS1RouteSavePlan(thread, true, true, true);
+        check(plan.ClassicPrimitiveState(owner.get()) == TS1RouteChairCallbackState &&
+              plan.ClassicRecordCount == 1 && plan.NativeFrames.size() == 3,
+              "classic chair state is written without changing the native stack");
+
+        OBJMInstance original;
+        original.HasPersonData = true;
+        original.X = record.position.x;
+        original.Y = record.position.y;
+        original.Level = record.position.Level;
+        original.PersonData.RoutingFrameCount = 1;
+        original.PersonData.ObjectUses.push_back({chair.ObjectID, 2, 0});
+        original.Stack.resize(2);
+        for (size_t i = 0; i < original.Stack.size(); ++i) {
+            original.Stack[i].CodeOwnerObjType = 1;
+            original.Stack[i].TreeID = i == 0 ? approach.ID : sit.ID;
+            original.Stack[i].StackObjectID = chair.ObjectID;
+        }
+        original.Stack[0].PrimitiveState = savedState;
+        codec.prepareResidentialChairRestart(record, original, types);
+        if (savedState == 3) {
+            check(thread.Stack.size() == 3 && owner->PrimitiveState == 0 &&
+                  controller.MotionForegroundTransfer == 1 && clip->TS1CompositionPriority == 1,
+                  "a different saved route state cannot restart the chair callback");
+            continue;
+        }
+        check(thread.Stack == std::vector<std::shared_ptr<VMStackFrame>>({owner, callback}) &&
+              owner->PrimitiveState == TS1RouteChairCallbackState &&
+              callback->SpecialResult == VMSpecialResult::Retry &&
+              thread.TS1RouteDefaultsCount == 1 && thread.TS1ObjectUses.front().StackDepth == 2,
+              "reopen keeps the chair callback and rebases its use above the restored route");
+        check(controller.MotionForegroundTransfer == 0 && clip->TS1CompositionPriority == 6 &&
+              clip->TS1RootTranslationMode == 0 && clip->TS1RootRotationMode == 0,
+              "the legacy transfer belongs to the suspended chair animation");
+        auto result = VMPrimitiveExitCode::ERROR;
+        check(!thread.TryResumeTS1Route(owner.get(), result), "route waits for the original chair callback");
+        thread.Pop(VMPrimitiveExitCode::RETURN_TRUE);
+        check(thread.TryResumeTS1Route(owner.get(), result) &&
+              result == VMPrimitiveExitCode::CONTINUE_NEXT_TICK && owner->PrimitiveState == 0 &&
+              thread.TS1RouteDefaultsCount == 0 && thread.TS1ObjectUses.empty(),
+              "the finished callback retires its use and the restored route yields once");
+    }
+}
+
 static void portalPreviewContract() {
  using namespace FSO::LotView::Model;
  VMContext ctx(nullptr);VM vm(&ctx,nullptr);ctx.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&ctx));
@@ -1054,10 +1159,13 @@ int main(){try{
 
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::AnywhereNear, 1, false);
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::AnywhereNear, 2, true);
+ rejectRelativeRoute(Primitives::VMGotoRelativeLocation::Behind, 1, false, RouteFailure::Success);
+ rejectRelativeRoute(Primitives::VMGotoRelativeLocation::Behind, 2, true, RouteFailure::Success);
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 1, true);
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 1, false, RouteFailure::DestTileOccupiedPerson);
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 2, true, RouteFailure::DestTileOccupiedPerson);
  portalPreviewContract();
+ seatedRouteReopenContract();
  passageAnimationLookupContract();
  moveAsideContinuationContract();
  legacyPhysicalSlotPrefixContract();

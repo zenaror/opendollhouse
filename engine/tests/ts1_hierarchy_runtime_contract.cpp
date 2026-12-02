@@ -12,6 +12,7 @@
 #include "simantics/engine/VMPrimitiveRegistration.h"
 #include "simantics/utils/VMTS1HierarchyPersistence.h"
 #include "files/formats/iff/chunks/BHAV.h"
+#include "world/components/ObjectComponent.h"
 #include <functional>
 #include <algorithm>
 #include <iostream>
@@ -357,6 +358,45 @@ static void OwnWallReservationQuery(){
  Need(preview.PositionValid(object->Position(),object->Direction(),&f.Context).Status==Model::VMPlacementError::Success,
       "an exclusive item can use a wall shared by a nonexclusive fitting");
 }
+static void RequiredWallReservationBits(){
+ using FSO::LotView::Model::WallSegments;
+ Fixture f;auto* object=f.Make();
+ object->Direction(FSO::LotView::Model::Direction::NORTH);
+ f.Put(object);
+ auto* view=new FSO::LotView::Components::ObjectComponent(&f.Object);
+ object->WorldUI.reset(view);
+ object->SetValue(Model::VMStackObjectVariable::AllowedHeightFlags,1);
+ object->SetValue(Model::VMStackObjectVariable::PlacementFlags,int16_t(VMPlacementFlags::OnTerrain));
+ object->SetValue(Model::VMStackObjectVariable::WallPlacementFlags,int16_t(
+     WallPlacementFlags::WallRequiredInFront | WallPlacementFlags::WallNotAllowedOnRight));
+ object->SetValue(Model::VMStackObjectVariable::ExclusivePlacementFlags,2);
+ auto* arch=f.Context.Architecture();
+ auto wall=arch->GetWall(1,1,1);
+ wall.Segments=WallSegments::TopRight;
+ wall.TopRightStyle=1;
+ arch->SetWall(1,1,1,wall);
+ object->SetWallUse(arch,true);
+ Need(arch->GetWall(1,1,1).OccupiedWalls==int(WallSegments::TopRight),
+      "prohibited side became a wall reservation");
+ Need(view->AdjacentWall==int(WallSegments::TopRight),
+      "visible attachment included a prohibited side");
+
+ // Another fixture can own a different face when checking a rotated move.
+ wall.Segments|=WallSegments::BottomRight;
+ wall.OccupiedWalls=WallSegments::TopRight|WallSegments::BottomRight;
+ arch->SetWall(1,1,1,wall);
+ Need(object->PositionValid(object->Position(),FSO::LotView::Model::Direction::EAST,&f.Context).Status==
+      Model::VMPlacementError::MustBeAgainstUnusedWall,
+      "rotated move ignored a reservation on another face");
+ object->SetWallUse(arch,false);
+ Need(arch->GetWall(1,1,1).OccupiedWalls==int(WallSegments::BottomRight),
+      "unplacement cleared a reservation on another face");
+ object->SetValue(Model::VMStackObjectVariable::WallPlacementFlags,
+     int16_t(WallPlacementFlags::WallNotAllowedOnRight));
+ object->SetWallUse(arch,true);
+ Need(view->AdjacentWall==0&&arch->GetWall(1,1,1).OccupiedWalls==int(WallSegments::BottomRight),
+      "a restriction-only object kept a stale face attachment");
+}
 static void PreservedViewExtent(){
  Fixture f;auto* owner=f.Make(2);auto* child=f.Make();f.Put(owner);f.Put(child,owner,0);const auto source=f.Context.TS1CaptureHierarchy();
  owner->PublishTS1PhysicalSlots({child});auto copy=source;f.Context.TS1PublishHierarchy(std::move(copy),true);
@@ -481,4 +521,4 @@ static void AdjacentRoomAndTileHead() {
     frame.Locals = {};
     Reject([&] { primitive.Execute(&frame,&search); }, "adjacent search accepted an invalid local index");
 }
-int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,LegacyTileSuccessor,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,BuildHistoryPlacementPublication,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject,AdjacentRoomAndTileHead})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{for(auto test:{TilePromotion,BoundaryTileRemoval,LegacyTileSuccessor,InvalidRequestRemovesOnly,DetachVersusLift,PhysicalAndRawIndependence,InvalidDestinationAtomicity,FailedGroupMovePreservesChain,BuildHistoryPlacementPublication,SandboxIdentityIsolation,SourceDFSAndNumericScope,PublicUnplaceAndDelete,OwnWallReservationQuery,RequiredWallReservationBits,PreservedViewExtent,SourceMetadataConsumers,ClassicGridWithDeletedObject,AdjacentRoomAndTileHead})test();std::cout<<"TS1 hierarchy runtime contract passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

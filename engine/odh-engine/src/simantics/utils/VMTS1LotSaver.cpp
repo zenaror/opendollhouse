@@ -100,7 +100,9 @@ std::optional<std::string> ClassicAnimationRecord(const VMAnimationState* clip, 
     const auto signedRate = clip->PlayingBackwards ? -int32_t(rate) : int32_t(rate);
     auto record = clip->Anim->Name + ';' + std::to_string(clip->TS1CompositionPriority) + ';' +
         std::to_string(signedRate) + ';' + std::to_string(int32_t(double(clip->TS1Phase) * 1000)) + ';' +
-        std::to_string(int32_t(weight)) + (frozen ? ";0;0;0" : (clip->Loop ? ";1;1;1" : ";0;1;1"));
+        std::to_string(int32_t(weight)) + (frozen ? ";0;0;0" :
+            (clip->Loop ? ";1;" : ";0;") + std::to_string(clip->TS1RootTranslationMode) + ';' +
+            std::to_string(clip->TS1RootRotationMode));
     // The original animation writer formats the record in a 1 KiB buffer.
     if (record.size() >= 1024) return std::nullopt;
     return record;

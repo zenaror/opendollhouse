@@ -26,10 +26,12 @@
 #include "simantics/engine/translator/VMTranslator.h"
 #include "simantics/model/TSOPlatform/VMTSOLotState.h"
 #include "simantics/primitives/VMSleep.h"
+#include "simantics/primitives/VMBreakPoint.h"
 #include "content/ContentManager.h"
 #include "files/formats/iff/chunks/ODSE.h"
 #include "files/formats/iff/chunks/ODPO.h"
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include "json.hpp"
@@ -263,6 +265,90 @@ static bool HasTS1LegacyMainSleep(const VMEntity& entity) {
     return initial < -1000 && wait.Args[operand->StackVarToDec] < initial;
 }
 
+void VM::RecoverTS1Breakpoint(VMEntity& entity) {
+    // DVD 439b54 notifies persons before resetting the faulting instance.
+    // 45e8fd unwinds the affected person's uses from the tail. Each of
+    // those targets can notify its own users before it restarts.
+    std::vector<VMEntity*> resetting;
+    const auto live = [this](const VMEntity* target) {
+        return target && !target->Dead && !target->GhostImage && target->Thread &&
+            GetObjectById(target->ObjectID) == target;
+    };
+    const auto recover = [&](const auto& self, VMEntity* target, VMEntity* source) -> void {
+        if (!live(target) || std::find(resetting.begin(), resetting.end(), target) != resetting.end())
+            return;
+        auto& thread = *target->Thread;
+        const auto notify = [&](VMEntity* changed) {
+            const auto people = Context->SetToNextCache->TS1Persons;
+            for (auto* person : people) {
+                if (person != changed) self(self, person, changed);
+            }
+        };
+        if (dynamic_cast<VMAvatar*>(target)) {
+            const auto referencesSource = [source](const auto& action) {
+                return action && (action->Callee == source || action->IconOwner() == source);
+            };
+            const bool abort = !source || thread.TS1FlaggedUseTarget == source ||
+                std::any_of(thread.TS1ObjectUses.begin(), thread.TS1ObjectUses.end(),
+                    [source](const auto& use) { return use.Target == source; });
+            if (!abort) {
+                const auto first = thread.Queue.begin() +
+                    std::min(thread.Queue.size(), size_t(thread.ActiveQueueBlock + 1));
+                const auto tail = std::remove_if(first, thread.Queue.end(), referencesSource);
+                if (tail != thread.Queue.end()) {
+                    thread.Queue.erase(tail, thread.Queue.end());
+                    thread.QueueDirty = true;
+                }
+                return;
+            }
+
+            resetting.push_back(target);
+            while (!thread.TS1ObjectUses.empty()) {
+                const auto use = thread.TS1ObjectUses.back();
+                if (use.StackDepth <= 0 || size_t(use.StackDepth) > thread.Stack.size()) {
+                    thread.DiscardTS1ObjectUses();
+                    break;
+                }
+                thread.DetachTS1StackMotion(size_t(use.StackDepth - 1));
+                thread.DropFrames(size_t(use.StackDepth - 1));
+                thread.RetireTS1ObjectUse();
+                if (live(use.Target)) {
+                    notify(use.Target);
+                    self(self, use.Target, nullptr);
+                }
+                if (!live(target)) break;
+            }
+            if (live(target)) {
+                std::vector<std::shared_ptr<Engine::VMQueuedAction>> pending;
+                if (source) {
+                    const auto first = thread.Queue.begin() +
+                        std::min(thread.Queue.size(), size_t(thread.ActiveQueueBlock + 1));
+                    std::copy_if(first, thread.Queue.end(), std::back_inserter(pending),
+                        [&](const auto& action) {
+                            return action && !referencesSource(action) && live(action->Callee) &&
+                                (!action->IconOwner() || live(action->IconOwner()));
+                        });
+                }
+                const auto delay = target->TS1SchedulerDelay();
+                target->Reset(Context);
+                target->TS1SetSchedulerDelay(delay);
+                thread.Queue = std::move(pending);
+            }
+            resetting.pop_back();
+            return;
+        }
+        if (source) return;
+
+        thread.RecoverTS1Breakpoint(true);
+    };
+
+    const auto people = Context->SetToNextCache->TS1Persons;
+    for (auto* person : people) {
+        if (person != &entity) recover(recover, person, &entity);
+    }
+    recover(recover, &entity, nullptr);
+}
+
 void VM::InternalTick() {
     if (TS1 && TS1DrainingRemovals)
         throw std::runtime_error("Object removal did not finish; reload the last saved lot");
@@ -339,19 +425,40 @@ void VM::InternalTick() {
                         return request.ID == obj->ObjectID && request.Identity == obj &&
                             HasTS1LegacyMainSleep(*obj);
                     })) return;
-                obj->Tick();
+                struct OwnerThread {
+                    Engine::VMThread*& Slot;
+                    ~OwnerThread() { Slot = nullptr; }
+                };
+                {
+                    TS1DispatchingThread = obj->Thread.get();
+                    OwnerThread runningThread{TS1DispatchingThread};
+                    obj->Tick();
+                }
+                if (obj->TS1SchedulerState & TS1BreakpointPending) {
+                    TS1InterruptedSlot = obj->ObjectID;
+                    RecoverTS1Breakpoint(*obj);
+                }
             };
             // DVD 46d66f snapshots the slot limit and reads each live entry.
             // Skip empty slots via the sorted list. A mutation can shift the
             // index, so resume strictly after the ID already visited.
             const auto limit = std::max(TS1ObjectTableExtent,
                 Entities.empty() ? int16_t(0) : Entities.back()->ObjectID);
-            size_t index = 0;
+            const auto resume = TS1InterruptedSlot;
+            TS1InterruptedSlot = 0;
+            size_t index = resume ? size_t(std::lower_bound(Entities.begin(), Entities.end(), resume,
+                [](const VMEntity* candidate, int16_t id) { return candidate->ObjectID < id; }) - Entities.begin()) : 0;
             while (index < Entities.size()) {
                 auto* obj = Entities[index];
                 const auto id = obj->ObjectID;
                 if (id > limit) break;
-                if (id > 0) dispatch(obj);
+                if (id > 0) {
+                    // A fault ends this pass before clock advance and deferred
+                    // removals. The next owner pass resumes at the same slot.
+                    obj->TS1SchedulerState &= ~TS1BreakpointPending;
+                    dispatch(obj);
+                    if (TS1InterruptedSlot) return;
+                }
                 if (index < Entities.size() && Entities[index]->ObjectID == id) {
                     ++index;
                 } else {
@@ -620,7 +727,7 @@ bool VM::QueueTS1Removal(VMEntity* entity, bool scriptRequest) {
 }
 
 bool VM::CanCaptureTS1RemovalState() const {
-    if (EntityTickActive || TS1DrainingRemovals || TS1InterpreterCalls!=0) return false;
+    if (EntityTickActive || TS1InterruptedSlot || TS1DrainingRemovals || TS1InterpreterCalls!=0) return false;
     return std::none_of(Entities.begin(),Entities.end(),[](const VMEntity* entity) {
         return entity && entity->Thread && entity->Thread->TS1SynchronousCallRunning();
     });

@@ -629,20 +629,26 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     auto vm = Session->VM();
     if (!Session->CanAfford(price)) return false;
     const auto type = ClassicBuildType(*vm, *Holding->Group->BaseObject());
-    const bool opening = type == 1 || type == 2;
+#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+    constexpr bool fireplace = false;
+#else
+    const bool fireplace = type == 5;
+#endif
+    const bool retainPlacement = type == 1 || type == 2 || fireplace;
     const bool staircase = type == 3;
-    const auto history = (opening || staircase) ? Session->BeginBuildObjectEdit() : LotSession::BuildObjectHistory::Unavailable;
+    const auto history = (retainPlacement || staircase) ? Session->BeginBuildObjectEdit() : LotSession::BuildObjectHistory::Unavailable;
     if (history == LotSession::BuildObjectHistory::Blocked) return false;
-    const bool openingHistory = opening && history == LotSession::BuildObjectHistory::Ready;
+    const bool recordPlacement = retainPlacement && history == LotSession::BuildObjectHistory::Ready;
     const auto oldFloor = staircase ? Session->CaptureStairFloor() : std::vector<LotSession::StairFloorCell>{};
-    const auto beforeBudget = openingHistory ? Session->Budget() : 0;
+    const auto beforeBudget = recordPlacement ? Session->Budget() : 0;
     const auto beforeSpent = Session->ArchitectureSpent;
-    const auto objects = openingHistory ? vm->Entities : std::vector<VMEntity*>{};
-    const auto pending = openingHistory ? CaptureBuildPendingRemovals(*vm) : std::nullopt;
+    const auto objects = recordPlacement ? vm->Entities : std::vector<VMEntity*>{};
+    const auto pending = recordPlacement ? CaptureBuildPendingRemovals(*vm) : std::nullopt;
+    const auto beforeRevision = recordPlacement && fireplace ? vm->Context->Architecture()->CommittedRevision() : 0;
     // TryPlace
     auto group = vm->Context->CreateObjectInstance(GUID, LotTilePos(x, y, level), dir, false, true);
     if (group == nullptr) return false;
-    const auto placementRevision = openingHistory ? vm->Context->Architecture()->CommittedRevision() : 0;
+    const auto placementRevision = recordPlacement ? vm->Context->Architecture()->CommittedRevision() : 0;
     group->ExecuteEntryPoint(11, vm->Context); //User Placement
     if (group->Objects.empty()) return false;
     if (group->BaseObject()->Position() == LotTilePos::OUT_OF_WORLD) {
@@ -666,10 +672,11 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     int delta = -price;
     std::function<bool(bool)> replay;
     std::function<void()> finalize;
-    // Replaying an opening must only remove objects created by this purchase.
+    // Replaying a placement must only remove objects created by this purchase.
     // Custom objects can combine with neighbors or edit the lot in their scripts.
-    const bool fixedOpening = pending && CaptureBuildPendingRemovals(*vm) == pending &&
+    const bool standalonePlacement = pending && CaptureBuildPendingRemovals(*vm) == pending &&
         Session->Budget() == beforeBudget && Session->ArchitectureSpent == beforeSpent &&
+        (!fireplace || beforeRevision == placementRevision) &&
         vm->Context->Architecture()->CommittedRevision() == placementRevision &&
         vm->Entities.size() == objects.size() + group->Objects.size() &&
         std::all_of(objects.begin(), objects.end(), [&](const auto* object) {
@@ -679,16 +686,16 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
             return part->MultitileGroup == group && vm->GetObjectById(part->ObjectID) == part &&
                 std::find(objects.begin(), objects.end(), part) == objects.end();
         });
-    if (fixedOpening || (staircase && history == LotSession::BuildObjectHistory::Ready)) {
+    if (standalonePlacement || (staircase && history == LotSession::BuildObjectHistory::Ready)) {
         auto purchase = std::make_shared<RetainedBuildObject>(*vm, *group);
         if (purchase->Capture()) {
-            replay = [this, purchase, id, currentValue, opening, price](bool redo) {
+            replay = [this, purchase, id, currentValue, retainPlacement, price](bool redo) {
                 const int budget = Session->Budget();
-                if (opening && Session->HasFamilyBudget() &&
+                if (retainPlacement && Session->HasFamilyBudget() &&
                     (redo ? !Session->CanAfford(price) : budget > std::numeric_limits<int>::max() - price))
                     return false;
                 if (!purchase->Move(!redo, true)) return false;
-                if (opening && Session->HasFamilyBudget()) Session->SetBudget(budget + (redo ? -price : price));
+                if (retainPlacement && Session->HasFamilyBudget()) Session->SetBudget(budget + (redo ? -price : price));
                 Session->ObjectsSpent += redo ? currentValue : -currentValue;
                 if (redo) BoughtThisSession.insert(id);
                 else BoughtThisSession.erase(id);

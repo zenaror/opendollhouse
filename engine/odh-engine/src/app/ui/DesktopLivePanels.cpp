@@ -44,6 +44,8 @@
 #include <cmath>
 #include <charconv>
 #include <map>
+#include <tuple>
+#include <unordered_set>
 
 namespace simapp { namespace original {
 namespace {
@@ -135,7 +137,110 @@ PanelResources& resources(){
     return *current;
 }
 
+// Both consumers use the same installed strip. The relationships panel
+// selects a tinted cell, while the tutorial card requests the neutral one.
+const odh_host::CharacterUiImages& relationship_images(FSO::Content::GameObject* object){
+    auto& assets=resources();
+    auto portrait=assets.portraits.find(object->GUID);
+    if(portrait==assets.portraits.end()){
+        if(assets.portraits.size()>=256)assets.portraits.clear();
+        odh_host::CharacterUiImages decoded;
+        if(auto image=object->Resource->Get<BMP>(2003)){
+            const auto& bytes=image->GetData();
+            decoded=odh_host::read_character_ui_image(2003,odh::View(bytes.data(),bytes.size()));
+        }
+        if(decoded.relations.empty())if(auto strings=object->Resource->Get<STR>(object->OBJ->BodyStringID)){
+            // Generated characters need the same native appearance
+            // service as the household HUD, not name initials.
+            odh::AvatarBodyStrings body;body.avatar_type=strings->GetString(0);
+            body.body=strings->GetString(1);body.body=body.body.substr(0,body.body.find(';'));
+            body.head=strings->GetString(2);
+            for(size_t i=0;i<6;++i)body.hands[i]=strings->GetString(int(i+17));
+            Canvas faces;
+            if(OriginalPCUI::Get().GenerateFaces(body,faces)&&faces.Width>=3&&faces.Height>0){
+                odh::BitmapImage face;face.width=faces.Width/3;face.height=faces.Height;face.bit_count=32;
+                face.pixels.resize(size_t(face.width)*face.height);
+                for(unsigned y=0;y<face.height;++y)for(unsigned x=0;x<face.width;++x){
+                    const auto p=faces.Px[size_t(y)*faces.Width+x];
+                    face.pixels[size_t(y)*face.width+x]={uint8_t(p),uint8_t(p>>8),uint8_t(p>>16),uint8_t(p>>24)};
+                }
+                // Neutral generated portrait has no invented
+                // relationship tint. Authored five-frame strips win.
+                decoded.thumbnail=std::move(face);
+            }
+        }
+        portrait=assets.portraits.emplace(object->GUID,std::move(decoded)).first;
+    }
+    return portrait->second;
 }
+
+}
+
+Canvas DesktopTutorialRelationshipPortrait(LotSession& session){
+    auto* selected=session.SelectedSim();
+    auto* content=FSO::Content::Content::Get();
+    auto* neighborhood=content&&content->Neighborhood?content->Neighborhood.get():nullptr;
+    auto* vm=session.VM();
+    if(!selected||!vm||!neighborhood||!neighborhood->Neighbors||!content->WorldObjects)return {};
+    auto& world=*content->WorldObjects;
+    const auto selectedGuid=selected->Object->GUID;
+    const auto& entries=neighborhood->Neighbors->Entries;
+    const auto owner=std::find_if(entries.begin(),entries.end(),[&](const auto& person){
+        return person->NeighbourID>0&&person->GUID==selectedGuid;
+    });
+    if(owner==entries.end())return {};
+    const auto* family=neighborhood->GameState.ActiveFamily;
+    const auto& avatars=vm->Context->ObjectQueries->Avatars;
+    const std::string localDirectory=neighborhood->LoadedCharacterDirectory+"/";
+    const auto& registeredFiles=neighborhood->CharacterFiles;
+    std::unordered_set<uint32_t> seen;
+    // DVD selector 3 sorts the directional relationship from the active Sim.
+    // The tie uses registered character definitions; retain the load order of
+    // the local character files when equivalent scores reach that tie.
+    using Rank=std::tuple<bool,bool,int,std::size_t,std::string_view,uint32_t>;
+    std::optional<Rank> best;
+    for(const auto& person:entries){
+        const auto guid=person->GUID;
+        if(person->NeighbourID<=0||guid==selectedGuid||!seen.insert(guid).second)continue;
+        const auto relation=(*owner)->Relationships.find(person->NeighbourID);
+        if(relation==(*owner)->Relationships.end()||relation->second.empty())continue;
+        const auto definition=world.Entries.find(guid);
+        if(definition==world.Entries.end()||!definition->second.Person)continue;
+
+        const auto it=std::find_if(avatars.begin(),avatars.end(),[&](auto* actor){
+            return actor&&!actor->Dead&&!actor->GhostImage&&actor->Object->GUID==guid;
+        });
+        const auto personWord=[&](int index){
+            if(it!=avatars.end())return static_cast<VMAvatar*>(*it)->GetPersonData(static_cast<VMPersonDataVariable>(index));
+            return std::size_t(index)<person->PersonData.size()?person->PersonData[index]:int16_t{};
+        };
+        const auto& path=definition->second.FileName;
+        constexpr int familyNumber=61; // The TS1 word has a different meaning from TSO IncomingFriends.
+        if(personWord(int(VMPersonDataVariable::PersonType))!=6&&
+           (path.compare(0,localDirectory.size(),localDirectory)!=0||personWord(familyNumber)==0))continue;
+
+        const bool inFamily=family&&std::find(family->FamilyGUIDs.begin(),family->FamilyGUIDs.end(),guid)
+            !=family->FamilyGUIDs.end();
+        const auto file=std::find(registeredFiles.begin(),registeredFiles.end(),path);
+        Rank rank{!inFamily,it==avatars.end(),-int(relation->second.front()),
+            std::size_t(file-registeredFiles.begin()),path,guid};
+        if(!best||rank<*best)best=rank;
+    }
+    if(!best)return {};
+    auto* definition=world.Get(std::get<5>(*best),true);
+    if(!definition||!definition->Resource||!definition->OBJ||!definition->Resource->Get<BMP>(2003))return {};
+    try {
+        const auto& portraits=relationship_images(definition).relations;
+        if(portraits.size()!=5)return {};
+        const auto& image=portraits[2];
+        Canvas result(int(image.width),int(image.height));
+        detail::Export(image.pixels.data(),result.Px.data(),result.Px.size());
+        return result;
+    } catch(const odh::FormatError&) {
+        return {}; // Unavailable art leaves the lesson text intact.
+    }
+}
+
 std::optional<odh::UiBitmapRect> DesktopNeedsPanelBounds(int width,int height,LotSession& session){
     const auto* sim=session.SelectedSim();if(!sim||sim->Dead)return {};
     auto& assets=resources();
@@ -298,7 +403,6 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
     out.career=std::move(career);
     }
     if(tab==odh_host::LivePanelTab::relationships){
-    auto& assets=resources();
     const auto nid=Neighborhood::NeighborIDOf(sim);const auto owner=Neighborhood::GetNeighbor(nid);
     if(owner&&owner->Unknown1==1){
         out.relationships.emplace();
@@ -314,39 +418,10 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
             if(object&&object->Resource&&object->OBJ){
                 const auto name=FSO::Content::TS1::ResolvePersonalText(object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID));
                 person.name=PersonalLabelUTF8(name.Value(0),name.SourceLanguage,name.UTF8,name.Ambiguous);
-                auto portrait=assets.portraits.find(neighbor->GUID);
-                if(portrait==assets.portraits.end()){
-                    if(assets.portraits.size()>=256)assets.portraits.clear();
-                    odh_host::CharacterUiImages decoded;
-                    if(auto image=object->Resource->Get<BMP>(2003)){
-                        const auto& bytes=image->GetData();
-                        decoded=odh_host::read_character_ui_image(2003,odh::View(bytes.data(),bytes.size()));
-                    }
-                    if(decoded.relations.empty())if(auto strings=object->Resource->Get<STR>(object->OBJ->BodyStringID)){
-                        // Generated characters need the same native appearance
-                        // service as the household HUD, not name initials.
-                        odh::AvatarBodyStrings body;body.avatar_type=strings->GetString(0);
-                        body.body=strings->GetString(1);body.body=body.body.substr(0,body.body.find(';'));
-                        body.head=strings->GetString(2);
-                        for(size_t i=0;i<6;++i)body.hands[i]=strings->GetString(int(i+17));
-                        Canvas faces;
-                        if(OriginalPCUI::Get().GenerateFaces(body,faces)&&faces.Width>=3&&faces.Height>0){
-                            odh::BitmapImage face;face.width=faces.Width/3;face.height=faces.Height;face.bit_count=32;
-                            face.pixels.resize(size_t(face.width)*face.height);
-                            for(unsigned y=0;y<face.height;++y)for(unsigned x=0;x<face.width;++x){
-                                const auto p=faces.Px[size_t(y)*faces.Width+x];
-                                face.pixels[size_t(y)*face.width+x]={uint8_t(p),uint8_t(p>>8),uint8_t(p>>16),uint8_t(p>>24)};
-                            }
-                            // Neutral generated portrait has no invented
-                            // relationship tint. Authored five-frame strips win.
-                            decoded.thumbnail=std::move(face);
-                        }
-                    }
-                    portrait=assets.portraits.emplace(neighbor->GUID,std::move(decoded)).first;
-                }
+                const auto& portrait=relationship_images(object);
                 const auto frame=odh_host::character_relationship_frame(person.long_term);
-                if(frame<portrait->second.relations.size())person.portrait=std::make_shared<const odh::BitmapImage>(portrait->second.relations[frame]);
-                else if(portrait->second.thumbnail)person.portrait=std::make_shared<const odh::BitmapImage>(*portrait->second.thumbnail);
+                if(frame<portrait.relations.size())person.portrait=std::make_shared<const odh::BitmapImage>(portrait.relations[frame]);
+                else if(portrait.thumbnail)person.portrait=std::make_shared<const odh::BitmapImage>(*portrait.thumbnail);
             }
             out.relationships->push_back(std::move(person));
         }
@@ -406,7 +481,15 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
             const auto& person=(*snapshot.relationships)[first+i];
             screen.OfferDesktopHover(person.name,"neighbor:"+std::to_string(person.neighbor_id),"relationships",
                                      uint64_t(person.neighbor_id),rect(layout.relationship_faces[i]));
-            screen.Hit(rect(layout.relationship_faces[i]),"pc_relation_"+std::to_string(person.neighbor_id));
+            const auto face=rect(layout.relationship_faces[i]);
+            screen.Hit(face,"pc_relation_"+std::to_string(person.neighbor_id));
+            if(i+1==columns){
+                // The portrait is inset in a 45px relationship widget, which
+                // is the guide anchor rather than the 40px artwork itself.
+                const int inset=int(std::lround(2*common.scale));
+                const int widgetWidth=int(std::lround(45*common.scale));
+                screen.OfferTutorialRelationshipTarget(Rect(face.X-inset,face.Y,widgetWidth,face.H));
+            }
         }
     }
     if(tab==odh_host::LivePanelTab::interests&&snapshot.interests){

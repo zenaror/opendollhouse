@@ -13,6 +13,7 @@
 #include "simantics/utils/VMTS1BudgetPersistence.h"
 #include "simantics/utils/VMLotDemolitionScope.h"
 #include "simantics/primitives/VMTS1Budget.h"
+#include "simantics/primitives/VMAnimateSim.h"
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/IffFile.h"
@@ -365,6 +366,9 @@ void RestoreLegacyAtWorkIcon(Record& record, const OBJMInstance& instance) {
 
 
 namespace {
+// A classic animation record has no per-instance interrupt setting.
+constexpr int32_t ClassicAnimationInterruptible = -1;
+
 // DVD 591eac restores normalized progress and anchors it to the current
 // model clock. Asset duration, rather than keyframe count, determines when
 // this clip ends. The animation's event table is needed by the clock.
@@ -391,11 +395,13 @@ std::shared_ptr<VMAnimationState> ClassicAnimation(Vitaboy::Animation* resource,
     state->StartTS1Clock(timestamp, std::abs(float(speed) * .001f));
     // The DVD constructor at 59790e supplies this default when the classic
     // record carries phase and rate but no per-instance interrupt setting.
-    state->TS1ScriptInterruptible = -1;
+    state->TS1ScriptInterruptible = ClassicAnimationInterruptible;
     state->TS1Phase = float(frame) * .001f;
     state->SyncTS1Frame();
     state->Weight = float(weight) * .001f;
     state->TS1CompositionPriority = number(1);
+    state->TS1RootTranslationMode = number(6);
+    state->TS1RootRotationMode = number(7);
     state->Loop = loop != 0;
     state->EndReached = !state->Loop && (speed == 0 || frame == (backwards ? 0 : 1000));
     state->EventsRun = uint8_t(events);
@@ -438,6 +444,30 @@ bool IsClassicContainedTerminalPose(const OBJMPerson& person, const VMThread& th
 bool IsFrozenTerminalPose(const VMAnimationState& clip) {
     return clip.EndReached && !clip.Loop && clip.Weight > 0 && clip.Speed == 0 &&
         (clip.TS1Phase == 0 || clip.TS1Phase == 1);
+}
+
+void RestoreResidentialPoseEvents(VMAvatar& avatar, const OBJMPerson& person) {
+    const auto& controller = avatar.TS1AnimationController;
+    const auto modelState = avatar.TS1ModelMotion.Kind == Routing::TS1MotionKind::None
+        ? controller.ModelState : avatar.TS1ModelMotion.ModelState;
+    if (avatar.TS1ExternalAnimationClock || !controller.OriginalLifecycle ||
+        !controller.ScriptActive || modelState < 0 || modelState > 3 ||
+        avatar.Animations.size() != 1 || !avatar.Thread || avatar.Thread->Stack.empty()) return;
+    const auto* clip = avatar.Animations.front().get();
+    const std::string_view foreground = person.Animation;
+    const auto end = foreground.find(';');
+    if (!clip || !clip->TS1Clock || !clip->TS1ScriptAnimation || !clip->Anim ||
+        end == std::string_view::npos || foreground.substr(0, end) != clip->Anim->Name) return;
+
+    const auto& frame = *avatar.Thread->Stack.back();
+    if (frame.Caller != &avatar || !frame.Routine ||
+        frame.InstructionPointer >= frame.Routine->Instructions.size()) return;
+    const auto& instruction = frame.Routine->Instructions[frame.InstructionPointer];
+    if (instruction.Opcode != 44 || !instruction.Operand) return;
+    const auto& operand = *static_cast<const Primitives::VMAnimateSimOperand*>(instruction.Operand.get());
+    if (operand.Mode() != 0 && operand.Mode() != 3) return;
+
+    avatar.RestoreTS1PoseEvents({person.BaseAnimation, person.Animation, person.CarryAnimation});
 }
 
 // The classic loader resumes a scripted clip from its saved thousandths.
@@ -1154,6 +1184,16 @@ public:
                 state.TS1BindingEventCursors.assign(state.Anim ? state.Anim->Motions.size() : 0,0);
             }
         }
+        if (version >= 31) {
+            io.value(state.TS1RootTranslationMode);
+            io.value(state.TS1RootRotationMode);
+        } else if (io.in) {
+            state.TS1RootTranslationMode = 1;
+            state.TS1RootRotationMode = 1;
+        } else {
+            Require(!state.HasTS1RootCompositionModes(),
+                    "root composition modes require checkpoint version31");
+        }
     }
     void animation(std::shared_ptr<VMAnimationState>& state) {
         bool present = bool(state); io.value(present);
@@ -1867,7 +1907,8 @@ public:
         }
     }
     static bool matchesClassicRouteStack(const VMThread& thread, const TS1RouteSavePlan& projection,
-                                         const OBJMInstance& classic, const OBJT& types) {
+                                         const OBJMInstance& classic, const OBJT& types,
+                                         const VMStackFrame* unmarkedChairOwner = nullptr) {
         const auto& uses = classic.PersonData.ObjectUses;
         if (projection.ClassicRecordCount != uint32_t(classic.PersonData.RoutingFrameCount) ||
             projection.ClassicFrames.size() != classic.Stack.size() || thread.TS1ObjectUses.size() != uses.size())
@@ -1878,10 +1919,14 @@ public:
             const auto code = std::find_if(types.Entries.begin(), types.Entries.end(), [&](const auto& type) {
                 return type.TypeID == saved.CodeOwnerObjType;
             });
+            // Older native saves omitted the chair state from the classic
+            // companion. The caller has already identified that exact owner.
+            const bool oldChairState = &f == unmarkedChairOwner &&
+                f.PrimitiveState == 0 && saved.PrimitiveState == 0;
             if (code == types.Entries.end() || !f.CodeOwner || !f.CodeOwner->OBJ ||
                 code->GUID != f.CodeOwner->OBJ->GUID || f.Routine->ID != uint16_t(saved.TreeID) ||
                 f.InstructionPointer != uint16_t(saved.NodeID) || f.StackObjectID() != saved.StackObjectID ||
-                projection.ClassicPrimitiveState(&f) != saved.PrimitiveState ||
+                (!oldChairState && projection.ClassicPrimitiveState(&f) != saved.PrimitiveState) ||
                 saved.Parameters.size() > f.Args.size() || saved.Locals.size() > f.Locals.size() ||
                 !std::equal(saved.Parameters.begin(), saved.Parameters.end(), f.Args.begin()) ||
                 !std::equal(saved.Locals.begin(), saved.Locals.end(), f.Locals.begin()))
@@ -1908,7 +1953,64 @@ public:
         thread.TS1RouteDefaultsCount = projection.ClassicRecordCount;
     }
 
-    // A count-only descriptor is restored as a default record in the DVD.
+    void prepareResidentialChairRestart(Record& record, const OBJMInstance& classic, const OBJT& types) {
+        auto& avatar = *record.avatar;
+        auto& thread = *record.preparedThread;
+        if (!classic.HasPersonData || classic.PersonData.RoutingFrameCount != 1 ||
+            !thread.TS1RouteDefaultsKnown || thread.TS1RouteDefaultsCount != 0 ||
+            avatar.modelMotion.Kind != Routing::TS1MotionKind::None ||
+            classic.X != record.position.x || classic.Y != record.position.y ||
+            classic.Level != record.position.Level)
+            return;
+
+        const auto frame = std::find_if(thread.Stack.begin(), thread.Stack.end(),
+            [](const auto& candidate) { return candidate->IsRoutingFrame(); });
+        if (frame == thread.Stack.end() || frame == thread.Stack.begin()) return;
+        const auto& route = static_cast<const VMRoutingFrame&>(**frame);
+        if (!route.IsOutermostRoute() || route.HasTS1PassageWait() ||
+            route.TS1MoveAsideWaiting || route.HasTS1MoveAsideSlot()) return;
+        const auto index = size_t(frame - thread.Stack.begin());
+        auto* callback = TS1PendingChairEntry(thread, index, route);
+        if (!callback || callback->SpecialResult != VMSpecialResult::Normal) return;
+
+        const auto projection = BuildTS1RouteSavePlan(thread, true, true, true);
+        const auto owner = *(frame - 1);
+        if (projection.ClassicFrames.size() + 1 != thread.Stack.size() ||
+            projection.ClassicPrimitiveState(owner.get()) != TS1RouteChairCallbackState ||
+            !matchesClassicRouteStack(thread, projection, classic, types, owner.get()))
+            return;
+        const auto callbackDepth = int32_t(index + 2);
+        const bool usesChair = std::any_of(thread.TS1ObjectUses.begin(), thread.TS1ObjectUses.end(),
+            [&](const auto& use) { return use.StackDepth == callbackDepth && use.Target == callback->Callee; });
+        if (!usesChair) return;
+
+        // Older native saves could leave the transfer pending even after the
+        // chair script installed its foreground. Repair that suspended clip
+        // here, while its route, callback and object use have a classic match.
+        auto& controller = avatar.animationController;
+        const auto& leaf = *thread.Stack.back();
+        if (version < 31 && controller.OriginalLifecycle && controller.ScriptActive == 1 &&
+            controller.ModelState == 0 && controller.MotionForegroundTransfer &&
+            avatar.animations.size() == 1 && leaf.Caller == record.entity &&
+            leaf.Routine && leaf.InstructionPointer < leaf.Routine->Instructions.size() &&
+            leaf.Routine->Instructions[leaf.InstructionPointer].Opcode == 44) {
+            const auto& clip = avatar.animations.front();
+            if (clip && clip->TS1Clock && clip->TS1ScriptAnimation && clip->TS1CompositionPriority == 1) {
+                controller.MotionForegroundTransfer = 0;
+                clip->TS1CompositionPriority = 6;
+                clip->TS1RootTranslationMode = 0;
+                clip->TS1RootRotationMode = 0;
+            }
+        }
+
+        // The DVD restores an empty route descriptor beneath the authored
+        // chair function. Its retry resumes only after that function returns.
+        callback->SpecialResult = VMSpecialResult::Retry;
+        installClassicRouteDefaults(thread, projection, classic);
+        owner->PrimitiveState = TS1RouteChairCallbackState;
+    }
+
+    // The DVD restores a count-only descriptor during a turn, walk, or run.
     // Keep the authored instruction and let its ordinary retry do the search.
     void prepareResidentialLeafRestart(Record& record, const OBJMInstance& classic,
                                        const OBJT& types, unsigned heading,
@@ -1927,7 +2029,7 @@ public:
             a.animations.front()->TS1ScriptAnimation || !thread.TS1RouteDefaultsKnown ||
             thread.TS1RouteDefaultsCount != 0 || thread.Stack.size() < 2 ||
             model.Kind != Routing::TS1MotionKind::Route || model.Status != 1 ||
-            (model.ModelState != 4 && model.ModelState != 9) || model.StopRequested ||
+            (model.ModelState != 4 && model.ModelState != 9 && model.ModelState != 10) || model.StopRequested ||
             model.PendingCollisionStatus != -1 || model.PendingFailureCode != -1 ||
             model.OwnerFrame != int32_t(thread.Stack.size() - 1))
             return;
@@ -2619,6 +2721,7 @@ public:
                 const auto& classic = objm.ObjectData.at(id);
                 if (record.avatar->routeTail) projectResidentialStanding(record, classic.Direction);
                 else {
+                    prepareResidentialChairRestart(record, *classic.Instance, *residentialTypes);
                     prepareResidentialTargetLoss(record, *classic.Instance, classic.Direction, records);
                     prepareResidentialPortalRestart(record, *classic.Instance, *residentialTypes,
                                                     classic.Direction, records);
@@ -2772,6 +2875,10 @@ public:
                 auto* live=static_cast<VMAvatar*>(r.entity);
                 publishBackground(*live,*r.avatar);
                 publishAnimationController(*live,*r.avatar);
+                if (residentialTypes) {
+                    const auto& classic = objm.ObjectData.at(entry.first);
+                    if (classic.Instance) RestoreResidentialPoseEvents(*live, classic.Instance->PersonData);
+                }
             }
             r.entity->TS1NumericFootprintKnown=r.numericFootprintKnown;
             r.entity->TS1NumericFootprint=r.numericFootprint;
@@ -2850,19 +2957,25 @@ uint32_t VMTS1InteractionCheckpoint::SaveVersion(const VM& vm) {
     for (const auto* entity : vm.Entities) {
         if (!entity || entity->Dead || entity->GhostImage) continue;
         if (const auto* avatar = dynamic_cast<const VMAvatar*>(entity)) {
-            if (avatar->TS1RouteMotionTail) version = std::max(version, 30u);
+            const auto hasRootModes = [](const auto& clip) {
+                return clip && clip->HasTS1RootCompositionModes();
+            };
+            if (hasRootModes(avatar->CarryAnimationState) || hasRootModes(avatar->TS1BackgroundAnimationState) ||
+                std::any_of(avatar->Animations.begin(), avatar->Animations.end(), hasRootModes))
+                version = std::max<uint32_t>(version, 31u);
+            else if (avatar->TS1RouteMotionTail) version = std::max<uint32_t>(version, 30u);
             else if (avatar->TS1AnimationController.ClassicPoseEventsPending &&
-                     !avatar->TS1AnimationController.Events.empty()) version = std::max(version, 28u);
+                     !avatar->TS1AnimationController.Events.empty()) version = std::max<uint32_t>(version, 28u);
         }
         const auto* object = dynamic_cast<const VMGameObject*>(entity);
         if (object && object->TS1MoveAsideSlot)
-            version = std::max(version, TS1MoveAsideSlotCode(*object->TS1MoveAsideSlot) == 17 ? 27u : 25u);
+            version = std::max<uint32_t>(version, TS1MoveAsideSlotCode(*object->TS1MoveAsideSlot) == 17 ? 27u : 25u);
         if (entity->Thread) for (const auto& frame : entity->Thread->Stack) {
             if (!frame || !frame->IsRoutingFrame()) continue;
             const auto* route = static_cast<const VMRoutingFrame*>(frame.get());
-            if (route->IsTS1PassageReplanning()) version = std::max(version, 29u);
-            else if (route->HasTS1PassageWait()) version = std::max(version, 26u);
-            if (route->TS1MoveAsideWaiting) version = std::max(version, 25u);
+            if (route->IsTS1PassageReplanning()) version = std::max<uint32_t>(version, 29u);
+            else if (route->HasTS1PassageWait()) version = std::max<uint32_t>(version, 26u);
+            if (route->TS1MoveAsideWaiting) version = std::max<uint32_t>(version, 25u);
         }
     }
     return version;
@@ -3609,17 +3722,24 @@ void VMTS1InteractionCheckpoint::Restore(VM& vm, IffFile& house, bool resumeDisp
                 ? int32_t(bits) : int32_t(int64_t(bits) - 0x100000000LL);
             const auto anchor = [timestamp](const std::shared_ptr<VMAnimationState>& clip,
                                             std::string_view classicClip) {
-                if (clip && clip->TS1Clock && clip->Anim &&
-                    classicClip.substr(0, classicClip.find(';')) == clip->Anim->Name)
-                    clip->TS1Timestamp = timestamp;
+                const auto nameEnd = classicClip.find(';');
+                if (!clip || !clip->TS1Clock || !clip->Anim || nameEnd == std::string_view::npos ||
+                    classicClip.substr(0, nameEnd) != clip->Anim->Name)
+                    return false;
+                clip->TS1Timestamp = timestamp;
+                clip->TS1SampleHasElapsed = false;
+                return true;
             };
             const auto modelState = avatar.modelMotion.Kind == Routing::TS1MotionKind::None
                 ? avatar.animationController.ModelState : avatar.modelMotion.ModelState;
             if (modelState >= 0 && modelState <= 3 && avatar.animations.size() == 1) {
                 auto& foreground = avatar.animations.front();
-                anchor(foreground, classic.Animation);
-                if (!validateOnly && foreground)
+                if (anchor(foreground, classic.Animation) && !validateOnly) {
+                    // Match the classic constructor on a cold load. Queued
+                    // animation callbacks can still set interruptibility.
+                    foreground->TS1ScriptInterruptible = ClassicAnimationInterruptible;
                     RestoreClassicForwardPhase(*foreground, classic.Animation);
+                }
             }
             anchor(avatar.carry, classic.CarryAnimation);
             anchor(avatar.background, classic.BaseAnimation);

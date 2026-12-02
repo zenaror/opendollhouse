@@ -157,6 +157,7 @@ public:
     void PaintDesktopGrass(int x, int y, int signedDelta);
     bool RunArchitecture(std::vector<FSO::SimAntics::Model::VMArchitectureCommand>& commands, int& cost,
                          std::optional<uint64_t> previousElevationRevision = {});
+    bool SetBuildRoof(float pitch, uint32_t style);
     void EnableBuildHistory(bool enabled);
     void ClearBuildHistory();
     bool ClearBuildHistory(std::string& error);
@@ -180,7 +181,7 @@ public:
     FSO::LotView::Framebuffer& LastFrame() { return Frame; }
     void Rotate(int dir, std::optional<st::Point> viewportSize = {}); // +1 clockwise
     void ConstrainDesktopCamera(st::Point viewportSize);
-    void Zoom(int dir);         // +1 = closer
+    void Zoom(int dir, std::optional<st::Point> viewportSize = {}); // +1 = closer
     bool CanChangeLevel(int dir, bool allowEmpty = false) const;
     void ChangeLevel(int dir, bool allowEmpty = false);
     void ScrollScreen(float dxPx, float dyPx); // moves the view by screen pixels
@@ -196,7 +197,7 @@ public:
     bool RoofView() const { return _RoofView; }
     void UpdateCutaway();
     /// A panel transition can move the local cut without selecting a room.
-    void UpdateMouseCut(bool shown, int screenX, int screenY, bool reproject = false);
+    void UpdateMouseCut(bool shown, int screenX, int screenY, bool reproject = false, bool borderBlocked = false);
     bool CursorCutaway = true;
 
     // ---- interaction (FreeSims UILotControl.OnMouse / UIPieMenu) ----
@@ -216,7 +217,7 @@ private:
     bool UsesSavedEditorCamera() const;
     struct BuildEdit;
     bool FinalizeBuildRange(size_t first, std::string* error = nullptr);
-    void RecordBuildEdit(BuildEdit edit);
+    bool RecordBuildEdit(BuildEdit edit);
     bool FinalizeBuildHistory(std::string* error);
     bool _BuildHistoryEnabled = false;
     bool _BuildHistoryFinalizePending = false;
@@ -261,6 +262,7 @@ private:
     st::Rectangle _MouseCutRect;
     std::optional<st::Point> _CutPointer;
     bool _CutScenePointer = false;
+    bool _CutBorderBlocked = false;
     st::Vector2 _CutCamera;
     int _CutLevel = 0;
     int _CutZoom = 0;
@@ -285,6 +287,8 @@ private:
     LiveCutTarget GetLiveCutTarget() const;
     bool SelectCutRooms(const st::Point& screen);
     void RebuildRoomCuts();
+    st::Point DesktopCameraAnchor(st::Point viewportSize);
+    void CenterDesktopCameraOn(st::Point viewportSize, st::Point anchor);
     st::Rectangle ProjectLocalCut(const st::Point& screen);
     st::Rectangle CutDiagonalRectangle(st::Point start, int dx, int dy) const;
     void ApplyMouseCut(bool force);

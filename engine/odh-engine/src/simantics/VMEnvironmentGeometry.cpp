@@ -19,7 +19,7 @@ void VMContext::RebuildEnvironmentGeometry() {
     std::vector<EnvironmentGeometryTile> tiles(size_t(arch->Width) * arch->Height);
     // The PC game has two logical stories. Extra renderer/routing placeholders
     // must not multiply exterior pool/object contributions.
-    const int stories = std::min(2, arch->Stories);
+    const int stories = std::min<int32_t>(2, arch->Stories);
     for (int level = 0; level < stories; ++level) {
         const auto& walls = arch->Walls[level];
         const auto& floors = arch->Floors[level];
