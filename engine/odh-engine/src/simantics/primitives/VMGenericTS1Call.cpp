@@ -194,15 +194,28 @@ VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS
             auto eperson = AvatarCast(vm->GetObjectById(context->Thread->TempRegisters[0]), context);
             if (!eperson) return VMPrimitiveExitCode::GOTO_TRUE;
             const auto* family = prov ? prov->GameState.ActiveFamily : nullptr;
+            const auto house = vm->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE);
+            const uint32_t owner = context->CodeOwner ? context->CodeOwner->GUID : 0;
+            const auto routine = context->Routine ? context->Routine->ID : 0;
+            const auto pc = context->InstructionPointer;
             const bool fromVacationFamilyArrival = family &&
-                VMTS1Travel::IsVacationLot(vm->GetGlobalValue(VMTS1Neighbourhood::GLOBAL_CURRENT_HOUSE)) &&
-                context->CodeOwner && context->CodeOwner->GUID == 0x7465CB76u &&
-                context->Routine && context->Routine->ID == 4128 && context->InstructionPointer == 52 &&
+                VMTS1Travel::IsVacationLot(house) &&
+                owner == 0x7465CB76u && routine == 4128 && pc == 52 &&
                 std::find(family->RuntimeSubset.begin(), family->RuntimeSubset.end(), eperson->Object->OBJ->GUID) !=
                     family->RuntimeSubset.end();
+            // The caller and the wagon follower apply their own effects
+            // just before their respective return trees reset the outfit.
+            const bool returnsHome = (owner == 0xABA9DF4Au && routine == 4100 && pc == 14) ||
+                (owner == 0xA7C2E4B1u && routine == 4106 && pc == 21);
+            const bool fromVacationReturn = returnsHome && family &&
+                house == family->HouseNumber && context->Caller == eperson &&
+                std::find(family->FamilyGUIDs.begin(), family->FamilyGUIDs.end(), eperson->Object->OBJ->GUID) !=
+                    family->FamilyGUIDs.end();
             using Arrival = Engine::Utils::TS1ArrivalEffectsContext;
-            const auto arrival = fromVacationFamilyArrival ? Arrival::VacationFamily :
-                (VMTS1Travel::IsStudioFameArrival(*context, *eperson) ? Arrival::StudioCaller : Arrival::Other);
+            auto arrival = Arrival::Other;
+            if (fromVacationFamilyArrival) arrival = Arrival::VacationFamily;
+            else if (fromVacationReturn) arrival = Arrival::VacationReturn;
+            else if (VMTS1Travel::IsStudioFameArrival(*context, *eperson)) arrival = Arrival::StudioCaller;
             VMTS1Travel::RestoreArrivalEffects(*eperson, arrival);
             return VMPrimitiveExitCode::GOTO_TRUE;
         }

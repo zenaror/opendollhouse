@@ -3,6 +3,7 @@
 #include "files/formats/iff/chunks/NGBH.h"
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -15,7 +16,7 @@ inline constexpr uint32_t TS1ClassicVacationOutfitKey = 0x5748444fu; // ODHW
 inline constexpr uint32_t TS1ClassicStudioFameFirstKey = 0x4648444fu; // ODHF
 inline constexpr std::array<int, 3> TS1ArrivalFameFields{80, 82, 81};
 
-enum class TS1ArrivalEffectsContext { Other, VacationFamily, StudioCaller };
+enum class TS1ArrivalEffectsContext { Other, VacationFamily, VacationReturn, StudioCaller };
 
 inline void BindTS1ClassicVacationOutfit(std::vector<FSO::Files::Formats::IFF::Chunks::InventoryItem>& inventory,
                                        uint16_t expectedOutfit) {
@@ -26,6 +27,18 @@ inline void BindTS1ClassicVacationOutfit(std::vector<FSO::Files::Formats::IFF::C
     })) return;
     const auto outfit = std::find_if(inventory.begin(), inventory.end(), isOriginalOutfit);
     if (outfit->Count == expectedOutfit) outfit->GUID = TS1ClassicVacationOutfitKey;
+}
+
+inline void BindTS1ClassicVacationReturnOutfit(
+    std::vector<FSO::Files::Formats::IFF::Chunks::InventoryItem>& inventory, std::size_t familySize) {
+    // Return has no destination marker to identify its previous wardrobe.
+    // Keep values that can still be the family size from an older native save.
+    const auto outfit = std::find_if(inventory.begin(), inventory.end(), [](const auto& item) {
+        return item.Type == 2 && item.GUID == 9;
+    });
+    if (outfit == inventory.end() || outfit->Count == familySize) return;
+    if (outfit->Count == 2 || outfit->Count == 17)
+        BindTS1ClassicVacationOutfit(inventory, outfit->Count);
 }
 
 inline bool HasTS1ArrivalFameLevel(const std::vector<FSO::Files::Formats::IFF::Chunks::InventoryItem>& inventory) {
@@ -76,7 +89,9 @@ void ApplyTS1ArrivalEffects(std::vector<FSO::Files::Formats::IFF::Chunks::Invent
     const auto isBoundOutfit = [](const auto& item) {
         return item.Type == 2 && item.GUID == TS1ClassicVacationOutfitKey;
     };
-    const bool hasBoundOutfit = context == TS1ArrivalEffectsContext::VacationFamily &&
+    const bool vacationWardrobe = context == TS1ArrivalEffectsContext::VacationFamily ||
+        context == TS1ArrivalEffectsContext::VacationReturn;
+    const bool hasBoundOutfit = vacationWardrobe &&
         std::count_if(inventory.begin(), inventory.end(), isBoundOutfit) == 1;
     const auto isBoundFame = [context](uint32_t slot) {
         return context == TS1ArrivalEffectsContext::StudioCaller &&

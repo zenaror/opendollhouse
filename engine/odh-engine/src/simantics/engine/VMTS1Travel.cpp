@@ -250,6 +250,11 @@ bool VMTS1Travel::RestoreArrivalEffects(VMAvatar& traveller, TS1ArrivalEffectsCo
     auto* items = provider ? provider->GetInventoryByNID(nid) : nullptr;
     if (!items) return false;
 
+    if (arrival == TS1ArrivalEffectsContext::VacationReturn) {
+        if (const auto* family = provider->GameState.ActiveFamily)
+            BindTS1ClassicVacationReturnOutfit(*items, family->FamilyGUIDs.size());
+    }
+
     bool hasMotives = false;
     ApplyTS1ArrivalEffects(*items, [&](uint32_t slot, int16_t value) {
         if (slot < 7) {
@@ -259,7 +264,8 @@ bool VMTS1Travel::RestoreArrivalEffects(VMAvatar& traveller, TS1ArrivalEffectsCo
             traveller.SetPersonData(VMPersonDataVariable::CurrentOutfit, value);
             // The original appearance reacts to the saved suit. The classic
             // family marker has no separate body-change instruction.
-            if (slot == TS1ClassicVacationOutfitKey) WearCurrentOutfit(&traveller);
+            if (slot == TS1ClassicVacationOutfitKey && arrival == TS1ArrivalEffectsContext::VacationFamily)
+                WearCurrentOutfit(&traveller);
         } else {
             traveller.SetPersonData(VMPersonDataVariable(TS1ArrivalFameFields[slot - 10]), value);
         }

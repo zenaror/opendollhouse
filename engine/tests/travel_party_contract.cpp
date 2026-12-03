@@ -107,7 +107,32 @@ int main() {
     FSO::SimAntics::Engine::Utils::RestoreTS1ClassicStudioFame(inventory,{92,14,4},restoreFame);
     if(earlyFame!=std::array<int16_t,3>{{92,14,4}} || inventory.size()!=3 || inventory.back().GUID!=12)
         throw std::runtime_error("initial complete Studio fame did not keep the original packet");
-    std::cout<<"travel arrival effects: metadata-only, partial/zero/signed, duplicates, replay, full and classic vacation arrival passed\n";
+
+    using FSO::SimAntics::Engine::Utils::BindTS1ClassicVacationReturnOutfit;
+    inventory.clear();
+    token(9,2,17); token(2,2,35); token(0x842a8c3b,6,6);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply);
+    if(inventory.size()!=2 || inventory[0].GUID!=9 || outfit!=2)
+        throw std::runtime_error("unrelated arrival consumed the winter wardrobe");
+    BindTS1ClassicVacationReturnOutfit(inventory,2);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::VacationReturn);
+    if(outfit!=17 || inventory.size()!=1 || inventory[0].GUID!=0x842a8c3b || inventory[0].Count!=6)
+        throw std::runtime_error("vacation return did not consume the winter wardrobe or preserve the score");
+    token(9,2,2);
+    BindTS1ClassicVacationReturnOutfit(inventory,2);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::VacationReturn);
+    if(outfit!=17 || inventory.size()!=2 || inventory.back().GUID!=9)
+        throw std::runtime_error("vacation return treated an ambiguous family size as swimwear");
+    BindTS1ClassicVacationReturnOutfit(inventory,3);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::VacationReturn);
+    if(outfit!=2 || inventory.size()!=1)
+        throw std::runtime_error("vacation return lost unambiguous swimwear");
+    token(9,2,17); token(9,2,17);
+    BindTS1ClassicVacationReturnOutfit(inventory,2);
+    FSO::SimAntics::Engine::Utils::ApplyTS1ArrivalEffects(inventory,apply,Arrival::VacationReturn);
+    if(outfit!=2 || inventory.size()!=3)
+        throw std::runtime_error("vacation return consumed duplicate wardrobe records");
+    std::cout<<"travel arrival effects: metadata-only, partial/zero/signed, duplicates, replay, full, and vacation arrival/return passed\n";
     // Same import boundary used on real return. The canonical importer supplies
     // neighbour data; a stale house must not win over earned skills/fame, and a
     // caller-only trip must not replace the household left at home.
