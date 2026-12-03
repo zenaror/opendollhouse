@@ -50,11 +50,8 @@ static void Banks(){
         Need(TS1LogicalLocals(true,count,4)==size_t(count),"original logical locals are declared independently");
         Need(TS1LogicalLocals(false,count,4)==size_t(std::max(count,4)),"online adapter retains its existing allocation");
         for(size_t n=0;n<9;++n){
-            Need(TS1SavedLocalsSizeValid(tree,n,true,24)==(n==size_t(count)||n==size_t(std::max(count,4))),"only declared or exact historical native shape is valid");
-            Need(TS1SavedLocalsSizeValid(tree,n,true,27)==(n==size_t(count)||n==size_t(std::max(count,4))),"saving a move-aside request still admits exact historical locals");
-            Need(TS1SavedLocalsSizeValid(tree,n,true,28)==(n==size_t(count)||n==size_t(std::max(count,4))),"saving pending classic animation events still admits exact historical locals");
-            Need(TS1SavedLocalsSizeValid(tree,n,true,29)==(n==size_t(count)||n==size_t(std::max(count,4))),"saving a replanned passage still admits exact historical locals");
-            Need(TS1SavedLocalsSizeValid(tree,n,false,24)==(n==size_t(std::max(count,4))),"online size validation stays exact");
+            Need(TS1SavedLocalsSizeValid(tree,n,true)==(n==size_t(count)||n==size_t(std::max(count,4))),"only declared or exact historical native shape is valid");
+            Need(TS1SavedLocalsSizeValid(tree,n,false)==(n==size_t(std::max(count,4))),"online size validation stays exact");
         }
         std::vector<int16_t> padded(std::max(count,4),731);
         const auto before=padded;
@@ -63,7 +60,7 @@ static void Banks(){
     auto legacy=Read(0x8001,2,2);
     std::vector<int16_t> empty;
     Need(!TS1ExpandHistoricalLocals(legacy,empty,false,24)&&empty.empty(),"canonical malformed short bank cannot borrow another frame's authentication");
-    Need(!TS1SavedLocalsSizeValid(legacy,empty.size(),true,24),"missing canonical locals are invalid");
+    Need(!TS1SavedLocalsSizeValid(legacy,empty.size(),true),"missing canonical locals are invalid");
     Need(TS1ExpandHistoricalLocals(legacy,empty,true,24)&&empty==std::vector<int16_t>({0,0}),"authenticated old decoder expands only previously absent entries");
     std::vector<int16_t> wrong(1,91);
     Need(!TS1ExpandHistoricalLocals(legacy,wrong,true,24)&&wrong[0]==91,"arbitrary partial bank cannot be repaired");
@@ -73,7 +70,7 @@ static void Banks(){
     Need(TS1BehaviorSignatureMatches(wide,oldHash,true),"exact old uint16 decoder identity is readable");
     old=wide;old.Args=3;Need(!TS1BehaviorSignatureMatches(old,oldHash,true),"changed live arguments cannot use reserved-byte fallback");
     old=wide;old.Locals=3;Need(!TS1BehaviorSignatureMatches(old,oldHash,true),"changed live locals cannot use reserved-byte fallback");
-    for(size_t n:{257,258,259})Need(TS1SavedLocalsSizeValid(wide,n,true,24)==(n==258),"old wide bank admits only its exact historical size");
+    for(size_t n:{257,258,259})Need(TS1SavedLocalsSizeValid(wide,n,true)==(n==258),"old wide bank admits only its exact historical size");
     std::vector<int16_t> tail(258,0);tail[257]=3131;
     Need(!TS1ExpandHistoricalLocals(wide,tail,true,24)&&tail.size()==258&&tail[257]==3131,"wide historical tail survives without truncation");
 }

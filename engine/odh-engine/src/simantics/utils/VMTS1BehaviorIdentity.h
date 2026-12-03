@@ -44,11 +44,12 @@ inline size_t TS1LogicalLocals(bool original, size_t locals, size_t args) {
     return original ? locals : std::max(locals, args);
 }
 inline bool TS1SavedLocalsSizeValid(const Files::Formats::IFF::Chunks::BHAV& tree,
-                                  size_t count, bool original, uint32_t version) {
+                                  size_t count, bool original) {
     if (count == TS1LogicalLocals(original,tree.Locals,tree.Args)) return true;
-    if (!original || version > 30 || count < tree.Locals) return false;
+    if (!original || count < tree.Locals) return false;
     // Preserve historical nonzero padding until its frame exits. No arbitrary
-    // intermediate size is valid, and new TS1 frames allocate declared locals.
+    // intermediate size is valid. Checkpoint versions use the same bank
+    // representation, and new TS1 frames still allocate declared locals.
     if (count == std::max<size_t>(tree.Locals,tree.Args)) return true;
     return TS1HasHistoricalBehaviorMetadata(tree) && count ==
         std::max<size_t>(tree.PreviousDecoderLocals,TS1PreviousDecoderArgs(tree));

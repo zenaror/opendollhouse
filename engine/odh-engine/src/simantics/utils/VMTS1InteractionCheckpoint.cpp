@@ -1658,7 +1658,7 @@ public:
             Require(!io.out || !sourceReach || (f->PrimitiveState >= 0 && f->PrimitiveState <= 3),
                     "invalid source Reach phase");
             if (routing) { auto rf=static_cast<VMRoutingFrame*>(f.get()); route(*rf, parent); parent=rf; }
-            else Require(TS1SavedLocalsSizeValid(*f->Routine->Chunk, f->Locals.size(), vm.TS1, version),
+            else Require(TS1SavedLocalsSizeValid(*f->Routine->Chunk, f->Locals.size(), vm.TS1),
                          "local bank has wrong size");
             if (f->SpecialResult == VMSpecialResult::Interaction) ++boundaries;
         }
