@@ -216,7 +216,8 @@ Notable changes for players and contributors, following
 - Illustrated object popups use the installed object's authored picture and
   center it in the dialog at its original sprite scale.
 - Desktop illustrated notices use the DVD's window proportions, complete
-  titles and text flow around the picture.
+  titles and text flow around the picture. Notice size stays consistent across
+  resolutions with room for the same artwork and text.
 - The first Downtown, Studio Town and Help notices size their windows
   from the illustration and text. The Help question keeps its two answers
   below the full message.

@@ -70,6 +70,15 @@ int main() {
         const auto compact=odh_host::vm_message_dialog_layout(320,200,message,14,skin);
         Require(compact && compact->width<320 && compact->picture_inset==0,
             "compact notice must stay inside its viewport");
+        auto resizing=message;
+        resizing.prompt.title=std::string(8,'W');
+        resizing.prompt.message.clear();
+        for(int word=0;word<35;++word)resizing.prompt.message+="word ";
+        const auto normal=odh_host::vm_message_dialog_layout(800,600,resizing,14,skin);
+        const auto large=odh_host::vm_message_dialog_layout(1024,768,resizing,14,skin);
+        Require(normal && large && normal->width==large->width && normal->height==large->height &&
+            large->x-normal->x==112 && large->y-normal->y==84,
+            "a viewport that can fit the preferred notice must only change its center");
         message.instruction.operands[5]=1;
         for (const unsigned width : {800u,240u}) {
             const auto pair=odh_host::vm_message_dialog_layout(width,600,message,14,skin);

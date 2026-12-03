@@ -56,6 +56,7 @@ constexpr int picture_title_font=20;
 constexpr int picture_body_font=17;
 constexpr int picture_button_width=100;
 constexpr int picture_button_height=33;
+constexpr int picture_measure_limit=8192;
 
 int message_offset(bool compact,bool hint,bool has_title,bool authored){
     if(compact)return has_title?26:6;
@@ -162,7 +163,7 @@ VmMessageDialogLayout picture_popup_layout(int fw,int fh,const odh::DialogState&
     const auto title=state.prompt.title;
     const int title_width=title.empty()?0:popup.measure_title(title,language,picture_title_font,0).width+4;
     const auto count=static_cast<int>(vm_dialog_button_count(state.instruction.operands[5]));
-    const int minimum=std::min(width_limit,std::max(count*(picture_button_width+30),
+    const int minimum=std::min(picture_measure_limit,std::max(count*(picture_button_width+30),
         title.empty()?slot_width:slot_width+picture_gap+std::max(1,title_width)));
     const int image_end=picture_margin+slot_height;
     const auto body=state.prompt.message;
@@ -175,14 +176,15 @@ VmMessageDialogLayout picture_popup_layout(int fw,int fh,const odh::DialogState&
     const auto aspect=[&](int width){return double(width+2*picture_margin)/height_for(width);};
     // With a heading beside the picture, wrap first at the width of that
     // row. The purely illustrated body uses the ordinary starting width.
-    // Grow and then bisect the width using the measured body height.
+    // Find the preferred width before fitting it to the viewport. Clipping a
+    // measurement trial early changes the result even if the dialog fits.
     constexpr double target=2.0;
-    const int initial=title.empty()?std::clamp(300,minimum,width_limit):minimum;
+    const int initial=title.empty()?std::max(300,minimum):minimum;
     int width=initial;
     const double initial_aspect=aspect(initial);
     if(std::abs(initial_aspect-target)>.05){
         int low=initial,high=initial;
-        while(aspect(high)<target && high<width_limit)high=std::min(width_limit,2*high);
+        while(aspect(high)<target && high<picture_measure_limit)high=std::min(picture_measure_limit,2*high);
         for(int i=0;i<9 && aspect(low)>target && low>minimum;++i)low=std::max(minimum,low/2);
         for(int i=0;i<9 && high-low>20;++i){
             const int mid=(low+high)/2;
@@ -191,6 +193,7 @@ VmMessageDialogLayout picture_popup_layout(int fw,int fh,const odh::DialogState&
         }
         width=std::abs(aspect(low)-target)<std::abs(aspect(high)-target)?low:high;
     }
+    width=std::min(width,width_limit);
     const int height=std::min(height_for(width),fh-2*picture_margin);
     const int button_width=std::min(picture_button_width,width/count);
     const int button_gap=(width-count*button_width)/(count+1);
