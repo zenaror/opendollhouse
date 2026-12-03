@@ -1389,9 +1389,10 @@ public:
                 "invalid move-aside wait");
         if (version >= 26) {
             auto passage = r.PassageWait;
-            if (io.out && passage && passage->Blocker && passage->Destination &&
-                (passage->Blocker->Dead || passage->Destination->Dead ||
-                 !passage->PendingOn(passage->Blocker->Thread.get()))) {
+            if (io.out && passage && passage->Blocker &&
+                (!passage->HasLiveParticipants() ||
+                 ((passage->Replanning || version < VMTS1InteractionCheckpoint::DetachedPassageWaitVersion) &&
+                  !passage->PendingOn(passage->Blocker->Thread.get())))) {
                 if (passage->Replanning) passage.reset();
                 else *passage = {};
             }
@@ -2616,8 +2617,10 @@ public:
             if (!wait || !wait->Blocker) continue;
             const auto blocker = records.find(wait->Blocker->ObjectID);
             const auto destination = records.find(wait->Destination->ObjectID);
+            const bool detachedWait = !wait->Replanning &&
+                version >= VMTS1InteractionCheckpoint::DetachedPassageWaitVersion;
             Require(blocker != records.end() && destination != records.end() && destination->second.moveAsideSlot &&
-                    wait->PendingOn(blocker->second.preparedThread.get()),
+                    (detachedWait || wait->PendingOn(blocker->second.preparedThread.get())),
                     "directed passage request is missing its saved action or slot");
         }
     }
@@ -2993,9 +2996,10 @@ uint32_t VMTS1InteractionCheckpoint::SaveVersion(const VM& vm) {
             if (!frame || !frame->IsRoutingFrame()) continue;
             const auto* route = static_cast<const VMRoutingFrame*>(frame.get());
             if (route->IsTS1PassageReplanning()) version = std::max<uint32_t>(version, 29u);
+            else if (route->HasTS1DetachedPassageWait()) version = std::max<uint32_t>(version, DetachedPassageWaitVersion);
             else if (route->HasTS1PassageWait()) version = std::max<uint32_t>(version, 26u);
             if (route->TS1MoveAsideWaiting) version = std::max<uint32_t>(version, 25u);
-            if (route->TS1LiveReplanPending()) return LiveRouteRefreshVersion;
+            if (route->TS1LiveReplanPending()) version = std::max<uint32_t>(version, LiveRouteRefreshVersion);
         }
     }
     return version;

@@ -101,6 +101,7 @@ public:
     bool HasTS1MoveAsideSlot() const;
     bool IsTS1MoveAsideRouteTo(const VMEntity* destination) const;
     bool HasTS1PassageWait() const { return PassageWait.has_value(); }
+    bool HasTS1DetachedPassageWait() const;
     bool IsTS1PassageReplanning() const { return PassageWait && PassageWait->Replanning; }
     void FinishTS1PassageRequest(VMEntity* blocker, VMEntity* destination, uint16_t actionUID, bool success);
     bool ReferencesTS1Object(const VMEntity& object) const;
@@ -187,6 +188,7 @@ private:
         uint16_t ActionUID = 0;
         FSO::LotView::Model::LotTilePos Position;
         bool Replanning = false;
+        bool HasLiveParticipants() const;
         bool PendingOn(const VMThread* thread) const;
     };
     std::optional<TS1PassageWait> PassageWait;

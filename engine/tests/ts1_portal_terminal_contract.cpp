@@ -371,8 +371,10 @@ void StandReplansFromCurrentPosition() {
 }
 
 void PassageWaitPreservesIncomingInteraction() {
-    enum class PassageCase { Waiting, MissingAsk, MissingAnimation, NotifiedBlockedByClip, NotifiedCanExit, Expired, ActiveExpired };
-    for (const auto scenario : {PassageCase::Waiting, PassageCase::MissingAsk, PassageCase::MissingAnimation, PassageCase::NotifiedBlockedByClip,
+    enum class PassageCase { Waiting, Pruned, PrunedExpired, MissingAsk, MissingAnimation,
+                             NotifiedBlockedByClip, NotifiedCanExit, Expired, ActiveExpired };
+    for (const auto scenario : {PassageCase::Waiting, PassageCase::Pruned, PassageCase::PrunedExpired,
+                                PassageCase::MissingAsk, PassageCase::MissingAnimation, PassageCase::NotifiedBlockedByClip,
                                 PassageCase::NotifiedCanExit, PassageCase::Expired, PassageCase::ActiveExpired}) {
         Fixture f;
         f.Machine.GlobalState.assign(38, 0);
@@ -426,15 +428,21 @@ void PassageWaitPreservesIncomingInteraction() {
             blocker.SetPersonData(VMPersonDataVariable::Priority, 49);
         }
 
+        const bool pruned = scenario == PassageCase::Pruned || scenario == PassageCase::PrunedExpired;
+        auto replacement = std::make_shared<VMQueuedAction>();
+        replacement->UID = 6;
+        replacement->Priority = 100;
+        if (pruned) blocker.Thread->Queue.front() = replacement;
+
         auto response = std::make_shared<VMQueuedAction>();
         response->Priority = 2;
-        if (scenario != PassageCase::Waiting && scenario != PassageCase::MissingAnimation)
+        if (scenario != PassageCase::Waiting && scenario != PassageCase::MissingAnimation && !pruned)
             thread.Queue.push_back(response);
         route.PassageWait = VMRoutingFrame::TS1PassageWait{&blocker, &destination,
             f.Context.Clock->Ticks, moveAside->UID, actor.Position()};
         const int remainingRetries = 2;
         route.Retries = remainingRetries;
-        if (scenario == PassageCase::Expired || scenario == PassageCase::ActiveExpired)
+        if (scenario == PassageCase::Expired || scenario == PassageCase::ActiveExpired || scenario == PassageCase::PrunedExpired)
             f.Context.Clock->Ticks += 100;
 
         VMPrimitiveExitCode result;
@@ -473,6 +481,20 @@ void PassageWaitPreservesIncomingInteraction() {
         }
         // The blocker and destination belong to this case, not to Fixture.
         route.PassageWait.reset();
+        if (pruned) {
+            Check(blocker.Thread->Queue.size() == 1 && blocker.Thread->Queue.front() == replacement,
+                  "the requester must preserve the replacement action");
+            if (scenario == PassageCase::Pruned) {
+                Check(result == VMPrimitiveExitCode::CONTINUE && hasWait && thread.Stack.size() == 2 &&
+                      thread.Stack.back()->Routine->ID == 8276,
+                      "the requester must keep waiting after its ticket is pruned");
+            } else {
+                Check(result == VMPrimitiveExitCode::CONTINUE && !hasWait && thread.Stack.size() == 1 &&
+                      route.State == VMRoutingFrameState::INITIAL && route.RoomRouteInvalid,
+                      "the expired requester must replan and release the pruned ticket");
+            }
+            continue;
+        }
         if (scenario == PassageCase::Waiting) {
             Check(result == VMPrimitiveExitCode::CONTINUE && hasWait &&
                   blocker.Thread->Queue.size() == 1 && thread.Stack.size() == 2 &&

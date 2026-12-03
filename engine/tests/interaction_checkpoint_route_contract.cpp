@@ -232,6 +232,19 @@ static void moveAsideContinuationContract() {
  stagedDestination.moveAsideSlot=std::make_unique<SLOTItem>(*destination.TS1MoveAsideSlot);
  rejects([&]{linkedReader.validatePassageRequests(stagedRecords);},
          "a live blocker queue cannot replace the missing saved request");
+ blocker.Thread->Queue.clear();
+ constexpr auto detachedVersion=VMTS1InteractionCheckpoint::DetachedPassageWaitVersion;
+ check(VMTS1InteractionCheckpoint::SaveVersion(vm)==detachedVersion,
+       "the new version is needed when the requester's timer outlives its ticket");
+ st::Writer detachedBytes(st::Endian::Little);Archive detachedOut(detachedBytes);
+ InteractionCheckpointCodec detachedWriter(vm,detachedOut,detachedVersion);detachedWriter.route(*route,nullptr);
+ const auto detached=detachedBytes.ToArray();st::Reader detachedInput(detached);Archive detachedIn(detachedInput);
+ InteractionCheckpointCodec detachedReader(vm,detachedIn,detachedVersion);VMRoutingFrame detachedRoute;
+ detachedReader.route(detachedRoute,nullptr);
+ detachedReader.validatePassageRequests(stagedRecords);
+ check(detachedRoute.PassageWait && detachedRoute.PassageWait->ActionUID==73 &&
+       detachedRoute.PassageWait->Blocker==&blocker && !detachedInput.has_more(),
+       "reloading the requester must retain its timer and original ticket identity after pruning");
  stagedBlocker.preparedThread->Queue.push_back(request);
  linkedReader.validatePassageRequests(stagedRecords);
  stagedDestination.moveAsideSlot.reset();

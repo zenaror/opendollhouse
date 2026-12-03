@@ -2073,8 +2073,17 @@ void VMRoutingFrame::ForgetTS1PassageObject(VMEntity* object) {
     }
 }
 
+bool VMRoutingFrame::TS1PassageWait::HasLiveParticipants() const {
+    return Blocker && !Blocker->Dead && Destination && !Destination->Dead;
+}
+
+bool VMRoutingFrame::HasTS1DetachedPassageWait() const {
+    return PassageWait && !PassageWait->Replanning && PassageWait->HasLiveParticipants() &&
+        !PassageWait->PendingOn(PassageWait->Blocker->Thread.get());
+}
+
 bool VMRoutingFrame::TS1PassageWait::PendingOn(const VMThread* thread) const {
-    if (!thread || !Blocker || Blocker->Dead || !Destination || Destination->Dead) return false;
+    if (!thread || !HasLiveParticipants()) return false;
     return std::any_of(thread->Queue.begin(), thread->Queue.end(), [&](const auto& action) {
         return action && !action->Cancelled && action->UID == ActionUID &&
             action->Callee == Destination && action->InteractionNumber == SHOO_INTERACTION &&
@@ -2095,21 +2104,20 @@ void VMRoutingFrame::CancelTS1PassageRequest() {
 
 VMPrimitiveExitCode VMRoutingFrame::TickTS1PassageWait() {
     const auto request = *PassageWait;
-    const bool pending = request.Blocker && request.PendingOn(request.Blocker->Thread.get());
-    if (pending) {
-        if (VM()->Context->Clock->Ticks - request.Started < 100) {
-            if (Thread->TS1ShouldNotifyIdle()) {
-                // The wait tree would return immediately on notification.
-                // Let the clip advance until the pending action can interrupt.
-                if (!TS1RouteModelAllowsIdle(static_cast<const VMAvatar&>(*Caller)))
-                    return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
-                HardFail(VMRouteFailCode::Interrupted, nullptr);
-                return VMPrimitiveExitCode::CONTINUE;
-            }
-            if (PushTS1PassageAction("route waiting animation", Caller)) return VMPrimitiveExitCode::CONTINUE;
+    // The requester waits for a route result or the timer even when a higher
+    // priority interaction has pruned the recipient's request from the queue.
+    if (request.HasLiveParticipants() && VM()->Context->Clock->Ticks - request.Started < 100) {
+        if (Thread->TS1ShouldNotifyIdle()) {
+            // The wait tree would return immediately on notification.
+            // Let the clip advance until the pending action can interrupt.
+            if (!TS1RouteModelAllowsIdle(static_cast<const VMAvatar&>(*Caller)))
+                return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+            HardFail(VMRouteFailCode::Interrupted, nullptr);
+            return VMPrimitiveExitCode::CONTINUE;
         }
+        if (PushTS1PassageAction("route waiting animation", Caller)) return VMPrimitiveExitCode::CONTINUE;
     }
-    ReplanAfterTS1PassageWait(pending);
+    ReplanAfterTS1PassageWait(request.Blocker && request.PendingOn(request.Blocker->Thread.get()));
     return VMPrimitiveExitCode::CONTINUE;
 }
 
