@@ -44,6 +44,7 @@ public:
     // Needs help uses the authored front view and authored zoom3/2/1 fit,
     // independently of the purchase-popup selection and cache.
     static odh_host::CatalogObjectThumbnailResult BuildHelpThumbnail(std::uint32_t guid);
+    static Canvas BuildDialogObjectPicture(std::uint32_t guid);
     std::string PrepareCatalogThumbnail(std::uint32_t guid);
     const odh::BitmapImage* CatalogThumbnail(std::uint32_t guid) const;
     void ClearCatalogInfo();
@@ -52,7 +53,7 @@ public:
     static bool IsControl(const std::string& id);
 private:
     static odh_host::CatalogObjectThumbnailResult BuildCatalogThumbnail(std::uint32_t guid,
-        std::uint8_t zoom,bool authoredFront);
+        std::uint8_t zoom,bool authoredFront,bool dialogPicture=false);
     explicit OriginalPCUI(const std::string& root);
     struct Impl;std::unique_ptr<Impl> P;
 };

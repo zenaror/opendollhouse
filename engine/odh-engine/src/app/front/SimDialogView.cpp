@@ -796,7 +796,7 @@ bool SimDialogView::UpdatePetChoice(LotSession& session, const AppInput& input) 
 }
 
 #ifndef __3DS__
-static const Canvas* NamedDialogImage(std::string_view descriptor, LotScreen& lot, bool& catalog) {
+static const Canvas* NamedDialogImage(std::string_view descriptor, uint32_t& objectGuid) {
     const auto space = descriptor.find(' ');
     if (space == std::string_view::npos) return nullptr;
     std::string command(descriptor.substr(0, space));
@@ -808,8 +808,8 @@ static const Canvas* NamedDialogImage(std::string_view descriptor, LotScreen& lo
     if (parsed.ec != std::errc{} || parsed.ptr != value.data()+value.size()) return nullptr;
     auto& graphics = UIGraphics::Get();
     if (command == "guid") {
-        catalog = true;
-        return lot.IconForGUID(static_cast<uint32_t>(id));
+        objectGuid=static_cast<uint32_t>(id);
+        return nullptr;
     }
     if (id < 0) return nullptr;
     if (command == "job") return graphics.CareerPopupIcon(static_cast<unsigned>(id));
@@ -877,26 +877,33 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
         }
         if(_IndexedIcon.Width && _IndexedIcon.Height)illustration=&_IndexedIcon;
     } else {
-        bool catalog = false;
         const Canvas* named = nullptr;
+        uint32_t objectGuid=0;
 #ifndef __3DS__
         if (dialog.IconMode == 4) {
             if(dialog.IconDescriptor=="rel")named=_RelationshipIcon.Width?&_RelationshipIcon:nullptr;
-            else named=NamedDialogImage(dialog.IconDescriptor,lot,catalog);
+            else named=NamedDialogImage(dialog.IconDescriptor,objectGuid);
         }
 #endif
         auto* entity = dialog.IconMode == 0 && dialog.IconID ? s.VM()->GetObjectById(dialog.IconID) : nullptr;
         auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
-        const Canvas* icon = avatar ? lot.FaceFor(avatar,0) : entity ? lot.IconFor(entity) : catalog ? named : nullptr;
-        bool person = avatar != nullptr;
+        const Canvas* icon = avatar ? lot.FaceFor(avatar,0) : nullptr;
 #ifndef __3DS__
+        if(entity&&!avatar&&!entity->Dead&&entity->Object&&entity->Object->OBJ)
+            objectGuid=(entity->MasterDefinition?entity->MasterDefinition:entity->Object->OBJ)->GUID;
+        if(objectGuid){
+            if(_DesktopObjectPictureGUID!=objectGuid){
+                _DesktopObjectPicture=OriginalPCUI::BuildDialogObjectPicture(objectGuid);
+                _DesktopObjectPictureGUID=objectGuid;
+            }
+            named=_DesktopObjectPicture.Width?&_DesktopObjectPicture:lot.IconForGUID(objectGuid);
+        }
         if (dialog.IconMode == 2 && dialog.IconNeighborGUID) {
             // The NBRS definition can outlive or precede any simulated instance.
             const auto content = FSO::Content::Content::Get();
             if (content && content->WorldObjects) {
                 const auto definition = content->WorldObjects->Get(dialog.IconNeighborGUID,true);
                 icon = OriginalPCUI::Get().DefinitionFace(definition);
-                person = true;
             }
         }
 #endif
@@ -905,8 +912,7 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
                 portrait=*halo;
                 const Rect frame(portrait.Width/2-22,portrait.Height/2-22,45,45);
                 UIGraphics::Get().DrawButton(portrait,"cpanel/People/PeopleTemplate.bmp",ButtonState::Normal,frame);
-                // Opaque catalog thumbnails need clearance at the rounded corners.
-                const float extent=person ? 41.f : 37.f;
+                constexpr float extent=41.f;
                 const float scale=std::min({1.f,extent/icon->Width,extent/icon->Height});
                 const int w=std::max(1,int(icon->Width*scale)),h=std::max(1,int(icon->Height*scale));
                 portrait.BlitScaled(icon->Px.data(),icon->Width,icon->Height,Rect(frame.X+(45-w)/2,frame.Y+(45-h)/2,w,h),true);

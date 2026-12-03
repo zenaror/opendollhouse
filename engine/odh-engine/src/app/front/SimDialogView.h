@@ -44,6 +44,8 @@ private:
     std::vector<uint8_t> _IndexedBytes;
     Canvas _IndexedIcon;
     Canvas _RelationshipIcon;
+    uint32_t _DesktopObjectPictureGUID=0;
+    Canvas _DesktopObjectPicture;
     Canvas _DesktopHelpButton;
     Canvas _SituationHelpButton;
     const FSO::SimAntics::VMEntity* _SituationHelpTarget = nullptr;

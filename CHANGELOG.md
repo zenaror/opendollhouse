@@ -198,6 +198,9 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Illustrated object popups use the installed object's authored picture and
+  center it in the dialog at its original sprite scale.
+
 - Older household saves reconnect residents to their neighborhood records.
   Desktop Relationships excludes the selected Sim, uses full portrait cells,
   and shows the original filters and friendship and romance icons. When a
