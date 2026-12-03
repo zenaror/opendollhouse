@@ -1084,8 +1084,20 @@ bool NhoodModel::PrepareSave(std::vector<uint8_t>& bytes, std::string& error) {
         Prov(), UserDir + "/Neighborhood.iff", {}, bytes, &error, requireInventory);
 }
 
+bool NhoodModel::PrepareVisitSave(std::vector<uint8_t>& bytes, std::string& error) {
+    if (_PendingHomePurchase.House >= 0) {
+        error = "The purchased home must be saved with its neighbourhood";
+        return false;
+    }
+    return PrepareSave(bytes, error);
+}
+
 void NhoodModel::CompleteHomeSave(int house) {
     if (HasPendingHomePurchase(house)) _PendingHomePurchase = {};
+    CompletePreparedSave();
+}
+
+void NhoodModel::CompletePreparedSave() {
     if (auto* provider = Prov()) {
         for (const auto& entry : provider->GameState.SavedVisits)
             if (auto* family = provider->GetFamily(entry.first)) family->ClearClassicVisitHouse();

@@ -136,6 +136,8 @@ public:
     bool HasPendingHomePurchase(int house) const;
     bool CompleteHomeEntry(int house, std::string& error);
     bool PrepareSave(std::vector<uint8_t>& bytes, std::string& error);
+    bool PrepareVisitSave(std::vector<uint8_t>& bytes, std::string& error);
+    void CompletePreparedSave();
     void CompleteHomeSave(int house);
     bool FamilyAway(int16_t family) const;
     bool Evict(int house, bool demolish, std::string& error);

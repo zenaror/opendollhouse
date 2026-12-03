@@ -24,6 +24,7 @@
 #include "files/SafeFile.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/chunks/FAMI.h"
 #include "content/TS1CharacterFiles.h"
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/chunks/ARRY.h"
@@ -891,6 +892,132 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
 
 #endif
 
+static bool SaveVisitingLot(LotSession& session, NhoodModel& model,
+                            FSO::Content::TS1::TS1NeighborhoodProvider& hood,
+                            const FSO::Files::Formats::IFF::Chunks::FAMI& family,
+                            const std::string& source, LotSaveIntent intent,
+                            std::string& error, std::string& log) {
+    const int house = session.HouseNumber;
+    const auto familyId = int16_t(family.ChunkID);
+    if (!hood.HasPrivateNeighbourhood() || model.UserDir != hood.UserPath || familyId < 0) {
+        error = "The visit save no longer matches this neighbourhood";
+        return false;
+    }
+    // The snapshot is immutable. Publish it and the neighbourhood reference
+    // together so an interrupted save can recover the previous generation.
+    std::vector<LotTransaction::Change> changes(2);
+    if (!LotTransaction::Recover(hood.UserPath, error) ||
+        !LotTransaction::Capture(hood.UserPath, house, 1, {}, changes[1], error))
+        return false;
+
+    auto& gs = hood.GameState;
+    FSO::Content::TS1::TS1SavedVisit visit;
+    visit.Home = gs.ReturnHouse;
+    visit.House = gs.VisitingHouse;
+    visit.Transit = gs.LotTransitInfo;
+    visit.Caller = gs.DowntownSimGUID;
+    visit.Day = gs.TravelDay;
+    visit.Month = gs.TravelMonth;
+    visit.Year = gs.TravelYear;
+    visit.Party = family.RuntimeSubset;
+    if (visit.Party.empty() || visit.Party.size() > 8 ||
+        std::find(visit.Party.begin(), visit.Party.end(), visit.Caller) == visit.Party.end()) {
+        error = "Cannot save a visit with an invalid travelling party";
+        return false;
+    }
+    std::set<uint32_t> distinct;
+    for (const auto guid : visit.Party) {
+        const auto live = std::count_if(session.VM()->Entities.begin(), session.VM()->Entities.end(),
+            [guid](const auto* entity) {
+                const auto* avatar = dynamic_cast<const FSO::SimAntics::VMAvatar*>(entity);
+                return avatar && !avatar->Dead && avatar->Object->OBJ->GUID == guid;
+            });
+        if (!distinct.insert(guid).second || live != 1 ||
+            std::find(family.FamilyGUIDs.begin(), family.FamilyGUIDs.end(), guid) == family.FamilyGUIDs.end()) {
+            error = "Cannot save a visit until every travelling family member is present exactly once";
+            return false;
+        }
+    }
+    auto& visits = gs.SavedVisits;
+    const auto old = visits.find(familyId);
+    visit.Generation = old == visits.end() ? 1 : old->second.Generation + 1;
+    std::string dest;
+    for (; visit.Generation; ++visit.Generation) {
+        dest = visit.SnapshotPath(hood.UserPath, familyId);
+        if (!FSO::Files::SafeFile::Exists(dest) && !FSO::Files::SafeFile::HasLeftover(dest)) break;
+    }
+    if (!visit.Generation) {
+        error = "Visit snapshot generation exhausted";
+        return false;
+    }
+    if (!LotTransaction::CaptureNewVisit(hood.UserPath, familyId, visit.Generation, changes[0], error))
+        return false;
+    UserDataSetup::MakeDirs(dest.substr(0, dest.find_last_of('/')));
+
+    FSO::Files::LoadProgress::Step("save: house " + std::to_string(house));
+    VMTS1LotSaver saver(session.VM());
+    // The map reads the public lot. A private visit inherits its picture.
+    PrepareLotSaver(session, source, intent == LotSaveIntent::Departure, saver, false);
+    struct VacationRandomSave {
+        FSO::SimAntics::VMContext* Context;
+        uint64_t SharedBefore = 0;
+        uint64_t SimulationBefore = 0;
+
+        explicit VacationRandomSave(FSO::SimAntics::VMContext* context) : Context(context) {
+            if (!Context) return;
+            SharedBefore = Context->RandomSeed;
+            SimulationBefore = Context->TS1SimulationRandomSeed;
+            Context->ReseedTS1RandomFromClock();
+        }
+
+        ~VacationRandomSave() {
+            if (!Context) return;
+            Context->RandomSeed = SharedBefore;
+            Context->TS1SimulationRandomSeed = SimulationBefore;
+        }
+    } vacationRandom(session.VM()->TS1 && intent == LotSaveIntent::Player &&
+        FSO::SimAntics::Engine::Utils::VMTS1Travel::IsVacationLot(house) ? session.Context() : nullptr);
+
+    const bool built = saver.BuildHouse(source, changes[0].After);
+    if (!built || !saver.UpdateNeighbourhood()) { error = saver.Error; return false; }
+    for (const auto& entry : saver.Log) log += "[save] " + entry + "\n";
+    std::vector<uint8_t> heights;
+    {
+        SavedLotChunks chunks;
+        if (!FSO::Content::TS1::RawIff::Parse(changes[0].After, chunks) || !ReadSavedTerrain(chunks, heights)) {
+            error = "Cannot read the prepared visit terrain";
+            return false;
+        }
+    }
+    struct VisitPublication {
+        decltype(gs.SavedVisits)& Visits;
+        decltype(gs.SavedVisits)::node_type Previous;
+        int16_t Id;
+        bool Committed = false;
+        ~VisitPublication() {
+            if (Committed) return;
+            Visits.erase(Id);
+            if (Previous) Visits.insert(std::move(Previous));
+        }
+    } publication{visits, visits.extract(familyId), familyId};
+    visits.emplace(familyId, std::move(visit));
+    FSO::Files::LoadProgress::Step("save: neighbourhood");
+    if (!model.PrepareVisitSave(changes[1].After, error) ||
+        !CommitLotFiles(hood.UserPath, 0, changes, error))
+        return false;
+
+    publication.Committed = true;
+    vacationRandom.Context = nullptr;
+    try { RebaseSavedLot(session, std::move(dest), heights); }
+    catch (const std::exception&) { /* The committed visit can still be reopened. */ }
+    try {
+        model.CompletePreparedSave();
+        FSO::Files::LoadProgress::Progress("save: neighbourhood", 7, 7);
+    }
+    catch (const std::exception&) { /* Presentation can refresh after reload. */ }
+    return true;
+}
+
 bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveIntent intent,
              NhoodModel* model, bool exportHtml) {
     if (session.VM() && !session.VM()->CanCaptureTS1RemovalState()) {
@@ -907,131 +1034,53 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveI
     const bool ownHome = session.CanEnterLive() && family && family->HouseNumber == session.HouseNumber;
     if (model && (ownHome || model->HasPendingHomePurchase(session.HouseNumber)))
         return SaveFamilyHome(session, *model, *hood, source, std::move(dest), intent, error, log, exportHtml);
-    FSO::Files::LoadProgress::Step("save: house " + std::to_string(session.HouseNumber)); // TS1(sims) hardware pass
-    const bool visiting=family && gs.VisitingHouse==session.HouseNumber && family->HouseNumber!=session.HouseNumber;
-    FSO::Content::TS1::TS1SavedVisit visit;
-    if(visiting) {
-        visit.Home=gs.ReturnHouse;visit.House=gs.VisitingHouse;visit.Transit=gs.LotTransitInfo;
-        visit.Caller=gs.DowntownSimGUID;visit.Day=gs.TravelDay;visit.Month=gs.TravelMonth;visit.Year=gs.TravelYear;
-        visit.Party=family->RuntimeSubset;
-        if(visit.Party.empty() || visit.Party.size()>8 || std::find(visit.Party.begin(),visit.Party.end(),visit.Caller)==visit.Party.end()) {
-            error="Cannot save a visit with an invalid travelling party";return false;
+    const bool visiting = family && gs.VisitingHouse == session.HouseNumber &&
+        family->HouseNumber != session.HouseNumber;
+    if (visiting) {
+        if (!model) {
+            error = "Saving a visit requires its neighbourhood";
+            return false;
         }
-        std::set<uint32_t> distinct;
-        for(auto guid:visit.Party) {
-            int live=0;
-            for(auto e:session.VM()->Entities) {
-                auto a=dynamic_cast<FSO::SimAntics::VMAvatar*>(e);
-                if(a && !a->Dead && a->Object->OBJ->GUID==guid) ++live;
-            }
-            if(!distinct.insert(guid).second || live!=1 ||
-               std::find(family->FamilyGUIDs.begin(),family->FamilyGUIDs.end(),guid)==family->FamilyGUIDs.end()) {
-                error="Cannot save a visit until every travelling family member is present exactly once";return false;
-            }
-        }
-        auto old=gs.SavedVisits.find((int16_t)family->ChunkID);
-        visit.Generation=old==gs.SavedVisits.end()?1:old->second.Generation+1;
-        for (; visit.Generation; ++visit.Generation) {
-            const auto candidate = visit.SnapshotPath(hood->UserPath, int16_t(family->ChunkID));
-            if (!FSO::Files::SafeFile::Exists(candidate) && !FSO::Files::SafeFile::HasLeftover(candidate)) break;
-        }
-        if(!visit.Generation) {error="Visit snapshot generation exhausted";return false;}
-        dest=visit.SnapshotPath(hood->UserPath,(int16_t)family->ChunkID);
-        UserDataSetup::MakeDirs(dest.substr(0,dest.find_last_of('/')));
+        return SaveVisitingLot(session, *model, *hood, *family, source, intent, error, log);
     }
+
+    FSO::Files::LoadProgress::Step("save: house " + std::to_string(session.HouseNumber));
     VMTS1LotSaver saver(session.VM());
-    saver.ReappraiseProperty = !visiting &&
-        (session.IsLotEditor() || hood->GetZoning(int16_t(session.HouseNumber)) == 0);
-    // The map reads the public lot, while a private visit inherits that
-    // picture from its source file and only updates the playable state.
-    PrepareLotSaver(session, source, intent == LotSaveIntent::Departure, saver, !visiting);
-    struct VacationRandomSave {
-        FSO::SimAntics::VMContext* Context;
-        uint64_t SharedBefore = 0;
-        uint64_t SimulationBefore = 0;
-
-        explicit VacationRandomSave(FSO::SimAntics::VMContext* context) : Context(context) {
-            if (!Context) return;
-            SharedBefore = Context->RandomSeed;
-            SimulationBefore = Context->TS1SimulationRandomSeed;
-
-            // A manual DVD Vacation save refreshes the two generators from
-            // the monotonic millisecond clock and publishes the refreshed pair.
-            Context->ReseedTS1RandomFromClock();
-        }
-
-        ~VacationRandomSave() {
-            if (!Context) return;
-            Context->RandomSeed = SharedBefore;
-            Context->TS1SimulationRandomSeed = SimulationBefore;
-        }
-    } vacationRandom(model && visiting && session.VM()->TS1 && intent == LotSaveIntent::Player &&
-        FSO::SimAntics::Engine::Utils::VMTS1Travel::IsVacationLot(session.HouseNumber)
-            ? session.Context() : nullptr);
-
+    saver.ReappraiseProperty = session.IsLotEditor() || hood->GetZoning(int16_t(session.HouseNumber)) == 0;
+    PrepareLotSaver(session, source, intent == LotSaveIntent::Departure, saver);
     bool ok = saver.SaveHouse(source, dest);
-    std::vector<uint8_t> heights;
     if (ok) {
-        // Verify the actual destination, never BuildHouse's buffer. A visit
-        // image is private until the neighbourhood points at its generation.
         std::vector<uint8_t> bytes;
         SavedLotChunks chunks;
+        std::vector<uint8_t> heights;
         bool decoded = false;
         try {
             decoded = FSO::Content::TS1::RawIff::ReadFile(dest, bytes) &&
                 FSO::Content::TS1::RawIff::Parse(bytes, chunks) && ReadSavedTerrain(chunks, heights);
         } catch (const std::exception&) { decoded = false; }
         if (!decoded) heights.clear();
-        if (!visiting) RebaseSavedLot(session, dest, heights);
+        RebaseSavedLot(session, dest, heights);
         if (!decoded) {
             error = "House was saved, but its terrain source could not be read back";
             return false;
         }
     }
     if (ok) ok = saver.UpdateNeighbourhood();
-    // Only a successful save of this family's actual home can refresh its
-    // FAMI ValueInArch cache. A travel snapshot/destination never values home.
-    // Read the just-written bytes, not a potentially cached provider IFF.
-    if(ok && family && !visiting && family->HouseNumber==session.HouseNumber){
+    // Only the actual home refreshes this family's property value.
+    if (ok && family && family->HouseNumber == session.HouseNumber) {
         std::vector<uint8_t> bytes;
         SavedLotChunks chunks;
-        if(!FSO::Content::TS1::RawIff::ReadFile(dest,bytes)||!FSO::Content::TS1::RawIff::Parse(bytes,chunks)){
-            error="Cannot read the saved home property value";return false;
+        if (!FSO::Content::TS1::RawIff::ReadFile(dest, bytes) || !FSO::Content::TS1::RawIff::Parse(bytes, chunks)) {
+            error = "Cannot read the saved home property value";
+            return false;
         }
         int32_t value;
         if (!ReadSavedHomeValue(chunks, value, error)) return false;
-        family->NetWorth=value; // Legacy C++ member name; raw FAMI offset24 excludes cash.
-        log+="[save] home property cache "+std::to_string(session.HouseNumber)+" = "+std::to_string(value)+"\n";
+        family->NetWorth = value; // Raw FAMI offset 24 excludes cash.
+        log += "[save] home property cache " + std::to_string(session.HouseNumber) + " = " + std::to_string(value) + "\n";
     }
-    for (auto& l : saver.Log) log += "[save] " + l + "\n";
+    for (const auto& entry : saver.Log) log += "[save] " + entry + "\n";
     if (!ok) { error = saver.Error; return false; }
-    if (visiting) {
-        auto& visits = gs.SavedVisits;
-        const auto id = int16_t(family->ChunkID);
-        // Stage the new reference for the writer. Until the neighbourhood
-        // commit, keep the prior generation and terrain baseline recoverable.
-        struct VisitPublication {
-            decltype(gs.SavedVisits)& Visits;
-            decltype(gs.SavedVisits)::node_type Previous;
-            int16_t Id;
-            bool Committed = false;
-            ~VisitPublication() {
-                if (Committed) return;
-                Visits.erase(Id);
-                if (Previous) Visits.insert(std::move(Previous));
-            }
-        } publication{visits, visits.extract(id), id};
-        visits.emplace(id, std::move(visit));
-        if (model) {
-            FSO::Files::LoadProgress::Step("save: neighbourhood");
-            if (!model->Save(&error)) return false;
-        }
-        publication.Committed = true;
-        vacationRandom.Context = nullptr;
-        try { RebaseSavedLot(session, std::move(dest), heights); }
-        catch (const std::exception&) { /* The committed visit can be reopened even if refreshing the terrain fails. */ }
-        return true;
-    }
     if (family && family->HouseNumber == session.HouseNumber) gs.SavedVisits.erase(int16_t(family->ChunkID));
     if (!model) return true;
     FSO::Files::LoadProgress::Step("save: neighbourhood");

@@ -200,6 +200,9 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Saving during a trip now commits the visit and its neighbourhood record
+  together. An interrupted save can recover the previous visit without leaving
+  an extra copy behind on each retry.
 - Amélio can approach a Sim on the ground floor to deliver the Magic Starter
   Kit, following the original delivery script.
 - In desktop public lot editors, previewing an object from Buy or Build or

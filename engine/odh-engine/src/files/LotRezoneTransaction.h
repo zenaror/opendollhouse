@@ -181,6 +181,22 @@ public:
         change.VisitGeneration=generation;
         return CaptureExistingSnapshot(root,change,error);
     }
+    static bool CaptureNewVisit(const std::string& root, int family, uint32_t generation,
+            Change& change, std::string& error) {
+        Change candidate{};
+        candidate.Slot=13;
+        candidate.VisitFamily=family;
+        candidate.VisitGeneration=generation;
+        const auto relative=Destination(candidate,0);
+        if (!SafeDeletionTarget(root,relative,error)) return false;
+        const auto path=root+"/"+relative;
+        if (SafeFile::Exists(path) || SafeFile::HasLeftover(path)) {
+            error="Visit snapshot generation is already in use";
+            return false;
+        }
+        change=std::move(candidate);
+        return true;
+    }
     static bool Recover(const std::string& root,std::string& error,bool* wasCommitted=nullptr){
         if(wasCommitted)*wasCommitted=false;
         if(!Safe(root,".odh-rezone-journal",error)||!Safe(root,".odh-rezone-commit",error))return false;
@@ -257,6 +273,8 @@ public:
             if (!marked && !old) rollback.push_back(&c);
         }
         if(wasCommitted)*wasCommitted=marked;
+        // Restore a visit's reference before removing its uncommitted snapshot.
+        if (journal[4]==VisitSaveVersion) std::reverse(rollback.begin(),rollback.end());
         for (const auto* c : rollback) {
             auto dest=root+"/"+Destination(*c,house);
             if(IsRetiredArchive(*c)){if(!Rename(dest+".bak",dest,error))return false;}
@@ -324,6 +342,7 @@ private:
     static constexpr unsigned HomeExportRetirement=26;
     static constexpr unsigned ImportExportRetirement=27;
     static constexpr unsigned MaxHomeExports=64;
+    static constexpr unsigned VisitSaveVersion=12;
     static bool IsDeletionJournal(unsigned version) { return version==4||version==5||version==9; }
     static bool IsRetiredArchive(const Change& change) {
         return change.Slot==HomeExportRetirement || change.Slot==ImportExportRetirement;
@@ -589,14 +608,19 @@ private:
         const bool characters=std::any_of(changes.begin(),changes.end(),[](const auto& c){return c.Slot>4;});
         const bool deletion=std::any_of(changes.begin(),changes.end(),[](const auto& c){return c.RemoveCharacter;});
         const bool replacements=std::any_of(changes.begin(),changes.end(),IsSnapshotReplacement);
+        const bool visitSave=house==0 && changes.size()==2 && changes[0].Slot==13 &&
+            !changes[0].Existed && changes[1].Slot==1 && changes[1].Existed;
         const bool exports=std::any_of(changes.begin(),changes.end(),[house](const auto& c){
             return c.Slot!=FamilyExportRemoval && IsExport(c,house);
         });
-        if(((replacements||removeExport)&&!deletion)||changes.size()>255)
+        if(((replacements||removeExport)&&!deletion&&!visitSave)||changes.size()>255)
             throw std::runtime_error("Invalid family deletion scope");
         if (homeExports && changes.size()>MaxHomeExports+2)
             throw std::runtime_error("Too many home save exports");
-        std::vector<uint8_t> b={'O','D','H','Z',uint8_t(retireImportExport?11:retireHomeExport?10:removeExport?9:homeExports?8:importing?7:exports?6:replacements?5:deletion?4:house==0?3:characters?2:1)};
+        const auto version = visitSave ? VisitSaveVersion : retireImportExport ? 11 :
+            retireHomeExport ? 10 : removeExport ? 9 : homeExports ? 8 : importing ? 7 :
+            exports ? 6 : replacements ? 5 : deletion ? 4 : house==0 ? 3 : characters ? 2 : 1;
+        std::vector<uint8_t> b={'O','D','H','Z',uint8_t(version)};
         Put(b,house,2);
         Put(b,changes.size(),1);
         for (const auto& c:changes) {
@@ -629,7 +653,8 @@ private:
     }
     static void Decode(const std::vector<uint8_t>& b,int& house,std::vector<Change>& changes){
         if(b.size()<16||b.size()>JournalBytes||std::memcmp(b.data(),"ODHZ",4)||
-            (b[4]<1||b[4]>11))throw std::runtime_error("Invalid converter journal header");
+            (b[4]<1||b[4]>VisitSaveVersion))throw std::runtime_error("Invalid converter journal header");
+        const bool visitSave=b[4]==VisitSaveVersion;
         const bool removeExport=b[4]==9;
         const bool retireHomeExport=b[4]==10;
         const bool homeExports=b[4]==8||retireHomeExport;
@@ -642,7 +667,8 @@ private:
         const bool family=b[4]==3||deletion;
         size_t p=5;auto get=[&](unsigned n){if(p+n>b.size())throw std::runtime_error("Truncated converter journal");uint64_t v=0;for(unsigned i=0;i<n;++i)v|=uint64_t(b[p++])<<(8*i);return v;};
         house=int(get(2));auto count=get(1);
-        if(retireImportExport ? (house<90||house>92||count<6||count>13) :
+        if(visitSave ? (house!=0||count!=2) :
+            retireImportExport ? (house<90||house>92||count<6||count>13) :
             homeExports ? (house<1||house>99||count<(retireHomeExport?4:3)||count>MaxHomeExports+2) :
             importing ? (house<0||house>99||count<unsigned(house?3:2)||count>unsigned(house?12:10)) : family ? (house!=0||count<2||(!replacements&&count>9)) :
             (house<1||house>32767||(tutorial?(house!=7||(exports?(count<5||count>6):count!=4)):(count<2||count>4))))
@@ -652,7 +678,9 @@ private:
         std::set<std::string> lotDestinations;
         std::set<std::string> exportDestinations;
         for(unsigned i=0;i<count;++i){Change c;c.Slot=unsigned(get(1));auto exists=get(1);c.Existed=exists==1;
-            const bool replacement=replacements&&(c.Slot==2||c.Slot==13);
+            if(visitSave && (c.Slot!=(i==0?13u:1u) || c.Existed!=(i==1)))
+                throw std::runtime_error("Invalid visit save publication order");
+            const bool replacement=(replacements&&(c.Slot==2||c.Slot==13))||(visitSave&&i==0);
             const bool exportRemoval=removeExport&&c.Slot==FamilyExportRemoval;
             const bool exporting=(exports||importing||homeExports||exportRemoval)&&IsExport(c,house);
             const bool retire=retireHomeExport&&i+1==count;
@@ -671,10 +699,10 @@ private:
                 if(c.Slot==2)c.HouseNumber=int(number);
                 else {c.VisitFamily=int(number);c.VisitGeneration=uint32_t(get(4));}
                 const auto destination=Destination(c,house);
-                if(!c.Existed||!characterNumbers.empty()||destination.empty()||
+                if((!c.Existed&&!visitSave)||!characterNumbers.empty()||destination.empty()||
                     !lotDestinations.insert(destination).second)
                     throw std::runtime_error("Invalid family lot replacement entry");
-            } else if(importing||tutorial||family||homeExports)c.CharacterNumber=unsigned(get(4));
+            } else if(importing||tutorial||family||homeExports||visitSave)c.CharacterNumber=unsigned(get(4));
             c.RemoveCharacter=deletion&&!replacement&&!exporting&&c.Slot>=5;
             if(c.RemoveCharacter&&(c.CharacterNumber&0x80000000u)) {
                 c.LowercaseCharacter=true;
@@ -733,7 +761,7 @@ private:
         const bool editedLot = seen == 22 && !LotDescriptionRelative(house).empty();
         const bool validTutorial=exports?(seen&~384U)==102&&!exportDestinations.empty():seen==102;
         const bool validImport=importing&&!characterNumbers.empty()&&(seen&2)&&(!house||(seen&4));
-        const bool validScope=homeExports||(importing?validImport:family|| (tutorial?validTutorial:((home||zoning||editedLot)&&
+        const bool validScope=visitSave||homeExports||(importing?validImport:family|| (tutorial?validTutorial:((home||zoning||editedLot)&&
             (!zoning||(house<=80&&!(house>=21&&house<=49))))));
         if (!validScope || (retireImportExport && !(seen&(1U<<ImportExportRetirement))) ||
             (b[4]==5&&(lotDestinations.empty()||characterNumbers.empty())) ||

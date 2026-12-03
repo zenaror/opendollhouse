@@ -23,7 +23,8 @@ void RenderPictures(LotSession& session, const std::string& source, VMTS1LotSave
 
 enum class LotSaveIntent { Internal, Player, Departure };
 
-/// Writes the private lot. With a model, also persists the neighbourhood, in the same transaction for an occupied home.
+/// Writes the private lot. Occupied homes with a model and visits save their
+/// neighbourhood in the same transaction. A visit requires a model.
 /// Returns false with `error` set; `log` gets the saver's notes.
 bool SaveLot(LotSession& session, std::string& error, std::string& log,
              LotSaveIntent intent = LotSaveIntent::Internal, NhoodModel* model = nullptr,

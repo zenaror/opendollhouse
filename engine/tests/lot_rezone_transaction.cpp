@@ -20,6 +20,16 @@ using Bytes=std::vector<uint8_t>;
 Bytes iff(unsigned x){FSO::Files::Formats::IFF::IffRawFile f;f.Set("TEST",1,{uint8_t(x)});return f.Write();}
 Bytes read(const fs::path& p){Bytes b;bool exists=false;std::string e;assert(Tx::Read(p.string(),b,exists,e));assert(exists);return b;}
 void put(const fs::path& p,const Bytes& b){std::string e;assert(SafeFile::Write(p.string(),b,&e));}
+static void stageCommitMarker(const fs::path& root) {
+ uint64_t hash=1469598103934665603ULL;
+ for(auto byte:read(root/".odh-rezone-journal")) {
+  hash^=byte;
+  hash*=1099511628211ULL;
+ }
+ Bytes marker={'O','D','H','C',1};
+ for(unsigned i=0;i<8;++i)marker.push_back(uint8_t(hash>>(i*8)));
+ put(root/".odh-rezone-commit.new",marker);
+}
 int main(){
  // Never accept a profile path. Atomically create a fresh, exclusively owned
  // temporary sandbox, and clean only that sandbox on every exit path.
@@ -40,6 +50,75 @@ int main(){
  for(unsigned fail=1;fail<=4;++fail){reset();auto v=changes();assert(!Tx::Commit(root.string(),56,v,error,[&](unsigned step){return step==fail;}));old();++cases;}
  for(unsigned crash=1;crash<=4;++crash){reset();auto v=changes();try{Tx::Commit(root.string(),56,v,error,[&](unsigned step)->bool{if(step==crash)throw std::runtime_error("crash");return false;});assert(false);}catch(const std::runtime_error&){}assert(fs::exists(root/".odh-rezone-journal"));assert(Tx::Recover(root.string(),error));old();++cases;}
  reset();auto v=changes();assert(Tx::Commit(root.string(),56,v,error));for(auto& c:v)assert(read(root/Tx::Relative(c.Slot,56))==c.After);assert(!fs::exists(root/".odh-rezone-journal"));++cases;
+ // A trip publishes a new immutable file before its neighbourhood reference.
+ // The old generation and other families' saves stay available on rollback.
+ const auto visitDir = root/"Visits/Family1";
+ fs::create_directories(visitDir);
+ const auto priorVisit = visitDir/"Visit1.iff";
+ const auto newVisit = visitDir/"Visit2.iff";
+ const auto independentVisit = root/"Visits/Family2/Visit8.iff";
+ fs::create_directories(independentVisit.parent_path());
+ put(priorVisit, iff(60));
+ put(independentVisit, iff(61));
+ const auto visitChanges = [&] {
+  std::vector<Tx::Change> entries(2);
+  assert(Tx::CaptureNewVisit(root.string(), 1, 2, entries[0], error));
+  entries[0].After = iff(62);
+  assert(Tx::Capture(root.string(), 46, 1, iff(42), entries[1], error));
+  return entries;
+ };
+ for (bool interrupted : {false, true}) for (unsigned fail = 1; fail <= 3; ++fail) {
+  reset();
+  const auto entries = visitChanges();
+  try {
+   assert(!Tx::Commit(root.string(), 0, entries, error, [&](unsigned step) {
+    if (interrupted && step == fail) throw std::runtime_error("interrupted visit save");
+    return step == fail;
+   }));
+   assert(!interrupted);
+  } catch (const std::runtime_error&) {
+   assert(interrupted && fs::exists(root/".odh-rezone-journal"));
+   if (fail == 1) put(newVisit.string()+".new", Bytes{'I', 'F', 'F'});
+   assert(Tx::Recover(root.string(), error));
+  }
+  old();
+  assert(read(priorVisit) == iff(60) && read(independentVisit) == iff(61));
+  assert(!fs::exists(newVisit) && !SafeFile::HasLeftover(newVisit.string()));
+  ++cases;
+ }
+ reset();
+ const auto visitSave = visitChanges();
+ fs::create_directory(root/"Neighborhood.iff.new");
+ assert(!Tx::Commit(root.string(), 0, visitSave, error));
+ old();
+ assert(!fs::exists(newVisit));
+ fs::remove(root/"Neighborhood.iff.new");
+ assert(Tx::Commit(root.string(), 0, visitSave, error));
+ assert(read(root/"Neighborhood.iff") == iff(42));
+ assert(read(priorVisit) == iff(60) && read(newVisit) == iff(62));
+ Tx::Change duplicateGeneration;
+ assert(!Tx::CaptureNewVisit(root.string(), 1, 2, duplicateGeneration, error));
+ assert(!fs::exists(root/".odh-rezone-journal"));
+ ++cases;
+ // After a complete marker is staged, a restart must keep both new files.
+ reset();
+ fs::remove(newVisit);
+ const auto pendingVisit = visitChanges();
+ try {
+  Tx::Commit(root.string(), 0, pendingVisit, error, [](unsigned step) {
+   if (step == 3) throw std::runtime_error("interrupted visit commit marker");
+   return false;
+  });
+  assert(false);
+ } catch (const std::runtime_error&) {
+  stageCommitMarker(root);
+ }
+ bool visitCommitted=false;
+ assert(Tx::Recover(root.string(),error,&visitCommitted) && visitCommitted);
+ assert(read(root/"Neighborhood.iff") == iff(42) && read(newVisit) == iff(62));
+ assert(read(priorVisit) == iff(60) && read(independentVisit) == iff(61));
+ assert(!fs::exists(root/".odh-rezone-journal"));
+ ++cases;
  // Changing zoning and the active description is one operation, whether
  // the property still has a family to evict or is already vacant.
  auto zoningWithDescription = [&](bool occupied) {
@@ -150,7 +229,7 @@ int main(){
  // Commit marker under .new: files were published, marker flush completed,
  // rename was interrupted. Recovery must retain the new transaction.
  reset();v=changes();try{Tx::Commit(root.string(),56,v,error,[](unsigned n)->bool{if(n==4)throw std::runtime_error("crash");return false;});}catch(...){}
- {auto b=read(root/".odh-rezone-journal");uint64_t hash=1469598103934665603ULL;for(auto x:b){hash^=x;hash*=1099511628211ULL;}Bytes marker={'O','D','H','C',1};for(unsigned n=0;n<8;++n)marker.push_back(uint8_t(hash>>(n*8)));put(root/".odh-rezone-commit.new",marker);}
+ stageCommitMarker(root);
  bool committed=false;assert(Tx::Recover(root.string(),error,&committed)&&committed);for(auto& c:v)assert(read(root/Tx::Relative(c.Slot,56))==c.After);++cases;
  // Manual edit after an interrupted transaction blocks rollback, retaining it.
  reset();v=changes();try{Tx::Commit(root.string(),56,v,error,[](unsigned n)->bool{if(n==2)throw std::runtime_error("crash");return false;});}catch(...){}
