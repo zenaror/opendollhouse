@@ -1342,11 +1342,6 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
             CutReproject = true;
         const auto queue=OriginalPCUI::Get().QueueTiles(s.SelectedSim(),Top->Width,Top->Height);
         const bool cameraCanvas=P.Active && !odh_host::queue_tile_at(queue,CursorX,CursorY);
-        // The DVD registers a new Buy preview when it first reaches the scene.
-        // Its save prompt remains armed after cancelling even an invalid preview.
-        if (CurrentMode == Mode::Buy && s.IsPublicEditor() && !frontInputCaptured &&
-            !modal && cameraCanvas && Holder->Holding && !Holder->Holding->IsBought())
-            s.MarkPublicBuyPreviewShown();
         auto fe=front::GameOptions::Get().FE;
         const bool edgeScrolling=fe && fe->Settings().EdgeScrolling;
         // With edge scrolling enabled, the original viewer keeps its last
@@ -1392,6 +1387,11 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         if (!in.PointerCancelled && !cameraModal && (panX || panY)) s.ScrollScreen(panX * dtMs * .26f, -panY * dtMs * .26f);
         PanelOf(this)->PointerUpdate();
 #ifndef __3DS__
+        // The DVD registers a placement cursor for both catalog previews
+        // and objects picked up from the lot. Cancelling keeps the save prompt armed.
+        if ((CurrentMode == Mode::Buy || CurrentMode == Mode::Build) &&
+            s.IsPublicEditor() && !frontInputCaptured && !modal && cameraCanvas && Holder->Holding)
+            s.MarkPublicObjectPreviewShown();
         // The camera owns its captured drag; each mode supplies its real tool
         // cursor after input has updated selection/rotation for this frame.
         if(!modal && cameraCanvas && !motion.right_drag &&

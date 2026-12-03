@@ -200,9 +200,10 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
-- On desktop, previewing a purchase on a public lot brings back the save
-  prompt even if the preview is cancelled. Closing the window offers
-  Yes, No and Cancel, and the in-game editor buttons offer the lot details.
+- In desktop public lot editors, previewing an object from Buy or Build or
+  picking up an existing object brings back the save prompt, even after
+  cancelling. Closing the window offers Yes, No and Cancel. The in-game
+  editor buttons show lot details.
 
 - Illustrated object popups use the installed object's authored picture and
   center it in the dialog at its original sprite scale.

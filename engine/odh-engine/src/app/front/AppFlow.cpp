@@ -953,7 +953,7 @@ bool App::LotFlow(const AppInput& in) {
     const bool editorLot = _Session && _Session->IsLotEditor();
     const int visitLeaveText = _Session ? _Session->VisitLeaveTextTable() : 0;
     const bool uneditedEditorLot = editorLot &&
-        !_Session->LotHasEdits() && !_Session->PublicBuyPreviewShown() && !_PendingLotDetails;
+        !_Session->LotHasEdits() && !_Session->PublicObjectPreviewShown() && !_PendingLotDetails;
 #ifndef __3DS__
     auto editorSaveDialog = [&](const std::string& message, const std::vector<std::string>& buttons) {
         _LotQuitDialog = act == front::GameOptions::Action::Quit;
