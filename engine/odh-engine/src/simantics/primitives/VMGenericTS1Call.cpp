@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
-#include <optional>
 #include <string>
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
@@ -63,34 +62,30 @@ const int16_t MAX_FAME_LEVEL = 10; // fame.iff STR#1: Nobody .. Superstar (0 - 5
 
 int16_t VMGenericTS1Call::FameLevelFor(VMAvatar* avatar, int16_t level, bool promote)
 {
+    if (level < 0 || level > MAX_FAME_LEVEL) return level;
     const auto& t = FSO::Content::Content::Get()->GetFameTuning();
-    auto score = avatar->GetPersonData((VMPersonDataVariable)PD_FAME_SCORE);
-    if (promote) {
-        std::optional<int32_t> friendHalfStars;
-        while (level < MAX_FAME_LEVEL && level < (int16_t)t.ScoreNeeded.size()) {
-            // the requirement row `level` gets the Sim from `level` to `level + 1`
-            if (score < t.ScoreNeeded[level]) break;
-            if (level < (int16_t)t.FriendPowerNeeded.size()) {
-                if (!friendHalfStars) {
-                    auto* provider = VMTS1Neighbourhood::Provider();
-                    friendHalfStars = provider
-                        ? provider->GetFriendFameInHalfStars(VMTS1Neighbourhood::NeighborIDOf(avatar)) : 0;
-                }
-                if (*friendHalfStars < 2LL * t.FriendPowerNeeded[level]) break;
-            }
-            bool skills = true;
-            if (level < (int16_t)t.SkillsNeeded.size()) {
-                auto& row = t.SkillsNeeded[level];
-                for (size_t i = 0; i < row.size() && i < 6; i++)
-                    if (avatar->GetPersonData((VMPersonDataVariable)FameSkillPD[i]) / 100 < row[i]) { skills = false; break; }
-            }
-            if (!skills) break;
-            level++;
-        }
-    } else {
-        while (level > 0 && level - 1 < (int16_t)t.ScoreNeeded.size() && score < t.ScoreNeeded[level - 1]) level--;
+    const auto score = avatar->GetPersonData((VMPersonDataVariable)PD_FAME_SCORE);
+    // The callers handle the result of each single step (DVD 0x404cef and 0x404df6).
+    if (!promote) {
+        return level > 0 && size_t(level - 1) < t.ScoreNeeded.size() && score < t.ScoreNeeded[level - 1]
+            ? level - 1 : level;
     }
-    return level;
+    if (level == MAX_FAME_LEVEL || size_t(level) >= t.ScoreNeeded.size() || score < t.ScoreNeeded[level])
+        return level;
+    if (size_t(level) < t.FriendPowerNeeded.size()) {
+        auto* provider = VMTS1Neighbourhood::Provider();
+        const auto friendHalfStars = provider
+            ? provider->GetFriendFameInHalfStars(VMTS1Neighbourhood::NeighborIDOf(avatar)) : 0;
+        if (friendHalfStars < 2LL * t.FriendPowerNeeded[level]) return level;
+    }
+    if (size_t(level) < t.SkillsNeeded.size()) {
+        const auto& row = t.SkillsNeeded[level];
+        for (size_t i = 0; i < row.size() && i < 6; ++i) {
+            const auto points = avatar->GetPersonData((VMPersonDataVariable)FameSkillPD[i]) / 100;
+            if (std::clamp(points, 0, 10) < row[i]) return level;
+        }
+    }
+    return level + 1;
 }
 
 VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS1CallMode call)
@@ -319,10 +314,12 @@ VMPrimitiveExitCode VMGenericTS1Call::Execute(VMStackFrame* context, VMGenericTS
             if (ava == nullptr) ava = dynamic_cast<VMAvatar*>(context->Caller);
             if (ava == nullptr) return VMPrimitiveExitCode::GOTO_FALSE;
             auto old = ava->GetPersonData((VMPersonDataVariable)PD_FAME_LEVEL);
-            auto level = FameLevelFor(ava, old, call == VMGenericTS1CallMode::PromoteFameIfNeeded);
+            const bool promote = call == VMGenericTS1CallMode::PromoteFameIfNeeded;
+            auto level = FameLevelFor(ava, old, promote);
             if (level == old) return VMPrimitiveExitCode::GOTO_FALSE;
             ava->SetPersonData((VMPersonDataVariable)PD_FAME_LEVEL, level);
-            if (level > ava->GetPersonData((VMPersonDataVariable)PD_FAME_HIGHWATER)) ava->SetPersonData((VMPersonDataVariable)PD_FAME_HIGHWATER, level);
+            if (promote && level > ava->GetPersonData((VMPersonDataVariable)PD_FAME_HIGHWATER))
+                ava->SetPersonData((VMPersonDataVariable)PD_FAME_HIGHWATER, level);
             VMTS1Travel::Signal(vm, VMTS1Travel::EventFameChanged, ava->ObjectID);
             return VMPrimitiveExitCode::GOTO_TRUE;
         }

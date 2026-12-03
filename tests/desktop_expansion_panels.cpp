@@ -2,9 +2,20 @@
 #include "app/ui/DesktopExpansionPanels.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
+#include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/NBRS.h"
+#include "files/formats/iff/chunks/OBJD.h"
+#include "simantics/VM.h"
+#include "simantics/VMContext.h"
+#include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMThread.h"
+#include "simantics/entities/VMAvatar.h"
+#include "simantics/primitives/VMGenericTS1Call.h"
 #include "catalog_info_text.hpp"
 #include "linux_text_renderer.hpp"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <stdexcept>
 #include <climits>
 #include <iostream>
@@ -81,9 +92,92 @@ void check_friend_fame() {
     require(neighborhood.GetFriendFameInHalfStars(1) == 0);
     definitions.clear();
 }
+
+void check_fame_rank_steps() {
+    using namespace FSO::Content;
+    using namespace FSO::Files::Formats::IFF;
+    using namespace FSO::SimAntics;
+    using namespace FSO::SimAntics::Engine;
+    using namespace FSO::SimAntics::Primitives;
+    using PD = Model::VMPersonDataVariable;
+    using Model::VMGenericTS1CallMode;
+    namespace fs = std::filesystem;
+    struct Fixture {
+        const fs::path root = fs::temp_directory_path() / ("odh-fame-step-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Fixture() { require(fs::create_directory(root)); }
+        ~Fixture() { std::error_code error; fs::remove_all(root, error); }
+    } fixture;
+    require(fs::create_directory(fixture.root / "GameData"));
+    IffRawFile file;
+    file.Header.assign(64, 0);
+    const std::string signature = "IFF FILE 2.5:TYPE FOLLOWED BY SIZE JAMIE DOORNBOS & MAXIS 1";
+    std::copy(signature.begin(), signature.end(), file.Header.begin());
+    auto set_table = [&](int id, std::initializer_list<const char*> rows) {
+        st::Writer writer(st::Endian::Little);
+        writer.WriteInt16(-3);
+        writer.WriteUInt16(static_cast<uint16_t>(rows.size()));
+        for (auto row : rows) {
+            writer.WriteByte(1);
+            writer.WriteNullTerminatedString(row);
+            writer.WriteByte(0);
+        }
+        file.Set("STR#", id, writer.ToArray());
+    };
+    set_table(4, {"0", "0", "0"});
+    set_table(5, {"2", "4", "7"});
+    set_table(6, {"0,0,0,0,0,0", "0,0,0,0,0,0", "0,0,1,0,0,0"});
+    require(file.Save((fixture.root / "GameData/fame.iff").string()));
+    auto* content = Content::Get();
+    const auto originalRoot = content->SimsCompleteDir;
+    content->SimsCompleteDir = fixture.root.string();
+
+    VM::UseWorld(false);
+    VMContext context(nullptr);
+    VM vm(&context, nullptr);
+    vm.TS1 = true;
+    IffFile objectIff;
+    GameObjectResource resource(&objectIff, nullptr, nullptr, "fame-step", true);
+    Chunks::OBJD definition;
+    GameObject object;
+    object.OBJ = &definition;
+    object.Resource = &resource;
+    VMAvatar actor(&object);
+    actor.Thread = std::make_unique<VMThread>(&context, &actor, 16);
+    VMStackFrame frame;
+    frame.Caller = frame.StackObject = &actor;
+    frame.Thread = actor.Thread.get();
+
+    const auto promote = VMGenericTS1CallMode::PromoteFameIfNeeded;
+    const auto demote = VMGenericTS1CallMode::DemoteFameIfNeeded;
+    auto fame = [&](VMGenericTS1CallMode mode, bool changed, int rank, int record) {
+        require(VMGenericTS1Call::Execute(&frame, mode) ==
+            (changed ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE));
+        require(actor.GetPersonData(PD(81)) == rank && actor.GetPersonData(PD(82)) == record);
+    };
+    actor.SetPersonData(PD(80), 7);
+    fame(promote, true, 1, 1);
+    fame(promote, true, 2, 2);
+    actor.SetPersonData(PD::CharismaSkill, 99);
+    fame(promote, false, 2, 2);
+    actor.SetPersonData(PD::CharismaSkill, 100);
+    actor.SetPersonData(PD::CookingSkill, -200);
+    fame(promote, true, 3, 3);
+    require(actor.GetPersonData(PD(80)) == 7);
+    fame(demote, false, 3, 3);
+    actor.SetPersonData(PD(80), 0);
+    fame(demote, true, 2, 3);
+    fame(demote, true, 1, 3);
+    fame(demote, true, 0, 3);
+    fame(demote, false, 0, 3);
+    actor.SetPersonData(PD(80), 2);
+    fame(promote, true, 1, 3);
+    content->SimsCompleteDir = originalRoot;
+}
 }
 int main() {
     check_friend_fame();
+    check_fame_rank_steps();
     // Original PC token routing is independent of GUID/OBJD heuristics.
     const DesktopInventorySort sorts[]{DesktopInventorySort::gifts,DesktopInventorySort::magic,DesktopInventorySort::other};
     for(int type=-1;type<12;++type)for(auto sort:sorts) {
