@@ -348,12 +348,27 @@ bool VMAvatar::StopTS1MotionRequest(uint64_t token) {
 void VMAvatar::AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture) {
     if (TS1AnimationController.OriginalLifecycle || !Animations.empty() ||
         !TS1AnimationController.Events.empty()) return;
+    Model::VMTS1AnimationControllerState adopted;
     if (const auto& carry = CarryAnimationState) {
-        // A saved mode-2 carry pose is an independent loop at priority 10.
-        // Automatic carry needs a hand attachment and does not loop.
-        if (!allowPassivePosture || GetSlot(0) || !carry->Anim || !carry->TS1Clock ||
-            !carry->Loop || carry->TS1CompositionPriority != 10 ||
+        if (!allowPassivePosture || !carry->Anim || !carry->TS1Clock ||
+            carry->TS1CompositionPriority != 10 ||
             !carry->TimePropertyLists.empty() || !carry->EventQueue.empty()) return;
+        const auto* held = GetSlot(0);
+        if (held) {
+            // The finished pose from automatic carry's animation selector
+            // remains in the carry channel while a fresh walking route starts.
+            constexpr size_t carryCode = 0x26;
+            const auto& automaticCarry = WalkAnimations[carryCode];
+            if (held->ObjectID == 0 || carry->Loop || !carry->EndReached ||
+                carry->PlayingBackwards || carry->TS1ScriptAnimation ||
+                automaticCarry.empty() || carry->Anim->Name != automaticCarry) return;
+            adopted.CarryKind = 1;
+            adopted.CarryCachedIndex = 0;
+        } else {
+            // A saved mode-2 carry pose is an independent loop at priority 10.
+            if (!carry->Loop) return;
+            adopted.CarryKind = 6;
+        }
     }
     if (const auto& background = TS1BackgroundAnimationState) {
         const auto posture = GetPersonData(VMPersonDataVariable::Posture);
@@ -369,8 +384,6 @@ void VMAvatar::AdoptTS1AnimationControllerWhenIdle(bool allowPassivePosture) {
     }
     // Keep the posture loop and any measured displacement. Retire the
     // classic controller's counters and latches at this idle boundary.
-    Model::VMTS1AnimationControllerState adopted;
-    if (CarryAnimationState) adopted.CarryKind = 6;
     if (TS1AnimationController.MotionStepKnown) {
         adopted.MotionStepX = TS1AnimationController.MotionStepX;
         adopted.MotionStepY = TS1AnimationController.MotionStepY;

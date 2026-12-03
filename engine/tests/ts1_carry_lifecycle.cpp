@@ -196,12 +196,48 @@ void RestoredCarryAtRouteStart() {
     check(actor.CarryAnimationState == fixture.Sentinel && fixture.Sentinel->TS1Phase == .4f,
         "adoption retains the exact carry pose and its playback phase");
 }
+
+void RestoredAutomaticCarryAtRouteStart() {
+    Fixture fixture;
+    auto& actor = *fixture.Actor;
+    check(fixture.Place(fixture.First.get(), 0), "restored automatic carry has a physical hand attachment");
+    fixture.Update();
+    auto carry = actor.CarryAnimationState;
+    actor.TS1AnimationController = {};
+    actor.TS1AnimationController.OriginalLifecycle = false;
+    actor.TS1AnimationController.OriginalLocomotion = false;
+    actor.Animations.clear();
+    actor.TS1BackgroundAnimationState.reset();
+
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    check(!actor.UsesTS1OriginalLocomotion(), "automatic carry in progress retains the classic controller");
+    carry->TS1Phase = 1.f;
+    carry->EndReached = true;
+    carry->EventQueue.push_back(17);
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    check(!actor.UsesTS1OriginalLocomotion(), "pending callback blocks automatic carry adoption");
+    carry->EventQueue.clear();
+    actor.AdoptTS1AnimationControllerWhenIdle();
+    check(!actor.UsesTS1OriginalLocomotion(), "automatic carry adoption requires the route handoff");
+
+    actor.AdoptTS1AnimationControllerWhenIdle(true);
+    fixture.Update();
+    check(actor.UsesTS1OriginalLocomotion() && actor.TS1AnimationController.CarryKind == 1 &&
+        actor.TS1AnimationController.CarryCachedIndex == 0,
+        "fresh route adopts the finished automatic carry and caches its selector");
+    check(actor.CarryAnimationState == carry && carry->TS1Phase == 1.f &&
+        actor.GetSlot(0) == fixture.First.get(), "route handoff preserves the held object and carry pose");
+    actor.ClearSlot(0);fixture.Update();
+    check(!actor.CarryAnimationState && actor.TS1AnimationController.CarryKind == 0,
+        "clearing the hand retires the adopted automatic pose");
+}
 }
 int main() {
     try {
         const bool previous=VM::UseWorld();struct Restore{bool Value;~Restore(){VM::UseWorld(Value);}}restore{previous};
         VM::UseWorld(false);DefaultSelection();CustomAndSuppressed();BoundsAndMissingClip();LegacyGuards();
         RestoredCarryAtRouteStart();
+        RestoredAutomaticCarryAtRouteStart();
         std::printf("PASS %d TS1 carry lifecycle controls\n",checks);return 0;
     } catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}
 }
