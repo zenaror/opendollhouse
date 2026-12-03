@@ -290,11 +290,11 @@ void portraits_and_queue(){
     for(unsigned count:{1U,8U,25U})for(bool cancel:{false,true}){
         auto full=background(800,600,count),bounded=full;auto frame=old_raster(full);
         for(unsigned i=0;i<count;++i){odh_host::QueueTile tile{};tile.box={32+int(i)*50,32,45,45};tile.active=i==0;tile.cancelled=cancel;
-            queue.draw_tile(frame,tile,&head,odh_host::QueueIconKind::authored_avatar);
+            queue.draw_tile(frame,tile,&head,odh_host::QueueIconKind::avatar_portrait);
             const auto rect=original::Clip(bounded,{tile.box.x,tile.box.y,tile.box.width,tile.box.height});
             if (!rect.W || !rect.H) continue;
             original::Raster(bounded,scratch,rect);
-            queue.draw_tile(scratch,tile,&head,odh_host::QueueIconKind::authored_avatar);
+            queue.draw_tile(scratch,tile,&head,odh_host::QueueIconKind::avatar_portrait);
             original::Copy(scratch,bounded,rect);
         }
         old_copy(frame,full);

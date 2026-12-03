@@ -18,7 +18,7 @@ std::vector<QueueTile> original_queue_layout(const odh::InteractionQueueSnapshot
 // Decode only BMP2002; unrelated character images and appearance data are not inputs.
 odh::BitmapImage read_queue_portrait(const odh::View&);
 const QueueTile* queue_tile_at(const std::vector<QueueTile>&,std::int32_t x,std::int32_t y);
-enum class QueueIconKind { object, authored_avatar, avatar_thumbnail };
+enum class QueueIconKind { object, avatar_portrait, avatar_thumbnail };
 class OriginalQueueView {
 public:
     explicit OriginalQueueView(const std::filesystem::path& game_root);

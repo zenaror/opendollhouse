@@ -88,7 +88,7 @@ int main(){try{
     {std::ofstream file(root.path/"UIGraphics/UIGraphics.far",std::ios::binary);file.write(far.data(),far.size());}
     odh_host::OriginalQueueView view(root.path);
     odh::RasterFrame raster{};raster.width=raster.height=45;raster.pixels.assign(45*45,{0,0,80,255});
-    odh_host::QueueTile tile{};tile.box={0,0,45,45};view.draw_tile(raster,tile,&face,odh_host::QueueIconKind::authored_avatar);
+    odh_host::QueueTile tile{};tile.box={0,0,45,45};view.draw_tile(raster,tile,&face,odh_host::QueueIconKind::avatar_portrait);
     const std::array<std::uint8_t,4> expected{120,80,40,255};
     require(std::count(raster.pixels.begin(),raster.pixels.end(),expected)==1435,
         "35x41 portrait must retain one source pixel per screen pixel");
@@ -107,7 +107,7 @@ int main(){try{
     require(std::count(raster.pixels.begin(),raster.pixels.end(),std::array<std::uint8_t,4>{20,210,30,255})==37*37&&
         std::count(raster.pixels.begin(),raster.pixels.end(),std::array<std::uint8_t,4>{240,10,10,255})==0,
         "normal catalog half retains37px native size; highlighted half is excluded");
-    tile.cancelled=true;view.draw_tile(raster,tile,&face,odh_host::QueueIconKind::authored_avatar);
+    tile.cancelled=true;view.draw_tile(raster,tile,&face,odh_host::QueueIconKind::avatar_portrait);
     require(raster.pixels[22*45+22]==std::array<std::uint8_t,4>{255,0,0,255},"cancel overlay is above icon and frame");
     tile.cancelled=false;raster.pixels.assign(45*45,scene);
     odh::BitmapImage fallback{25,25,24,true,std::vector<std::array<std::uint8_t,4>>(25*25,{80,50,20,255}),0};

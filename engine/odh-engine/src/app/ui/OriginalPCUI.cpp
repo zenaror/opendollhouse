@@ -191,8 +191,7 @@ struct OriginalPCUI::Impl {
         return &*entry.image;
     }
     const odh::BitmapImage* authored_avatar_icon(FSO::Content::GameObject* object){
-        // Authored queue thumbnails are independent of BodySTR, other BMPs and
-        // the availability of an outfit renderer. Never consult those first.
+        // This small portrait has its own background and border.
         if(auto raw=object->Resource->Get<BMP>(2004)){
             const auto& bytes=raw->GetData();
             if(bytes.size()>1024*1024)return nullptr;
@@ -211,8 +210,7 @@ struct OriginalPCUI::Impl {
         }
         return nullptr;
     }
-    const odh::BitmapImage* avatar_icon(Avatar* avatar){
-        if(avatar->Object->Resource->Get<BMP>(2004))return authored_avatar_icon(avatar->Object);
+    const odh::BitmapImage* live_avatar_portrait(Avatar* avatar){
         if(!avatar->Avatar || !avatar->Avatar->BaseSkeleton)return nullptr;
         odh_host::LiveAvatarPortraitInput input;
         input.skeleton=avatar->Avatar->BaseSkeleton->Name;
@@ -258,7 +256,6 @@ struct OriginalPCUI::Impl {
     }
     const odh::BitmapImage* icon(Entity* e){
         if(!e || !e->Object || !e->Object->Resource)return nullptr;
-        if(auto avatar=dynamic_cast<Avatar*>(e))return avatar_icon(avatar);
         const uint32_t guid=e->Object->GUID;auto found=icons.find(guid);if(found!=icons.end())return found->second?&*found->second:nullptr;
         if(icons.size()>=16)icons.erase(icons.begin());
         auto& image=icons[guid];
@@ -345,12 +342,26 @@ void OriginalPCUI::DrawQueue(Canvas& c,Avatar* a){
         if (!bounds.W || !bounds.H) continue;
         const auto& action=a->Thread->Queue[tile.action_index];
         auto owner=action->IconOwner();
-        const auto avatar=dynamic_cast<Avatar*>(owner);
-        const auto face=avatar&&avatar->Object&&avatar->Object->Resource?P->queue_face(avatar):nullptr;
-        const auto kind=avatar?(face?odh_host::QueueIconKind::authored_avatar:odh_host::QueueIconKind::avatar_thumbnail):
-            odh_host::QueueIconKind::object;
+        const odh::BitmapImage* image = nullptr;
+        auto kind = odh_host::QueueIconKind::object;
+        if (auto* avatar = dynamic_cast<Avatar*>(owner)) {
+            kind = odh_host::QueueIconKind::avatar_portrait;
+            if (avatar->Object && avatar->Object->Resource) {
+                image = P->queue_face(avatar);
+                // The DVD uses the same full-size head as the household bar.
+                // Older saves may only contain the small framed thumbnail.
+                if (!image) image = P->preview().hud_portrait(body_input(avatar));
+                if (!image) image = P->live_avatar_portrait(avatar);
+                if (!image) {
+                    kind = odh_host::QueueIconKind::avatar_thumbnail;
+                    image = P->authored_avatar_icon(avatar->Object);
+                }
+            }
+        } else {
+            image = P->icon(owner);
+        }
         original::Raster(c,P->surface,bounds);
-        P->queue.draw_tile(P->surface,tile,face?face:P->icon(owner),kind);
+        P->queue.draw_tile(P->surface,tile,image,kind);
         original::Copy(P->surface,c,bounds);
     }
 }

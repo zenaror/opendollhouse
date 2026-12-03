@@ -47,6 +47,8 @@ Notable changes for players and contributors, following
 - Desktop Build mode can undo and redo roof pitch and style changes alongside
   earlier edits to the lot.
 - Pets use the intended training amounts when learning skills such as pouncing.
+- The PC action queue uses the same full-size Sim and pet portraits as the
+  Live Mode panel, including when the save only contains a small thumbnail.
 - After reopening a home, a queued action can interrupt a resumed animation
   as it does in the original game.
 - Pausing Live mode captures the current pose of Sims on the displayed floor

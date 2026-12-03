@@ -100,13 +100,12 @@ void OriginalQueueView::draw_tile(odh::RasterFrame& image,const QueueTile& tile,
     // These authored backplates supply their own bevel/background colors.
     odh::blit_color_keyed_bitmap(cell,art_.at(kind==QueueIconKind::object?object_template_key:avatar_template_key),
         {0,0,45,45},odh::UiBitmapRect{0,0,45,45},magenta);
-    if(kind==QueueIconKind::authored_avatar){
+    if(kind==QueueIconKind::avatar_portrait){
         const auto scale=std::min({1.0,41.0/thumbnail->width,41.0/thumbnail->height});
         const int w=std::max(1,int(thumbnail->width*scale)),h=std::max(1,int(thumbnail->height*scale));
         odh::blit_color_keyed_bitmap(cell,*thumbnail,{(45-w)/2,(45-h)/2,w,h},std::nullopt,magenta);
     }else if(kind==QueueIconKind::avatar_thumbnail){
-        // Keep the independently decoded2004/effective-appearance fallback's
-        // existing fitting policy; the new resource choice applies to2002.
+        // Keep small saved portraits at their own dimensions.
         draw_object_icon(cell,{0,0,45,45},*thumbnail);
     }else{
         // Original004ccc2f selects the normal half when width>45, centers at

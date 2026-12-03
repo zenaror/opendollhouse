@@ -113,7 +113,7 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
         require(head.width==35&&head.height==41,"queue selects one authored BMP2002 cell");
         icon_frame.pixels.assign(45*45,{0,0,80,255});
         QueueTile tile;tile.box={0,0,45,45};
-        queue_art.draw_tile(icon_frame,tile,&head,QueueIconKind::authored_avatar);
+        queue_art.draw_tile(icon_frame,tile,&head,QueueIconKind::avatar_portrait);
         require(icon_frame.pixels[2*45+5]==head.pixels.front()&&icon_frame.pixels[42*45+39]==head.pixels.back()&&
             icon_frame.pixels[2*45+4]!=head.pixels.front(),"authored35x41 head retains full cell and native scale at5,2");
         const auto malformed=solid_bmp(104,41,{120,80,40});std::istringstream bad(malformed,std::ios::binary);
