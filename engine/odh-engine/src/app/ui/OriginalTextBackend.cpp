@@ -68,7 +68,11 @@ template<const front::TS1Font* (*face_provider)()>
 odh_host::TextOverlayExtent MeasureAuthored(std::string_view text,uint8_t language,int,int width) {
     if(text.empty())return {};
     const auto& face=*face_provider();
-    const auto lines=front::Wrap(face,TutorialBytes(text,language),width>0?width:std::numeric_limits<int>::max()/2);
+    const auto bytes=TutorialBytes(text,language);
+    // A heading may consist of spaces. Its unwrapped advance still sets
+    // the initial text well beside the illustration.
+    if(width<=0&&bytes.find('\n')==std::string::npos)return {face.Width(bytes),face.LineHeight()};
+    const auto lines=front::Wrap(face,bytes,width>0?width:std::numeric_limits<int>::max()/2);
     int extent=0;
     for(const auto& line:lines)extent=std::max(extent,face.Width(line));
     return {extent,int(lines.size())*face.LineHeight()};

@@ -161,8 +161,9 @@ VmMessageDialogLayout picture_popup_layout(int fw,int fh,const odh::DialogState&
     const int slot_height=std::max(1,int(popup.art_height*scale));
     const auto title=state.prompt.title;
     const int title_width=title.empty()?0:popup.measure_title(title,language,picture_title_font,0).width+4;
-    const int minimum=std::min(width_limit,std::max(picture_button_width+30,
-        slot_width+picture_gap+std::max(72,title_width)));
+    const auto count=static_cast<int>(vm_dialog_button_count(state.instruction.operands[5]));
+    const int minimum=std::min(width_limit,std::max(count*(picture_button_width+30),
+        title.empty()?slot_width:slot_width+picture_gap+std::max(1,title_width)));
     const int image_end=picture_margin+slot_height;
     const auto body=state.prompt.message;
     const auto height_for=[&](int width) {
@@ -172,10 +173,11 @@ VmMessageDialogLayout picture_popup_layout(int fw,int fh,const odh::DialogState&
             picture_gap+picture_button_height+picture_margin;
     };
     const auto aspect=[&](int width){return double(width+2*picture_margin)/height_for(width);};
-    // The DVD's picture dialog starts from a 300px text well and searches
-    // for a window aspect of 2:1 across actual text wraps.
+    // With a heading beside the picture, wrap first at the width of that
+    // row. The purely illustrated body uses the ordinary starting width.
+    // Grow and then bisect the width using the measured body height.
     constexpr double target=2.0;
-    const int initial=std::clamp(300,minimum,width_limit);
+    const int initial=title.empty()?std::clamp(300,minimum,width_limit):minimum;
     int width=initial;
     const double initial_aspect=aspect(initial);
     if(std::abs(initial_aspect-target)>.05){
@@ -190,12 +192,14 @@ VmMessageDialogLayout picture_popup_layout(int fw,int fh,const odh::DialogState&
         width=std::abs(aspect(low)-target)<std::abs(aspect(high)-target)?low:high;
     }
     const int height=std::min(height_for(width),fh-2*picture_margin);
+    const int button_width=std::min(picture_button_width,width/count);
+    const int button_gap=(width-count*button_width)/(count+1);
     width+=2*picture_margin;
     const int x=(fw-width)/2,y=(fh-height)/2;
-    return {x,y,width,height,x+(width-picture_button_width)/2,
-        y+height-picture_margin-picture_button_height,picture_button_width,picture_button_height,
+    return {x,y,width,height,x+picture_margin+button_gap,
+        y+height-picture_margin-picture_button_height,button_width,picture_button_height,
         {x+picture_margin,y+picture_margin,slot_width,slot_height},
-        1,slot_width+picture_gap,image_end};
+        uint8_t(count),slot_width+picture_gap,image_end};
 }
 
 odh::UiBitmapRect illustration_extent(int fw,int fh,const odh::DialogState& state,const VmDialogAppearance& appearance){
@@ -320,7 +324,7 @@ std::optional<VmMessageDialogLayout> vm_message_dialog_layout(
         std::uint8_t language,const VmDialogAppearance& appearance){
     if(fw<240||fh<160||fw>8192||fh>8192)return {};
     const bool picture=appearance.picture_popup&&fh>=240&&appearance.illustration&&
-        appearance.illustration->width&&appearance.illustration->height&&state.instruction.operands[5]==0;
+        appearance.illustration->width&&appearance.illustration->height&&state.instruction.operands[5]<=2;
     if(!appearance.tutorial_card&&!appearance.tutorial_hint&&!picture)
         return content_layout(fw,fh,state,language,appearance);
 
@@ -504,6 +508,10 @@ namespace {
 odh::UiBitmapRect response_box(const VmMessageDialogLayout& l,std::size_t count,std::size_t index){
     if(index>=count)return {};
     const int width=l.ok_width;
+    if(l.picture_inset>0){
+        const int gap=(l.width-2*picture_margin-static_cast<int>(count)*width)/static_cast<int>(count+1);
+        return {l.ok_x+static_cast<int>(index)*(width+gap),l.ok_y,width,l.ok_height};
+    }
     const int gap=std::min(width/2,(l.width-static_cast<int>(count)*width)/static_cast<int>(count+1));
     const int total=count*width+(count-1)*gap;
     return {l.x+(l.width-total)/2+static_cast<int>(index)*(width+gap),l.ok_y,width,l.ok_height};

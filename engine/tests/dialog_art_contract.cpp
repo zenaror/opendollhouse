@@ -70,6 +70,20 @@ int main() {
         const auto compact=odh_host::vm_message_dialog_layout(320,200,message,14,skin);
         Require(compact && compact->width<320 && compact->picture_inset==0,
             "compact notice must stay inside its viewport");
+        message.instruction.operands[5]=1;
+        for (const unsigned width : {800u,240u}) {
+            const auto pair=odh_host::vm_message_dialog_layout(width,600,message,14,skin);
+            Require(pair && pair->picture_inset>0 && pair->response_count==2,
+                "a picture question must use the illustrated notice layout");
+            const auto yes=odh_host::vm_dialog_button_rect(*pair,1,0);
+            const auto no=odh_host::vm_dialog_button_rect(*pair,1,1);
+            Require(yes.width>0 && no.width==yes.width && no.y==yes.y &&
+                yes.x>=pair->x && yes.x+yes.width<=no.x && no.x+no.width<=pair->x+pair->width,
+                "both picture responses must fit on the same row");
+            Require(odh_host::vm_dialog_button_hit(*pair,1,yes.x+yes.width/2,yes.y+yes.height/2)==0 &&
+                odh_host::vm_dialog_button_hit(*pair,1,no.x+no.width/2,no.y+no.height/2)==1,
+                "each visible picture response must select its own answer");
+        }
         VMContext context(nullptr);
         VM vm(&context, nullptr);
         VMThread thread(&context, nullptr, 8);

@@ -960,7 +960,7 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     auto image=illustration?original::Bitmap(*illustration):odh::BitmapImage{};
     if(illustration) {
         appearance.illustration=&image;
-        if(lot.Desktop&&canvas.Height>=240&&_DesktopType==0) {
+        if(lot.Desktop&&canvas.Height>=240&&_DesktopType<=2) {
             appearance.picture_popup=true;
             appearance.body_text=original::TutorialBodyTextBackend(state.prompt.message,original::TextLanguage());
             appearance.title_text=original::PictureDialogTitleTextBackend(state.prompt.title,original::TextLanguage());
