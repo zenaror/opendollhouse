@@ -520,7 +520,7 @@ void UIBuildMode::PointerUpdate() {
                 // TS1(sims): the terrain under walls, floors or objects cannot move
                 if (!desktopLevel && terrain->LastFailReason != 0) {
                     if (!terrain->MarkerError) PlayUISound(UISounds::Error);
-                    L->ShowTopTip(terrain->LastFailReason == 1 ? "Something is in the way" :
+                    L->ShowTopTip(terrain->LastFailReason == 1 ? GameText::Get().LevelTerrainError(terrain->LastFailReason) :
                         GameText::Get().PlacementError((int)VMPlacementError::LocationOutOfBounds),
                         P.X, P.Y - 30, RGBA(170, 0, 0));
                 }

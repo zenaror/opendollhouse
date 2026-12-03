@@ -10,6 +10,7 @@
 #include <set>
 #include "files/FilePool.h"
 #include "files/LoadProgress.h"
+#include "app/front/FrontStrings.h"
 #include "app/front/UserDataSetup.h"
 #include <algorithm>
 #include <cstdint>
@@ -364,13 +365,18 @@ bool UserDataSetup::CanRestore(int index) const {
 
 bool UserDataSetup::RestoreFromInstall(int index, std::string* error, std::string* log) {
     auto say = [&](const std::string& l) { printf("[save] %s\n", l.c_str()); fflush(stdout); if (log) *log += l + "\n"; };
-    if (!CanRestore(index)) { if (error) *error = "The game's original of this neighborhood was not found."; return false; }
+    if (!CanRestore(index)) {
+        if (error) *error = InterfaceText("The original files for this neighborhood could not be found.",
+            "Os arquivos originais desta vizinhança não foram encontrados.");
+        return false;
+    }
     std::string dir = NeighbourhoodDir(index);
     FSO::Files::FilePool::CloseAll(); // no handle may stay open inside the folder (the 3DS refuses to rename it)
     if (DirExists(dir)) {
         const auto aside = FSO::Files::SafeFile::UnusedDamageBackup(dir);
         if (aside.empty()) {
-            if (error) *error = "Could not find a free backup name. Restore requires a backup of the current save.";
+            if (error) *error = InterfaceText("Could not find a free backup name. Restore requires a backup of the current save.",
+                "Não há um nome disponível para a cópia de segurança. Libere um nome para poder restaurar o jogo salvo.");
             return false;
         }
         if (rename(dir.c_str(), aside.c_str()) == 0) say("restore: moved " + dir + " to " + aside);
@@ -383,7 +389,8 @@ bool UserDataSetup::RestoreFromInstall(int index, std::string* error, std::strin
             if (FileExists(nh)) {
                 const auto backup = FSO::Files::SafeFile::UnusedDamageBackup(nh);
                 if (backup.empty() || rename(nh.c_str(), backup.c_str()) != 0) {
-                    if (error) *error = "Could not back up Neighborhood.iff. Check file permissions and available storage.";
+                    if (error) *error = InterfaceText("Could not back up Neighborhood.iff. Check file permissions and available storage.",
+                        "Não foi possível criar uma cópia de segurança de Neighborhood.iff. Confira as permissões e o espaço livre.");
                     return false;
                 }
             }
@@ -401,7 +408,11 @@ bool UserDataSetup::RestoreFromInstall(int index, std::string* error, std::strin
     } else if (FileExists(_Data + "/" + FolderName(index) + "/Neighborhood.iff"))
         Plan(index, _Data + "/" + FolderName(index), false);
     else PlanNew(index);
-    if (_Jobs.size() == jobs) { if (error) *error = "Nothing to copy for " + dir; return false; }
+    if (_Jobs.size() == jobs) {
+        if (error) *error = Format(InterfaceText("No files were found to copy to %s.",
+            "Nenhum arquivo encontrado para copiar para %s."), {dir});
+        return false;
+    }
     while (Step(4u << 20)) {}
     _Checked.erase(index);
     const bool ok = FileExists(dir + "/Neighborhood.iff") &&
@@ -409,7 +420,8 @@ bool UserDataSetup::RestoreFromInstall(int index, std::string* error, std::strin
     if (ok) _Broken.erase(index);
     else _Broken.insert(index);
     say(std::string("restore: ") + FolderName(index) + (ok ? " copied from the original game" : " copy incomplete"));
-    if (!ok && error) *error = "Could not finish copying the neighborhood. Check available storage and file permissions.";
+    if (!ok && error) *error = InterfaceText("Could not finish copying the neighborhood. Check available storage and file permissions.",
+        "Não foi possível concluir a cópia da vizinhança. Confira o espaço livre e as permissões dos arquivos.");
     return ok;
 }
 

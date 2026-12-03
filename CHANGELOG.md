@@ -401,6 +401,8 @@ Notable changes for players and contributors, following
 - The desktop language picker shows its instructions in Brazilian Portuguese
   when Portuguese is selected. The phone contact picker, moving prompts,
   neighborhood creation prompt and roof choices also use Portuguese.
+- Neighborhood recovery prompts and blocked terrain edits use Brazilian
+  Portuguese when it is the selected language.
 - Clicking a Sim or object with no actions uses the original localized Live Mode tooltip.
 - Imported families can save at home after returning from vacation.
 - Older vacation saves no longer replay a stalled controller that the lot

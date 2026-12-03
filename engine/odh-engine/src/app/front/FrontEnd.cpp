@@ -240,9 +240,13 @@ bool FrontEnd::BootStep(std::string& label) {
                 if (!broken.empty() && _Setup.CanRestore(_PendingBroken >= 0 ? _PendingBroken : broken[0])) {
                     _RestoreOffer = _PendingBroken >= 0 ? _PendingBroken : broken[0];
                     _PendingBroken = -1;
-                    Error = "Neighborhood " + std::to_string(_RestoreOffer + 1) + " could not be loaded: its save file (" +
-                            UserDataSetup::FolderName(_RestoreOffer) + "/Neighborhood.iff) is missing or damaged, and no backup of it was found.";
-                } else if (err.empty()) Error = "No neighborhood found. Copy UserData/ (Neighborhood.iff, Houses/, Characters/) to " + _Cfg.DataRoot;
+                    Error = Format(InterfaceText(
+                        "Neighborhood %d could not be loaded. Its save file (%s) is missing or damaged, and no backup was found.",
+                        "Não foi possível abrir a vizinhança %d. Seu arquivo salvo (%s) está ausente ou danificado, e nenhuma cópia de segurança foi encontrada."),
+                        {std::to_string(_RestoreOffer + 1), UserDataSetup::FolderName(_RestoreOffer) + "/Neighborhood.iff"});
+                } else if (err.empty()) Error = Format(InterfaceText(
+                    "No neighborhood found. Copy UserData/ (Neighborhood.iff, Houses/, Characters/) to %s.",
+                    "Nenhuma vizinhança encontrada. Copie UserData/ (Neighborhood.iff, Houses/, Characters/) para %s."), {_Cfg.DataRoot});
                 else Error = err;
                 LoadProgress::Step("FATAL: " + Error);
                 _State = State::Error;
@@ -360,17 +364,22 @@ void FrontEnd::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& botto
             break;
         case State::Error: {
             top.GradientV(0, 0, top.Width, top.Height, RGBA(30, 20, 60), RGBA(10, 10, 30));
-            TextCentered(top, TS1Size::S16, Rect(0, 60, top.Width, 22), _RestoreOffer >= 0 ? std::string("Neighborhood not loaded") : FrontStrings::Get().Get(153, 21, "Fatal Error"), RGBA(255, 216, 96)); // FIX(sims) SAVE
+            const auto fatal = InterfaceText("Fatal Error", "Erro fatal");
+            const auto title = _RestoreOffer >= 0 ? InterfaceText("Neighborhood not loaded", "Vizinhança indisponível")
+                : FrontStrings::Get().Get(153, 21, fatal.c_str());
+            const auto quit = Format(InterfaceText("%s to quit", "%s para sair"), {_Cfg.Desktop ? "F5" : "START"});
+            TextCentered(top, TS1Size::S16, Rect(0, 60, top.Width, 22), title, RGBA(255, 216, 96));
             int y = 100;
             for (auto& l : Wrap(TS1Size::S11, Error, top.Width - 40)) { TextCentered(top, TS1Size::S11, Rect(0, y, top.Width, 14), l, RGBA(255, 255, 255)); y += 15; }
             if (&top != &bottom) bottom.GradientV(0, 0, bottom.Width, bottom.Height, RGBA(20, 30, 80), RGBA(5, 10, 30));
             if (_RestoreOffer >= 0) { // FIX(sims) SAVE: the only way on when no neighbourhood can be loaded
-                std::string msg = "Press A to restore Neighborhood " + std::to_string(_RestoreOffer + 1) + " from the original game. "
-                    "Only this neighborhood: its families and houses go back to how they were when installed (the damaged "
-                    "files are kept in " + UserDataSetup::FolderName(_RestoreOffer) + ".damaged).";
+                const auto msg = Format(InterfaceText(
+                    "Press %s to restore Neighborhood %d from the original game. This restores its families and houses to their initial state. The damaged files are backed up.",
+                    "Pressione %s para restaurar a vizinhança %d a partir do jogo original. As famílias e casas desta vizinhança voltarão ao estado inicial. Os arquivos danificados serão guardados em uma cópia de segurança."),
+                    {_Cfg.Desktop ? "Enter" : "A", std::to_string(_RestoreOffer + 1)});
                 int ly = &top == &bottom ? y+24 : 60;
                 for (auto& l : Wrap(TS1Size::S11, msg, bottom.Width - 24)) { TextCentered(bottom, TS1Size::S11, Rect(0, ly, bottom.Width, 16), l, RGBA(200, 210, 240)); ly += 16; }
-                TextCentered(bottom, TS1Size::S11, Rect(0, ly + 16, bottom.Width, 16), "START quits", RGBA(200, 210, 240));
+                TextCentered(bottom, TS1Size::S11, Rect(0, ly + 16, bottom.Width, 16), quit, RGBA(200, 210, 240));
                 if (in.Down & BTN_A) { // (not a touch: restoring moves the damaged folder aside)
                     std::string err;
                     int idx = _RestoreOffer;
@@ -378,9 +387,13 @@ void FrontEnd::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& botto
                         _Settings.LastNeighbourhood = idx;
                         _RestoreOffer = -1; Error.clear();
                         _State = State::Loading; _BootStep = 3; _BootDone = false; // load it like at boot
-                    } else { Error = "The neighborhood could not be restored: " + err; _RestoreOffer = -1; }
+                    } else {
+                        Error = Format(InterfaceText("Could not restore the neighborhood. %s",
+                            "Não foi possível restaurar a vizinhança. %s"), {err});
+                        _RestoreOffer = -1;
+                    }
                 }
-            } else TextCentered(bottom, TS1Size::S11, Rect(0, &top == &bottom ? bottom.Height-32 : 110, bottom.Width, 16), "START quits", RGBA(200, 210, 240));
+            } else TextCentered(bottom, TS1Size::S11, Rect(0, &top == &bottom ? bottom.Height-32 : 110, bottom.Width, 16), quit, RGBA(200, 210, 240));
             if (in.Down & BTN_START) QuitRequested = true;
             break;
         }

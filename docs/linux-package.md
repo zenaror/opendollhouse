@@ -60,6 +60,10 @@ If the program does not open, run it from a terminal and keep the message shown.
   Your previous language remains selected in the picker.
   To use Portuguese only for this session, run `./opendollhouse --language pt-BR`.
 
+If a neighborhood's `Neighborhood.iff` is missing, the game may offer to
+restore that neighborhood from your installation. Restoring replaces its
+families and houses with their starting state and backs up the remaining files.
+
 These are the default paths. They change if you set `XDG_DATA_HOME`,
 `XDG_CACHE_HOME`, `ODH_SAVE_ROOT` or `ODH_CACHE_ROOT`.
 

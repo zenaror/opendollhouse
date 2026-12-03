@@ -1497,22 +1497,30 @@ void NeighbourhoodScreen::GoToNeighbourhood(int n) {
 // that neighbourhood from the original game.
 void NeighbourhoodScreen::OfferRestore(int n) {
     auto& T = FrontStrings::Get();
-    std::string name = T.Get(145, 1, "Neighborhood") + " " + std::to_string(n + 1);
-    std::string folder = UserDataSetup::FolderName(n);
+    const auto label = InterfaceText("Neighborhood", "Vizinhança");
+    const auto name = T.Get(145, 1, label.c_str()) + " " + std::to_string(n + 1);
+    const auto file = UserDataSetup::FolderName(n) + "/Neighborhood.iff";
     _FE->Log += "broken neighbourhood " + std::to_string(n + 1) + "\n";
     if (!_FE->_Setup.CanRestore(n)) {
-        Dialog.Show(name, "The save file of this neighborhood (" + folder + "/Neighborhood.iff) is missing or damaged, and the "
-                    "game's original could not be found.", { T.Get(152, 0, "OK") }, nullptr);
+        Dialog.Show(name, Format(InterfaceText(
+            "The save file for this neighborhood (%s) is missing or damaged. The original game files for this neighborhood could not be found.",
+            "O arquivo salvo desta vizinhança (%s) está ausente ou danificado. Os arquivos originais desta vizinhança não foram encontrados."), {file}),
+            {T.Get(152, 0, "OK")}, nullptr);
         return;
     }
-    Dialog.Show(name, "Could not be loaded: its save file (" + folder + "/Neighborhood.iff) is missing or damaged, with no "
-                "backup.\n\nRestore it from the original game? Its families and houses go back to how they were when "
-                "installed. Other neighborhoods stay as they are.",
-                { "Restore", T.Get(152, 3, "No") }, [this, n, name](int r) {
+    const auto no = InterfaceText("No", "Não");
+    Dialog.Show(name, Format(InterfaceText(
+        "The save file for this neighborhood (%s) is missing or damaged, and no backup was found.\n\nRestore this neighborhood from the original game? This restores its families and houses to their initial state.",
+        "O arquivo salvo desta vizinhança (%s) está ausente ou danificado, e nenhuma cópia de segurança foi encontrada.\n\nDeseja restaurar esta vizinhança a partir do jogo original? As famílias e casas desta vizinhança voltarão ao estado inicial."), {file}),
+        {InterfaceText("Restore", "Restaurar"), T.Get(152, 3, no.c_str())}, [this, n, name](int r) {
         if (r != 0) return;
         std::string err;
         FSO::Files::LoadProgress::Step("front: restoring " + UserDataSetup::FolderName(n) + " from the install");
-        if (!_FE->_Setup.RestoreFromInstall(n, &err)) { Dialog.Show(name, "The neighborhood could not be restored: " + err, { "OK" }, nullptr); return; }
+        if (!_FE->_Setup.RestoreFromInstall(n, &err)) {
+            Dialog.Show(name, Format(InterfaceText("Could not restore the neighborhood. %s",
+                "Não foi possível restaurar a vizinhança. %s"), {err}), {FrontStrings::Get().Get(152, 0, "OK")}, nullptr);
+            return;
+        }
         GoToNeighbourhood(n);
     });
 }
