@@ -6,12 +6,15 @@
 // FSO.Content.TS1.TS1NeighborhoodProvider — see TS1NeighbourProvider.h
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "content/TS1NeighbourProvider.h"
+#include "content/TS1FriendshipThreshold.h"
 #include "content/TS1LotLocationFiles.h"
 #include "content/TS1NeighbourhoodWriter.h"
 #include "content/ContentManager.h"
 #include "content/WorldContentFiles.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/FCNS.h"
 #include <algorithm>
+#include <limits>
 #if defined(__vita__) || defined(__SWITCH__)
 #include "core/DevicePath.h"
 #elif !defined(__3DS__)
@@ -278,6 +281,51 @@ Neighbour* TS1NeighborhoodProvider::GetNeighborByID(int16_t ID)
     if (Neighbors == nullptr) return nullptr;
     auto it = Neighbors->NeighbourByID.find(ID);
     return (it == Neighbors->NeighbourByID.end()) ? nullptr : it->second;
+}
+
+int FriendshipThreshold(Content& content)
+{
+    const auto* global = content.WorldObjectGlobals ? content.WorldObjectGlobals->Get("global", true) : nullptr;
+    const auto* tuning = global && global->Resource ? global->Resource->Get<FCNS>(2) : nullptr;
+    return FriendshipThreshold(tuning ? &tuning->Values : nullptr);
+}
+
+int32_t TS1NeighborhoodProvider::GetFriendFameInHalfStars(int16_t id)
+{
+    const auto* selected = GetNeighborByID(id);
+    const auto* world = ContentManager ? ContentManager->WorldObjects.get() : nullptr;
+    if (!selected || !world || selected->Unknown1 == 0) return 0;
+    constexpr size_t familyIndex = PERSON_FAMILY_NUMBER;
+    constexpr size_t fameIndex = 81;
+    const auto minimumDaily = FriendshipThreshold(*ContentManager);
+    const auto selectedFamily = selected->PersonData.size() > familyIndex
+        ? selected->PersonData[familyIndex] : 0;
+    const auto characters = UserPath + "/Characters/";
+
+    // Sims.exe 0x427281 reads both daily relationships and PD81 from NBRS.
+    int32_t total = 0;
+    for (const auto& [key, outgoing] : selected->Relationships) {
+        if (key == id || key < std::numeric_limits<int16_t>::min() ||
+            key > std::numeric_limits<int16_t>::max() || outgoing.empty() ||
+            outgoing.front() < minimumDaily) continue;
+        const auto* other = GetNeighborByID(static_cast<int16_t>(key));
+        if (!other || other->Unknown1 == 0 || other->PersonData.size() <= fameIndex) continue;
+        const auto family = other->PersonData[familyIndex];
+        if (family == 0 || family == selectedFamily) continue;
+        const auto incoming = other->Relationships.find(id);
+        if (incoming == other->Relationships.end() || incoming->second.empty() ||
+            incoming->second.front() < minimumDaily) continue;
+
+        const auto definition = world->Entries.find(other->GUID);
+        if (definition == world->Entries.end() || definition->second.Source != GameObjectSource::Standalone)
+            continue;
+        const auto& path = definition->second.FileName;
+        // The DVD installer copies these fallback townies into Characters.
+        if (path.compare(0, characters.size(), characters) == 0 ||
+            std::find(TemplateCharacterFiles.begin(), TemplateCharacterFiles.end(), path) != TemplateCharacterFiles.end())
+            total += other->PersonData[fameIndex];
+    }
+    return total;
 }
 
 FAMI* TS1NeighborhoodProvider::GetFamilyForHouse(int16_t ID)

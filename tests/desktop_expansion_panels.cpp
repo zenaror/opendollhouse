@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/ui/DesktopExpansionPanels.h"
+#include "content/ContentManager.h"
+#include "content/TS1NeighbourProvider.h"
+#include "files/formats/iff/chunks/NBRS.h"
 #include "catalog_info_text.hpp"
 #include "linux_text_renderer.hpp"
 #include <stdexcept>
@@ -23,8 +26,64 @@ std::vector<odh_host::TextOverlayLineRange> source_ranges(std::string_view value
 odh_host::TextOverlayResult record_draw(odh::RasterFrame&,std::string_view value,std::uint8_t,odh_host::TextOverlayStyle style){
     last_text=std::string(value);text_draws.push_back(style);return {};
 }
+
+void check_friend_fame() {
+    using namespace FSO::Content;
+    using FSO::Files::Formats::IFF::Chunks::NBRS;
+    using FSO::Files::Formats::IFF::Chunks::Neighbour;
+    auto* content = Content::Get();
+    auto& definitions = content->WorldObjects->Entries;
+    NBRS records;
+    TS1::TS1NeighborhoodProvider neighborhood(content, false);
+    neighborhood.Neighbors = &records;
+    neighborhood.UserPath = "save/UserData";
+    neighborhood.TemplateCharacterFiles = {"game/TemplateNPCs/HDT_01.iff"};
+    auto add = [&](int16_t id, int16_t family, int16_t fame, const char* path) -> Neighbour& {
+        auto row = std::make_unique<Neighbour>();
+        row->NeighbourID = id;
+        row->GUID = uint32_t(id);
+        row->PersonData.resize(82);
+        row->PersonData[61] = family;
+        row->PersonData[81] = fame;
+        row->Relationships[1] = {25};
+        auto& definition = definitions[row->GUID];
+        definition.Source = GameObjectSource::Standalone;
+        definition.FileName = path;
+        records.NeighbourByID[id] = row.get();
+        records.Entries.push_back(std::move(row));
+        return *records.Entries.back();
+    };
+
+    auto& selected = add(1, 5, 4, "save/UserData/Characters/selected.iff");
+    auto& friend1 = add(2, 1, 3, "save/UserData/Characters/friend.iff");
+    auto& friend2 = add(3, 2, 1, "game/TemplateNPCs/HDT_01.iff");
+    add(4, 5, 8, "save/UserData/Characters/family.iff");
+    add(5, 0, 8, "save/UserData/Characters/no_family.iff");
+    add(6, 3, 8, "save/UserData2/Characters/other_neighborhood.iff");
+    add(7, 3, 8, "game/TemplateNPCs/unregistered.iff");
+    add(8, 3, 8, "save/UserData/Characters/retired.iff").Unknown1 = 0;
+    add(9, 3, 8, "save/UserData/Characters/legacy.iff").PersonData.resize(80);
+    add(10, 3, 8, "save/UserData/Characters/no_reciprocal.iff").Relationships.clear();
+    add(11, 3, 8, "archive");
+    definitions[11].Source = GameObjectSource::Far;
+    selected.Relationships = {{1, {100}}, {2, {25}}, {3, {100}}, {4, {100}}, {5, {100}},
+        {6, {100}}, {7, {100}}, {8, {100}}, {9, {100}}, {10, {100}}, {11, {100}}, {65538, {100}}};
+    friend2.Relationships[1][0] = 24;
+    require(neighborhood.GetFriendFameInHalfStars(1) == 3);
+    require(neighborhood.GetFriendFameInHalfStars(100) == 0);
+    require(records.NeighbourByID[10]->Relationships.empty());
+    friend2.Relationships[1][0] = 25;
+    require(neighborhood.GetFriendFameInHalfStars(1) == 4);
+    friend1.PersonData[81] = -2;
+    require(neighborhood.GetFriendFameInHalfStars(1) == -1);
+    selected.Relationships[2][0] = 24;
+    selected.Relationships[3].clear();
+    require(neighborhood.GetFriendFameInHalfStars(1) == 0);
+    definitions.clear();
+}
 }
 int main() {
+    check_friend_fame();
     // Original PC token routing is independent of GUID/OBJD heuristics.
     const DesktopInventorySort sorts[]{DesktopInventorySort::gifts,DesktopInventorySort::magic,DesktopInventorySort::other};
     for(int type=-1;type<12;++type)for(auto sort:sorts) {

@@ -120,12 +120,12 @@ bool DrawDesktopFame(Canvas& canvas,LotScreen& screen,const DesktopFameSnapshot&
             for(int px=x-points*bar.W/10-15;px<=x;++px)pixel(px,y);
         }
     }
-    // Unknown friend eligibility remains unknown; do not paint a fabricated
-    // total or requirements line sourced from the one-way promotion helper.
     if(snapshot.friend_half_stars) {
         const auto half=*snapshot.friend_half_stars;
-        std::string value=std::to_string(half/2)+(half%2?".5":".0");
-        if(snapshot.required_friend_stars&&snapshot.friends_format&&half<*snapshot.required_friend_stars*2) {
+        // The DVD's formatter converts positive totals to stars. Negative totals
+        // keep the raw value, but the comparison still uses half-star units.
+        std::string value=half>0 ? std::to_string(half/2)+(half%2?".5":".0") : std::to_string(half)+".0";
+        if(snapshot.required_friend_stars&&snapshot.friends_format&&half<2LL * *snapshot.required_friend_stars) {
             auto format=*snapshot.friends_format;
             auto at=format.find("%s");if(at!=std::string::npos)format.replace(at,2,value);
             at=format.find("%d");if(at!=std::string::npos)format.replace(at,2,std::to_string(*snapshot.required_friend_stars));

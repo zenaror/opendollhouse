@@ -129,6 +129,8 @@ public:
     void InitSpecific(int32_t id);
 
     Neighbour* GetNeighborByID(int16_t ID);
+    /// Sum signed NBRS fame levels for friends in the current neighbourhood.
+    int32_t GetFriendFameInHalfStars(int16_t id);
     FAMI* GetFamilyForHouse(int16_t ID);
     /// C# `short?` — returns false for null.
     bool GetNeighborIDForGUID(uint32_t GUID, int16_t& result);

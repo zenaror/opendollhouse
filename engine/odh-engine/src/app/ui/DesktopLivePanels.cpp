@@ -2,6 +2,7 @@
 #ifndef __3DS__
 #include "app/ui/DesktopLivePanels.h"
 #include "app/ui/DesktopFamilyFriends.h"
+#include "content/TS1FriendshipThreshold.h"
 #include "content/TS1NeighbourProvider.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "app/ui/OriginalPCUI.h"
@@ -27,7 +28,6 @@
 #include "files/formats/iff/chunks/OBJD.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "files/formats/iff/chunks/NBRS.h"
-#include "files/formats/iff/chunks/FCNS.h"
 #include "files/FilePool.h"
 #include "original_control_panel.hpp"
 #include "character_ui_images.hpp"
@@ -310,17 +310,6 @@ void OfferDesktopLiveTabHelp(Canvas& canvas,LotScreen& screen){
         Rect(common.tabs[3].x,r.y,r.width,r.height));
 }
 
-namespace {
-int friendship_threshold(FSO::Content::Content& content) {
-    if(content.WorldObjectGlobals) {
-        auto* global=content.WorldObjectGlobals->Get("global",true);
-        if(global&&global->Resource)if(auto* constants=global->Resource->Get<FCNS>(2))
-            return DesktopFamilyFriendThreshold(&constants->Values);
-    }
-    return DesktopFamilyFriendThreshold(nullptr);
-}
-}
-
 std::optional<int> DesktopFamilyFriendsSnapshot(LotSession& session) {
     if(!session.HasFamilyBudget())return {};
     auto* content=FSO::Content::Content::Get();
@@ -331,7 +320,7 @@ std::optional<int> DesktopFamilyFriendsSnapshot(LotSession& session) {
     if(!family)return {};
     // Read the VM's shared neighbour relations immediately; never rewrite the
     // persisted FAMI cache, and never restrict friends to actors on this lot.
-    return DesktopFamilyFriendCount(*family,*provider->Neighbors,friendship_threshold(*content));
+    return DesktopFamilyFriendCount(*family,*provider->Neighbors,FSO::Content::TS1::FriendshipThreshold(*content));
 }
 
 odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::LivePanelTab tab,
@@ -407,7 +396,7 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
             out.relationship_stars_available=resources().stars_available;
             using Filter=odh_host::LiveRelationshipFilter;
             out.relationship_filter=filter==Filter::stars&&!out.relationship_stars_available?Filter::all:filter;
-            const auto threshold=friendship_threshold(*content);
+            const auto threshold=FSO::Content::TS1::FriendshipThreshold(*content);
             const auto word=[](const Neighbour& neighbor,size_t index){
                 return index<neighbor.PersonData.size()?neighbor.PersonData[index]:int16_t(0);
             };

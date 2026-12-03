@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
@@ -28,7 +29,6 @@
 #include "content/TS1NeighbourProvider.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/FAMI.h"
-#include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/NGBH.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -59,24 +59,6 @@ const int FameSkillPD[6] = { 10, 12, 11, 17, 18, 15 };
 const int PD_FAME_SCORE = 80, PD_FAME_LEVEL = 81, PD_FAME_HIGHWATER = 82;
 const int16_t MAX_FAME_LEVEL = 10; // fame.iff STR#1: Nobody .. Superstar (0 - 5 stars in half stars)
 
-/// Sum of the star power (stars) of the Sim's friends: neighbours it has a daily relationship >= 50 with.
-int32_t FriendStarPower(VMAvatar* avatar) {
-    auto prov = VMTS1Neighbourhood::Provider();
-    if (prov == nullptr || prov->Neighbors == nullptr) return 0;
-    auto me = VMTS1Neighbourhood::NeighborIDOf(avatar);
-    if (me <= 0) return 0;
-    int32_t halfStars = 0;
-    for (auto& n : prov->Neighbors->Entries) {
-        if (n->NeighbourID == me) continue;
-        auto rel = VMTS1Neighbourhood::GetRelationship(me, n->NeighbourID, false);
-        if (rel == nullptr || rel->empty() || (*rel)[0] < 50) continue;
-        auto live = VMTS1Neighbourhood::FindAvatarForNeighbor(avatar->Thread ? avatar->Thread->Context->VM : nullptr, n->NeighbourID);
-        int16_t level = (live != nullptr) ? live->GetPersonData((VMPersonDataVariable)PD_FAME_LEVEL)
-            : (((int32_t)n->PersonData.size() > PD_FAME_LEVEL) ? n->PersonData[PD_FAME_LEVEL] : (int16_t)0);
-        halfStars += std::max<int16_t>(0, level);
-    }
-    return halfStars / 2;
-}
 }
 
 int16_t VMGenericTS1Call::FameLevelFor(VMAvatar* avatar, int16_t level, bool promote)
@@ -84,13 +66,17 @@ int16_t VMGenericTS1Call::FameLevelFor(VMAvatar* avatar, int16_t level, bool pro
     const auto& t = FSO::Content::Content::Get()->GetFameTuning();
     auto score = avatar->GetPersonData((VMPersonDataVariable)PD_FAME_SCORE);
     if (promote) {
-        int32_t friends = -1;
+        std::optional<int32_t> friendHalfStars;
         while (level < MAX_FAME_LEVEL && level < (int16_t)t.ScoreNeeded.size()) {
             // the requirement row `level` gets the Sim from `level` to `level + 1`
             if (score < t.ScoreNeeded[level]) break;
-            if (level < (int16_t)t.FriendPowerNeeded.size() && t.FriendPowerNeeded[level] > 0) {
-                if (friends < 0) friends = FriendStarPower(avatar);
-                if (friends < t.FriendPowerNeeded[level]) break;
+            if (level < (int16_t)t.FriendPowerNeeded.size()) {
+                if (!friendHalfStars) {
+                    auto* provider = VMTS1Neighbourhood::Provider();
+                    friendHalfStars = provider
+                        ? provider->GetFriendFameInHalfStars(VMTS1Neighbourhood::NeighborIDOf(avatar)) : 0;
+                }
+                if (*friendHalfStars < 2LL * t.FriendPowerNeeded[level]) break;
             }
             bool skills = true;
             if (level < (int16_t)t.SkillsNeeded.size()) {

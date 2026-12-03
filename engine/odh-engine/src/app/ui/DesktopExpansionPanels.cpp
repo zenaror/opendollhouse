@@ -106,6 +106,8 @@ DesktopFameSnapshot CaptureDesktopFame(LotSession& session) {
     out.language=TextLanguage();
     auto content=FSO::Content::Content::Get();
     if(!content)return out;
+    out.friend_half_stars=content->Neighborhood
+        ? content->Neighborhood->GetFriendFameInHalfStars(*out.neighbor_id) : 0;
     struct Resources {
         std::string root;
         std::unique_ptr<odh_host::GameUiStrings> live;

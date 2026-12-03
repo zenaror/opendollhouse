@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/ui/DesktopFamilyFriends.h"
+#include "content/TS1FriendshipThreshold.h"
 #ifndef ODH_FAMILY_FRIENDS_HELPER_ONLY
 #include "app/ui/DesktopLivePanels.h"
 #include "app/front/TS1Font.h"
@@ -31,7 +32,7 @@ int main(int argc,char** argv){try{
         std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(input),{}};
         need(bool(input)||input.eof(),"FCNS fixture payload read");
         const auto constants=odh::read_named_float_constants(odh::View(bytes.data(),bytes.size()));
-        need(DesktopFamilyFriendThreshold(&constants)==50,"actual DVD FCNS2 threshold50");
+        need(FSO::Content::TS1::FriendshipThreshold(&constants)==50,"actual DVD FCNS2 threshold50");
         std::cout<<"actual FCNS2 threshold50 passed\n";
     }
 #endif
@@ -47,7 +48,7 @@ int main(int argc,char** argv){try{
     FAMI family;family.HouseNumber=9;family.FamilyGUIDs={101,102};family.FamilyFriends=777;
     family.RuntimeSubset={101};
     auto pair=[](Neighbour& a,Neighbour& b,int ab,int ba){a.Relationships[b.NeighbourID]={int16_t(ab),0,-100};b.Relationships[a.NeighbourID]={int16_t(ba),0,-100};};
-    int threshold=DesktopFamilyFriendThreshold(nullptr);
+    int threshold=FSO::Content::TS1::FriendshipThreshold(nullptr);
     need(threshold==25,"constructor fallback25 only when property absent");
     auto count=[&]{return DesktopFamilyFriendCount(family,neighbors,threshold);};
     need(count()==0,"missing relationships do not count");
@@ -56,15 +57,15 @@ int main(int argc,char** argv){try{
         std::cout<<"BOUNDARY member_to_external="<<ab<<" external_to_member="<<ba<<" count="<<count()<<'\n';
     }
     odh::NamedFloatConstants tuning;tuning.records.push_back({"friendship threshold",50.f,{}});
-    threshold=DesktopFamilyFriendThreshold(&tuning);
+    threshold=FSO::Content::TS1::FriendshipThreshold(&tuning);
     need(threshold==50,"loaded named FCNS property overrides fallback");
     for(const auto ab:{49,50})for(const auto ba:{49,50}){
         pair(member,friend1,ab,ba);need(count()==(ab==50&&ba==50),"loaded mutual slot0 boundary49/50");
         std::cout<<"LOADED_BOUNDARY member_to_external="<<ab<<" external_to_member="<<ba<<" count="<<count()<<'\n';
     }
-    tuning.records[0].value=25.f;threshold=DesktopFamilyFriendThreshold(&tuning);
+    tuning.records[0].value=25.f;threshold=FSO::Content::TS1::FriendshipThreshold(&tuning);
     need(threshold==25,"alternate loaded threshold is respected");
-    tuning.records[0].value=49.9f;need(DesktopFamilyFriendThreshold(&tuning)==49,"original truncation toward zero");
+    tuning.records[0].value=49.9f;need(FSO::Content::TS1::FriendshipThreshold(&tuning)==49,"original truncation toward zero");
     pair(member,friend1,25,25);
     pair(otherMember,friend1,100,100);need(count()==1,"shared friend counts once across full family, not runtime subset");
     pair(member,otherMember,100,100);need(count()==1,"intrafamily excluded");
@@ -105,7 +106,7 @@ int main(int argc,char** argv){try{
         auto* global=content->WorldObjectGlobals->Get("global",true);
         need(global&&global->Resource,"actual readonly global resource");
         auto* constants=global->Resource->Get<FCNS>(2);
-        need(constants&&DesktopFamilyFriendThreshold(&constants->Values)==50,"DVD FCNS2 loads real threshold50");
+        need(constants&&FSO::Content::TS1::FriendshipThreshold(&constants->Values)==50,"DVD FCNS2 loads real threshold50");
         provider.GameState.ActiveFamily=&family;session._AllowsLive=true;
         pair(member,friend1,25,25);pair(otherMember,friend1,25,25);
         need(DesktopFamilyFriendsSnapshot(session)==0,"actual resource threshold rejects25 pairs");

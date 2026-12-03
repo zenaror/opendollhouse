@@ -3,24 +3,8 @@
 #include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include <algorithm>
-#include <cmath>
-#include <limits>
-#include <stdexcept>
-#include "odh/named_float_constants.hpp"
 
 namespace simapp { namespace original {
-// 45928c loads Global FCNS#2 before querying the named property. The
-// constructor fallback is25; the shipped DVD record overrides it with50.
-inline int DesktopFamilyFriendThreshold(const odh::NamedFloatConstants* tuning) {
-    if(tuning)for(const auto& record:tuning->records)if(record.name=="friendship threshold") {
-        const auto value=double(record.value);
-        if(!std::isfinite(value)||value<std::numeric_limits<int>::min()||value>std::numeric_limits<int>::max())
-            throw std::runtime_error("Friendship threshold exceeds integer bounds");
-        return static_cast<int>(value); // DVD63604c truncates toward zero.
-    }
-    return 25;
-}
-
 // PC DVD 6e598c22: 427c21 counts external neighbour records once, using
 // the mutual slot-0 predicate 42720f. TS1 PD61 is family number, not the
 // inherited TSO enum named IncomingFriends. PD65 >= 2 denotes a pet.
