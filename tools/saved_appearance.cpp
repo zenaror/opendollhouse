@@ -180,7 +180,7 @@ struct SavedAppearanceResources::Impl {
                 if(ext==".cmx"){
                     if(catalog_mode)continue;
                     odh::AppearanceCollection decoded;
-                    try{BufferedResourceFile input(path);decoded=odh::read_cmx_appearances(odh::View(input,std::filesystem::file_size(path)));}
+                    try{BufferedResourceFile input(path.string());decoded=odh::read_cmx_appearances(odh::View(input,std::filesystem::file_size(path)));}
                     catch(const odh::FormatError& error){note_metadata_failure(path.string(),error);continue;}
                     for(const auto& appearance:decoded.appearances)add(loose_appearance_names,appearance.name,path.string());
                 }
