@@ -202,6 +202,8 @@ Notable changes for players and contributors, following
 
 - Illustrated object popups use the installed object's authored picture and
   center it in the dialog at its original sprite scale.
+- Desktop illustrated notices use the DVD's window proportions, complete
+  titles and text flow around the picture.
 
 - Older household saves reconnect residents to their neighborhood records.
   Desktop Relationships excludes the selected Sim, uses full portrait cells,

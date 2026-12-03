@@ -958,7 +958,14 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     if(foldableLesson&&lot.Desktop&&canvas.Height>=240)
         appearance.body_text=original::TutorialBodyTextBackend(state.prompt.message,original::TextLanguage());
     auto image=illustration?original::Bitmap(*illustration):odh::BitmapImage{};
-    if(illustration)appearance.illustration=&image;
+    if(illustration) {
+        appearance.illustration=&image;
+        if(lot.Desktop&&canvas.Height>=240&&_DesktopType==0) {
+            appearance.picture_popup=true;
+            appearance.body_text=original::TutorialBodyTextBackend(state.prompt.message,original::TextLanguage());
+            appearance.title_text=original::PictureDialogTitleTextBackend(state.prompt.title,original::TextLanguage());
+        }
+    }
     const auto layout=odh_host::vm_message_dialog_layout(canvas.Width,canvas.Height,state,original::TextLanguage(),appearance);
     if(!layout)return false;
     auto page=original::PaintDialog(canvas,state,original::TextLanguage(),_DesktopFirstLine,appearance,*layout);

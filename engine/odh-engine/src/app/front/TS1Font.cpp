@@ -263,15 +263,25 @@ void DrawFamilyFriendsCounter(Canvas& c,const std::string& text) {
                            RGBA(41,231,90),PanelLabelSlot::FamilyFriends,true);
 }
 
-const TS1Font* TutorialBodyFont() {
-    static TS1Font face;
-    static unsigned loadedGeneration=0;
+static const TS1Font* OriginalWrappedFace(TS1Font& face,unsigned& loadedGeneration,const char* resource) {
     if(!g_Loaded)return nullptr;
     if(loadedGeneration!=g_FontGeneration){
-        face.LoadTutorialBody(ResGraphics::Get().Raw("Fonts/variablesans_12.ffn"));
+        face.LoadTutorialBody(ResGraphics::Get().Raw(resource));
         loadedGeneration=g_FontGeneration;
     }
     return face.Loaded()?&face:nullptr;
+}
+
+const TS1Font* TutorialBodyFont() {
+    static TS1Font face;
+    static unsigned generation=0;
+    return OriginalWrappedFace(face,generation,"Fonts/variablesans_12.ffn");
+}
+
+const TS1Font* PictureDialogTitleFont() {
+    static TS1Font face;
+    static unsigned generation=0;
+    return OriginalWrappedFace(face,generation,"Fonts/variablesans_14.ffn");
 }
 #endif
 

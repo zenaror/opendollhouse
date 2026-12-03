@@ -64,9 +64,10 @@ std::string TutorialBytes(std::string_view text, uint8_t language) {
     return bytes;
 }
 
-odh_host::TextOverlayExtent MeasureTutorial(std::string_view text,uint8_t language,int,int width) {
+template<const front::TS1Font* (*face_provider)()>
+odh_host::TextOverlayExtent MeasureAuthored(std::string_view text,uint8_t language,int,int width) {
     if(text.empty())return {};
-    const auto& face=*front::TutorialBodyFont();
+    const auto& face=*face_provider();
     const auto lines=front::Wrap(face,TutorialBytes(text,language),width>0?width:std::numeric_limits<int>::max()/2);
     int extent=0;
     for(const auto& line:lines)extent=std::max(extent,face.Width(line));
@@ -134,19 +135,19 @@ odh_host::TextOverlayResult Draw(odh::RasterFrame& frame,std::string_view text,
                                uint8_t language,odh_host::TextOverlayStyle style) {
     return DrawEncoded(frame,Encode(text,language),style);
 }
-odh_host::TextOverlayResult DrawTutorial(odh::RasterFrame& frame,std::string_view text,
+template<const front::TS1Font* (*face_provider)()>
+odh_host::TextOverlayResult DrawAuthored(odh::RasterFrame& frame,std::string_view text,
                                uint8_t language,odh_host::TextOverlayStyle style) {
     auto bytes=TutorialBytes(text,language);
     const auto glyphs=std::count_if(bytes.begin(),bytes.end(),[](unsigned char c){return c>=32;});
-    return DrawEncoded(frame,{std::move(bytes),size_t(glyphs),0},style,front::TutorialBodyFont());
+    return DrawEncoded(frame,{std::move(bytes),size_t(glyphs),0},style,face_provider());
 }
-}
-odh_host::TextOverlayBackend GameFontTextBackend() { return {Measure,Draw}; }
-const odh_host::TextOverlayBackend* TutorialBodyTextBackend(std::string_view text,uint8_t language) {
+template<const front::TS1Font* (*face_provider)()>
+const odh_host::TextOverlayBackend* AuthoredTextBackend(std::string_view text,uint8_t language) {
     // The asset is a single-byte Western font. Keep the host shaper for text
     // that requires other code pages or glyphs absent from that font.
     if(language>11&&language!=14)return nullptr;
-    const auto* face=front::TutorialBodyFont();
+    const auto* face=face_provider();
     if(!face)return nullptr;
     try {
         auto bytes=TutorialBytes(text,language);
@@ -155,8 +156,16 @@ const odh_host::TextOverlayBackend* TutorialBodyTextBackend(std::string_view tex
     }catch(const std::invalid_argument&){
         return nullptr;
     }
-    static const odh_host::TextOverlayBackend tutorial{MeasureTutorial,DrawTutorial};
-    return &tutorial;
+    static const odh_host::TextOverlayBackend backend{MeasureAuthored<face_provider>,DrawAuthored<face_provider>};
+    return &backend;
+}
+}
+odh_host::TextOverlayBackend GameFontTextBackend() { return {Measure,Draw}; }
+const odh_host::TextOverlayBackend* TutorialBodyTextBackend(std::string_view text,uint8_t language) {
+    return AuthoredTextBackend<front::TutorialBodyFont>(text,language);
+}
+const odh_host::TextOverlayBackend* PictureDialogTitleTextBackend(std::string_view text,uint8_t language) {
+    return AuthoredTextBackend<front::PictureDialogTitleFont>(text,language);
 }
 void InstallTextBackendIfNeeded() {
     if(!odh_host::text_overlay_backend_available())odh_host::set_text_overlay_backend(GameFontTextBackend());

@@ -488,10 +488,10 @@ odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildHelpThumbnail(std::uin
     });
 }
 Canvas OriginalPCUI::BuildDialogObjectPicture(std::uint32_t guid){
-    // The DVD kit picture is centered 81px from the dialog's upper and left edges.
-    // With the 18px dialog margin, the center of this picture is (63,63).
-    constexpr int side=128;
-    constexpr int center=63;
+    // The DVD picture well starts 21px from the panel edge and centers the
+    // authored sprite at 81px, leaving a 120px canvas for the picture.
+    constexpr int side=120;
+    constexpr int center=side/2;
     auto thumbnail=FitAuthoredThumbnail(side,side,[guid](std::uint8_t zoom){
         return BuildCatalogThumbnail(guid,zoom,true,true);
     });

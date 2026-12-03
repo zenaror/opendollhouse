@@ -13,6 +13,7 @@
 #include "app/LotScreen.h"
 #include "app/UIStrings.h"
 #include "app/front/SimDialogView.h"
+#include "linux_vm_dialog.hpp"
 #include <cstdio>
 #include <stdexcept>
 
@@ -45,6 +46,30 @@ static Chunks::STR* MakeResource(IffFile& file, uint8_t blue) {
 
 int main() {
     try {
+        // A long title must fit beside the complete picture canvas in a
+        // desktop notice while the compact presentation retains its own fit.
+        const odh_host::TextOverlayBackend measured{
+            [](std::string_view text,std::uint8_t,int,int width) -> odh_host::TextOverlayExtent {
+                const int extent=int(text.size())*10;
+                const int available=width>0?width:extent;
+                return {std::min(extent,available),available>0?(extent+available-1)/available*23:0};
+            },nullptr};
+        const odh::BitmapImage picture{120,120,32,true,{},0};
+        odh::DialogState message;
+        message.prompt.title=std::string(44,'W');
+        message.prompt.message=std::string(320,'a');
+        odh_host::VmDialogAppearance skin;
+        skin.illustration=&picture;
+        skin.body_text=&measured;
+        skin.title_text=&measured;
+        skin.picture_popup=true;
+        const auto wide=odh_host::vm_message_dialog_layout(800,600,message,14,skin);
+        Require(wide && wide->width>=624 && wide->picture_inset==138 &&
+            wide->illustration.x==wide->x+21 && wide->illustration.width==120,
+            "wide picture notice must retain its title and whole picture well");
+        const auto compact=odh_host::vm_message_dialog_layout(320,200,message,14,skin);
+        Require(compact && compact->width<320 && compact->picture_inset==0,
+            "compact notice must stay inside its viewport");
         VMContext context(nullptr);
         VM vm(&context, nullptr);
         VMThread thread(&context, nullptr, 8);

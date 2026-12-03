@@ -64,6 +64,7 @@ void DrawPanelLabel(Canvas&, TS1Size, const Rect&, const std::string&, uint32_t 
 Rect FamilyFriendsCounterBounds(int canvasHeight);
 void DrawFamilyFriendsCounter(Canvas&, const std::string&);
 const TS1Font* TutorialBodyFont();
+const TS1Font* PictureDialogTitleFont();
 std::vector<std::string> Wrap(const TS1Font&, const std::string&, int maxWidth);
 #endif
 std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth);
