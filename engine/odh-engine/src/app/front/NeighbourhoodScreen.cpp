@@ -1585,9 +1585,15 @@ void NeighbourhoodScreen::OnButton(const std::string& id) {
     if (id == "prev") { SwitchNeighbourhood(-1); return; }
     if (id == "next") { SwitchNeighbourhood(+1); return; }
     if (id == "exit") {
-        Dialog.Show(T.Get(153, 1, "Quit?"), T.Get(153, 2, "Are you sure you want to quit?"), { T.Get(152, 2, "Yes"), T.Get(152, 3, "No") }, [this](int r) {
+        const auto title = T.Get(153, 1, "Quit?");
+        const auto message = T.Get(153, 2, "Are you sure you want to quit?");
+        const auto respond = [this](int r) {
             if (r == 0) { _FE->SaveSettings(); _FE->QuitRequested = true; }
-        });
+        };
+        if (_FE->IsDesktop())
+            Dialog.ShowConfirmation(title, message, { T.Get(152, 0, "OK"), T.Get(152, 1, "Cancel") }, respond);
+        else
+            Dialog.Show(title, message, { T.Get(152, 2, "Yes"), T.Get(152, 3, "No") }, respond);
         return;
     }
 }

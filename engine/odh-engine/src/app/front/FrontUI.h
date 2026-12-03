@@ -77,6 +77,8 @@ public:
 
     void Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons,
         std::function<void(int)> onResult, int cancelButton = -1, const std::string& illustration = {});
+    void ShowConfirmation(const std::string& title, const std::string& message,
+        const std::vector<std::string>& buttons, std::function<void(int)> onResult);
     void ShowChoice(const std::string& title,const std::string& message,
         const std::vector<std::string>& choices,const std::vector<std::string>& buttons,
         std::function<void(int,int)> onResult);
@@ -114,6 +116,7 @@ private:
     int _FirstLine = 0, _MaxFirstLine = 0;
     int _CancelButton = -1;
     bool _Desktop = false;
+    bool _Confirmation = false;
 };
 
 }}

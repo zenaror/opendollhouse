@@ -200,6 +200,9 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Desktop Save and Quit prompts size their panels and buttons from the
+  localized text. The neighborhood Quit prompt uses OK and Cancel.
+
 - The numeric keypad Enter key confirms desktop prompts such as saving
   before returning to the neighborhood.
 

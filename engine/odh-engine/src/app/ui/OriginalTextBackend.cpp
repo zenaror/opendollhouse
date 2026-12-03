@@ -171,6 +171,9 @@ const odh_host::TextOverlayBackend* TutorialBodyTextBackend(std::string_view tex
 const odh_host::TextOverlayBackend* PictureDialogTitleTextBackend(std::string_view text,uint8_t language) {
     return AuthoredTextBackend<front::PictureDialogTitleFont>(text,language);
 }
+const odh_host::TextOverlayBackend* ConfirmationTextBackend(std::string_view text,uint8_t language) {
+    return AuthoredTextBackend<front::ConfirmationFont>(text,language);
+}
 void InstallTextBackendIfNeeded() {
     if(!odh_host::text_overlay_backend_available())odh_host::set_text_overlay_backend(GameFontTextBackend());
 }

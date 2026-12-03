@@ -11,6 +11,7 @@
 #include "original_win_button.hpp"
 #include "app/ui/OriginalDialogArt.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/ui/OriginalTextBackend.h"
 #endif
 
 namespace simapp { namespace front {
@@ -152,6 +153,7 @@ void FrontDialog::Show(const std::string& title, const std::string& message,
         const std::vector<std::string>& buttons, std::function<void(int)> onResult, int cancelButton,
         const std::string& illustration) {
     Title = title; Message = message;
+    _Confirmation = false;
     _LotDetails.reset();
     _FirstLine=_MaxFirstLine=0;
     Choices.clear();SelectedChoice=0;
@@ -169,6 +171,12 @@ void FrontDialog::Show(const std::string& title, const std::string& message,
     (void)illustration;
 #endif
     Open = true;
+}
+
+void FrontDialog::ShowConfirmation(const std::string& title, const std::string& message,
+        const std::vector<std::string>& buttons, std::function<void(int)> onResult) {
+    Show(title, message, buttons, std::move(onResult));
+    _Confirmation = true;
 }
 
 void FrontDialog::ShowChoice(const std::string& title,const std::string& message,
@@ -368,6 +376,13 @@ bool FrontDialog::Draw(Canvas& c) {
         if(Buttons.size()>1)state.prompt.no=original::UIString(Buttons[1].Label);
         if(Buttons.size()>2)state.prompt.cancel=original::UIString(Buttons[2].Label);
         auto appearance=original::DialogAppearance();
+        appearance.confirmation=_Confirmation;
+        if (_Confirmation) {
+            appearance.body_text=original::ConfirmationTextBackend(
+                state.prompt.title+" "+state.prompt.message,original::TextLanguage());
+            appearance.response_text=original::TutorialBodyTextBackend(
+                state.prompt.yes+" "+state.prompt.no+" "+state.prompt.cancel,original::TextLanguage());
+        }
         if (_Illustration) appearance.illustration = &*_Illustration;
         appearance.response_pointer=_Pointer;
         for(size_t i=0;i<Buttons.size();++i)if(Buttons[i].Pressed())appearance.pressed_response=i;

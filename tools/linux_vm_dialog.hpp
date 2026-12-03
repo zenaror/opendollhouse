@@ -31,6 +31,8 @@ struct VmDialogAppearance {
     const TextOverlayBackend* body_text=nullptr; // Optional matched measurement and paint for the message body.
     const TextOverlayBackend* title_text=nullptr;
     bool picture_popup=false;
+    bool confirmation=false;
+    const TextOverlayBackend* response_text=nullptr;
 };
 
 struct VmMessageDialogLayout {
@@ -39,6 +41,7 @@ struct VmMessageDialogLayout {
     odh::UiBitmapRect illustration; // Exact same image bounds for measuring and painting.
     std::uint8_t response_count=0; // Shared painting/hit count for this measured appearance.
     int picture_inset=0,picture_bottom=0; // Text exclusion measured from the panel's origin.
+    int response_stride=0, confirmation_title_height=0;
 };
 
 std::optional<VmMessageDialogLayout> vm_message_dialog_layout(

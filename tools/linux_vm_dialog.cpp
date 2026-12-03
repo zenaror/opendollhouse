@@ -57,6 +57,12 @@ constexpr int picture_body_font=17;
 constexpr int picture_button_width=100;
 constexpr int picture_button_height=33;
 constexpr int picture_measure_limit=8192;
+constexpr int confirmation_margin=16;
+constexpr int confirmation_title_padding=2;
+constexpr int confirmation_text_gap=8;
+constexpr int confirmation_font=21;
+constexpr int confirmation_response_font=23;
+constexpr int authored_response_tracking=1;
 
 int message_offset(bool compact,bool hint,bool has_title,bool authored){
     if(compact)return has_title?26:6;
@@ -205,6 +211,50 @@ VmMessageDialogLayout picture_popup_layout(int fw,int fh,const odh::DialogState&
         uint8_t(count),slot_width+picture_gap,image_end};
 }
 
+VmMessageDialogLayout confirmation_layout(int fw,int fh,const odh::DialogState& state,
+        std::uint8_t language,const VmDialogAppearance& appearance) {
+    const auto measure=appearance.body_text?appearance.body_text->measure:measure_text_overlay;
+    const auto text=[&](std::string_view label,int column=0) {
+        return measure(label,language,confirmation_font,column);
+    };
+    const auto& prompt=state.prompt;
+    if(prompt.title.size()>4096 || prompt.message.size()>4096)
+        throw std::invalid_argument("dialog text outside layout budget");
+    const int margin=confirmation_margin;
+    const int title_width=prompt.title.empty()?0:text(prompt.title).width+2*confirmation_title_padding;
+    const int title_height=prompt.title.empty()?0:text(prompt.title).height+2*confirmation_title_padding;
+    const int line_height=text("Ag").height;
+    int column=std::max(200-2*margin,title_width);
+    // Allow an ordinary sentence to fit on one line before measuring its
+    // height. Longer descriptions keep their wrapped text at the last width.
+    if(text(prompt.message,column).height>line_height)column=column*3/2;
+    if(text(prompt.message,column).height>line_height)column=column*4/3;
+
+    const int count=static_cast<int>(vm_dialog_button_count(state.instruction.operands[5]));
+    const int frame_width=appearance.button_strip?int(appearance.button_strip->width/4):65;
+    const int frame_height=appearance.button_strip?int(appearance.button_strip->height):33;
+    const int padding=std::max(0,2*((frame_width-1)/2-10));
+    const auto measure_response=appearance.response_text?appearance.response_text->measure:measure_text_overlay;
+    const auto response_width=[&](std::string_view label) {
+        return label.empty()?0:measure_response(label,language,confirmation_response_font,0).width+
+            (appearance.response_text?authored_response_tracking:0);
+    };
+    const int label_width=std::max({response_width(prompt.yes),response_width(prompt.no),response_width(prompt.cancel)});
+    const int width_limit=fw-2*margin;
+    const int button_width=std::min(std::max(100,label_width+padding),
+        (width_limit-(count+3)*margin)/count);
+    const int width=std::min(width_limit,std::max(column+2*margin,count*button_width+(count+3)*margin));
+    const int body_height=text(prompt.message,std::min(column,width-2*margin)).height;
+    const int height=std::min(fh-2*margin,title_height+body_height+frame_height+3*margin+confirmation_text_gap);
+    const int x=(fw-width)/2,y=(fh-height)/2;
+    const int gap=(width-2*margin-count*button_width)/(count+1);
+    VmMessageDialogLayout layout{x,y,width,height,x+margin+gap,y+height-margin-frame_height,
+        button_width,frame_height,{},uint8_t(count)};
+    layout.response_stride=button_width+gap;
+    layout.confirmation_title_height=title_height;
+    return layout;
+}
+
 odh::UiBitmapRect illustration_extent(int fw,int fh,const odh::DialogState& state,const VmDialogAppearance& appearance){
     const auto* image=appearance.illustration;
     if(!image||!image->width||!image->height)return {};
@@ -326,6 +376,8 @@ std::optional<VmMessageDialogLayout> vm_message_dialog_layout(
         std::uint32_t fw,std::uint32_t fh,const odh::DialogState& state,
         std::uint8_t language,const VmDialogAppearance& appearance){
     if(fw<240||fh<160||fw>8192||fh>8192)return {};
+    if(appearance.confirmation&&fw>=640&&fh>=240)
+        return confirmation_layout(fw,fh,state,language,appearance);
     const bool picture=appearance.picture_popup&&fh>=240&&appearance.illustration&&
         appearance.illustration->width&&appearance.illustration->height&&state.instruction.operands[5]<=2;
     if(!appearance.tutorial_card&&!appearance.tutorial_hint&&!picture)
@@ -435,6 +487,25 @@ static TextOverlayResult draw_dialog_body(odh::RasterFrame& frame,std::string_vi
     const bool authored=appearance.body_text!=nullptr;
     const auto draw_body=authored?appearance.body_text->draw:draw_text_overlay;
     const auto measure_body=authored?appearance.body_text->measure:measure_text_overlay;
+    if(layout->response_stride>0){
+        style.x=layout->x+confirmation_margin;
+        style.y=layout->y+confirmation_margin;
+        style.width=layout->width-2*confirmation_margin;
+        style.font_size_px=confirmation_font;
+        style.background={0,0,0,0};
+        if(!title.empty()){
+            style.height=layout->confirmation_title_height;
+            style.padding=confirmation_title_padding;
+            (void)draw_body(frame,title,language,style);
+            style.y+=layout->confirmation_title_height+confirmation_text_gap;
+        }
+        style.padding=0;
+        style.height=layout->ok_y-confirmation_margin-style.y;
+        style.centered=true;
+        style.wrap_lines=true;
+        style.first_line=first_line;
+        return draw_body(frame,message,language,style);
+    }
     const bool picture=layout->picture_inset>0;
     const auto margin=picture?picture_margin:authored?authored_lesson_margin:tutorial_card?tutorial_margin:content_margin;
     style.x=layout->x+margin;style.width=layout->width-2*margin;style.padding=2;
@@ -511,6 +582,8 @@ namespace {
 odh::UiBitmapRect response_box(const VmMessageDialogLayout& l,std::size_t count,std::size_t index){
     if(index>=count)return {};
     const int width=l.ok_width;
+    if(l.response_stride>0)
+        return {l.ok_x+static_cast<int>(index)*l.response_stride,l.ok_y,width,l.ok_height};
     if(l.picture_inset>0){
         const int gap=(l.width-2*picture_margin-static_cast<int>(count)*width)/static_cast<int>(count+1);
         return {l.ok_x+static_cast<int>(index)*(width+gap),l.ok_y,width,l.ok_height};
@@ -533,12 +606,13 @@ void draw_response(odh::RasterFrame& frame,odh::UiBitmapRect box,std::string_vie
         fill(frame,box.x,box.y,box.width,box.height,focused?Color{137,107,59,255}:Color{102,76,43,255});
     }
     TextOverlayStyle style;style.x=box.x;style.y=box.y;style.width=box.width;style.height=box.height;
-    style.font_size_px=14;style.padding=2;style.background={0,0,0,0};
+    style.font_size_px=appearance.confirmation?confirmation_response_font:14;style.padding=2;style.background={0,0,0,0};
     style.centered=true;
     const bool hover=appearance.response_pointer&&box.contains((*appearance.response_pointer)[0],(*appearance.response_pointer)[1]);
     const bool caption_focus=appearance.response_pointer?hover:focused;
     style.foreground=disabled?Color{128,128,128,255}:appearance.button_strip&&caption_focus?Color{255,255,0,255}:Color{255,250,231,255};
-    (void)draw_text_overlay(frame,label,language,style);
+    const auto draw=appearance.response_text?appearance.response_text->draw:draw_text_overlay;
+    (void)draw(frame,label,language,style);
 }
 }
 
@@ -618,7 +692,9 @@ static TextOverlayResult paint_vm_dialog(odh::RasterFrame& frame,const odh::Dial
         state.prompt.cancel.empty()?cancel:std::string_view(state.prompt.cancel)}};
     const bool contact_selected=std::any_of(state.prompt.choices.begin(),state.prompt.choices.end(),[&](const auto& c){return std::to_string(c.value)==state.input;});
     for(std::size_t n=0;n<count;++n)
-        draw_response(frame,response_box(*layout,count,n),labels[n],language,n==state.selected_button,appearance,type==10&&appearance.phonebook_cancel_button&&n==0&&!contact_selected,n);
+        draw_response(frame,response_box(*layout,count,n),labels[n],language,
+            !appearance.confirmation&&n==state.selected_button,appearance,
+            type==10&&appearance.phonebook_cancel_button&&n==0&&!contact_selected,n);
     TextOverlayStyle style;style.font_size_px=14;style.padding=2;style.foreground={255,250,231,255};
     style.background={0,0,0,0};
     if(odh::dialog_selector_type(type)&&!state.prompt.choices.empty()){

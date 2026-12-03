@@ -283,6 +283,12 @@ const TS1Font* PictureDialogTitleFont() {
     static unsigned generation=0;
     return OriginalWrappedFace(face,generation,"Fonts/variablesans_14.ffn");
 }
+
+const TS1Font* ConfirmationFont() {
+    static TS1Font face;
+    static unsigned generation=0;
+    return OriginalWrappedFace(face,generation,"Fonts/variablesans_11.ffn");
+}
 #endif
 
 template<class Measure>

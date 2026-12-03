@@ -894,7 +894,7 @@ bool App::SaveOpenLot(bool leaving) {
 void App::ConfirmLotQuit() {
     auto& strings = front::FrontStrings::Get();
     _LotQuitDialog = true;
-    _LotDialog->Show(strings.Get(153, 1, "Quit?"), strings.Get(153, 2, "Are you sure you want to quit?"),
+    _LotDialog->ShowConfirmation(strings.Get(153, 1, "Quit?"), strings.Get(153, 2, "Are you sure you want to quit?"),
         { strings.Get(152, 0, "OK"), strings.Get(152, 1, "Cancel") },
         [this](int result) {
             _LotQuitDialog = false;
@@ -1025,7 +1025,7 @@ bool App::LotFlow(const AppInput& in) {
                 return true;
             }
 #endif
-            _LotDialog->Show(T.Get(153, 3, "Save"), T.Get(153, 4, "Do you want to save the game?"), ync, [this](int r) {
+            _LotDialog->ShowConfirmation(T.Get(153, 3, "Save"), T.Get(153, 4, "Do you want to save the game?"), ync, [this](int r) {
                 if (r == 2) return;
                 _PendingLeave = r == 0 ? 1 : 2;
             });
@@ -1054,7 +1054,7 @@ bool App::LotFlow(const AppInput& in) {
             }
 #endif
             _LotQuitDialog = true;
-            _LotDialog->Show(T.Get(153, 5, "Quit?"), T.Get(153, 6, "Do you want to save before quitting?"), ync, [this](int r) {
+            _LotDialog->ShowConfirmation(T.Get(153, 5, "Quit?"), T.Get(153, 6, "Do you want to save before quitting?"), ync, [this](int r) {
                 _LotQuitDialog = false;
                 if (r == 2) return;
                 _PendingLeave = r == 0 ? 3 : 4;

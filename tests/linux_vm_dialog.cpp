@@ -45,6 +45,38 @@ int main(){
             "OK button top-left was not accepted");
         require(!odh_host::vm_message_dialog_ok_hit(*layout,layout->x,layout->y),
             "panel area was confused with the OK button");
+        {
+            const odh_host::TextOverlayBackend font{
+                [](std::string_view text,std::uint8_t,int,int wrap) {
+                    const int width=text=="Long caption"?68:7*static_cast<int>(text.size());
+                    const int lines=wrap>0?std::max(1,(width+wrap-1)/wrap):1;
+                    return odh_host::TextOverlayExtent{width,21*lines};
+                },nullptr};
+            odh_host::VmDialogAppearance appearance;
+            appearance.confirmation=true;
+            appearance.body_text=&font;
+            appearance.response_text=&font;
+            odh::DialogState state;
+            state.prompt.title="Quit?";
+            state.prompt.message=std::string(34,'x');
+            state.instruction.operands[5]=1;
+            auto two=odh_host::vm_message_dialog_layout(800,600,state,1,appearance);
+            require(two&&two->width==284&&two->height==135&&two->ok_width==100,
+                "confirmation fits the body at the first sufficient text width");
+            require(odh_host::vm_dialog_button_rect(*two,1,1).x==two->x+150,
+                "two-button confirmation distributes its available gaps");
+            state.instruction.operands[5]=2;
+            state.prompt.cancel="Long caption";
+            auto three=odh_host::vm_message_dialog_layout(1024,768,state,14,appearance);
+            require(three&&three->width==435&&three->height==135&&three->ok_width==113,
+                "confirmation fits every button to the widest localized caption");
+            for(int i=0;i<3;++i){
+                const auto button=odh_host::vm_dialog_button_rect(*three,2,i);
+                require(button.x==three->x+32+129*i&&button.y==three->y+86&&
+                    odh_host::vm_dialog_button_hit(*three,2,button.x,button.y)==i,
+                    "confirmation hit target follows the localized response row");
+            }
+        }
         require(odh_host::expand_vm_dialog_local_references(
             "That will be $$Local:1.",{0,99})=="That will be $99.",
             "game dialog Local reference or escaped dollar was not expanded");
