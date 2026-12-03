@@ -202,6 +202,9 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Saving a lot preserves the chosen roof pitch when it is very close to
+  the previous pitch.
+
 - Desktop Save and Quit prompts size their panels and buttons from the
   localized text. The neighborhood Quit prompt uses OK and Cancel.
 

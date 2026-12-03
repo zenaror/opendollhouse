@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
+#include <utility>
 #include "app/buy/UIObjectHolder.h"
 #include <cstdio>
 #include <stdexcept>
@@ -81,21 +82,36 @@ static void RoofBuildHistory(simapp::App& app) {
 
     // Exercise the real house writer in memory, without publishing to the fixture profile.
     VMTS1LotSaver saver(session.VM());
-    std::vector<uint8_t> bytes;
-    FSO::Files::Formats::IFF::IffRawFile house;
-    Require(saver.BuildHouse(session.LoadedHousePath, bytes) && house.Parse(bytes),
-            "cannot serialize the redone house");
-    const auto* chunk = house.Find("HOUS", 0);
-    Require(chunk && chunk->Data.size() >= 39, "fixture has no roof save metadata");
-    const auto& roof = chunk->Data;
-    const uint32_t bits = uint32_t(roof[34]) | (uint32_t(roof[35]) << 8) |
-                          (uint32_t(roof[36]) << 16) | (uint32_t(roof[37]) << 24);
-    float savedPitch;
-    std::memcpy(&savedPitch, &bits, sizeof savedPitch);
-    const auto nameEnd = std::find(roof.begin() + 38, roof.end(), uint8_t(0));
-    Require(nameEnd != roof.end() && savedPitch == newPitch &&
-            uint32_t(roofs->NameToID(std::string(roof.begin() + 38, nameEnd) + ".bmp")) == newStyle,
-            "writer must persist the redone roof pitch and style");
+    const auto savedRoof = [&] {
+        std::vector<uint8_t> bytes;
+        FSO::Files::Formats::IFF::IffRawFile house;
+        Require(saver.BuildHouse(session.LoadedHousePath, bytes) && house.Parse(bytes),
+                "cannot serialize the edited house");
+        const auto* chunk = house.Find("HOUS", 0);
+        Require(chunk && chunk->Data.size() >= 39, "fixture has no roof save metadata");
+        const auto& roof = chunk->Data;
+        const uint32_t bits = uint32_t(roof[34]) | (uint32_t(roof[35]) << 8) |
+                              (uint32_t(roof[36]) << 16) | (uint32_t(roof[37]) << 24);
+        float pitch;
+        std::memcpy(&pitch, &bits, sizeof pitch);
+        const auto nameEnd = std::find(roof.begin() + 38, roof.end(), uint8_t(0));
+        Require(nameEnd != roof.end(), "roof name must be terminated");
+        const auto style = uint32_t(roofs->NameToID(std::string(roof.begin() + 38, nameEnd) + ".bmp"));
+        return std::pair{pitch, style};
+    };
+    Require(savedRoof() == std::pair{newPitch, newStyle}, "writer must persist the redone roof pitch and style");
+    const float direction = originalPitch >= 1.5f ? -1.0f : 1.0f;
+    const float nearPitch = originalPitch + direction * 1.0e-5f;
+    Require(session.SetBuildRoof(nearPitch, originalStyle) && matches(nearPitch, originalStyle),
+            "a small pitch change must update the editor");
+    Require(savedRoof() == std::pair{nearPitch, originalStyle},
+            "writer must persist a small pitch change without a new style");
+    const float closePitch = originalPitch + direction * 5.0e-7f;
+    Require(session.SetBuildRoof(newPitch, originalStyle) &&
+            session.SetBuildRoof(closePitch, originalStyle) && matches(closePitch, originalStyle),
+            "a change from a different preset must keep its exact final pitch");
+    Require(savedRoof() == std::pair{closePitch, originalStyle},
+            "writer must persist the final pitch even when it nearly matches the original file");
     std::puts("PASS floor, roof pitch and style Undo/Redo, unchanged selections and HOUS save metadata");
 }
 

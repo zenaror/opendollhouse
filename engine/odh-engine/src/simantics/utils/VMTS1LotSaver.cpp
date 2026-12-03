@@ -1841,7 +1841,9 @@ bool VMTS1LotSaver::BuildHouseSnapshot(const std::string& sourcePath, const std:
             std::string saved((const char*)d.data() + 38, strnlen((const char*)d.data() + 38, d.size() - 38));
             float pitch; uint32_t bits = LE32(d.data() + 34); std::memcpy(&pitch, &bits, sizeof pitch);
             bool styleSame = roofs != nullptr && (uint32_t)roofs->NameToID(FSO::Content::ToLowerInvariant(saved) + ".bmp") == arch->RoofStyle;
-            bool pitchSame = std::isfinite(pitch) && std::fabs(pitch - arch->RoofPitch) < 1e-4f;
+            // RoofUserSet records an accepted edit. The final pitch can be
+            // close to the file's pitch after several edits.
+            const bool pitchSame = pitch == arch->RoofPitch;
             if (arch->RoofUserSet && (!styleSame || !pitchSame)) {
                 std::vector<uint8_t> nd(d.begin(), d.begin() + 34);
                 uint32_t pb; std::memcpy(&pb, &arch->RoofPitch, sizeof pb);
