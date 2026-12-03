@@ -33,6 +33,7 @@ public:
     // its canvas at consumers: pets must not be enlarged to fill a button.
     // Versioned, bounded memory cache only; no save, world or VM is created.
     const odh::BitmapImage* hud_portrait(const odh::AvatarBodyStrings&);
+    std::vector<odh::BitmapImage> relationship_portraits(const odh::AvatarBodyStrings&);
     // Queue fallback only. Same frontal renderer, current parts/accessories.
     const odh::BitmapImage* live_portrait(const LiveAvatarPortraitInput&);
     // Live 3D action-menu head; no HUD fitting and no world animation state.

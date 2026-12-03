@@ -81,6 +81,9 @@ std::vector<std::string> optional_panel_art(){
         "cpanel\\skillshilite.bmp","cpanel\\buttons\\jobiconmultibutton.bmp",
         "cpanel\\buttons\\salarybutton.bmp","cpanel\\buttons\\performancebutton.bmp"};
     for(const auto* leaf:{"mood.bmp","relationship.bmp","job.bmp","house.bmp","interest.bmp","personality.bmp","speed1.bmp","speed2.bmp","speed3.bmp","pause.bmp","rotleft.bmp","rotright.bmp","zoomin.bmp","zoomout.bmp","lev1.bmp","lev2.bmp","levroof.bmp","dynacut.bmp","nocut.bmp","nowall.bmp","camera.bmp","options.bmp","unknownface.bmp","gift.bmp"})optional.emplace_back(std::string("cpanel\\buttons\\")+leaf);
+    for(const auto* leaf:{"relfamilysort.bmp","relfriendsort.bmp","relstarsort.bmp","relallsort.bmp",
+            "smiley.bmp","heart.bmp","heartdeep.bmp"})
+        optional.emplace_back(std::string("cpanel\\buttons\\")+leaf);
     for(const auto key:live_interest_icon_keys)optional.emplace_back(key);
     optional.emplace_back("cpanel\\housesubbars.bmp");
     optional.emplace_back("cpanel\\backgrounds\\housesubbarsoff.bmp");

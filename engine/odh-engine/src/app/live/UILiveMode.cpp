@@ -141,6 +141,13 @@ bool UILiveMode::Tap(const std::string& id) {
         return true;
     }
 #ifndef __3DS__
+    constexpr std::string_view relationshipFilter="rel_filter_";
+    if(L->Desktop&&id.size()==relationshipFilter.size()+1&&id.rfind(relationshipFilter,0)==0
+        &&id.back()>='0'&&id.back()<='3'){
+        _RelationshipFilter=static_cast<odh_host::LiveRelationshipFilter>(id.back()-'0');
+        _RelScroll=0;
+        return true;
+    }
     if(L->Desktop&&id.rfind("pc_career_",0)==0)return original::HandleDesktopCareerInput(s,_DesktopCareer,id);
     if(L->Desktop&&(id=="pc_fame_level"||id=="pc_fame_close")) {
         _DesktopFame.Reconcile(original::CaptureDesktopFame(s));

@@ -152,32 +152,34 @@ void skill_bar(odh::RasterFrame& frame,const OriginalControlPanelArt& art,const 
             odh::blit_color_keyed_bitmap(frame,*highlight,target,std::nullopt,{255,0,255});}
     }
 }
-// Original relationship portraits occupy plain40px cells, not the45px
-// PeopleTemplate frames used by the household selector. The original's green
-// portrait backdrop is observed, but its state/color rule is not yet sourced;
-// leave the existing panel background rather than inventing a friendship tint.
-void relationship_portrait(odh::RasterFrame& frame,const odh::BitmapImage& head,odh::UiBitmapRect box){
-    if(head.pixels.size()!=std::uint64_t(head.width)*head.height)
+// The original blits an entire cell from the five-frame relationship strip.
+void relationship_portrait(odh::RasterFrame& frame,const odh::BitmapImage& head,
+        odh::UiBitmapRect box,float scale){
+    if(!head.width||!head.height||head.pixels.size()!=std::uint64_t(head.width)*head.height)
         throw odh::FormatError("relationship portrait bitmap malformed");
-    std::uint32_t left=head.width,top=head.height,right=0,bottom=0;
-    for(std::uint32_t y=0;y<head.height;++y)for(std::uint32_t x=0;x<head.width;++x){
-        const auto& pixel=head.pixels[std::size_t(y)*head.width+x];
-        if((pixel[0]==255&&pixel[1]==0&&pixel[2]==255)||(head.bit_count==32&&!pixel[3]))continue;
-        left=std::min(left,x);top=std::min(top,y);right=std::max(right,x+1);bottom=std::max(bottom,y+1);
-    }
-    if(right<=left||bottom<=top)return;
-    const auto scale=std::min(float(box.width)/(right-left),float(box.height)/(bottom-top));
-    const auto width=static_cast<int>(std::lround((right-left)*scale));
-    const auto height=static_cast<int>(std::lround((bottom-top)*scale));
+    const auto fit=std::min({scale,float(box.width)/head.width,float(box.height)/head.height});
+    const auto width=static_cast<int>(std::lround(head.width*fit));
+    const auto height=static_cast<int>(std::lround(head.height*fit));
     odh::blit_color_keyed_bitmap(frame,head,
-        {box.x+(box.width-width)/2,box.y+(box.height-height)/2,width,height},
-        odh::UiBitmapRect{static_cast<int>(left),static_cast<int>(top),static_cast<int>(right-left),static_cast<int>(bottom-top)},
-        {255,0,255});
+        {box.x+(box.width-width)/2,box.y,width,height},std::nullopt,{255,0,255});
 }
-void relation_bar(odh::RasterFrame& frame,odh::UiBitmapRect box,std::int16_t value){
-    paint_rect(frame,box,{60,60,102,255});
-    const int extent=box.width*std::clamp(std::abs(int(value)),0,100)/100;
-    box.width=extent;paint_rect(frame,box,value<0?std::array<std::uint8_t,4>{228,35,25,255}:std::array<std::uint8_t,4>{0,213,24,255});
+void relation_bar(odh::RasterFrame& frame,odh::UiBitmapRect box,std::int16_t score,
+        std::int16_t lifetime){
+    const auto alpha=((std::clamp<int>(lifetime,-100,100)+100)*255+100)/200;
+    const auto tint=[](std::array<int,3> color,int weight){
+        constexpr std::array<int,3> background{64,93,95};
+        std::array<std::uint8_t,4> result{0,0,0,255};
+        for(std::size_t i=0;i<background.size();++i)
+            result[i]=std::uint8_t((background[i]*(255-weight)+color[i]*weight)/255);
+        return result;
+    };
+    const int extent=box.width*(std::clamp<int>(score,-100,100)+100)/200;
+    paint_rect(frame,box,tint({209,0,0},255-alpha));
+    auto filled=box;
+    filled.width=extent;
+    paint_rect(frame,filled,tint({0,202,57},alpha));
+    if(extent>0&&box.width-extent>=2)
+        paint_rect(frame,{box.x+extent-1,box.y,1,box.height},{0,0,0,255});
 }
 }
 LiveHouseLayout live_house_layout(const OriginalControlPanelLayout& common){
@@ -215,8 +217,10 @@ LivePanelLayout live_panel_layout(const OriginalControlPanelLayout& common){
     for(unsigned n=0;n<5;++n){out.personality_labels[n]=r(70,6+18*n,84,17);out.personality_bars[n]=r(157,8+18*n,40,14);}
     const auto authored_width=static_cast<int>(std::lround((common.base.width-common.right_content.x)/common.scale));
     const auto columns=std::clamp((authored_width-53)/42,1,32);
-    for(int n=0;n<columns;++n){out.relationship_faces.push_back(r(35+42*n,17,40,40));
-        out.relationship_daily.push_back(r(35+42*n,69,40,5));out.relationship_long_term.push_back(r(35+42*n,89,40,5));}
+    out.relationship_filters={r(1,14,20,20),r(0,35,20,20),r(0,56,20,20),r(0,77,20,20)};
+    for(int n=0;n<columns;++n){out.relationship_faces.push_back(r(35+42*n,18,40,40));
+        out.relationship_daily.push_back(r(35+42*n,69,40,2));
+        out.relationship_long_term.push_back(r(35+42*n,73,40,4));}
     out.previous=r(authored_width-22,21,9,49);out.next=r(authored_width-10,21,9,49);
     out.career_icon=r(1,3,28,22);
     out.career_title=r(2,24,130,18);out.salary=r(18,51,110,17);
@@ -366,17 +370,44 @@ void LivePanelView::draw(odh::RasterFrame& frame,const LivePanelSnapshot& snapsh
         if(interest_layout.page+1<interest_layout.pages)art_->draw_button(frame,"cpanel\\buttons\\scrollright.bmp",interest_layout.next,0);
     }else if(tab_==LivePanelTab::relationships&&snapshot.relationships){
         text(text_.relationships,layout.title);
+        if(snapshot.relationship_filter){
+            const char* filters[]={"cpanel\\buttons\\relfamilysort.bmp","cpanel\\buttons\\relfriendsort.bmp",
+                "cpanel\\buttons\\relstarsort.bmp","cpanel\\buttons\\relallsort.bmp"};
+            for(std::size_t i=0;i<layout.relationship_filters.size();++i)if(art_->find(filters[i])){
+                const auto filter=static_cast<LiveRelationshipFilter>(i);
+                const bool disabled=filter==LiveRelationshipFilter::stars&&!snapshot.relationship_stars_available;
+                art_->draw_button(frame,filters[i],layout.relationship_filters[i],
+                    disabled?3U:(filter==*snapshot.relationship_filter?1U:0U));
+            }
+        }
         if(snapshot.relationships->empty()){text(text_.no_relationships,panel_rect(common,35,32,220,32));return;}
         const auto columns=layout.relationship_faces.size();
         const auto pages=(snapshot.relationships->size()-1)/columns;
         const auto page=std::min(relationship_page_,pages),first=page*columns;
         for(std::size_t n=0;n<columns&&first+n<snapshot.relationships->size();++n){const auto& person=(*snapshot.relationships)[first+n];
-            if(person.portrait)relationship_portrait(frame,*person.portrait,layout.relationship_faces[n]);
-            const auto number=[&](std::optional<std::int16_t> value,const odh::UiBitmapRect& bar){if(value){relation_bar(frame,bar,*value);auto label=bar;label.y-=std::max(1,int(std::lround(12*common.scale)));label.height=std::max(1,int(std::lround(12*common.scale)));text(std::to_string(*value),label,false,LiveTextAlignment::center);}};
-            number(person.daily,layout.relationship_daily[n]);number(person.long_term,layout.relationship_long_term[n]);
+            const auto& face=layout.relationship_faces[n];
+            if(person.portrait)relationship_portrait(frame,*person.portrait,face,common.scale);
+            const auto draw_score=[&](std::optional<std::int16_t> value,const odh::UiBitmapRect& bar,int textY){
+                if(!value)return;
+                relation_bar(frame,bar,*value,person.long_term.value_or(0));
+                const auto label=panel_rect(common,35+42*int(n),textY,40,12);
+                text(std::to_string(*value),label,false,LiveTextAlignment::center);
+            };
+            draw_score(person.daily,layout.relationship_daily[n],57);
+            draw_score(person.long_term,layout.relationship_long_term[n],77);
+            const auto badge=[&](const char* path,int inset){
+                if(const auto* asset=art_->find(path)){
+                    const auto box=panel_rect(common,35+42*int(n)+inset,88,asset->width,asset->height);
+                    odh::blit_color_keyed_bitmap(frame,*asset,box,std::nullopt,{255,0,255});
+                }
+            };
+            if(person.friends)badge("cpanel\\buttons\\smiley.bmp",0);
+            if(person.deep_love&&art_->find("cpanel\\buttons\\heartdeep.bmp"))
+                badge("cpanel\\buttons\\heartdeep.bmp",12);
+            else if(person.love)badge("cpanel\\buttons\\heart.bmp",12);
         }
-        art_->draw_button(frame,"cpanel\\buttons\\scrollleft.bmp",layout.previous,page?0:3);
-        art_->draw_button(frame,"cpanel\\buttons\\scrollright.bmp",layout.next,page<pages?0:3);
+        if(page)art_->draw_button(frame,"cpanel\\buttons\\scrollleft.bmp",layout.previous,0);
+        if(page<pages)art_->draw_button(frame,"cpanel\\buttons\\scrollright.bmp",layout.next,0);
     }
 }
 std::optional<std::string> LivePanelView::hover_text(const OriginalControlPanelLayout& common,std::int32_t x,std::int32_t y,const LivePanelSnapshot& snapshot)const{

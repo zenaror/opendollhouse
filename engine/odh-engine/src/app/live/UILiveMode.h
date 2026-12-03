@@ -50,6 +50,7 @@ private:
     std::string _CursorArt = "Shared/cursors/LiveNothing.cur";
     int _HoverCheckX = -1, _HoverCheckY = -1;
 #ifndef __3DS__
+    odh_host::LiveRelationshipFilter _RelationshipFilter=odh_host::LiveRelationshipFilter::all;
     void UpdateDesktopCursor(); // Only called when Live owns the displayed cursor.
 #if defined(__vita__) || defined(__SWITCH__)
     double _NextHoverCheck = 0;

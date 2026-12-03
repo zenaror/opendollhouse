@@ -81,6 +81,7 @@ struct LiveCareerInfo {
     std::optional<std::int16_t> performance;
     std::array<std::optional<std::int32_t>,6> required_skills{}; // Raw 0..1000.
 };
+enum class LiveRelationshipFilter { family, friends, stars, all };
 struct LiveRelationshipInfo {
     std::int16_t neighbor_id=0;
     std::string name;
@@ -88,6 +89,7 @@ struct LiveRelationshipInfo {
     // Directional neighbor matrix offsets 0 (daily), 2 (long term).
     // A missing long-term element is absent, never an invented zero.
     std::optional<std::int16_t> daily,long_term;
+    bool friends=false,love=false,deep_love=false;
 };
 struct LiveHouseInfo {
     std::optional<std::uint32_t> area_square_feet,bedrooms,bathrooms;
@@ -102,6 +104,8 @@ struct LivePanelSnapshot {
     std::optional<LiveCareerInfo> career;
     // nullopt = unavailable; empty vector = genuinely no known people.
     std::optional<std::vector<LiveRelationshipInfo>> relationships;
+    std::optional<LiveRelationshipFilter> relationship_filter;
+    bool relationship_stars_available=false;
     std::optional<std::string> zodiac; // Already localized real zodiac; absent hides it.
     std::optional<LiveInterestsInfo> interests;
     std::optional<LiveHouseInfo> house;
@@ -129,6 +133,7 @@ struct LivePanelLayout {
     odh::UiBitmapRect title,career_title,salary,performance,performance_title,performance_icon,career_icon,zodiac,previous,next;
     std::array<odh::UiBitmapRect,6> skill_labels,skill_bars;
     std::array<odh::UiBitmapRect,5> personality_labels,personality_bars;
+    std::array<odh::UiBitmapRect,4> relationship_filters;
     std::vector<odh::UiBitmapRect> relationship_faces,relationship_daily,relationship_long_term;
 };
 struct LiveHouseLayout {

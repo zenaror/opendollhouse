@@ -489,7 +489,8 @@ struct SavedAppearanceResources::Impl {
             if(out.parts.size()>=16)throw odh::FormatError("saved appearance cumulative 16-part limit exceeded");
             out.parts.push_back({host.entry,host.name,meshes[i].entry,texture.entry,hand,cmx,
                 host.archive?host.archive->path:std::string{},meshes[i].archive?meshes[i].archive->path:std::string{},
-                texture.archive?texture.archive->path:std::string{},!meshes[i].archive,!texture.archive});}
+                texture.archive?texture.archive->path:std::string{},!meshes[i].archive,!texture.archive,
+                fold(appearance->bindings[i].bone)=="head"});}
     }
     void accessory(SceneConfig& out,const odh::ObjmSavedAccessory& accessory) {
         bounded_name(accessory.name.bytes);if(!accessory.binding.bytes.empty())throw odh::FormatError("saved appearance accessory binding unsupported");

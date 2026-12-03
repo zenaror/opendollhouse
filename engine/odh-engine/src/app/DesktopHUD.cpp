@@ -142,7 +142,7 @@ void LotScreen::DrawDesktop() {
                     Live->DrawJob(c,detail,sim);
             }
             else original::DrawDesktopLivePanel(c,*this,state.live_tab,
-                original::DesktopLiveSnapshot(*S,state.live_tab),
+                original::DesktopLiveSnapshot(*S,state.live_tab,Live->_RelationshipFilter),
                 Live->_RelScroll,Live->_InterestScroll,Live->_DesktopCareer);
         }
     } else if(CurrentMode==Mode::Options) Options->Draw(c,Rect(220,500+dy,580,100));

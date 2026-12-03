@@ -30,7 +30,8 @@ bool HandleDesktopCareerInput(LotSession&,DesktopCareerState&,const std::string&
 // A missing family/provider is unavailable, distinct from a real zero count.
 std::optional<int> DesktopFamilyFriendsSnapshot(LotSession&);
 // Presentation DTO only: the current Sims3DS VM remains the sole authority.
-odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession&, odh_host::LivePanelTab);
+odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession&, odh_host::LivePanelTab,
+    odh_host::LiveRelationshipFilter=odh_host::LiveRelationshipFilter::all);
 // Neutral illustration selected when a named relationship tutorial card opens.
 Canvas DesktopTutorialRelationshipPortrait(LotSession&);
 void DrawDesktopLivePanel(Canvas&, LotScreen&, odh_host::LivePanelTab,

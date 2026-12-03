@@ -198,6 +198,12 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Older household saves reconnect residents to their neighborhood records.
+  Desktop Relationships excludes the selected Sim, uses full portrait cells,
+  and shows the original filters and friendship and romance icons. When a
+  character has no relationship portrait, the game renders one from the
+  installed appearance with a background based on the lifetime score.
+
 - Lots converted to community use open with their public phone when the
   expansion is installed. Converting back to residential clears it from the
   lot.

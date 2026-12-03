@@ -303,6 +303,54 @@ const odh::BitmapImage* LinuxCasPreview::hud_portrait(const odh::AvatarBodyStrin
     catch(const odh::FormatError& error){entry.error=impl_->error=std::string(error.what()).substr(0,512);return nullptr;}
     return &*entry.image;
 }
+std::vector<odh::BitmapImage> LinuxCasPreview::relationship_portraits(const odh::AvatarBodyStrings& body){
+    ColdResourceStage stage("relationship-portrait");
+    auto config=impl_->appearance_resources().resolve_avatar_body(body);
+    config.parts.erase(std::remove_if(config.parts.begin(),config.parts.end(),
+        [](const ScenePart& part){return !part.attached_to_head;}),config.parts.end());
+    if(config.parts.empty())return {};
+    SceneRenderer renderer(config);
+    auto camera=original_frontal_portrait_camera();
+    camera.viewport_size=200;
+    // Match the three-quarter relationship pose with the native camera.
+    constexpr double radians_per_degree=0.017453292519943295;
+    camera.yaw_radians=14*radians_per_degree;
+    camera.pitch_radians=-42*radians_per_degree;
+    camera.zoom=4.0;
+    // The scene contains only HEAD bindings. Keep their full skinning pose.
+    const auto frame=renderer.render_body_portrait(SceneState{},camera).image;
+    if(frame.depth.size()!=frame.pixels.size())throw odh::FormatError("relationship portrait coverage unavailable");
+    const int extent=int(camera.viewport_size);
+    int left=extent,top=extent,right=0,bottom=0;
+    for(int y=0;y<extent;++y)for(int x=0;x<extent;++x){
+        if(!std::isfinite(frame.depth[size_t(y)*extent+x]))continue;
+        left=std::min(left,x);top=std::min(top,y);
+        right=std::max(right,x+1);bottom=std::max(bottom,y+1);
+    }
+    if(right<=left||bottom<=top)throw odh::FormatError("relationship portrait has no visible head");
+
+    // Complete Collection generates an opaque strip from one head, with
+    // five backgrounds and five pixels of padding on the 200px render.
+    constexpr int padding=5,cell=40;
+    const auto side=std::min(extent,std::max(right-left,bottom-top)+2*padding);
+    const auto sx=std::clamp((left+right-side)/2,0,extent-side);
+    const auto sy=std::clamp((top+bottom-side)/2,0,extent-side);
+    constexpr std::array<std::array<std::uint8_t,4>,5> backgrounds{{
+        {209,0,0,255},{136,46,47,255},{64,93,95,255},{32,147,76,255},{0,202,57,255}
+    }};
+    std::vector<odh::BitmapImage> cells;
+    cells.reserve(backgrounds.size());
+    for(const auto& background:backgrounds){
+        odh::BitmapImage image{cell,cell,32,true,
+            std::vector<std::array<std::uint8_t,4>>(cell*cell,background),0};
+        for(int y=0;y<cell;++y)for(int x=0;x<cell;++x){
+            const auto source=size_t(sy+(2*y+1)*side/(2*cell))*extent+sx+(2*x+1)*side/(2*cell);
+            if(std::isfinite(frame.depth[source]))image.pixels[size_t(y)*cell+x]=frame.pixels[source];
+        }
+        cells.push_back(std::move(image));
+    }
+    return cells;
+}
 const odh::BitmapImage* LinuxCasPreview::live_portrait(const LiveAvatarPortraitInput& input){
     if(input.accessories.size()>16){impl_->error="live portrait accessory count exceeds limit";return nullptr;}
     std::string key="live-queue-v1:"+std::to_string(input.head_outfit)+":"+

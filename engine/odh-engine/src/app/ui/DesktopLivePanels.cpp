@@ -28,6 +28,7 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/FCNS.h"
+#include "files/FilePool.h"
 #include "original_control_panel.hpp"
 #include "character_ui_images.hpp"
 #include "linux_ui_strings.hpp"
@@ -56,6 +57,7 @@ using Neighborhood=FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood;
 struct PanelResources {
     std::string root;
     uint8_t language;
+    bool stars_available;
     std::shared_ptr<odh_host::OriginalControlPanelArt> art;
     odh_host::LivePanelText text;
     std::string needs_heading="Needs",pet_needs_heading;
@@ -68,12 +70,14 @@ struct PanelResources {
     std::array<std::string,8> needs_labels{{"Hunger","Comfort","Hygiene","Bladder","Energy","Fun","Social","Room"}};
     odh::RasterFrame surface;
     NeedsPanelCache needs_cache;
-    std::map<uint32_t,odh_host::CharacterUiImages> portraits;
+    std::map<uint32_t,std::shared_ptr<const odh_host::CharacterUiImages>> portraits;
     std::array<std::string,32> career_help;
     std::array<std::string,2> school_help;
     std::array<std::string,15> relationship_help;
+    std::array<std::string,4> relationship_filter_tips;
     front::TS1Font school_grade_font;
     PanelResources(const std::string& r,uint8_t lang):root(r),language(lang),
+        stars_available(FSO::Files::InstallFileExists(r+"/ExpansionPack6/ExpansionPack6.far")),
         art(std::make_shared<odh_host::OriginalControlPanelArt>(r)) {
         odh_host::GameUiStrings labels(r,odh_host::GameUiStringResource::live_panels);
         auto label=[&](int table,int index,const std::string& fallback){
@@ -92,6 +96,8 @@ struct PanelResources {
         for(size_t i=0;i<tab_tips.size();++i)tab_tips[i]=label(134,i,"");
         odh_host::GameUiStrings controls(r);
         for(size_t i=0;i<control_tips.size();++i)control_tips[i]=controls.get(138,i,lang,"");
+        for(size_t i=0;i<relationship_filter_tips.size();++i)
+            relationship_filter_tips[i]=controls.get(240,i,lang,"");
         text.report_card=label(139,0,"");school_help={label(139,1,""),label(139,2,"")};
         {
             ColdResourceStage fontStage("live-panel-font");
@@ -139,7 +145,7 @@ PanelResources& resources(){
 
 // Both consumers use the same installed strip. The relationships panel
 // selects a tinted cell, while the tutorial card requests the neutral one.
-const odh_host::CharacterUiImages& relationship_images(FSO::Content::GameObject* object){
+std::shared_ptr<const odh_host::CharacterUiImages> relationship_images(FSO::Content::GameObject* object){
     auto& assets=resources();
     auto portrait=assets.portraits.find(object->GUID);
     if(portrait==assets.portraits.end()){
@@ -149,27 +155,10 @@ const odh_host::CharacterUiImages& relationship_images(FSO::Content::GameObject*
             const auto& bytes=image->GetData();
             decoded=odh_host::read_character_ui_image(2003,odh::View(bytes.data(),bytes.size()));
         }
-        if(decoded.relations.empty())if(auto strings=object->Resource->Get<STR>(object->OBJ->BodyStringID)){
-            // Generated characters need the same native appearance
-            // service as the household HUD, not name initials.
-            odh::AvatarBodyStrings body;body.avatar_type=strings->GetString(0);
-            body.body=strings->GetString(1);body.body=body.body.substr(0,body.body.find(';'));
-            body.head=strings->GetString(2);
-            for(size_t i=0;i<6;++i)body.hands[i]=strings->GetString(int(i+17));
-            Canvas faces;
-            if(OriginalPCUI::Get().GenerateFaces(body,faces)&&faces.Width>=3&&faces.Height>0){
-                odh::BitmapImage face;face.width=faces.Width/3;face.height=faces.Height;face.bit_count=32;
-                face.pixels.resize(size_t(face.width)*face.height);
-                for(unsigned y=0;y<face.height;++y)for(unsigned x=0;x<face.width;++x){
-                    const auto p=faces.Px[size_t(y)*faces.Width+x];
-                    face.pixels[size_t(y)*face.width+x]={uint8_t(p),uint8_t(p>>8),uint8_t(p>>16),uint8_t(p>>24)};
-                }
-                // Neutral generated portrait has no invented
-                // relationship tint. Authored five-frame strips win.
-                decoded.thumbnail=std::move(face);
-            }
-        }
-        portrait=assets.portraits.emplace(object->GUID,std::move(decoded)).first;
+        if(decoded.relations.empty())
+            decoded.relations=OriginalPCUI::Get().GenerateRelationshipPortraits(object);
+        portrait=assets.portraits.emplace(object->GUID,
+            std::make_shared<const odh_host::CharacterUiImages>(std::move(decoded))).first;
     }
     return portrait->second;
 }
@@ -230,7 +219,8 @@ Canvas DesktopTutorialRelationshipPortrait(LotSession& session){
     auto* definition=world.Get(std::get<5>(*best),true);
     if(!definition||!definition->Resource||!definition->OBJ||!definition->Resource->Get<BMP>(2003))return {};
     try {
-        const auto& portraits=relationship_images(definition).relations;
+        const auto images=relationship_images(definition);
+        const auto& portraits=images->relations;
         if(portraits.size()!=5)return {};
         const auto& image=portraits[2];
         Canvas result(int(image.width),int(image.height));
@@ -320,6 +310,17 @@ void OfferDesktopLiveTabHelp(Canvas& canvas,LotScreen& screen){
         Rect(common.tabs[3].x,r.y,r.width,r.height));
 }
 
+namespace {
+int friendship_threshold(FSO::Content::Content& content) {
+    if(content.WorldObjectGlobals) {
+        auto* global=content.WorldObjectGlobals->Get("global",true);
+        if(global&&global->Resource)if(auto* constants=global->Resource->Get<FCNS>(2))
+            return DesktopFamilyFriendThreshold(&constants->Values);
+    }
+    return DesktopFamilyFriendThreshold(nullptr);
+}
+}
+
 std::optional<int> DesktopFamilyFriendsSnapshot(LotSession& session) {
     if(!session.HasFamilyBudget())return {};
     auto* content=FSO::Content::Content::Get();
@@ -330,15 +331,11 @@ std::optional<int> DesktopFamilyFriendsSnapshot(LotSession& session) {
     if(!family)return {};
     // Read the VM's shared neighbour relations immediately; never rewrite the
     // persisted FAMI cache, and never restrict friends to actors on this lot.
-    const odh::NamedFloatConstants* tuning=nullptr;
-    if(content->WorldObjectGlobals) {
-        auto* global=content->WorldObjectGlobals->Get("global",true);
-        if(global&&global->Resource)if(auto* constants=global->Resource->Get<FCNS>(2))tuning=&constants->Values;
-    }
-    return DesktopFamilyFriendCount(*family,*provider->Neighbors,DesktopFamilyFriendThreshold(tuning));
+    return DesktopFamilyFriendCount(*family,*provider->Neighbors,friendship_threshold(*content));
 }
 
-odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::LivePanelTab tab){
+odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::LivePanelTab tab,
+        odh_host::LiveRelationshipFilter filter){
     odh_host::LivePanelSnapshot out;
     auto sim=session.SelectedSim();out.has_selected_person=sim&&!sim->Dead;
     if(!out.has_selected_person)return out;
@@ -403,29 +400,60 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
     out.career=std::move(career);
     }
     if(tab==odh_host::LivePanelTab::relationships){
-    const auto nid=Neighborhood::NeighborIDOf(sim);const auto owner=Neighborhood::GetNeighbor(nid);
-    if(owner&&owner->Unknown1==1){
-        out.relationships.emplace();
-        // Preserve source order and directional values; never replace an absent
-        // lifetime element with the daily score or zero.
-        for(const auto key:owner->OrderedRelationshipKeys()){
-            if(key<-32768||key>32767||key==nid)continue;
-            auto neighbor=Neighborhood::GetNeighbor(int16_t(key));if(!neighbor||neighbor->Unknown1!=1)continue;
-            const auto found=owner->Relationships.find(key);if(found==owner->Relationships.end())continue;
-            odh_host::LiveRelationshipInfo person;person.neighbor_id=int16_t(key);
-            if(!found->second.empty())person.daily=found->second[0];if(found->second.size()>2)person.long_term=found->second[2];
-            auto object=content->WorldObjects->Get(neighbor->GUID,true);
-            if(object&&object->Resource&&object->OBJ){
-                const auto name=FSO::Content::TS1::ResolvePersonalText(object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID));
-                person.name=PersonalLabelUTF8(name.Value(0),name.SourceLanguage,name.UTF8,name.Ambiguous);
-                const auto& portrait=relationship_images(object);
-                const auto frame=odh_host::character_relationship_frame(person.long_term);
-                if(frame<portrait.relations.size())person.portrait=std::make_shared<const odh::BitmapImage>(portrait.relations[frame]);
-                else if(portrait.thumbnail)person.portrait=std::make_shared<const odh::BitmapImage>(*portrait.thumbnail);
+        const auto nid=Neighborhood::NeighborIDOf(sim);
+        const auto* owner=Neighborhood::GetNeighbor(nid);
+        if(owner&&owner->Unknown1==1&&owner->GUID==sim->Object->GUID){
+            out.relationships.emplace();
+            out.relationship_stars_available=resources().stars_available;
+            using Filter=odh_host::LiveRelationshipFilter;
+            out.relationship_filter=filter==Filter::stars&&!out.relationship_stars_available?Filter::all:filter;
+            const auto threshold=friendship_threshold(*content);
+            const auto word=[](const Neighbour& neighbor,size_t index){
+                return index<neighbor.PersonData.size()?neighbor.PersonData[index]:int16_t(0);
+            };
+            std::unordered_set<uint32_t> seen;
+            for(const auto key:owner->OrderedRelationshipKeys()){
+                if(key<=0||key>32767||key==nid)continue;
+                const auto* neighbor=Neighborhood::GetNeighbor(int16_t(key));
+                if(!neighbor||neighbor->Unknown1!=1||neighbor->GUID==owner->GUID)continue;
+                const auto& words=owner->Relationships.at(key);
+                if(words.empty()||!seen.insert(neighbor->GUID).second)continue;
+                odh_host::LiveRelationshipInfo person;
+                person.neighbor_id=int16_t(key);
+                person.daily=std::clamp<int16_t>(words[0],-100,100);
+                person.long_term=words.size()>2?std::clamp<int16_t>(words[2],-100,100):0;
+                person.love=words.size()>1&&words[1]!=0;
+                person.deep_love=words.size()>3&&words[3]!=0;
+                const auto reverse=neighbor->Relationships.find(nid);
+                person.friends=words[0]>=threshold&&reverse!=neighbor->Relationships.end()&&
+                    !reverse->second.empty()&&reverse->second[0]>=threshold;
+                switch(*out.relationship_filter){
+                    case Filter::family:
+                        if(word(*owner,61)!=word(*neighbor,61))continue;
+                        break;
+                    case Filter::friends:
+                        if(!person.friends)continue;
+                        break;
+                    case Filter::stars:{
+                        auto* avatar=Neighborhood::FindAvatarForNeighbor(session.VM(),person.neighbor_id);
+                        const auto stars=avatar&&avatar->Object->GUID==neighbor->GUID
+                            ? avatar->GetPersonData(VMPersonDataVariable(81)):word(*neighbor,81);
+                        if(!stars)continue;
+                        break;
+                    }
+                    case Filter::all:break;
+                }
+                auto* object=content->WorldObjects->Get(neighbor->GUID,true);
+                if(object&&object->Resource&&object->OBJ){
+                    const auto name=FSO::Content::TS1::ResolvePersonalText(object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID));
+                    person.name=PersonalLabelUTF8(name.Value(0),name.SourceLanguage,name.UTF8,name.Ambiguous);
+                    const auto portraits=relationship_images(object);
+                    const auto frame=odh_host::character_relationship_frame(person.long_term);
+                    if(frame<portraits->relations.size())person.portrait={portraits,&portraits->relations[frame]};
+                }
+                out.relationships->push_back(std::move(person));
             }
-            out.relationships->push_back(std::move(person));
         }
-    }
     }
     if(tab==odh_host::LivePanelTab::house)out.house=DesktopHouseSnapshot(session);
     return out;
@@ -474,6 +502,13 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
         relationshipPage=std::clamp(relationshipPage,0,last);
         for(int i=0;i<relationshipPage;++i)view.click(common,layout.next.x,layout.next.y,snapshot);
         auto rect=[](const odh::UiBitmapRect& r){return Rect(r.x,r.y,r.width,r.height);};
+        if(snapshot.relationship_filter)for(size_t i=0;i<layout.relationship_filters.size();++i){
+            if(i==size_t(odh_host::LiveRelationshipFilter::stars)&&!snapshot.relationship_stars_available)continue;
+            const auto id="rel_filter_"+std::to_string(i);
+            const auto bounds=rect(layout.relationship_filters[i]);
+            screen.Hit(bounds,id);
+            screen.OfferDesktopHover(assets.relationship_filter_tips[i],id,"relationship-filters",0,bounds);
+        }
         if(relationshipPage)screen.Hit(rect(layout.previous),"rel_prev");
         if(relationshipPage<last)screen.Hit(rect(layout.next),"rel_next");
         const auto first=size_t(relationshipPage)*columns;
@@ -616,16 +651,7 @@ bool HandleDesktopLiveHelp(LotScreen& screen,DesktopCareerState& career,const st
         const auto person=std::find_if(snapshot.relationships->begin(),snapshot.relationships->end(),
             [neighbor](const auto& entry){return entry.neighbor_id==neighbor;});
         if (person==snapshot.relationships->end()) return true;
-        bool word1=false,word3=false;
-        if (const auto* owner=Neighborhood::GetNeighbor(Neighborhood::NeighborIDOf(sim))) {
-            const auto found=owner->Relationships.find(neighbor);
-            if (found!=owner->Relationships.end()) {
-                const auto& values=found->second;
-                word1=values.size()>1 && values[1]!=0;
-                word3=values.size()>3 && values[3]!=0;
-            }
-        }
-        const auto title=odh_host::original_relationship_help_title(person->daily.value_or(0),word1,word3);
+        const auto title=odh_host::original_relationship_help_title(person->daily.value_or(0),person->love,person->deep_love);
         const auto& help=resources().relationship_help;
         auto description=help[title+1];
         if (!person->name.empty()) {

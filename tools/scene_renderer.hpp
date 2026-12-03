@@ -26,6 +26,7 @@ struct ScenePart {
     // fields retain the legacy SceneConfig animation/textures archives.
     std::string appearance_far, mesh_far, texture_far;
     bool loose_mesh_asset=false, loose_texture_asset=false;
+    bool attached_to_head=false;
 };
 
 struct SceneConfig {

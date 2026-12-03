@@ -694,6 +694,19 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
 
     try { restoreInteractions(); }
     catch (const std::exception& e) { error = e.what(); return false; }
+    // Some shipped lots still carry the neighbour numbers from the
+    // expansion's source neighbourhood. Restore the checkpoint with its
+    // saved identity first, then bind residents to this neighbourhood.
+    if (hood) for (auto* member : Family) {
+        if (!member || member->Dead) continue;
+        using Neighbourhood = Engine::Utils::VMTS1Neighbourhood;
+        const auto guid = member->Object->OBJ->GUID;
+        const auto* saved = hood->GetNeighborByID(Neighbourhood::NeighborIDOf(member));
+        if (saved && saved->GUID == guid) continue;
+        int16_t current = 0;
+        if (hood->GetNeighborIDForGUID(guid, current) && current > 0)
+            member->SetPersonData(Model::VMPersonDataVariable::NeighborId, current);
+    }
     // The selected opening owns editor mode. Restore may have loaded global
     // 32 from an older snapshot, but public lot Load routines need to see
     // editor mode before they decide whether to lock Buy and Build.

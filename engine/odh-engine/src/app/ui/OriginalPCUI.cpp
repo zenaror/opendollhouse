@@ -414,6 +414,17 @@ bool OriginalPCUI::GenerateFaces(FSO::Content::GameObject* object,Canvas& faces)
     // descriptor as HUD avatars; no VM/instance or assumed adult appearance.
     return GenerateFaces(body_input(strings),faces);
 }
+std::vector<odh::BitmapImage> OriginalPCUI::GenerateRelationshipPortraits(FSO::Content::GameObject* object){
+    if(!object||!object->Resource||!object->OBJ)return {};
+    auto* strings=object->Resource->Get<STR>(object->OBJ->BodyStringID);
+    if(!strings)return {};
+    try {
+        return P->preview().relationship_portraits(body_input(strings));
+    } catch(const odh::FormatError&) {
+        // A missing appearance must leave the relationship scores accessible.
+        return {};
+    }
+}
 bool OriginalPCUI::GenerateFaces(const odh::AvatarBodyStrings& body,Canvas& faces){
     const auto* raw=P->generated(body);if(!raw)return false;
     odh::RasterFrame frame{};frame.width=frame.height=45;frame.pixels.assign(45*45,{0,0,80,255});

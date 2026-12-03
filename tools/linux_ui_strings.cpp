@@ -26,7 +26,7 @@ bool path_is_within(const std::filesystem::path& root,
 
 bool is_ui_table(std::uint16_t id) {
     static constexpr std::array<std::uint16_t, 16> ids{128,129,130,131,132,134,136,137,138,142,145,150,151,152,153,160};
-    if(id==166)return true;
+    if(id==166||id==240)return true;
     return std::find(ids.begin(), ids.end(), id) != ids.end();
 }
 }
