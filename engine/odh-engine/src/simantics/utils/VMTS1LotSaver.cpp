@@ -1631,6 +1631,8 @@ bool VMTS1LotSaver::BuildHouseSnapshot(const std::string& sourcePath, const std:
             bool poolsDirty = false, waterDirty = false; // TS1(sims)
             auto& curF = arch->Floors[(size_t)lvl];
             auto& curW = arch->Walls[(size_t)lvl];
+            const auto& logicalLeft = arch->TS1WallStyleTopLeft[(size_t)lvl];
+            const auto& logicalRight = arch->TS1WallStyleTopRight[(size_t)lvl];
             const bool hasPondLayer = lvl == 0 && arch->TS1WaterTiles.size() == curF.size();
             for (int y = 0; y < size && y < W; y++) for (int x = 0; x < size && x < W; x++) {
                 size_t ai = (size_t)y * arch->Width + x, fi = (size_t)y * W + x;
@@ -1676,17 +1678,25 @@ bool VMTS1LotSaver::BuildHouseSnapshot(const std::string& sourcePath, const std:
                 const WallTile& a = curW[ai];
                 const WallTile& b = w0[fi];
                 if ((int)a.Segments == 0 && (int)b.Segments == 0) continue; // paint left on removed walls: the engine drops it, the file keeps it
+                uint8_t* d = &wraw[fi * wstride];
+                const bool diag = (a.Segments & WallSegments::AnyDiag) > 0;
+                // Straight wall faces store the logical style (including openings).
+                // The display wall normalizes those styles to a solid wall base.
+                const bool useLogicalLeft = !diag && (a.Segments & WallSegments::TopLeft) > 0 && logicalLeft.size() == curW.size();
+                const bool useLogicalRight = !diag && (a.Segments & WallSegments::TopRight) > 0 && logicalRight.size() == curW.size();
+                const uint16_t leftStyle = useLogicalLeft ? logicalLeft[ai] : a.TopLeftStyle;
+                const uint16_t rightStyle = useLogicalRight ? logicalRight[ai] : a.TopRightStyle;
+                const uint16_t savedLeftStyle = useLogicalLeft ? (adv ? LE16(d + 2) : d[2]) : b.TopLeftStyle;
+                const uint16_t savedRightStyle = useLogicalRight ? (adv ? LE16(d + 4) : d[3]) : b.TopRightStyle;
                 if (a.Segments == b.Segments && a.TopLeftPattern == b.TopLeftPattern && a.TopRightPattern == b.TopRightPattern &&
                     a.BottomLeftPattern == b.BottomLeftPattern && a.BottomRightPattern == b.BottomRightPattern &&
-                    a.TopLeftStyle == b.TopLeftStyle && a.TopRightStyle == b.TopRightStyle) continue;
+                    leftStyle == savedLeftStyle && rightStyle == savedRightStyle) continue;
                 if (getenv("SAVER_DEBUG")) printf("saver: wall L%d (%d,%d) seg %d/%d tl %d/%d tr %d/%d bl %d/%d br %d/%d tls %d/%d trs %d/%d\n", lvl + 1, x, y,
                     (int)a.Segments, (int)b.Segments, a.TopLeftPattern, b.TopLeftPattern, a.TopRightPattern, b.TopRightPattern, a.BottomLeftPattern, b.BottomLeftPattern,
                     a.BottomRightPattern, b.BottomRightPattern, a.TopLeftStyle, b.TopLeftStyle, a.TopRightStyle, b.TopRightStyle);
-                uint8_t* d = &wraw[fi * wstride];
-                bool diag = (a.Segments & WallSegments::AnyDiag) > 0;
                 auto wl = [&](uint16_t v) -> uint16_t { int l = (v == 0) ? 0 : localId(v, false, usedW); return (uint16_t)std::max(0, l); };
                 auto flid = [&](uint16_t v) -> uint16_t { int l = (v == 0) ? 0 : localId(v, true, usedF); return (uint16_t)std::max(0, l); };
-                uint16_t vals[6] = { diag ? flid(a.TopLeftStyle) : a.TopLeftStyle, a.TopRightStyle,
+                uint16_t vals[6] = { diag ? flid(leftStyle) : leftStyle, rightStyle,
                                      diag ? flid(a.TopLeftPattern) : wl(a.TopLeftPattern), wl(a.TopRightPattern),
                                      wl(a.BottomLeftPattern), wl(a.BottomRightPattern) };
                 d[0] = (uint8_t)a.Segments;
