@@ -297,7 +297,7 @@ bool FrontDialog::Update(const AppInput& in) {
     }
     int chosen = -1;
     for (size_t i = 0; i < Buttons.size(); i++) if (Buttons[i].Update(in)) chosen = (int)i;
-    if (chosen < 0 && !acceptUsed && (in.Down & BTN_A) && !Buttons.empty()) chosen = 0;
+    if (chosen < 0 && !acceptUsed && ((in.Down & BTN_A) || in.DesktopAccept) && !Buttons.empty()) chosen = 0;
     const bool cancelText = _LotDetails && (in.TextCancel || std::any_of(in.TextEvents.begin(), in.TextEvents.end(),
         [](const auto& event) { return event.Kind == AppInput::TextEvent::Type::Cancel; }));
     const bool cancel = (in.Down & BTN_B) || cancelText;

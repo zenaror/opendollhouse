@@ -47,7 +47,8 @@ struct AppInput {
     std::string TextUTF8;
     bool TextBackspace = false, TextDelete = false, TextHome = false, TextEnd = false;
     bool TextLeft = false, TextRight = false, TextAccept = false, TextCancel = false;
-    bool DesktopEscape = false; // physical keyboard edge, independent of controller Cancel
+    // Physical keyboard edges, separate from text editing and controller buttons.
+    bool DesktopAccept = false, DesktopEscape = false;
     bool DesktopDelete = false, DesktopRotateLeft = false, DesktopRotateRight = false;
     bool DesktopCtrl = false, DesktopShift = false;
     uint32_t Held = 0;      // buttons currently down

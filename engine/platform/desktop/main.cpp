@@ -811,7 +811,10 @@ int Run(Options options) {
                 case SDLK_END: edit(Type::End,input.TextEnd);break;
                 case SDLK_LEFT: edit(Type::Left,input.TextLeft);break;
                 case SDLK_RIGHT: edit(Type::Right,input.TextRight);break;
-                case SDLK_RETURN: case SDLK_KP_ENTER: edit(Type::Accept,input.TextAccept);break;
+                case SDLK_RETURN: case SDLK_KP_ENTER:
+                    edit(Type::Accept,input.TextAccept);
+                    input.DesktopAccept=dialogKey&&!event.key.repeat&&!textOwner;
+                    break;
                 case SDLK_ESCAPE: edit(Type::Cancel,input.TextCancel);input.DesktopEscape=dialogKey&&!event.key.repeat;break;
                 case SDLK_COMMA: input.DesktopRotateLeft=(gameplay||punctuation)&&!event.key.repeat;break;
                 case SDLK_PERIOD: input.DesktopRotateRight=(gameplay||punctuation)&&!event.key.repeat;break;
