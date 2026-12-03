@@ -26,6 +26,7 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/engine/Routing/VMTS1Locomotion.h"
 #include "simantics/engine/TS1RouteContinuation.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMQueuedAction.h"
@@ -338,8 +339,15 @@ const OBJD* ContentOBJD(uint32_t guid) {
     return res ? res->OBJ : nullptr;
 }
 
-int16_t DirIndexOf(VMEntity* e) {
+int16_t DirIndexOf(VMEntity* e, bool ts1) {
     if (auto ava = dynamic_cast<VMAvatar*>(e)) {
+        using namespace FSO::SimAntics::Engine::Routing;
+        const auto& motion = ava->TS1ModelMotion;
+        if (ts1 && ava->UsesTS1OriginalLocomotion() && ava->TS1MotionPositionKnown &&
+            ava->TS1AnimationController.MotionStepKnown && motion.Kind == TS1MotionKind::Route &&
+            motion.Status == 1 && (motion.ModelState == static_cast<int>(OBJMRoutingState::Walking) ||
+                                   motion.ModelState == 10))
+            return static_cast<int16_t>(TS1PublishedGaitDirection(ava->RadianDirection()));
         // FreeSO ConvertAvatar: RadianDirection = ObjectData[Direction] * PI/4
         int d = (int)std::lround(ava->RadianDirection() / (M_PI / 4.0));
         return (int16_t)(((d % 8) + 8) % 8);
@@ -982,7 +990,7 @@ bool VMTS1LotSaver::BuildHouseSnapshot(const std::string& sourcePath, const std:
         // container's position, as in the shipped houses (a lamp on a table has the table's X/Y).
         VMEntity* root = RootContainer(e);
         LotTilePos pos = sourceHierarchy ? e->Position() : root->Position();
-        int16_t dir = DirIndexOf(e);
+        int16_t dir = DirIndexOf(e, VM->TS1);
         const bool numericObject = VM->TS1;
         if (pos == LotTilePos::OUT_OF_WORLD) {
             inst.X = -16; inst.Y = -16; inst.Level = 1;

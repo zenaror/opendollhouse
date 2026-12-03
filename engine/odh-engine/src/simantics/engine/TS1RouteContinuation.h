@@ -16,6 +16,7 @@ namespace FSO { namespace SimAntics { namespace Engine {
 // must never be inferred from an old native save's retained classic template.
 inline constexpr uint32_t TS1RouteDefaultsLimit = 1024;
 inline constexpr int32_t TS1RouteChairCallbackState = 4;
+inline constexpr int32_t TS1RoutePassageCallbackState = 14;
 
 inline VMStackFrame* TS1PendingChairEntry(const VMThread& thread, size_t routeIndex,
                                          const VMRoutingFrame& route) {
@@ -26,6 +27,21 @@ inline VMStackFrame* TS1PendingChairEntry(const VMThread& thread, size_t routeIn
     if (!callback || callback->IsRoutingFrame() || callback->Caller != route.Caller ||
         callback->Callee != chair || !callback->Routine || chair->EntryPoints.size() <= sitEntryPoint ||
         callback->Routine->ID != chair->EntryPoints[sitEntryPoint].ActionFunction)
+        return nullptr;
+    return callback;
+}
+
+inline VMStackFrame* TS1PendingPassageWait(const VMThread& thread, size_t routeIndex,
+                                          const VMRoutingFrame& route) {
+    if (!route.HasTS1PassageWait() || route.IsTS1PassageReplanning() ||
+        routeIndex + 1 >= thread.Stack.size()) return nullptr;
+    auto* callback = thread.Stack[routeIndex + 1].get();
+    const auto* caller = route.Caller;
+    if (!caller || !callback || callback->IsRoutingFrame() || callback->Thread != &thread ||
+        callback->Caller != caller || callback->Callee != caller || callback->StackObject != caller ||
+        callback->CodeOwner != caller->Object || callback->SpecialResult != VMSpecialResult::Normal ||
+        !callback->Routine || !callback->Routine->Chunk ||
+        callback->Routine->Chunk->ChunkLabel != VMRoutingFrame::TS1PassageWaitAnimation)
         return nullptr;
     return callback;
 }
@@ -103,9 +119,10 @@ inline TS1RouteSavePlan BuildTS1RouteSavePlan(const VMThread& thread, bool ts1,
                 route->HeldResult == -1 && ownsAuthoredRoute(*thread.Stack[i-1], *route)) {
                 // The DVD writes a default record for each nested route. A
                 // nonzero authored state lets it consume that record at retry.
-                // Portal, movement and a suspended chair callback each use
-                // their own authored state.
-                if (route->State == VMRoutingFrameState::ROOM_PORTAL)
+                // A suspended callback keeps its owner's authored route state.
+                if (TS1PendingPassageWait(thread, i, *route))
+                    plan.classicRouteStates.emplace(thread.Stack[i-1].get(), TS1RoutePassageCallbackState);
+                else if (route->State == VMRoutingFrameState::ROOM_PORTAL)
                     plan.classicRouteStates.emplace(thread.Stack[i-1].get(), 2);
                 else if (route->State == VMRoutingFrameState::WALKING) {
                     plan.ClassicTargetLossPending = route->HasTS1TargetLossStop();

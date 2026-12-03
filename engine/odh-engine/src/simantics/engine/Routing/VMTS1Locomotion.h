@@ -110,6 +110,13 @@ inline float TS1ModelHeadingUnits(double radians) {
     return units;
 }
 
+inline int TS1PublishedGaitDirection(double radians) {
+    // Classic walking publishes the signed model heading with a half-unit
+    // bias before truncation, then wraps its discrete direction to [0, 7].
+    const auto direction = static_cast<int>(double(TS1ModelHeadingUnits(radians)) + 0.5);
+    return (direction % 8 + 8) % 8;
+}
+
 inline float TS1SteeringHeadingUnits(float dx, float dy) {
     // The route model forms the target in octants before subtracting the
     // current heading. Preserve the source operation order at half turns.

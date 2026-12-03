@@ -176,6 +176,11 @@ int main() { try {
     }
     const auto outside = std::nextafter(3.0f, 4.0f);
     const auto nearCompass = TS1ModelHeadingUnits(double(outside) * radiansPerUnit);
+    check(TS1PublishedGaitDirection(-1.8440312147 * radiansPerUnit) == 7 &&
+          TS1PublishedGaitDirection(2.8897471428 * radiansPerUnit) == 3 &&
+          TS1PublishedGaitDirection(2.0514259338 * radiansPerUnit) == 2 &&
+          TS1PublishedGaitDirection(7.6 * radiansPerUnit) == 0,
+          "classic gait direction retains the signed fractional heading until after rounding and wrap");
     check(TS1SelectTurn(nearCompass, 1.4f, 0).ClipCode == 4,
         "fractional heading just outside the three-unit cutoff keeps its 180-degree turn");
     check(!TS1SelectTurn(0.17f,1.4f,0).Animate && TS1SelectTurn(0.18f,1.4f,0).Animate,

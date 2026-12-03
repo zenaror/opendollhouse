@@ -2115,7 +2115,7 @@ VMPrimitiveExitCode VMRoutingFrame::TickTS1PassageWait() {
             HardFail(VMRouteFailCode::Interrupted, nullptr);
             return VMPrimitiveExitCode::CONTINUE;
         }
-        if (PushTS1PassageAction("route waiting animation", Caller)) return VMPrimitiveExitCode::CONTINUE;
+        if (PushTS1PassageAction(TS1PassageWaitAnimation, Caller)) return VMPrimitiveExitCode::CONTINUE;
     }
     ReplanAfterTS1PassageWait(request.Blocker && request.PendingOn(request.Blocker->Thread.get()));
     return VMPrimitiveExitCode::CONTINUE;

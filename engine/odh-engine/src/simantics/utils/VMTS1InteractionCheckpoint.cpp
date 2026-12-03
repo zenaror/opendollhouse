@@ -1922,7 +1922,7 @@ public:
     }
     static bool matchesClassicRouteStack(const VMThread& thread, const TS1RouteSavePlan& projection,
                                          const OBJMInstance& classic, const OBJT& types,
-                                         const VMStackFrame* unmarkedChairOwner = nullptr) {
+                                         const VMStackFrame* unmarkedRouteOwner = nullptr) {
         const auto& uses = classic.PersonData.ObjectUses;
         if (projection.ClassicRecordCount != uint32_t(classic.PersonData.RoutingFrameCount) ||
             projection.ClassicFrames.size() != classic.Stack.size() || thread.TS1ObjectUses.size() != uses.size())
@@ -1933,14 +1933,14 @@ public:
             const auto code = std::find_if(types.Entries.begin(), types.Entries.end(), [&](const auto& type) {
                 return type.TypeID == saved.CodeOwnerObjType;
             });
-            // Older native saves omitted the chair state from the classic
-            // companion. The caller has already identified that exact owner.
-            const bool oldChairState = &f == unmarkedChairOwner &&
+            // Older saves can omit a named callback's route state. The caller
+            // has already matched the exact callback and its owner.
+            const bool oldCallbackState = &f == unmarkedRouteOwner &&
                 f.PrimitiveState == 0 && saved.PrimitiveState == 0;
             if (code == types.Entries.end() || !f.CodeOwner || !f.CodeOwner->OBJ ||
                 code->GUID != f.CodeOwner->OBJ->GUID || f.Routine->ID != uint16_t(saved.TreeID) ||
                 f.InstructionPointer != uint16_t(saved.NodeID) || f.StackObjectID() != saved.StackObjectID ||
-                (!oldChairState && projection.ClassicPrimitiveState(&f) != saved.PrimitiveState) ||
+                (!oldCallbackState && projection.ClassicPrimitiveState(&f) != saved.PrimitiveState) ||
                 saved.Parameters.size() > f.Args.size() || saved.Locals.size() > f.Locals.size() ||
                 !std::equal(saved.Parameters.begin(), saved.Parameters.end(), f.Args.begin()) ||
                 !std::equal(saved.Locals.begin(), saved.Locals.end(), f.Locals.begin()))
@@ -1965,6 +1965,41 @@ public:
         thread.Stack.erase(std::remove_if(thread.Stack.begin(), thread.Stack.end(),
             [](const auto& frame) { return frame->IsRoutingFrame(); }), thread.Stack.end());
         thread.TS1RouteDefaultsCount = projection.ClassicRecordCount;
+    }
+
+    void prepareResidentialPassageRestart(Record& record, const OBJMInstance& classic, const OBJT& types) {
+        auto& thread = *record.preparedThread;
+        if (!classic.HasPersonData || classic.PersonData.RoutingFrameCount != 1 || record.container ||
+            !thread.TS1RouteDefaultsKnown || thread.TS1RouteDefaultsCount != 0 ||
+            record.avatar->modelMotion.Kind != Routing::TS1MotionKind::None ||
+            classic.X != record.position.x || classic.Y != record.position.y ||
+            classic.Level != record.position.Level)
+            return;
+
+        const auto frame = std::find_if(thread.Stack.begin(), thread.Stack.end(),
+            [](const auto& candidate) { return candidate->IsRoutingFrame(); });
+        if (frame == thread.Stack.end() || frame == thread.Stack.begin()) return;
+        const auto& route = static_cast<const VMRoutingFrame&>(**frame);
+        if (!route.IsOutermostRoute() || route.TS1MoveAsideWaiting || route.HasTS1MoveAsideSlot()) return;
+        const auto index = size_t(frame - thread.Stack.begin());
+        auto* callback = TS1PendingPassageWait(thread, index, route);
+        if (!callback) return;
+        const auto projection = BuildTS1RouteSavePlan(thread, true, true, true);
+        auto* owner = (frame - 1)->get();
+        if (projection.ClassicFrames.size() + 1 != thread.Stack.size() ||
+            projection.ClassicPrimitiveState(owner) != TS1RoutePassageCallbackState ||
+            !matchesClassicRouteStack(thread, projection, classic, types, owner))
+            return;
+        const auto callbackDepth = int32_t(index + 2);
+        const bool usesCaller = std::any_of(thread.TS1ObjectUses.begin(), thread.TS1ObjectUses.end(),
+            [&](const auto& use) { return use.StackDepth == callbackDepth && use.Target == record.entity; });
+        if (!usesCaller) return;
+
+        // Residential reopen restores the authored wait animation above an
+        // empty route record. The instruction retries after the callback.
+        callback->SpecialResult = VMSpecialResult::Retry;
+        installClassicRouteDefaults(thread, projection, classic);
+        owner->PrimitiveState = TS1RoutePassageCallbackState;
     }
 
     void prepareResidentialChairRestart(Record& record, const OBJMInstance& classic, const OBJT& types) {
@@ -2737,6 +2772,7 @@ public:
                 const auto& classic = objm.ObjectData.at(id);
                 if (record.avatar->routeTail) projectResidentialStanding(record, classic.Direction);
                 else {
+                    prepareResidentialPassageRestart(record, *classic.Instance, *residentialTypes);
                     prepareResidentialChairRestart(record, *classic.Instance, *residentialTypes);
                     prepareResidentialTargetLoss(record, *classic.Instance, classic.Direction, records);
                     prepareResidentialPortalRestart(record, *classic.Instance, *residentialTypes,

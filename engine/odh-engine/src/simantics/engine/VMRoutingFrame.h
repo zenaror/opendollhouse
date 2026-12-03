@@ -65,6 +65,7 @@ enum class VMRoutingFrameState : uint8_t {
 class VMRoutingFrame : public VMStackFrame {
 public:
     static constexpr auto TS1PassageAskAnimation = "route ask to move animation";
+    static constexpr auto TS1PassageWaitAnimation = "route waiting animation";
     /// TS1(sims): FreeSO IntersectsOurDestination.
     bool IntersectsOurDestination(const VMFindLocationResult& target) const;
     std::shared_ptr<std::list<st::Point>> WalkTo; // null == C# null

@@ -554,6 +554,102 @@ static void seatedRouteReopenContract() {
     }
 }
 
+static void passageCallbackReopenContract() {
+    VMContext context(nullptr);
+    VM vm(&context, nullptr);
+    vm.TS1 = true;
+    IffFile iff;
+    FSO::Content::GameObjectResource resource(&iff, nullptr, nullptr, "passage route", true);
+    OBJD definition;
+    definition.GUID = 0x71c7;
+    FSO::Content::GameObject object;
+    object.OBJ = &definition;
+    object.Resource = &resource;
+    VMAvatar actor(&object), blocker(&object);
+    actor.ObjectID = 2;
+    VMGameObject target(&object, nullptr), marker(&object, nullptr);
+    target.ObjectID = 3;
+    VMRoutine approach, wait;
+    approach.ID = 4116;
+    approach.Instructions.resize(1);
+    approach.Instructions[0].Opcode = 45;
+    BHAV waitTree;
+    waitTree.ChunkLabel = VMRoutingFrame::TS1PassageWaitAnimation;
+    wait.Chunk = &waitTree;
+    wait.ID = 8276;
+    wait.Instructions.resize(1);
+    wait.Instructions[0].Opcode = 44;
+    OBJT types;
+    types.Entries.push_back(classicType(definition.GUID, 1));
+    st::Writer bytes(st::Endian::Little);
+    Archive archive(bytes);
+    InteractionCheckpointCodec codec(vm, archive, VMTS1InteractionCheckpoint::CurrentVersion);
+
+    for (const int savedState : {TS1RoutePassageCallbackState, 0, 3}) {
+        Record record;
+        record.entity = &actor;
+        record.avatar = std::make_unique<AvatarRecord>();
+        record.position = VMEntity::LotTilePos(32, 48, 1);
+        record.preparedThread = std::make_unique<VMThread>(&context, &actor, 16);
+        auto& thread = *record.preparedThread;
+        thread.TS1RouteDefaultsKnown = true;
+        auto owner = std::make_shared<VMStackFrame>();
+        auto route = std::make_shared<VMRoutingFrame>();
+        auto callback = std::make_shared<VMStackFrame>();
+        for (auto* frame : {owner.get(), static_cast<VMStackFrame*>(route.get()), callback.get()}) {
+            frame->Caller = &actor;
+            frame->Thread = &thread;
+            frame->CodeOwner = &object;
+        }
+        owner->Callee = route->Callee = owner->StackObject = route->StackObject = &target;
+        owner->Routine = route->Routine = &approach;
+        route->TS1OriginalGraphRouting = route->TS1SharedModelRouting = true;
+        route->PassageWait = VMRoutingFrame::TS1PassageWait{&blocker, &marker, 17, 9, record.position};
+        callback->Callee = callback->StackObject = &actor;
+        callback->Routine = &wait;
+        thread.Stack = {owner, route, callback};
+        thread.TS1ObjectUses.push_back({&actor, 3, 0});
+        const auto plan = BuildTS1RouteSavePlan(thread, true, true, true);
+        check(plan.ClassicPrimitiveState(owner.get()) == TS1RoutePassageCallbackState &&
+              plan.ClassicRecordCount == 1 && plan.NativeFrames == thread.Stack &&
+              plan.PrimitiveState(owner.get()) == 0,
+              "the classic passage record must retain the callback state without changing the native route");
+
+        OBJMInstance classic;
+        classic.HasPersonData = true;
+        classic.X = record.position.x;
+        classic.Y = record.position.y;
+        classic.Level = record.position.Level;
+        classic.PersonData.RoutingFrameCount = 1;
+        classic.PersonData.ObjectUses.push_back({actor.ObjectID, 2, 0});
+        classic.Stack.resize(2);
+        classic.Stack[0].CodeOwnerObjType = classic.Stack[1].CodeOwnerObjType = 1;
+        classic.Stack[0].TreeID = approach.ID;
+        classic.Stack[0].StackObjectID = target.ObjectID;
+        classic.Stack[0].PrimitiveState = savedState;
+        classic.Stack[1].TreeID = wait.ID;
+        classic.Stack[1].StackObjectID = actor.ObjectID;
+        codec.prepareResidentialPassageRestart(record, classic, types);
+        if (savedState == 3) {
+            check(thread.Stack.size() == 3 && owner->PrimitiveState == 0 &&
+                  callback->SpecialResult == VMSpecialResult::Normal,
+                  "a different classic route state must retain the original native wait");
+            continue;
+        }
+        check(thread.Stack == std::vector<std::shared_ptr<VMStackFrame>>({owner, callback}) &&
+              owner->PrimitiveState == TS1RoutePassageCallbackState &&
+              callback->SpecialResult == VMSpecialResult::Retry &&
+              thread.TS1RouteDefaultsCount == 1 && thread.TS1ObjectUses.front().StackDepth == 2,
+              "a residential reload must retain the wait animation above the empty route record");
+        thread.Pop(VMPrimitiveExitCode::RETURN_TRUE);
+        auto result = VMPrimitiveExitCode::ERROR;
+        check(thread.TryResumeTS1Route(owner.get(), result) &&
+              result == VMPrimitiveExitCode::CONTINUE_NEXT_TICK && owner->PrimitiveState == 0 &&
+              thread.TS1RouteDefaultsCount == 0 && thread.TS1ObjectUses.empty(),
+              "the callback must finish before the authored route retries");
+    }
+}
+
 static void portalPreviewContract() {
  using namespace FSO::LotView::Model;
  VMContext ctx(nullptr);VM vm(&ctx,nullptr);ctx.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&ctx));
@@ -1201,6 +1297,7 @@ int main(){try{
  rejectRelativeRoute(Primitives::VMGotoRelativeLocation::OnTopOf, 2, true, RouteFailure::DestTileOccupiedPerson);
  portalPreviewContract();
  seatedRouteReopenContract();
+ passageCallbackReopenContract();
  passageAnimationLookupContract();
  moveAsideContinuationContract();
  legacyPhysicalSlotPrefixContract();
