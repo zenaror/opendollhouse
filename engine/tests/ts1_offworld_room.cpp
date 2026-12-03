@@ -35,7 +35,15 @@ int main(){try{
     VM::UseWorld(false);VMContext context(nullptr);VM vm(&context,nullptr);vm.TS1=true;
     vm.GlobalState.resize(64,0);
     context.Architecture(std::make_unique<VMArchitecture>(8,8,nullptr,&context));
-    context.Architecture()->Rooms[0].Map.assign(64,0);context.RoomInfo.resize(1);
+    auto* architecture = context.Architecture();
+    architecture->RegenRoomMap();
+    need(architecture->RoomData[0].Story == 0, "off-world room was assigned a story");
+    for (int i = 0; i < architecture->Stories; ++i) {
+        const auto id = uint16_t(architecture->Rooms[i].Map.front());
+        need(id > 0 && architecture->RoomData[id].Story == i + 1,
+             "room regeneration omitted the one-based story");
+    }
+    architecture->Rooms[0].Map.assign(64,0);context.RoomInfo.resize(1);
     for (auto& heads : context.SpatialTileHeads) heads.assign(64,0);
     context.RoomInfo[0].Room.IsOutside=true;
     IffFile resources;FSO::Content::GameObjectResource resource(&resources,nullptr,nullptr,"offworld-room",true);
@@ -84,6 +92,7 @@ int main(){try{
     context.EnvironmentMaps[0].assign(64, 0x00010001);
     context.EnvironmentRooms.resize(2);
     context.EnvironmentRooms[1].CanonicalID = 0;
+    context.EnvironmentRooms[1].Story = 1;
     entity.SetRoom(7);
     operand.Operator = Primitives::VMExpressionOperator::Equals;
     need(compareRoom(Scope::StackObject) && compareRoom(Scope::MyObject), "authored room zero check rejected the ground exterior");
@@ -95,9 +104,29 @@ int main(){try{
     frame.Thread->TempRegisters[0] = VMMemory::GetVariable(&frame, Scope::StackObject, int16_t(V::Room));
     need(VMMemory::GetVariable(&frame, Scope::RoomByTemp0, 1) == 1,
          "ground room zero used the out-of-world record for its outside flag");
+    need(VMMemory::GetVariable(&frame, Scope::RoomByTemp0, 2) == 1,
+         "authored ground-story condition rejected the exterior room");
+    context.RoomInfo.resize(8);
+    context.RoomInfo[7].Room.Story = 2;
+    context.EnvironmentRooms.emplace_back();
+    context.EnvironmentRooms.back().CanonicalID = 1024;
+    context.EnvironmentRooms.back().Story = 2;
+    auto& selector = frame.Thread->TempRegisters[0];
+    selector = 7;
+    need(VMMemory::GetVariable(&frame, Scope::RoomByTemp0, 2) == 2, "native upstairs room lost its story");
+    selector = 1024;
+    need(VMMemory::GetVariable(&frame, Scope::RoomByTemp0, 2) == 2, "classic upstairs room lost its story");
+    for (const int16_t invalid : {-5, 1025}) {
+        selector = invalid;
+        need(VMMemory::GetVariable(&frame, Scope::RoomByTemp0, 2) == 0, "unresolved room was assigned a story");
+    }
     vm.TS1 = false;
+    selector = 7;
+    need(VMMemory::GetVariable(&frame, Scope::RoomByTemp0, 2) == 0, "non-TS1 story reads changed");
+    selector = 0;
     need(VMMemory::GetVariable(&frame, Scope::RoomByTemp0, 1) == 0,
          "non-TS1 outside flag used the ground room alias");
+    context.RoomInfo.resize(1);
     vm.TS1 = true;
     context.RoomInfo[0].Room.IsOutside = true;
     entity.SetValue(V::Room, 42);

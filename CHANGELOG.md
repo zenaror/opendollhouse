@@ -200,6 +200,8 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Amélio can approach a Sim on the ground floor to deliver the Magic Starter
+  Kit, following the original delivery script.
 - In desktop public lot editors, previewing an object from Buy or Build or
   picking up an existing object brings back the save prompt, even after
   cancelling. Closing the window offers Yes, No and Cancel. The in-game

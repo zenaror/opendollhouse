@@ -219,12 +219,21 @@ int16_t VMMemory::GetVariable(VMStackFrame* context, VMVariableScope scope, int1
             }
             auto& roomInfo = lot->RoomInfo;
             if (roomInfo.empty()) throw VMSimanticsException("Invalid room data!", context);
+            if (data == 2) {
+                if (!context->VM()->TS1 || temps[0] < 0) return 0;
+                const auto id = uint16_t(temps[0]);
+                if (id > 0 && id < roomInfo.size()) return roomInfo[id].Room.Story;
+                // Ground exterior is exposed as zero. A classic continuation
+                // can also have already stored a canonical room ID in Temp 0.
+                for (const auto& room : lot->EnvironmentRooms)
+                    if (room.Story && room.CanonicalID == id) return room.Story;
+                return 0;
+            }
             auto roomID = std::max(0, std::min((int)roomInfo.size() - 1, (int)temps[0]));
             auto& room = roomInfo[roomID];
 
             if (data == 0) return 100; //ambient light 0-100
             else if (data == 1) return (int16_t)((room.Room.IsOutside) ? 1 : 0); //outside
-            else if (data == 2) return 0; //level
             else if (data == 3) return (int16_t)room.Room.Area; //area (???)
             else if (data == 4) return (int16_t)(room.Room.IsPool ? 1 : 0); //is pool
             else throw VMSimanticsException("Invalid room data!", context);

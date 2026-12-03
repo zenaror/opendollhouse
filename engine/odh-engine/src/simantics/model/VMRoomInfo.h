@@ -21,6 +21,7 @@ namespace Model {
 struct VMRoom {
     uint16_t RoomID = 0;
     uint16_t LightBaseRoom = 0;
+    uint8_t Story = 0; // One-based; zero belongs to the off-world record.
     bool IsOutside = false;
     uint16_t Area = 0;
     bool IsPool = false;

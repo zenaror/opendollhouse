@@ -188,7 +188,10 @@ void VMArchitecture::RegenRoomMap() {
     RoomData.clear();
     RoomData.push_back(VMRoom()); //dummy at index 0
     for (int i = 0; i < Stories; i++) {
+        const auto firstRoom = RoomData.size();
         Rooms[i].GenerateMap(Walls[i], Floors[i], Width, Height, RoomData);
+        for (size_t j = firstRoom; j < RoomData.size(); ++j)
+            RoomData[j].Story = uint8_t(i + 1);
         if (VM::UseWorld() && WorldUI != nullptr) WorldUI->RoomMap[i] = &Rooms[i].Map;
         RegenerateSupported(i + 1);
     }
