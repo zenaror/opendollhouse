@@ -25,9 +25,15 @@
 #include "simantics/VMContext.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
-#include "content/TS1CharacterFiles.h" // FIX(sims) QA3: Superstar townies
+#include "content/TS1CharacterFiles.h"
+#include "content/TS1FamilyImport.h"
+#include "content/TS1NeighbourhoodWriter.h"
 #include "content/TS1SimDesc.h"
 #include "content/TS1SkinCatalog.h"
+#include "content/WorldContentFiles.h"
+#include "files/LotRezoneTransaction.h"
+#include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/BHAV.h"
 #include "files/formats/iff/chunks/TTAB.h"
@@ -35,9 +41,12 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "files/formats/iff/chunks/NGBH.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "vitaboy/content/TS1AvatarProvider.h"
 #include <algorithm>
 #include <map>
 #include <functional>
+#include <optional>
+#include <random>
 #include <set>
 #include <cctype>
 #include <cstdlib>
@@ -934,54 +943,70 @@ std::vector<VMAvatar*> VMTS1Travel::Arrive(VM* vm, int16_t house, std::vector<st
 // Family Numbers'; the ped markers' 'Can this person visit?'), the TemplateNPCs templates, the name lists in
 // GameData/Live.iff (STR# 150/151 'Datable NPC Name', 160-164 'Tourist ...', 165-168 'Studiotown Celeb/Fan Name',
 // 181/182 'Magic Town ... First Names') and the templates' own 'init tree' (jobs, interests, personality of
-// families >= 2000). How many of each are made is this port's choice (documented in STUBS_expansions.md).
+// families >= 2000).
 namespace {
 using FSO::Content::TS1::TS1CharacterFiles;
+using FSO::Files::Formats::IFF::IffFile;
+using FSO::Files::Formats::IFF::Chunks::NBRS;
+using FSO::Files::Formats::IFF::Chunks::Neighbour;
+using FSO::Files::Formats::IFF::Chunks::STR;
+using FSO::Files::Formats::IFF::Chunks::STRLangCode;
 namespace CAS = FSO::Content::TS1::CAS;
 
-// FIX(sims) QA4: GameData/Live.iff STR# name lists, read once.
-const std::vector<std::string>& LiveNames(int id)
+struct TownieNames {
+    std::vector<std::string> Values;
+    uint8_t Language = 1;
+};
+
+const TownieNames& LiveNames(int id, STRLangCode language)
 {
-    static std::map<int, std::vector<std::string>> cache;
-    static bool loaded = false;
-    if (!loaded) {
-        loaded = true;
-        auto c = FSO::Content::Content::Get();
-        std::vector<uint8_t> raw;
-        std::vector<FSO::Content::TS1::RawIffChunk> chunks;
-        if (c != nullptr) {
-            for (auto name : { "/GameData/Live.iff", "/GameData/live.iff", "/GameData/LIVE.IFF" })
-                if (FSO::Content::TS1::RawIff::ReadFile(c->SimsCompleteDir + name, raw)) break;
-        }
-        if (!raw.empty() && FSO::Content::TS1::RawIff::Parse(raw, chunks)) {
-            for (int k : { 150, 151, 160, 161, 162, 163, 164, 165, 166, 167, 168, 181, 182 })
-                if (auto ch = FSO::Content::TS1::RawIff::Find(chunks, "STR#", (uint16_t)k)) {
-                    auto v = FSO::Content::TS1::RawIff::ReadSTRValues(ch->Data);
-                    std::vector<std::string> names;
-                    for (auto& n : v) {
-                        auto a = n.find_first_not_of(' '), b = n.find_last_not_of(' ');
-                        if (a != std::string::npos) names.push_back(n.substr(a, b - a + 1));
-                    }
-                    cache[k] = names;
-                }
+    static std::map<std::pair<int, STRLangCode>, TownieNames> cache;
+    static std::string sourceRoot;
+    static std::unique_ptr<IffFile> file;
+    const auto& root = FSO::Content::Content::Get()->SimsCompleteDir;
+    if (sourceRoot != root) {
+        sourceRoot = root;
+        cache.clear();
+        file.reset();
+        const auto path = FSO::Content::WorldContentFiles::FindInstall(root, "GameData/Live.iff");
+        try {
+            if (!path.empty()) file = IffFile::OpenReadOnly(path);
+        } catch (const std::exception&) {
+            // Keep the existing fallback names when an optional name list cannot be read.
         }
     }
-    static const std::vector<std::string> none;
-    auto it = cache.find(id);
-    return it == cache.end() ? none : it->second;
+    auto [list, added] = cache.try_emplace(std::make_pair(id, language));
+    if (!added) return list->second;
+    auto& names = list->second;
+    const auto strings = file ? file->Get<STR>(uint16_t(id)) : nullptr;
+    const auto entries = strings ? strings->GetLanguageSet(language) : nullptr;
+    if (entries) {
+        for (const auto& entry : entries->Strings) {
+            const auto start = entry.Value.find_first_not_of(' ');
+            if (start == std::string::npos) continue;
+            const auto end = entry.Value.find_last_not_of(' ');
+            names.Values.push_back(entry.Value.substr(start, end - start + 1));
+            names.Language = entry.LanguageCode;
+        }
+    }
+    return names;
 }
 
 struct TownieMaker {
-    VM* vm = nullptr;
+    std::function<uint64_t(uint64_t)> nextRandom;
     FSO::Content::TS1::TS1NeighborhoodProvider* prov = nullptr;
     std::set<uint32_t> avoid;
     std::map<int16_t, int> perFamily;
     int made = 0;
+    STRLangCode nameLanguage = STRLangCode::EnglishUS;
+    uint8_t actualNameLanguage = 1;
 
-    int rnd(int n) { return n <= 0 ? 0 : (int)vm->Context->NextRandom((uint64_t)n); }
+    int rnd(int n) { return n <= 0 ? 0 : (int)nextRandom((uint64_t)n); }
     std::set<std::string> usedNames;
     std::string PickName(int listId, const char* fallback) {
-        auto& l = LiveNames(listId);
+        const auto& names = LiveNames(listId, nameLanguage);
+        const auto& l = names.Values;
+        actualNameLanguage = l.empty() ? 1 : names.Language;
         if (l.empty()) return fallback;
         std::string n = l[(size_t)rnd((int)l.size())];
         for (int tries = 0; tries < 8 && usedNames.count(n); tries++) n = l[(size_t)rnd((int)l.size())]; // no twins in one batch
@@ -989,10 +1014,10 @@ struct TownieMaker {
         return n;
     }
     bool Init(VM* v) {
-        vm = v;
         prov = VMTS1Neighbourhood::Provider();
-        if (vm == nullptr || prov == nullptr || prov->Neighbors == nullptr) return false;
-        for (auto& n : prov->Neighbors->Entries) {
+        if (v == nullptr || prov == nullptr || prov->Neighbors == nullptr) return false;
+        nextRandom = [v](uint64_t max) { return v->Context->NextRandom(max); };
+        for (const auto& n : prov->Neighbors->Entries) {
             if (n->Unknown1 != 1) continue;
             avoid.insert(n->GUID);
             if (n->PersonData.size() > 61) perFamily[n->PersonData[61]]++;
@@ -1001,7 +1026,13 @@ struct TownieMaker {
     }
     static CAS::CASCatalog* Catalog() {
         static CAS::CASCatalog catalog;
-        if (!catalog.Built() && !catalog.Build()) return nullptr;
+        static std::string catalogRoot;
+        const auto& root = FSO::Content::Content::Get()->SimsCompleteDir;
+        if (!catalog.Built() || catalogRoot != root) {
+            FSO::Content::TS1::TS1AvatarContent::SetBasePath(root);
+            if (!catalog.Build()) return nullptr;
+            catalogRoot = root;
+        }
         return &catalog;
     }
     /// A random CAS look / personality for `sim` (age, gender, skin set by the caller). False without avatar data.
@@ -1031,20 +1062,26 @@ struct TownieMaker {
         bs[32] = "l100" + code + "_original,BODY=l100" + code + sk + "_original";
         bs[33] = "w100" + code + "_original,BODY=w100" + code + sk + "_original";
     }
-    /// Writes the character file + neighbour record. `bodyStrings` empty = the CAS look of `sim`.
-    FSO::Files::Formats::IFF::Chunks::Neighbour* Make(uint32_t templateGUID, const CAS::CASSimDesc& sim, int16_t family,
-                                                       std::vector<std::string> bodyStrings, std::vector<int16_t> pd) {
+    TS1CharacterFiles::NewCharacter Describe(uint32_t templateGUID, const CAS::CASSimDesc& sim,
+                                                std::vector<std::string> bodyStrings) {
         TS1CharacterFiles::NewCharacter nc;
         nc.TemplateGUID = templateGUID;
         nc.ForcePerson = true;
         nc.FirstName = sim.FirstName;
+        nc.PersonalTextLanguage = actualNameLanguage;
         if (bodyStrings.empty()) {
             nc.BodyStrings = sim.BodyStrings();
             if (sim.Age == CAS::CASAge::Adult) AddWardrobe(nc.BodyStrings, sim.Gender == CAS::CASGender::Female, sim.BodyType(), sim.Skin);
-        } else nc.BodyStrings = bodyStrings;
+        } else nc.BodyStrings = std::move(bodyStrings);
+        nc.GUID = TS1CharacterFiles::NewGUID([this]() { return (uint32_t)nextRandom(0xFFFFFFFFull); }, avoid);
+        return nc;
+    }
+    /// Writes the character file and neighbour record. An empty body string list uses the CAS look.
+    Neighbour* Make(uint32_t templateGUID, const CAS::CASSimDesc& sim, int16_t family,
+                    std::vector<std::string> bodyStrings, std::vector<int16_t> pd) {
+        auto nc = Describe(templateGUID, sim, std::move(bodyStrings));
         if (pd.empty()) pd = sim.PersonData(family);
         pd.resize(88, 0);
-        nc.GUID = TS1CharacterFiles::NewGUID([this]() { return (uint32_t)vm->Context->NextRandom(0xFFFFFFFFull); }, avoid);
         if (nc.GUID == 0) return nullptr;
         auto userName = TS1CharacterFiles::NextUserName(prov->UserPath + "/Characters", TS1CharacterFiles::NeighbourNames(prov));
         std::string err;
@@ -1059,54 +1096,259 @@ struct TownieMaker {
         made++;
         return n;
     }
-    /// An adult from a 'Generic' template with a random look (Superstar, Magic Town, generic downtownies, tourists).
-    FSO::Files::Formats::IFF::Chunks::Neighbour* MakeRandom(uint32_t templateGUID, int16_t family, CAS::CASAge age,
-                                                             int maleNames, int femaleNames, const std::string& surname = "",
-                                                             const std::function<void(std::vector<int16_t>&)>& pdEdit = nullptr) {
+    std::optional<CAS::CASSimDesc> RandomSim(CAS::CASAge age, CAS::CASGender gender, int maleNames,
+                                             int femaleNames, const std::string& surname = "",
+                                             std::optional<CAS::CASSkin> skin = std::nullopt) {
         CAS::CASSimDesc sim;
         sim.Age = age;
-        sim.Gender = rnd(2) ? CAS::CASGender::Female : CAS::CASGender::Male;
-        sim.Skin = (CAS::CASSkin)rnd(3);
-        if (!RandomLook(sim)) return nullptr;
+        sim.Gender = gender;
+        sim.Skin = skin ? *skin : (CAS::CASSkin)rnd(3);
+        if (!RandomLook(sim)) return std::nullopt;
         RandomPersonality(sim);
         bool f = sim.Gender == CAS::CASGender::Female;
         sim.FirstName = PickName(f ? femaleNames : maleNames, f ? "Jane" : "John");
         if (!surname.empty()) sim.FirstName += " " + surname;
-        auto pd = sim.PersonData(family);
-        pd.resize(88, 0);
-        if (pdEdit) pdEdit(pd);
-        return Make(templateGUID, sim, family, {}, pd);
+        return sim;
+    }
+    Neighbour* MakeRandom(uint32_t templateGUID, int16_t family, CAS::CASAge age, int maleNames,
+                          int femaleNames, const std::string& surname = "") {
+        auto gender = rnd(2) ? CAS::CASGender::Female : CAS::CASGender::Male;
+        auto sim = RandomSim(age, gender, maleNames, femaleNames, surname);
+        return sim ? Make(templateGUID, *sim, family, {}, {}) : nullptr;
     }
 };
+
+using FSO::Files::Formats::IFF::IffRawFile;
+
+struct StudioCohort {
+    int16_t Family;
+    int Population;
+    int MaleNames, FemaleNames, FamilyName;
+};
+
+bool CompleteStudioFamily(IffRawFile& file, const StudioCohort& cohort, const std::vector<uint32_t>& members,
+                          bool& changed, std::string& error) {
+    auto existing = file.Find("FAMI", cohort.Family);
+    FAMI family;
+    family.Version = 9;
+    family.HouseNumber = 0;
+    family.FamilyNumber = -1;
+    if (existing) {
+        if (existing->Data.size() < 40) {
+            error = "Truncated Studio Town family record";
+            return false;
+        }
+        st::Reader input(existing->Data);
+        input.Seek(st::SeekOrigin::Begin, 36);
+        const auto count = input.ReadUInt32();
+        if (count > (existing->Data.size() - 40) / 4) {
+            error = "Invalid Studio Town family membership";
+            return false;
+        }
+        input.Seek(st::SeekOrigin::Begin, 0);
+        family.Read(nullptr, input);
+        if (family.HouseNumber || family.FamilyNumber != -1) {
+            error = "A playable family already occupies a Studio Town family ID";
+            return false;
+        }
+        std::set<uint32_t> seen;
+        for (auto guid : family.FamilyGUIDs) {
+            if (std::find(members.begin(), members.end(), guid) == members.end() || !seen.insert(guid).second) {
+                error = "Studio Town family membership differs from the saved roster";
+                return false;
+            }
+        }
+    }
+    const auto previousCount = family.FamilyGUIDs.size();
+    for (auto guid : members) {
+        if (std::find(family.FamilyGUIDs.begin(), family.FamilyGUIDs.end(), guid) == family.FamilyGUIDs.end())
+            family.FamilyGUIDs.push_back(guid);
+    }
+    if (existing && previousCount == family.FamilyGUIDs.size()) return true;
+
+    st::Writer writer;
+    family.Write(nullptr, writer);
+    auto bytes = writer.ToArray();
+    if (existing) {
+        const size_t previousEnd = 40 + 4 * previousCount;
+        // Preserve the existing header and tail around the member count and new GUIDs.
+        std::copy_n(bytes.begin() + 36, 4, existing->Data.begin() + 36);
+        existing->Data.insert(existing->Data.begin() + previousEnd, bytes.begin() + previousEnd,
+                              bytes.begin() + 40 + 4 * family.FamilyGUIDs.size());
+    } else {
+        file.Set("FAMI", cohort.Family, bytes);
+    }
+    changed = true;
+    return true;
+}
 } // namespace
 
-int VMTS1Travel::EnsureStudioTownies(VM* vm, std::vector<std::string>* log)
+bool VMTS1Travel::InitializeStudioPopulation(FSO::Content::TS1::TS1NeighborhoodProvider& provider,
+                                             bool& published, std::string& error)
 {
-    static const uint32_t SS_GENERIC_GUID = 0x6BD3636A; // TemplateNPCs/SSCelebGeneric.iff
-    static const int16_t FAMILY_CELEB = 5000, FAMILY_FAN = 5500;
+    using namespace FSO::Content::TS1;
+    using FSO::Content::WorldContentFiles::FindInstall;
+    using Transaction = FSO::Files::LotRezoneTransaction;
+    constexpr uint32_t templateGuid = 0x6BD3636A; // TemplateNPCs/SSCelebGeneric.iff
+    constexpr StudioCohort cohorts[] = {{5000, 12, 165, 166, 0}, {5500, 18, 167, 168, 9}};
+    // Former-rank order at initialization in both observed DVD rosters.
+    constexpr int16_t celebrityRanks[] = {10, 9, 9, 8, 8, 7, 7, 6, 5, 4, 7, 9};
+    published = false;
     auto content = FSO::Content::Content::Get();
-    if (content == nullptr || content->WorldObjects->Get(SS_GENERIC_GUID, true) == nullptr) return 0; // no Superstar
-    TownieMaker tm;
-    if (!tm.Init(vm)) return 0;
-    if (tm.perFamily[FAMILY_FAN] >= STUDIO_FANS && tm.perFamily[FAMILY_CELEB] >= STUDIO_CELEBS) return 0;
-    // FIX(sims) QA4: names from Live.iff STR# 165/166 (celebrities) and 167/168 (fans) instead of invented ones.
-    while (tm.perFamily[FAMILY_FAN] < STUDIO_FANS)
-        if (tm.MakeRandom(SS_GENERIC_GUID, FAMILY_FAN, CAS::CASAge::Adult, 167, 168) == nullptr) break;
-    while (tm.perFamily[FAMILY_CELEB] < STUDIO_CELEBS) {
-        auto n = tm.MakeRandom(SS_GENERIC_GUID, FAMILY_CELEB, CAS::CASAge::Adult, 165, 166, "", [&tm](std::vector<int16_t>& pd) {
-            static const int16_t scores[] = { 2, 9, 21, 35, 52, 78, 156, 300, 550, 900 }; // GameData/fame.iff STR#5
-            int16_t level = (int16_t)(4 + tm.rnd(5)); // 2 .. 4 stars (half stars)
-            pd[80] = (int16_t)(scores[level - 1] + tm.rnd(10)); pd[81] = level; pd[82] = level;
-        });
-        if (n == nullptr) break;
+    if (!content || provider.PreparingPersonTemplate || !provider.HasPrivateNeighbourhood() ||
+        FindInstall(content->SimsCompleteDir, "ExpansionPack6/ExpansionPack6.far").empty()) return true;
+
+    const auto& root = provider.UserPath;
+    Transaction::Change neighborhood;
+    if (!Transaction::Capture(root, 0, 1, {}, neighborhood, error)) return false;
+    IffRawFile file;
+    if (!file.Parse(neighborhood.Before, &error)) return false;
+    auto savedRoster = file.Find("NBRS", 1);
+    if (!savedRoster) {
+        error = "The saved neighborhood has no roster for Studio Town";
+        return false;
     }
-    if (log && tm.made > 0) {
-        char buf[160];
-        snprintf(buf, sizeof buf, "Studio Town townies: %d created (now %d fans, %d celebrities)", tm.made,
-                 tm.perFamily[FAMILY_FAN], tm.perFamily[FAMILY_CELEB]);
-        log->push_back(buf);
+    NBRS roster, additions;
+    try {
+        st::Reader input(savedRoster->Data);
+        roster.Read(nullptr, input);
+    } catch (const std::exception& problem) {
+        error = std::string("Could not read the Studio Town roster: ") + problem.what();
+        return false;
     }
-    return tm.made;
+    TownieMaker maker;
+    maker.nameLanguage = STR::DefaultLangCode;
+    uint32_t seed = 2166136261u;
+    for (uint8_t byte : savedRoster->Data) seed = (seed ^ byte) * 16777619u;
+    std::mt19937 random(seed);
+    maker.nextRandom = [&](uint64_t max) { return random() % max; };
+
+    std::map<int16_t, std::vector<uint32_t>> members;
+    std::map<int16_t, int> femaleMembers;
+    std::vector<int16_t> missingRanks(std::begin(celebrityRanks), std::end(celebrityRanks));
+    std::set<std::string> usedFileNames;
+    for (const auto& row : roster.Entries) {
+        if (row->Unknown1 != 1) continue;
+        usedFileNames.insert(FSO::Content::WorldContentFiles::Lower(row->Name));
+        maker.avoid.insert(row->GUID);
+        if (row->PersonData.size() <= 82) continue;
+        const auto family = row->PersonData[61];
+        if (family != 5000 && family != 5500) continue;
+        members[family].push_back(row->GUID);
+        femaleMembers[family] += row->PersonData[65] == 1;
+        if (family == 5000) {
+            auto rank = std::find(missingRanks.begin(), missingRanks.end(), row->PersonData[82]);
+            if (rank != missingRanks.end()) missingRanks.erase(rank);
+        }
+    }
+    const bool needsCharacters = std::any_of(std::begin(cohorts), std::end(cohorts), [&](const auto& cohort) {
+        return members[cohort.Family].size() < size_t(cohort.Population);
+    });
+    std::vector<RawIffChunk> templateChunks;
+    std::vector<CAS::CASSkin> skinsByGender[2];
+    if (needsCharacters) {
+        TS1FamilyImport::ReserveArchivedMemberGuids(root, maker.avoid);
+        std::vector<uint8_t> templateBytes;
+        if (!TS1CharacterFiles::LoadObjectIff(templateGuid, templateBytes) ||
+            !RawIff::Parse(templateBytes, templateChunks, true)) {
+            error = "Could not load the Studio Town character template";
+            return false;
+        }
+        const auto* catalog = TownieMaker::Catalog();
+        if (catalog) {
+            for (auto gender : {CAS::CASGender::Male, CAS::CASGender::Female})
+                for (auto skin : {CAS::CASSkin::Light, CAS::CASSkin::Medium, CAS::CASSkin::Dark})
+                    if (!catalog->Heads(CAS::CASAge::Adult, gender, skin).empty() &&
+                        !catalog->Bodies(CAS::CASAge::Adult, gender, skin).empty())
+                        skinsByGender[int(gender)].push_back(skin);
+        }
+    }
+    std::vector<Transaction::Change> changes;
+    int nextId = 1;
+    for (const auto& cohort : cohorts) {
+        auto& group = members[cohort.Family];
+        auto& females = femaleMembers[cohort.Family];
+        while (group.size() < size_t(cohort.Population)) {
+            const auto gender = females < 7 ? CAS::CASGender::Female : CAS::CASGender::Male;
+            const auto& skins = skinsByGender[int(gender)];
+            const auto sim = skins.empty() ? std::nullopt : maker.RandomSim(CAS::CASAge::Adult, gender,
+                cohort.MaleNames, cohort.FemaleNames, "", skins[maker.rnd(int(skins.size()))]);
+            if (!sim) {
+                error = "Could not choose a Studio Town character appearance";
+                return false;
+            }
+            const auto character = maker.Describe(templateGuid, *sim, {});
+            while (nextId <= INT16_MAX && roster.NeighbourByID.count(int16_t(nextId))) ++nextId;
+            int number = -1;
+            const auto name = TS1CharacterFiles::NextUserName(root + "/Characters", usedFileNames, -1, &number);
+            if (!character.GUID || nextId > INT16_MAX || name.empty()) {
+                error = "Could not allocate a Studio Town character identity";
+                return false;
+            }
+            Transaction::Change change;
+            if (!Transaction::CaptureStudioCharacter(root, unsigned(number), change, error)) return false;
+            change.After = RawIff::Build(TS1CharacterFiles::Clone(templateChunks, character, name));
+            changes.push_back(std::move(change));
+            auto row = std::make_unique<Neighbour>();
+            row->Name = name;
+            row->PersonMode = 9;
+            row->NeighbourID = int16_t(nextId++);
+            row->GUID = character.GUID;
+            row->PersonData = sim->PersonData(cohort.Family);
+            row->PersonData.resize(88, 0);
+            row->PersonData[70] = 0; // The DVD creates both cohorts without a stored zodiac.
+            if (cohort.Family == 5000) {
+                // Fill absent ranks first, keeping each existing celebrity's saved fame.
+                const auto rank = missingRanks.front();
+                missingRanks.erase(missingRanks.begin());
+                const auto& scores = content->GetFameTuning().ScoreNeeded;
+                if (rank < 10 && size_t(rank) >= scores.size()) {
+                    error = "Studio Town fame tuning is missing a starting rank";
+                    return false;
+                }
+                row->PersonData[80] = rank == 10 ? 1000 : int16_t(scores[rank]);
+                row->PersonData[81] = row->PersonData[82] = rank;
+            }
+            usedFileNames.insert(name);
+            maker.avoid.insert(row->GUID);
+            females += gender == CAS::CASGender::Female;
+            group.push_back(row->GUID);
+            additions.Entries.push_back(std::move(row));
+        }
+    }
+    if (!additions.Entries.empty() && !TS1NeighbourhoodWriter::AppendRoster(savedRoster->Data, additions, &error))
+        return false;
+    bool changed = !changes.empty();
+    std::unique_ptr<IffFile> uiText;
+    bool namesLoaded = false;
+    for (const auto& cohort : cohorts) {
+        if (!CompleteStudioFamily(file, cohort, members[cohort.Family], changed, error)) return false;
+        if (file.Find("FAMs", cohort.Family)) continue;
+        if (!namesLoaded) {
+            const auto path = FindInstall(content->SimsCompleteDir, "GameData/UIText.iff");
+            try {
+                if (!path.empty()) uiText = IffFile::OpenReadOnly(path);
+            } catch (const std::exception& problem) {
+                error = std::string("Could not read the Studio Town family names: ") + problem.what();
+                return false;
+            }
+            namesLoaded = true;
+        }
+        const auto strings = uiText ? uiText->Get<STR>(271) : nullptr;
+        const auto name = strings ? strings->GetStringEntry(cohort.FamilyName) : nullptr;
+        if (name) {
+            auto bytes = RawIff::MakeSTRFormat3({name->Value}, name->LanguageCode);
+            bytes.push_back(0); // The DVD family-name chunk has one trailing zero after the STR entry.
+            file.Set("FAMs", cohort.Family, bytes);
+            changed = true;
+        }
+    }
+    if (!changed) return true;
+    neighborhood.After = file.Write();
+    changes.push_back(std::move(neighborhood));
+    if (!Transaction::CommitStudioPopulation(root, changes, error)) return false;
+    published = true;
+    return true;
 }
 
 // FIX(sims) QA4: Hot Date downtownies (family 2000). Downtown's ped markers ('Can this person visit?', ExpansionPack3
@@ -1237,7 +1479,6 @@ int VMTS1Travel::EnsureTownies(VM* vm, int house, std::vector<std::string>* log)
     bool downtown = house >= 21 && house <= 39, vacation = house >= 40 && house <= 49, oldTown = house >= 50 && house <= 80;
     if (downtown || oldTown) made += EnsureDowntownies(vm, log);
     if (vacation || oldTown) made += EnsureTourists(vm, log);
-    if (IsStudioTownLot(house)) made += EnsureStudioTownies(vm, log);
     if (house >= 90 && house <= 99) made += EnsureMagicTownies(vm, log);
     return made;
 }

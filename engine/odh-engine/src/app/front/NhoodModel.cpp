@@ -35,6 +35,7 @@
 #include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "simantics/utils/VMTS1InteractionCheckpoint.h"
+#include "simantics/engine/VMTS1Travel.h"
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "core/io.h"
@@ -278,6 +279,18 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
         prov->InitSpecific(index);if(prov->MainResource)prov->LoadCharacters();return false;
     }
     if(registered)FSO::Files::LoadProgress::Step("front: registered "+std::to_string(registered)+" missing person templates");
+    bool studioPublished = false;
+    if (!FSO::SimAntics::Engine::Utils::VMTS1Travel::InitializeStudioPopulation(*prov, studioPublished, error))
+        return false;
+    if (studioPublished) {
+        prov->InitSpecific(index);
+        if (!prov->MainResource) {
+            error = "Could not reopen " + prov->UserPath + "/Neighborhood.iff";
+            return false;
+        }
+        prov->LoadCharacters();
+        if (world) world->RebuildIndexes();
+    }
     Current = index;
     UserDir = prov->UserPath;
     _TutorialTemplate = FSO::Content::WorldContentFiles::Find(UserDir, "Tutorial.FAM");

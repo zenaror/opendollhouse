@@ -13,6 +13,10 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- With Superstar installed, fans and celebrities are available before the
+  first visit to Studio Town. Neighborhoods with the earlier, smaller
+  population keep their existing Sims and receive the missing residents.
+
 - Sand and snow on Vacation lots darken from dusk through dawn. The desktop
   Terrain Detail option also adjusts the detail drawn on these surfaces.
 - Autumn ground in Magic Town responds to the day cycle and the desktop

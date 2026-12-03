@@ -150,6 +150,26 @@ public:
         }
         return true;
     }
+    static bool CaptureStudioCharacter(const std::string& root, unsigned number,
+            Change& change, std::string& error) {
+        if (number > 99999) {
+            error = "Invalid Studio character number";
+            return false;
+        }
+        const auto relative = CharacterRelative(number, false);
+        if (!SafeDeletionTarget(root, relative, error) || !CheckStudioCharacterAlias(root, number, error))
+            return false;
+        const auto destination = root + "/" + relative;
+        if (SafeFile::Exists(destination) || SafeFile::HasLeftover(destination)) {
+            error = "Studio character destination is already in use";
+            return false;
+        }
+        Change captured{};
+        captured.Slot = StudioCharacter;
+        captured.CharacterNumber = number;
+        change = std::move(captured);
+        return true;
+    }
     static bool CaptureCharacterRemoval(const std::string& root, unsigned slot, unsigned number,
             Change& change, std::string& error, bool lowercase=false) {
         change={};
@@ -273,8 +293,9 @@ public:
             if (!marked && !old) rollback.push_back(&c);
         }
         if(wasCommitted)*wasCommitted=marked;
-        // Restore a visit's reference before removing its uncommitted snapshot.
-        if (journal[4]==VisitSaveVersion) std::reverse(rollback.begin(),rollback.end());
+        // Restore neighborhood references before removing newly published files.
+        if (journal[4] == VisitSaveVersion || journal[4] == StudioPopulationVersion)
+            std::reverse(rollback.begin(), rollback.end());
         for (const auto* c : rollback) {
             auto dest=root+"/"+Destination(*c,house);
             if(IsRetiredArchive(*c)){if(!Rename(dest+".bak",dest,error))return false;}
@@ -286,14 +307,25 @@ public:
         return ClearJournal(path,marker,error);
     }
     static bool Commit(const std::string& root,int house,const std::vector<Change>& changes,std::string& error,const Fault& fault={}){
+        return CommitScoped(root, house, changes, error, fault, false);
+    }
+    static bool CommitStudioPopulation(const std::string& root, const std::vector<Change>& changes,
+            std::string& error, const Fault& fault={}) {
+        return CommitScoped(root, 0, changes, error, fault, true);
+    }
+private:
+    static bool CommitScoped(const std::string& root, int house, const std::vector<Change>& changes,
+            std::string& error, const Fault& fault, bool studioPopulation) {
         if(!Recover(root,error))return false;std::vector<uint8_t> journal;
-        try{journal=Encode(house,changes);int h;std::vector<Change> c;Decode(journal,h,c);}catch(const std::exception& e){error=e.what();return false;}
+        try{journal=Encode(house,changes,studioPopulation);int h;std::vector<Change> c;Decode(journal,h,c);}catch(const std::exception& e){error=e.what();return false;}
         const bool deletion=IsDeletionJournal(journal[4]);
         const bool strictReplacement=journal[4]>=7&&!deletion;
         for(const auto& c:changes){
             const auto relative=Destination(c,house);
             const bool strict=deletion||strictReplacement||IsExport(c,house);
             if(!(strict?SafeDeletionTarget(root,relative,error):Safe(root,relative,error)))return false;
+            if (studioPopulation && c.Slot == StudioCharacter && !CheckStudioCharacterAlias(root, c.CharacterNumber, error))
+                return false;
             std::vector<uint8_t> now;bool exists=false;
             const auto destination=root+"/"+relative;
             if ((strict || c.Slot>=5) && SafeFile::HasLeftover(destination)) {
@@ -310,6 +342,8 @@ public:
             const auto destination=root+"/"+relative;
             const bool replacing=strictReplacement||(IsExport(c,house)&&!RemovesFile(c));
             if((deletion||replacing)&&!SafeDeletionTarget(root,relative,error))return Failed(root,error);
+            if (studioPopulation && c.Slot == StudioCharacter && !CheckStudioCharacterAlias(root, c.CharacterNumber, error))
+                return Failed(root, error);
             if((deletion&&!RemovesFile(c))||replacing) {
                 std::vector<uint8_t> now;
                 bool exists=false;
@@ -333,7 +367,6 @@ public:
         }
         return true;
     }
-private:
     static constexpr size_t FileBytes=64*1024*1024;
     static constexpr size_t JournalBytes=128*1024*1024;
     static constexpr size_t MaxExportFilename=240;
@@ -341,8 +374,11 @@ private:
     static constexpr unsigned FamilyExportRemoval=25;
     static constexpr unsigned HomeExportRetirement=26;
     static constexpr unsigned ImportExportRetirement=27;
+    static constexpr unsigned StudioCharacter=28;
     static constexpr unsigned MaxHomeExports=64;
     static constexpr unsigned VisitSaveVersion=12;
+    static constexpr unsigned StudioPopulationVersion=13;
+    static constexpr unsigned MaxStudioCharacters=30;
     static bool IsDeletionJournal(unsigned version) { return version==4||version==5||version==9; }
     static bool IsRetiredArchive(const Change& change) {
         return change.Slot==HomeExportRetirement || change.Slot==ImportExportRetirement;
@@ -387,6 +423,21 @@ private:
     static bool IsSnapshotReplacement(const Change& change) {
         return change.HouseNumber || change.VisitFamily || change.VisitGeneration;
     }
+    static std::string CharacterRelative(unsigned number, bool lowercase) {
+        char name[32];
+        std::snprintf(name, sizeof name, lowercase ? "Characters/user%05u.iff" : "Characters/User%05u.iff", number);
+        return name;
+    }
+    static bool CheckStudioCharacterAlias(const std::string& root, unsigned number, std::string& error) {
+        const auto relative = CharacterRelative(number, true);
+        if (!SafeDeletionTarget(root, relative, error)) return false;
+        const auto path = root + "/" + relative;
+        if (SafeFile::Exists(path) || SafeFile::HasLeftover(path)) {
+            error = "Studio character number has an existing save file";
+            return false;
+        }
+        return true;
+    }
     static std::string Destination(const Change& change,int house) {
         if (IsExport(change,house)) {
             const bool preserveCase = change.Slot==HomeExport || change.Slot==ImportExport+1 ||
@@ -412,13 +463,15 @@ private:
             return {};
         }
         if (change.Slot<5) return Relative(change.Slot,house);
+        if (change.Slot == StudioCharacter) {
+            if (house || change.RemoveCharacter || change.LowercaseCharacter || change.CharacterNumber > 99999)
+                return {};
+            return CharacterRelative(change.CharacterNumber, false);
+        }
         if (!((house==7 && change.Slot<=6) || (house==0 && change.Slot<=12) ||
               (house>=0 && house<=99 && change.Slot>=FirstImportedCharacter && change.Slot<FirstImportedCharacter+8)) ||
             change.CharacterNumber>99999) return {};
-        char name[32];
-        std::snprintf(name,sizeof name,change.LowercaseCharacter?"Characters/user%05u.iff":"Characters/User%05u.iff",
-            change.CharacterNumber);
-        return name;
+        return CharacterRelative(change.CharacterNumber, change.LowercaseCharacter);
     }
     static bool CaptureExistingSnapshot(const std::string& root, Change& change, std::string& error) {
         if (!IsSnapshotReplacement(change)) { error="Invalid affected lot destination"; return false; }
@@ -599,7 +652,7 @@ private:
     // comes from the private-root check and the fixed slot list below.
     static uint64_t Hash(const std::vector<uint8_t>& b,size_t n){uint64_t h=1469598103934665603ULL;for(size_t i=0;i<n;++i){h^=b[i];h*=1099511628211ULL;}return h;}
     static std::vector<uint8_t> Marker(const std::vector<uint8_t>& b){std::vector<uint8_t> r={'O','D','H','C',1};Put(r,Hash(b,b.size()),8);return r;}
-    static std::vector<uint8_t> Encode(int house,const std::vector<Change>& changes) {
+    static std::vector<uint8_t> Encode(int house,const std::vector<Change>& changes,bool studioPopulation) {
         const bool removeExport=std::any_of(changes.begin(),changes.end(),[](const auto& c){return c.Slot==FamilyExportRemoval;});
         const bool retireHomeExport=std::any_of(changes.begin(),changes.end(),[](const auto& c){return c.Slot==HomeExportRetirement;});
         const bool retireImportExport=std::any_of(changes.begin(),changes.end(),[](const auto& c){return c.Slot==ImportExportRetirement;});
@@ -617,7 +670,7 @@ private:
             throw std::runtime_error("Invalid family deletion scope");
         if (homeExports && changes.size()>MaxHomeExports+2)
             throw std::runtime_error("Too many home save exports");
-        const auto version = visitSave ? VisitSaveVersion : retireImportExport ? 11 :
+        const auto version = studioPopulation ? StudioPopulationVersion : visitSave ? VisitSaveVersion : retireImportExport ? 11 :
             retireHomeExport ? 10 : removeExport ? 9 : homeExports ? 8 : importing ? 7 :
             exports ? 6 : replacements ? 5 : deletion ? 4 : house==0 ? 3 : characters ? 2 : 1;
         std::vector<uint8_t> b={'O','D','H','Z',uint8_t(version)};
@@ -653,7 +706,8 @@ private:
     }
     static void Decode(const std::vector<uint8_t>& b,int& house,std::vector<Change>& changes){
         if(b.size()<16||b.size()>JournalBytes||std::memcmp(b.data(),"ODHZ",4)||
-            (b[4]<1||b[4]>VisitSaveVersion))throw std::runtime_error("Invalid converter journal header");
+            (b[4]<1||b[4]>StudioPopulationVersion))throw std::runtime_error("Invalid converter journal header");
+        const bool studioPopulation=b[4]==StudioPopulationVersion;
         const bool visitSave=b[4]==VisitSaveVersion;
         const bool removeExport=b[4]==9;
         const bool retireHomeExport=b[4]==10;
@@ -667,7 +721,8 @@ private:
         const bool family=b[4]==3||deletion;
         size_t p=5;auto get=[&](unsigned n){if(p+n>b.size())throw std::runtime_error("Truncated converter journal");uint64_t v=0;for(unsigned i=0;i<n;++i)v|=uint64_t(b[p++])<<(8*i);return v;};
         house=int(get(2));auto count=get(1);
-        if(visitSave ? (house!=0||count!=2) :
+        if(studioPopulation ? (house!=0||count<1||count>MaxStudioCharacters+1) :
+            visitSave ? (house!=0||count!=2) :
             retireImportExport ? (house<90||house>92||count<6||count>13) :
             homeExports ? (house<1||house>99||count<(retireHomeExport?4:3)||count>MaxHomeExports+2) :
             importing ? (house<0||house>99||count<unsigned(house?3:2)||count>unsigned(house?12:10)) : family ? (house!=0||count<2||(!replacements&&count>9)) :
@@ -678,6 +733,8 @@ private:
         std::set<std::string> lotDestinations;
         std::set<std::string> exportDestinations;
         for(unsigned i=0;i<count;++i){Change c;c.Slot=unsigned(get(1));auto exists=get(1);c.Existed=exists==1;
+            if (studioPopulation && (c.Slot != (i+1 == count ? 1u : StudioCharacter) || c.Existed != (i+1 == count)))
+                throw std::runtime_error("Invalid Studio population publication order");
             if(visitSave && (c.Slot!=(i==0?13u:1u) || c.Existed!=(i==1)))
                 throw std::runtime_error("Invalid visit save publication order");
             const bool replacement=(replacements&&(c.Slot==2||c.Slot==13))||(visitSave&&i==0);
@@ -702,7 +759,7 @@ private:
                 if((!c.Existed&&!visitSave)||!characterNumbers.empty()||destination.empty()||
                     !lotDestinations.insert(destination).second)
                     throw std::runtime_error("Invalid family lot replacement entry");
-            } else if(importing||tutorial||family||homeExports||visitSave)c.CharacterNumber=unsigned(get(4));
+            } else if(importing||tutorial||family||homeExports||visitSave||studioPopulation)c.CharacterNumber=unsigned(get(4));
             c.RemoveCharacter=deletion&&!replacement&&!exporting&&c.Slot>=5;
             if(c.RemoveCharacter&&(c.CharacterNumber&0x80000000u)) {
                 c.LowercaseCharacter=true;
@@ -711,7 +768,7 @@ private:
             auto before=get(4),after=get(4);
             const unsigned maxSlot = retireImportExport ? ImportExportRetirement :
                 exportRemoval ? FamilyExportRemoval : importing ? ImportExport+1 : family ? 12U : exports ? 8U : tutorial ? 6U : 4U;
-            if((!homeExports&&!replacement&&(c.Slot<1||c.Slot>maxSlot||(seen&(1U<<c.Slot))))||
+            if((!studioPopulation&&!homeExports&&!replacement&&(c.Slot<1||c.Slot>maxSlot||(seen&(1U<<c.Slot))))||
                 exists>1||before>FileBytes||after>FileBytes||p+before+after+8>b.size()||(!exists&&before))
                 throw std::runtime_error("Invalid converter journal entry");
             if (c.Slot==ImportExportRetirement && (!retireImportExport || !exporting || !c.Existed || after))
@@ -753,7 +810,8 @@ private:
             }
             if(!replacement)seen|=1U<<c.Slot;
             c.Before.assign(b.begin()+p,b.begin()+p+before);p+=before;c.After.assign(b.begin()+p,b.begin()+p+after);p+=after;
-            if((c.Existed&&!SafeFile::IffComplete(c.Before))||(!RemovesFile(c)&&!SafeFile::IffComplete(c.After)))
+            const char* required = studioPopulation ? (c.Slot == StudioCharacter ? "OBJD" : "NBRS") : nullptr;
+            if((c.Existed&&!SafeFile::IffComplete(c.Before, required))||(!RemovesFile(c)&&!SafeFile::IffComplete(c.After, required)))
                 throw std::runtime_error("Invalid converter IFF preimage");
             changes.push_back(std::move(c));}
         const bool home = seen == 6;            // Neighborhood and house
@@ -761,7 +819,7 @@ private:
         const bool editedLot = seen == 22 && !LotDescriptionRelative(house).empty();
         const bool validTutorial=exports?(seen&~384U)==102&&!exportDestinations.empty():seen==102;
         const bool validImport=importing&&!characterNumbers.empty()&&(seen&2)&&(!house||(seen&4));
-        const bool validScope=visitSave||homeExports||(importing?validImport:family|| (tutorial?validTutorial:((home||zoning||editedLot)&&
+        const bool validScope=studioPopulation||visitSave||homeExports||(importing?validImport:family|| (tutorial?validTutorial:((home||zoning||editedLot)&&
             (!zoning||(house<=80&&!(house>=21&&house<=49))))));
         if (!validScope || (retireImportExport && !(seen&(1U<<ImportExportRetirement))) ||
             (b[4]==5&&(lotDestinations.empty()||characterNumbers.empty())) ||

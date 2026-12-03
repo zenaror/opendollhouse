@@ -119,6 +119,76 @@ int main(){
  assert(read(priorVisit) == iff(60) && read(independentVisit) == iff(61));
  assert(!fs::exists(root/".odh-rezone-journal"));
  ++cases;
+ // A new Studio population can need thirty characters and one neighborhood.
+ // The neighborhood remains the last publication and the first rollback.
+ const auto studioRoot = sandbox / "StudioUserData";
+ fs::create_directories(studioRoot / "Characters");
+ const auto studioIff = [](const char* type, uint8_t value) {
+  FSO::Files::Formats::IFF::IffRawFile file;
+  file.Set(type, 1, {value});
+  return file.Write();
+ };
+ const auto studioNeighborhood = studioRoot / "Neighborhood.iff";
+ const auto studioBefore = studioIff("NBRS", 1);
+ const auto studioAfter = studioIff("NBRS", 2);
+ const auto studioCharacter = [](unsigned i) {
+  return "Characters/User001" + std::to_string(10 + i) + ".iff";
+ };
+ const auto studioChanges = [&](unsigned count) {
+  std::vector<Tx::Change> entries;
+  for (unsigned i = 0; i < count; ++i) {
+   Tx::Change change;
+   assert(Tx::CaptureStudioCharacter(studioRoot.string(), 110 + i, change, error));
+   change.After = studioIff("OBJD", uint8_t(i));
+   entries.push_back(std::move(change));
+  }
+  Tx::Change neighborhood;
+  assert(Tx::Capture(studioRoot.string(), 0, 1, studioAfter, neighborhood, error));
+  entries.push_back(std::move(neighborhood));
+  return entries;
+ };
+ put(studioNeighborhood, studioBefore);
+ auto studioBatch = studioChanges(30);
+ for (unsigned step : {31u, 32u}) {
+  try {
+   Tx::CommitStudioPopulation(studioRoot.string(), studioBatch, error, [&](unsigned n) {
+    if (n != step) return false;
+    assert(read(studioRoot / studioCharacter(29)) == studioBatch[29].After);
+    assert(read(studioNeighborhood) == (step == 31 ? studioBefore : studioAfter));
+    throw std::runtime_error("interrupted Studio population");
+   });
+   assert(false);
+  } catch (const std::runtime_error&) {
+   assert(Tx::Recover(studioRoot.string(), error));
+  }
+  assert(read(studioNeighborhood) == studioBefore);
+  assert(fs::is_empty(studioRoot / "Characters"));
+  assert(!fs::exists(studioRoot / ".odh-rezone-journal"));
+  ++cases;
+ }
+ auto invalidStudioBatch = studioBatch;
+ invalidStudioBatch[1].CharacterNumber = invalidStudioBatch[0].CharacterNumber;
+ assert(!Tx::CommitStudioPopulation(studioRoot.string(), invalidStudioBatch, error));
+ std::swap(invalidStudioBatch.front(), invalidStudioBatch.back());
+ assert(!Tx::CommitStudioPopulation(studioRoot.string(), invalidStudioBatch, error));
+ assert(read(studioNeighborhood) == studioBefore && fs::is_empty(studioRoot / "Characters"));
+ const auto alias = studioRoot / "Characters/user00110.iff";
+ put(alias, studioIff("OBJD", 99));
+ assert(!Tx::CommitStudioPopulation(studioRoot.string(), studioBatch, error));
+ assert(read(alias) == studioIff("OBJD", 99));
+ fs::remove(alias);
+ assert(Tx::CommitStudioPopulation(studioRoot.string(), studioBatch, error));
+ assert(read(studioNeighborhood) == studioAfter);
+ for (unsigned i = 0; i < 30; ++i)
+  assert(read(studioRoot / studioCharacter(i)) == studioBatch[i].After);
+ Tx::Change studioOverwrite;
+ assert(!Tx::CaptureStudioCharacter(studioRoot.string(), 110, studioOverwrite, error));
+ auto metadataOnly = studioChanges(0);
+ metadataOnly.back().After = studioIff("NBRS", 3);
+ assert(Tx::CommitStudioPopulation(studioRoot.string(), metadataOnly, error));
+ assert(read(studioNeighborhood) == metadataOnly.back().After);
+ assert(!fs::exists(studioRoot / ".odh-rezone-journal"));
+ ++cases;
  // Changing zoning and the active description is one operation, whether
  // the property still has a family to evict or is already vacant.
  auto zoningWithDescription = [&](bool occupied) {

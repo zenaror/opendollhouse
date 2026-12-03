@@ -42,6 +42,7 @@
 #include "simantics/_files_contract.h"
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks { class FAMI; class InventoryItem; } } } } }
+namespace FSO::Content::TS1 { class TS1NeighborhoodProvider; }
 namespace FSO { namespace SimAntics {
 class VM;
 class VMEntity;
@@ -152,14 +153,10 @@ public:
     static void ApplyFamilySpells(VM* vm);
     /// FIX(sims): pushes the first interaction whose action BHAV label contains `label` onto `sim` (true if found).
     static bool PushTreeByLabel(VM* vm, VMAvatar* sim, const std::string& label, std::vector<std::string>* log = nullptr);
-    /// FIX(sims) QA3: the Superstar townies. Studio Town's 'Controller - Celebrity Spawn' (ControllerStudioLot.iff
-    /// 'Spawn Fan' / 'Spawn Celebrity', CarStudio / CarLimo* 'can visit?') only bring neighbours of the special family
-    /// numbers 5500 (fans) and 5000 (celebrities) (GameData Global.iff BCON 0x10F 'Special Family Numbers' 13/12).
-    /// No BHAV ever creates such neighbours: Sims.exe generates them from TemplateNPCs/SSCelebGeneric.iff (like the
-    /// Hot Date / Makin' Magic 'Generic' templates). This tops the neighbourhood up to FANS fans and CELEBS
-    /// celebrities (2..4 stars) with a random look; returns how many were created.
-    static constexpr int STUDIO_FANS = 16, STUDIO_CELEBS = 8;
-    static int EnsureStudioTownies(VM* vm, std::vector<std::string>* log = nullptr);
+    /// Populate the Superstar NPC families in a private save before exposing the neighborhood.
+    /// Reload the provider after a successful publication.
+    static bool InitializeStudioPopulation(FSO::Content::TS1::TS1NeighborhoodProvider& provider,
+                                          bool& published, std::string& error);
     /// FIX(sims) QA4: the other generated townies (same mechanism, shared helper; see STUBS_expansions.md "QA4"):
     /// Hot Date downtownies (family 2000: one of each TemplateNPCs HDT_ archetype per gender + HDT_Generic ones),
     /// Vacation tourist families 3000..3004 (HDT_Generic, adults + children), Magic Town townies (family 6000,
@@ -169,7 +166,7 @@ public:
     static int EnsureTourists(VM* vm, std::vector<std::string>* log = nullptr);
     static int EnsureMagicTownies(VM* vm, std::vector<std::string>* log = nullptr);
     /// Everything the town of lot `house` needs (Downtown 21-39, Vacation 40-49, Old Town 50-80: downtownies +
-    /// tourists for the visitor trolley, Studio Town 81-89, Magic Town 90-99).
+    /// tourists for the visitor trolley, Magic Town 90-99).
     static int EnsureTownies(VM* vm, int house, std::vector<std::string>* log = nullptr);
 };
 
