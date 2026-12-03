@@ -200,6 +200,7 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- The loading music follows the saved Music volume from the start of playback.
 - On filesystems that report file changes, Build Mode refreshes the names,
   prices and descriptions of archived floors and wallpapers on the next launch.
 - Saving during a trip now commits the visit and its neighbourhood record

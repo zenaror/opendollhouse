@@ -178,31 +178,38 @@ static void checkLoadingMusic(const std::filesystem::path& root) {
     require(!std::filesystem::exists(root), "startup fixture path must be new");
     std::filesystem::create_directories(root / "SoundData");
     std::filesystem::create_directories(root / "Music/Modes/Load");
-    std::ofstream(root / "SoundData/test.hot") << "[EventMappingEquate]\n";
+    std::ofstream(root / "SoundData/test.hot") <<
+        "[EventMapping]\nbkground_load=36,5\nbkground_fade=36,9\n";
     const auto active = root / "Music/Modes/Load/loadloop.wav";
     const auto backup = root / "Music/Modes/Load/loadloop.old.wav";
-    require(WriteWavFile(active.string(), *sample()), "write active loading loop");
-    require(WriteWavFile(backup.string(), *sample(-500)), "write distinct original backup");
+    require(WriteWavFile(active.string(), *sample(12000)), "write active loading loop");
+    require(WriteWavFile(backup.string(), *sample(-12000)), "write distinct original backup");
     auto& audio = GameAudio::Get();
     GameAudio::Config config;
     config.DataRoot = root.string();
-    config.MusicVolume = 0.25f;
-    auto verify = [&](const std::filesystem::path& expectedPath, int sign) {
+    config.OutputRate = 48000;
+    const auto sampleAfterRamp = [&] {
+        int16_t pcm[256] = {};
+        audio.Mixer()->Mix(pcm, 128);
+        return int(pcm[254]);
+    };
+    auto verify = [&](const std::filesystem::path& expectedPath, int percent, int expectedSample) {
+        config.MusicVolume = simapp::front::OriginalVolumeGain(percent);
         bool indexedWhilePlaying = false;
+        int earlySample = 0;
         LoadProgress::ProgressSink = [&](const std::string&, size_t, size_t) {
             if (indexedWhilePlaying) return;
             require(!audio.Ready() && audio.Backend(), "loading music precedes bank completion");
-            int16_t pcm[128] = {};
-            audio.Mixer()->Mix(pcm, 64);
-            require(std::any_of(std::begin(pcm), std::end(pcm), [sign](int16_t v){return v * sign > 0;}),
-                    "mixer must play the selected file while indexing");
+            require(audio.ActiveVoices() == 1, "mixer starts one loading stream while indexing");
+            earlySample = sampleAfterRamp();
             require(audio.Mixer()->GroupVolume(AudioMixer::GroupMusic) == config.MusicVolume, "saved loading volume");
             indexedWhilePlaying = true;
         };
         auto capture = (root / "capture.wav").string();
         bool ready = audio.Init(config, std::make_unique<WavCaptureBackend>(capture), true);
         LoadProgress::ProgressSink = {};
-        require(ready && indexedWhilePlaying, "loading loop audible during indexing");
+        require(ready && indexedWhilePlaying, "loading loop starts during indexing");
+        require(std::abs(earlySample - expectedSample) <= 1, "loading uses the saved music gain before indexing");
         const int levels[]={0,300,390,490,590,690,790,840,895,960,1024};
         for(int step=0;step<=10;++step){
             const int music=10-step,vox=(step+4)%11;
@@ -218,17 +225,29 @@ static void checkLoadingMusic(const std::filesystem::path& root) {
         require(tracks.size() == 1 && tracks.front() == expectedPath.string(), "HIT must use the same single loading loop");
         audio.SetMusicMode(MusicMode::Load);
         require(audio.ActiveVoices() == 1, "repeated loading state keeps one loop");
+        require(sampleAfterRamp() == earlySample, "volume jumps after sound banks become ready");
         audio.SetMusicMode(MusicMode::Fade);
         int16_t tail[256] = {};
         audio.Mixer()->Mix(tail, 128);
         require(audio.ActiveVoices() == 0, "leaving the loading screen stops the early loop");
         audio.Shutdown();
+
+        require(audio.Init(config), "audio init before the normal loading event");
+        audio.SetMusicMode(MusicMode::Load);
+        auto* sequencer = FSO::HIT::HITVM::Get();
+        sequencer->Tick();
+        sequencer->Tick();
+        require(audio.ActiveVoices() == 1 && sampleAfterRamp() == earlySample,
+                "early startup and the normal loading event use the same gain");
+        audio.Shutdown();
     };
-    verify(active, 1);
+    verify(active, 100, 12000);
+    verify(active, 30, 1087); // Slider step 3 is 490 units, or -20.86 dB.
+    verify(active, 0, 0);
     std::ofstream(active, std::ios::binary | std::ios::trunc) << "damaged";
-    verify(backup, -1);
+    verify(backup, 30, -1087);
     std::filesystem::remove(active);
-    verify(backup, -1);
+    verify(backup, 30, -1087);
     std::filesystem::remove(backup);
     std::string selected;
     require(!FSO::Content::Audio::OpenLoadingMusic(root.string(), selected) && selected.empty(), "missing music");

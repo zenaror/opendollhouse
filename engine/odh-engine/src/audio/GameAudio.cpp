@@ -43,7 +43,8 @@ bool GameAudio::Init(const Config& cfg, std::unique_ptr<AudioBackend> backend, b
         auto music = FSO::Content::Audio::OpenLoadingMusic(cfg.DataRoot, loadingTrack);
         if (music) {
             _Mixer->SetGroupVolume(AudioMixer::GroupMusic, cfg.MusicVolume);
-            _BootMusicVoice = _Mixer->PlayStream(std::move(music), 1.0f, 0.0f, true, AudioMixer::GroupMusic);
+            _BootMusicVoice = _Mixer->PlayStream(std::move(music), 1.0f, 0.0f, true,
+                AudioMixer::GroupMusic, AudioMixer::GainCurve::Hit);
             if (_BootMusicVoice) {
                 _Mode = MusicMode::Load;
                 _ModeSet = true;
