@@ -162,11 +162,16 @@ int main(){try{
     app._Front->SaveSettings();
     front::FrontSettings antialiasReopened;
     antialiasReopened.Load((dir/"sims_options.txt").string());
-    need(!world.State.OriginalSpriteAntialiasing&&!antialiasReopened.AntiAlias,
+    need(!world.State.OriginalSpriteAntialiasing&&world.State.OriginalSpriteOpaqueCoverage&&!antialiasReopened.AntiAlias,
         "disabling antialiasing reaches the World and survives cold preference load");
+    graphics.HandheldGraphics=true;
+    app.ApplyPlaySettings();
+    need(!world.State.OriginalSpriteAntialiasing&&!world.State.OriginalSpriteOpaqueCoverage,
+        "the handheld preset does not enable desktop sprite coverage");
+    graphics.HandheldGraphics=false;
     graphics.AntiAlias=true;
     app._Front->SaveSettings();
-    need(world.State.OriginalSpriteAntialiasing,
+    need(world.State.OriginalSpriteAntialiasing&&!world.State.OriginalSpriteOpaqueCoverage,
         "reenabling antialiasing reaches the same World");
     const auto graphicsSnapshot=CaptureDesktopOptions(graphics,false,{},&world);
     need(graphicsSnapshot.capabilities[size_t(Id::shadows)]&&

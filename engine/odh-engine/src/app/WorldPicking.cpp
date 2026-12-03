@@ -94,9 +94,12 @@ PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int x, int y
     Framebuffer pick(n, n);
     auto oldTarget = batch->Target;
     auto oldScroll = batch->GetScroll();
+    const bool oldIDMode = batch->OBJIDMode;
     auto pxOffset = state.WorldSpace.GetScreenOffset();
     pxOffset = st::Vector2(-pxOffset.X, -pxOffset.Y);
     batch->Target = &pick;
+    // Keep the input mask independent of the unfiltered display coverage.
+    batch->OBJIDMode |= state.OriginalSpriteOpaqueCoverage;
     batch->SetScroll(st::Vector2(pxOffset.X + (float)(x - radius), pxOffset.Y + (float)(y - radius)));
     for (auto obj : bp->Objects) {
         if (obj == nullptr || obj->Level > state.Level() || !obj->Visible || obj->DGRP == nullptr) continue;
@@ -122,6 +125,7 @@ PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int x, int y
         consider(obj->ObjectID, false, pick.Depth.data());
     }
     batch->Target = oldTarget;
+    batch->OBJIDMode = oldIDMode;
     batch->SetScroll(oldScroll);
 
     // ---- avatars: Vitaboy rasterizer into the same window ----

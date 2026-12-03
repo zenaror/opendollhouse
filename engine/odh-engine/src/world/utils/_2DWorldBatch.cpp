@@ -244,9 +244,12 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
     Texture2D* mt = (mode == _2DBatchRenderMode::WALL) ? sprite->Mask : nullptr;
     if (zt != nullptr && zt->Alpha8 == nullptr) zt = nullptr;
     if (mt != nullptr && !mt->HasColor()) mt = nullptr;
+    const bool opaqueObject = sprite->OriginalOpaqueObject && !OBJIDMode && !sprite->PlacementRejected &&
+        sprite->Room != 65533 && mode == _2DBatchRenderMode::Z_BUFFER && zt && px->Palette;
 
     const auto& src = sprite->SrcRect;
-    const bool clipRows = !mt && src.Width == dst.Width && src.X >= 0 && src.X <= px->Width - src.Width;
+    const bool clipRows = !mt && !(opaqueObject && px->ZeroAlphaRunBits) &&
+        src.Width == dst.Width && src.X >= 0 && src.X <= px->Width - src.Width;
     if (!replayLayer && clipRows && px->drawsUntilCoverage && --px->drawsUntilCoverage == 0) PrepareCoverage(*px);
     const auto* covered = clipRows ? px->coveredRows : nullptr;
 
@@ -425,6 +428,13 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
             uint32_t a = PAL ? arow[ci] : prow[ci].A;
             if (mrow) a = mrow[DIRECT ? ci : ColM[(size_t)ix]].A; //walls: alpha comes from the style mask
             else if (marow) a = marow[DIRECT ? ci : ColM[(size_t)ix]];
+            if (opaqueObject && a < 255) {
+                // The unfiltered DVD writer ignores coverage inside an SPR2
+                // color/depth run. Transparent skips still leave depth intact.
+                const size_t sample = poff + ci;
+                if (a || (px->ZeroAlphaRunBits &&
+                    (px->ZeroAlphaRunBits[sample / 8] & (1u << (sample % 8))))) a = 255;
+            }
             float d = 0;
             if (useDepth) {
                 // Direct TS1 AA replay discards authored coverage 0..7 before
@@ -597,6 +607,7 @@ Texture2D* _2DWorldBatch::GetTexture(SPR2Frame* item) {
         tex.Index = item->PalData.data();
         tex.Alpha = item->AlphaData.data();
         tex.Palette = item->PalColors;
+        tex.ZeroAlphaRunBits = item->ZeroAlphaRunBits.empty() ? nullptr : item->ZeroAlphaRunBits.data();
     }
     tex.drawsUntilCoverage = 2;
     auto& res = _TextureCache[item];

@@ -224,6 +224,8 @@ Notable changes for players and contributors, following
 - Corrected the placement of pond water at all three zoom levels.
 - Pond banks use the original coverage and follow the desktop sprite
   antialiasing preference.
+- With desktop sprite antialiasing off, object edges draw as solid pixels
+  without blending into the scenery behind them.
 - Ponds draw the shoreline shapes stored in the lot. Build Mode previews
   connect new pond tiles before the edit is applied.
 - Walls in front of a pond draw over its bank.

@@ -19,6 +19,7 @@
 #include "files/formats/iff/chunks/SPR2.h"
 #include "files/formats/iff/chunks/DGRP.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "app/WorldPicking.h"
 #include "world/utils/TriangleRaster.h"
 #include "world/utils/TS1SpriteBlend.h"
 #include "world/utils/MosaicDepth.h"
@@ -353,6 +354,84 @@ void OriginalFractionalSprite(){
     Check(faint.world.Composite.Color==empty.Color&&faint.world.Composite.Depth==empty.Depth,
           "sub-threshold authored coverage wrote color or occluded the background");
     CheckResolved(faint,"sub-threshold sprite returned from its static layer");
+
+    PALT palette;
+    palette.ChunkID=1;
+    palette.ChunkProcessed=true;
+    palette.Colors={{200,80,40},{40,160,80}};
+    Fixture unfiltered(true,false);
+    unfiltered.iff.AddChunk(&palette);
+    auto& frame=*unfiltered.spr.Frames.front();
+    st::Writer encoded(st::Endian::Little);
+    encoded.WriteUInt16(16); // wide enough for the normal row coverage cache
+    encoded.WriteUInt16(1);  // height
+    encoded.WriteUInt32(7);  // color, depth, coverage
+    encoded.WriteUInt16(1);  // palette
+    encoded.WriteUInt16(0);  // transparent index, also used inside the first color/depth sample
+    encoded.WriteUInt16(0);
+    encoded.WriteUInt16(0);
+    encoded.WriteUInt16(16); // row header, run header, three samples, one pad byte and one skip
+    encoded.WriteUInt16(0x4003);
+    for (const auto sample : std::array<uint8_t,10>{255,0,0, 128,1,1, 128,0,16, 0})
+        encoded.WriteByte(sample);
+    encoded.WriteUInt16(0x600d);
+    encoded.WriteUInt16(0xa000);
+    st::Reader data(encoded.ToArray(),st::Endian::Little);
+    frame.ReadDeferred(1001,data);
+    Check(frame.AlphaAt(0)==0&&frame.AlphaAt(3)==0&&frame.ZeroAlphaRunBits==std::vector<uint8_t>{1,0},
+          "SPR2 color/depth coverage zero is distinct from a transparent skip");
+    unfiltered.group.Images.front().Sprites.front().SpriteOffset.X=-2;
+    unfiltered.object.dgrp.InvalidateTextures();
+    unfiltered.batch.ClearTextureCache();
+    unfiltered.world.Invalidate();
+    EnableOriginalAmbient(unfiltered);
+    unfiltered.object.AuthoredTS1Object=true;
+    const auto countCoverage=[](const Framebuffer& buffer) {
+        return std::count_if(buffer.Depth.begin(),buffer.Depth.end(),[](float depth) {return std::isfinite(depth);});
+    };
+    unfiltered.state.OriginalSpriteOpaqueCoverage=true;
+    Advance(unfiltered);
+    CheckResolved(unfiltered,"unfiltered object coverage differed in the retained scene");
+    const auto solid=unfiltered.world.Composite.Color;
+    Check(countCoverage(unfiltered.world.Composite)==3,"opaque run must write all three depths and skip the gap");
+    const auto sampleKey=unfiltered.object.dgrp.Items.front().Sprite.VisualSample;
+    const auto& lighting=unfiltered.blueprint.VisualLight;
+    const auto firstColor=lighting.Transform(palette.Colors[0],sampleKey).PackedValue();
+    const auto secondColor=lighting.Transform(palette.Colors[1],sampleKey).PackedValue();
+    Check(std::count(solid.begin(),solid.end(),firstColor)==2&&
+          std::count(solid.begin(),solid.end(),secondColor)==1,
+          "unfiltered color/depth samples must use the full palette color");
+    unfiltered.batch.OBJIDMode=true;
+    Check(countCoverage(Reference(unfiltered))==2,"unfiltered display must not expand the object hit mask");
+    unfiltered.batch.OBJIDMode=false;
+    unfiltered.state.OriginalSpriteOpaqueCoverage=false;
+    unfiltered.state.OriginalSpriteAntialiasing=true;
+    Advance(unfiltered);
+    CheckResolved(unfiltered,"restoring filtered coverage left an opaque cached object");
+    Check(countCoverage(unfiltered.world.Composite)==1&&unfiltered.world.Composite.Color!=solid,
+          "filtered sprite must discard the two weakest texels");
+    const auto* spans=unfiltered.batch.GetTexture(&frame)->coveredRows;
+    Check(spans&&spans[0].left==1,"row cache must normally skip the explicit zero alpha");
+    unfiltered.state.OriginalSpriteAntialiasing=false;
+    unfiltered.state.OriginalSpriteOpaqueCoverage=true;
+    Advance(unfiltered);
+    Check(unfiltered.world.Composite.Color==solid&&countCoverage(unfiltered.world.Composite)==3,
+          "restoring unfiltered coverage must rebuild the cached object");
+
+    World pickerWorld(16,8);
+    pickerWorld.InitBlueprint(&unfiltered.blueprint);
+    pickerWorld.State.OriginalSpriteOpaqueCoverage=true;
+    unfiltered.object.ObjectID=317;
+    unfiltered.object.dgrp.InvalidateTextures();
+    unfiltered.object.ValidateSprite(pickerWorld.State);
+    const auto origin=pickerWorld.State.WorldSpace.GetScreenFromTile(unfiltered.object.DrawPosition()) +
+        pickerWorld.State.WorldSpace.GetScreenOffset();
+    const auto rect=unfiltered.object.Bounding();
+    const int x=int(origin.X)+rect.X, y=int(origin.Y)+rect.Y;
+    Check(simapp::PickObjectAt(pickerWorld,nullptr,x+1,y,0).ObjectID==317&&
+          simapp::PickObjectAt(pickerWorld,nullptr,x,y,0).ObjectID==0&&
+          !pickerWorld.Batch().OBJIDMode,
+          "desktop picking keeps its coverage and restores the batch mode");
 }
 void OriginalObjectPosition(){
     Fixture f(false,false);

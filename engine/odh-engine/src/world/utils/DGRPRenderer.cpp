@@ -115,11 +115,12 @@ void DGRPRenderer::ValidateSprite(WorldState& world) {
     }
 }
 
-void DGRPRenderer::Draw(WorldState& world, bool originalFractionalObject) {
+void DGRPRenderer::Draw(WorldState& world, bool authoredObject) {
     ValidateSprite(world);
     for (auto& item : Items) {
         item.Sprite.PlacementRejected = PlacementRejected;
-        item.Sprite.OriginalFractionalObject = originalFractionalObject;
+        item.Sprite.OriginalFractionalObject = authoredObject && world.OriginalSpriteAntialiasing;
+        item.Sprite.OriginalOpaqueObject = authoredObject && world.OriginalSpriteOpaqueCoverage;
         world._2D->Draw(&item.Sprite);
     }
 }

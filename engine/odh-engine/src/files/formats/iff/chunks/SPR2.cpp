@@ -229,11 +229,13 @@ size_t SPR2Frame::DropDecoded() // TS1(sims): see SPR2.h
 {
     if (HasToDecode) return 0;
     if (SrcOffset < 0 && (!KeepCompressed || ToDecode.empty())) return 0;
-    size_t bytes = PixelData.capacity() * sizeof(Color) + AlphaData.capacity() + ZBufferData.capacity() + PalData.capacity();
+    size_t bytes = PixelData.capacity() * sizeof(Color) + AlphaData.capacity() +
+        ZBufferData.capacity() + PalData.capacity() + ZeroAlphaRunBits.capacity();
     std::vector<Color>().swap(PixelData);
     std::vector<uint8_t>().swap(AlphaData);
     std::vector<uint8_t>().swap(ZBufferData);
     std::vector<uint8_t>().swap(PalData);
+    std::vector<uint8_t>().swap(ZeroAlphaRunBits);
     HasToDecode = true;
     return bytes;
 }
@@ -270,6 +272,7 @@ void SPR2Frame::Decode(st::Reader& io)
     size_t numPixels = (size_t)this->Width * this->Height;
     (void)hasAlpha; // FIX(sims): alpha lives in AlphaData whenever there are pixels (see SPR2.h)
     std::vector<Color>().swap(this->PixelData);
+    ZeroAlphaRunBits.clear();
     if (hasPixels){
         this->PalData = std::vector<uint8_t>(numPixels);
         this->AlphaData = std::vector<uint8_t>(numPixels); // 0 = untouched / transparent
@@ -335,6 +338,10 @@ void SPR2Frame::Decode(st::Reader& io)
                                 if (hasPixels) {
                                     this->AlphaData[offset] = pxA;
                                     this->PalData[offset] = pxValue;
+                                    if (hasZBuffer && pxWithAlpha && pxA == 0) {
+                                        if (ZeroAlphaRunBits.empty()) ZeroAlphaRunBits.resize((numPixels + 7) / 8);
+                                        ZeroAlphaRunBits[offset / 8] |= uint8_t(1u << (offset % 8));
+                                    }
                                 }
                                 if (hasZBuffer) this->ZBufferData[offset] = zValue;
                                 x++;
@@ -466,6 +473,7 @@ std::vector<Color> SPR2Frame::SetData(const std::vector<Color>& px, const std::v
 {
     PixelCache = nullptr; //can't exactly dispose this.. it's likely still in use!
     ZCache = nullptr;
+    ZeroAlphaRunBits.clear();
     PixelData = px;
     ZBufferData = zpx;
     Position = Vector2((float)rect.X, (float)rect.Y);

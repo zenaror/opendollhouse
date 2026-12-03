@@ -177,6 +177,7 @@ void App::ApplyPlaySettings() {
         world->DrawAvatarShadows = st.Shadows;
         world->State.OriginalObjectShadows = st.Shadows;
         world->State.OriginalSpriteAntialiasing = st.AntiAlias && !st.HandheldGraphics;
+        world->State.OriginalSpriteOpaqueCoverage = !st.AntiAlias && !st.HandheldGraphics;
         if (world->State.ObjectLighting != st.Lighting) {
             world->State.ObjectLighting = st.Lighting;
             if(auto blueprint=world->GetBlueprint())blueprint->Damage.push_back(

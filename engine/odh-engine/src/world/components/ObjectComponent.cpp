@@ -262,8 +262,7 @@ void ObjectComponent::Draw(WorldState& world) {
         const float lightX = Position.X + .5f, lightY = Position.Y + .5f;
         world._2D->LightingPosition(lightX, lightY, Level,
             blueprint ? blueprint->LightingSegments(int(std::floor(lightX)), int(std::floor(lightY)), Level) : 0, true);
-        dgrp.Draw(world, AuthoredTS1Object && world.OriginalSpriteAntialiasing &&
-                         !world.RenderingThumbnail && Room != 65534);
+        dgrp.Draw(world, AuthoredTS1Object && !world.RenderingThumbnail && Room != 65534);
     }
     // STUB(3ds): headline balloons (Texture2D rendered by VMRuntimeHeadline) are not drawn.
 }

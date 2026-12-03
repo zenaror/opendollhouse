@@ -273,7 +273,9 @@ void World2D::PreDraw(WorldState& state) {
      *  If wall visibility has changed, redraw wall layer (should think about how this works with breakthrough wall mode
      */
 
-    auto redrawStaticObjects = false;
+    const bool opaqueObjects = state.OriginalSpriteOpaqueCoverage && !state.RenderingThumbnail;
+    auto redrawStaticObjects = opaqueObjects != RenderOpaqueObjects;
+    RenderOpaqueObjects = opaqueObjects;
     const auto terrainSelection = Blueprint->Terrain && !state.RenderingThumbnail
         ? Blueprint->Terrain->BuildSelectionRevision() : 0;
     auto redrawFloor = terrainSelection != LastTerrainSelectionRevision;

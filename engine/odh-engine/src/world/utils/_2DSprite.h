@@ -32,6 +32,7 @@ struct Texture2D {
     const uint8_t* Index = nullptr;
     const uint8_t* Alpha = nullptr;
     const st::Color* Palette = nullptr;
+    const uint8_t* ZeroAlphaRunBits = nullptr;
     struct Coverage { uint16_t left, right; };
     // Only immutable frame textures from this batch opt into row clipping.
     const Coverage* coveredRows = nullptr;
@@ -71,6 +72,7 @@ public:
     int32_t SpatialReferenceScreenY = 0;
     bool PlacementRejected = false; // render-only feedback; tile cursors keep their authored colors
     bool OriginalFractionalObject = false;
+    bool OriginalOpaqueObject = false;
     bool OriginalFractionalPond = false;
 
     st::Rectangle SrcRect;
@@ -101,6 +103,7 @@ public:
         SpatialX = SpatialY = SpatialStory = 0;
         PlacementRejected = false;
         OriginalFractionalObject = false;
+        OriginalOpaqueObject = false;
         OriginalFractionalPond = false;
 
         //rects are written always by sprite drawer

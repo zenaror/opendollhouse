@@ -30,6 +30,9 @@ public:
     std::vector<uint8_t> AlphaData;
     std::vector<uint8_t> ZBufferData;
     std::vector<uint8_t> PalData;
+    // Explicit zero-alpha pixels in SPR2 color/depth runs, distinct from skips.
+    // Allocated only for frames that actually contain such pixels.
+    std::vector<uint8_t> ZeroAlphaRunBits;
     const Color* PalColors = nullptr;
     bool HasColor() const { return !PixelData.empty() || (PalColors != nullptr && !PalData.empty()); }
     uint8_t AlphaAt(size_t i) const { return !PixelData.empty() ? PixelData[i].A : AlphaData[i]; }

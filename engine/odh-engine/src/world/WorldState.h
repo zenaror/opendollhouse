@@ -111,6 +111,7 @@ public:
     bool OriginalAvatarLighting = false;
     // PC sprite AA is independent of the room lighting and shadow options.
     bool OriginalSpriteAntialiasing = false;
+    bool OriginalSpriteOpaqueCoverage = false;
     bool OriginalObjectShadows = false;
     FSO::Common::TS1::AvatarSourceFrame AvatarSourceFrame;
     uint32_t AvatarLightClockMs = 0;
