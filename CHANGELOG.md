@@ -202,6 +202,8 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- The desktop Fame panel shows activity previews for the selected rank.
+
 - Saving a lot preserves the chosen roof pitch when it is very close to
   the previous pitch.
 

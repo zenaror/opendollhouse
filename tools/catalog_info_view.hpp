@@ -19,6 +19,7 @@ struct CatalogInfoContent {
     // Live help has independent authored left/right picture slots. Catalog and
     // settings keep their existing one-picture layout and scaling by default.
     bool live_help=false;
+    bool pictures_below_text=false; // Live information with a centered row of previews.
     const odh::BitmapImage* right_icon=nullptr; // One RGBA illustration, not a strip.
     std::uint8_t live_language=1;
     CatalogBrushPicture brush_picture=CatalogBrushPicture::None;

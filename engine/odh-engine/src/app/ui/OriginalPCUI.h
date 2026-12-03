@@ -41,7 +41,7 @@ public:
     bool ScrollCatalogInfo(int wheel,int x,int y);
     // Stateless authenticated content composition: no VM, popup state or selection cache.
     static odh_host::CatalogObjectThumbnailResult BuildCatalogThumbnail(std::uint32_t guid);
-    // Needs help uses the authored front view and authored zoom3/2/1 fit,
+    // Help pictures use the authored front view and authored zoom3/2/1 fit,
     // independently of the purchase-popup selection and cache.
     static odh_host::CatalogObjectThumbnailResult BuildHelpThumbnail(std::uint32_t guid);
     static Canvas BuildDialogObjectPicture(std::uint32_t guid);
@@ -52,8 +52,9 @@ public:
     std::string ControlAt(int x,int y) const;
     static bool IsControl(const std::string& id);
 private:
+    enum class ThumbnailLayers { Catalog, Help, ObjectDialog };
     static odh_host::CatalogObjectThumbnailResult BuildCatalogThumbnail(std::uint32_t guid,
-        std::uint8_t zoom,bool authoredFront,bool dialogPicture=false);
+        std::uint8_t zoom,bool authoredFront,ThumbnailLayers layers=ThumbnailLayers::Catalog);
     explicit OriginalPCUI(const std::string& root);
     struct Impl;std::unique_ptr<Impl> P;
 };

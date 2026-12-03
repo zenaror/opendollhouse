@@ -10,7 +10,7 @@ void validate(const CatalogInfoContent& c){
         throw odh::FormatError("catalog information text outside bounds");
     if(c.text_only_live&&(c.icon||c.right_icon||!c.price.empty()||!c.effects.empty()))
         throw odh::FormatError("text-only live information has picture or catalog fields");
-    if((c.right_icon&&!c.live_help)||(c.live_help&&(!c.price.empty()||!c.effects.empty())))
+    if(((c.right_icon||c.pictures_below_text)&&!c.live_help)||(c.live_help&&(!c.price.empty()||!c.effects.empty())))
         throw odh::FormatError("live information has catalog fields or an unowned second picture");
 }
 int extent(std::string_view s,int width,float scale,const CatalogInfoTextMeasure& measure){
@@ -43,8 +43,10 @@ CatalogInfoLayout catalog_info_layout(std::uint32_t w,std::uint32_t h,
     // Observed original 1024x768: right-aligned559px panel immediately above
     // HUD y669. Text starts178px into the panel, thumbnail in left column.
     const int width=std::min(int(w),px(559)),x=int(w)-width;
-    const int left=c.live_help?(c.icon?178:15):(c.text_only_live?15:178);
-    const int right=c.live_help?(c.right_icon?382:(c.live_language==19?540:545)):(c.text_only_live?545:551);
+    const auto preview_count = int(c.icon != nullptr) + int(c.right_icon != nullptr);
+    const bool picture_row = c.pictures_below_text && preview_count > 0;
+    const int left=c.live_help?(c.icon&&!picture_row?178:15):(c.text_only_live?15:178);
+    const int right=c.live_help?(c.right_icon&&!picture_row?382:(c.live_language==19?540:545)):(c.text_only_live?545:551);
     const int bottom=hud.base.y+(c.text_only_live?px(3):0);
     const int text_width=c.live_help?std::max(1,px(right-left)):
         std::max(1,width-px(c.text_only_live?29:186));
@@ -56,20 +58,34 @@ CatalogInfoLayout catalog_info_layout(std::uint32_t w,std::uint32_t h,
     // DVD004cff80: the original adds50px for Japanese/Korean/Chinese/Thai.
     const bool tall_language=c.live_help&&(c.live_language==15||c.live_language==17||
         c.live_language==18||c.live_language==19||c.live_language==20);
-    const int wanted=std::max(px(127),px(c.text_only_live?43:42)+description+effects)+(tall_language?px(50):0);
+    const int preview_gap = px(8);
+    const int wanted=std::max(px(127),px(c.text_only_live?43:42)+description+effects+
+        (picture_row?px(127)+preview_gap:0))+(tall_language?px(50):0);
     const int height=std::min(std::max(px(80),bottom-px(8)),wanted),y=bottom-height;
     CatalogInfoLayout l;l.panel={x,y,width,height};
     l.name={x+px(left),y+px(12),text_width,px(19)};
     l.price={x+width-px(76),y+px(12),px(67),px(19)};
     if(c.text_only_live||c.live_help)l.price={x+px(left)+text_width,y+px(12),0,px(19)};
     if(!c.price.empty())l.name.width=std::max(0,l.price.x-l.name.x-px(8));
-    const auto remaining=std::max(0,height-px(42));
+    // Keep some text visible even on a short viewport. Images fit within
+    // the space left below the scrolling body.
+    const int preview_height = picture_row
+        ? std::clamp(height-px(42)-px(36)-preview_gap,0,px(127)) : 0;
+    const int preview_space = preview_height > 0 ? preview_height + preview_gap : 0;
+    const auto remaining=std::max(0,height-px(42)-preview_space);
     const int effects_height=std::min(effects,remaining);
     const int body_height=std::max(0,remaining-effects_height);
     l.description={x+px(left),y+px(32),text_width,body_height};
     l.effects={x+px(left),y+height-px(10)-effects_height,text_width,effects_height};
     l.icon={x+px(12),y+px(12),px(154),std::max(1,height-px(24))};
-    if(c.live_help){
+    if (picture_row) {
+        const int row_width = std::max(0, width - 2 * px(15) - (preview_count-1) * preview_gap);
+        const int cell_width = std::min(px(168), row_width / preview_count);
+        const int row_x = x + (width - (preview_count * cell_width + (preview_count-1) * preview_gap)) / 2;
+        const int row_y = y + height - px(10) - preview_height;
+        l.icon = {row_x, row_y, cell_width, preview_height};
+        l.right_icon = {row_x + (c.icon ? cell_width + preview_gap : 0), row_y, cell_width, preview_height};
+    } else if(c.live_help){
         // DVD0050fcbb: picture slots start at0 and372, independently of
         // the text's10px inset. At1024 the left slot excludes the extra50px;
         // the right illustration is centered in the full expanded panel.
@@ -78,14 +94,15 @@ CatalogInfoLayout catalog_info_layout(std::uint32_t w,std::uint32_t h,
         const int right_height=std::max(px(127),height-(tall_language?px(50):0));
         l.right_icon={x+px(372),y+(right_height-px(127))/2,px(168),px(127)};
     }
-    l.body={x+px(left),y+px(32),text_width,std::max(0,height-px(42))};
+    l.body={x+px(left),y+px(32),text_width,remaining};
     l.description_height=description;l.effects_height=effects;
     l.max_scroll=std::max(0,description+effects-l.body.height);
     return l;
 }
 const CatalogInfoLayout& CatalogInfoScrollState::prepare(std::uint32_t w,std::uint32_t h,
         const CatalogInfoContent& c,const CatalogInfoTextMeasure& measure)const{
-    const unsigned picture_mask=c.live_help?(1U|(c.icon?2U:0U)|(c.right_icon?4U:0U)|(unsigned(c.live_language)<<3)):0;
+    const unsigned picture_mask=c.live_help?(1U|(c.icon?2U:0U)|(c.right_icon?4U:0U)|
+        (c.pictures_below_text?8U:0U)|(unsigned(c.live_language)<<4)):0;
     if(!valid_||live_picture_mask_!=picture_mask||width_!=w||height_!=h||description_!=c.description||effects_!=c.effects||price_present_!=!c.price.empty()||text_only_live_!=c.text_only_live){
         const bool different=valid_&&(description_!=c.description||effects_!=c.effects);
         layout_=catalog_info_layout(w,h,c,measure);width_=w;height_=h;
@@ -128,15 +145,16 @@ void CatalogInfoView::draw(odh::RasterFrame& frame,const CatalogInfoContent& c,
             odh::blit_color_keyed_bitmap(frame,tiles,{x,y,w,h},odh::UiBitmapRect{col*12,r*12,w,h},{255,0,255});
         }
     const auto picture=[&](const odh::BitmapImage* source,const odh::UiBitmapRect& cell,bool rgba,bool mayBeStrip=true){
-        if(!source)return;
+        if(!source||cell.width<=0||cell.height<=0)return;
         const auto& icon=*source;
         if(!icon.width||!icon.height||icon.width>1024||icon.height>1024||icon.pixels.size()!=std::size_t(icon.width)*icon.height)
             throw odh::FormatError("catalog information icon invalid");
         // CatalogBMP may contain the normal and selected thumbnails side by
         // side. Use the same original normal-frame rule as the catalog itself.
         const auto width=(mayBeStrip&&!rgba&&icon.width>icon.height*1.1f&&icon.width!=127&&icon.width!=128)?icon.width/2:icon.width;
-        const auto scale=c.live_help?double(hud.scale):
-            std::min({1.,double(cell.width)/width,double(cell.height)/icon.height});
+        const double scale = c.live_help && !c.pictures_below_text ? double(hud.scale) :
+            std::min({c.live_help ? double(hud.scale) : 1.,
+                      double(cell.width)/width, double(cell.height)/icon.height});
         const int w=std::max(1,int(width*scale)),h=std::max(1,int(icon.height*scale));
         const odh::UiBitmapRect box{cell.x+(cell.width-w)/2,cell.y+(cell.height-h)/2,w,h};
         const odh::UiBitmapRect crop{0,0,int(width),int(icon.height)};

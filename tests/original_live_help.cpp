@@ -41,6 +41,23 @@ int main(){try{
  auto one_picture=help;one_picture.text_only_live=false;one_picture.icon=&picture;one_picture.live_language=19;
  require(catalog_info_layout(1024,768,one_picture).description.width==362,"language19 no-right-picture margin also applies with left figure");
  one_picture.right_icon=&picture;require(catalog_info_layout(1024,768,one_picture).description.width==204,"right figure keeps its own boundary in language19");
+ auto activity=two;
+ activity.pictures_below_text=true;
+ const auto previews=scroll.prepare(1024,768,activity,{});
+ require(previews.description.width>both.description.width&&previews.body.y+previews.body.height<previews.icon.y,
+         "activity previews leave a full-width reading area above them");
+ require(previews.icon.x+previews.icon.width<previews.right_icon.x&&
+         previews.right_icon.x+previews.right_icon.width<previews.panel.x+previews.panel.width,
+         "activity preview slots fit side by side");
+ activity.icon=nullptr;
+ const auto centered=scroll.prepare(1024,768,activity,{});
+ require(centered.right_icon.x==(centered.panel.x+(centered.panel.width-centered.right_icon.width)/2),
+         "a single activity preview is centered");
+ activity.description="Long localized description";
+ const auto short_screen=catalog_info_layout(800,360,activity,[](std::string_view,int){return 400;});
+ require(short_screen.max_scroll>0&&short_screen.body.y+short_screen.body.height<short_screen.right_icon.y&&
+         short_screen.right_icon.y+short_screen.right_icon.height<=short_screen.panel.y+short_screen.panel.height,
+         "scrolling text does not cover the preview on a short screen");
  auto settings=help;settings.live_help=original_live_panel_help("settings",false,{});settings.live_language=19;
  require(catalog_info_layout(1024,768,settings).description.width==530,"settings default text geometry preserved");
  ordinary.live_language=19;require(catalog_info_layout(1024,768,ordinary).description.width==373,"catalog geometry ignores live language");

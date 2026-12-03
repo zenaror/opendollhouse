@@ -5,6 +5,7 @@
 #include "catalog_info_view.hpp"
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <memory>
 #include <string>
@@ -105,6 +106,7 @@ struct DesktopFameSelection {
     bool level_open=false;
     std::optional<std::int16_t> neighbor_id;
     DesktopExpansionPopupViewport popup;
+    std::map<std::uint32_t, odh::BitmapImage> activity_previews;
     void ClosePopup()noexcept{level_open=false;popup.Close();}
     void Reconcile(const DesktopFameSnapshot& snapshot){
         if(neighbor_id!=snapshot.neighbor_id){neighbor_id=snapshot.neighbor_id;level_open=false;popup.Close();}

@@ -2,6 +2,8 @@
 #ifndef __3DS__
 #include "app/ui/DesktopExpansionPanels.h"
 #include "app/ui/OriginalTextBackend.h"
+#include "app/ui/OriginalPCUI.h"
+#include "app/ui/OriginalPresentation.h"
 #include "app/ui/UIGraphics.h"
 #include "app/LotScreen.h"
 #include "content/ContentManager.h"
@@ -43,19 +45,49 @@ struct FameArt {
          "cpanel\\JobSubBars.bmp","cpanel\\Backgrounds\\JobSubBarsOff.bmp",
          "cpanel\\Buttons\\SkillReqHilite.bmp"}){}
 };
-Rect DrawTextPopup(Canvas& canvas,DesktopExpansionPopupViewport& popup,const std::string& root,
+// Sims.exe 0052b878, indexed by the current half-star rank. The small
+// resource keys pick UI art for sets without object thumbnail previews.
+constexpr std::array<std::array<std::uint32_t,2>,11> fame_activity_previews{{
+    {0x6a8594ad,0x5a91cee0}, {0x4450e4e0,0}, {0x1d772052,0}, {0xf4126cc4,0},
+    {0x4450e4e0,0}, {0xf4126cc4,0}, {0x1d772052,0}, {0x11,0}, {0x12,0},
+    {0x13,0}, {0x4b61d53e,0},
+}};
+constexpr std::array fame_set_bitmaps{
+    "cpanel/Catalog/SSFashionRunwayThumb.bmp",
+    "cpanel/Catalog/SSMovieSetThumb.bmp",
+    "cpanel/Catalog/SSMusicVideoThumb.bmp",
+};
+
+const odh::BitmapImage* FamePreview(DesktopFameSelection& state, std::uint32_t key) {
+    if (!key) return nullptr;
+    auto [entry, inserted] = state.activity_previews.try_emplace(key);
+    auto& image = entry->second;
+    if (inserted) {
+        if (key >= 0x11 && key <= 0x13) {
+            if (const auto* bitmap = UIGraphics::Get().Image(fame_set_bitmaps[key - 0x11]))
+                image = Bitmap(*bitmap);
+        } else {
+            auto thumbnail = OriginalPCUI::BuildHelpThumbnail(key);
+            if (thumbnail.status == odh_host::CatalogObjectThumbnailStatus::ready)
+                image = std::move(thumbnail.image);
+        }
+    }
+    return image.width && image.height ? &image : nullptr;
+}
+
+Rect DrawExpansionPopup(Canvas& canvas,DesktopExpansionPopupViewport& popup,const std::string& root,
                    std::uint8_t language,const std::string& identity,
-                   const std::string& title,const std::string& description) {
+                   const odh_host::CatalogInfoContent& content, float scale = 1.f) {
     if(!popup.view||popup.root!=root){popup.view=std::make_shared<odh_host::CatalogInfoView>(root);popup.root=root;popup.scroll.reset();}
     if(!popup.open||popup.identity!=identity)popup.scroll.reset();
     popup.identity=identity;popup.open=true;
-    odh_host::CatalogInfoContent content;content.name=title;content.description=description;content.text_only_live=true;
-    const auto measure=odh_host::catalog_info_text_measure(language,true);
+    const auto measure=odh_host::catalog_info_text_measure(language,true,scale);
     popup.layout=popup.scroll.prepare(canvas.Width,canvas.Height,content,measure);
     odh::RasterFrame frame;frame.width=canvas.Width;frame.height=canvas.Height;frame.pixels.resize(canvas.Px.size());
     for(std::size_t i=0;i<canvas.Px.size();++i){const auto p=canvas.Px[i];frame.pixels[i]={uint8_t(p),uint8_t(p>>8),uint8_t(p>>16),uint8_t(p>>24)};}
-    popup.view->draw(frame,content,odh_host::catalog_info_text_painter(language,true),measure,
-        &popup.scroll,odh_host::catalog_info_scroll_painter(language,true),odh_host::catalog_info_heading_painter(language,true));
+    popup.view->draw(frame,content,odh_host::catalog_info_text_painter(language,true,scale),measure,
+        &popup.scroll,odh_host::catalog_info_scroll_painter(language,true,scale),
+        odh_host::catalog_info_heading_painter(language,true,scale));
     const auto& panel=popup.layout.panel;
     for(int y=std::max(0,panel.y);y<std::min(canvas.Height,panel.y+panel.height);++y)
         for(int x=std::max(0,panel.x);x<std::min(canvas.Width,panel.x+panel.width);++x){
@@ -138,9 +170,24 @@ bool DrawDesktopFame(Canvas& canvas,LotScreen& screen,const DesktopFameSnapshot&
         screen.OfferDesktopHover(*snapshot.level_title,"fame-level","fame",0,layout->level);
     screen.Hit(layout->level,"pc_fame_level");
     if(state.level_open&&snapshot.level_title&&snapshot.level_description){
-        const auto popup=DrawTextPopup(canvas,state.popup,content->SimsCompleteDir,snapshot.language,
-            "fame:"+std::to_string(snapshot.neighbor_id.value_or(-1))+":"+std::to_string(*snapshot.half_stars),
-            *snapshot.level_title,*snapshot.level_description);
+        if (state.popup.root != content->SimsCompleteDir) state.activity_previews.clear();
+        odh_host::CatalogInfoContent info;
+        info.name = *snapshot.level_title;
+        info.description = *snapshot.level_description;
+        info.live_language = snapshot.language;
+        const auto rank = std::size_t(*snapshot.half_stars);
+        if (rank < fame_activity_previews.size()) {
+            const auto& [left, right] = fame_activity_previews[rank];
+            info.icon = FamePreview(state, left);
+            info.right_icon = FamePreview(state, right);
+        }
+        info.icon_rgba = true;
+        info.live_help = info.pictures_below_text = info.icon || info.right_icon;
+        info.text_only_live = !info.live_help;
+        const auto scale = odh_host::original_control_panel_layout(canvas.Width,canvas.Height).scale;
+        const auto popup=DrawExpansionPopup(canvas,state.popup,content->SimsCompleteDir,snapshot.language,
+            "fame:"+std::to_string(snapshot.neighbor_id.value_or(-1))+":"+std::to_string(*snapshot.half_stars)
+                +":"+std::to_string(snapshot.language),info,scale);
         screen.Hit(popup,"pc_fame_close");
     }else state.popup.Close();
     return true;
@@ -236,9 +283,13 @@ bool DrawDesktopInventory(Canvas& canvas,LotScreen& screen,const DesktopInventor
         const auto found=std::find_if(snapshot.items->begin(),snapshot.items->end(),[&](const auto& item){return item.source_index==*state.selected_source();});
         if(found!=snapshot.items->end()&&(found->name||found->description)) {
             const auto content=FSO::Content::Content::Get();
-            const auto popup=DrawTextPopup(canvas,state.popup,content->SimsCompleteDir,snapshot.language,
+            odh_host::CatalogInfoContent info;
+            info.name = found->name.value_or("");
+            info.description = found->description.value_or("");
+            info.text_only_live = true;
+            const auto popup=DrawExpansionPopup(canvas,state.popup,content->SimsCompleteDir,snapshot.language,
                 "inventory:"+std::to_string(snapshot.neighbor_id.value_or(-1))+":"+std::to_string(found->type)+":"+std::to_string(found->guid),
-                found->name.value_or(""),found->description.value_or(""));
+                info);
             screen.Hit(popup,"pc_inv_close");
         }else state.popup.Close();
     }else state.popup.Close();

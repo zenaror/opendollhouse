@@ -484,7 +484,7 @@ odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildHelpThumbnail(std::uin
     // DVD0050fcbb has nominal168x127 picture slots;0043856d tests authored
     // zoom3→2→1 and requires >2px on each side. Never resize a near bitmap.
     return FitAuthoredThumbnail(168, 127, [guid](std::uint8_t zoom) {
-        return BuildCatalogThumbnail(guid, zoom, true);
+        return BuildCatalogThumbnail(guid, zoom, true, ThumbnailLayers::Help);
     });
 }
 Canvas OriginalPCUI::BuildDialogObjectPicture(std::uint32_t guid){
@@ -493,7 +493,7 @@ Canvas OriginalPCUI::BuildDialogObjectPicture(std::uint32_t guid){
     constexpr int side=120;
     constexpr int center=side/2;
     auto thumbnail=FitAuthoredThumbnail(side,side,[guid](std::uint8_t zoom){
-        return BuildCatalogThumbnail(guid,zoom,true,true);
+        return BuildCatalogThumbnail(guid,zoom,true,ThumbnailLayers::ObjectDialog);
     });
     if(thumbnail.status!=odh_host::CatalogObjectThumbnailStatus::ready)return {};
     const auto& image=thumbnail.image;
@@ -508,7 +508,7 @@ Canvas OriginalPCUI::BuildDialogObjectPicture(std::uint32_t guid){
     return picture;
 }
 odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildCatalogThumbnail(std::uint32_t guid,std::uint8_t zoom,
-        bool authoredFront,bool dialogPicture){
+        bool authoredFront,ThumbnailLayers layers){
     odh_host::CatalogObjectThumbnailResult result;
     std::string source;
     std::size_t part_count=0,layer_count=0,frame_count=0;
@@ -561,18 +561,18 @@ odh_host::CatalogObjectThumbnailResult OriginalPCUI::BuildCatalogThumbnail(std::
             // Picture-dialog drawing (DVD 004E59FE → 0043856D) passes
             // OBJD.ThumbnailGraphic as an offset, separate from the live graphic.
             const auto thumbnail=selected->OBJ->ThumbnailGraphic;
-            const auto offset=dialogPicture&&thumbnail<part->NumGraphics?thumbnail:0;
+            const auto offset=layers==ThumbnailLayers::ObjectDialog&&thumbnail<part->NumGraphics?thumbnail:0;
             if(unsigned(part->BaseGraphicID)+offset>UINT16_MAX)
                 throw odh::FormatError("thumbnail DGRP index is out of range");
             auto group=resolved->Resource->Get<C::DGRP>(std::uint16_t(part->BaseGraphicID+offset));
             if(!group){if(!part->BaseGraphicID||!part->NumGraphics)continue;throw odh::FormatError("catalog initial DGRP unavailable");}
             if(!group->ChunkParent)throw odh::FormatError("catalog DGRP has no authenticated resource owner");
-            // Dialog art draws the complete authored group. The layered
+            // Help and dialog art draw the complete authored group. The layered
             // catalog opening graphic excludes live-only dynamic sprites.
             auto image=group->GetImage(1,zoom,view/2);
             if(!image)throw odh::FormatError("catalog initial DGRP view unavailable");
             for(const auto& layer:image->Sprites){
-                if(!dialogPicture&&layer.SpriteID>=part->DynamicSpriteBaseId&&
+                if(layers==ThumbnailLayers::Catalog&&layer.SpriteID>=part->DynamicSpriteBaseId&&
                    layer.SpriteID<std::uint32_t(part->DynamicSpriteBaseId)+part->NumDynamicSprites)continue;
                 if(sprites.size()>=4096||layer.SpriteID>65535)throw odh::FormatError("catalog sprite layer budget exceeded");
                 auto sprite=group->ChunkParent->Get<C::SPR2>(std::uint16_t(layer.SpriteID));
