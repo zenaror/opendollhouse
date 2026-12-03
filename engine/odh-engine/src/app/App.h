@@ -123,6 +123,7 @@ public:
 private:
     Config _Cfg;
     bool _DesktopQuitPending = false;
+    bool _DesktopLotCloseRequested = false;
     Mode _Mode = Mode::Boot;
     FramePresentation _DrawnFrame;
     UIStrings _Str;

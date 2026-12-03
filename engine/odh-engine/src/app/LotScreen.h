@@ -55,7 +55,7 @@ public:
     ~LotScreen();
 
     /// Input for one frame (before the app runs the simulation at EffectiveSpeed()).
-    void Input(const AppInput& in, double dtMs, double timeMs);
+    void Input(const AppInput& in, double dtMs, double timeMs, bool frontInputCaptured = false);
     void PollTutorial();
     /// Both screens (after the simulation and World::Draw).
     void Draw();

@@ -1135,7 +1135,7 @@ void LotScreen::HandleButtons(const AppInput& in) {
         !(pcOptions && in.DesktopEscape)) SetMode(DefaultMode());
 }
 
-void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
+void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_unused]] bool frontInputCaptured) {
     CutReproject = false;
     CutBorderBlocked = false;
     if (!S->CanEnterLive()) {
@@ -1342,6 +1342,11 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs) {
             CutReproject = true;
         const auto queue=OriginalPCUI::Get().QueueTiles(s.SelectedSim(),Top->Width,Top->Height);
         const bool cameraCanvas=P.Active && !odh_host::queue_tile_at(queue,CursorX,CursorY);
+        // The DVD registers a new Buy preview when it first reaches the scene.
+        // Its save prompt remains armed after cancelling even an invalid preview.
+        if (CurrentMode == Mode::Buy && s.IsPublicEditor() && !frontInputCaptured &&
+            !modal && cameraCanvas && Holder->Holding && !Holder->Holding->IsBought())
+            s.MarkPublicBuyPreviewShown();
         auto fe=front::GameOptions::Get().FE;
         const bool edgeScrolling=fe && fe->Settings().EdgeScrolling;
         // With edge scrolling enabled, the original viewer keeps its last

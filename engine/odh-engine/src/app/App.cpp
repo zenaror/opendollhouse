@@ -249,7 +249,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         passive.TouchX=in.TouchX;passive.TouchY=in.TouchY;
     }
     entryMark("flow-and-setup");
-    lot.Input(flowConsumed ? passive : in, dtMs, _Time);
+    lot.Input(flowConsumed ? passive : in, dtMs, _Time, flowConsumed || Cheats.Open);
     entryMark("input");
     const bool pausing = Speed != 0 && lot.Speed == 0;
     Speed = lot.Speed;
@@ -495,7 +495,10 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
     if (_DesktopQuitPending && _Mode != Mode::Loading) {
         _DesktopQuitPending = false;
         if (_Mode == Mode::Error || _Mode == Mode::LotLoadNotice) { QuitRequested = true; return; }
-        if (_Lot) _Lot->QuitRequested = true;
+        if (_Lot) {
+            _Lot->QuitRequested = true;
+            _DesktopLotCloseRequested = true;
+        }
         else if (_Mode == Mode::Front && _Front &&
                  (_Front->CurrentState() == front::FrontEnd::State::Intro ||
                   _Front->CurrentState() == front::FrontEnd::State::Loading)) {

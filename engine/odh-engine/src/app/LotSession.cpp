@@ -321,6 +321,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         !hood->GameState.ResumeVisit && !hood->GameState.ResumeClassicVisit;
     const bool hasCheckpoint = _House->HasChunkType<FSO::Files::Formats::IFF::Chunks::ODHI>();
     _LotEdited = false;
+    _PublicBuyPreviewShown = false;
     _DisplayWidth = viewW;
     _DisplayHeight = viewH;
     const int scale = _HalfResolutionLot && viewW % 2 == 0 && viewH % 2 == 0 ? 2 : 1;
@@ -847,6 +848,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
 
 void LotSession::MarkLotSaved() {
     _LotEdited = false;
+    _PublicBuyPreviewShown = false;
     _SavedSimulationTick = _Ctx->Clock->Ticks;
     _SavedArchitectureRevision = _Ctx->Architecture()->CommittedRevision();
 }

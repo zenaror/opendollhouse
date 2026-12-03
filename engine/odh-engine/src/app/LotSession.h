@@ -117,6 +117,8 @@ public:
     bool HasMissingPublicEditorObjects() const { return _MissingPublicEditorObjects; }
     bool LotHasEdits() const { return _LotEdited; }
     void MarkLotEdited() { _LotEdited = true; }
+    bool PublicBuyPreviewShown() const { return _PublicBuyPreviewShown; }
+    void MarkPublicBuyPreviewShown() { _PublicBuyPreviewShown = true; }
     void MarkLotSaved();
     bool HasUnsavedHomeChanges() const;
     bool CanAfford(int cost) { return !HasFamilyBudget() || cost <= Budget(); }
@@ -236,6 +238,7 @@ private:
     bool _PublicEditor = false;
     bool _VisitingNeighbourhoodCommunity = false;
     bool _LotEdited = false;
+    bool _PublicBuyPreviewShown = false;
     int64_t _SavedSimulationTick = 0;
     uint64_t _SavedArchitectureRevision = 0;
     bool _MissingPublicEditorObjects = false;

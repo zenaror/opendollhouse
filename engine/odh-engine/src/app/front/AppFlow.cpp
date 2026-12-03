@@ -133,6 +133,7 @@ void App::CheckCacheVersion() {
 void App::UnloadLot() {
     _TravelSavePrompt = TravelSavePrompt::None;
     _LotQuitDialog = false;
+    _DesktopLotCloseRequested = false;
     _InitialVacationSavePending = false;
     std::vector<std::string> residentHeads;
 #if defined(__vita__) || defined(__SWITCH__)
@@ -909,6 +910,7 @@ bool App::LotFlow(const AppInput& in) {
     const bool departureAccepted = !_LotDialog->Open && vm && vm->Departure.caller;
     if (_Cfg.Desktop && _Lot && _Lot->QuitRequested && (waitingForRetry || departureAccepted)) {
         _Lot->QuitRequested = false;
+        _DesktopLotCloseRequested = false;
         _TravelSavePrompt = TravelSavePrompt::Quit;
         std::optional<front::FrontDialog> retry;
         if (waitingForRetry) {
@@ -931,19 +933,27 @@ bool App::LotFlow(const AppInput& in) {
     if (_LotDialog->Open) {
         // The existing exit prompt owns repeated window-close requests.
         // Defer a close behind other dialogs until the player resolves them.
-        if (_Lot && (_LotQuitDialog || _TravelSavePrompt == TravelSavePrompt::Quit))
+        if (_Lot && (_LotQuitDialog || _TravelSavePrompt == TravelSavePrompt::Quit)) {
             _Lot->QuitRequested = false;
+            _DesktopLotCloseRequested = false;
+        }
         _LotDialog->Update(in);
         return true;
     }
     auto act = front::GameOptions::Get().TakeAction();
     if (_Lot && _Lot->LeaveRequested) { _Lot->LeaveRequested = false; act = front::GameOptions::Action::Neighbourhood; }
-    if (_Lot && _Lot->QuitRequested) { _Lot->QuitRequested = false; act = front::GameOptions::Action::Quit; }
+    [[maybe_unused]] const bool desktopWindowClose =
+        _Lot && _Lot->QuitRequested && _DesktopLotCloseRequested;
+    if (_Lot && _Lot->QuitRequested) {
+        _Lot->QuitRequested = false;
+        _DesktopLotCloseRequested = false;
+        act = front::GameOptions::Action::Quit;
+    }
     std::vector<std::string> ync = { T.Get(152, 2, "Yes"), T.Get(152, 3, "No"), T.Get(152, 1, "Cancel") };
     const bool editorLot = _Session && _Session->IsLotEditor();
     const int visitLeaveText = _Session ? _Session->VisitLeaveTextTable() : 0;
     const bool uneditedEditorLot = editorLot &&
-        !_Session->LotHasEdits() && !_PendingLotDetails;
+        !_Session->LotHasEdits() && !_Session->PublicBuyPreviewShown() && !_PendingLotDetails;
 #ifndef __3DS__
     auto editorSaveDialog = [&](const std::string& message, const std::vector<std::string>& buttons) {
         _LotQuitDialog = act == front::GameOptions::Action::Quit;
@@ -1038,7 +1048,7 @@ bool App::LotFlow(const AppInput& in) {
             }
 #endif
 #ifndef __3DS__
-            if (_Cfg.Desktop && editorLot) {
+            if (_Cfg.Desktop && editorLot && !(_Session->IsPublicEditor() && desktopWindowClose)) {
                 editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);
                 return true;
             }
