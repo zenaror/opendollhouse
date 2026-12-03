@@ -312,10 +312,12 @@ std::vector<odh::BitmapImage> LinuxCasPreview::relationship_portraits(const odh:
     SceneRenderer renderer(config);
     auto camera=original_frontal_portrait_camera();
     camera.viewport_size=200;
-    // Match the three-quarter relationship pose with the native camera.
+    // The relationship strip frames human faces at eye level. Keep the
+    // higher viewpoint used for quadruped heads above their muzzle.
     constexpr double radians_per_degree=0.017453292519943295;
-    camera.yaw_radians=14*radians_per_degree;
-    camera.pitch_radians=-42*radians_per_degree;
+    const bool quadruped=body.avatar_type=="dog"||body.avatar_type=="cat"||body.avatar_type=="kat";
+    camera.yaw_radians=(quadruped?14:18)*radians_per_degree;
+    if(quadruped)camera.pitch_radians=-42*radians_per_degree;
     camera.zoom=4.0;
     // The scene contains only HEAD bindings. Keep their full skinning pose.
     const auto frame=renderer.render_body_portrait(SceneState{},camera).image;
@@ -329,12 +331,14 @@ std::vector<odh::BitmapImage> LinuxCasPreview::relationship_portraits(const odh:
     }
     if(right<=left||bottom<=top)throw odh::FormatError("relationship portrait has no visible head");
 
-    // Complete Collection generates an opaque strip from one head, with
-    // five backgrounds and five pixels of padding on the 200px render.
-    constexpr int padding=5,cell=40;
+    // On the DVD human heads fill the cell vertically. Retain the space
+    // around the smaller quadruped heads and use the same five backgrounds.
+    constexpr int cell=40;
+    const int padding=quadruped?5:0;
     const auto side=std::min(extent,std::max(right-left,bottom-top)+2*padding);
-    const auto sx=std::clamp((left+right-side)/2,0,extent-side);
-    const auto sy=std::clamp((top+bottom-side)/2,0,extent-side);
+    const int inset=quadruped?0:1;
+    const auto sx=std::clamp((left+right-side)/2-inset,0,extent-side);
+    const auto sy=std::clamp((top+bottom-side)/2-inset,0,extent-side);
     constexpr std::array<std::array<std::uint8_t,4>,5> backgrounds{{
         {209,0,0,255},{136,46,47,255},{64,93,95,255},{32,147,76,255},{0,202,57,255}
     }};

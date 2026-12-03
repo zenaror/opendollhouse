@@ -208,6 +208,7 @@ Notable changes for players and contributors, following
   and shows the original filters and friendship and romance icons. When a
   character has no relationship portrait, the game renders one from the
   installed appearance with a background based on the lifetime score.
+  Generated human portraits use the closer, eye-level framing of the DVD.
 
 - Lots converted to community use open with their public phone when the
   expansion is installed. Converting back to residential clears it from the
