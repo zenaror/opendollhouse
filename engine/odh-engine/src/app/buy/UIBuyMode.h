@@ -49,7 +49,7 @@ public:
     // budget==-1 is presentation without a family purse; selection uses CanAfford.
     static int DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std::vector<const UICatalogElement*>& items,
                                int page, int selected, const std::string& prefix, int budget);
-    static int PageSize(const Rect& r);
+    static int DesktopPageSize(const Rect& grid);
     /// The holding toolbar shared with build mode (rotate, place, sell/cancel) + item info.
     static bool DrawDesktopHeldSalePanel(LotScreen* L, Canvas& c, const Rect& panel, bool build);
     static void DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool canPlace);

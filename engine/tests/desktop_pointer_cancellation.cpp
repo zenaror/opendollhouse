@@ -156,9 +156,16 @@ static void ArmedBuildReturn(char** argv){
         app.Frame(input, 15);
     };
     lot.Build->SetTool(simapp::UIBuildMode::Tool::Floor);
-    Require(lot.Build->Current.size() >= 2, "fixture floor catalogue has no second entry");
-    const auto* rememberedFloor = lot.Build->Current[1];
-    Require(lot.Build->Select(1, true), "cannot select the second floor");
+    app.Frame({}, 15);
+    constexpr int firstOnSecondPage = 10;
+    Require(lot.Build->Current.size() > firstOnSecondPage, "fixture needs two floor pages");
+    Require(app.ScriptButtonPos("bitem9", x, y) && !app.ScriptButtonPos("bitem10", x, y),
+            "the 800-pixel Build catalogue must end its first page at the tenth item");
+    sendMode(simapp::DesktopCommand::CatalogNext);
+    Require(lot.Build->Page == 1 && app.ScriptButtonPos("bitem10", x, y) &&
+            !app.ScriptButtonPos("bitem9", x, y), "the next page must start at the eleventh item");
+    const auto* rememberedFloor = lot.Build->Current[firstOnSecondPage];
+    Require(lot.Build->Select(firstOnSecondPage, true), "cannot select the first floor on the second page");
     lot.P = {};
     lot.P.Active = lot.P.Down = lot.P.Held = true;
     lot.P.X = 200;
@@ -178,6 +185,8 @@ static void ArmedBuildReturn(char** argv){
             !lot.Build->Control && arch->Commands.empty(), "F5 must discard the active stroke");
     sendMode(simapp::DesktopCommand::Build, true);
     Require(lot.CurrentMode == simapp::LotScreen::Mode::Build, "F3 did not reopen Build");
+    Require(lot.Build->Page == 1 && app.ScriptButtonPos("bitem10", x, y),
+            "F3 must restore the page of the remembered floor");
 
     lot.P = {};
     lot.P.Active = true;

@@ -22,6 +22,8 @@ Notable changes for players and contributors, following
 - On desktop, Build Mode remembers the selected tool and material when
   returning from the neighborhood or opening another lot. The roof
   catalog keeps its current page when reselected.
+- Desktop Build Mode fits 10 items per catalog page at 800×600 and 20 at
+  1024×768. Returning to Build opens the page of the selected material.
 - The neighborhood music follows the selected game language. US English
   uses the US playlist and other languages use the international playlist.
 - Quitting from a saved home asks for confirmation. Playing or making further

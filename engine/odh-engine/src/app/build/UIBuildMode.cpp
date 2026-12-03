@@ -597,12 +597,17 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
             (CurrentTool==Tool::Pool && !DesktopCatalogTool())) DrawSubTools(c, grid);
         else if(CurrentTool==Tool::Roof)DrawRoofPanel(c,grid);
         else {
+            // The PC Build catalogue starts 338 pixels into the panel and
+            // leaves four pixels at the right before fitting whole columns.
+            constexpr int start = DesktopBuildControls ? 338 : 300;
+            constexpr int endMargin = DesktopBuildControls ? 4 : 10;
+            const Rect catalog(a.X + start, grid.Y, std::max(45, a.W - start - endMargin), grid.H);
             if (_RevealCatalogSelection) {
-                if (Selection >= 0) Page = Selection / (std::max(1, grid.W / 45) * 2);
+                if (Selection >= 0) Page = Selection / UIBuyMode::DesktopPageSize(catalog);
                 _RevealCatalogSelection = false;
             }
-            _Pages=UIBuyMode::DrawCatalogPage(L,c,grid,Current,Page,Selection,"bitem",L->S->HasFamilyBudget()?L->S->Budget():-1);
-            const auto [previous, next] = UIBuyMode::DrawDesktopPages(L, c, grid, Page, _Pages);
+            _Pages=UIBuyMode::DrawCatalogPage(L,c,catalog,Current,Page,Selection,"bitem",L->S->HasFamilyBudget()?L->S->Budget():-1);
+            const auto [previous, next] = UIBuyMode::DrawDesktopPages(L, c, catalog, Page, _Pages);
             const auto context = "build-catalog-pages:" + std::to_string(int(CurrentTool));
             if (Page > 0)
                 L->OfferDesktopHover(DesktopBuildLabel(GameText::Get().UI(139, 14, "Previous Page")),

@@ -237,9 +237,8 @@ std::string UIBuyMode::CursorArt() const {
     return "Shared/cursors/hand.cur";
 }
 
-int UIBuyMode::PageSize(const Rect& r) {
-    int cols = std::max(1, r.W / 40), rows = std::max(1, r.H / 46);
-    return cols * rows;
+int UIBuyMode::DesktopPageSize(const Rect& grid) {
+    return 2 * std::max(1, grid.W / 45);
 }
 
 int UIBuyMode::DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std::vector<const UICatalogElement*>& items,
@@ -249,7 +248,8 @@ int UIBuyMode::DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std
     auto& cat = UICatalog::Get();
 #ifndef __3DS__
     if (L->Desktop) {
-        const int cols = std::max(1, r.W / 45), per = cols * 2;
+        const int per = DesktopPageSize(r);
+        const int cols = per / 2;
         const int pages = std::max(1, ((int)items.size() + per - 1) / per);
 
         for (int i = 0; i < per && page * per + i < (int)items.size(); ++i) {
@@ -326,7 +326,10 @@ int UIBuyMode::DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std
 
 
 std::array<Rect, 2> UIBuyMode::DrawDesktopPages(LotScreen* L, Canvas& c, const Rect& grid, int page, int pages) {
-    const Rect left(grid.X-14,grid.Y+22,9,49), right(grid.X+(grid.W/45)*45,grid.Y+22,9,49);
+    const int columns = DesktopPageSize(grid) / 2;
+    const int rightX = grid.X + columns * 45;
+    const Rect left(grid.X - 14, grid.Y + 22, 9, 49);
+    const Rect right(rightX, grid.Y + 22, std::clamp(c.Width - rightX, 0, 9), 49);
     UIGraphics::Get().DrawButtonFit(c,"cpanel/Buttons/ScrollLeft.BMP",L->ArtState(left,"prev",false,page<=0),left);
     UIGraphics::Get().DrawButtonFit(c,"cpanel/Buttons/ScrollRight.BMP",L->ArtState(right,"next",false,page+1>=pages),right);
     if(page>0)L->Hit(left,"prev");
@@ -596,7 +599,7 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
         constexpr int categoryWidth = 196;
         constexpr int rightMargin = 20;
         _GridRect = Rect(a.X + categoryWidth, a.Y + 3, std::max(45, a.W - categoryWidth - rightMargin), 93);
-        const int cells = 2 * std::max(1, _GridRect.W / 45);
+        const int cells = DesktopPageSize(_GridRect);
         Page = std::min(Page, Current.empty() ? 0 : int(Current.size() - 1) / cells);
         _Pages=DrawCatalogPage(L,c,_GridRect,Current,Page,Selection,"item",L->S->HasFamilyBudget()?L->S->Budget():-1);
         DrawDesktopPages(L,c,_GridRect,Page,_Pages);
