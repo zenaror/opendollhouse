@@ -10,9 +10,12 @@
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/PIFFRegistry.h"
 #include "files/formats/iff/chunks/STR.h"
+#include <array>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <string_view>
 
 namespace FSO { namespace Content { namespace TS1 {
 
@@ -30,6 +33,48 @@ static std::string KeyOf(const std::string& entry) {
     auto dot = n.find('.');
     if (dot != std::string::npos) n = n.substr(0, dot);
     return ToLowerInvariant(n);
+}
+
+static void SetPatternMetadata(TS1ExpansionContent::ArchiveItem& item, STR* strings) {
+    const int count = strings ? strings->Length() : 0;
+    item.Name = count > 0 ? Clean(strings->GetString(0)) : std::string();
+    item.Price = count > 1 ? atoi(strings->GetString(1).c_str()) : 0;
+    item.Description = count > 2 ? Clean(strings->GetString(2)) : std::string();
+}
+
+static bool ReadPatternCache(const std::string& path, const std::string& header,
+        std::vector<TS1ExpansionContent::ArchiveItem>& items) {
+    std::vector<uint8_t> bytes;
+    if (!ReadAllBytes(path, bytes) || bytes.empty()) return false;
+    std::string_view rows(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    const auto headerEnd = rows.find('\n');
+    if (headerEnd == std::string_view::npos || rows.substr(0, headerEnd) != header) return false;
+    rows.remove_prefix(headerEnd + 1);
+    // The writer emits exactly one row in manifest order for each entry.
+    for (auto& item : items) {
+        const auto end = rows.find('\n');
+        if (end == std::string_view::npos) return false;
+        const auto line = rows.substr(0, end);
+        rows.remove_prefix(end + 1);
+        std::array<size_t, 3> tabs;
+        size_t from = 0;
+        for (auto& tab : tabs) {
+            tab = line.find('\t', from);
+            if (tab == std::string_view::npos) return false;
+            from = tab + 1;
+        }
+        if (line.substr(0, tabs[0]) != TS1ExpansionContent::MakeReference(item) ||
+            line.find('\t', from) != std::string_view::npos) return false;
+        const auto* priceStart = line.data() + tabs[1] + 1;
+        const auto* priceEnd = line.data() + tabs[2];
+        int32_t price;
+        const auto parsed = std::from_chars(priceStart, priceEnd, price);
+        if (parsed.ec != std::errc{} || parsed.ptr != priceEnd) return false;
+        item.Name = line.substr(tabs[0] + 1, tabs[1] - tabs[0] - 1);
+        item.Price = price;
+        item.Description = line.substr(from);
+    }
+    return rows.empty();
 }
 
 std::string TS1ExpansionContent::MakeReference(const ArchiveItem& item)
@@ -76,59 +121,31 @@ std::vector<TS1ExpansionContent::ArchiveItem> TS1ExpansionContent::ListArchiveIt
     }
     if (result.empty()) return result;
 
-    // Validate the locale in the cache itself. A copied cache can have a
-    // current application stamp and still contain strings from another locale.
+    // Pattern prices and strings may change independently of object definitions
+    // or manifest layout. Use the provider's local identity and locale together.
     const std::string cachePath = content->CacheDir + "/wallfloor" + ext.substr(1) + ".cache";
-    const std::string expectedHeader = "STWF2 " + std::to_string(int(STR::DefaultLangCode)) +
-        " " + std::to_string(archives.size()) + " " + std::to_string(result.size());
-    std::map<std::string, ArchiveItem*> byRef;
-    for (auto& r : result) byRef[MakeReference(r)] = &r;
-    bool cached = false;
-    std::vector<uint8_t> bytes;
-    if (ReadAllBytes(cachePath, bytes)) {
-        std::string text(bytes.begin(), bytes.end());
-        size_t pos = text.find('\n');
-        std::string header = text.substr(0, pos);
-        if (pos != std::string::npos && header == expectedHeader) {
-            cached = true;
-            pos++;
-            while (pos < text.size()) {
-                size_t nl = text.find('\n', pos);
-                if (nl == std::string::npos) nl = text.size();
-                auto line = text.substr(pos, nl - pos);
-                pos = nl + 1;
-                std::vector<std::string> cols;
-                size_t s = 0;
-                while (true) {
-                    auto t = line.find('\t', s);
-                    cols.push_back(line.substr(s, (t == std::string::npos) ? std::string::npos : t - s));
-                    if (t == std::string::npos) break;
-                    s = t + 1;
-                }
-                if (cols.size() < 4) continue;
-                auto it = byRef.find(cols[0]);
-                if (it == byRef.end()) { cached = false; break; }
-                it->second->Name = cols[1];
-                it->second->Price = atoi(cols[2].c_str());
-                it->second->Description = cols[3];
-            }
-        }
-    }
-    if (!cached) {
+    const auto identity = content->WorldObjects->ArchiveIdentityStamp();
+    // Some ports cannot identify changes to individual files with stat.
+    // They still reuse complete rows for the same archive layout and locale.
+    const std::string expectedHeader = "STWF3 " + std::to_string(int(STR::DefaultLangCode)) +
+        " " + std::to_string(content->WorldObjects->ArchiveLayoutSignature()) +
+        " " + std::to_string(identity) + " " + std::to_string(result.size());
+    if (!ReadPatternCache(cachePath, expectedHeader, result)) {
         for (auto& r : result) {
             const auto& archive = archives[(size_t)r.Far];
             const auto found = archive.EntriesByName.find(ToLowerInvariant(r.Entry));
-            if (found == archive.EntriesByName.end()) continue;
-            std::unique_ptr<IffFile> iff(new IffFile());
-            try { iff->ReadFromFile(archive.Path, found->second.DataOffset, (uint32_t)found->second.DataLength, true, "STR#"); }
-            catch (...) { continue; }
-            auto cat = iff->Get<STR>(0);
-            if (cat == nullptr) continue;
-            if (cat->Length() > 0) r.Name = Clean(cat->GetString(0));
-            if (cat->Length() > 1) r.Price = atoi(cat->GetString(1).c_str());
-            if (cat->Length() > 2) r.Description = Clean(cat->GetString(2));
+            IffFile iff;
+            bool read = false;
+            if (found != archive.EntriesByName.end()) {
+                try {
+                    iff.ReadFromFile(archive.Path, found->second.DataOffset,
+                        (uint32_t)found->second.DataLength, true, "STR#");
+                    read = true;
+                } catch (...) { /* An unreadable pattern has no catalog metadata. */ }
+            }
+            SetPatternMetadata(r, read ? iff.Get<STR>(0) : nullptr);
         }
-        if (FILE* f = FSO::Files::SafeFile::BeginWrite(cachePath)) { // FIX(sims) SAVE
+        if (FILE* f = FSO::Files::SafeFile::BeginWrite(cachePath)) {
             fprintf(f, "%s\n", expectedHeader.c_str());
             for (auto& r : result) fprintf(f, "%s\t%s\t%d\t%s\n", MakeReference(r).c_str(), r.Name.c_str(), (int)r.Price, r.Description.c_str());
             FSO::Files::SafeFile::EndWrite(cachePath, f);
@@ -139,10 +156,7 @@ std::vector<TS1ExpansionContent::ArchiveItem> TS1ExpansionContent::ListArchiveIt
     for (auto& r : result) {
         if (!FSO::Files::Formats::IFF::PIFFRegistry::GetPIFFs(r.Entry)) continue;
         auto iff = LoadArchiveIff(content, MakeReference(r));
-        auto cat = iff ? iff->Get<STR>(0) : nullptr;
-        r.Name = (cat && cat->Length() > 0) ? Clean(cat->GetString(0)) : std::string();
-        r.Price = (cat && cat->Length() > 1) ? atoi(cat->GetString(1).c_str()) : 0;
-        r.Description = (cat && cat->Length() > 2) ? Clean(cat->GetString(2)) : std::string();
+        SetPatternMetadata(r, iff ? iff->Get<STR>(0) : nullptr);
     }
     return result;
 }

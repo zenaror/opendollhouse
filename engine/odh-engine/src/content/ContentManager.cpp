@@ -241,8 +241,8 @@ void WorldObjectProvider::Init(bool withSprites) {
     }
 
     ArchiveLayout = archiveLayout.Digest();
+    ArchiveIdentity = ArchiveStamp();
     std::string cachePath = ContentManager->CacheDir + "/objects.cache";
-    const auto archiveStamp = ArchiveStamp();
     const auto scanWithOrder = [&](ArchiveScanMode mode) {
         std::vector<std::vector<std::string>> manifests(manifestNames.size());
         for (size_t i = 0; i < manifestNames.size(); ++i) {
@@ -252,9 +252,9 @@ void WorldObjectProvider::Init(bool withSprites) {
         }
         return ScanArchives(mode, manifests);
     };
-    if (!LoadCache(cachePath, archiveStamp)) {
+    if (!LoadCache(cachePath, ArchiveIdentity)) {
         ArchiveDefinitions = scanWithOrder(ArchiveScanMode::Index);
-        SaveCache(cachePath, archiveStamp);
+        SaveCache(cachePath, ArchiveIdentity);
     }
 
     // The disk cache records unpatched winners only. Once OBJD changes, it

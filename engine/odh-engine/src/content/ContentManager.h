@@ -193,6 +193,8 @@ public:
     size_t ArchiveObjectCount = 0;
     uint32_t ArchiveLayoutSignature() const { return ArchiveLayout; }
     uint32_t ArchiveDefinitionSignature() const { return ArchiveDefinitions; }
+    /// Local file identity at initialisation; zero means it could not be established.
+    uint64_t ArchiveIdentityStamp() const { return ArchiveIdentity; }
     std::unordered_map<uint64_t, GameObjectReference> ReplacedArchiveEntries;
     /// TS1(sims): progress of the first-boot object scan (files done, files total).
     std::function<void(size_t, size_t)> ScanProgress;
@@ -226,6 +228,7 @@ private:
 
     uint32_t ArchiveLayout = 0;
     uint32_t ArchiveDefinitions = 0;
+    uint64_t ArchiveIdentity = 0;
     uint64_t ArchiveStamp() const;
     bool LoadCache(const std::string& path, uint64_t stamp);
 public:

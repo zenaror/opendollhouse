@@ -200,6 +200,8 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- On filesystems that report file changes, Build Mode refreshes the names,
+  prices and descriptions of archived floors and wallpapers on the next launch.
 - Saving during a trip now commits the visit and its neighbourhood record
   together. An interrupted save can recover the previous visit without leaving
   an extra copy behind on each retry.

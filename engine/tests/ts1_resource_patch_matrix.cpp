@@ -393,5 +393,83 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
   require(scanned&&repaired.ByGUID(3003)&&repaired.ByGUID(3000),"truncated index must rebuild");
   provider->ScanProgress=nullptr;
  });
+ for (const auto* ext : {".wll", ".flr"}) {
+  test(std::string("wallfloor-archive-replacement-") + ext, [&] {
+   const std::string suffix=ext+1;
+   const auto game=root/("pattern-source-"+suffix);
+   const auto replacement=root/("pattern-replacement-"+suffix);
+   const auto cacheDir=root/("pattern-cache-"+suffix);
+   const auto archive=fs::path("GameData/Objects/Objects.far");
+   fs::create_directories(cacheDir);
+   const auto makeArchive=[&](const fs::path& install, const std::vector<std::string>& values) {
+    auto object=raw();
+    object.Set("OBJD",1,obj(6500));
+    auto first=raw();
+    first.Set("STR#",0,strings(values));
+    auto second=raw();
+    second.Set("STR#",0,strings({"Second","5","Second details"}));
+    far(install/archive,{{"object.iff",object.Write()},
+        {"first"+std::string(ext),first.Write()},{"second"+std::string(ext),second.Write()}});
+   };
+   makeArchive(game,{"First","10","Old details"});
+   PIFFRegistry::Init("");
+   c->SimsCompleteDir=game.string();
+   c->BasePath=game.string();
+   c->CacheDir=cacheDir.string();
+   STR::DefaultLangCode=STRLangCode::EnglishUS;
+   c->WorldObjects->Init(false);
+   auto list=[&] { return TS1ExpansionContent::ListArchiveItems(c,ext); };
+   const auto initial=list();
+   require(initial.size()==2 && initial[0].Name=="First" && initial[0].Price==10,"initial pattern");
+   const auto size=fs::file_size(game/archive);
+   const auto time=fs::last_write_time(game/archive);
+   const auto layout=c->WorldObjects->ArchiveLayoutSignature();
+   const auto definitions=c->WorldObjects->ArchiveDefinitionSignature();
+   makeArchive(replacement,{"Fresh","27","New details"});
+   fs::last_write_time(replacement/archive,time);
+   FSO::Files::FilePool::Close((game/archive).string());
+   fs::rename(replacement/archive,game/archive);
+   c->WorldObjects->Init(false);
+   require(size==fs::file_size(game/archive) && time==fs::last_write_time(game/archive) &&
+           layout==c->WorldObjects->ArchiveLayoutSignature() &&
+           definitions==c->WorldObjects->ArchiveDefinitionSignature(),"mutation must preserve size, time, layout and OBJDs");
+   const auto updated=list();
+   require(updated.size()==2 && updated[0].Name=="Fresh" && updated[0].Price==27 &&
+           updated[0].Description=="New details" && updated[1].Price==5,"same-layout update left stale pattern metadata");
+   const auto actual=TS1ExpansionContent::LoadArchiveIff(c,TS1ExpansionContent::MakeReference(updated[0]));
+   require(actual && actual->Get<STR>(0)->GetString(0)==updated[0].Name,"cached metadata differs from the actual resource");
+   const auto cacheFile=cacheDir/("wallfloor"+suffix+".cache");
+   const auto complete=read(cacheFile);
+   const auto previousReads=FSO::Files::FilePool::Stats.BytesRead;
+   require(list()[0].Price==27 && FSO::Files::FilePool::Stats.BytesRead-previousReads==complete.size(),
+           "unchanged warm catalog reread its archived patterns");
+   const std::string contents(complete.begin(),complete.end());
+   const auto firstRow=contents.find('\n')+1;
+   const auto secondRow=contents.find('\n',firstRow)+1;
+   const auto firstPrice=contents.find("\t27\t",firstRow);
+   require(firstRow>0 && secondRow>firstRow && firstPrice<secondRow,"expected complete test cache");
+   auto badPrice=contents;
+   badPrice.replace(firstPrice+1,2,"2x");
+   for (const auto& damaged : {contents.substr(0,secondRow), contents.substr(0,secondRow)+
+           contents.substr(firstRow,secondRow-firstRow),badPrice,contents.substr(0,contents.size()-1)}) {
+    text(cacheFile,damaged);
+    const auto repaired=list();
+    require(repaired.size()==2 && repaired[0].Price==27 && repaired[1].Name=="Second" &&
+            repaired[1].Price==5 && read(cacheFile)==complete,"damaged pattern cache was not rebuilt");
+   }
+   // A provider that cannot establish a file identity still reuses the
+   // catalog. This fixture supplies its already opened archives directly.
+   auto provider=std::move(c->WorldObjects);
+   c->WorldObjects=std::make_unique<FSO::Content::WorldObjectProvider>(c);
+   provider->Archives.swap(c->WorldObjects->Archives);
+   require(!c->WorldObjects->ArchiveIdentityStamp() && list()[0].Price==27,"identity-free catalog refresh");
+   const auto fallback=read(cacheFile);
+   const auto beforeFallback=FSO::Files::FilePool::Stats.BytesRead;
+   require(list()[0].Price==27 && FSO::Files::FilePool::Stats.BytesRead-beforeFallback==fallback.size(),
+           "missing filesystem identity disabled the warm catalog");
+   provider->Archives.swap(c->WorldObjects->Archives);
+   c->WorldObjects=std::move(provider);
+  });
+ }
  PIFFRegistry::Init("");std::cout<<"MATRIX_COMPLETE cases="<<cases<<" fixtures-only\n";return 0;
  }catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}
