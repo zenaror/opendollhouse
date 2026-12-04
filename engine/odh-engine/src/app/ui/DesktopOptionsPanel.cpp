@@ -70,14 +70,14 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     out.capabilities[index(Id::edge_scrolling)]=true;
     out.capabilities[index(Id::shadows)]=graphics_world!=nullptr;
     out.capabilities[index(Id::lighting)]=graphics_world!=nullptr;
-    out.capabilities[index(Id::interface_effects)]=!st.HandheldGraphics;
+    out.capabilities[index(Id::interface_effects)]=true;
     out.capabilities[index(Id::auto_center)]=graphics_world!=nullptr;
     out.capabilities[index(Id::quick_tips)]=graphics_world!=nullptr;
     out.capabilities[index(Id::background_simulation)]=host_focus_events;
     out.capabilities[index(Id::export_html)]=!st.HandheldGraphics;
     out.capabilities[index(Id::character_detail)]=graphics_world && graphics_world->State.OriginalRoofLighting;
     const auto* blueprint=graphics_world?graphics_world->GetBlueprint():nullptr;
-    out.capabilities[index(Id::terrain_detail)]=!st.HandheldGraphics && blueprint &&
+    out.capabilities[index(Id::terrain_detail)]=blueprint &&
         blueprint->TerrainFactor>0 && blueprint->Width<=64 && blueprint->Terrain &&
         blueprint->Terrain->HasOriginalDetailSource(blueprint->Width, true);
     // Other stored preferences remain visible but unavailable until their actual

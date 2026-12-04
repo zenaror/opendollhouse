@@ -90,7 +90,6 @@ struct OriginalPCUI::Impl {
     std::map<uint32_t,std::optional<odh::BitmapImage>> icons;
     struct AvatarIcon {std::vector<uint8_t> bytes;std::optional<odh::BitmapImage> image;};
     std::map<uint32_t,AvatarIcon> avatar_icons;
-    std::map<uint32_t,AvatarIcon> queue_faces;
     explicit Impl(const std::string& r):root(r),panel(r),queue(r),catalog(r){}
     odh_host::LinuxCasPreview& preview(){
         if (!portraits) {
@@ -134,61 +133,26 @@ struct OriginalPCUI::Impl {
                 if(chunk!=strip && chunk->ChunkID==2002 && chunk->ChunkType==BMP::TYPE)
                     throw odh::FormatError("duplicate character UI image resource");
             const auto& bytes=strip->GetData();
-            f.images=odh_host::read_character_ui_image(2002,odh::View(bytes.data(),bytes.size()));
-        }
-        int sourceId = 2002;
-#if defined(__vita__) || defined(__SWITCH__)
-        // Expansion families may supply a small portrait but no three-frame
-        // strip. The 3DS uses that authored portrait before rendering a new one.
-        if (f.images.faces.empty() && iff && iff->Get<BMP>(2004)) {
-            const auto* thumb = authored_avatar_icon(object);
-            if (thumb && thumb->width <= 35 && thumb->height <= 41) {
-                odh::BitmapImage cell{35,41,32,true,
-                    std::vector<std::array<uint8_t,4>>(35*41, {0,0,0,0}),0};
-                const auto x = (cell.width - thumb->width) / 2;
-                const auto y = (cell.height - thumb->height) / 2;
-                for (unsigned row = 0; row < thumb->height; ++row) {
-                    for (unsigned col = 0; col < thumb->width; ++col) {
-                        auto pixel = thumb->pixels[row * thumb->width + col];
-                        const bool blueKey = pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 248;
-                        const bool magentaKey = pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 255;
-                        if (blueKey || magentaKey) continue;
-                        if (thumb->bit_count != 32) pixel[3] = 255;
-                        cell.pixels[(row + y) * cell.width + col + x] = pixel;
-                    }
-                }
-                if (std::any_of(cell.pixels.begin(), cell.pixels.end(),
-                                [](const auto& pixel) { return pixel[3] != 0; })) {
-                    f.images.faces.push_back(std::move(cell));
-                    sourceId = 2004;
-                }
+            try {
+                f.images=odh_host::read_character_ui_image(2002,odh::View(bytes.data(),bytes.size()));
+            } catch (const odh::FormatError&) {
+                // Treat a malformed strip like a missing portrait.
             }
         }
-#endif
-        if(!f.images.faces.empty()){
-            for(const auto& face:f.images.faces)f.canvases.push_back(canvas(face));
-            last_source="authored BMP"+std::to_string(sourceId)+" guid="+std::to_string(guid)+" resource="+object->Resource->Name;
-        }else{
-            f.generated=*generated(body);f.canvases.push_back(canvas(*f.generated));
+        if (!f.images.faces.empty()) {
+            for (const auto& face : f.images.faces) f.canvases.push_back(canvas(face));
+            last_source = "authored BMP2002 guid="+std::to_string(guid)+" resource="+object->Resource->Name;
+        } else if (const auto* portrait = preview().hud_portrait(body)) {
+            f.generated = *portrait;
+            f.canvases.push_back(canvas(*portrait));
+            last_source = portraits->portrait_source();
+        } else if (const auto* thumb = authored_avatar_icon(object)) {
+            f.canvases.push_back(canvas(*thumb));
+            last_source = "fallback BMP2004 guid="+std::to_string(guid);
+        } else {
+            last_source.clear();
         }
         f.source=last_source;return characters.emplace(guid,std::move(f)).first->second;
-    }
-    const odh::BitmapImage* queue_face(Avatar* avatar){
-        auto raw=avatar->Object->Resource->Get<BMP>(2002);
-        if(!raw)return nullptr;
-        const auto& bytes=raw->GetData();
-        if(bytes.size()>1024*1024)return nullptr;
-        auto found=queue_faces.find(avatar->Object->GUID);
-        if(found!=queue_faces.end()&&found->second.bytes==bytes)
-            return found->second.image?&*found->second.image:nullptr;
-        if(queue_faces.size()>=64)queue_faces.erase(queue_faces.begin());
-        auto& entry=queue_faces[avatar->Object->GUID];entry.bytes=bytes;entry.image.reset();
-        try{
-            std::string data(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-            std::istringstream stream(data,std::ios::binary);
-            entry.image=odh_host::read_queue_portrait(odh::View(stream,data.size()));
-        }catch(const odh::FormatError&){return nullptr;}
-        return &*entry.image;
     }
     const odh::BitmapImage* authored_avatar_icon(FSO::Content::GameObject* object){
         // This small portrait has its own background and border.
@@ -291,16 +255,22 @@ void OriginalPCUI::DrawPanel(Canvas& c,odh_host::OriginalPanelMode mode,const od
     P->copy_out(c,c.Height-183,183);
 #endif
 }
-const Canvas* OriginalPCUI::Face(Avatar* a,int frame){if(!a||!a->Object||!a->Object->Resource)return nullptr;auto& f=P->faces(a);return &f.canvases[std::clamp(frame,0,int(f.canvases.size())-1)];}
+const Canvas* OriginalPCUI::Face(Avatar* a,int frame){
+    if(!a||!a->Object||!a->Object->Resource)return nullptr;
+    const auto& f=P->faces(a);
+    return f.canvases.empty()?nullptr:&f.canvases[std::clamp(frame,0,int(f.canvases.size())-1)];
+}
 const Canvas* OriginalPCUI::DefinitionFace(FSO::Content::GameObject* object){
     if(!object||!object->Resource||!object->OBJ||
        object->OBJ->ObjectType!=FSO::Files::Formats::IFF::Chunks::OBJDType::Person)return nullptr;
-    return &P->faces(object).canvases.front();
+    const auto& faces = P->faces(object).canvases;
+    return faces.empty() ? nullptr : &faces.front();
 }
 void OriginalPCUI::DrawPortrait(Canvas& c,odh::UiBitmapRect r,bool selected,Avatar* a){
-    if(!a)return;
+    if(!a || !a->Object || !a->Object->Resource)return;
     auto& f=P->faces(a);
-    const auto* image=f.images.faces.empty()?&*f.generated:&f.images.faces[0];
+    const auto* image = !f.images.faces.empty() ? &f.images.faces.front() :
+        f.generated ? &*f.generated : P->authored_avatar_icon(a->Object);
     const Rect bounds{r.x,r.y,r.width,r.height};
     const auto contains=[&](const std::optional<std::array<int,2>>& p){return p&&r.contains((*p)[0],(*p)[1]);};
     const auto state=odh_host::original_button_frame(true,selected,contains(P->last_state.pointer),contains(P->last_state.press_origin));
@@ -347,10 +317,10 @@ void OriginalPCUI::DrawQueue(Canvas& c,Avatar* a){
         if (auto* avatar = dynamic_cast<Avatar*>(owner)) {
             kind = odh_host::QueueIconKind::avatar_portrait;
             if (avatar->Object && avatar->Object->Resource) {
-                image = P->queue_face(avatar);
-                // The DVD uses the same full-size head as the household bar.
-                // Older saves may only contain the small framed thumbnail.
-                if (!image) image = P->preview().hud_portrait(body_input(avatar));
+                const auto& faces = P->faces(avatar);
+                // The action queue and F1 use the same decoded or generated cell.
+                if (!faces.images.faces.empty()) image = &faces.images.faces.front();
+                else if (faces.generated) image = &*faces.generated;
                 if (!image) image = P->live_avatar_portrait(avatar);
                 if (!image) {
                     kind = odh_host::QueueIconKind::avatar_thumbnail;
@@ -404,12 +374,12 @@ void OriginalPCUI::DrawPauseLabel(Canvas& target,const std::string& rawCaption) 
     target.Blit(label.Px.data(),label.Width,label.Height,(target.Width-label.Width)/2,20,true);
 }
 
-void OriginalPCUI::DrawPieHead(Canvas& canvas,Avatar* a,std::array<std::int32_t,2> center,std::array<std::int32_t,2> target){
-    if(!a)throw odh::FormatError("pie portrait requires an avatar");
+bool OriginalPCUI::DrawPieHead(Canvas& canvas,Avatar* a,std::array<std::int32_t,2> center,std::array<std::int32_t,2> target){
+    if (!a || !a->Object || !a->Object->Resource) return false;
     const auto* image=P->preview().pie_portrait(body_input(a),center,target);
-    if(!image)throw odh::FormatError("original pie portrait: "+P->portraits->diagnostic());
-    if (image->width==200 && image->height==200)
-        original::DrawPortraitBitmap(canvas,*image,center[0]-100,center[1]-100);
+    if (!image || image->width!=200 || image->height!=200) return false;
+    original::DrawPortraitBitmap(canvas,*image,center[0]-100,center[1]-100);
+    return true;
 }
 Canvas OriginalPCUI::PetBody(Avatar* pet, const std::string& outfit) {
     auto body = body_input(pet);

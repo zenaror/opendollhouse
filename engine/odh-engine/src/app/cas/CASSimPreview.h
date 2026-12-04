@@ -60,7 +60,7 @@ public:
     /// Isolated UI avatar for the original action menu; never changes the world Sim.
     void KeepHeadOnly();
     void SetResidentHead(const FSO::Vitaboy::SimAvatar& sim);
-    bool DrawPieHead(Canvas& canvas, int cx, int cy, float yaw, float pitch);
+    bool DrawPieHead(Canvas& canvas, int cx, int cy, float yaw, float pitch, float scaleFactor = 1.f);
 
     /// Renders the five portrait images of a character file, in the neutral standing pose.
     void RenderPortraits(CASPortraits& out, bool frontFacing = false);

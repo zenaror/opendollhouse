@@ -510,10 +510,10 @@ void CASSimPreview::SetResidentHead(const SimAvatar& sim) {
     Measure();
 }
 
-bool CASSimPreview::DrawPieHead(Canvas& canvas,int cx,int cy,float yaw,float pitch) {
+bool CASSimPreview::DrawPieHead(Canvas& canvas,int cx,int cy,float yaw,float pitch,float scaleFactor) {
     // Same 200px, PI/3 field-of-view, zoom5.12, distance13.5 as the
     // previously validated original_pie_portrait_camera UI profile.
-    const float scale=100.f/std::tan(float(M_PI)/6.f)*5.12f/13.5f;
+    const float scale=100.f/std::tan(float(M_PI)/6.f)*5.12f/13.5f*scaleFactor;
     const float savedTilt=_TiltAngle;
     _TiltAngle=float(M_PI)/6.f+pitch;
     const auto result = DrawAnchored(canvas,Rect(cx-100,cy-100,200,200),st::Vector3(0,_HeadY,0),

@@ -787,44 +787,24 @@ const Canvas* LotScreen::FaceFor(VMAvatar* a, int frame) {
         out.reset(new Canvas(fw, all.Height));
         for (int y = 0; y < all.Height; y++)
             for (int x = 0; x < fw; x++) out->Px[(size_t)y * fw + x] = all.Px[(size_t)y * all.Width + frame * fw + x];
-    } else if (auto thumbnail=a->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(2004);
-               thumbnail && front::DecodeImage(thumbnail->GetData(),all,true)) {
-        // Authored thumbnails are authoritative too. Do not replace a supplied
-        // face with a newly rendered interpretation merely because it is smaller.
-        out.reset(new Canvas(all)); source="authored-thumbnail";
-    } else if (auto str = a->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::STR>(200)) {
-        // TS1(sims): a character without portraits (imported .FAM members, babies, grown-up children): draw the
-        // face from its body strings like Create-A-Sim does (CASSimPreview::RenderPortraits).
-        // Generate once only when the character supplies neither faces nor a
-        // usable thumbnail. Keep imported families' authored faces unchanged.
-        auto bs = [&](int i) { return i < str->Length() ? str->GetString(i) : std::string(); };
-        auto split = [](const std::string& v, const char* key, FSO::Content::TS1::CAS::CASOutfit& o) {
-            auto c = v.find(','); auto k = v.find(key);
-            if (c == std::string::npos || k == std::string::npos) return;
-            o.Mesh = Lower(v.substr(0, c)); o.Texture = Lower(v.substr(k + strlen(key)));
-        };
-        using namespace FSO::Content::TS1::CAS;
-        CASSimDesc d;
-        d.Age = bs(0) == "child" ? CASAge::Child : CASAge::Adult;
-        d.Gender = bs(12) == "male" ? CASGender::Male : CASGender::Female;
-        auto skin = bs(14);
-        d.Skin = skin == "drk" ? CASSkin::Dark : (skin == "med" ? CASSkin::Medium : CASSkin::Light);
-        split(bs(1), "BODY=", d.Body);
-        split(bs(2), "HEAD-HEAD=", d.Head);
-        if (!d.Head.Empty() && !d.Body.Empty() && bs(0) != "dog" && bs(0) != "cat" && bs(0) != "kat") {
-            simapp::cas::CASSimPreview preview;
-            preview.Set(d);
-            if (preview.Valid()) {
-                simapp::cas::CASPortraits p;
-                preview.RenderPortraits(p,Desktop);
-                source="cached-frontal-face";
-                if (p.Faces.Width >= 3) {
-                    int fw = p.Faces.Width / 3;
-                    out.reset(new Canvas(fw, p.Faces.Height));
-                    for (int y = 0; y < p.Faces.Height; y++)
-                        for (int x = 0; x < fw; x++) out->Px[(size_t)y * fw + x] = p.Faces.Px[(size_t)y * p.Faces.Width + frame * fw + x];
-                }
+    } else if (a->Avatar) {
+        cas::CASSimPreview preview;
+        preview.SetResidentHead(*a->Avatar);
+        if (preview.Valid()) {
+            auto face = std::make_unique<Canvas>(35, 41);
+            face->Clear(RGBA(0, 0, 80));
+            preview.SetTilt(0.52f);
+            if (preview.DrawHead(*face, Rect(0, 0, 35, 41), 17.5f, 22.f, 38.f, 0.f).Pixels) {
+                out = std::move(face);
+                source = "resident-head";
             }
+        }
+    }
+    if (!out) {
+        auto thumbnail=a->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(2004);
+        if (thumbnail && front::DecodeImage(thumbnail->GetData(),all,true)) {
+            out = std::make_unique<Canvas>(std::move(all));
+            source = "authored-thumbnail";
         }
     }
     if(Desktop && Log && out) *Log+="portrait guid="+std::to_string(a->Object->GUID)+" source="+source+
@@ -927,33 +907,7 @@ void LotScreen::OpenPieAt(int tx, int ty) {
     PieMarkX = (float)tx; PieMarkY = (float)ty;
     Pie.Desktop=Desktop;
     Pie.Open(pie, title, Rect(0, 0, Bottom->Width, Desktop?std::max(120,Bottom->Height-100):Bottom->Height),tx,ty,titleUTF8);
-    if(Desktop) {
-#ifndef __3DS__
-        Pie.SetHead(S->SelectedSim());
-#else
-        // A separate UI avatar keeps turning the menu head from changing the live Sim's pose.
-        cas::CASSimDesc desc;
-        auto actor=S->SelectedSim();
-        if(actor && actor->Object && actor->Object->Resource) {
-            if(auto strings=actor->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::STR>(200)) {
-                auto value=[&](int i) { return i<strings->Length()?strings->GetString(i):std::string(); };
-                auto split=[&](int index,const char* label,cas::CASOutfit& outfit) {
-                    auto text=Lower(value(index)); auto comma=text.find(','); auto key=text.find(Lower(label));
-                    if(comma!=std::string::npos && key!=std::string::npos) {
-                        outfit.Mesh=text.substr(0,comma); outfit.Texture=text.substr(key+std::strlen(label));
-                    }
-                };
-                desc.Age=value(0)=="child"?cas::CASAge::Child:cas::CASAge::Adult;
-                desc.Gender=value(12)=="male"?cas::CASGender::Male:cas::CASGender::Female;
-                desc.Skin=value(14)=="drk"?cas::CASSkin::Dark:value(14)=="med"?cas::CASSkin::Medium:cas::CASSkin::Light;
-                if(value(0)!="dog" && value(0)!="cat" && value(0)!="kat") {
-                    split(1,"BODY=",desc.Body); split(2,"HEAD-HEAD=",desc.Head);
-                }
-            }
-        }
-        Pie.SetHead(desc);
-#endif
-    }
+    Pie.SetHead(S->SelectedSim());
 }
 
 // FIX(sims) SND: FreeSims UISounds through the HIT VM (UI events keep playing while the lot's sounds are paused)
@@ -1682,49 +1636,58 @@ void LotScreen::Draw() {
 #endif
 }
 
+void LotScreen::DrawCompactQueueIcon(Canvas& canvas, const Rect& rect, VMEntity* owner, bool active, bool cancelled) {
+    constexpr int size = 45;
+    auto& art = UIGraphics::Get();
+    auto& tile = _CompactQueueTile;
+    if (tile.Width != size) tile.Resize(size, size);
+    std::fill(tile.Px.begin(), tile.Px.end(), 0);
+    auto* avatar = dynamic_cast<VMAvatar*>(owner);
+    const Canvas* icon = avatar ? FaceFor(avatar, 0) : IconFor(owner);
+    const auto* plate = art.Image(avatar ? "CPanel/People/PeopleTemplate.bmp" : "CPanel/Catalog/ThumbTemplate.bmp");
+    if (icon && plate && plate->Width >= size && plate->Height == size) {
+        for (int y = 0; y < size; ++y)
+            std::copy_n(plate->Px.data() + y * plate->Width, size, tile.Px.data() + y * size);
+    }
+    if (icon) {
+        const int limit = avatar ? 41 : size;
+        const float scale = std::min({1.f, float(limit)/icon->Width, float(limit)/icon->Height});
+        const int w = std::max(1, int(icon->Width * scale)), h = std::max(1, int(icon->Height * scale));
+        tile.BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect((size-w)/2, (size-h)/2, w, h), true);
+    }
+    const auto* frame = art.Image("CPanel/Buttons/IconFrame.bmp");
+    if (frame && frame->Width == 2*size && frame->Height == size) {
+        const int xOffset = active ? size : 0;
+        for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+            const auto pixel = frame->Px[y * frame->Width + xOffset + x];
+            if ((pixel & 0xffffffu) != (RGBA(0, 0, 255) & 0xffffffu))
+                tile.Px[y*size+x] = pixel;
+        }
+    }
+    if (cancelled)
+        art.DrawImage(tile, "Other/QueueCancel.bmp", Rect(0, 0, size, size));
+    canvas.BlitScaled(tile.Px.data(), size, size, rect, true);
+}
+
 void LotScreen::DrawQueueTop(VMAvatar* sim) {
-    #ifndef __3DS__
-    if(Desktop){OriginalPCUI::Get().DrawQueue(*Top,sim);return;}
-    #endif
-    // TS1: the selected Sim's action queue, icons in a row at the top left, the active one first
-    if (sim == nullptr || sim->Thread == nullptr) return;
-    int x = Desktop ? 8 : 4, shown = 0;bool seenParent=false;
-    for (size_t i = 0; i < sim->Thread->Queue.size() && shown < 8; i++) {
-        auto& a = sim->Thread->Queue[i];
-        if (int(i) < sim->Thread->ActiveQueueBlock || a->HasHiddenIcon()) continue;
-        if(Desktop) {
-            if(a->Mode==Engine::VMQueueMode::Idle || (i && a->Mode==Engine::VMQueueMode::ParentExit))continue;
-            if(a->Mode==Engine::VMQueueMode::ParentIdle) {if(seenParent)continue;seenParent=true;}
-        } else if (a->Mode == Engine::VMQueueMode::ParentExit || a->Mode == Engine::VMQueueMode::Idle) continue;
-        int sz = Desktop ? 45 : (shown == 0 ? 34 : 26);
-        Rect r(x, Desktop ? 8 : 4, sz, sz);
-        if (Desktop) {
-            // Reuse OriginalQueueView: two native 45px frames, first action active.
-            const auto* frame = UIGraphics::Get().Image("CPanel/Buttons/IconFrame.bmp");
-            if (frame && frame->Width == 90 && frame->Height == 45) {
-                int sourceX = i == 0 ? 45 : 0;
-                for (int y=0;y<45;++y) Top->Blit(frame->Px.data()+size_t(y)*90+sourceX,45,1,r.X,r.Y+y,true);
-            }
-        } else {
-        Top->FillRoundRect(r, 4, RGBA(10, 16, 70, 210));
-        Top->StrokeRoundRect(r.X, r.Y, r.W, r.H, 4, shown == 0 ? RGBA(0, 255, 255) : RGBA(110, 120, 200));
-        }
-        auto icon = IconFor(a->IconOwner());
-        if (Desktop && icon && icon->Width > 0 && icon->Height > 0) {
-            float scale = std::min({1.f,37.f/icon->Width,37.f/icon->Height});
-            int w=std::max(1,int(icon->Width*scale)),h=std::max(1,int(icon->Height*scale));
-            Top->BlitScaled(icon->Px.data(),icon->Width,icon->Height,Rect(r.X+(45-w)/2,r.Y+(45-h)/2,w,h),true);
-        }
-        else if (!Desktop && icon) Top->BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect(r.X + 2, r.Y + 2, sz - 4, sz - 4), true);
-        else if (!Desktop) Top->FillCircle(r.X + sz / 2, r.Y + sz / 2, sz / 3, theme::Plumbob);
-        const int priority=int(i)==sim->Thread->ActiveQueueBlock?sim->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::Priority):a->Priority;
-        if (Cancelled.count(a->UID) || (Desktop && a->Cancelled && priority<=0)) UIGraphics::Get().DrawImage(*Top, "Other/QueueCancel.bmp", Desktop ? r : Rect(r.X + 2, r.Y + 2, sz - 4, sz - 4));
-        if (!Desktop && shown == 0) {
-            std::string name = ToLatin1(a->Name);
+#ifndef __3DS__
+    if (Desktop) { OriginalPCUI::Get().DrawQueue(*Top,sim); return; }
+#endif
+    if (!sim || !sim->Thread) return;
+    int x = 4, shown = 0;
+    for (size_t i = 0; i < sim->Thread->Queue.size() && shown < 8; ++i) {
+        auto& action = sim->Thread->Queue[i];
+        if (int(i) < sim->Thread->ActiveQueueBlock || action->HasHiddenIcon() ||
+            action->Mode == Engine::VMQueueMode::ParentExit || action->Mode == Engine::VMQueueMode::Idle) continue;
+        const int size = shown == 0 ? 34 : 26;
+        DrawCompactQueueIcon(*Top, Rect(x, 4, size, size), action->IconOwner(), shown == 0,
+                             Cancelled.count(action->UID) != 0);
+        if (shown == 0) {
+            std::string name = ToLatin1(action->Name);
             DrawTextShadow(*Top, FontId::Bold, 4, 41, Ellipsize(FontId::Bold, name, 190), RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
         }
-        x += Desktop ? 45 : sz + 3;
-        shown++;
+        x += size + 3;
+        ++shown;
     }
 }
 

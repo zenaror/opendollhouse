@@ -171,6 +171,7 @@ public:
 
     // icons (catalog BMP of objects, FreeSims VMGameObject.GetIcon; Sims: the face from their character file)
     const Canvas* IconFor(FSO::SimAntics::VMEntity* e);
+    void DrawCompactQueueIcon(Canvas&, const Rect&, FSO::SimAntics::VMEntity*, bool active, bool cancelled);
     /// TS1(sims): catalogue icon / name of an object by GUID (inventory tokens are not on the lot)
     const Canvas* IconForGUID(uint32_t guid);
     std::string NameForGUID(uint32_t guid);
@@ -239,6 +240,7 @@ private:
     void DrawBottom();
     void DrawGadget(Canvas& c);
     void DrawDialog();
+    Canvas _CompactQueueTile;
     void DrawQueueTop(FSO::SimAntics::VMAvatar* sim);
     void DrawLotScene(Canvas& scene);
     void DrawHeadlines(Canvas& scene);

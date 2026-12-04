@@ -172,28 +172,31 @@ void App::UnloadLot() {
 void App::ApplyPlaySettings() {
     if (!_Session || !_Front) return;
     auto& st = _Front->Settings();
-    // Apply at the existing load/settings-change boundary, including a newly
-    // created World after travel. Portable hosts retain their current defaults.
-    if (_Front->IsDesktop()) if (auto world = _Session->World()) {
-        world->DrawAvatarShadows = st.Shadows;
+    // Apply after opening a lot and whenever the player changes these settings.
+    if (auto world = _Session->World()) {
+        const bool desktop = _Front->IsDesktop();
+        world->DrawAvatarShadows = desktop && st.Shadows;
         world->State.OriginalObjectShadows = st.Shadows;
-        world->State.OriginalSpriteAntialiasing = st.AntiAlias && !st.HandheldGraphics;
-        world->State.OriginalSpriteOpaqueCoverage = !st.AntiAlias && !st.HandheldGraphics;
+        world->State.OriginalSpriteAntialiasing = desktop && st.AntiAlias && !st.HandheldGraphics;
+        world->State.OriginalSpriteOpaqueCoverage = desktop && !st.AntiAlias && !st.HandheldGraphics;
         if (world->State.ObjectLighting != st.Lighting) {
             world->State.ObjectLighting = st.Lighting;
             if(auto blueprint=world->GetBlueprint())blueprint->Damage.push_back(
                 FSO::LotView::Model::BlueprintDamage(FSO::LotView::Model::BlueprintDamageType::LIGHTING_CHANGED));
         }
-        if (world->State.SimpleTerrain != st.HandheldGraphics) {
-            world->State.SimpleTerrain = st.HandheldGraphics;
+        const bool simpleTerrain = st.HandheldGraphics && st.TerrainDetail == 0;
+        if (world->State.SimpleTerrain != simpleTerrain) {
+            world->State.SimpleTerrain = simpleTerrain;
             world->Get2DWorld().Invalidate();
         }
-        const int terrainDetail = st.HandheldGraphics ? 0 : st.TerrainDetail;
-        if (world->State.TerrainDetail != terrainDetail) {
-            world->State.TerrainDetail = terrainDetail;
-        }
+        world->State.TerrainDetail = st.TerrainDetail;
         if (auto blueprint = world->GetBlueprint()) {
-            blueprint->CollectObjectShadows = true;
+            const bool collectShadows = (desktop && !st.HandheldGraphics) || st.Shadows;
+            if (blueprint->CollectObjectShadows != collectShadows) {
+                blueprint->CollectObjectShadows = collectShadows;
+                if (auto* context = _Session->Context(); collectShadows && context)
+                    context->ObjectShadowsDirty = true;
+            }
             auto& state = world->State;
             auto& roof = blueprint->RoofComp;
             const bool firstBind = state.CharacterDetail < 0;
@@ -214,22 +217,24 @@ void App::ApplyPlaySettings() {
             }
             if (firstBind || materialCommand)
                 roof.SetCharacterDetail(st.CharacterDetail, materialCommand);
-            // Ordinary DVD world roof draws retain zero D3D ambient at day,
-            // dusk and night. The roof owns a separate white directional light;
-            // room lighting and the sprite outside palette are not its inputs.
-            roof.SetLightingAmbient({{0,0,0}});
-            if (!state.OriginalAvatarLighting) {
-                state.OriginalAvatarLighting = true;
-                blueprint->AvatarLight.Active = true;
-                if (auto* context = _Session->Context()) context->VisualLightingDirty = true;
-            }
             state.CharacterDetail = st.CharacterDetail;
             state.CharacterDetailRevision = st.CharacterDetailRevision;
-            state.OriginalRoofLighting = roof.GetLighting().Available();
+            if (desktop) {
+                // Ordinary DVD world roof draws retain zero D3D ambient at day,
+                // dusk and night. Roof lighting uses its own directional light.
+                roof.SetLightingAmbient({{0,0,0}});
+                if (!state.OriginalAvatarLighting) {
+                    state.OriginalAvatarLighting = true;
+                    blueprint->AvatarLight.Active = true;
+                    if (auto* context = _Session->Context()) context->VisualLightingDirty = true;
+                }
+                state.OriginalRoofLighting = roof.GetLighting().Available();
+            }
         }
         if (st.HandheldGraphics)
-            std::printf("[portable-graphics] shadows=%d terrain_grain=off slope_shading=off "
-                        "avatar_filter=nearest room_lighting=on\n", int(st.Shadows));
+            std::printf("[portable-graphics] shadows=%d simple_terrain=%d terrain_detail=%d "
+                        "object_lighting=%d character_detail=%d\n", int(st.Shadows),
+                        int(simpleTerrain), st.TerrainDetail, int(st.Lighting), st.CharacterDetail);
     }
     if (auto* context = _Session->Context())
         FSO::SimAntics::Primitives::VMSpecialEffect::SetLivePIPPreference(*context, st.LivePIP);

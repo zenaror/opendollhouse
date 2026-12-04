@@ -56,13 +56,13 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         f = fopen(path.c_str(), "r");
     }
     if (!f) return;
-    bool versionedHandheldGraphics = false;
+    int handheldGraphicsVersion = 0;
     char line[256];
     while (fgets(line, sizeof line, f)) {
         char key[64]; int v;
         if (sscanf(line, "%63[^=]=%d", key, &v) != 2) continue;
         std::string k = key;
-        if (k == "HandheldGraphicsVersion") versionedHandheldGraphics = v >= 1;
+        if (k == "HandheldGraphicsVersion") handheldGraphicsVersion = v;
         else if (k == "AntiAlias") AntiAlias = v != 0;
         else if (k == "Shadows") Shadows = v != 0;
         else if (k == "Lighting") Lighting = v != 0;
@@ -92,11 +92,13 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
     CharacterDetail=std::clamp(CharacterDetail,0,2);
     AutonomyLevel=std::clamp(AutonomyLevel,0,3);
     if (HandheldGraphics) {
-        // An old options file serialized PC quality values even for controls
-        // this host never exposed. Start those profiles with the low preset.
-        if (!versionedHandheldGraphics) Shadows = false;
-        AntiAlias = Lighting = InterfaceEffects = false;
-        TerrainDetail = CharacterDetail = 0;
+        // Old profiles recorded PC values before handhelds exposed those controls.
+        if (handheldGraphicsVersion < 1) Shadows = false;
+        if (handheldGraphicsVersion < 2) {
+            Lighting = InterfaceEffects = false;
+            TerrainDetail = CharacterDetail = 0;
+        }
+        AntiAlias = false;
     }
 }
 
@@ -104,7 +106,7 @@ void FrontSettings::Save(const std::string& path) const {
     FILE* f = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: the crash-safe writer
     if (!f) return;
     fputs(OptionsHeader, f);
-    if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=1\n");
+    if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=2\n");
     else fprintf(f, "AntiAlias=%d\n", AntiAlias);
     fprintf(f, "Shadows=%d\nLighting=%d\nInterfaceEffects=%d\nTerrainDetail=%d\nCharacterDetail=%d\n", Shadows, Lighting, InterfaceEffects, TerrainDetail, CharacterDetail);
     fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);

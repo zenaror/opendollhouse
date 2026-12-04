@@ -31,7 +31,6 @@ public:
     void Close();
     bool IsOpen = false;
     bool Desktop = false;
-    void SetHead(const cas::CASSimDesc& sim);
     void SetHead(FSO::SimAntics::VMAvatar* sim);
     Result Pointer(const AppInput& input, PieChoice& out, double dtMs = 1000. / 60.);
 
@@ -68,18 +67,18 @@ private:
     Rect PressedRect, BackRect, PreviousRect, NextRect;
     size_t PageFirst=0,PageSize=0,PageSelection=0;
     std::unique_ptr<cas::CASSimPreview> Head;
+    Canvas HeadFrame;
+    std::array<int,2> LastHeadOffset{};
+    std::array<int,2> CompactHeadOffset{};
+    bool HeadFrameCurrent = false;
+    bool HeadFrameVisible = false;
+    bool DrawResidentHead(Canvas&, int x, int y, std::array<int,2> offset, bool compact);
+    void AimCompactHead(const Rect& choice);
 #ifndef __3DS__
     odh::BitmapImage PieArt;
     FSO::SimAntics::VMAvatar* OriginalHead=nullptr;
     original::DesktopPieHeadMotion HeadMotion;
     std::array<int,2> HeadRenderTarget{};
-#ifdef __vita__
-    Canvas HeadFrame;
-    std::array<int,2> LastHeadOffset{};
-    bool HeadFrameCurrent = false;
-    bool HeadFrameVisible = false;
-    bool DrawResidentHead(Canvas& canvas);
-#endif
     odh::PieMenuLayout OriginalLayout{};
     odh::RasterFrame OriginalFrame{};
     odh_host::PieMenuPointer OriginalPointer;

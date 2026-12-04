@@ -13,6 +13,13 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- The F1 portraits and queued Sim and pet actions reuse the same faces.
+  Vita, Switch, New 3DS and Android can show a turning 3D head in the action
+  menu using the Sim already loaded on the lot.
+- Vita and Switch remember explicit graphics choices. New 3DS graphics
+  controls now apply shadows, lighting, terrain detail and character detail
+  to the active lot.
+
 - Resource loading reuses bytes already read from the same IFF file. The
   neighborhood map also skips an extra pixel copy while house roofs animate.
 

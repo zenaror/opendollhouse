@@ -25,7 +25,7 @@ public:
     // Queue identities and layout need no decoded UI artwork.
     static std::vector<odh_host::QueueTile> QueueTiles(FSO::SimAntics::VMAvatar*,int width,int height);
     void DrawQueue(Canvas&,FSO::SimAntics::VMAvatar*);
-    void DrawPieHead(Canvas&,FSO::SimAntics::VMAvatar*,
+    bool DrawPieHead(Canvas&,FSO::SimAntics::VMAvatar*,
         std::array<std::int32_t,2> center,std::array<std::int32_t,2> target);
     // Same portrait provider and complete-cell composition as the HUD.
     // Callers retain authored faces; generated fallbacks live only in memory.

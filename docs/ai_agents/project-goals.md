@@ -59,9 +59,9 @@ On PC, keep the single-screen interface and classic controls. Check that
 panels, hover and selection states, and interaction flows work as expected.
 Adapt the presentation to supported resolutions and everyday usability.
 On handhelds, choose rendering detail, internal resolution, input and frame
-scheduling to suit the device. For example, a touch menu can show the resident's
-portrait while the PC menu turns the resident's head toward the pointer.
-The 3DS can use both screens.
+scheduling to suit the device. Reuse the PC art and behavior where possible.
+The action menu can turn the resident's 3D head toward the selected option with
+touch or directional controls. The New 3DS can use both screens.
 
 Across the interface, reuse artwork and composed controls while their appearance
 stays the same. Redraw the affected area when a value, selection, hover state,

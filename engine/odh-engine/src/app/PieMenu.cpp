@@ -8,9 +8,7 @@
 #include "app/Theme.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/TS1Font.h"
-#ifdef __vita__
 #include "simantics/entities/VMAvatar.h"
-#endif
 #ifndef __3DS__
 #include "linux_pie_menu.hpp"
 #include "app/ui/OriginalPresentation.h"
@@ -30,9 +28,10 @@ void PieMenu::Close() {
     IsOpen = false;
     Root.reset();
     Current = nullptr;
-#ifdef __vita__
     Head.reset();
     HeadFrameCurrent = false;
+#ifndef __3DS__
+    OriginalHead = nullptr;
 #endif
 }
 
@@ -79,6 +78,7 @@ void PieMenu::Open(const std::vector<PieChoice>& pie, const std::string& title, 
     Area = area;
     IsOpen = true;
     Highlight = -1;
+    CompactHeadOffset = {};
     PageSelection=0; Pressed=-1; PointerCaptured=false;
 #ifndef __3DS__
     OriginalPointer.reset();OriginalCaptions.clear();
@@ -180,7 +180,10 @@ PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
     for (size_t i = 0; i < ItemRects.size(); i++) {
         Rect r = ItemRects[i];
         r.X -= 2; r.Y -= 2; r.W += 4; r.H += 4;
-        if (r.Contains(x, y)) return Activate((int)i, out);
+        if (r.Contains(x, y)) {
+            if (Current == Root.get()) AimCompactHead(ItemRects[i]);
+            return Activate((int)i, out);
+        }
     }
     int dx = x - CX, dy = y - CY;
     if (dx * dx + dy * dy <= (CENTER_R + 4) * (CENTER_R + 4)) return Back();
@@ -202,6 +205,8 @@ PieMenu::Result PieMenu::Button(int dx, int dy, bool a, bool b, PieChoice& out) 
             if(Current==Root.get() && Highlight<int(ItemRects.size())) {
                 auto r=ItemRects[Highlight]; HeadTargetX=r.X+r.W/2; HeadTargetY=r.Y+r.H/2;
             }
+        } else if (Current == Root.get()) {
+            AimCompactHead(ItemRects[Highlight]);
         }
     }
     return Result::None;
@@ -223,14 +228,16 @@ void PieMenu::Draw(Canvas& c, const Canvas* icon) {
         for (auto& r : ItemRects) c.Line(CX, CY, r.X + r.W / 2, r.Y + r.H / 2, RGBA(150, 190, 220, 110));
         c.FillCircle(CX, CY, CENTER_R, theme::PieCentre);
         c.StrokeCircle(CX, CY, CENTER_R, theme::PieEdge);
-        if (icon != nullptr && icon->Width > 0) {
-            Rect ir(CX - 13, CY - 13, 26, 26);
-            c.BlitScaled(icon->Px.data(), icon->Width, icon->Height, ir, true);
-        } else if (Current != nullptr && Current->Parent != nullptr) {
-            DrawTextCentered(c, FontId::Bold, Rect(CX - CENTER_R, CY - CENTER_R, CENTER_R * 2, CENTER_R * 2), "<", theme::TextBright);
-        } else { // a Sim or the floor: the plumbob
-            c.FillTriangle(CX - 6, CY, CX + 6, CY, CX, CY - 11, theme::Plumbob);
-            c.FillTriangle(CX - 6, CY, CX + 6, CY, CX, CY + 11, theme::PlumbobDark);
+        if (!DrawResidentHead(c, CX, CY, CompactHeadOffset, true)) {
+            if (icon != nullptr && icon->Width > 0) {
+                Rect ir(CX - 13, CY - 13, 26, 26);
+                c.BlitScaled(icon->Px.data(), icon->Width, icon->Height, ir, true);
+            } else if (Current != nullptr && Current->Parent != nullptr) {
+                DrawTextCentered(c, FontId::Bold, Rect(CX - CENTER_R, CY - CENTER_R, CENTER_R * 2, CENTER_R * 2), "<", theme::TextBright);
+            } else {
+                c.FillTriangle(CX - 6, CY, CX + 6, CY, CX, CY - 11, theme::Plumbob);
+                c.FillTriangle(CX - 6, CY, CX + 6, CY, CX, CY + 11, theme::PlumbobDark);
+            }
         }
     }
     for (size_t i = 0; i < ItemRects.size(); i++) {
@@ -272,23 +279,35 @@ std::vector<std::string> PieMenu::VisibleLabels() const {
 
 
 void PieMenu::SetHead(FSO::SimAntics::VMAvatar* sim) {
-#ifdef __vita__
     Head.reset();
     HeadFrameCurrent = false;
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+    OriginalHead = sim;
+    if (Desktop) return;
+#endif
     if (!sim || !sim->Avatar) return;
     Head = std::make_unique<cas::CASSimPreview>();
     Head->SetResidentHead(*sim->Avatar);
-#elif !defined(__3DS__)
-    OriginalHead=sim;
-#else
-    (void)sim;
-#endif
 }
-void PieMenu::SetHead(const cas::CASSimDesc& sim) {
-    Head.reset();
-    if(sim.Head.Empty() || sim.Body.Empty()) return;
-    Head.reset(new cas::CASSimPreview());
-    Head->Set(sim); Head->KeepHeadOnly();
+
+void PieMenu::AimCompactHead(const Rect& choice) {
+    CompactHeadOffset = {2 * (CX - choice.X - choice.W/2), 2 * (CY - choice.Y - choice.H/2)};
+}
+
+bool PieMenu::DrawResidentHead(Canvas& target, int x, int y, std::array<int,2> offset, bool compact) {
+    if (!Head || !Head->Valid()) return false;
+    const int size = compact ? 44 : 200;
+    if (!HeadFrameCurrent || LastHeadOffset != offset || HeadFrame.Width != size) {
+        if (HeadFrame.Width != size) HeadFrame.Resize(size, size);
+        std::fill(HeadFrame.Px.begin(), HeadFrame.Px.end(), 0);
+        HeadFrameVisible = Head->DrawPieHead(HeadFrame, size/2, size/2,
+            std::atan(offset[0] / 100.f), std::atan(offset[1] / 100.f), compact ? 0.62f : 1.f);
+        LastHeadOffset = offset;
+        HeadFrameCurrent = true;
+    }
+    if (HeadFrameVisible)
+        target.Blit(HeadFrame.Px.data(), size, size, x - size/2, y - size/2, true);
+    return HeadFrameVisible;
 }
 
 #ifdef __3DS__
@@ -360,37 +379,15 @@ PieMenu::Result PieMenu::Pointer(const AppInput& input,PieChoice& out,double dtM
     auto result=OriginalPointer.process(OriginalLayout,events,input.PointerCancelled,selected);
     Highlight=OriginalPointer.hover_target()?int(selected):-1;
     if(input.PointerCancelled){PointerCaptured=false;return Result::None;}
-#ifndef __SWITCH__
     if(Current==Root.get()) {
         auto target=OriginalPointer.hover_target();
         HeadTargetX=target?(*target)[0]:HeadX;HeadTargetY=target?(*target)[1]:HeadY;
     }
     HeadRenderTarget=HeadMotion.Update({HeadX,HeadY},{HeadTargetX,HeadTargetY},dtMs);
-#endif
     if(result.activated)return Tap((*result.activated)[0],(*result.activated)[1],out);
     if(releasedCapture && !result.consumed && HitDesktop(input.TouchX,input.TouchY)==-1){Close();return Result::Closed;}
     return Result::None;
 }
-
-#ifdef __vita__
-bool PieMenu::DrawResidentHead(Canvas& target) {
-    if (!Head || !Head->Valid()) return false;
-    const std::array<int,2> offset{HeadX - HeadRenderTarget[0], HeadY - HeadRenderTarget[1]};
-    if (!HeadFrameCurrent || LastHeadOffset != offset) {
-        constexpr int size = 200;
-        if (HeadFrame.Width != size) HeadFrame.Resize(size, size);
-        std::fill(HeadFrame.Px.begin(), HeadFrame.Px.end(), 0);
-        HeadFrameVisible = Head->DrawPieHead(HeadFrame, size/2, size/2,
-            std::atan(offset[0] / 100.f), std::atan(offset[1] / 100.f));
-        LastHeadOffset = offset;
-        HeadFrameCurrent = true;
-    }
-    if (HeadFrameVisible)
-        target.Blit(HeadFrame.Px.data(), HeadFrame.Width, HeadFrame.Height,
-                    HeadX - HeadFrame.Width/2, HeadY - HeadFrame.Height/2, true);
-    return HeadFrameVisible;
-}
-#endif
 
 void PieMenu::DrawDesktop(Canvas& c,[[maybe_unused]] const Canvas* residentIcon) {
     if(OriginalCaptions.empty())return;
@@ -400,23 +397,15 @@ void PieMenu::DrawDesktop(Canvas& c,[[maybe_unused]] const Canvas* residentIcon)
     original::DrawDesktopPie(c,OriginalFrame,OriginalLayout,{HeadX,HeadY},OriginalCaptions,selected,parent,
         PieArt.width==201 && PieArt.height==201?&PieArt:nullptr,OriginalPointer.pressed(),Highlight>=0,
         [&](Canvas& target){
-#if defined(__vita__) || defined(__SWITCH__)
-#ifdef __vita__
-            if (DrawResidentHead(target)) return;
+#if !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+            if(OriginalHead && OriginalPCUI::Get().DrawPieHead(target,OriginalHead,{HeadX,HeadY},HeadRenderTarget))
+                return;
 #endif
-            // Reuse the HUD portrait when a resident head is unavailable.
-            if(residentIcon && residentIcon->Width>0 && residentIcon->Height>0){
+            if (DrawResidentHead(target, HeadX, HeadY, {HeadX-HeadRenderTarget[0], HeadY-HeadRenderTarget[1]}, false))
+                return;
+            if(residentIcon && residentIcon->Width>0 && residentIcon->Height>0)
                 target.Blit(residentIcon->Px.data(),residentIcon->Width,residentIcon->Height,
                             HeadX-residentIcon->Width/2,HeadY-residentIcon->Height/2,true);
-            }
-#else
-            if(OriginalHead) {
-                OriginalPCUI::Get().DrawPieHead(target,OriginalHead,{HeadX,HeadY},HeadRenderTarget);
-            } else if(Head && Head->Valid()) {
-                float yaw=std::atan(float(HeadX-HeadRenderTarget[0])/100.f),pitch=std::atan(float(HeadY-HeadRenderTarget[1])/100.f);
-                Head->DrawPieHead(target,HeadX,HeadY,yaw,pitch);
-            }
-#endif
     });
 }
 

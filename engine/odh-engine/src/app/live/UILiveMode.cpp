@@ -274,15 +274,20 @@ void UILiveMode::DrawPortraits(Canvas& c, const Rect& r) {
         auto sim = s.Family[(size_t)i];
         Rect pr(r.X + i * w, r.Y, w - 2, r.H);
         bool sel = i == s.Selected;
-        auto face = L->FaceFor(sim, sel ? 2 : 0);
-        c.FillRect(pr, RGBA(0, 0, 40));
-        if (face) c.BlitScaled(face->Px.data(), face->Width, face->Height, Rect(pr.X + 1, pr.Y + 1, pr.W - 2, pr.H - 2), false);
-        else DrawTextCentered(c, FontId::Small, pr, ToLatin1(sim->ToString()).substr(0, 2), theme::TextBright);
-        c.StrokeRect(pr.X, pr.Y, pr.W, pr.H, sel ? RGBA(0, 255, 255) : RGBA(70, 80, 160));
-        if (sel) { // the plumbob over the selected portrait
-            int px = pr.X + pr.W - 5, py = pr.Y + 5;
-            c.FillTriangle(px - 3, py, px + 3, py, px, py - 5, theme::Plumbob);
-            c.FillTriangle(px - 3, py, px + 3, py, px, py + 5, theme::PlumbobDark);
+        const auto* face = L->FaceFor(sim, 0);
+        const bool frame = UIGraphics::Get().DrawButton(c, "CPanel/People/PeopleTemplate.bmp",
+            sel ? ButtonState::Highlight : ButtonState::Normal, pr);
+        if (!frame) {
+            c.FillRect(pr, RGBA(0, 0, 40));
+            c.StrokeRect(pr.X, pr.Y, pr.W, pr.H, sel ? RGBA(0, 255, 255) : RGBA(70, 80, 160));
+        }
+        if (face) {
+            const float scale = std::min(float(pr.W) / face->Width, float(pr.H) / face->Height) * 41.f/45.f;
+            const int fw = std::max(1, int(face->Width * scale)), fh = std::max(1, int(face->Height * scale));
+            c.BlitScaled(face->Px.data(), face->Width, face->Height,
+                Rect(pr.X + (pr.W-fw)/2, pr.Y + (pr.H-fh)/2, fw, fh), true);
+        } else {
+            DrawTextCentered(c, FontId::Small, pr, ToLatin1(sim->ToString()).substr(0, 2), theme::TextBright);
         }
         char id[16]; snprintf(id, sizeof id, "sim%d", i);
         L->Hit(pr, id);
@@ -330,16 +335,7 @@ void UILiveMode::DrawQueue(Canvas& c, const Rect& r, VMAvatar* sim) {
         if (int(i) < sim->Thread->ActiveQueueBlock || a->HasHiddenIcon()) continue;
         if (a->Mode == Engine::VMQueueMode::ParentExit || a->Mode == Engine::VMQueueMode::Idle) continue;
         Rect qr(r.X + (r.W - slot) / 2, y, slot, slot);
-        bool active = _QueueUIDs.empty();
-        c.FillRoundRect(qr, 4, active ? RGBA(30, 50, 140) : RGBA(16, 26, 90));
-        c.StrokeRoundRect(qr.X, qr.Y, qr.W, qr.H, 4, active ? RGBA(0, 255, 255) : RGBA(90, 100, 190));
-        auto icon = L->IconFor(a->IconOwner());
-        if (icon) c.BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect(qr.X + 3, qr.Y + 3, qr.W - 6, qr.H - 6), true);
-        else c.FillCircle(qr.X + qr.W / 2, qr.Y + qr.H / 2, qr.W / 3, theme::Plumbob);
-        if (L->Cancelled.count(a->UID) && !UIGraphics::Get().DrawImage(c, "Other/QueueCancel.bmp", Rect(qr.X + 3, qr.Y + 3, qr.W - 6, qr.H - 6))) {
-            c.Line(qr.X + 4, qr.Y + 4, qr.Right() - 5, qr.Bottom() - 5, RGBA(230, 60, 50));
-            c.Line(qr.Right() - 5, qr.Y + 4, qr.X + 4, qr.Bottom() - 5, RGBA(230, 60, 50));
-        }
+        L->DrawCompactQueueIcon(c, qr, a->IconOwner(), _QueueUIDs.empty(), L->Cancelled.count(a->UID) != 0);
         char id[16]; snprintf(id, sizeof id, "queue%d", (int)_QueueUIDs.size());
         L->Hit(qr, id);
         _QueueUIDs.push_back(a->UID);

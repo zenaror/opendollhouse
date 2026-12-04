@@ -55,10 +55,16 @@ int main(){try{
     need(handheld.HandheldGraphics&&!handheld.AntiAlias&&!handheld.Shadows&&!handheld.Lighting&&!handheld.InterfaceEffects&&
          handheld.TerrainDetail==0&&handheld.CharacterDetail==0&&handheld.MusicVolume==27,"old handheld graphics migrate independently of other options");
     handheld.Shadows=true;
+    handheld.Lighting=true;
+    handheld.InterfaceEffects=true;
+    handheld.TerrainDetail=2;
+    handheld.CharacterDetail=1;
     handheld.Save(legacyPortable.string());
     front::FrontSettings reopenedHandheld;
     reopenedHandheld.Load(legacyPortable.string(),true);
-    need(reopenedHandheld.Shadows&&reopenedHandheld.TerrainDetail==0,"handheld player's new shadow choice survives restart");
+    need(reopenedHandheld.Shadows&&reopenedHandheld.Lighting&&reopenedHandheld.InterfaceEffects&&
+         reopenedHandheld.TerrainDetail==2&&reopenedHandheld.CharacterDetail==1,
+         "handheld graphics choices survive restart");
     front::FrontSettings freshHandheld;
     freshHandheld.Load((dir/"nonexistent").string(),true);
     need(!freshHandheld.AntiAlias&&!freshHandheld.Shadows&&!freshHandheld.Lighting&&!freshHandheld.InterfaceEffects&&
@@ -280,7 +286,8 @@ int main(){try{
     need(!CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::terrain_detail)],"missing authored source falsely offered detail");
     terrain.SetOriginalSource(sourceHeights,sourceGrass,32);
     graphics.HandheldGraphics=true;
-    need(!CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::terrain_detail)],"portable low preset exposed desktop quality editing");
+    need(CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::terrain_detail)],
+         "handhelds can select the authored terrain quality levels");
     graphics.HandheldGraphics=false;
     terrainOptions=CaptureDesktopOptions(graphics,false,{},&world);
     const auto storedTerrainDetail=graphics.TerrainDetail;
