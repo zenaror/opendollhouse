@@ -14,6 +14,8 @@
 #include "simantics/utils/VMLotDemolitionScope.h"
 #include "simantics/primitives/VMTS1Budget.h"
 #include "simantics/primitives/VMAnimateSim.h"
+#include "simantics/primitives/VMCreateObjectInstance.h"
+#include "simantics/primitives/VMExpression.h"
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/IffFile.h"
@@ -42,6 +44,7 @@
 #include "simantics/primitives/VMRunTreeByName.h"
 #include "simantics/engine/VMDialogHandler.h"
 #include <string_view>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -444,6 +447,109 @@ bool IsClassicContainedTerminalPose(const OBJMPerson& person, const VMThread& th
 bool IsFrozenTerminalPose(const VMAnimationState& clip) {
     return clip.EndReached && !clip.Loop && clip.Weight > 0 && clip.Speed == 0 &&
         (clip.TS1Phase == 0 || clip.TS1Phase == 1);
+}
+
+int CountAnimationCue(const VMAnimationState* clip, int32_t cue, bool elapsedOnly = false) {
+    if (!clip || !clip->Anim) return 0;
+    const auto elapsed = elapsedOnly ? clip->TS1EventTime() : 0;
+    if (elapsed < 0) return 0;
+    int matches = 0;
+    for (const auto& motion : clip->Anim->Motions)
+        for (const auto& group : motion.TimeProperties)
+            for (const auto& item : group.Items) {
+                if (elapsedOnly && item.ID > uint32_t(elapsed)) continue;
+                for (const auto& list : item.Properties.Items)
+                    for (const auto& [key, value] : list.KeyPairs) {
+                        if (key != "xevt") continue;
+                        int32_t number = 0;
+                        const auto* end = value.data() + value.size();
+                        const auto parsed = std::from_chars(value.data(), end, number);
+                        // An encoding we cannot identify is ambiguous during migration.
+                        if (parsed.ec != std::errc{} || parsed.ptr != end) return 2;
+                        if (number == cue && ++matches == 2) return 2;
+                    }
+            }
+    return matches;
+}
+
+const Primitives::VMExpressionOperand* SavedAnimationExpression(
+        const VMInstruction* instruction, Primitives::VMExpressionOperator op) {
+    if (!instruction || instruction->Opcode != 2) return nullptr;
+    const auto* expression = static_cast<const Primitives::VMExpressionOperand*>(instruction->Operand.get());
+    return expression && expression->Operator == op ? expression : nullptr;
+}
+
+void RecoverRepeatedHeldObjectCue(VMAvatar& avatar) {
+    using namespace Primitives;
+    using Scopes::VMVariableScope;
+    auto& controller = avatar.TS1AnimationController;
+    auto& events = controller.Events;
+    const auto* held = avatar.GetSlot(0);
+    if (events.empty() || !held || held->Dead || held->ObjectID <= 0 ||
+        held->Container != &avatar || held->ContainerSlot != 0 ||
+        !held->Object || !held->Object->OBJ || !avatar.Thread || avatar.Thread->Stack.empty() ||
+        avatar.Animations.size() != 1) return;
+    const auto* clip = avatar.Animations.front().get();
+    const auto* frame = avatar.Thread->Stack.back().get();
+    if (!frame || frame->Caller != &avatar || !frame->ActionTree || !frame->Routine || !clip ||
+        !clip->TS1Clock || !clip->TS1ScriptAnimation || clip->Loop || clip->PlayingBackwards || clip->EndReached) return;
+
+    const auto& instructions = frame->Routine->Instructions;
+    const auto at = [&](size_t index) -> const VMInstruction* {
+        return index < instructions.size() ? &instructions[index] : nullptr;
+    };
+    const auto* wait = at(frame->InstructionPointer);
+    if (!wait || wait->Opcode != 44) return;
+    const auto* animate = static_cast<const VMAnimateSimOperand*>(wait->Operand.get());
+    if (!animate || animate->Mode() != 0 || !animate->StoreFrameInLocal() ||
+        animate->LocalEventNumber >= frame->Locals.size()) return;
+    const auto cue = frame->Locals[animate->LocalEventNumber];
+    if (cue < 100 || events.back() != cue || std::count(events.begin(), events.end(), cue) != 1) return;
+
+    // This handler returns to the same wait after recording the instance it
+    // created. Recover only when that instance and the caller's stack target
+    // were both preserved, and only when the cue has one possible binding.
+    const auto* dispatch = at(wait->FalsePointer);
+    const auto* comparison = SavedAnimationExpression(dispatch, VMExpressionOperator::Equals);
+    if (!comparison || comparison->LhsOwner != VMVariableScope::Local ||
+        comparison->LhsData != animate->LocalEventNumber || comparison->RhsOwner != VMVariableScope::Literal ||
+        comparison->RhsData != cue || dispatch->FalsePointer != frame->InstructionPointer) return;
+    const auto* branch = at(dispatch->TruePointer);
+    const auto creation = [](const VMInstruction* ins) -> const VMCreateObjectInstanceOperand* {
+        if (!ins || ins->Opcode != 42) return nullptr;
+        const auto* op = static_cast<const VMCreateObjectInstanceOperand*>(ins->Operand.get());
+        return op && op->Position == VMCreateObjectPosition::InMyHand && op->Flags == 0 ? op : nullptr;
+    };
+    const auto* create = creation(branch);
+    if (!create) {
+        if (!SavedAnimationExpression(branch, VMExpressionOperator::Equals)) return;
+        const auto* first = at(branch->TruePointer);
+        const auto* second = at(branch->FalsePointer);
+        const auto* alternative = creation(second);
+        create = creation(first);
+        if (!create || !alternative || first->TruePointer != second->TruePointer) return;
+        if (alternative->GUID == held->Object->OBJ->GUID) create = alternative;
+        branch = first;
+    }
+    if (create->GUID != held->Object->OBJ->GUID) return;
+    const auto* record = at(branch->TruePointer);
+    const auto* result = SavedAnimationExpression(record, VMExpressionOperator::Assign);
+    if (!result || result->LhsOwner != VMVariableScope::Local || result->LhsData < 0 ||
+        result->LhsData == animate->LocalEventNumber || size_t(result->LhsData) >= frame->Locals.size() ||
+        result->RhsOwner != VMVariableScope::StackObjectID || frame->Locals[result->LhsData] != held->ObjectID) return;
+    const auto* restore = at(record->TruePointer);
+    const auto* target = SavedAnimationExpression(restore, VMExpressionOperator::Assign);
+    if (!target || restore->TruePointer != frame->InstructionPointer ||
+        target->LhsOwner != VMVariableScope::StackObjectID || target->RhsOwner != VMVariableScope::Local ||
+        target->RhsData < 0 || target->RhsData == result->LhsData || target->RhsData == animate->LocalEventNumber ||
+        size_t(target->RhsData) >= frame->Locals.size() || !frame->StackObject || frame->StackObject == held ||
+        frame->Locals[target->RhsData] != frame->StackObjectID()) return;
+    if (CountAnimationCue(clip, cue) != 1 || CountAnimationCue(clip, cue, true) != 1 ||
+        CountAnimationCue(avatar.TS1BackgroundAnimationState.get(), cue) ||
+        CountAnimationCue(avatar.CarryAnimationState.get(), cue)) return;
+
+    events.pop_back();
+    if (events.empty()) controller.ClassicPoseEventsPending = false;
 }
 
 void RestoreResidentialPoseEvents(VMAvatar& avatar, const OBJMPerson& person) {
@@ -1057,8 +1163,10 @@ public:
                 // Recreate the paused model's callback FIFO for an Animate
                 // continuation, without executing a script at load time.
                 if (frame.Routine && frame.InstructionPointer < frame.Routine->Instructions.size() &&
-                    frame.Routine->Instructions[frame.InstructionPointer].Opcode == 44)
+                    frame.Routine->Instructions[frame.InstructionPointer].Opcode == 44) {
                     candidate.avatar->QueueClassicTS1PoseEvents();
+                    RecoverRepeatedHeldObjectCue(*candidate.avatar);
+                }
             }
             if (!candidate.reset && !candidate.unavailableUse && candidate.avatar && thread.ActiveQueueBlock == 0 &&
                 thread.Queue.size() > 1 && thread.TS1ShouldNotifyIdle())
@@ -2930,6 +3038,7 @@ public:
                 if (residentialTypes) {
                     const auto& classic = objm.ObjectData.at(entry.first);
                     if (classic.Instance) RestoreResidentialPoseEvents(*live, classic.Instance->PersonData);
+                    RecoverRepeatedHeldObjectCue(*live);
                 }
             }
             r.entity->TS1NumericFootprintKnown=r.numericFootprintKnown;

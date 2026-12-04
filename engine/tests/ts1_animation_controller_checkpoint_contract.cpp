@@ -83,6 +83,110 @@ void ResidentialForwardPhase() {
           clip.TS1EventCursor == 3 && clip.TS1Timestamp == 12345,
           "restoring progress changed event cursors or restarted the clock");
 }
+void RecordedHeldObjectCue() {
+    using namespace Primitives;
+    using Scopes::VMVariableScope;
+
+    Fixture f;
+    auto& actor = *f.Actor;
+    VMGameObject created(&f.Object, nullptr), target(&f.Object, nullptr);
+    created.ObjectID = 21;
+    target.ObjectID = 22;
+    created.Container = &actor;
+    created.ContainerSlot = 0;
+    std::vector<VMEntity*> slots(actor.TotalSlots());
+    slots.at(0) = &created;
+    actor.PublishTS1PhysicalSlots(slots);
+
+    constexpr int cue = 702;
+    FSO::Vitaboy::Animation animation;
+    animation.Duration = 1000.f;
+    animation.Motions.resize(1);
+    auto& group = animation.Motions.front().TimeProperties.emplace_back();
+    auto& event = group.Items.emplace_back();
+    event.ID = 500;
+    event.Properties.Items.emplace_back().KeyPairs.emplace_back("xevt", "702");
+    auto clip = std::make_shared<VMAnimationState>(&animation, false);
+    clip->StartTS1Clock(1000, 1.f);
+    clip->TS1ScriptAnimation = true;
+    clip->TS1Phase = .75f;
+    actor.Animations.push_back(clip);
+
+    VMRoutine routine;
+    auto& code = routine.Instructions;
+    code.resize(6);
+    auto wait = std::make_unique<VMAnimateSimOperand>();
+    wait->StoreFrameInLocal(true);
+    code[0].Opcode = 44;
+    code[0].TruePointer = 5;
+    code[0].FalsePointer = 1;
+    code[0].Operand = std::move(wait);
+    const auto expression = [&](size_t pc, VMExpressionOperator op,
+                                VMVariableScope lhs, int16_t left, VMVariableScope rhs, int16_t right) {
+        auto operand = std::make_unique<VMExpressionOperand>();
+        operand->Operator = op;
+        operand->LhsOwner = lhs;
+        operand->LhsData = left;
+        operand->RhsOwner = rhs;
+        operand->RhsData = right;
+        code[pc].Opcode = 2;
+        code[pc].Operand = std::move(operand);
+    };
+    expression(1, VMExpressionOperator::Equals, VMVariableScope::Local, 0, VMVariableScope::Literal, cue);
+    code[1].TruePointer = 2;
+    auto create = std::make_unique<VMCreateObjectInstanceOperand>();
+    create->GUID = f.Definition.GUID;
+    create->Position = VMCreateObjectPosition::InMyHand;
+    auto* createOperand = create.get();
+    code[2].Opcode = 42;
+    code[2].TruePointer = 3;
+    code[2].Operand = std::move(create);
+    expression(3, VMExpressionOperator::Assign, VMVariableScope::Local, 1, VMVariableScope::StackObjectID, 0);
+    code[3].TruePointer = 4;
+    expression(4, VMExpressionOperator::Assign, VMVariableScope::StackObjectID, 0, VMVariableScope::Local, 2);
+
+    actor.Thread = std::make_unique<VMThread>(&f.Context, &actor, 4096);
+    auto frame = std::make_unique<VMStackFrame>();
+    frame->Caller = &actor;
+    frame->Routine = &routine;
+    frame->ActionTree = true;
+    frame->StackObject = &target;
+    frame->Locals = {cue, created.ObjectID, target.ObjectID};
+    auto& saved = *frame;
+    actor.Thread->Stack.push_back(std::move(frame));
+    auto& controller = actor.TS1AnimationController;
+    controller.Events = {701, cue};
+    RecoverRepeatedHeldObjectCue(actor);
+    Check(controller.Events == std::vector<int32_t>{701}, "recovery changed more than the recorded creation cue");
+
+    controller.Events = {cue};
+    controller.ClassicPoseEventsPending = true;
+    saved.Locals[1] = 0;
+    RecoverRepeatedHeldObjectCue(actor);
+    Check(controller.ClassicPoseEventsPending && controller.Events == std::vector<int32_t>{cue},
+          "a creation without a recorded result was skipped");
+    saved.Locals[1] = created.ObjectID;
+    createOperand->GUID++;
+    RecoverRepeatedHeldObjectCue(actor);
+    Check(controller.Events == std::vector<int32_t>{cue}, "an unrelated held item matched the creation cue");
+    createOperand->GUID--;
+
+    auto repeatedBinding = animation.Motions.front();
+    animation.Motions.push_back(std::move(repeatedBinding));
+    RecoverRepeatedHeldObjectCue(actor);
+    Check(controller.Events == std::vector<int32_t>{cue}, "equal numeric cues from two bindings were combined");
+    animation.Motions.pop_back();
+    clip->TS1Phase = .25f;
+    RecoverRepeatedHeldObjectCue(actor);
+    Check(controller.Events == std::vector<int32_t>{cue}, "a future cue was treated as a replay");
+
+    clip->TS1Phase = .75f;
+    RecoverRepeatedHeldObjectCue(actor);
+    Check(!controller.ClassicPoseEventsPending && controller.Events.empty(),
+          "classic pending state did not clear with its last recorded cue");
+    slots[0] = nullptr;
+    actor.PublishTS1PhysicalSlots(slots);
+}
 void RootCompositionPersistence() {
     Fixture f;
     FSO::Vitaboy::Animation animation;
@@ -342,4 +446,4 @@ void Compatibility(){
 
 }
 }
-int main(){try{VM::UseWorld(false);Persistence();ResidentialForwardPhase();RootCompositionPersistence();ClassicPoseEventPersistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+int main(){try{VM::UseWorld(false);Persistence();ResidentialForwardPhase();RecordedHeldObjectCue();RootCompositionPersistence();ClassicPoseEventPersistence();LocomotionPersistence();AnalyticMotionPersistence();Compatibility();CoupledOwnership();ResourceBinding();std::cout<<"PASS TS1 animation controller checkpoint: "<<checks<<" checks\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

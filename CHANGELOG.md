@@ -210,6 +210,8 @@ Notable changes for players and contributors, following
   trophies, using the original surface scores and distance rules.
 - Reopening a native home save with an object in a Sim's hand preserves the
   current animation's progress without repeating callbacks already completed.
+- Classic and older native home saves can finish an interrupted object
+  transfer when the saved action records the object already in the Sim's hand.
 
 - The desktop Fame panel shows activity previews for the selected rank.
 
