@@ -202,7 +202,7 @@ static void ReportPerformance(const App& app, const char* reason, bool force=fal
     const double now=NowMs();
     auto& p=g_performance;
     const auto& w=p.Window;
-    if (!g_logReady || (!force && !w.Due(now))) return;
+    if (!force && !w.Due(now)) return;
     const double frames=w.Frames ? double(w.Frames) : 1.0;
     const double presents=w.Presents ? double(w.Presents) : 1.0;
     const auto io=FSO::Files::FilePool::Stats;
