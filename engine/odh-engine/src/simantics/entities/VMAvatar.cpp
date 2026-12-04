@@ -1462,8 +1462,14 @@ void VMAvatar::RestoreTS1PoseEvents(const std::array<std::string_view, 3>& saved
 
 void VMAvatar::CollectTS1PoseEvents(const std::array<std::string_view, 3>* savedChannels) {
     const TS1AnimationChannelOrder order(*this, true);
+    // The native save restores both the item in hand and the foreground's
+    // consumed callbacks. Replaying the foreground can repeat the operation
+    // that put the item there, while future callbacks still use its cursors.
+    const bool keepForegroundHistory = savedChannels && GetSlot(0);
     for (size_t i = 0; i < order.count; ++i) {
         const auto channel = order.data[i];
+        if (keepForegroundHistory && channel >= 0 && channel < int64_t(Animations.size()))
+            continue;
         auto state = channel == -1 ? TS1BackgroundAnimationState.get()
             : channel == int64_t(Animations.size()) ? CarryAnimationState.get()
             : Animations[size_t(channel)].get();

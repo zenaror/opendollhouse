@@ -208,6 +208,8 @@ Notable changes for players and contributors, following
 
 - Sims choose a surface for automatically placed objects, including Superstar
   trophies, using the original surface scores and distance rules.
+- Reopening a native home save with an object in a Sim's hand preserves the
+  current animation's progress without repeating callbacks already completed.
 
 - The desktop Fame panel shows activity previews for the selected rank.
 

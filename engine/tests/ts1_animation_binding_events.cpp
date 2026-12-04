@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // DVD 597a90/597c25/597c54/59478f: resource bindings, admission and cursors.
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/entities/VMGameObject.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
@@ -126,5 +127,19 @@ int main() {try {
  actor.RestoreTS1PoseEvents({"","sample;1",""});
  check(fifo==std::vector<int32_t>({102})&&state->TS1BindingEventCursors==std::vector<int32_t>({0,0}),
        "native reverse restore samples only the reached tail");
+ VMGameObject carried(&object,nullptr);
+ std::vector<VMEntity*> slots(actor.TotalSlots());
+ slots.at(0)=&carried;
+ actor.PublishTS1PhysicalSlots(slots);
+ state=start(sample);state->TS1Phase=.25f;
+ state->TS1BindingEventCursors={1,1};state->TS1BindingPreviousEventTime=250;
+ actor.RestoreTS1PoseEvents({"","sample;1",""});
+ check(fifo.empty()&&state->TS1BindingEventCursors==std::vector<int32_t>({1,1})&&
+       state->TS1BindingPreviousEventTime==250,
+       "a native foreground with a restored item in hand keeps its consumed binding history");
+ actor.DispatchTS1AnimationEvents(state.get(),state->TS1BindingPreviousEventTime,700,false);
+ check(fifo==std::vector<int32_t>({102}),"a carried item does not suppress a future foreground callback");
+ slots.at(0)=nullptr;
+ actor.PublishTS1PhysicalSlots(slots);
  std::printf("PASS %d original per-binding animation event contracts\n",checks);return 0;
  } catch(const std::exception& e) {std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}
