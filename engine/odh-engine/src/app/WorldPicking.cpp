@@ -135,10 +135,13 @@ PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int x, int y
         // NDC depth <-> world depth (affine, as World::DrawAvatarComponents)
         st::Vector3 p0(0, 0, 0), p1(30, 7, 50);
         float d0 = state.Camera()->Depth(p0), d1 = state.Camera()->Depth(p1);
-        float n0 = cam.DepthOfWorld(p0), n1 = cam.DepthOfWorld(p1);
+        const auto viewProjectionViewport = cam.ViewProjectionViewport();
+        float n0 = FSO::Vitaboy::Transform(p0, viewProjectionViewport).Z;
+        float n1 = FSO::Vitaboy::Transform(p1, viewProjectionViewport).Z;
         float a = (n1 - n0) / (d1 - d0), bb = n0 - a * d0;
         std::vector<uint8_t> color((size_t)n * n * 4, 0);
         std::vector<float> z((size_t)n * n, 1.0f), wd((size_t)n * n);
+        auto* scratch = world.AvatarRasterScratch();
         for (auto ava : bp->Avatars) {
             if (ava == nullptr || ava->Avatar == nullptr || !ava->Visible) continue;
             auto pos = ava->DrawPosition();
@@ -149,7 +152,7 @@ PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int x, int y
             FSO::Vitaboy::ZBuffer zb(n, n, z.data());
             FSO::Vitaboy::AvatarDrawOptions opt;
             opt.Cull = FSO::Vitaboy::AvatarCullMode::None; // thin limbs: accept either side
-            FSO::Vitaboy::DrawAvatar(fb, zb, cam, *ava->Avatar, pos, ava->RadianDirection, opt);
+            FSO::Vitaboy::DrawAvatar(fb, zb, viewProjectionViewport, *ava->Avatar, pos, ava->RadianDirection, opt, scratch);
             for (int i = 0; i < n * n; i++) wd[(size_t)i] = (z[(size_t)i] >= 1.0f) ? INF : (z[(size_t)i] - bb) / a;
             consider(ava->ObjectID, true, wd.data());
         }

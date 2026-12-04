@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <array>
+#include <new>
 #include <optional>
 
 namespace FSO { namespace LotView {
@@ -40,6 +41,11 @@ World::World(int32_t width, int32_t height) : State((float)width, (float)height,
 }
 
 World::~World() {}
+
+FSO::Vitaboy::AvatarDrawScratch* World::AvatarRasterScratch() {
+    if (!_AvatarScratch) _AvatarScratch.reset(new (std::nothrow) FSO::Vitaboy::AvatarDrawScratch);
+    return _AvatarScratch.get();
+}
 
 bool World::CenterTo(Components::EntityComponent* component) {
     // Same room exclusions as both pinned World.CenterTo implementations.
@@ -410,11 +416,14 @@ void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldC
     // frame), the avatar renderer writes depth * (1/a) - b/a, i.e. the world's own depth space.
     st::Vector3 p0(0, 0, 0), p1(30, 7, 50);
     float d0 = State.Camera()->Depth(p0), d1 = State.Camera()->Depth(p1);
-    float n0 = cam.DepthOfWorld(p0), n1 = cam.DepthOfWorld(p1);
+    const auto viewProjectionViewport = cam.ViewProjectionViewport();
+    float n0 = FSO::Vitaboy::Transform(p0, viewProjectionViewport).Z;
+    float n1 = FSO::Vitaboy::Transform(p1, viewProjectionViewport).Z;
     float a = (n1 - n0) / (d1 - d0), b = n0 - a * d0;
 
     FSO::Vitaboy::Framebuffer fb(target.Width, target.Height, reinterpret_cast<uint8_t*>(target.Color.data()));
     FSO::Vitaboy::ZBuffer zb(target.Width, target.Height, target.Depth.data());
+    auto* scratch = AvatarRasterScratch();
     using CensorRegion = std::pair<Components::AvatarComponent*, st::Rectangle>;
     std::vector<CensorRegion> censorRegions;
     const bool originalCensor = State.CharacterDetail >= 0 && !State.RenderingThumbnail;
@@ -446,8 +455,8 @@ void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldC
         const auto recordDepth = [](void* context, int32_t x, int32_t y, float value) {
             static_cast<MosaicDepth*>(context)->WriteAvatar(x,y,value);
         };
-        auto r = FSO::Vitaboy::DrawAvatar(fb,zb,cam,*ava->Avatar,pos,ava->RadianDirection,opt,
-            capture ? +recordDepth : nullptr,capture);
+        auto r = FSO::Vitaboy::DrawAvatar(fb, zb, viewProjectionViewport, *ava->Avatar, pos, ava->RadianDirection,
+            opt, scratch, capture ? +recordDepth : nullptr, capture);
         if (r.Pixels > 0) _2DWorld.MarkDynamic(r.MinX, r.MinY, r.MaxX + 1, r.MaxY + 1);
         if (ava->CensorFlags != 0) {
             if (originalCensor && r.TrianglesDrawn > 0)

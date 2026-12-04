@@ -8,7 +8,9 @@
 #include <type_traits>
 #include "vitaboy/AvatarPoseNormals.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <new>
 #include <vector>
 
 namespace FSO { namespace Vitaboy {
@@ -118,10 +120,18 @@ Vector2 WorldCamera::ScreenFromTile(const Vector3& tile) const {
 
 // ---------------------------------------------------------------- rasterizer
 
+struct ScreenVert { float x, y, z; };
+
 namespace {
 
-struct ScreenVert { float x, y, z; };
 enum class RasterColor { Tint, OriginalTexture, OriginalLit };
+
+template<class T, size_t N>
+T* WorkBuffer(std::array<T, N>* retained, std::vector<T>& transient, size_t count) {
+    if (retained && count <= N) return retained->data();
+    transient.resize(count);
+    return transient.data();
+}
 
 struct RasterTarget {
     Framebuffer* fb;
@@ -273,6 +283,31 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
 
 } // namespace
 
+struct AvatarDrawScratch::Geometry {
+    std::array<Matrix, BoneLimit> BoneToScreen;
+    std::array<ScreenVert, VertexLimit> Vertices;
+};
+
+struct AvatarDrawScratch::Lighting {
+    std::array<Matrix, BoneLimit> BoneToWorld;
+    std::array<Vector3, VertexLimit> Normals;
+    std::array<FSO::Common::TS1::AvatarRGB, VertexLimit> Factors;
+};
+
+AvatarDrawScratch::AvatarDrawScratch() noexcept {
+    // Raw work storage, excluding the owning pointers and allocator metadata.
+    // 707 loose Complete Collection meshes sampled: 512 BMF / 526 SKN p95
+    // vertices, only three SKN above 768, largest at 916.
+#if defined(__3DS__)
+    static_assert(sizeof(Geometry) + sizeof(Lighting) <= 31 * 1024);
+#elif defined(__vita__)
+    static_assert(sizeof(Geometry) + sizeof(Lighting) <= 35 * 1024);
+#else
+    static_assert(sizeof(Geometry) + sizeof(Lighting) <= 42 * 1024);
+#endif
+}
+AvatarDrawScratch::~AvatarDrawScratch() = default;
+
 AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
                             const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options) {
     return DrawAvatar(color,depth,camera,avatar,tilePosition,radianDirection,options,nullptr,nullptr);
@@ -281,6 +316,13 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
 AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
                             const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options,
                             AvatarDepthWriter writer, void* context) {
+    return DrawAvatar(color, depth, camera.ViewProjectionViewport(), avatar, tilePosition, radianDirection,
+                      options, nullptr, writer, context);
+}
+
+AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& viewProjectionViewport, Avatar& avatar,
+                            const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options,
+                            AvatarDrawScratch* scratch, AvatarDepthWriter writer, void* context) {
     AvatarDrawResult result;
     if (color.Pixels == nullptr || color.Width <= 0 || color.Height <= 0) return result;
     auto& skelBones = avatar.SkelBones();
@@ -290,17 +332,21 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
     // EntityComponent.World: Matrix.CreateTranslation(WorldSpace.GetWorldFromTile(Position))
     Matrix world = Matrix::CreateRotationY((float)(M_PI - radianDirection)) *
                    Matrix::CreateTranslation(WorldCamera::GetWorldFromTile(tilePosition));
-    Matrix wvp = world * camera.ViewProjectionViewport();
+    Matrix wvp = world * viewProjectionViewport;
 
     // vsVitaboy: position = (1-w)*mul(pos, SkelBindings[x]) + w*mul(bv, SkelBindings[y]); then World*View*Projection.
     // The camera is orthographic (affine), so fold each bone matrix with the whole transform.
-    std::vector<Matrix> boneToScreen(skelBones.size());
+    if (scratch && skelBones.size() <= AvatarDrawScratch::BoneLimit && !scratch->GeometryWork)
+        scratch->GeometryWork.reset(new (std::nothrow) AvatarDrawScratch::Geometry);
+    auto* geometry = scratch ? scratch->GeometryWork.get() : nullptr;
+    std::vector<Matrix> transientBoneToScreen;
+    auto* boneToScreen = WorkBuffer(geometry ? &geometry->BoneToScreen : nullptr, transientBoneToScreen, skelBones.size());
     if (static_cast<size_t>(options.HeadBone) < skelBones.size()) {
         Matrix collapsed = wvp;
         collapsed.M11 = collapsed.M12 = collapsed.M13 = 0;
         collapsed.M21 = collapsed.M22 = collapsed.M23 = 0;
         collapsed.M31 = collapsed.M32 = collapsed.M33 = 0;
-        std::fill(boneToScreen.begin(), boneToScreen.end(), collapsed);
+        std::fill_n(boneToScreen, skelBones.size(), collapsed);
         boneToScreen[options.HeadBone] = skelBones[options.HeadBone] * wvp;
     } else {
         for (size_t i = 0; i < skelBones.size(); i++) boneToScreen[i] = skelBones[i] * wvp;
@@ -329,12 +375,13 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
     t.zLo = std::min(dO, dS + dO); t.zHi = std::max(dO, dS + dO);
 
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
-    std::vector<ScreenVert> sv;
-    std::vector<Vector3> normals;
-    std::vector<FSO::Common::TS1::AvatarRGB> factors;
-    std::vector<Matrix> boneToWorld;
+    std::vector<ScreenVert> transientVertices;
+    std::vector<Vector3> transientNormals;
+    std::vector<FSO::Common::TS1::AvatarRGB> transientFactors;
+    std::vector<Matrix> transientBoneToWorld;
+    Matrix* boneToWorld = nullptr;
     const bool haveRig=options.OriginalMaterials && options.OriginalLighting && options.OriginalLighting->Enabled;
-    int32_t nbones = (int32_t)boneToScreen.size();
+    int32_t nbones = (int32_t)skelBones.size();
     for (auto& binding : avatar.Bindings) {
         Mesh* mesh = binding->Mesh;
         if (mesh == nullptr) continue;
@@ -350,7 +397,7 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
         auto& vb = mesh->VertexBuffer;
         if (vb.empty()) continue;
         float meshMinX = 1e30f, meshMinY = 1e30f, meshMaxX = -1e30f, meshMaxY = -1e30f;
-        sv.resize(vb.size());
+        auto* sv = WorkBuffer(geometry ? &geometry->Vertices : nullptr, transientVertices, vb.size());
         for (size_t i = 0; i < vb.size(); i++) {
             auto& v = vb[i];
             int32_t bx = (int32_t)v.Parameters.X;
@@ -374,13 +421,19 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
         const bool visible = meshMaxX >= t.cx0 && meshMinX < t.cx1 &&
                              meshMaxY >= t.cy0 && meshMinY < t.cy1;
         const bool gouraud=visible && haveRig && binding->OriginalMaterial.Mode>0;
+        FSO::Common::TS1::AvatarRGB* factors = nullptr;
         if(gouraud) {
-            if(boneToWorld.empty()) {
-                boneToWorld.resize(skelBones.size());
+            if (geometry && skelBones.size() <= AvatarDrawScratch::BoneLimit &&
+                vb.size() <= AvatarDrawScratch::VertexLimit && !scratch->LightingWork)
+                scratch->LightingWork.reset(new (std::nothrow) AvatarDrawScratch::Lighting);
+            auto* lighting = scratch ? scratch->LightingWork.get() : nullptr;
+            if (!boneToWorld) {
+                boneToWorld = WorkBuffer(lighting ? &lighting->BoneToWorld : nullptr, transientBoneToWorld, skelBones.size());
                 for(size_t i=0;i<skelBones.size();++i) boneToWorld[i]=skelBones[i]*world;
             }
-            PoseAvatarNormals(*mesh,boneToWorld,normals);
-            factors.resize(vb.size());
+            auto* normals = WorkBuffer(lighting ? &lighting->Normals : nullptr, transientNormals, vb.size());
+            PoseAvatarNormals(*mesh, boneToWorld, skelBones.size(), normals);
+            factors = WorkBuffer(lighting ? &lighting->Factors : nullptr, transientFactors, vb.size());
             for (size_t i = 0; i < vb.size(); ++i)
                 factors[i] = FSO::Common::TS1::AvatarVertexFactors(normals[i], binding->OriginalMaterial,
                     *options.OriginalLighting);

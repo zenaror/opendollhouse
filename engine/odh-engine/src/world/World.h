@@ -17,7 +17,7 @@
 #include "world/model/Blueprint.h"
 #include "world/utils/_2DWorldBatch.h"
 
-namespace FSO { namespace Vitaboy { class WorldCamera; } namespace LotView { namespace Components { class AvatarComponent; class EntityComponent; } } }
+namespace FSO { namespace Vitaboy { class WorldCamera; class AvatarDrawScratch; } namespace LotView { namespace Components { class AvatarComponent; class EntityComponent; } } }
 
 namespace FSO { namespace LotView {
 
@@ -83,6 +83,8 @@ public:
     void SetScrollBuffer(int32_t px) { _2DWorld.SCROLL_BUFFER = px; }
     World2D& Get2DWorld() { return _2DWorld; }
     Utils::_2DWorldBatch& Batch() { return _2DBatch; }
+    /// Shared only by the sequential world and picking passes on the game thread.
+    FSO::Vitaboy::AvatarDrawScratch* AvatarRasterScratch();
 
 protected:
     bool HasInitGPU = true;
@@ -94,6 +96,7 @@ protected:
 private:
     World2D _2DWorld;
     Utils::_2DWorldBatch _2DBatch;
+    std::unique_ptr<FSO::Vitaboy::AvatarDrawScratch> _AvatarScratch;
 
     void InternalDraw(Framebuffer& target, bool retain);
     void DrawAvatarComponents(Framebuffer& target);

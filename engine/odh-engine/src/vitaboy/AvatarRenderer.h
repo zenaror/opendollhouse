@@ -47,7 +47,9 @@
 // skinned screen vertices when the pose did not change.
 #pragma once
 #include "common/TS1/TS1AvatarLighting.h"
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include "vitaboy/VitaboyMath.h"
 #include "vitaboy/Avatar.h"
 #include "world/model/WorldRotation.h"
@@ -149,6 +151,36 @@ using AvatarDepthWriter = void (*)(void*, int32_t, int32_t, float);
 AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
                             const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options,
                             AvatarDepthWriter writer, void* context);
+
+/// Optional lot-owned work space. Nothing survives from an earlier pose
+/// except storage. Oversized assets and allocation failure use transient work.
+class AvatarDrawScratch {
+public:
+    static constexpr size_t BoneLimit = 64;
+#if defined(__3DS__)
+    static constexpr size_t VertexLimit = 640;
+#elif defined(__vita__)
+    static constexpr size_t VertexLimit = 768;
+#else // Switch, Android and desktop
+    static constexpr size_t VertexLimit = 960;
+#endif
+    AvatarDrawScratch() noexcept;
+    ~AvatarDrawScratch();
+
+private:
+    struct Geometry;
+    struct Lighting;
+    std::unique_ptr<Geometry> GeometryWork;
+    std::unique_ptr<Lighting> LightingWork;
+    friend AvatarDrawResult DrawAvatar(Framebuffer&, ZBuffer&, const Matrix&, Avatar&, const Vector3&, float,
+                                       const AvatarDrawOptions&, AvatarDrawScratch*, AvatarDepthWriter, void*);
+};
+
+// The caller supplies the unmodified camera matrix for this render or pick
+// pass. Compute it again after any change to the camera, including pick offset.
+AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& viewProjectionViewport, Avatar& avatar,
+                            const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options,
+                            AvatarDrawScratch* scratch, AvatarDepthWriter writer = nullptr, void* context = nullptr);
 
 inline AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamera& camera, Avatar& avatar,
                                    float worldX, float worldY, int32_t level, float radianDirection,
