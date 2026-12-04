@@ -50,6 +50,24 @@ Include your device, package, last screen, and any error code or crash report.
 For the Android debug APK, substitute the recovery filename in the same
 `adb exec-out` command.
 
+### Device crash reports and performance traces
+
+The session and recovery files are the first things to send. Copy them after
+leaving the game or after a crash. Include the build, device, approximate time
+and last action. Use system reports when available on your existing setup.
+
+| Device | Evidence to collect after a crash |
+| --- | --- |
+| PlayStation Vita | Photograph the error code and copy any `.psp2dmp` created by the system. The [Vita core dump analyser](https://github.com/bgK/vita-core-dump) can pair a dump with the matching build's ELF. |
+| New Nintendo 3DS | Photograph the ARM11 exception screen if Luma3DS displays one. Keep its dump if offered. Use the [Luma3DS exception dump parser](https://github.com/LumaTeam/luma3ds_exception_dump_parser) with symbols from the same build. |
+| Nintendo Switch | Photograph the error and retain any matching files from `atmosphere/crash_reports/` or `atmosphere/fatal_reports/` if the installed firmware provides them. Record handheld or docked mode and how homebrew started. [Crash reports](https://github.com/Atmosphere-NX/Atmosphere/blob/3e8915011e1de89f595462d929c1cc3294470896/stratosphere/creport/source/creport_crash_report.cpp#L306-L333) · [Fatal reports](https://github.com/Atmosphere-NX/Atmosphere/blob/master/docs/components/modules/fatal.md) |
+| Android and Retroid | Collect the recovery file and the crash entry promptly. With ADB already authorized, `adb logcat -b crash -d` reads the crash buffer. Report entries from OpenDollhouse around the time of the crash. The maintainer can decode native frames with [ndk-stack](https://developer.android.com/ndk/guides/ndk-stack) and matching symbols. [Logcat](https://developer.android.com/tools/logcat) |
+
+For slow gameplay, start with the built-in timing summaries. Use the same save,
+scene and settings for any comparison. Enable verbose loading diagnostics on
+New 3DS or [System Tracing](https://developer.android.com/topic/performance/tracing/on-device)
+on Android in a separate reproduction. Collect the resulting file after the run.
+
 For display problems, also report whether the image was stretched, shifted or
 cropped. A photo can help show whether the whole lower panel is visible.
 
