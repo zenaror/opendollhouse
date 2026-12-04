@@ -206,6 +206,7 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Fixed a New Nintendo 3DS startup error in packages built with GCC 16.
 - Sims choose a surface for automatically placed objects, including Superstar
   trophies, using the original surface scores and distance rules.
 - Reopening a native home save with an object in a Sim's hand preserves the

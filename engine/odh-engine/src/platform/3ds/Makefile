@@ -139,3 +139,8 @@ endif
 
 # Preserve original simulation arithmetic without global compiler flag changes.
 VMFindBestAction.o TS1Curve.o TS1SlotGeometry.o VMSlotParser.o VMRoutingFrame.o VMAvatar.o VMAvatarLocomotion.o VMLookTowards.o: CXXFLAGS += -fno-fast-math -ffp-contract=off
+
+# GCC 16's induction-variable optimization can fold a large negative offset
+# into a fame-field address. The 3DSX loader rejects the resulting relocation.
+VMTS1Travel.o: CXXFLAGS += -fno-ivopts
+VMTS1Travel.o: $(TOPDIR)/Makefile
