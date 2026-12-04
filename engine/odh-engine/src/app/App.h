@@ -64,6 +64,7 @@ public:
         bool LogSteps = false;                 // print a timestamped line per loading step (3DS: log.txt, flushed)
         std::function<std::string()> MemInfo;  // platform memory summary for those lines ("heap 12.3 MB free ...")
         std::function<double()> CpuMs;         // host: process CPU time (the 3DS estimate of each step); empty on the 3DS
+        LotSession::OpenProbe LotOpenProbe = nullptr; // fixed-size platform diagnostics; called on the game thread
     };
 
     enum class Mode { Boot, Front, Loading, Live, Error, LotLoadNotice };
@@ -135,6 +136,10 @@ private:
     std::unique_ptr<front::FrontDialog> _LotDialog;
     bool _LotQuitDialog = false;
     int _LoadHouse = -1, _LoadFrames = 0;
+    bool _TraceFirstLotFrame = false;
+    void MarkLotOpen(FSO::SimAntics::LotOpenPhase phase, uint32_t detail = 0) const noexcept {
+        if (_Cfg.LotOpenProbe) _Cfg.LotOpenProbe(phase, _LoadHouse, detail);
+    }
     int _PendingLeave = 0; // 1 save+leave, 2 leave, 3 save+quit, 4 quit (set by the dialogs)
     std::optional<std::pair<std::string, std::string>> _PendingLotDetails;
     std::optional<bool> _PendingTutorialReset; // Confirmed reset, with optional save of the open lot.

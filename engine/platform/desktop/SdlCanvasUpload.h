@@ -14,9 +14,11 @@ namespace odh::desktop {
 // canvas so every overlay, transition and loading screen follows the same rules.
 class SdlCanvasUpload {
 public:
+    enum class Region { Bounds, FullWidthBands };
+    explicit SdlCanvasUpload(Region region = Region::Bounds) : region_(region) {}
     SDL_Rect paintedCursor{};
     std::uint64_t bytes = 0;
-    void Invalidate() { valid_ = false; }
+    void Invalidate() { valid_ = false; paintedCursor = {}; }
 
     bool Upload(SDL_Texture* texture, const std::vector<Uint32>& pixels, int width, int height,
                 bool keepPaintedCursor = false) {
@@ -89,7 +91,9 @@ public:
                 if (!hasCursor && std::memcmp(previous_.data() + first, pixels.data() + first,
                                               std::size_t(rows) * width * sizeof(Uint32)) == 0)
                     continue;
-                const SDL_Rect changed = ChangedBounds({0, y, width, rows}, pixels);
+                const SDL_Rect bandRect{0, y, width, rows};
+                // GLES2 can upload full-width bands directly from the canvas stride.
+                const SDL_Rect changed = region_ == Region::FullWidthBands ? bandRect : ChangedBounds(bandRect, pixels);
                 if (changed.w == 0) continue;
 
                 // A moving Sim may touch many bands while covering only a few
@@ -148,6 +152,7 @@ private:
         return bounds;
     }
 
+    Region region_;
     std::vector<Uint32> previous_;
     int width_ = 0, height_ = 0;
     bool valid_ = false, noCache_ = false;

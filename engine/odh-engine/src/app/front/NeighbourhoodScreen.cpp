@@ -712,7 +712,12 @@ void NeighbourhoodScreen::BuildArt() {
             _Popup.Px[i] = (_Popup.Px[i] & 0x00FFFFFFu) | (std::min<uint32_t>(_FE->IsDesktop()?255:235, a) << 24);
         }
     }
-    ui.Load("CPanel/People/PeopleTemplate.bmp",_PopupPortraitFrame);
+    _PopupPortraitFrame = Canvas();
+    if (_FE->IsDesktop()) {
+        Canvas strip;
+        if (ui.Load("CPanel/People/PeopleTemplate.bmp", strip) && strip.Width >= 180)
+            Crop(strip, _PopupPortraitFrame, 0, 0, 45, 45);
+    }
     _CurrentBtn = Canvas();
     ui.LoadScaled("kNghCurrent", 0.62f, _CurrentBtn); // FIX(sims) FB1: 23x30 -> 14x19, fits the 26 px banner
     Composite();
@@ -1716,11 +1721,9 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
         }
         if(family) for(size_t i=0;i<family->Members.size() && i<8;++i) {
             int x=sx+14+int(i%6)*25,py=sy+110+int(i/6)*25;
-            Canvas frame;
-            if(_PopupPortraitFrame.Width>=180) {
-                Crop(_PopupPortraitFrame,frame,0,0,45,45);
-                top.BlitScaled(frame.Px.data(),45,45,Rect(x,py,24,24),true);
-            }
+            if (_PopupPortraitFrame.Width > 0)
+                top.BlitScaled(_PopupPortraitFrame.Px.data(), _PopupPortraitFrame.Width,
+                               _PopupPortraitFrame.Height, Rect(x, py, 24, 24), true);
             const auto& face=family->Members[i].Face;
             if(face.Width>0 && face.Height>0) {
                 float scale=std::min(22.f/face.Width,22.f/face.Height);

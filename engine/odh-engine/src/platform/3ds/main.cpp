@@ -19,6 +19,8 @@
 #include <sys/stat.h>
 #include <sys/iosupport.h>
 #include <unistd.h>
+#include <algorithm>
+#include <array>
 #include <type_traits>
 #include <cstdio>
 #include <cerrno>
@@ -37,6 +39,7 @@
 #include "files/FilePool.h"
 #include "odh/ConsoleDiagnostics.h"
 #include "platform/common/NewlibSessionLog.h"
+#include "simantics/utils/VMWorldActivator.h"
 
 using namespace simapp;
 
@@ -156,6 +159,99 @@ static double NowMs() {
     return (double)svcGetSystemTick() / (double)(SYSCLOCK_ARM11 / 1000);
 }
 
+using FSO::SimAntics::LotOpenPhase;
+namespace {
+constexpr size_t LotOpenCapacity = 64;
+struct LotOpenSample {
+    u64 Tick, BytesRead, Reads;
+    uint32_t Attempt, Detail;
+    int32_t HeapUsed, LinearFree, House;
+    LotOpenPhase Phase;
+};
+struct LotOpenHistory {
+    std::array<LotOpenSample, LotOpenCapacity> Samples{};
+    uint32_t Count = 0, Attempt = 0;
+    int PendingSubmission = 0;
+};
+static_assert(sizeof(LotOpenHistory) <= 4096, "New 3DS lot-open diagnostics exceeds its RAM budget");
+LotOpenHistory lotOpenHistory;
+
+void RecordLotOpen(LotOpenPhase phase, int house, uint32_t detail) noexcept {
+    auto& history = lotOpenHistory;
+    if (phase == LotOpenPhase::Requested) {
+        ++history.Attempt;
+        history.PendingSubmission = 0;
+    } else if (phase == LotOpenPhase::RenderComplete) {
+        history.PendingSubmission = house;
+    } else if (phase == LotOpenPhase::FirstSubmitted || phase == LotOpenPhase::Failed) {
+        history.PendingSubmission = 0;
+    }
+    auto& sample = history.Samples[history.Count++ % LotOpenCapacity];
+    const auto& io = FSO::Files::FilePool::Stats;
+    sample = {svcGetSystemTick(), io.BytesRead, io.Reads, history.Attempt, detail, -1, -1, house, phase};
+    // Heap inspection can contend with allocation. Sample only at coarse
+    // boundaries and keep markers near rendering/submission as timestamp-only.
+    if (phase == LotOpenPhase::ReadHouse || phase == LotOpenPhase::Architecture ||
+        phase == LotOpenPhase::BuildGraph || phase == LotOpenPhase::Family ||
+        phase == LotOpenPhase::View || phase == LotOpenPhase::SessionReady) {
+        sample.HeapUsed = mallinfo().uordblks;
+        sample.LinearFree = static_cast<int32_t>(linearSpaceFree());
+    }
+}
+
+const char* LotOpenName(LotOpenPhase phase) noexcept {
+    switch (phase) {
+        case LotOpenPhase::Requested: return "requested";
+        case LotOpenPhase::BeginLoad: return "begin-load";
+        case LotOpenPhase::RecoverHouse: return "resolve-and-recover-house";
+        case LotOpenPhase::ReadHouse: return "read-house";
+        case LotOpenPhase::HouseOpened: return "house-opened";
+        case LotOpenPhase::ReuseHouse: return "reuse-open-house";
+        case LotOpenPhase::Architecture: return "architecture";
+        case LotOpenPhase::DecodeObjects: return "decode-objm";
+        case LotOpenPhase::ResolveDefinitions: return "resolve-object-definitions";
+        case LotOpenPhase::BuildGraph: return "build-entity-graph";
+        case LotOpenPhase::RestoreObjects: return "restore-objects";
+        case LotOpenPhase::Activated: return "world-activated";
+        case LotOpenPhase::Family: return "family";
+        case LotOpenPhase::LoadCallbacks: return "load-callbacks";
+        case LotOpenPhase::View: return "view-and-initial-pose";
+        case LotOpenPhase::SessionReady: return "session-ready";
+        case LotOpenPhase::BeforeRender: return "before-render";
+        case LotOpenPhase::RenderComplete: return "render-complete";
+        case LotOpenPhase::FirstSubmitted: return "first-submitted";
+        case LotOpenPhase::Failed: return "load-failed";
+    }
+    return "unknown";
+}
+
+void AppendLotOpenHistory() {
+    const auto& history = lotOpenHistory;
+    if (!history.Count) return;
+    auto& log = odh::console::CapturedLog();
+    const auto first = history.Count > LotOpenCapacity ? history.Count - LotOpenCapacity : 0;
+    char line[256];
+    const auto appendLine = [&](int size) {
+        if (size > 0) log.Append(line, std::min(static_cast<size_t>(size), sizeof(line) - 1));
+    };
+    appendLine(std::snprintf(line, sizeof(line), "[3ds-lot-open] schema=1 retained=%lu dropped=%lu\n",
+        static_cast<unsigned long>(history.Count - first), static_cast<unsigned long>(first)));
+    // Detail is phase-specific. Read-house 0/1/2 means template/local/visit.
+    // Request and family carry travel, restore carries its mode, failure 1
+    // denotes an escaped bad_alloc, and graph/session boundaries carry counts.
+    for (size_t i = first; i < history.Count; ++i) {
+        const auto& sample = history.Samples[i % LotOpenCapacity];
+        appendLine(std::snprintf(line, sizeof(line),
+            "[3ds-lot-open] seq=%lu attempt=%lu house=%d phase=%s ms=%.2f detail=%lu "
+            "io_reads=%llu io_bytes=%llu heap_used_bytes=%d linear_free_bytes=%d\n",
+            static_cast<unsigned long>(i + 1), static_cast<unsigned long>(sample.Attempt),
+            int(sample.House), LotOpenName(sample.Phase), double(sample.Tick) / double(SYSCLOCK_ARM11 / 1000),
+            static_cast<unsigned long>(sample.Detail), static_cast<unsigned long long>(sample.Reads),
+            static_cast<unsigned long long>(sample.BytesRead), int(sample.HeapUsed), int(sample.LinearFree)));
+    }
+}
+}
+
 static void CaptureSessionLog() {
     const bool output = odh::console::CaptureStream(stdout);
     const bool error = odh::console::CaptureStream(stderr);
@@ -166,6 +262,7 @@ static void ExportSessionLog() {
     constexpr const char* path = "sdmc:/3ds/OpenDollhouse/cache/opendollhouse-session.log";
     std::fflush(stdout);
     std::fflush(stderr);
+    AppendLotOpenHistory();
     std::string error;
     if (!odh::console::CapturedLog().Export(path, &error))
         svcOutputDebugString(error.data(), error.size());
@@ -243,12 +340,12 @@ static void ReportPerformance(const App& app, const char* reason, bool force=fal
 
 // Canvas (row-major RGBA, R in the low byte) -> libctru BGR8 framebuffer (rotated 90 degrees: the LCDs are
 // portrait panels). Processed in 8-column strips so the source reads stay in cache.
-static void BlitCanvas(const Canvas& c, gfxScreen_t screen) {
+static bool BlitCanvas(const Canvas& c, gfxScreen_t screen) {
     u16 fbW = 0, fbH = 0; // fbW = 240 (screen height), fbH = 400/320 (screen width)
     u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, &fbW, &fbH);
-    if (fb == nullptr) return;
+    if (fb == nullptr) return false;
     const int W = c.Width, H = c.Height;
-    if (W > fbH || H > fbW) return;
+    if (W <= 0 || H <= 0 || W > fbH || H > fbW) return false;
     const uint32_t* src = c.Px.data();
     for (int x0 = 0; x0 < W; x0 += 8) {
         int x1 = x0 + 8 < W ? x0 + 8 : W;
@@ -263,6 +360,7 @@ static void BlitCanvas(const Canvas& c, gfxScreen_t screen) {
             }
         }
     }
+    return true;
 }
 
 // The picker runs before localized content is opened. Its font and colors are
@@ -341,15 +439,19 @@ static std::optional<uint8_t> StartupLanguage() {
 // gfxSwapBuffers has long taken effect by the time the next frame is written, and waiting would quantize a
 // 35 ms frame to 50 ms (20 fps) instead of ~28 fps.
 static double g_lastPresent = 0;
-static void PresentFrame(App& app, bool progress=false) {
+static void PresentFrame(App& app, bool progress=false, bool frameCompleted=false) {
     const double begin=NowMs();
-    BlitCanvas(app.Top, GFX_TOP);
+    const bool topReady = BlitCanvas(app.Top, GFX_TOP);
     const double topDone=NowMs();
-    BlitCanvas(app.Bottom, GFX_BOTTOM);
+    const bool bottomReady = BlitCanvas(app.Bottom, GFX_BOTTOM);
     const double bottomDone=NowMs();
     gfxFlushBuffers();
     gfxSwapBuffers();
     const double submitted=NowMs();
+    const int house = lotOpenHistory.PendingSubmission;
+    if (house > 0 && !progress && frameCompleted && topReady && bottomReady &&
+        app.DrawnFrame().scene == FramePresentation::Scene::Lot && app.DrawnFrame().house == house)
+        RecordLotOpen(LotOpenPhase::FirstSubmitted, house, 0);
     if (submitted - g_lastPresent < 15.0) gspWaitForVBlank();
     g_lastPresent = NowMs();
     auto& p=g_performance;
@@ -425,6 +527,7 @@ int main(int argc, char** argv) {
     cfg.VMBudgetMs = 14.0;      // at most ~14 ms of SimAntics per frame; ultra speed degrades gracefully
     cfg.ThumbInterval = 2;      // touch-screen copy of the lot at half rate (saves ~1.5 M instructions/frame)
     cfg.NowMs = NowMs;
+    if (isNew3DS) cfg.LotOpenProbe = RecordLotOpen;
     // TS1(sims): one timestamped line per loading step in log.txt with the memory left (App::InstallLoadHooks)
     cfg.LogSteps = logSteps;
     // FIX(sims) hardware pass: "app free" was osGetMemRegionFree(APPLICATION), which never changes after start-up
@@ -541,7 +644,7 @@ int main(int argc, char** argv) {
         diagnostics.Window.Frame(frameMs,frameMs,frameCompleted ? app->Stats.Vm : 0.0,
             frameCompleted ? app->Stats.World : 0.0,frameCompleted ? app->Stats.Ui : 0.0,
             frameCompleted ? static_cast<uint64_t>(std::max(app->Stats.Updates,0)) : 0);
-        PresentFrame(*app);
+        PresentFrame(*app, false, frameCompleted);
     }
     ReportPerformance(*app,"shutdown",true);
     delete app;

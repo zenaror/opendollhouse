@@ -137,32 +137,50 @@ void Canvas::Dim(int x, int y, int w, int h, int mul) {
     }
 }
 
-// Box-filtered downscale (each destination pixel averages the 2x2 nearest source samples).
-// Column/row sample positions are computed once per call (no divisions in the pixel loop): this runs every
-// frame for the touch-screen view of the lot (260x156 from 400x240).
-void Canvas::BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bool blend) {
+static std::array<int, 2> ScalePair(int position, int source, int target) {
+    const int64_t twice = 2 * int64_t(position);
+    return {int(twice * source / (2 * int64_t(target))),
+            std::min(source - 1, int((twice + 1) * source / (2 * int64_t(target))))};
+}
+
+void Canvas::ScaleSamples::Prepare(int sw, int sh, int dw, int dh) {
+    if (sourceWidth_ != sw || columns_.size() != size_t(dw)) {
+        columns_.resize(size_t(dw));
+        for (int x = 0; x < dw; ++x) columns_[x] = ScalePair(x, sw, dw);
+        sourceWidth_ = sw;
+    }
+    if (sourceHeight_ != sh || rows_.size() != size_t(dh)) {
+        rows_.resize(size_t(dh));
+        for (int y = 0; y < dh; ++y) rows_[y] = ScalePair(y, sh, dh);
+        sourceHeight_ = sh;
+    }
+}
+
+// The touch view reuses the four sample coordinates while its geometry is unchanged.
+void Canvas::BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bool blend,
+                        ScaleSamples* samples) {
     if (dst.W <= 0 || dst.H <= 0 || sw <= 0 || sh <= 0) return;
     int x0 = std::max(0, dst.X), x1 = std::min(Width, dst.X + dst.W);
     if (x0 >= x1) return;
-    static std::vector<int> cx0, cx1; // single-threaded app
-    cx0.resize((size_t)dst.W); cx1.resize((size_t)dst.W);
-    for (int x = 0; x < dst.W; x++) {
-        cx0[(size_t)x] = (int)(((int64_t)x * 2 * sw) / (2 * dst.W));
-        cx1[(size_t)x] = std::min(sw - 1, (int)(((int64_t)(2 * x + 1) * sw) / (2 * dst.W)));
+    static std::vector<std::array<int, 2>> transientColumns; // single-threaded UI
+    if (samples) samples->Prepare(sw, sh, dst.W, dst.H);
+    else {
+        transientColumns.resize(size_t(dst.W));
+        for (int x = x0 - dst.X; x < x1 - dst.X; ++x)
+            transientColumns[x] = ScalePair(x, sw, dst.W);
     }
+    const auto& columns = samples ? samples->columns_ : transientColumns;
     for (int y = 0; y < dst.H; y++) {
         int dy = dst.Y + y;
         if ((unsigned)dy >= (unsigned)Height) continue;
-        int sy0 = (int)(((int64_t)y * 2 * sh) / (2 * dst.H));
-        int sy1 = std::min(sh - 1, (int)(((int64_t)(2 * y + 1) * sh) / (2 * dst.H)));
+        const auto [sy0, sy1] = samples ? samples->rows_[y] : ScalePair(y, sh, dst.H);
         const uint32_t* r0 = src + (size_t)sy0 * sw;
         const uint32_t* r1 = src + (size_t)sy1 * sw;
         uint32_t* out = &Px[(size_t)dy * Width];
-        const int* c0 = cx0.data() - dst.X;
-        const int* c1 = cx1.data() - dst.X;
         if (!blend) {
             for (int dx = x0; dx < x1; dx++) {
-                uint32_t a = r0[c0[dx]], b = r0[c1[dx]], c = r1[c0[dx]], d = r1[c1[dx]];
+                const auto [sx0, sx1] = columns[dx - dst.X];
+                uint32_t a = r0[sx0], b = r0[sx1], c = r1[sx0], d = r1[sx1];
                 // average 4 pixels per channel: R and B together in one register, G separately
                 uint32_t rb = ((a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF) + (d & 0x00FF00FF)) >> 2;
                 uint32_t g = ((a & 0x0000FF00) + (b & 0x0000FF00) + (c & 0x0000FF00) + (d & 0x0000FF00)) >> 2;
@@ -171,7 +189,8 @@ void Canvas::BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bo
             continue;
         }
         for (int dx = x0; dx < x1; dx++) {
-            uint32_t px[4] = { r0[c0[dx]], r0[c1[dx]], r1[c0[dx]], r1[c1[dx]] };
+            const auto [sx0, sx1] = columns[dx - dst.X];
+            uint32_t px[4] = { r0[sx0], r0[sx1], r1[sx0], r1[sx1] };
             uint32_t sa = 0, sr = 0, sg = 0, sb = 0;
             for (auto p : px) { uint32_t al = p >> 24; sa += al; sr += (p & 255) * al; sg += ((p >> 8) & 255) * al; sb += ((p >> 16) & 255) * al; }
             if (sa == 0) continue;

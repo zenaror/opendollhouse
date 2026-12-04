@@ -628,7 +628,12 @@ template<class T> static T* Req(T* p, const char* what) {
 }
 
 VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool deferInteractionRestore,
-                                                         const std::string& savedPath, bool stockPublicEditor) {
+                                                         const std::string& savedPath, bool stockPublicEditor,
+                                                         LotOpenProbe probe, int house) {
+    const auto markOpen = [=](LotOpenPhase phase, uint32_t detail = 0) noexcept {
+        if (probe) probe(phase, house, detail);
+    };
+    markOpen(LotOpenPhase::Architecture);
     if (VM->TS1 && VM->Entities.empty()) {
         // This load owns a fresh empty graph, so births during installation
         // can be retained independently of the saved record-order suffix.
@@ -857,6 +862,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     arch->RegenWallsAt();
     arch->RegenRoomMap();
     VM->Context->RegeneratePortalInfo();
+    markOpen(LotOpenPhase::DecodeObjects);
     OBJM* objm = Req(iff->Get<OBJM>(1), "ObjM#1");
     OBJT* objt = Req(iff->Get<OBJT>(0), "objt#0");
 
@@ -880,6 +886,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     if (FSO::SimAntics::Utils::VMLotDemolitionScope::Active(VM) && !objm->Decoded)
         throw std::runtime_error("Converter cannot prepare an undecoded house");
 
+    markOpen(LotOpenPhase::ResolveDefinitions, static_cast<uint32_t>(objm->ObjectData.size()));
     // C#: builds an (unused) OBJMResource from objt.Entries[objt.OriginalID - 1].
     if (objt->OriginalID >= 1 && objt->OriginalID - 1 < (int)objt->Entries.size()) {
         auto& entr = objt->Entries[objt->OriginalID - 1];
@@ -1001,6 +1008,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
             restoreHeadLook = snapshotVersion >= Engine::Utils::VMTS1InteractionCheckpoint::HeadLookProjectionVersion;
         }
     }
+    markOpen(LotOpenPhase::BuildGraph, static_cast<uint32_t>(normalObjects.size()));
     const auto orderedControllers = content->WorldObjects->ControllerObjects.empty()
         ? std::vector<uint32_t>(ControllerObjects.begin(), ControllerObjects.end())
         : content->WorldObjects->ControllerObjects;
@@ -1271,6 +1279,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     // placement. Entry11 remains owned by actual placement/purchase consumers.
     if (!stockEditor) VM->ReservedObjectIDs.clear(); // TS1(sims)
     const bool restoreSaved = objm->Decoded && !getenv("WA_NO_RESTORE");
+    markOpen(LotOpenPhase::RestoreObjects, restoreSaved);
     if (VM->TS1 && !restoreSaved) VM->EstablishTS1ObjectManagerOrderFromClassic(*objm);
     if (restoreSaved) {
         RestoreSavedState(objm, restoreHeadLook);
@@ -1308,6 +1317,7 @@ VMWorldActivator::Blueprint* VMWorldActivator::LoadFromIff(IffFile* iff, bool de
     }
     if (!deferInteractionRestore && objm->Decoded && !getenv("WA_NO_RESTORE"))
         RunTS1LoadCallbacks(VM, false, hasCheckpoint, iff);
+    markOpen(LotOpenPhase::Activated, static_cast<uint32_t>(VM->Entities.size()));
     return BlueprintPtr;
 }
 

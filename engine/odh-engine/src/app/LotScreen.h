@@ -137,6 +137,7 @@ public:
     Rect ViewRect;
     float ViewScale = 0.6f;
     Canvas ViewThumb;
+    Canvas::ScaleSamples ViewThumbSamples;
     uint32_t ViewFrameNo = 0;
     int ThumbInterval = 1;
     void DrawTouchView(Canvas& c, const Rect& r);

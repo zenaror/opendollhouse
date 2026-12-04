@@ -632,7 +632,7 @@ void LotScreen::DrawTouchView(Canvas& c, const Rect& area) {
     if (f.Width > 0) {
         if (ViewThumb.Width != w || ViewThumb.Height != h) { ViewThumb.Resize(w, h); ViewFrameNo = 0; }
         if (ViewFrameNo++ % (uint32_t)std::max(1, ThumbInterval) == 0)
-            ViewThumb.BlitScaled(f.Color.data(), f.Width, f.Height, Rect(0, 0, w, h));
+            ViewThumb.BlitScaled(f.Color.data(), f.Width, f.Height, Rect(0, 0, w, h), false, &ViewThumbSamples);
         c.Blit(ViewThumb.Px.data(), w, h, r.X, r.Y, false);
     }
     c.StrokeRect(r.X - 1, r.Y - 1, r.W + 2, r.H + 2, RGBA(90, 100, 190));

@@ -223,6 +223,7 @@ bool LotSession::OpenHouse(int houseNumber, bool travel, std::string& error) {
     auto content = FSO::Content::Content::Get();
     auto hood = content ? content->Neighborhood.get() : nullptr;
     HouseNumber = houseNumber;
+    MarkOpen(LotOpenPhase::RecoverHouse);
     std::string path;
     if (hood != nullptr) path = hood->GetHousePath(houseNumber);
     if (hood && !travel && houseNumber > 0) for (const auto* family : hood->ListFamilies()) {
@@ -276,6 +277,12 @@ bool LotSession::OpenHouse(int houseNumber, bool travel, std::string& error) {
     }
     LoadedHousePath=path;
     _OpenedStockPublicLot = false;
+    if (_OpenProbe) {
+        // Distinguish an installed template, a neighbourhood file and a visit.
+        const bool local = hood && path.size() > hood->UserPath.size() &&
+            path[hood->UserPath.size()] == '/' && path.compare(0, hood->UserPath.size(), hood->UserPath) == 0;
+        MarkOpen(LotOpenPhase::ReadHouse, resumingVisit ? 2u : local ? 1u : 0u);
+    }
     try {
         using FSO::Files::Formats::IFF::IffFile;
         if (houseNumber == 56 && !travel && !_PreparingDemolition && hood && hood->GetZoning(56)) {
@@ -292,6 +299,7 @@ bool LotSession::OpenHouse(int houseNumber, bool travel, std::string& error) {
     }
     catch (std::exception& e) { error = "Cannot open " + path + ": " + e.what(); return false; }
 
+    MarkOpen(LotOpenPhase::HouseOpened);
     return true;
 }
 
@@ -493,7 +501,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         VMWorldActivator act(_VM.get(), _World.get());
         const bool privateResidence = !travel && !publicLot && resident && _AllowsLive && !_PreparingDemolition;
         Blueprint = act.LoadFromIff(_House.get(), true, privateResidence ? LoadedHousePath : std::string{},
-            _OpenedStockPublicLot && !travel && IsPublicEditor() && IsLotEditor());
+            _OpenedStockPublicLot && !travel && IsPublicEditor() && IsLotEditor(), _OpenProbe, houseNumber);
         _MissingPublicEditorObjects = act.LastRestore.MissingPublicEditorObjects;
 #if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         // Replacing unavailable objects changes the property before the first edit.
@@ -635,6 +643,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         interactionRestored = true;
     };
 
+    MarkOpen(LotOpenPhase::Family, travel);
     FSO::Files::LoadProgress::Step(lotTag + (travel ? "travellers" : "family"));
     if (travel) {
         std::vector<std::string> log;
@@ -737,6 +746,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
             _Ctx->ObserveSpatialPeriod();
         }
     }
+    MarkOpen(LotOpenPhase::LoadCallbacks, static_cast<uint32_t>(Family.size()));
     // All saved objects and native interaction frames are available now. A
     // legacy foreign neighbour OID can be repaired without restarting actions.
     Engine::Utils::VMTS1Neighbourhood::RepairForeignObjectSocialReferences(_VM.get());
@@ -760,6 +770,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
 #endif
     }
     catch (const std::exception& e) { error = std::string("Object load failed: ") + e.what(); return false; }
+    MarkOpen(LotOpenPhase::View);
     FSO::Files::LoadProgress::Step(lotTag + "view");
     // FreeSims UILotControl: the goto ghost used for "Go Here" pie menus on empty floor
     auto gotoGroup = _Ctx->CreateObjectInstance(GOTO_GUID, LotTilePos::OUT_OF_WORLD, Direction::NORTH, true, false);

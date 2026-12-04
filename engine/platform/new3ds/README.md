@@ -23,6 +23,13 @@ and exports the latest session to `cache/opendollhouse-session.log` on normal
 exit. An optional empty `3ds/OpenDollhouse/debug` file enables detailed
 loading traces; it is not required for normal performance logs.
 
+On a New 3DS, the session log also includes `[3ds-lot-open]` entries with the
+recent phases of each lot opening. `before-render`, `render-complete` and
+`first-submitted` distinguish entry to the renderer from submission of both
+screens. Check the screens to confirm the first image actually appeared. Quit
+normally to export the log. A process killed before normal exit can lose the
+in-memory measurements.
+
 Choose the game language on first launch. Use the D-pad or touch a language,
 then press A or tap OK. Hold L while starting the app to change this choice.
 The preference is stored in `3ds/OpenDollhouse/saves/language.txt`.

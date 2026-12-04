@@ -28,7 +28,8 @@ public class LauncherActivity extends Activity {
                 Toast.makeText(this,"Copy GameData and UserData into the displayed game folder first.",Toast.LENGTH_LONG).show();return;
             }
             String code=CODES[language.getSelectedItemPosition()];getPreferences(0).edit().putString("language",code).apply();
-            startActivity(new Intent(this,GameActivity.class).putExtra("language",code));
+            startActivity(new Intent(this, GameActivity.class).putExtra("language", code)
+                .putExtra("canvas_bands", getIntent().getBooleanExtra("canvas_bands", false)));
         });
         ScrollView scroll=new ScrollView(this);scroll.addView(box);setContentView(scroll);
     }

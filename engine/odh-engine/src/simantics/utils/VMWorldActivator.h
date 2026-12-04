@@ -18,6 +18,14 @@
 #include "world/model/XmlHouse.h"
 namespace FSO { namespace SimAntics { class VM; class VMAvatar; class XmlCharacter; } }
 
+namespace FSO::SimAntics {
+enum class LotOpenPhase : uint8_t {
+    Requested, BeginLoad, RecoverHouse, ReadHouse, HouseOpened, ReuseHouse,
+    Architecture, DecodeObjects, ResolveDefinitions, BuildGraph, RestoreObjects, Activated,
+    Family, LoadCallbacks, View, SessionReady, BeforeRender, RenderComplete, FirstSubmitted, Failed
+};
+}
+
 class VMWorldActivator {
 public:
     struct MissingResidentFiles : std::runtime_error {
@@ -27,6 +35,7 @@ public:
     using Blueprint = FSO::LotView::Model::Blueprint;
     using FloorTile = FSO::LotView::Model::FloorTile;
     using WallTile = FSO::LotView::Model::WallTile;
+    using LotOpenProbe = void (*)(FSO::SimAntics::LotOpenPhase, int house, uint32_t detail) noexcept;
 
     static const std::unordered_set<uint32_t> ControllerObjects;
     /// TS1(sims): value for global 33 "Machine Level" (0 low .. 2 high: how much traffic, how many walk-bys
@@ -40,7 +49,8 @@ public:
     /// Both loaders create the Blueprint/VMArchitecture on vm->Context (the context owns them) and return the blueprint.
     Blueprint* LoadFromXML(FSO::LotView::Model::XmlHouseData& model);
     Blueprint* LoadFromIff(FSO::Files::Formats::IFF::IffFile* iff, bool deferInteractionRestore = false,
-                           const std::string& savedPath = {}, bool stockPublicEditor = false);
+                           const std::string& savedPath = {}, bool stockPublicEditor = false,
+                           LotOpenProbe probe = nullptr, int house = 0);
     static bool IsStockPublicEditorSource(int houseNumber, const std::vector<uint8_t>& bytes);
 
     /// Restore the original controller bootstrap after an exact native home

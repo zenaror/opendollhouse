@@ -71,6 +71,17 @@ queue depth and delivered pointer position without adding per-event logging.
 These measurements require a run on the device; building the APK alone does
 not produce performance results.
 
+To compare full-canvas upload with experimental full-width bands, start the
+launcher with `adb shell am start -S -n org.opendollhouse/.LauncherActivity --ez canvas_bands true`
+and press **Play**. Before switching modes, save and quit the game normally.
+Start the launcher with the same command and omit the extra to return to full
+upload. Use the same scene, save and renderer for both
+runs. Compare `mode`, `canvas_bytes` and `presents` in `[portable-display]`,
+along with frame time and memory in `[android-perf]`. Canvas bytes exclude the
+separate cursor upload. On return from Home, check the image and cursor before
+using touch or controller input. A resume submission in the log marks work sent
+to SDL. Check the image on the device to confirm it appeared.
+
 Choose a language and press **Play**. Missing text may fall back to English;
 localization is still being adapted. The landscape window preserves the
 original 800×600 layout's proportions. Touch selects directly; a mouse and

@@ -74,6 +74,27 @@ static void CheckCanvasUpload() {
     verify(pixels.size()*4);
     upload.Invalidate();
     verify(pixels.size()*4);
+
+    upload = SdlCanvasUpload(SdlCanvasUpload::Region::FullWidthBands);
+    verify(pixels.size()*4);
+    verify(0);
+    pixels[31*w+50] ^= 0x38;
+    pixels[32*w+50] ^= 0x38;
+    verify(32*w*sizeof(Uint32));
+    Check(SDL_UpdateTexture(texture.get(),&cursor,fakeCursor,4*4)==0,"paint cursor for band upload");
+    upload.paintedCursor=cursor;
+    pixels[180*w+50]^=0x12;
+    upload.bytes=0;
+    Check(upload.Upload(texture.get(),pixels,w,h,true) && upload.bytes==16*w*sizeof(Uint32) &&
+          upload.paintedCursor.w==cursor.w,"untouched band retains the cursor");
+    verify(16*w*sizeof(Uint32));
+
+    texture.reset();
+    texture.reset(SDL_CreateTexture(renderer.get(),SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STREAMING,w,h));
+    Check(bool(texture),"recreate texture with the same dimensions");
+    upload.Invalidate();
+    verify(pixels.size()*4);
+    verify(0);
 }
 int main(){SDL_SetMainReady();try{
  SDL_setenv("SDL_VIDEODRIVER","dummy",1);SDL_setenv("SDL_AUDIODRIVER","dummy",1);

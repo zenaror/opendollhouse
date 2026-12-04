@@ -62,6 +62,7 @@ public:
     ~SdlPortableInput(){if(pad_)SDL_GameControllerClose(pad_);if(Enabled()&&oldCursor_>=0)SDL_ShowCursor(oldCursor_);}
     SdlPortableInput(const SdlPortableInput&)=delete;
     SdlPortableInput& operator=(const SdlPortableInput&)=delete;
+    void SetRenderer(SDL_Renderer* renderer) { renderer_ = renderer; }
     bool Enabled()const{return profile_!=PortableInputProfile::Disabled;}
     bool Focused()const{
         const auto flags=SDL_GetWindowFlags(window_);

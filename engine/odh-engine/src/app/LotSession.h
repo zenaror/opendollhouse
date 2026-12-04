@@ -21,6 +21,7 @@
 
 namespace FSO {
 namespace SimAntics { namespace Model { struct VMArchitectureCommand; } }
+namespace SimAntics { enum class LotOpenPhase : uint8_t; }
 namespace LotView { class World; namespace Model { class Blueprint; } }
 namespace SimAntics { class VM; class VMContext; class VMEntity; class VMAvatar; namespace Engine { class VMThread; } namespace Model { class VMDialogInfo; class VMHeadlineRendererProvider; namespace TSOPlatform { class VMAsyncState; } } }
 namespace Files { namespace Formats { namespace IFF { class IffFile; } } }
@@ -94,6 +95,8 @@ public:
     // A confirmed residential purchase hands the same open IFF to the live loader.
     bool LoadForDemolition(int houseNumber, std::string& error);
     bool OpenHouse(int houseNumber, bool travel, std::string& error);
+    using OpenProbe = void (*)(FSO::SimAntics::LotOpenPhase, int house, uint32_t detail) noexcept;
+    void SetOpenProbe(OpenProbe probe) { _OpenProbe = probe; }
     void SetHalfResolutionLot(bool enabled) { _HalfResolutionLot = enabled; }
     // Supply the host preference before loading any authored object routines.
     void ApplyFreeWillPreference(bool enabled);
@@ -216,6 +219,10 @@ public:
     bool EntityScreenPos(FSO::SimAntics::VMEntity* e, float& sx, float& sy, float heightTiles = 0.0f);
 
 private:
+    OpenProbe _OpenProbe = nullptr;
+    void MarkOpen(FSO::SimAntics::LotOpenPhase phase, uint32_t detail = 0) const noexcept {
+        if (_OpenProbe) _OpenProbe(phase, HouseNumber, detail);
+    }
     bool UsesSavedEditorCamera() const;
     struct BuildEdit;
     bool FinalizeBuildRange(size_t first, std::string* error = nullptr);

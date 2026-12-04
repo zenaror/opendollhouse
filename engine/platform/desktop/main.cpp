@@ -18,8 +18,10 @@
 #include "core/png.h"
 #include "SdlAudio.h"
 #include "InputSequence.h"
-#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH) || defined(__ANDROID__)
 #include "SdlCanvasUpload.h"
+#endif
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
 #include "SdlPortableLanguage.h"
 #include "app/HandheldLanguage.h"
 #endif
@@ -81,6 +83,9 @@ struct Options {
     uint8_t language = 1;
     bool skipIntro = false, silent = false;
     bool languageExplicit = false, chooseLanguage = false;
+#if defined(__ANDROID__)
+    bool canvasBands = false;
+#endif
 };
 
 void Usage() {
@@ -99,6 +104,9 @@ void Usage() {
         "  --skip-intro      Skip the introduction\n"
         "  --frames N        Diagnostic: exit after N frames without saving\n"
         "  --screenshot PNG  Diagnostic: save the single PC canvas on exit\n"
+#if defined(__ANDROID__)
+        "  --canvas-bands   Diagnostic: compare full-width band uploads on Android\n"
+#endif
         "  --help            Show this help without opening a window\n\n"
         "The PC uses one screen. Saves, cache and data directories must not overlap.");
 }
@@ -139,6 +147,9 @@ Options Parse(int argc, char** argv) {
         else if (key == "--skip-intro") result.skipIntro = true;
         else if (key == "--choose-language") result.chooseLanguage = true;
         else if (key == "--silent") result.silent = true;
+#if defined(__ANDROID__)
+        else if (key == "--canvas-bands") result.canvasBands = true;
+#endif
         else throw std::runtime_error("Unknown option: " + key);
     }
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
@@ -501,15 +512,19 @@ int Run(Options options) {
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
         odh::desktop::CreateCanvasWindow(options.width,options.height,fixedDisplay),SDL_DestroyWindow);
     if (!window) throw std::runtime_error(std::string("Cannot create window: ") + SDL_GetError());
-    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
-        SDL_CreateRenderer(window.get(), -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC), SDL_DestroyRenderer);
-    if (!renderer) renderer.reset(SDL_CreateRenderer(window.get(), -1, SDL_RENDERER_SOFTWARE));
+    const auto createRenderer = [&] {
+        auto* result = SDL_CreateRenderer(window.get(), -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        return result ? result : SDL_CreateRenderer(window.get(), -1, SDL_RENDERER_SOFTWARE);
+    };
+    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(createRenderer(), SDL_DestroyRenderer);
     if (!renderer) throw std::runtime_error(std::string("Cannot create renderer: ") + SDL_GetError());
     if (!portableEnabled && SDL_RenderSetLogicalSize(renderer.get(), options.width, options.height) != 0)
         throw std::runtime_error(std::string("Cannot set canvas size: ") + SDL_GetError());
-    std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture(
-        SDL_CreateTexture(renderer.get(), SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
-            options.width, options.height), SDL_DestroyTexture);
+    const auto createTexture = [&] {
+        return SDL_CreateTexture(renderer.get(), SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
+                                 options.width, options.height);
+    };
+    std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture(createTexture(), SDL_DestroyTexture);
     if (!texture) throw std::runtime_error(std::string("Cannot create screen texture: ") + SDL_GetError());
 
     odh::desktop::SdlPortableInput portable(window.get(),renderer.get(),options.width,options.height,portableProfile);
@@ -579,6 +594,15 @@ int Run(Options options) {
     simapp::App app;
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
     odh::desktop::SdlCanvasUpload canvasUpload;
+#elif defined(__ANDROID__)
+    odh::desktop::SdlCanvasUpload canvasUpload(odh::desktop::SdlCanvasUpload::Region::FullWidthBands);
+    const bool useCanvasBands = options.canvasBands && options.width == 800 && options.height == 600;
+    std::uint64_t fullCanvasBytes = 0;
+    bool rebuildAndroidTexture = false;
+    bool androidNeedsFrame = false;
+    bool androidInBackground = false;
+#endif
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH) || defined(__ANDROID__)
     const odh::CursorImage* paintedImage = nullptr;
     SDL_Point paintedPoint{};
 #endif
@@ -657,6 +681,11 @@ int Run(Options options) {
         std::printf("[portable-display] canvas_bytes=%llu presents=%llu\n",
             static_cast<unsigned long long>(canvasUpload.bytes),static_cast<unsigned long long>(performance.Presents));
         canvasUpload.bytes=0;
+#elif defined(__ANDROID__)
+        std::printf("[portable-display] mode=%s canvas_bytes=%llu presents=%llu\n", useCanvasBands ? "bands" : "full",
+            static_cast<unsigned long long>(canvasUpload.bytes + fullCanvasBytes),
+            static_cast<unsigned long long>(performance.Presents));
+        canvasUpload.bytes = fullCanvasBytes = 0;
 #endif
         std::fflush(stdout); // preserve the latest sample if the next step fails
         performance.Reset(now); performanceIo = io;
@@ -668,36 +697,92 @@ int Run(Options options) {
     ConsoleStage("app-init-pending");
 #endif
     bool renderFailed = false;
+#if defined(__ANDROID__)
+    bool androidSubmitted = false;
+#endif
     auto present = [&]() {
+#if defined(__ANDROID__)
+        androidSubmitted = false;
+        if (androidInBackground) return;
+#endif
         const auto& canvas = app.DesktopCanvas();
         if (canvas.Width != options.width || canvas.Height != options.height) {
             renderFailed = true;
             std::fprintf(stderr, "desktop: engine returned unexpected canvas size %dx%d\n", canvas.Width, canvas.Height);
             return;
         }
-        const auto portableCanvas=portable.Enabled()?portable.Canvas():odh::desktop::PortableCanvas{};
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
         const double uploadStarted = NowMs();
 #endif
-#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
-        const bool keepCursor = portable.Focused() && !cursorInput.PointerCancelled &&
-            softwareCursor && softwareCursor == paintedImage &&
-            paintedPoint.x == cursorInput.TouchX && paintedPoint.y == cursorInput.TouchY;
-        const bool uploaded=canvasUpload.Upload(texture.get(),canvas.Px,canvas.Width,canvas.Height,keepCursor);
-        SDL_Rect* paintedCursor=&canvasUpload.paintedCursor;
-        const bool drawCursor=portable.Focused() && canvasUpload.paintedCursor.w == 0;
-        paintedImage = softwareCursor;
-        paintedPoint = {cursorInput.TouchX, cursorInput.TouchY};
-#else
-        const bool uploaded=SDL_UpdateTexture(texture.get(), nullptr, canvas.Px.data(), canvas.Width * sizeof(uint32_t))==0;
-        SDL_Rect* paintedCursor=nullptr;
-        const bool drawCursor=portable.Enabled() && portable.Focused();
+        auto draw = [&](const odh::desktop::PortableCanvas& portableCanvas) {
+            bool uploaded;
+            SDL_Rect* paintedCursor = nullptr;
+            bool drawCursor = portable.Enabled() && portable.Focused();
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH) || defined(__ANDROID__)
+#if defined(__ANDROID__)
+            if (useCanvasBands)
 #endif
-        if (!uploaded
-            || (drawCursor && !odh::desktop::SdlPortableInput::UploadCursor(
-                texture.get(),canvas.Px,canvas.Width,canvas.Height,cursorInput,softwareCursor,false,paintedCursor))
-            || SDL_RenderClear(renderer.get()) != 0
-            || SDL_RenderCopy(renderer.get(), texture.get(), nullptr, portable.Enabled()?&portableCanvas.Box:nullptr) != 0) {
+            {
+                const bool keepCursor = drawCursor && !cursorInput.PointerCancelled && softwareCursor &&
+                    softwareCursor == paintedImage && paintedPoint.x == cursorInput.TouchX &&
+                    paintedPoint.y == cursorInput.TouchY;
+                uploaded = canvasUpload.Upload(texture.get(), canvas.Px, canvas.Width, canvas.Height, keepCursor);
+                paintedCursor = &canvasUpload.paintedCursor;
+                drawCursor = drawCursor && paintedCursor->w == 0;
+                paintedImage = softwareCursor;
+                paintedPoint = {cursorInput.TouchX, cursorInput.TouchY};
+            }
+#if defined(__ANDROID__)
+            else
+#endif
+#endif
+#if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
+            {
+                uploaded = SDL_UpdateTexture(texture.get(), nullptr, canvas.Px.data(), canvas.Width * sizeof(Uint32)) == 0;
+#if defined(__ANDROID__)
+                if (uploaded) fullCanvasBytes += canvas.Px.size() * sizeof(Uint32);
+#endif
+            }
+#endif
+            const bool queued = uploaded && (!drawCursor || odh::desktop::SdlPortableInput::UploadCursor(
+                       texture.get(), canvas.Px, canvas.Width, canvas.Height, cursorInput, softwareCursor, false, paintedCursor)) &&
+                SDL_RenderClear(renderer.get()) == 0 &&
+                SDL_RenderCopy(renderer.get(), texture.get(), nullptr, portable.Enabled() ? &portableCanvas.Box : nullptr) == 0;
+#if defined(__ANDROID__)
+            // RenderCopy queues work. Check submission explicitly during recovery.
+            return queued && (!androidNeedsFrame || SDL_RenderFlush(renderer.get()) == 0);
+#else
+            return queued;
+#endif
+        };
+#if defined(__ANDROID__)
+        if (rebuildAndroidTexture) {
+            texture.reset();
+            texture.reset(createTexture());
+        }
+        auto viewport = portable.Canvas();
+        if (!rebuildAndroidTexture && androidNeedsFrame && (viewport.Box.w <= 0 || viewport.Box.h <= 0)) return;
+        bool drawn = texture && viewport.Box.w > 0 && viewport.Box.h > 0 && draw(viewport);
+        if (!drawn && androidNeedsFrame) {
+            texture.reset();
+            renderer.reset();
+            renderer.reset(createRenderer());
+            if (renderer) {
+                portable.SetRenderer(renderer.get());
+                texture.reset(createTexture());
+                canvasUpload.Invalidate();
+                viewport = portable.Canvas();
+                drawn = texture && viewport.Box.w > 0 && viewport.Box.h > 0 && draw(viewport);
+            }
+        } else if (!drawn && useCanvasBands && texture && viewport.Box.w > 0 && viewport.Box.h > 0) {
+            // A failed partial update must never present a mixture of two frames.
+            canvasUpload.Invalidate();
+            drawn = draw(viewport);
+        }
+        if (!drawn) {
+#else
+        if (!draw(portable.Enabled() ? portable.Canvas() : odh::desktop::PortableCanvas{})) {
+#endif
             renderFailed = true;
             std::fprintf(stderr, "desktop: presentation failed: %s\n", SDL_GetError());
             return;
@@ -706,6 +791,13 @@ int Run(Options options) {
         const double uploadDone = NowMs();
 #endif
         SDL_RenderPresent(renderer.get());
+#if defined(__ANDROID__)
+        androidSubmitted = true;
+        if (androidNeedsFrame) {
+            std::printf("[portable-display] android_resume_submit texture_reset=%d\n", int(rebuildAndroidTexture));
+            androidNeedsFrame = rebuildAndroidTexture = false;
+        }
+#endif
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
         performance.Presentation(uploadDone - uploadStarted, NowMs() - uploadDone);
 #endif
@@ -794,6 +886,12 @@ int Run(Options options) {
         inputs.Cancel();keyboard.fill(false);portable.Reset(state);
         state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;
     };
+    const auto inputFocused = [&] {
+#if defined(__ANDROID__)
+        if (androidInBackground || androidNeedsFrame) return false;
+#endif
+        return portable.Enabled() ? portable.Focused() : SDL_GetKeyboardFocus() == window.get();
+    };
     auto keyboardState=[&](SDL_Keymod modifiers) {
         state.DesktopCtrl=(modifiers&KMOD_CTRL)!=0;
         state.DesktopShift=(modifiers&KMOD_SHIFT)!=0;
@@ -810,13 +908,23 @@ int Run(Options options) {
             inputDiagnostics.MaxPollGap=std::max(inputDiagnostics.MaxPollGap,begin-inputDiagnostics.LastPoll);
         inputDiagnostics.LastPoll=begin;++inputDiagnostics.Polls;
 #endif
-        inputs.SetFocused(portable.Enabled()?portable.Focused():SDL_GetKeyboardFocus()==window.get());
+        inputs.SetFocused(inputFocused());
         inputs.BeginPoll();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
             if(event.type==SDL_RENDER_DEVICE_RESET || event.type==SDL_RENDER_TARGETS_RESET)
                 canvasUpload.Invalidate();
+#elif defined(__ANDROID__)
+            if (event.type == SDL_APP_WILLENTERBACKGROUND) androidInBackground = true;
+            if (event.type == SDL_APP_DIDENTERFOREGROUND) androidInBackground = false;
+            if (event.type == SDL_RENDER_DEVICE_RESET) rebuildAndroidTexture = true;
+            if (event.type == SDL_APP_DIDENTERFOREGROUND || event.type == SDL_RENDER_DEVICE_RESET ||
+                event.type == SDL_RENDER_TARGETS_RESET) {
+                canvasUpload.Invalidate();
+                androidNeedsFrame = true;
+                resetCapture("Android presentation changed");
+            }
 #endif
 #if defined(ODH_PLATFORM_VITA) || defined(__ANDROID__)
             inputDiagnostics.QueuePeak=std::max(inputDiagnostics.QueuePeak,inputs.Pending());
@@ -845,8 +953,11 @@ int Run(Options options) {
             if(event.type==SDL_WINDOWEVENT&&(event.window.event==SDL_WINDOWEVENT_SIZE_CHANGED||event.window.event==SDL_WINDOWEVENT_RESIZED))
                 portable.LogGeometry("window-size");
 #endif
-            if(portable.Handle(event,state,inputs,portable.Focused(),app.WantsTextInput(),
+            if(portable.Handle(event,state,inputs,inputFocused(),app.WantsTextInput(),
                 app.Lot()&&app.Lot()->Holder&&app.Lot()->Holder->Holding))continue;
+#if defined(__ANDROID__)
+            if ((androidInBackground || androidNeedsFrame) && event.type != SDL_QUIT) continue;
+#endif
             if(inputs.Discarding() && event.type!=SDL_QUIT)continue;
             switch (event.type) {
             case SDL_QUIT: inputs.Push(state,InputKind::Action,true);break;
@@ -952,7 +1063,7 @@ int Run(Options options) {
             default: break;
             }
         }
-        inputs.SetFocused(portable.Enabled()?portable.Focused():SDL_GetKeyboardFocus()==window.get());
+        inputs.SetFocused(inputFocused());
         if(inputs.TakeOverflow()) {
             std::fprintf(stderr,"desktop: input queue limit reached; stale input discarded and pointer capture cancelled\n");
             resetCapture("queue overflow");
@@ -982,7 +1093,7 @@ int Run(Options options) {
                 for(size_t i=0;i<keyboard.size();++i)keyboard[i]=keys[i]!=0;
                 keyboardState(SDL_GetModState());
             }
-            if(portable.Enabled())portable.Frame(begin-last,state,inputs,portable.Focused(),app.WantsTextInput());
+            if(portable.Enabled())portable.Frame(begin-last,state,inputs,inputFocused(),app.WantsTextInput());
             else inputs.Push(state,InputKind::State);
         }
 #if defined(ODH_PLATFORM_VITA) || defined(__ANDROID__)
@@ -1084,7 +1195,11 @@ int Run(Options options) {
         // Do not report from app.Present: blocking load/save callbacks also use
         // it, before the ordinary frame and its input layer have completed.
         const auto& drawn = app.DrawnFrame();
-        if (!renderFailed && (!havePresented || !(drawn == lastPresented))) {
+        if (!renderFailed && (!havePresented || !(drawn == lastPresented))
+#if defined(__ANDROID__)
+            && androidSubmitted
+#endif
+        ) {
             const char* scene = "other";
             switch (drawn.scene) {
                 case simapp::FramePresentation::Scene::Loading: scene = "loading"; break;

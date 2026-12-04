@@ -37,6 +37,7 @@
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/utils/VMTS1LotSaver.h"
+#include "simantics/utils/VMWorldActivator.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMMotive.h"
 #include "files/formats/iff/chunks/BMP.h"
@@ -420,6 +421,10 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     _DrawnFrame.lot_mode = static_cast<int>(lot.CurrentMode);
     _DrawnFrame.modal = simDialogDrawn || lotDialogDrawn;
     _DrawnFrame.pie = lot.Pie.IsOpen;
+    if (_TraceFirstLotFrame) {
+        _TraceFirstLotFrame = false;
+        MarkLotOpen(LotOpenPhase::RenderComplete);
+    }
     entryMark("ui");
 }
 
@@ -475,6 +480,8 @@ void App::EnterLoadedLot() {
     Speed = _Session->CanEnterLive() && _Session->VM()->GetGlobalValue(17) == 0 ? 1 : 0;
     _Mode = Mode::Live;
     FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": first frame");
+    _TraceFirstLotFrame = _Cfg.LotOpenProbe != nullptr;
+    MarkLotOpen(LotOpenPhase::BeforeRender);
     LiveFrame(AppInput(), 0);
     FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": playing");
 }
@@ -565,7 +572,12 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             const bool retainFrame = _Front->ShouldRetainLotLoadingFrame(_LoadHouse, _LoadTravel);
             if (retainFrame) _DrawnFrame = previousDrawnFrame;
             // Retained residential canvas, or the expansion packs' vehicle loading art.
-            if (_LoadFrames == 0) { _Front->BeginLotLoading(); _LastAudioPump = Now(); } // FIX(sims) FB1
+            if (_LoadFrames == 0) {
+                _TraceFirstLotFrame = false;
+                MarkLotOpen(LotOpenPhase::Requested, _LoadTravel || _LoadReturningHome);
+                _Front->BeginLotLoading();
+                _LastAudioPump = Now();
+            }
             if (_LoadTravel) _Front->DrawTravelLoading(_LoadHouse, _TravelFrom, Top, UI());
             else _Front->DrawLotLoading(_LoadHouse, Top, UI());
             if (!retainFrame) {
@@ -573,6 +585,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
                 _DrawnFrame.house = _LoadHouse;
             }
             if (_LoadFrames++ == 0) break; // show it before the blocking load
+            MarkLotOpen(LotOpenPhase::BeginLoad);
             const bool travel = _LoadTravel || _LoadReturningHome;
             using Engine::Utils::VMTS1Travel;
             const auto* content = FSO::Content::Content::Get();
@@ -585,6 +598,8 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             auto s = std::move(_Front->PurchasedSession);
             const bool openedPurchase = s && s->HouseNumber == _LoadHouse && !travel;
             if (!openedPurchase) s = std::make_unique<LotSession>();
+            s->SetOpenProbe(_Cfg.LotOpenProbe);
+            if (openedPurchase) MarkLotOpen(LotOpenPhase::ReuseHouse);
             s->ApplyFreeWillPreference(_Front->Settings().FreeWill &&
                 (_Front->IsDesktop() || _Front->Settings().AutonomyLevel > 0));
             s->SetHalfResolutionLot(_Cfg.HalfResolutionLot);
@@ -594,6 +609,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             // FIX(sims) FB1: _LoadTravel stays set during the blocking load (the progress redraws show the trip's
             // picture, not the home lot's), cleared once the load returns
             bool loaded = false;
+            bool outOfMemory = false;
             // TS1(sims): any exception (std::bad_alloc on the 3DS) ends on the error screen + log.txt instead of
             // retrying the load every frame
             try {
@@ -603,11 +619,16 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
                                              travel, firstHomeEntry);
                 if (loaded && firstHomeEntry) loaded = _Front->Model().CompleteHomeEntry(_LoadHouse, err);
             }
-            catch (std::bad_alloc&) { err = "Out of memory while loading house " + std::to_string(_LoadHouse) + " (step: " + _LoadStep + ")"; }
+            catch (std::bad_alloc&) {
+                outOfMemory = true;
+                MarkLotOpen(LotOpenPhase::Failed, 1);
+                err = "Out of memory while loading house " + std::to_string(_LoadHouse) + " (step: " + _LoadStep + ")";
+            }
             catch (std::exception& e) { err = std::string("Lot load failed: ") + e.what() + " (step: " + _LoadStep + ")"; }
             _LoadTravel = false;
             _LoadReturningHome = false;
             if (!loaded) {
+                if (!outOfMemory) MarkLotOpen(LotOpenPhase::Failed);
                 s.reset(); // Release all VM references before the normal neighbourhood reload.
                 FSO::Files::LoadProgress::Step("FATAL: " + err);
                 _Error = err;
@@ -657,6 +678,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             char lb[128]; snprintf(lb, sizeof lb, "loaded house %d in %.0f ms, %zu Sims\n", _LoadHouse, Now() - tl, s->Family.size());
             Log += lb;
             _Session = std::move(s);
+            MarkLotOpen(LotOpenPhase::SessionReady, static_cast<uint32_t>(_Session->Family.size()));
             _InitialVacationSavePending = firstVacationEntry;
             if (_Session->HasMissingPublicEditorObjects() &&
                 _Front->CurrentState() == front::FrontEnd::State::Neighbourhood) {

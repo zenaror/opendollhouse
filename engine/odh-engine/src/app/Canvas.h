@@ -8,6 +8,7 @@
 // Platform code converts a canvas to the console framebuffer format (src/platform/3ds/main.cpp)
 // or to PNG (src/tools/sim3ds_host.cpp).
 #pragma once
+#include <array>
 #include <cstdint>
 #include <vector>
 #include <string>
@@ -29,6 +30,13 @@ struct Rect {
 
 class Canvas {
 public:
+    class ScaleSamples {
+        friend class Canvas;
+        void Prepare(int sw, int sh, int dw, int dh);
+        std::vector<std::array<int, 2>> columns_, rows_;
+        int sourceWidth_ = 0, sourceHeight_ = 0;
+    };
+
     int Width = 0, Height = 0;
     std::vector<uint32_t> Px;
 
@@ -61,7 +69,8 @@ public:
         BlendPx(Px[(size_t)y * Width + x], (c & 0x00FFFFFFu) | (ca << 24));
     }
     /// Copies (with scaling, box-averaged) a 32-bit image into dst rect; blend: use the source alpha.
-    void BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bool blend = false);
+    void BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bool blend = false,
+                    ScaleSamples* samples = nullptr);
     /// Copies a 32-bit image at x,y (alpha blended unless opaque).
     void Blit(const uint32_t* src, int sw, int sh, int x, int y, bool blend = true);
 
