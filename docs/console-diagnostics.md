@@ -1,16 +1,17 @@
 # Report slow performance on portable devices
 
-Test builds record information in `opendollhouse.log`. You do not need to enable
-an on-screen counter or pass any launch parameters. Measurements are grouped
-about every five seconds. If a loading step stops responding completely, the
-next entry may be delayed. The measurements do not make the game run faster.
+Test builds collect diagnostics in memory while playing. The game exports the
+latest session to `opendollhouse-session.log` after a normal exit and after
+audio and game files have closed. Measurements are grouped about every five
+seconds. You can keep the previous report by copying it before finishing the
+next session.
 
 | Device | Log location |
 | --- | --- |
-| PlayStation Vita | `ux0:/data/OpenDollhouse/cache/opendollhouse.log` |
-| Nintendo Switch | `sdmc:/switch/OpenDollhouse/cache/opendollhouse.log` |
-| New Nintendo 3DS | `sdmc:/3ds/OpenDollhouse/cache/opendollhouse.log` |
-| Android debug APK | The app's private `cache/engine/opendollhouse.log`; see the command below. |
+| PlayStation Vita | `ux0:/data/OpenDollhouse/cache/opendollhouse-session.log` |
+| Nintendo Switch | `sdmc:/switch/OpenDollhouse/cache/opendollhouse-session.log` |
+| New Nintendo 3DS | `sdmc:/3ds/OpenDollhouse/cache/opendollhouse-session.log` |
+| Android debug APK | The app's private `cache/engine/opendollhouse-session.log`; see the command below. |
 
 New 3DS performance logging does not require a `debug` file. That optional file
 only enables detailed loading traces. Keep normal logs when reporting a stall.
@@ -19,7 +20,7 @@ With USB debugging already authorized, collect the Android debug APK's engine
 log on your computer:
 
 ```sh
-adb exec-out run-as org.opendollhouse cat cache/engine/opendollhouse.log > opendollhouse-android.log
+adb exec-out run-as org.opendollhouse cat cache/engine/opendollhouse-session.log > opendollhouse-android.log
 ```
 
 This differs from Android's `logcat`, which also helps with Java/SDL startup
@@ -34,9 +35,10 @@ failures. `run-as` works with the debug APK; clearing app cache removes this log
    Mention which of those inputs responded and which stalled.
 5. Quit normally. Copy the log before opening the game again.
 
-If the game closes by itself or stops during loading, copy the log anyway.
-Report the device, package used, last screen displayed, roughly how long you
-waited and whether the music was stuttering.
+A forced close or crash can lose the current session held in memory. A file
+already present may belong to the last normal exit. Report the device, package,
+last screen displayed, roughly how long you waited and whether the music was
+stuttering.
 
 For display problems, also report whether the image was stretched, shifted or
 cropped. A photo can help show whether the whole lower panel is visible.
@@ -64,7 +66,7 @@ when available. Resource handle counters cover this reader service, not every
 file opened by the whole application. Keep the complete log when reporting it.
 
 The log helps identify which stage took time and how much memory the program
-used. You do not need to interpret its numbers to report a problem. If the file
+used. The header counts bytes discarded if the in-memory log fills. You do not need to interpret its numbers to report a problem. If the file
 is empty or missing, include that with your steps: its absence also helps the
 investigation.
 

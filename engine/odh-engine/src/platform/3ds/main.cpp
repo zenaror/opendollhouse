@@ -36,6 +36,7 @@
 #include "platform/3ds/AudioNdsp.h"
 #include "files/FilePool.h"
 #include "odh/ConsoleDiagnostics.h"
+#include "platform/common/NewlibSessionLog.h"
 
 using namespace simapp;
 
@@ -155,51 +156,19 @@ static double NowMs() {
     return (double)svcGetSystemTick() / (double)(SYSCLOCK_ARM11 / 1000);
 }
 
-// Logging stays on the main thread; detailed loading-step lines remain opt-in.
-static bool g_logReady = false;
-static void LogFailure(const char* action) {
-    const int error=errno;
-    char text[160];
-    const int n = std::snprintf(text, sizeof text, "OpenDollhouse: log %s failed errno=%d\n", action,error);
-    if (n > 0) svcOutputDebugString(text, std::min(n, int(sizeof text - 1)));
+static void CaptureSessionLog() {
+    const bool output = odh::console::CaptureStream(stdout);
+    const bool error = odh::console::CaptureStream(stderr);
+    std::printf("[3ds-stdio] stdout=%d stderr=%d sink=ram\n", output, error);
 }
-static bool OpenLog() {
-    constexpr const char* path = "sdmc:/3ds/OpenDollhouse/cache/opendollhouse.log";
-    // Share one libctru descriptor state, rather than reopening the SD file twice.
-    FILE* log=std::fopen(path,"a");
-    if (!log) { LogFailure("open"); return false; }
-    const int source=fileno(log), out=fileno(stdout), err=fileno(stderr);
-    if (source<0 || out<0 || err<0) {
-        const int error=errno;std::fclose(log);errno=error;
-        LogFailure("descriptor lookup");return false;
-    }
-    if (dup2(source,out)<0) {
-        const int error=errno;std::fclose(log);errno=error;
-        LogFailure("stdout capture");return false;
-    }
-    if (dup2(source,err)<0) {
-        const int error=errno;std::fclose(log);errno=error;
-        LogFailure("stderr capture");return false;
-    }
-    if (std::fclose(log)!=0) { LogFailure("descriptor close");return false; }
-    if (std::setvbuf(stdout, nullptr, _IOLBF, 0) != 0 ||
-        std::setvbuf(stderr, nullptr, _IONBF, 0) != 0) {
-        LogFailure("buffering"); return false;
-    }
-    if (std::printf("[3ds-stdio] stream=stdout ready=1\n") < 0 ||
-        std::fprintf(stderr, "[3ds-stdio] stream=stderr ready=1\n") < 0 ||
-        std::fflush(stdout) != 0 || std::fflush(stderr) != 0) {
-        LogFailure("health check"); return false;
-    }
-    g_logReady = true;
-    return true;
-}
-static void FlushLog() {
-    // Failed freopen closes that stream; only flush after capture completed.
-    if (!g_logReady) return;
-    const int out=std::fflush(stdout);
-    const int err=std::fflush(stderr);
-    if (out != 0 || err != 0) LogFailure("flush");
+
+static void ExportSessionLog() {
+    constexpr const char* path = "sdmc:/3ds/OpenDollhouse/cache/opendollhouse-session.log";
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::string error;
+    if (!odh::console::CapturedLog().Export(path, &error))
+        svcOutputDebugString(error.data(), error.size());
 }
 
 struct ThreeDsPerformance {
@@ -269,7 +238,6 @@ static void ReportPerformance(const App& app, const char* reason, bool force=fal
         static_cast<unsigned long long>(p.TouchDowns),static_cast<unsigned long long>(p.TouchUps),
         static_cast<unsigned long long>(p.CirclePolls),static_cast<unsigned long long>(p.CStickPolls),
         p.CircleX,p.CircleY,p.CStickX,p.CStickY,p.TouchX,p.TouchY);
-    FlushLog();
     p.Reset(now);
 }
 
@@ -393,19 +361,14 @@ static void PresentFrame(App& app, bool progress=false) {
 }
 
 // FIX(sims): HOME menu / sleep. Pause the game's own sound mixing while the app is suspended (HOME menu, sleep, power
-// menu) and flush the log, so nothing competes with the system applets for CPU/SD while they run.
+// menu) so audio I/O does not compete with the system applets.
 static aptHookCookie g_aptCookie;
 static void OnAptEvent(APT_HookType hook, void*) {
     switch (hook) {
     case APTHOOK_ONSUSPEND: case APTHOOK_ONSLEEP:
-        simaudio::GameAudio::Get().SetSuspended(true); FlushLog(); break;
+        simaudio::GameAudio::Get().SetSuspended(true); break;
     case APTHOOK_ONRESTORE: case APTHOOK_ONWAKEUP:
         simaudio::GameAudio::Get().SetSuspended(false); break;
-    // FIX(sims) SAVE: closed from the HOME menu / power button. APT hooks run inside aptMainLoop() / aptExit() on the
-    // main thread, and every save is a blocking call on that thread (files/SafeFile.h: .new written, flushed, closed,
-    // then renamed), so no save is ever half-done here; give back the read handles and push the log out.
-    case APTHOOK_ONEXIT:
-        FSO::Files::FilePool::CloseAll(); FlushLog(); break;
     default: break;
     }
 }
@@ -424,11 +387,7 @@ int main(int argc, char** argv) {
     mkdir(APP_ROOT, 0777);
     mkdir(SAVE_ROOT, 0777);
     mkdir(CACHE_DIR, 0777);
-    if (!OpenLog()) {
-        aptUnhook(&g_aptCookie);
-        gfxExit();
-        return 1;
-    }
+    CaptureSessionLog();
     g_performance.Reset(NowMs());
     // The optional debug file enables detailed load steps; quiet performance logs are always active.
     bool logSteps = false;
@@ -440,11 +399,10 @@ int main(int argc, char** argv) {
            isNew3DS ? "New" : "Old", osGetMemRegionSize(MEMREGION_APPLICATION) / 1048576.0,
            osGetMemRegionFree(MEMREGION_APPLICATION) / 1048576.0, __ctru_heap_size / 1048576.0,
            __ctru_linear_heap_size / 1048576.0, linearSpaceFree() / 1048576.0);
-    FlushLog();
 
     const auto language = StartupLanguage();
     if (!language) {
-        FlushLog();
+        ExportSessionLog();
         aptUnhook(&g_aptCookie);
         gfxExit();
         return 0;
@@ -575,6 +533,10 @@ int main(int argc, char** argv) {
             fflush(stdout);
         }
         diagnostics.InApp=false;
+        if (!app->Log.empty()) {
+            odh::console::CapturedLog().Append(app->Log.data(), app->Log.size());
+            app->Log.clear();
+        }
         const double frameMs=NowMs()-frameBegin;
         diagnostics.Window.Frame(frameMs,frameMs,frameCompleted ? app->Stats.Vm : 0.0,
             frameCompleted ? app->Stats.World : 0.0,frameCompleted ? app->Stats.Ui : 0.0,
@@ -584,7 +546,8 @@ int main(int argc, char** argv) {
     ReportPerformance(*app,"shutdown",true);
     delete app;
     simaudio::GameAudio::Get().Shutdown();
-    FlushLog();
+    FSO::Files::FilePool::CloseAll();
+    ExportSessionLog();
     aptUnhook(&g_aptCookie);
     gfxExit();
     return 0;

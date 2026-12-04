@@ -496,13 +496,21 @@ bool App::FrontBoot() {
 }
 
 // TS1(sims): the loaders report steps and progress through files/LoadProgress.h. Each step becomes a timestamped
-// log line with the platform's memory summary and the SD I/O so far (3DS: log.txt when the debug file exists, flushed
-// per line, so a hang or crash shows the last step reached); long steps redraw the loading screen with a counter.
+// log line with the platform's memory summary and the SD I/O so far. Long steps redraw the loading screen with
+// a counter. The portable hosts keep these lines in memory until the session ends.
 // Hardware pass (26 Oct): when a step ends, a "done" line gives what it cost (time, file system operations and the time
 // the FS service took for them, from files/FilePool.h FsOps; the host adds its 3DS estimate), and every ~2 s inside a
 // step that touches the SD card a "...still in" heartbeat line is written (FsOps::OnOp), so the last lines of a log
 // always say where the time goes.
 static App* g_LogApp = nullptr;
+
+void App::RemoveLoadHooks() {
+    if (g_LogApp != this) return;
+    g_LogApp = nullptr;
+    FSO::Files::FsOps::OnOp = nullptr;
+    FSO::Files::LoadProgress::StepSink = {};
+    FSO::Files::LoadProgress::ProgressSink = {};
+}
 
 static std::string FsDelta(const FSO::Files::FsOps& a, const FSO::Files::FsOps& b, const FSO::Files::IOStats& ia, const FSO::Files::IOStats& ib) {
     char buf[320];

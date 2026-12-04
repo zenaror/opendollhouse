@@ -28,7 +28,7 @@ std::function<void(const std::string&)> SafeFile::Log;
 static void Say(const std::string& line) {
     if (SafeFile::Log) { SafeFile::Log(line); return; }
     std::printf("[save] %s\n", line.c_str());
-    std::fflush(stdout); // log.txt on the 3DS: the line must reach the card even if the console dies right after
+    std::fflush(stdout); // On portable hosts this flush only feeds the in-memory log.
 }
 static std::string Errno(int e) { return std::to_string(e) + " " + (e ? std::strerror(e) : "unknown"); }
 static std::string Base(const std::string& p) { size_t s = p.find_last_of('/'); return s == std::string::npos ? p : p.substr(s + 1); }

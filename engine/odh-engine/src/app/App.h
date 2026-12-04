@@ -165,6 +165,7 @@ private:
     void CheckCacheVersion();
     // TS1(sims): loading step log + progress redraws during blocking loads (files/LoadProgress.h)
     void InstallLoadHooks();
+    void RemoveLoadHooks();
     void LoadProgressFrame(const std::string& text, float fraction);
     /// FIX(sims) FB1: ticks the sound VM during a blocking lot load (the load loop starts and keeps playing).
     void PumpLoadAudio();

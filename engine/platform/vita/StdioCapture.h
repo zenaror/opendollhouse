@@ -2,9 +2,7 @@
 #pragma once
 
 namespace odh::vita {
-// Capture both the SDK's legacy streams and this calling thread's newlib
-// streams. Call once on the application thread before starting SDL threads.
-// Failure is reported through the native debug output and an exception.
-void CaptureStdio(const char* path);
-
+// Capture both the SDK legacy streams and this thread's newlib streams in RAM.
+// Call on the application thread before starting SDL threads.
+void CaptureStdio();
 }

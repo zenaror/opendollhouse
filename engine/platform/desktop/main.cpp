@@ -30,7 +30,16 @@
 #include "ConsoleDiagnostics.h"
 #include <malloc.h>
 #endif
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH) || defined(__ANDROID__)
+#include "files/FilePool.h"
+#if defined(__ANDROID__)
+#include "platform/common/SessionLog.h"
+#else
+#include "platform/common/NewlibSessionLog.h"
+#endif
+#endif
 #if defined(ODH_PLATFORM_VITA)
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
 #include "../vita/StdioCapture.h"
 #elif defined(ODH_PLATFORM_SWITCH)
@@ -226,12 +235,72 @@ void Prepare(Options& o) {
 #endif
 }
 
-void OpenLog(const fs::path& path) {
-    // Keep upstream printf diagnostics and platform errors together for crash reports.
+#if defined(ODH_PORTABLE_DIAGNOSTICS)
+std::string SessionLogPath;
+#if defined(__ANDROID__)
+odh::console::SessionLog& AndroidSessionLog() {
+    static odh::console::SessionLog log;
+    return log;
+}
+FILE* AndroidLogStream = nullptr;
+FILE* AndroidOriginalOutput = nullptr;
+FILE* AndroidOriginalError = nullptr;
+int WriteAndroidLog(void*, const char* bytes, int count) {
+    if (count > 0) AndroidSessionLog().Append(bytes, size_t(count));
+    return count;
+}
+#endif
+
+void OpenSessionLog(const fs::path& path) {
+    SessionLogPath = path.string();
 #if defined(ODH_PLATFORM_VITA)
-    // SDK consumers use both legacy and thread-local newlib FILE objects.
-    odh::vita::CaptureStdio(path.string().c_str());
+    odh::vita::CaptureStdio();
+#elif defined(ODH_PLATFORM_SWITCH)
+    const bool output = odh::console::CaptureStream(stdout);
+    const bool error = odh::console::CaptureStream(stderr);
+    std::printf("[switch-stdio] stdout=%d stderr=%d sink=ram\n", output, error);
 #else
+    AndroidLogStream = fwopen(nullptr, WriteAndroidLog);
+    if (!AndroidLogStream || std::setvbuf(AndroidLogStream, nullptr, _IONBF, 0) != 0) {
+        if (AndroidLogStream) std::fclose(AndroidLogStream);
+        AndroidLogStream = nullptr;
+        SessionLogPath.clear();
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not capture Android session log");
+        return;
+    }
+    AndroidOriginalOutput = stdout;
+    AndroidOriginalError = stderr;
+    stdout = stderr = AndroidLogStream;
+#endif
+}
+
+void ExportSessionLog() {
+    if (SessionLogPath.empty()) return;
+    // Run has returned, including teardown of App, SDL and the audio callback.
+    FSO::Files::FilePool::CloseAll();
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::string error;
+#if defined(__ANDROID__)
+    stdout = AndroidOriginalOutput;
+    stderr = AndroidOriginalError;
+    std::fclose(AndroidLogStream);
+    AndroidLogStream = nullptr;
+    if (!AndroidSessionLog().Export(SessionLogPath, &error))
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", error.c_str());
+#else
+    if (!odh::console::CapturedLog().Export(SessionLogPath, &error)) {
+#if defined(ODH_PLATFORM_VITA)
+        sceClibPrintf("OpenDollhouse: %s\n", error.c_str());
+#else
+        svcOutputDebugString(error.data(), error.size());
+#endif
+    }
+#endif
+    SessionLogPath.clear();
+}
+#else
+void OpenLog(const fs::path& path) {
     FILE* log = std::fopen(path.string().c_str(), "a");
     if (!log) throw std::runtime_error("Cannot open log: " + path.string());
     std::printf("Log: %s\n", path.string().c_str());
@@ -245,12 +314,10 @@ void OpenLog(const fs::path& path) {
 #endif
     std::fclose(log);
     if (resultOut < 0 || resultErr < 0) throw std::runtime_error("Cannot redirect application log.");
-#endif
-#if !defined(ODH_PLATFORM_VITA)
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
-#endif
 }
+#endif
 
 double NowMs() {
     return SDL_GetPerformanceCounter() * 1000.0 / SDL_GetPerformanceFrequency();
@@ -377,9 +444,11 @@ void ConsoleStage(const char* stage) {
 
 int Run(Options options) {
     Prepare(options);
-    OpenLog(options.cache / "opendollhouse.log");
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
+    OpenSessionLog(options.cache / "opendollhouse-session.log");
     ConsoleStage("startup");
+#else
+    OpenLog(options.cache / "opendollhouse.log");
 #endif
     const auto resourcePatches=odh_host::prepare_reference_patches(options.saves,options.importPatches,options.patches);
     options.patches=resourcePatches.root;
@@ -1064,7 +1133,8 @@ int Run(Options options) {
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--help" || std::string(argv[i]) == "-h") { Usage(); return 0; }
-    try { return Run(Parse(argc, argv)); }
+    int status = 1;
+    try { status = Run(Parse(argc, argv)); }
     catch (const std::exception& error) {
         std::fprintf(stderr, "OpenDollhouse: %s\n", error.what());
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
@@ -1074,6 +1144,9 @@ int main(int argc, char** argv) {
         // A GUI launch has no terminal on Windows. SDL supports this before Init.
         if (argc == 1) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenDollhouse", error.what(), nullptr);
 #endif
-        return 1;
     }
+#if defined(ODH_PORTABLE_DIAGNOSTICS)
+    ExportSessionLog();
+#endif
+    return status;
 }

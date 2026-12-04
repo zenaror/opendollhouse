@@ -18,9 +18,9 @@ is needed.
 Copy your installation data to `3ds/OpenDollhouse/game`, preserving `GameData`,
 `UserData`, expansion directories, audio and custom content. The package does
 not include these files. Saves are in `3ds/OpenDollhouse/saves` and cache in
-`3ds/OpenDollhouse/cache`. Do not delete saves when clearing cache. The game records diagnostics automatically
-in `cache/opendollhouse.log`, including performance summaries about every five
-seconds. An optional empty `3ds/OpenDollhouse/debug` file enables detailed
+`3ds/OpenDollhouse/cache`. Do not delete saves when clearing cache. The game collects performance summaries in memory about every five seconds
+and exports the latest session to `cache/opendollhouse-session.log` on normal
+exit. An optional empty `3ds/OpenDollhouse/debug` file enables detailed
 loading traces; it is not required for normal performance logs.
 
 Choose the game language on first launch. Use the D-pad or touch a language,

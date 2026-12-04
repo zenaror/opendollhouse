@@ -56,7 +56,7 @@ The debug package lets you copy saves to the computer without uninstalling:
 ```sh
 adb exec-out run-as org.opendollhouse tar -C files -cf - saves > opendollhouse-saves.tar
 adb logcat -d > opendollhouse-android.log
-adb exec-out run-as org.opendollhouse cat cache/engine/opendollhouse.log > opendollhouse-engine.log
+adb exec-out run-as org.opendollhouse cat cache/engine/opendollhouse-session.log > opendollhouse-engine.log
 ```
 
 These commands require an installed application and a connected device. They

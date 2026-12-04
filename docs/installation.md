@@ -231,13 +231,13 @@ adb push "/path/to/The Sims/." /sdcard/Android/data/org.opendollhouse/files/game
 This example assumes that the app displayed the same path. The `-r` option
 updates an existing installation when its signature is compatible.
 
-Saves are kept in the internal `files/saves` folder; the log is at
-`cache/engine/opendollhouse.log`. With the test APK, you can copy them to a
+Saves are kept in the internal `files/saves` folder. After normal exit, the log is at
+`cache/engine/opendollhouse-session.log`. With the test APK, you can copy them to a
 computer:
 
 ```sh
 adb exec-out run-as org.opendollhouse tar -C files -cf - saves > opendollhouse-saves.tar
-adb exec-out run-as org.opendollhouse cat cache/engine/opendollhouse.log > opendollhouse-android.log
+adb exec-out run-as org.opendollhouse cat cache/engine/opendollhouse-session.log > opendollhouse-android.log
 ```
 
 **Do not uninstall to update without backing up your saves:** uninstalling can
@@ -274,7 +274,7 @@ ux0:/data/OpenDollhouse/
 VitaShell may show the same location as `ux0:data/OpenDollhouse/game`.
 
 - **Saves:** `ux0:/data/OpenDollhouse/saves`.
-- **Log:** `ux0:/data/OpenDollhouse/cache/opendollhouse.log`.
+- **Log:** `ux0:/data/OpenDollhouse/cache/opendollhouse-session.log`.
 
 Use the front screen for touch and the two halves of the rear touchpad for
 triggers. See [Vita controls](controls.md#vita-rear-touchpad) and
@@ -307,7 +307,7 @@ SD:/3ds/OpenDollhouse/
 ```
 
 - **Saves:** `SD:/3ds/OpenDollhouse/saves`.
-- **Log:** `SD:/3ds/OpenDollhouse/cache/opendollhouse.log`, created automatically.
+- **Log:** `SD:/3ds/OpenDollhouse/cache/opendollhouse-session.log`, exported on normal exit.
   An optional empty `SD:/3ds/OpenDollhouse/debug` file enables detailed loading
   traces; periodic performance logs do not require it.
 
@@ -341,9 +341,9 @@ SD:/switch/OpenDollhouse/
 ```
 
 - **Saves:** `SD:/switch/OpenDollhouse/saves`.
-- **Log:** `SD:/switch/OpenDollhouse/cache/opendollhouse.log`.
+- **Log:** `SD:/switch/OpenDollhouse/cache/opendollhouse-session.log`.
 
-The Switch build supports touch and controllers and writes performance logs.
+The Switch build supports touch and controllers and exports performance logs on normal exit.
 See [performance on the console](status.md#other-platforms).
 
 See the [controls](controls.md#switch-vita-and-android-with-a-controller) and
