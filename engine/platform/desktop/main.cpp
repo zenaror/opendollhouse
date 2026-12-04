@@ -238,15 +238,12 @@ void Prepare(Options& o) {
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
 std::string SessionLogPath;
 #if defined(__ANDROID__)
-odh::console::SessionLog& AndroidSessionLog() {
-    static odh::console::SessionLog log;
-    return log;
-}
+std::unique_ptr<odh::console::SessionLog> AndroidLog;
 FILE* AndroidLogStream = nullptr;
 FILE* AndroidOriginalOutput = nullptr;
 FILE* AndroidOriginalError = nullptr;
-int WriteAndroidLog(void*, const char* bytes, int count) {
-    if (count > 0) AndroidSessionLog().Append(bytes, size_t(count));
+int WriteAndroidLog(void* context, const char* bytes, int count) {
+    if (count > 0) static_cast<odh::console::SessionLog*>(context)->Append(bytes, size_t(count));
     return count;
 }
 #endif
@@ -260,10 +257,12 @@ void OpenSessionLog(const fs::path& path) {
     const bool error = odh::console::CaptureStream(stderr);
     std::printf("[switch-stdio] stdout=%d stderr=%d sink=ram\n", output, error);
 #else
-    AndroidLogStream = fwopen(nullptr, WriteAndroidLog);
+    AndroidLog = std::make_unique<odh::console::SessionLog>();
+    AndroidLogStream = fwopen(AndroidLog.get(), WriteAndroidLog);
     if (!AndroidLogStream || std::setvbuf(AndroidLogStream, nullptr, _IONBF, 0) != 0) {
         if (AndroidLogStream) std::fclose(AndroidLogStream);
         AndroidLogStream = nullptr;
+        AndroidLog.reset();
         SessionLogPath.clear();
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not capture Android session log");
         return;
@@ -286,8 +285,9 @@ void ExportSessionLog() {
     stderr = AndroidOriginalError;
     std::fclose(AndroidLogStream);
     AndroidLogStream = nullptr;
-    if (!AndroidSessionLog().Export(SessionLogPath, &error))
+    if (!AndroidLog->Export(SessionLogPath, &error))
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", error.c_str());
+    AndroidLog.reset();
 #else
     if (!odh::console::CapturedLog().Export(SessionLogPath, &error)) {
 #if defined(ODH_PLATFORM_VITA)
