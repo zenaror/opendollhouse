@@ -526,6 +526,7 @@ Canvas CASSimPreview::ResidentHUDPortrait(const SimAvatar& sim, bool pet) {
     // for pets and the higher viewpoint over their muzzle.
     constexpr int extent = 96, width = 35, height = 41;
     Canvas rendered(extent, extent);
+    std::fill(rendered.Px.begin(), rendered.Px.end(), 0u);
     preview.SetTilt(pet ? 0.06f : 0.52f);
     const Rect clip(0, 0, extent, extent);
     const auto draw = pet
@@ -549,6 +550,7 @@ Canvas CASSimPreview::ResidentHUDPortrait(const SimAvatar& sim, bool pet) {
     const int w = std::max(1, int(std::lround(sourceW*scale)));
     const int h = std::max(1, int(std::lround(sourceH*scale)));
     Canvas cell(width, height);
+    std::fill(cell.Px.begin(), cell.Px.end(), 0u);
     const int destX = (width-w)/2, destY = (height-h)/2;
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x)
         cell.Px[(destY+y)*width+destX+x] = rendered.Px[(top+y*sourceH/h)*extent+left+x*sourceW/w];
