@@ -59,7 +59,7 @@ public:
 
     /// Isolated UI avatar for the original action menu; never changes the world Sim.
     void KeepHeadOnly();
-    void SetResidentHead(const FSO::Vitaboy::SimAvatar& sim);
+    void SetResidentHead(const FSO::Vitaboy::SimAvatar& sim, bool pet);
     static Canvas ResidentHUDPortrait(const FSO::Vitaboy::SimAvatar& sim, bool pet);
     bool DrawPieHead(Canvas& canvas, int cx, int cy, float yaw, float pitch, float scaleFactor = 1.f);
 
@@ -79,6 +79,8 @@ private:
     std::vector<float> _Z;
     float _Height = 5.4f, _HeadY = 4.9f, _HeadSize = 1.2f;
     bool _Child = false;
+    int _PreviewHeadBone = -1;
+    st::Vector3 _PreviewHeadAnchor;
     bool _OriginalBodyPreview = false;
     struct OriginalIdle;
     std::unique_ptr<OriginalIdle> _OriginalIdle;

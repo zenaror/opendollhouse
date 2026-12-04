@@ -44,10 +44,14 @@ void SimAvatar::StripAllButHead() {
     RemoveAppearance(m_BodyInstance, true);
 }
 
-std::unique_ptr<SimAvatar> SimAvatar::MakeHeadPreview() const {
-    if (!BaseSkeleton || !m_HeadInstance || m_HeadInstance->Bindings.empty()) return {};
+std::unique_ptr<SimAvatar> SimAvatar::MakeHeadPreview(bool pet) const {
+    if (!BaseSkeleton || !BaseSkeleton->GetBone("HEAD")) return {};
     auto preview = std::make_unique<SimAvatar>(BaseSkeleton);
-    preview->Bindings = m_HeadInstance->Bindings;
+    if (m_HeadInstance) preview->Bindings = m_HeadInstance->Bindings;
+    // Unleashed pets can have their head geometry in the body binding.
+    if (pet && m_BodyInstance)
+        preview->Bindings.insert(preview->Bindings.end(), m_BodyInstance->Bindings.begin(), m_BodyInstance->Bindings.end());
+    if (preview->Bindings.empty()) return {};
     return preview;
 }
 

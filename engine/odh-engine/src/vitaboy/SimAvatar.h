@@ -66,7 +66,7 @@ public:
     /// </summary>
     void StripAllButHead();
     // Bind pose and shared head geometry, without resolving any outfits or files.
-    std::unique_ptr<SimAvatar> MakeHeadPreview() const;
+    std::unique_ptr<SimAvatar> MakeHeadPreview(bool pet) const;
 
     void ReloadHandgroup();
     void ReloadHead();

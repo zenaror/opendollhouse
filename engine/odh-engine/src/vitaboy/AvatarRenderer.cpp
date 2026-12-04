@@ -295,7 +295,16 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
     // vsVitaboy: position = (1-w)*mul(pos, SkelBindings[x]) + w*mul(bv, SkelBindings[y]); then World*View*Projection.
     // The camera is orthographic (affine), so fold each bone matrix with the whole transform.
     std::vector<Matrix> boneToScreen(skelBones.size());
-    for (size_t i = 0; i < skelBones.size(); i++) boneToScreen[i] = skelBones[i] * wvp;
+    if (static_cast<size_t>(options.HeadBone) < skelBones.size()) {
+        Matrix collapsed = wvp;
+        collapsed.M11 = collapsed.M12 = collapsed.M13 = 0;
+        collapsed.M21 = collapsed.M22 = collapsed.M23 = 0;
+        collapsed.M31 = collapsed.M32 = collapsed.M33 = 0;
+        std::fill(boneToScreen.begin(), boneToScreen.end(), collapsed);
+        boneToScreen[options.HeadBone] = skelBones[options.HeadBone] * wvp;
+    } else {
+        for (size_t i = 0; i < skelBones.size(); i++) boneToScreen[i] = skelBones[i] * wvp;
+    }
 
     RasterTarget t;
     t.fb = &color;

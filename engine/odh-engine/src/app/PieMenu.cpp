@@ -287,7 +287,7 @@ void PieMenu::SetHead(FSO::SimAntics::VMAvatar* sim) {
 #endif
     if (!sim || !sim->Avatar) return;
     Head = std::make_unique<cas::CASSimPreview>();
-    Head->SetResidentHead(*sim->Avatar);
+    Head->SetResidentHead(*sim->Avatar, sim->IsPet());
 }
 
 void PieMenu::AimCompactHead(const Rect& choice) {

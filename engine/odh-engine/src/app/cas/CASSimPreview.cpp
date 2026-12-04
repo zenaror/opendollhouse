@@ -466,6 +466,7 @@ AvatarDrawResult CASSimPreview::DrawAnchored(Canvas& c, const Rect& clip, const 
     ZBuffer zb(c.Width, c.Height, _Z.data());
     AvatarDrawOptions o;
     o.Bilinear = bilinear;
+    o.HeadBone = _PreviewHeadBone;
     o.Clip = st::Rectangle(cl.X, cl.Y, cl.W, cl.H);
     r = DrawAvatar(fb, zb, cam, *_Avatar, pos, direction, o);
     if (tilted) RestoreTilt();
@@ -504,15 +505,21 @@ AvatarDrawResult CASSimPreview::DrawHead(Canvas& c, const Rect& clip, float cx, 
 void CASSimPreview::KeepHeadOnly() {
     if(_Avatar) _Avatar->StripAllButHead();
 }
-void CASSimPreview::SetResidentHead(const SimAvatar& sim) {
-    _Avatar = sim.MakeHeadPreview();
+void CASSimPreview::SetResidentHead(const SimAvatar& sim, bool pet) {
+    _Avatar = sim.MakeHeadPreview(pet);
     _TiltSign = 0;
+    _PreviewHeadBone = -1;
     Measure();
+    if (_Avatar && pet) {
+        const auto* head = _Avatar->Skeleton->GetBone("HEAD");
+        _PreviewHeadBone = head->Index;
+        _PreviewHeadAnchor = head->AbsolutePosition;
+    }
 }
 
 Canvas CASSimPreview::ResidentHUDPortrait(const SimAvatar& sim, bool pet) {
     CASSimPreview preview;
-    preview.SetResidentHead(sim);
+    preview.SetResidentHead(sim, pet);
     if (!preview.Valid()) return {};
 
     // Frame the installed head like the F1 cell, retaining the common scale
@@ -520,8 +527,12 @@ Canvas CASSimPreview::ResidentHUDPortrait(const SimAvatar& sim, bool pet) {
     constexpr int extent = 96, width = 35, height = 41;
     Canvas rendered(extent, extent);
     preview.SetTilt(pet ? 0.06f : 0.52f);
-    if (!preview.DrawHead(rendered, Rect(0, 0, extent, extent), 48.f, 48.f, 73.f, 0.f).Pixels)
-        return {};
+    const Rect clip(0, 0, extent, extent);
+    const auto draw = pet
+        ? preview.DrawAnchored(rendered, clip, preview._PreviewHeadAnchor + Vector3(0.f, 0.1f, 0.f),
+                               48.f, 48.f, 62.f, FRONT, true)
+        : preview.DrawHead(rendered, clip, 48.f, 48.f, 73.f, 0.f);
+    if (!draw.Pixels) return {};
     int left = extent, top = extent, right = 0, bottom = 0;
     for (int y = 0; y < extent; ++y) for (int x = 0; x < extent; ++x) {
         if (!(rendered.Px[y*extent+x] >> 24)) continue;
@@ -550,7 +561,8 @@ bool CASSimPreview::DrawPieHead(Canvas& canvas,int cx,int cy,float yaw,float pit
     const float scale=100.f/std::tan(float(M_PI)/6.f)*5.12f/13.5f*scaleFactor;
     const float savedTilt=_TiltAngle;
     _TiltAngle=float(M_PI)/6.f+pitch;
-    const auto result = DrawAnchored(canvas,Rect(cx-100,cy-100,200,200),st::Vector3(0,_HeadY,0),
+    const auto anchor = _PreviewHeadBone >= 0 ? _PreviewHeadAnchor : Vector3(0, _HeadY, 0);
+    const auto result = DrawAnchored(canvas,Rect(cx-100,cy-100,200,200),anchor,
                                      float(cx),float(cy),scale,FRONT+yaw,true);
     _TiltAngle=savedTilt;
     return result.Pixels != 0;

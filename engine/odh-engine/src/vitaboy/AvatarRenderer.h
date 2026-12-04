@@ -114,6 +114,9 @@ enum class AvatarCullMode { None, Back, Front };
 struct AvatarDrawOptions {
     st::Color Tint = st::Color(255, 255, 255, 255); // AmbientLight * geom.Color (room light, ghost colour)
     bool Bilinear = false;      // XNA used Linear filtering; nearest is faster and close at Near zoom
+    // The original head-only camera collapses every other bone. Used for
+    // portraits with head geometry stored in a larger skinned mesh.
+    int HeadBone = -1;
     // World-only source material selection; previews retain their own tint.
     // This does not select texture filtering or certify the original light rig.
     bool OriginalMaterials = false;
