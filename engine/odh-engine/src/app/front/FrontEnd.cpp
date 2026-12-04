@@ -93,10 +93,13 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
     AutonomyLevel=std::clamp(AutonomyLevel,0,3);
     if (HandheldGraphics) {
         // Old profiles recorded PC values before handhelds exposed those controls.
-        if (handheldGraphicsVersion < 1) Shadows = false;
+        if (handheldGraphicsVersion < 1) {
+            Shadows = Lighting = false;
+            CharacterDetail = 0;
+        }
         if (handheldGraphicsVersion < 2) {
-            Lighting = InterfaceEffects = false;
-            TerrainDetail = CharacterDetail = 0;
+            InterfaceEffects = false;
+            TerrainDetail = 0;
         }
         AntiAlias = false;
     }

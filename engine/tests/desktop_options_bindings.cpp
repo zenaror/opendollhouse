@@ -65,6 +65,13 @@ int main(){try{
     need(reopenedHandheld.Shadows&&reopenedHandheld.Lighting&&reopenedHandheld.InterfaceEffects&&
          reopenedHandheld.TerrainDetail==2&&reopenedHandheld.CharacterDetail==1,
          "handheld graphics choices survive restart");
+    const auto portableV1=dir/"handheld-v1.txt";
+    {std::ofstream f(portableV1);f<<"HandheldGraphicsVersion=1\nShadows=1\nLighting=1\nCharacterDetail=2\n";}
+    front::FrontSettings migratedHandheld;
+    migratedHandheld.Load(portableV1.string(),true);
+    need(migratedHandheld.Shadows&&migratedHandheld.Lighting&&migratedHandheld.CharacterDetail==2&&
+         !migratedHandheld.InterfaceEffects&&migratedHandheld.TerrainDetail==0,
+         "new handheld settings keep prior editable choices and retain the inexpensive defaults");
     front::FrontSettings freshHandheld;
     freshHandheld.Load((dir/"nonexistent").string(),true);
     need(!freshHandheld.AntiAlias&&!freshHandheld.Shadows&&!freshHandheld.Lighting&&!freshHandheld.InterfaceEffects&&
@@ -383,8 +390,17 @@ int main(){try{
     app._Session->_World=std::make_unique<FSO::LotView::World>();
     app._Session->World()->DrawAvatarShadows=false;app.ApplyPlaySettings();
     need(app._Session->World()->DrawAvatarShadows,"new World receives the preference on the load/travel boundary");
-    app._Front->_Cfg.Desktop=false;app._Session->World()->DrawAvatarShadows=false;app.ApplyPlaySettings();
-    need(!app._Session->World()->DrawAvatarShadows,"portable hosts retain their existing rendering defaults");
+    app._Front->_Cfg.Desktop=false;
+    graphics.Shadows=true;graphics.Lighting=true;graphics.TerrainDetail=1;graphics.CharacterDetail=2;
+    app.ApplyPlaySettings();
+    auto& compactWorld=*app._Session->World();
+    need(compactWorld.State.OriginalObjectShadows&&!compactWorld.DrawAvatarShadows&&
+         compactWorld.State.ObjectLighting&&compactWorld.State.TerrainDetail==1,
+         "compact hosts apply object masks, lighting and terrain without legacy avatar circles");
+    graphics.Shadows=false;graphics.Lighting=false;graphics.TerrainDetail=0;
+    app.ApplyPlaySettings();
+    need(!compactWorld.State.OriginalObjectShadows&&!compactWorld.State.ObjectLighting&&compactWorld.State.TerrainDetail==0,
+         "compact hosts can lower graphics settings on an open lot");
     auto& options=front::GameOptions::Get();auto* previous=options.FE;const auto pending=options.Pending;
     struct Restore{front::GameOptions& o;front::FrontEnd* fe;front::GameOptions::Action a;~Restore(){o.FE=fe;o.Pending=a;}}restore{options,previous,pending};
     options.FE=&fe;DesktopOptionsPanel controller;
