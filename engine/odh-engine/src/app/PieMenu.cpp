@@ -281,13 +281,13 @@ std::vector<std::string> PieMenu::VisibleLabels() const {
 void PieMenu::SetHead(FSO::SimAntics::VMAvatar* sim) {
     Head.reset();
     HeadFrameCurrent = false;
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
-    OriginalHead = sim;
-    if (Desktop) return;
-#endif
+#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
     if (!sim || !sim->Avatar) return;
     Head = std::make_unique<cas::CASSimPreview>();
     Head->SetResidentHead(*sim->Avatar, sim->IsPet());
+#else
+    OriginalHead = sim;
+#endif
 }
 
 void PieMenu::AimCompactHead(const Rect& choice) {
@@ -397,15 +397,16 @@ void PieMenu::DrawDesktop(Canvas& c,[[maybe_unused]] const Canvas* residentIcon)
     original::DrawDesktopPie(c,OriginalFrame,OriginalLayout,{HeadX,HeadY},OriginalCaptions,selected,parent,
         PieArt.width==201 && PieArt.height==201?&PieArt:nullptr,OriginalPointer.pressed(),Highlight>=0,
         [&](Canvas& target){
-#if !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
-            if(OriginalHead && OriginalPCUI::Get().DrawPieHead(target,OriginalHead,{HeadX,HeadY},HeadRenderTarget))
-                return;
-#endif
+#if defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
             if (DrawResidentHead(target, HeadX, HeadY, {HeadX-HeadRenderTarget[0], HeadY-HeadRenderTarget[1]}, false))
                 return;
             if(residentIcon && residentIcon->Width>0 && residentIcon->Height>0)
                 target.Blit(residentIcon->Px.data(),residentIcon->Width,residentIcon->Height,
                             HeadX-residentIcon->Width/2,HeadY-residentIcon->Height/2,true);
+#else
+            if (OriginalHead)
+                OriginalPCUI::Get().DrawPieHead(target, OriginalHead, {HeadX, HeadY}, HeadRenderTarget);
+#endif
     });
 }
 
