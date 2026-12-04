@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "app/Canvas.h"
 #include "app/FramePresentation.h"
@@ -65,6 +66,7 @@ public:
         std::function<std::string()> MemInfo;  // platform memory summary for those lines ("heap 12.3 MB free ...")
         std::function<double()> CpuMs;         // host: process CPU time (the 3DS estimate of each step); empty on the 3DS
         LotSession::OpenProbe LotOpenProbe = nullptr; // fixed-size platform diagnostics; called on the game thread
+        void (*SaveProbe)(int house, bool saved, std::string_view error) noexcept = nullptr;
     };
 
     enum class Mode { Boot, Front, Loading, Live, Error, LotLoadNotice };

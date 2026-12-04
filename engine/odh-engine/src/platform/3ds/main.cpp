@@ -39,6 +39,7 @@
 #include "files/FilePool.h"
 #include "odh/ConsoleDiagnostics.h"
 #include "platform/common/NewlibSessionLog.h"
+#include "platform/common/SessionLogHooks.h"
 #include "simantics/utils/VMWorldActivator.h"
 
 using namespace simapp;
@@ -175,6 +176,7 @@ struct LotOpenHistory {
 };
 static_assert(sizeof(LotOpenHistory) <= 4096, "New 3DS lot-open diagnostics exceeds its RAM budget");
 LotOpenHistory lotOpenHistory;
+bool g_recordLotOpenHistory = false;
 
 void RecordLotOpen(LotOpenPhase phase, int house, uint32_t detail) noexcept {
     auto& history = lotOpenHistory;
@@ -225,14 +227,14 @@ const char* LotOpenName(LotOpenPhase phase) noexcept {
     return "unknown";
 }
 
-void AppendLotOpenHistory() {
+bool WriteLotOpenHistory(FILE* file) noexcept {
     const auto& history = lotOpenHistory;
-    if (!history.Count) return;
-    auto& log = odh::console::CapturedLog();
+    if (!history.Count) return true;
     const auto first = history.Count > LotOpenCapacity ? history.Count - LotOpenCapacity : 0;
     char line[256];
+    bool ok = true;
     const auto appendLine = [&](int size) {
-        if (size > 0) log.Append(line, std::min(static_cast<size_t>(size), sizeof(line) - 1));
+        if (size <= 0 || std::fputs(line, file) < 0) ok = false;
     };
     appendLine(std::snprintf(line, sizeof(line), "[3ds-lot-open] schema=1 retained=%lu dropped=%lu\n",
         static_cast<unsigned long>(history.Count - first), static_cast<unsigned long>(first)));
@@ -249,6 +251,7 @@ void AppendLotOpenHistory() {
             static_cast<unsigned long>(sample.Detail), static_cast<unsigned long long>(sample.Reads),
             static_cast<unsigned long long>(sample.BytesRead), int(sample.HeapUsed), int(sample.LinearFree)));
     }
+    return ok;
 }
 }
 
@@ -262,9 +265,8 @@ static void ExportSessionLog() {
     constexpr const char* path = "sdmc:/3ds/OpenDollhouse/cache/opendollhouse-session.log";
     std::fflush(stdout);
     std::fflush(stderr);
-    AppendLotOpenHistory();
     std::string error;
-    if (!odh::console::CapturedLog().Export(path, &error))
+    if (!odh::console::CapturedLog().Export(path, &error, WriteLotOpenHistory))
         svcOutputDebugString(error.data(), error.size());
 }
 
@@ -490,6 +492,7 @@ int main(int argc, char** argv) {
     mkdir(SAVE_ROOT, 0777);
     mkdir(CACHE_DIR, 0777);
     CaptureSessionLog();
+    odh::console::CapturedLog().StartRecovery(CACHE_DIR);
     g_performance.Reset(NowMs());
     // The optional debug file enables detailed load steps; quiet performance logs are always active.
     bool logSteps = false;
@@ -527,7 +530,14 @@ int main(int argc, char** argv) {
     cfg.VMBudgetMs = 14.0;      // at most ~14 ms of SimAntics per frame; ultra speed degrades gracefully
     cfg.ThumbInterval = 2;      // touch-screen copy of the lot at half rate (saves ~1.5 M instructions/frame)
     cfg.NowMs = NowMs;
-    if (isNew3DS) cfg.LotOpenProbe = RecordLotOpen;
+    g_recordLotOpenHistory = isNew3DS;
+    cfg.LotOpenProbe = [](LotOpenPhase phase, int house, uint32_t detail) noexcept {
+        odh::console::NoteLot(odh::console::CapturedLog(), phase, house, detail);
+        if (g_recordLotOpenHistory) RecordLotOpen(phase, house, detail);
+    };
+    cfg.SaveProbe = [](int house, bool saved, std::string_view error) noexcept {
+        odh::console::NotePlayerSave(odh::console::CapturedLog(), house, saved, error);
+    };
     // TS1(sims): one timestamped line per loading step in log.txt with the memory left (App::InstallLoadHooks)
     cfg.LogSteps = logSteps;
     // FIX(sims) hardware pass: "app free" was osGetMemRegionFree(APPLICATION), which never changes after start-up
@@ -547,9 +557,11 @@ int main(int argc, char** argv) {
     try {
         app->Init(cfg);
     } catch (std::bad_alloc&) {
+        odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 1, "init out of memory");
         printf("init: out of memory\n");
         fflush(stdout);
     } catch (std::exception& e) {
+        odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 0, e.what());
         printf("init: %s\n", e.what());
         fflush(stdout);
     }
@@ -628,10 +640,12 @@ int main(int argc, char** argv) {
             frameCompleted=true;
         } catch (std::bad_alloc&) {
             ++diagnostics.FrameErrors;
+            odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 1, "frame out of memory");
             printf("frame: out of memory | %s\n", cfg.MemInfo().c_str());
             fflush(stdout);
         } catch (std::exception& e) {
             ++diagnostics.FrameErrors;
+            odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 0, e.what());
             printf("frame: %s\n", e.what());
             fflush(stdout);
         }

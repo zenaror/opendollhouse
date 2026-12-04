@@ -885,6 +885,7 @@ bool App::SaveOpenLot(bool leaving) {
     } catch (const std::exception& ex) {
         error = ex.what();
     }
+    if (_Cfg.SaveProbe) _Cfg.SaveProbe(_Session->HouseNumber, saved, error);
     if (saved) {
         _Session->MarkLotSaved();
         _PendingLotDetails.reset();

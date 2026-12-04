@@ -59,6 +59,8 @@ public:
     void Mix(int16_t* out, int frames);
 
     int ActiveVoices() const;
+    /// Game-thread check before a diagnostic checkpoint. Streams are created on that thread.
+    bool HasStreams() const;
     uint64_t FramesMixed() const { return _FramesMixed; }
     /// Peak |sample| of the last Mix call (0..32767), for meters/tests.
     int LastPeak() const { return _LastPeak; }

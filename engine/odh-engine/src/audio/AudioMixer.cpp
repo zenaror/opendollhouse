@@ -337,6 +337,12 @@ int AudioMixer::ActiveVoices() const {
     return n;
 }
 
+bool AudioMixer::HasStreams() const {
+    Guard g(*this);
+    for (const auto& voice : _Voices) if (voice->Stream) return true;
+    return false;
+}
+
 // 4-point Catmull-Rom interpolation, t in Q15. Cheap on the ARM11 (SMULL) and much cleaner than linear for the
 // 22 kHz -> 32.7 kHz effects and the 44.1 kHz -> 32.7 kHz music.
 static inline int32_t Cubic(int16_t p0, int16_t p1, int16_t p2, int16_t p3, int32_t t) {

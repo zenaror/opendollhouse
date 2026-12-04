@@ -1,10 +1,11 @@
 # Report slow performance on portable devices
 
-Test builds collect diagnostics in memory while playing. The game exports the
-latest session to `opendollhouse-session.log` after a normal exit and after
-audio and game files have closed. Measurements are grouped about every five
-seconds. You can keep the previous report by copying it before finishing the
-next session.
+Test builds collect diagnostics in memory while playing. The game exports
+`opendollhouse-session.log` after audio and game files have closed. The report
+keeps the beginning, recent text, and the first and latest recorded events for
+lot entry, player saves and handled failures. The header records gaps if the
+session generated more text than the buffer can hold. Measurements are
+grouped about every five seconds.
 
 | Device | Log location |
 | --- | --- |
@@ -35,10 +36,19 @@ failures. `run-as` works with the debug APK; clearing app cache removes this log
    Mention which of those inputs responded and which stalled.
 5. Quit normally. Copy the log before opening the game again.
 
-A forced close or crash can lose the current session held in memory. A file
-already present may belong to the last normal exit. Report the device, package,
-last screen displayed, roughly how long you waited and whether the music was
-stuttering.
+## Collect a report after a crash
+
+Look in the same cache directory for `opendollhouse-recovery.txt`. It marks the
+current session as incomplete. The game starts it before loading content and
+can update it once before loading a lot and after successful player saves when
+no audio is streaming from storage. After relaunch, look for
+`opendollhouse-previous-recovery.txt`. The report contains the last saved
+checkpoint. A hard crash or power loss can still lose events recorded after it.
+
+An existing `opendollhouse-session.log` may belong to the last normal exit.
+Include your device, package, last screen, and any error code or crash report.
+For the Android debug APK, substitute the recovery filename in the same
+`adb exec-out` command.
 
 For display problems, also report whether the image was stretched, shifted or
 cropped. A photo can help show whether the whole lower panel is visible.
@@ -66,8 +76,7 @@ when available. Resource handle counters cover this reader service, not every
 file opened by the whole application. Keep the complete log when reporting it.
 
 The log helps identify which stage took time and how much memory the program
-used. The header counts bytes discarded if the in-memory log fills. You do not need to interpret its numbers to report a problem. If the file
-is empty or missing, include that with your steps: its absence also helps the
-investigation.
+used. The header counts bytes discarded if the in-memory log fills. Send the whole
+file with your steps, or mention if it is empty or missing.
 
 See the [installation guide](installation.md) and [controls](controls.md).

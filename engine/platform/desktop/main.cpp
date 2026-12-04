@@ -34,6 +34,7 @@
 #endif
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH) || defined(__ANDROID__)
 #include "files/FilePool.h"
+#include "platform/common/SessionLogHooks.h"
 #if defined(__ANDROID__)
 #include "platform/common/SessionLog.h"
 #else
@@ -259,6 +260,14 @@ int WriteAndroidLog(void* context, const char* bytes, int count) {
 }
 #endif
 
+odh::console::SessionLog* ActiveSessionLog() noexcept {
+#if defined(__ANDROID__)
+    return AndroidLogStream ? AndroidLog.get() : nullptr;
+#else
+    return &odh::console::CapturedLog();
+#endif
+}
+
 void OpenSessionLog(const fs::path& path) {
     SessionLogPath = path.string();
 #if defined(ODH_PLATFORM_VITA)
@@ -282,10 +291,11 @@ void OpenSessionLog(const fs::path& path) {
     AndroidOriginalError = stderr;
     stdout = stderr = AndroidLogStream;
 #endif
+    ActiveSessionLog()->StartRecovery(path.parent_path().string());
 }
 
 void ExportSessionLog() {
-    if (SessionLogPath.empty()) return;
+    if (SessionLogPath.empty() || !ActiveSessionLog()) return;
     // Run has returned, including teardown of App, SDL and the audio callback.
     FSO::Files::FilePool::CloseAll();
     std::fflush(stdout);
@@ -816,6 +826,14 @@ int Run(Options options) {
     config.CacheDir = options.cache.generic_string();
     config.LanguageCode = options.language;
     config.Desktop = true;
+#if defined(ODH_PORTABLE_DIAGNOSTICS)
+    config.LotOpenProbe = [](FSO::SimAntics::LotOpenPhase phase, int house, uint32_t detail) noexcept {
+        if (auto* log = ActiveSessionLog()) odh::console::NoteLot(*log, phase, house, detail);
+    };
+    config.SaveProbe = [](int house, bool saved, std::string_view error) noexcept {
+        if (auto* log = ActiveSessionLog()) odh::console::NotePlayerSave(*log, house, saved, error);
+    };
+#endif
 #if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH) && !defined(__ANDROID__)
     config.HostFocusEvents = true;
 #endif
@@ -1253,6 +1271,7 @@ int main(int argc, char** argv) {
     catch (const std::exception& error) {
         std::fprintf(stderr, "OpenDollhouse: %s\n", error.what());
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
+        if (auto* log = ActiveSessionLog()) log->Note(odh::console::SessionLog::Event::RuntimeError, -1, 0, error.what());
         ConsoleStage("exception");
 #endif
 #if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)

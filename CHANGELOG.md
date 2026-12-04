@@ -13,6 +13,9 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- Portable session reports preserve early errors and save and lot milestones
+  when a long session fills the log. An incomplete session leaves a recovery
+  report in the cache.
 - The F1 portraits and queued Sim and pet actions reuse the same faces.
   Vita, Switch, New 3DS and Android can show a turning 3D head in the action
   menu using the Sim already loaded on the lot.
