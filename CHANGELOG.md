@@ -206,6 +206,9 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- Sims choose a surface for automatically placed objects, including Superstar
+  trophies, using the original surface scores and distance rules.
+
 - The desktop Fame panel shows activity previews for the selected rank.
 
 - Saving a lot preserves the chosen roof pitch when it is very close to

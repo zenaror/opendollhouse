@@ -904,7 +904,7 @@ int main(){try{
         Require(energy.EffectRangeMaximum==13500,"check edits must leave the shared row intact");
         Require(f.actor->Thread->Queue.empty(),"the tested row must not enter the live queue");
     });
-    for (const uint16_t function : {1, 3, 6}) Scenario("authored-object-function-"+std::to_string(function),[=]{
+    for (const uint16_t function : {1, 2, 3, 6}) Scenario("authored-object-function-"+std::to_string(function),[=]{
         Fixture f;
         f.vm.TS1=true;
         f.Add(0);

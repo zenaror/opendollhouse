@@ -30,7 +30,7 @@ VMPrimitiveExitCode VMRunFunctionalTree::Execute(VMStackFrame* context, VMPrimit
     auto entry = VMFindBestObjectForFunction::FunctionToEntryPoint.at(operand->Function); // C# array index throws when out of range
     const auto function = operand->Function;
     const bool directTS1Call = context->VM()->TS1 &&
-        (function == 1 || function == 3 || function == 6 || function == 7);
+        (function == 1 || function == 2 || function == 3 || function == 6 || function == 7);
     auto ent = context->StackObject;
     // FIX(sims): a null stack object crashed the app (segfault seen on Downtown house 24). FreeSO (TS1):
     // "if (ent == null || ent.Dead) return GOTO_FALSE" - e.g. Bar Drink 'Sit and Order' when 'find empty table' left
@@ -40,9 +40,9 @@ VMPrimitiveExitCode VMRunFunctionalTree::Execute(VMStackFrame* context, VMPrimit
     if (ent->EntryPoints[entry].ActionFunction != 0)
     {
         bool Execute;
-        // DVD 44f76a calls the selected action directly. Cooking, disposal
-        // and washing check availability during the search. Picking up a
-        // dish must also enter the action when its table slot is occupied.
+        // DVD 44f76a calls the selected action directly. The search has
+        // already checked receivers for cooking, placement, disposal and
+        // washing. Dining also uses the selected receiver's action directly.
         if (!directTS1Call && ent->EntryPoints[entry].ConditionFunction != 0)
         {
             auto Behavior = ent->GetBHAVWithOwner(ent->EntryPoints[entry].ConditionFunction, context->VM()->Context);
