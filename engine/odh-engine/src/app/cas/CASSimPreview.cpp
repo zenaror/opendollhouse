@@ -510,6 +510,40 @@ void CASSimPreview::SetResidentHead(const SimAvatar& sim) {
     Measure();
 }
 
+Canvas CASSimPreview::ResidentHUDPortrait(const SimAvatar& sim, bool pet) {
+    CASSimPreview preview;
+    preview.SetResidentHead(sim);
+    if (!preview.Valid()) return {};
+
+    // Frame the installed head like the F1 cell, retaining the common scale
+    // for pets and the higher viewpoint over their muzzle.
+    constexpr int extent = 96, width = 35, height = 41;
+    Canvas rendered(extent, extent);
+    preview.SetTilt(pet ? 0.06f : 0.52f);
+    if (!preview.DrawHead(rendered, Rect(0, 0, extent, extent), 48.f, 48.f, 73.f, 0.f).Pixels)
+        return {};
+    int left = extent, top = extent, right = 0, bottom = 0;
+    for (int y = 0; y < extent; ++y) for (int x = 0; x < extent; ++x) {
+        if (!(rendered.Px[y*extent+x] >> 24)) continue;
+        left = std::min(left, x);
+        top = std::min(top, y);
+        right = std::max(right, x+1);
+        bottom = std::max(bottom, y+1);
+    }
+    if (right <= left || bottom <= top) return {};
+
+    const int sourceW = right-left, sourceH = bottom-top;
+    const float fit = std::min(float(width)/sourceW, 37.f/sourceH);
+    const float scale = pet ? std::min(1.f, fit) : fit;
+    const int w = std::max(1, int(std::lround(sourceW*scale)));
+    const int h = std::max(1, int(std::lround(sourceH*scale)));
+    Canvas cell(width, height);
+    const int destX = (width-w)/2, destY = (height-h)/2;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x)
+        cell.Px[(destY+y)*width+destX+x] = rendered.Px[(top+y*sourceH/h)*extent+left+x*sourceW/w];
+    return cell;
+}
+
 bool CASSimPreview::DrawPieHead(Canvas& canvas,int cx,int cy,float yaw,float pitch,float scaleFactor) {
     // Same 200px, PI/3 field-of-view, zoom5.12, distance13.5 as the
     // previously validated original_pie_portrait_camera UI profile.

@@ -788,16 +788,10 @@ const Canvas* LotScreen::FaceFor(VMAvatar* a, int frame) {
         for (int y = 0; y < all.Height; y++)
             for (int x = 0; x < fw; x++) out->Px[(size_t)y * fw + x] = all.Px[(size_t)y * all.Width + frame * fw + x];
     } else if (a->Avatar) {
-        cas::CASSimPreview preview;
-        preview.SetResidentHead(*a->Avatar);
-        if (preview.Valid()) {
-            auto face = std::make_unique<Canvas>(35, 41);
-            face->Clear(RGBA(0, 0, 80));
-            preview.SetTilt(0.52f);
-            if (preview.DrawHead(*face, Rect(0, 0, 35, 41), 17.5f, 22.f, 38.f, 0.f).Pixels) {
-                out = std::move(face);
-                source = "resident-head";
-            }
+        auto face = cas::CASSimPreview::ResidentHUDPortrait(*a->Avatar, a->IsPet());
+        if (face.Width) {
+            out = std::make_unique<Canvas>(std::move(face));
+            source = "resident-head";
         }
     }
     if (!out) {

@@ -4,6 +4,7 @@
 #include "app/ui/OriginalPresentation.h"
 #include "app/front/TS1Font.h"
 #include "app/front/ResGraphics.h"
+#include "app/cas/CASSimPreview.h"
 #include "linux_text_renderer.hpp"
 #include "content/ContentManager.h"
 #include "simantics/entities/VMAvatar.h"
@@ -43,6 +44,12 @@ using Avatar=FSO::SimAntics::VMAvatar;
 using Entity=FSO::SimAntics::VMEntity;
 using BMP=FSO::Files::Formats::IFF::Chunks::BMP;
 using STR=FSO::Files::Formats::IFF::Chunks::STR;
+#if defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+constexpr bool UseResidentHudPortraits = true;
+#else
+constexpr bool UseResidentHudPortraits = false;
+#endif
+
 Canvas canvas(const odh::BitmapImage& b){Canvas c(int(b.width),int(b.height));for(size_t i=0;i<c.Px.size();++i){const auto& p=b.pixels[i];c.Px[i]=RGBA(p[0],p[1],p[2],b.bit_count==32?p[3]:255);if(p[0]==255&&p[1]==0&&p[2]==255)c.Px[i]=0;}return c;}
 odh::AvatarBodyStrings body_input(STR* s){
     odh::AvatarBodyStrings body;
@@ -81,6 +88,7 @@ struct OriginalPCUI::Impl {
     Canvas pause_label;
     odh_host::OriginalPanelState last_state{};odh_host::OriginalControlPanelLayout last_layout{};
     struct Faces {std::string source,input;odh_host::CharacterUiImages images;std::vector<Canvas> canvases;std::optional<odh::BitmapImage> generated;
+        bool triedResident = false;
 #if defined(__vita__) || defined(__SWITCH__)
         original::RetainedRegion cell;
         unsigned last_frame=4;
@@ -111,20 +119,25 @@ struct OriginalPCUI::Impl {
         if(!image)throw odh::FormatError("original HUD portrait: "+portraits->diagnostic());
         return image;
     }
-    Faces& faces(Avatar* a){return faces(a->Object);}
-    Faces& faces(FSO::Content::GameObject* object){
+    Faces& faces(Avatar* a) { return faces(a->Object, a); }
+    Faces& faces(FSO::Content::GameObject* object, Avatar* avatar = nullptr) {
         const uint32_t guid=object->GUID;
         const auto body=body_input(object->Resource->Get<STR>(object->OBJ->BodyStringID));
         std::string input="hud-cell-v2:"+object->Resource->Name;
+        const bool resident = UseResidentHudPortraits && avatar && avatar->Avatar;
         input+='\0';input+=body.avatar_type;
         for(const auto* part:{&body.body,&body.head,&body.hands[0],&body.hands[1],&body.hands[2],&body.hands[3],&body.hands[4],&body.hands[5]}){input+='\0';input+=*part;}
         auto found=characters.find(guid);
         if(found!=characters.end()){
-            if(found->second.input==input){last_source=found->second.source;return found->second;}
+            auto& cached = found->second;
+            if (cached.input == input && (!resident || cached.triedResident || !cached.images.faces.empty())) {
+                last_source = cached.source;
+                return cached;
+            }
             characters.erase(found);
         }
         if(characters.size()>=64)characters.erase(characters.begin());
-        Faces f;f.input=std::move(input);
+        Faces f;f.input=std::move(input);f.triedResident=resident;
         // The household bar needs only this resident's face strip. Other panels
         // request their own images when opened.
         auto* iff=object->Resource->MainIff();
@@ -142,16 +155,31 @@ struct OriginalPCUI::Impl {
         if (!f.images.faces.empty()) {
             for (const auto& face : f.images.faces) f.canvases.push_back(canvas(face));
             last_source = "authored BMP2002 guid="+std::to_string(guid)+" resource="+object->Resource->Name;
-        } else if (const auto* portrait = preview().hud_portrait(body)) {
-            f.generated = *portrait;
-            f.canvases.push_back(canvas(*portrait));
-            last_source = portraits->portrait_source();
-        } else if (const auto* thumb = authored_avatar_icon(object)) {
-            f.canvases.push_back(canvas(*thumb));
-            last_source = "fallback BMP2004 guid="+std::to_string(guid);
         } else {
             last_source.clear();
+            if (resident) {
+                auto portrait = cas::CASSimPreview::ResidentHUDPortrait(*avatar->Avatar, avatar->IsPet());
+                if (portrait.Width) {
+                    f.generated = original::Bitmap(portrait);
+                    f.canvases.push_back(std::move(portrait));
+                    last_source = "generated resident HUD cell guid="+std::to_string(guid);
+                }
+            } else if (!UseResidentHudPortraits) {
+                if (const auto* portrait = preview().hud_portrait(body)) {
+                    f.generated = *portrait;
+                    f.canvases.push_back(canvas(*portrait));
+                    last_source = portraits->portrait_source();
+                }
+            }
+            if (f.canvases.empty()) {
+                if (const auto* thumb = authored_avatar_icon(object)) {
+                    f.canvases.push_back(canvas(*thumb));
+                    last_source = "fallback BMP2004 guid="+std::to_string(guid);
+                }
+            }
         }
+        if (UseResidentHudPortraits && !last_source.empty())
+            std::printf("[portable-portrait] %s\n", last_source.c_str());
         f.source=last_source;return characters.emplace(guid,std::move(f)).first->second;
     }
     const odh::BitmapImage* authored_avatar_icon(FSO::Content::GameObject* object){
@@ -321,7 +349,7 @@ void OriginalPCUI::DrawQueue(Canvas& c,Avatar* a){
                 // The action queue and F1 use the same decoded or generated cell.
                 if (!faces.images.faces.empty()) image = &faces.images.faces.front();
                 else if (faces.generated) image = &*faces.generated;
-                if (!image) image = P->live_avatar_portrait(avatar);
+                if (!image && !UseResidentHudPortraits) image = P->live_avatar_portrait(avatar);
                 if (!image) {
                     kind = odh_host::QueueIconKind::avatar_thumbnail;
                     image = P->authored_avatar_icon(avatar->Object);

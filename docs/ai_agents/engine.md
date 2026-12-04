@@ -205,7 +205,7 @@ situation.
 | A Sim moves in front of furniture | Cached scenery supplies both color and depth. Depth determines which part of the Sim the furniture hides. |
 | A player enters a house | The engine uses archive indexes to find the residents' outfits and reads the portraits needed for the household panel. |
 | An action menu opens on a handheld or Android | The engine draws the selected Sim's head from the avatar in memory and caches the image while the angle stays the same. New 3DS draws a smaller image for its touch menu. |
-| The HUD or action queue draws a Sim or pet | Both prefer the face cell from BMP 2002. Without that resource, SDL uses its shared F1 portrait cache and New 3DS renders and caches the loaded head. BMP 2004 is a fallback. |
+| The HUD or action queue draws a Sim or pet | Both prefer the face cell from BMP 2002. Without that resource, portable builds render and cache the loaded head. The PC uses its existing portrait renderer. BMP 2004 is a fallback. |
 | Part of the screen changes on Vita or Switch | The host can upload just the changed bands of pixels. Scrolling or a transition can trigger a full upload. The debug log records the bytes sent for the canvas. |
 
 The New 3DS draws the lot at 400×240. Its lower screen can reuse that image on
