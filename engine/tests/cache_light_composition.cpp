@@ -53,12 +53,20 @@ int Maximum(const std::vector<uint32_t>& a,const std::vector<uint32_t>& b){
         maximum=std::max(maximum,std::abs(int((a[i]>>(8*c))&255)-int((b[i]>>(8*c))&255)));
     return maximum;
 }
+struct SampledObject : ObjectComponent {
+    SampledObject() : ObjectComponent(nullptr) {}
+    int samples = 0;
+    st::Vector3 DrawPosition() override {
+        ++samples;
+        return ObjectComponent::DrawPosition();
+    }
+};
 struct Fixture {
     IffFile iff;
     std::array<st::Color,2> colors{{{200,80,40},{40,160,80}}};
     SPR2 spr;
     DGRP group;
-    ObjectComponent object{nullptr};
+    SampledObject object;
     Model::Blueprint blueprint{4,2};
     WorldState state{4,2,nullptr};
     _2DWorldBatch batch;
@@ -111,6 +119,16 @@ struct Fixture {
         world.MergeLayer(world.StaticObjects.Buffer,f,{0,0,4,2});return f;
     }
 };
+void ObjectViewSamplesPositionOnce(){
+    Fixture f(false,true);
+    f.object.samples = 0;
+    bool memberChanged = false;
+    f.world.CaptureObjects(f.state, memberChanged);
+    const auto& view = f.world.FrameObjects.at(0);
+    Check(view.Eligible && view.Partial && view.Bounds.Width > 0,
+          "snapshot must cover a translucent object with computed bounds");
+    Check(f.object.samples == 1, "snapshot must reuse the same resolved draw position");
+}
 void CacheCases(bool palette,bool mixed,uint32_t background){
     Fixture f(palette,mixed);
     auto direct=f.Direct(background),cached=f.Cached(background);
@@ -797,6 +815,7 @@ void DiagonalWallCut(){
 }
 }
 int main(){try{
+    ObjectViewSamplesPositionOnce();
     for(bool palette:{false,true})for(bool mix:{false,true})
         for(uint32_t bg:{0xff000000u,0xff3c2814u})CacheCases(palette,mix,bg);
     Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();MosaicFragmentOrder();OriginalFractionalSprite();OriginalLotBackdrop();OriginalObjectPosition();DiagonalWallCut();return 0;

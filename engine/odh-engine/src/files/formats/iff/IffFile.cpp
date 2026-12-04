@@ -451,18 +451,26 @@ std::unique_ptr<IffFile> IffFile::OpenReadOnly(const std::string& path)
 bool IffFile::LoadDeferred(IffChunk* chunk)
 {
     if (chunk->DeferredOffset < 0) return false;
+    constexpr uint32_t headerSize = 76;
     std::vector<uint8_t> bytes;
     std::string err;
-    int64_t off = chunk->DeferredOffset;
-    chunk->DeferredOffset = -1;
-    if (!FSO::Files::FilePool::ReadAt(SourcePath, off, chunk->DeferredSize, bytes, &err))
+    if (!FSO::Files::FilePool::ReadAt(SourcePath, chunk->DeferredOffset, chunk->DeferredSize, bytes, &err))
         throw std::runtime_error("Could not read " + err);
-    if (bytes.size() < 76 || std::memcmp(bytes.data(), chunk->ChunkType.data(), 4) != 0)
+    if (bytes.size() < headerSize || std::memcmp(bytes.data(), chunk->ChunkType.data(), 4) != 0)
         throw std::runtime_error("IFF: deferred chunk mismatch in " + SourcePath);
-    uint32_t size = BE32(&bytes[4]);
-    if (size < 76 || size > bytes.size()) throw std::runtime_error("IFF: bad deferred chunk size in " + SourcePath);
-    chunk->ChunkLabel = Label64(&bytes[12]);
-    chunk->ChunkData.assign(bytes.begin() + 76, bytes.begin() + size);
+    const uint32_t size = BE32(&bytes[4]);
+    if (size < headerSize || size > bytes.size()) throw std::runtime_error("IFF: bad deferred chunk size in " + SourcePath);
+    auto label = Label64(&bytes[12]);
+    if (bytes.capacity() == size && size != headerSize) {
+        // Transfer the original read buffer. Keep only header-sized slack,
+        // since mapped chunk bounds can also include gaps or padding.
+        bytes.erase(bytes.begin(), bytes.begin() + headerSize);
+        chunk->ChunkData.swap(bytes);
+    } else {
+        chunk->ChunkData.assign(bytes.begin() + headerSize, bytes.begin() + size);
+    }
+    chunk->ChunkLabel = std::move(label);
+    chunk->DeferredOffset = -1;
     DeferredLoads++;
     return true;
 }

@@ -5,6 +5,7 @@
  */
 // sims audio — RIFF/WAVE reading and writing.
 #include "audio/WavFile.h"
+#include "files/Endian.h"
 #include <cstring>
 
 namespace simaudio {
@@ -99,13 +100,22 @@ int WavStream::Read(int16_t* out, int maxFrames) {
     size_t want = (size_t)maxFrames * frameBytes;
     if (want > left) want = left - left % frameBytes;
     if (want == 0) return 0;
+    if (bps == sizeof(int16_t)) {
+        // PCM16 already has the mixer's layout. Only big-endian hosts need a
+        // byte swap, and doing it in-place avoids a second stream buffer.
+        const size_t frames = std::fread(out, frameBytes, want / frameBytes, _F);
+        _Pos += frames * frameBytes;
+        if (FSO::Files::Endian::IsBigEndian()) {
+            for (size_t i = 0; i < frames * size_t(_Info.Channels); ++i)
+                out[i] = FSO::Files::Endian::SwapInt16(out[i]);
+        }
+        return static_cast<int>(frames);
+    }
     _Tmp.resize(want);
     size_t got = std::fread(_Tmp.data(), 1, want, _F);
     got -= got % frameBytes;
     _Pos += got;
-    size_t n = got / (size_t)bps;
-    if (bps == 2) for (size_t i = 0; i < n; i++) out[i] = (int16_t)RdU16(&_Tmp[i * 2]);
-    else for (size_t i = 0; i < n; i++) out[i] = (int16_t)(((int)_Tmp[i] - 128) << 8);
+    for (size_t i = 0; i < got; ++i) out[i] = int16_t((int(_Tmp[i]) - 128) * 256);
     return (int)(got / frameBytes);
 }
 

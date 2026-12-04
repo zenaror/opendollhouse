@@ -119,7 +119,7 @@ void ObjectComponent::SignalGraphicChange() {
 }
 
 // Replays the C# property setters for state the VM wrote directly.
-void ObjectComponent::SyncRenderer() {
+void ObjectComponent::SyncRenderer(const st::Vector3* position) {
     bool first = !HasLast;
     if (first || LastDGRP != DGRP) {
         if (!first && dgrp.DGRP() != DGRP) SignalGraphicChange();
@@ -149,7 +149,7 @@ void ObjectComponent::SyncRenderer() {
         if (!first) SignalGraphicChange();
         LastVisible = Visible;
     }
-    auto pos = DrawPosition();
+    const auto pos = position ? *position : DrawPosition();
     if (first || LastPosition != pos) {
         if (!first) SignalGraphicChange(); // visual position changes (slots, animation) without a tile move
         LastPosition = pos;
@@ -169,14 +169,9 @@ void ObjectComponent::SetPlacementRejected(bool rejected) {
     SignalGraphicChange();
 }
 
-void ObjectComponent::ValidateSprite(WorldState& world) {
-    SyncRenderer();
+void ObjectComponent::ValidateSprite(WorldState& world, const st::Vector3* position) {
+    SyncRenderer(position);
     dgrp.ValidateSprite(world);
-}
-
-bool ObjectComponent::HasPartialAlpha(WorldState& world) {
-    ValidateSprite(world);
-    return dgrp.HasPartialAlpha();
 }
 
 st::Vector2 ObjectComponent::GetScreenPos(WorldState& world) {

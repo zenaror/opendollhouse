@@ -107,8 +107,7 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
                 eligible &= position.X >= bounds.Left() && position.X < bounds.Right() &&
                     position.Y >= bounds.Top() && position.Y < bounds.Bottom();
             if (eligible) {
-                obj->ValidateSprite(state);
-                view.Bounds = ObjectScreenBounds(obj, state);
+                view.Bounds = ObjectScreenBounds(obj, state, &position);
                 eligible = view.Bounds.Width > 0 && view.Bounds.X < Origin.X + Composite.Width &&
                     view.Bounds.Y < Origin.Y + Composite.Height && view.Bounds.Right() > Origin.X &&
                     view.Bounds.Bottom() > Origin.Y;
@@ -119,7 +118,7 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
                 view.Flags = obj->DynamicSpriteFlags; view.Flags2 = obj->DynamicSpriteFlags2;
                 view.Room = obj->Room; view.Level = obj->Level; view.Direction = int(obj->Direction);
                 view.Visible = obj->Visible; view.Hidden = obj->CutawayHidden();
-                view.Rejected = obj->PlacementRejected(); view.Partial = obj->HasPartialAlpha(state);
+                view.Rejected = obj->PlacementRejected(); view.Partial = obj->PreparedSpriteHasPartialAlpha();
             } else view.Bounds = {};
             const size_t index = FrameObjects.size();
             view.Changed = !HaveObjectView || index >= PreviousObjects.size() || !(view == PreviousObjects[index]);
@@ -764,11 +763,12 @@ bool World2D::CutDirtyRect(WorldState& state, st::Rectangle& out) {
     return out.Width < bw || out.Height < bh;
 }
 
-st::Rectangle World2D::ObjectScreenBounds(ObjectComponent* obj, WorldState& state) {
-    obj->ValidateSprite(state);
+st::Rectangle World2D::ObjectScreenBounds(ObjectComponent* obj, WorldState& state, const st::Vector3* position) {
+    const auto resolvedPosition = position ? *position : obj->DrawPosition();
+    obj->ValidateSprite(state, &resolvedPosition);
     auto b = obj->Bounding();
     if (b.Width <= 0 || b.Height <= 0) return st::Rectangle();
-    auto oPx = state.WorldSpace.GetScreenFromTile(obj->DrawPosition());
+    auto oPx = state.WorldSpace.GetScreenFromTile(resolvedPosition);
     return st::Rectangle(b.X + (int32_t)oPx.X, b.Y + (int32_t)oPx.Y, b.Width, b.Height);
 }
 

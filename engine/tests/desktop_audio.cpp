@@ -830,6 +830,33 @@ int main(int argc, char** argv) {
 
         const auto directory = std::filesystem::absolute(argv[1]);
         std::filesystem::create_directories(directory);
+        const auto stereoPath = directory / "stereo.wav";
+        const auto slicePath = directory / "stereo-slice.bin";
+        simaudio::SoundBuffer stereo;
+        stereo.Channels = 2;
+        stereo.Rate = 44100;
+        stereo.Samples = {-32768, 32767, -257, 258, -1000, 1000};
+        require(simaudio::WriteWavFile(stereoPath.string(), stereo), "write stereo PCM fixture");
+        std::ifstream encoded(stereoPath, std::ios::binary);
+        const std::vector<uint8_t> wav{std::istreambuf_iterator<char>(encoded), {}};
+        require(wav.size() > 12, "read stereo fixture");
+        constexpr long prefix = 7;
+        const long length = long(wav.size()) - 3; // two whole frames and one byte of the last
+        {
+            std::ofstream slice(slicePath, std::ios::binary);
+            slice.write("FARstub", prefix);
+            slice.write(reinterpret_cast<const char*>(wav.data()), long(wav.size()));
+            require(bool(slice), "write bounded stereo slice fixture");
+        }
+        auto slice = simaudio::WavStream::Open(slicePath.string(), prefix, length);
+        int16_t decoded[6] = {0, 0, 0, 0, 1234, 1234};
+        require(slice && slice->Channels() == 2 && slice->Rate() == 44100, "open embedded stereo PCM16");
+        require(slice->Read(decoded, 3) == 2 && std::equal(decoded, decoded + 4, stereo.Samples.begin()) &&
+                decoded[4] == 1234 && decoded[5] == 1234 && slice->Read(decoded, 3) == 0,
+                "PCM16 preserves stereo samples and stops before the partial frame");
+        require(slice->Rewind() && slice->Read(decoded, 1) == 1 && decoded[0] == -32768 && decoded[1] == 32767,
+                "PCM16 rewind preserves the first stereo frame");
+
         const auto path = directory / "stream.wav";
         require(!std::filesystem::exists(path), "fixture path must be new");
         require(simaudio::WriteWavFile(path.string(), *sample()), "write private PCM fixture");

@@ -79,9 +79,10 @@ public:
     bool VisibleForRendering() const { return Visible && !_PlacementPreviewHidden && !DrawnByLotOverlay; }
     bool PlacementRejected() const { return dgrp.PlacementRejected; }
     bool AuthoredTS1Object = false;
-    bool HasPartialAlpha(WorldState& world);
+    // Reads the sprite validated for the current view by ValidateSprite.
+    bool PreparedSpriteHasPartialAlpha() const { return dgrp.HasPartialAlpha(); }
 
-    void ValidateSprite(WorldState& world);
+    void ValidateSprite(WorldState& world, const st::Vector3* position = nullptr);
     st::Vector2 GetScreenPos(WorldState& world);
 
     void Update(WorldState& world) override;
@@ -103,7 +104,7 @@ private:
     st::Vector3 LastPosition;
     bool HasLast = false;
 
-    void SyncRenderer();
+    void SyncRenderer(const st::Vector3* position = nullptr);
     void SignalGraphicChange();
     float RadianDirection() const;
 };

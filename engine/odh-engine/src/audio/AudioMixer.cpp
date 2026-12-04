@@ -339,14 +339,16 @@ int AudioMixer::ActiveVoices() const {
 
 // 4-point Catmull-Rom interpolation, t in Q15. Cheap on the ARM11 (SMULL) and much cleaner than linear for the
 // 22 kHz -> 32.7 kHz effects and the 44.1 kHz -> 32.7 kHz music.
-static inline int32_t Cubic(int32_t p0, int32_t p1, int32_t p2, int32_t p3, int32_t t) {
-    int64_t a = 3 * (int64_t)(p1 - p2) + p3 - p0;
-    int64_t b = 2 * (int64_t)p0 - 5 * (int64_t)p1 + 4 * (int64_t)p2 - p3;
-    int64_t c = (int64_t)p2 - p0;
-    int64_t y = (t * a) >> 15;
-    y = (t * (b + y)) >> 15;
-    y = (t * (c + y)) >> 16;
-    return p1 + (int32_t)y;
+static inline int32_t Cubic(int16_t p0, int16_t p1, int16_t p2, int16_t p3, int32_t t) {
+    // PCM16 coefficients and shifted intermediates fit in 32 bits. Widen only
+    // the Q15 products so ARM11 can use a single long multiply for each one.
+    const int32_t a = 3 * (p1 - p2) + p3 - p0;
+    const int32_t b = 2 * p0 - 5 * p1 + 4 * p2 - p3;
+    const int32_t c = p2 - p0;
+    int32_t y = int32_t((int64_t(t) * a) >> 15);
+    y = int32_t((int64_t(t) * (b + y)) >> 15);
+    y = int32_t((int64_t(t) * (c + y)) >> 16);
+    return p1 + y;
 }
 
 void AudioMixer::MixVoice(Voice* v, int32_t* acc, int frames) {

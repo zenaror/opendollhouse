@@ -132,6 +132,43 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
     readCase(mappedPath, 0, valid.size(), 2, objectEnd, true);
     STR::DefaultLangCode = savedLanguage;
  });
+ test("deferred IFF retains exact payload across detach and retry", [&] {
+    using FSO::Files::FilePool;
+    auto payload = strings({"deferred"});
+    payload.resize(512 * 1024, 0xA3);
+    for (const size_t padding : {0u, 64u * 1024}) {
+        auto fixture = raw();
+        fixture.Set("STR#", 42, payload, "large deferred chunk", 0x1234);
+        fixture.RsmpIndex = 0;
+        auto original = fixture.Write();
+        original.resize(original.size() + padding, 0xCD);
+        const auto path = (root / (padding ? "padded.iff" : "contiguous.iff")).string();
+        bytes(path, original);
+        auto resource = IffFile::OpenReadOnly(path);
+        auto* rawChunk = resource->SilentListAll().at(0);
+        const auto offset = rawChunk->DeferredOffset;
+        require(offset >= 0 && rawChunk->DeferredSize == 76 + payload.size() + padding,
+                "fixture did not defer the expected range");
+        auto damaged = original;
+        damaged[size_t(offset)] = '?';
+        FilePool::Close(path);
+        bytes(path, damaged);
+        rejects([&] { IffFile::DetachSource(path); }, "deferred header mismatch");
+        require(rawChunk->DeferredOffset == offset && rawChunk->ChunkData.empty(),
+                "failed read consumed the deferred offset");
+        FilePool::Close(path);
+        bytes(path, original);
+        const auto before = FilePool::Stats;
+        require(IffFile::DetachSource(path) == 1 && rawChunk->DeferredOffset < 0,
+                "detach did not materialize the validated chunk");
+        require(FilePool::Stats.Reads - before.Reads == 1 &&
+                FilePool::Stats.BytesRead - before.BytesRead == 76 + payload.size() + padding,
+                "deferred materialization changed the read pattern");
+        require(rawChunk->ChunkData == payload && rawChunk->ChunkLabel == "large deferred chunk" &&
+                rawChunk->ChunkFlags == 0x1234, "payload or metadata changed on detach");
+        require(resource->Get<STR>(42)->GetString(0) == "deferred", "retry lost the decoded string");
+    }
+ });
  for(int version:{0,1,2})test("wire-v"+std::to_string(version)+"-patch-remove-add-comments",[&]{auto dir=root/("v"+std::to_string(version));auto e=replace("STR#",0,base,selected);PIFFEntry add;add.Type="STR#";add.ChunkID=7;add.EntryType=PIFFEntryType::Add;patch(dir/"a.piff","CASE.IFF",{e,remove("STR#",2),add},version,{donor("STR#",7,strings({"added"}))});PIFFRegistry::Init(dir.string());auto f=raw();f.Set("STR#",0,base);f.Set("STR#",2,base);IffFile a;a.Read(f.Write());a.SetFilename("folder/case.iff");require(a.Get<STR>(0)->GetString(0)=="selected","delta not consumed");require(!a.Get<STR>(2),"remove");require(a.Get<STR>(7)->GetString(0)=="added","add");auto pp=PIFFRegistry::GetPIFFs("case.iff")->front()->Get<PIFF>(256);require(pp->Version==version,"version");if(version==2)require(pp->Comment=="file comment"&&pp->Entries[0].Comment=="entry comment","comments");a.SetFilename("CASE.IFF");rejects([&]{a.SetFilename("else.iff");},"rebind");});
  test("independent-clones-deferred-move-flags-label",[&]{auto dir=root/"clone";patch(dir/"a.piff","clone.iff",{replace("STR#",1,base,selected,3) },2,{donor("STR#",7,base)});PIFFRegistry::Init(dir.string());auto f=raw();f.Set("STR#",1,base);f.Set("STR#",3,strings({"swap"}));bytes(root/"clone.iff",f.Write());auto a=IffFile::OpenReadOnly((root/"clone.iff").string());auto b=IffFile::OpenReadOnly((root/"clone.iff").string());require(a->Get<STR>(3)->SourceOffset==-1,"source invalidation");require(a->Get<STR>(3)->GetString(0)=="selected"&&a->Get<STR>(1)->GetString(0)=="swap","move swap");require(a->Get<STR>(3)->ChunkFlags==0x1234&&a->Get<STR>(3)->ChunkLabel=="selected","metadata");auto ap=a->Get<STR>(7),bp=b->Get<STR>(7);require(ap!=bp&&ap->ChunkParent==a.get()&&bp->ChunkParent==b.get(),"clone ownership");ap->SetString(0,"mutated");require(bp->GetString(0)=="base","shared clone data");auto d=PIFFRegistry::GetPIFFs("clone.iff")->front();require(d->Get<STR>(7)->GetString(0)=="base","donor mutated");});
  test("late-binding-rejected",[&]{PIFFRegistry::Init("");auto f=raw();f.Set("STR#",0,base);IffFile a;a.Read(f.Write());a.Get<STR>(0);auto dir=root/"late";patch(dir/"a.piff","late.iff",{replace("STR#",0,base,selected)});PIFFRegistry::Init(dir.string());rejects([&]{a.SetFilename("late.iff");},"late bind");});

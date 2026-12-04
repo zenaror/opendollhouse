@@ -139,7 +139,8 @@ private:
     /// world-pixel bounds of every object painted into the static object layer (keys may be deleted components:
     /// never dereferenced, only looked up)
     std::unordered_map<const WorldComponent*, st::Rectangle> StaticBounds;
-    static st::Rectangle ObjectScreenBounds(Components::ObjectComponent* obj, WorldState& state);
+    static st::Rectangle ObjectScreenBounds(Components::ObjectComponent* obj, WorldState& state,
+                                            const st::Vector3* position = nullptr);
     void TakeStaticBounds(WorldComponent* comp, std::vector<st::Rectangle>& dirty, bool& fallback);
 
     enum Layer { FLOOR = 0, WALL = 1, OBJECTS = 2 };
