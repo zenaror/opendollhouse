@@ -452,12 +452,15 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
     const std::string& localized_cancel,std::uint8_t language,unsigned neighborhood_number,
     const NeighborhoodHoverTextProvider& hover_text,const NeighborhoodPortraitProvider& portraits,
     const NeighborhoodPortraitProvider& known_portraits,const std::function<std::string(std::uint32_t)>& resident_name){
-        auto frame=map.frame;
         const auto hovered_lot=pointer?pick_map_lot(map,(*pointer)[0],(*pointer)[1]):std::nullopt;
         const bool opening=roofs.empty()?hovered_lot.has_value():
             std::any_of(roofs.begin(),roofs.end(),[](const auto& roof){return roof.second.value>0;});
-        if(opening&&!map.background.empty()){
-            frame.pixels=map.background;
+        const bool redraw_houses=opening&&!map.background.empty();
+        odh::RasterFrame frame{map.frame.width, map.frame.height,
+                               redraw_houses ? map.background : map.frame.pixels,
+                               map.frame.depth, map.frame.tested_samples, map.frame.shaded_samples,
+                               map.frame.owner_ids};
+        if(redraw_houses){
             std::map<std::uint16_t,float> openness;
             for(const auto& entry:roofs)openness.emplace(entry.first,entry.second.value);
             draw_map_houses(frame,map,hovered_lot,roofs.empty()?nullptr:&openness);

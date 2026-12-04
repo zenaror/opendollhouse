@@ -292,28 +292,37 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
                              const char* onlyType, bool catalog) {
     using FSO::Files::FilePool;
     std::string err;
-    auto readAt = [&](uint32_t off, uint32_t len, std::vector<uint8_t>& out) {
-        if (!FilePool::ReadAt(path, base + off, len, out, &err)) throw std::runtime_error("Could not read " + err);
-        if (out.size() != len) throw std::runtime_error("IFF: short read in " + path);
-    };
-    auto fullRead = [&]() {
-        std::vector<uint8_t> all;
-        readAt(0, length, all);
-        Read(all);
+    auto readAt = [&](uint32_t off, uint32_t len, uint8_t* out) {
+        const auto got = FilePool::ReadAt(path, base + off, out, len, &err);
+        if (got < 0) throw std::runtime_error("Could not read " + err);
+        if (got != len) throw std::runtime_error("IFF: short read in " + path);
     };
     if (SourcePath.empty()) LiveSourced().push_back(this); // FIX(sims): see DetachSource
     SourcePath = path;
-    const uint32_t HEAD = 16384;
-    std::vector<uint8_t> head;
-    readAt(0, length < HEAD ? length : HEAD, head);
-    if (head.size() < 64 + 76) { std::vector<uint8_t> all = head; Read(all); return; }
+    // Metadata-only reads can skip more of the sprite and text bytes that
+    // follow the resource map. Keep the larger prefix for regular loading.
+    const uint32_t prefixSize = (catalog || onlyType != nullptr) ? 8 * 1024 : 16 * 1024;
+    const uint32_t prefix = std::min(length, prefixSize);
+    std::vector<uint8_t> head(prefix);
+    readAt(0, prefix, head.data());
+    auto fullRead = [&]() {
+        if (length > prefix) {
+            head.resize(length);
+            readAt(prefix, length - prefix, head.data() + prefix);
+        }
+        Read(head);
+    };
+    if (head.size() < 64 + 76) { Read(head); return; }
     uint32_t rsmpOff = BE32(&head[60]);
     if (rsmpOff < 64 || (uint64_t)rsmpOff + 76 + 20 > length) { fullRead(); return; }
 
     // the rsmp chunk: header + data (usually right after the file header, i.e. inside head)
     auto bytesAt = [&](uint32_t off, uint32_t len, std::vector<uint8_t>& tmp) -> const uint8_t* {
         if ((uint64_t)off + len <= head.size()) return head.data() + off;
-        readAt(off, len, tmp);
+        tmp.resize(len);
+        const uint32_t fromPrefix = off < prefix ? prefix - off : 0;
+        if (fromPrefix != 0) std::copy_n(head.data() + off, fromPrefix, tmp.data());
+        readAt(off + fromPrefix, len - fromPrefix, tmp.data() + fromPrefix);
         return tmp.data();
     };
     std::vector<uint8_t> tmp;
@@ -321,25 +330,21 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
     if (std::memcmp(rh, "rsmp", 4) != 0) { fullRead(); return; }
     uint32_t rsmpSize = BE32(rh + 4);
     if (rsmpSize < 76 + 20 || (uint64_t)rsmpOff + rsmpSize > length) { fullRead(); return; }
-    std::vector<uint8_t> rdata;
-    {
-        std::vector<uint8_t> t2;
-        const uint8_t* rd = bytesAt(rsmpOff + 76, rsmpSize - 76, t2);
-        rdata.assign(rd, rd + (rsmpSize - 76));
-    }
+    const uint32_t rdataSize = rsmpSize - 76;
+    const uint8_t* rdata = bytesAt(rsmpOff + 76, rdataSize, tmp);
     // reserved(4) version(4) 'pmsr'(4) size(4) typeCount(4) { type(4, reversed) count(4) { offset(4) id(2) flags(2) name\0 (even) } }
-    if (LE32(&rdata[4]) != 0 || std::memcmp(&rdata[8], "pmsr", 4) != 0) { fullRead(); return; }
+    if (LE32(rdata + 4) != 0 || std::memcmp(rdata + 8, "pmsr", 4) != 0) { fullRead(); return; }
     uint32_t typeCount = LE32(&rdata[16]);
     size_t p = 20;
     std::vector<RsmpEntry> entries;
     bool ok = true;
     for (uint32_t t = 0; t < typeCount && ok; t++) {
-        if (p + 8 > rdata.size()) { ok = false; break; }
+        if (p + 8 > rdataSize) { ok = false; break; }
         std::string type = { (char)rdata[p + 3], (char)rdata[p + 2], (char)rdata[p + 1], (char)rdata[p] };
         uint32_t count = LE32(&rdata[p + 4]);
         p += 8;
         for (uint32_t i = 0; i < count; i++) {
-            if (p + 8 > rdata.size()) { ok = false; break; }
+            if (p + 8 > rdataSize) { ok = false; break; }
             RsmpEntry e;
             e.Type = type;
             e.Offset = LE32(&rdata[p]);
@@ -347,8 +352,8 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
             e.Flags = LE16(&rdata[p + 6]);
             p += 8;
             size_t z = p;
-            while (z < rdata.size() && rdata[z] != 0) z++;
-            if (z >= rdata.size()) { ok = false; break; }
+            while (z < rdataSize && rdata[z] != 0) z++;
+            if (z >= rdataSize) { ok = false; break; }
             e.Label.assign((const char*)&rdata[p], z - p);
             size_t n = z - p + 1;
             p += (n + 1) & ~(size_t)1;
@@ -394,7 +399,7 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
     }
     for (auto& r : runs) {
         if (r.End <= head.size()) continue; // inside head
-        readAt(r.Start, r.End - r.Start, r.Data);
+        bytesAt(r.Start, r.End - r.Start, r.Data);
     }
     auto chunkBytes = [&](const RsmpEntry& e) -> const uint8_t* {
         if ((uint64_t)e.Offset + e.Bound <= head.size()) return head.data() + e.Offset;

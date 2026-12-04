@@ -7,8 +7,10 @@
 #include "content/ContentManager.h"
 #include "content/TS1ExpansionContent.h"
 #include "content/TS1JobProvider.h"
+#include "files/FAR1/FAR1Archive.h"
 #include "files/formats/iff/IffRawFile.h"
 #include "files/formats/iff/PIFFRegistry.h"
+#include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/chunks/PIFF.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -68,6 +70,68 @@ Bytes boundedSprite(uint16_t width,uint16_t height,uint8_t index=1){
 template<class F>void rejects(F f,const std::string&message){bool rejected=false;try{f();}catch(const std::exception&e){rejected=true;std::cout<<"REJECT "<<message<<" "<<e.what()<<"\n";}require(rejected,message+" was accepted");}
 int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PRIVATE_DIRECTORY [CASE_FILTER]");fs::path root=fs::absolute(argv[1]);require(!fs::exists(root),"output must be new");fs::create_directories(root);int cases=0;auto test=[&](const std::string&n,const std::function<void()>&f){if(argc==3&&n.find(argv[2])==std::string::npos)return;f();++cases;std::cout<<"PASS "<<n<<"\n";};
  const auto base=strings({"base","10","base description"}), selected=strings({"selected","23","selected description"});
+ test("IFF reuses its read prefix in loose files and FAR slices", [&] {
+    using FSO::Files::FilePool;
+    constexpr size_t prefix = 8 * 1024;
+    const auto savedLanguage = STR::DefaultLangCode;
+    STR::DefaultLangCode = STRLangCode::Portuguese;
+    const auto readCase = [&](const fs::path& path, int64_t start, size_t length,
+                              uint64_t expectedReads, uint64_t expectedBytes, bool deferred) {
+        FilePool::CloseAll();
+        const auto before = FilePool::Stats;
+        IffFile resource;
+        resource.ReadCatalogFromFile(path.string(), start, uint32_t(length));
+        require(FilePool::Stats.Reads - before.Reads == expectedReads &&
+                FilePool::Stats.BytesRead - before.BytesRead == expectedBytes,
+                "unexpected reads of an IFF prefix");
+        const auto* object = resource.Get<OBJD>(1);
+        require(object && object->GUID == 0x1234u, "wrong object in the selected IFF");
+        auto* stringsChunk = resource.Get<CTSS>(7);
+        require(stringsChunk && stringsChunk->CatalogText[0] == "Mesa",
+                "localized name was lost");
+        require(FilePool::Stats.Reads - before.Reads == expectedReads + (deferred ? 1 : 0),
+                "a mapped string chunk must remain deferred");
+    };
+    auto item = raw();
+    item.HadRsmp = false;
+    item.Set("OBJD", 1, obj(0x1234u));
+    item.Set("CTSS", 7, strings({"Table"}, {"Mesa"}));
+    const auto loose = root / "prefix" / "item.iff";
+    const auto small = item.Write();
+    bytes(loose, small);
+    readCase(loose, 0, small.size(), 1, small.size(), false);
+
+    item.Set("PAD ", 0, Bytes(prefix, 0xCF));
+    const auto large = item.Write();
+    const auto archived = root / "prefix" / "items.far";
+    far(archived, {{"first.iff", small}, {"item.iff", large}});
+    FSO::Files::FAR1::FAR1Archive archive(archived.string(), false);
+    const auto& entry = archive.GetAllFarEntries().at(1);
+    require(entry.DataOffset > 16, "fixture must exercise a nonzero member offset");
+    readCase(archived, entry.DataOffset, large.size(), 2, large.size(), false);
+
+    auto mapped = raw();
+    mapped.Set("PAD ", 0, Bytes(prefix - 400, 0xAF));
+    mapped.Set("OBJD", 1, obj(0x1234u));
+    mapped.Set("CTSS", 7, strings({"Table"}, {"Mesa"}));
+    mapped.RsmpIndex = 0;
+    const auto valid = mapped.Write();
+    const auto mappedPath = root / "prefix" / "mapped.iff";
+    bytes(mappedPath, valid);
+    IffRawFile layout;
+    require(layout.Parse(valid), "mapped fixture layout");
+    const auto object = layout.Find("OBJD", 1);
+    const auto catalogText = layout.Find("CTSS", 7);
+    require(object && catalogText && layout.RsmpOrder.size() == 3, "mapped fixture object and resource map");
+    // The resource map is first, followed by padding and an OBJD spanning
+    // the prefix. The final CTSS remains deferred.
+    const auto textSize = 76 + catalogText->Data.size();
+    const auto objectEnd = valid.size() - textSize;
+    const auto objectStart = objectEnd - 76 - object->Data.size();
+    require(objectStart < prefix && objectEnd > prefix, "fixture must cross the prefix");
+    readCase(mappedPath, 0, valid.size(), 2, objectEnd, true);
+    STR::DefaultLangCode = savedLanguage;
+ });
  for(int version:{0,1,2})test("wire-v"+std::to_string(version)+"-patch-remove-add-comments",[&]{auto dir=root/("v"+std::to_string(version));auto e=replace("STR#",0,base,selected);PIFFEntry add;add.Type="STR#";add.ChunkID=7;add.EntryType=PIFFEntryType::Add;patch(dir/"a.piff","CASE.IFF",{e,remove("STR#",2),add},version,{donor("STR#",7,strings({"added"}))});PIFFRegistry::Init(dir.string());auto f=raw();f.Set("STR#",0,base);f.Set("STR#",2,base);IffFile a;a.Read(f.Write());a.SetFilename("folder/case.iff");require(a.Get<STR>(0)->GetString(0)=="selected","delta not consumed");require(!a.Get<STR>(2),"remove");require(a.Get<STR>(7)->GetString(0)=="added","add");auto pp=PIFFRegistry::GetPIFFs("case.iff")->front()->Get<PIFF>(256);require(pp->Version==version,"version");if(version==2)require(pp->Comment=="file comment"&&pp->Entries[0].Comment=="entry comment","comments");a.SetFilename("CASE.IFF");rejects([&]{a.SetFilename("else.iff");},"rebind");});
  test("independent-clones-deferred-move-flags-label",[&]{auto dir=root/"clone";patch(dir/"a.piff","clone.iff",{replace("STR#",1,base,selected,3) },2,{donor("STR#",7,base)});PIFFRegistry::Init(dir.string());auto f=raw();f.Set("STR#",1,base);f.Set("STR#",3,strings({"swap"}));bytes(root/"clone.iff",f.Write());auto a=IffFile::OpenReadOnly((root/"clone.iff").string());auto b=IffFile::OpenReadOnly((root/"clone.iff").string());require(a->Get<STR>(3)->SourceOffset==-1,"source invalidation");require(a->Get<STR>(3)->GetString(0)=="selected"&&a->Get<STR>(1)->GetString(0)=="swap","move swap");require(a->Get<STR>(3)->ChunkFlags==0x1234&&a->Get<STR>(3)->ChunkLabel=="selected","metadata");auto ap=a->Get<STR>(7),bp=b->Get<STR>(7);require(ap!=bp&&ap->ChunkParent==a.get()&&bp->ChunkParent==b.get(),"clone ownership");ap->SetString(0,"mutated");require(bp->GetString(0)=="base","shared clone data");auto d=PIFFRegistry::GetPIFFs("clone.iff")->front();require(d->Get<STR>(7)->GetString(0)=="base","donor mutated");});
  test("late-binding-rejected",[&]{PIFFRegistry::Init("");auto f=raw();f.Set("STR#",0,base);IffFile a;a.Read(f.Write());a.Get<STR>(0);auto dir=root/"late";patch(dir/"a.piff","late.iff",{replace("STR#",0,base,selected)});PIFFRegistry::Init(dir.string());rejects([&]{a.SetFilename("late.iff");},"late bind");});

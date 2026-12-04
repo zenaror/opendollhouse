@@ -13,6 +13,9 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- Resource loading reuses bytes already read from the same IFF file. The
+  neighborhood map also skips an extra pixel copy while house roofs animate.
+
 - With Superstar installed, fans and celebrities are available before the
   first visit to Studio Town. Neighborhoods with the earlier, smaller
   population keep their existing Sims and receive the missing residents.
