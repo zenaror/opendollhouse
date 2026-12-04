@@ -65,6 +65,8 @@ public:
     /// Used by pie menus.
     /// </summary>
     void StripAllButHead();
+    // Bind pose and shared head geometry, without resolving any outfits or files.
+    std::unique_ptr<SimAvatar> MakeHeadPreview() const;
 
     void ReloadHandgroup();
     void ReloadHead();

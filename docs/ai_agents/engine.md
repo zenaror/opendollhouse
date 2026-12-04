@@ -204,7 +204,7 @@ situation.
 | The camera moves across a lot | The renderer keeps three layers of scenery and a 64-pixel margin. It draws newly exposed strips when possible. |
 | A Sim moves in front of furniture | Cached scenery supplies both color and depth. Depth determines which part of the Sim the furniture hides. |
 | A player enters a house | The engine uses archive indexes to find the residents' outfits and reads the portraits needed for the household panel. |
-| An action menu opens on Vita or Switch | The wheel shows the selected resident's cached portrait. The input and simulation loop yields between complete updates after a 14 ms budget. |
+| An action menu opens on Vita or Switch | Vita draws the selected Sim's head from the avatar already in memory and reuses the image while the angle stays the same. Switch uses the cached HUD portrait, which also serves as the Vita fallback. The input and simulation loop yields between complete updates after a 14 ms budget. |
 | Part of the screen changes on Vita or Switch | The host can upload just the changed bands of pixels. Scrolling or a transition can trigger a full upload. The debug log records the bytes sent for the canvas. |
 
 The 3DS draws the lot at 400×240. Its lower screen can reuse that image on

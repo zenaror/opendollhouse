@@ -23,6 +23,16 @@ namespace simapp {
 
 static const int CENTER_R = 17;
 
+void PieMenu::Close() {
+    IsOpen = false;
+    Root.reset();
+    Current = nullptr;
+#ifdef __vita__
+    Head.reset();
+    HeadFrameCurrent = false;
+#endif
+}
+
 void PieMenu::Open(const std::vector<PieChoice>& pie, const std::string& title, const Rect& area, int anchorX, int anchorY, bool titleUTF8) {
     Root.reset(new Node());
     Root->Category = true;
@@ -259,7 +269,13 @@ std::vector<std::string> PieMenu::VisibleLabels() const {
 
 
 void PieMenu::SetHead(FSO::SimAntics::VMAvatar* sim) {
-#ifndef __3DS__
+#ifdef __vita__
+    Head.reset();
+    HeadFrameCurrent = false;
+    if (!sim || !sim->Avatar) return;
+    Head = std::make_unique<cas::CASSimPreview>();
+    Head->SetResidentHead(*sim->Avatar);
+#elif !defined(__3DS__)
     OriginalHead=sim;
 #else
     (void)sim;
@@ -341,7 +357,7 @@ PieMenu::Result PieMenu::Pointer(const AppInput& input,PieChoice& out,double dtM
     auto result=OriginalPointer.process(OriginalLayout,events,input.PointerCancelled,selected);
     Highlight=OriginalPointer.hover_target()?int(selected):-1;
     if(input.PointerCancelled){PointerCaptured=false;return Result::None;}
-#if !defined(__vita__) && !defined(__SWITCH__)
+#ifndef __SWITCH__
     if(Current==Root.get()) {
         auto target=OriginalPointer.hover_target();
         HeadTargetX=target?(*target)[0]:HeadX;HeadTargetY=target?(*target)[1]:HeadY;
@@ -353,6 +369,26 @@ PieMenu::Result PieMenu::Pointer(const AppInput& input,PieChoice& out,double dtM
     return Result::None;
 }
 
+#ifdef __vita__
+bool PieMenu::DrawResidentHead(Canvas& target) {
+    if (!Head || !Head->Valid()) return false;
+    const std::array<int,2> offset{HeadX - HeadRenderTarget[0], HeadY - HeadRenderTarget[1]};
+    if (!HeadFrameCurrent || LastHeadOffset != offset) {
+        constexpr int size = 200;
+        if (HeadFrame.Width != size) HeadFrame.Resize(size, size);
+        std::fill(HeadFrame.Px.begin(), HeadFrame.Px.end(), 0);
+        HeadFrameVisible = Head->DrawPieHead(HeadFrame, size/2, size/2,
+            std::atan(offset[0] / 100.f), std::atan(offset[1] / 100.f));
+        LastHeadOffset = offset;
+        HeadFrameCurrent = true;
+    }
+    if (HeadFrameVisible)
+        target.Blit(HeadFrame.Px.data(), HeadFrame.Width, HeadFrame.Height,
+                    HeadX - HeadFrame.Width/2, HeadY - HeadFrame.Height/2, true);
+    return HeadFrameVisible;
+}
+#endif
+
 void PieMenu::DrawDesktop(Canvas& c,[[maybe_unused]] const Canvas* residentIcon) {
     if(OriginalCaptions.empty())return;
     std::optional<odh_host::PieMenuCaption> parent;
@@ -362,7 +398,10 @@ void PieMenu::DrawDesktop(Canvas& c,[[maybe_unused]] const Canvas* residentIcon)
         PieArt.width==201 && PieArt.height==201?&PieArt:nullptr,OriginalPointer.pressed(),Highlight>=0,
         [&](Canvas& target){
 #if defined(__vita__) || defined(__SWITCH__)
-            // Like the 3DS menu, reuse the resident icon already drawn in the HUD.
+#ifdef __vita__
+            if (DrawResidentHead(target)) return;
+#endif
+            // Reuse the HUD portrait when a resident head is unavailable.
             if(residentIcon && residentIcon->Width>0 && residentIcon->Height>0){
                 target.Blit(residentIcon->Px.data(),residentIcon->Width,residentIcon->Height,
                             HeadX-residentIcon->Width/2,HeadY-residentIcon->Height/2,true);

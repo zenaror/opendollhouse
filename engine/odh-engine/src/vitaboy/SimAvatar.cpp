@@ -44,6 +44,13 @@ void SimAvatar::StripAllButHead() {
     RemoveAppearance(m_BodyInstance, true);
 }
 
+std::unique_ptr<SimAvatar> SimAvatar::MakeHeadPreview() const {
+    if (!BaseSkeleton || !m_HeadInstance || m_HeadInstance->Bindings.empty()) return {};
+    auto preview = std::make_unique<SimAvatar>(BaseSkeleton);
+    preview->Bindings = m_HeadInstance->Bindings;
+    return preview;
+}
+
 void SimAvatar::ReloadHandgroup() {
     if (m_LeftHandInstance != nullptr)
         RemoveAppearance(m_LeftHandInstance, true);

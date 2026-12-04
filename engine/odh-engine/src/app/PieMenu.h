@@ -28,7 +28,7 @@ public:
     enum class Result { None, Closed, Chosen, Navigated };
 
     void Open(const std::vector<PieChoice>& choices, const std::string& title, const Rect& area, int anchorX = -1, int anchorY = -1, bool titleUTF8 = false);
-    void Close() { IsOpen = false; Root.reset(); Current = nullptr; }
+    void Close();
     bool IsOpen = false;
     bool Desktop = false;
     void SetHead(const cas::CASSimDesc& sim);
@@ -73,6 +73,13 @@ private:
     FSO::SimAntics::VMAvatar* OriginalHead=nullptr;
     original::DesktopPieHeadMotion HeadMotion;
     std::array<int,2> HeadRenderTarget{};
+#ifdef __vita__
+    Canvas HeadFrame;
+    std::array<int,2> LastHeadOffset{};
+    bool HeadFrameCurrent = false;
+    bool HeadFrameVisible = false;
+    bool DrawResidentHead(Canvas& canvas);
+#endif
     odh::PieMenuLayout OriginalLayout{};
     odh::RasterFrame OriginalFrame{};
     odh_host::PieMenuPointer OriginalPointer;
