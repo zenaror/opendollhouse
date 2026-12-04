@@ -8,6 +8,9 @@
 #include "app/Theme.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/TS1Font.h"
+#ifdef __vita__
+#include "simantics/entities/VMAvatar.h"
+#endif
 #ifndef __3DS__
 #include "linux_pie_menu.hpp"
 #include "app/ui/OriginalPresentation.h"
