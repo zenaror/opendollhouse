@@ -5,6 +5,7 @@
  */
 // sims front end — see IntroScreen.h
 #include "app/front/IntroScreen.h"
+#include "app/front/CompactText.h"
 #include "app/front/FrontStrings.h"
 #include "app/front/FrontUI.h"
 #include "app/front/TS1Font.h"
@@ -158,18 +159,7 @@ void DrawLotLoadStart(Canvas& top, Canvas& bottom, const char* picture, bool sho
     original::Copy(frame,badge);
     bottom.Blit(badge.Px.data(),width,height,box.X,box.Y,false);
 #else
-    // The dual-screen interface uses the DVD bitmap font. Like the handheld
-    // language chooser, use a readable transcription for unsupported scripts.
-    const char* ascii=nullptr;
-    switch(language) {
-        case 12: ascii="To'en..."; break;
-        case 13: ascii="Zagruzka..."; break;
-        case 15: ascii="Yomikomi chu..."; break;
-        case 17: case 18: ascii="Zhengzai jiazai..."; break;
-        case 19: ascii="Kamlang lot..."; break;
-        case 20: ascii="Bulleooneun jung..."; break;
-    }
-    TextCentered(bottom,TS1Size::S12,box,ascii?std::string(ascii):ToLatin1(std::string(label)),RGBA(255,255,255));
+    TextCenteredUTF8(bottom, TS1Size::S12, box, label, RGBA(255,255,255));
 #endif
 }
 

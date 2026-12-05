@@ -281,9 +281,12 @@ void CASScreen::EditText(const std::string& what) {
     req.UTF8 = true;
     std::string out;
     if (TextInput(req, out)) {
-        // trim; names are single words in TS1 (spaces allowed, leading/trailing removed)
-        size_t a = out.find_first_not_of(" \t\r\n"), b = out.find_last_not_of(" \t\r\n");
-        *target = a == std::string::npos ? std::string() : out.substr(a, b - a + 1);
+        if (what == "bio") *target = out;
+        else {
+            const size_t first = out.find_first_not_of(" \t\r\n");
+            *target = first == std::string::npos ? std::string() :
+                out.substr(first, out.find_last_not_of(" \t\r\n") - first + 1);
+        }
         Log += "[cas] " + what + " = \"" + *target + "\"\n";
     }
 }

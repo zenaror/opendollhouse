@@ -8,8 +8,8 @@
 #include "app/buy/UICatalog.h"
 #include "app/buy/OriginalCatalogObjects.h"
 #include "app/buy/OriginalCatalogPatterns.h"
-#ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
+#ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #endif
@@ -866,9 +866,7 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
     _DetailOrder.push_back(key);
     d.Loaded = true;
     d.Name = e.Name;
-#ifndef __3DS__
     bool catalog_text_resolved=false;
-#endif
     auto content = Content::Get();
     using namespace FSO::Files::Formats::IFF;
     switch (e.Special) {
@@ -900,7 +898,6 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
                 break;
             }
             auto text = ReadCatalogText(*resource, strings, e.Name);
-#ifndef __3DS__
             const auto language = uint8_t(Chunks::STR::DefaultLangCode);
             d.NameUTF8 = text.LegacyOrUTF8 ? original::UIString(text.Name)
                 : original::PersonalToUTF8(text.Name, language, text.UTF8);
@@ -909,10 +906,6 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
             d.Name = d.NameUTF8;
             d.Description = d.DescriptionUTF8;
             catalog_text_resolved = true;
-#else
-            d.Name = std::move(text.Name);
-            d.Description = std::move(text.Description);
-#endif
             Chunks::BMP* bmp = nullptr;
             try { bmp = resource->Get<Chunks::BMP>(strings); } catch (...) { bmp = nullptr; }
 #ifndef __3DS__
@@ -976,15 +969,11 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
             break;
         }
     }
-#ifndef __3DS__
     if(!catalog_text_resolved){
         d.NameUTF8 = original::LegacyToUTF8(d.Name);
         d.DescriptionUTF8 = original::LegacyToUTF8(d.Description);
     }
-#else
-    d.NameUTF8 = d.Name;
-    d.DescriptionUTF8 = d.Description;
-#endif
+
     while (!d.NameUTF8.empty() && (unsigned char)d.NameUTF8.back() <= 32) d.NameUTF8.pop_back();
     d.Name = ToLatin1(d.Name);
     // FIX(sims) REL: some catalogue names end in a line break ("Precarious Designs D.I.Y. Bookshelf\r\n"), drawn as "??"

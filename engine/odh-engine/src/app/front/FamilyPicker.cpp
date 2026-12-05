@@ -376,14 +376,14 @@ void FamilyPicker::DrawPanel(Canvas& c) {
 #endif
     if (_Bkg.Width > 0) c.Blit(_Bkg.Px.data(), _Bkg.Width, _Bkg.Height, 0, 0, false);
     else c.GradientV(0, 0, c.Width, c.Height, RGBA(10, 30, 120), RGBA(5, 10, 60));
-    Text(c, Desktop?TS1Size::S20:TS1Size::S12, px(12), px(7), ImportMode ? T.Get(151, 6, "Import Family") : T.Get(128, 8, "SELECT A FAMILY"), RGBA(255, 255, 255), RGBA(0, 0, 40, 200));
+    TextUTF8(c, Desktop?TS1Size::S20:TS1Size::S12, px(12), px(7), ImportMode ? T.GetUTF8(151, 6, "Import Family") : T.GetUTF8(128, 8, "SELECT A FAMILY"), RGBA(255, 255, 255), RGBA(0, 0, 40, 200));
     int n = (int)_List.size();
     if (n == 0 && ImportMode) {
         TextCentered(c, small, rect(8, 90, 288, 14), "No family files (.FAM) found.", RGBA(200, 220, 255));
     } else if (n == 0) {
-        auto lines = Wrap(small, T.Get(128, 14, "You can create a new family by clicking on the Create a Family button at the bottom of the screen"), px(240));
+        auto lines = WrapUTF8(small, T.GetUTF8(128, 14, "You can create a new family by clicking on the Create a Family button at the bottom of the screen"), px(240));
         int y = px(90);
-        for (auto& l : lines) { TextCentered(c, small, Rect(px(8),y,px(288),px(14)), l, RGBA(200, 220, 255)); y += TextH(small)+4; }
+        for (auto& l : lines) { TextCenteredUTF8(c, small, Rect(px(8),y,px(288),px(14)), l, RGBA(200, 220, 255)); y += TextH(small)+4; }
     }
     int fh = _Item.Width > 0 ? _Item.Height / 3 : 26;
     _Scroll = std::max(0, std::min(_Scroll, std::max(0, n - Rows)));

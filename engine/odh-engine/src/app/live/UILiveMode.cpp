@@ -6,6 +6,7 @@
 // sims app — see UILiveMode.h (FreeSims UI/Panels/UILiveMode.cs, UIInteractionQueue.cs, UIPersonGrid.cs,
 // UIPersonPage.cs, UIJobInfo.cs)
 #include "app/live/UILiveMode.h"
+#include "app/live/VisibleQueue.h"
 #include "app/ui/LiveInventorySort.h"
 #include "app/ui/LiveHousePanel.h"
 #include "app/ui/OriginalTextEncoding.h"
@@ -161,7 +162,6 @@ bool UILiveMode::Tap(const std::string& id) {
             }
             s.CancelAction(uid); // UIInteractionQueue -> VMNetInteractionCancelCmd, once
             simaudio::GameAudio::Get().PlayUI("ui_queue_delete");
-            L->Cancelled.insert(uid);
             if (L->Log) {
                 // Retain the action while cancellation may remove it. Authenticate
                 // the original caller before reading a possibly changed live queue.
@@ -406,18 +406,15 @@ void UILiveMode::DrawQueue(Canvas& c, const Rect& r, VMAvatar* sim) {
     const int cellWidth = (r.W - 4) / columns;
     const int cellHeight = (r.H - 4) / rows;
     const int slot = std::min(cellWidth, cellHeight) - 2;
-    for (size_t i = 0; i < sim->Thread->Queue.size() && _QueueUIDs.size() < CompactQueueSlots; i++) {
-        auto& a = sim->Thread->Queue[i];
-        if (!a || int(i) < sim->Thread->ActiveQueueBlock || a->HasHiddenIcon()) continue;
-        if (a->Mode == Engine::VMQueueMode::ParentExit || a->Mode == Engine::VMQueueMode::Idle) continue;
+    VisitVisibleQueue(*sim, CompactQueueSlots, [&](size_t, const auto& a, bool active, bool cancelled) {
         const int index = int(_QueueUIDs.size());
         const Rect cell(r.X + 2 + index % columns * cellWidth, r.Y + 2 + index / columns * cellHeight,
                         cellWidth, cellHeight);
         const Rect icon(cell.X + (cell.W - slot) / 2, cell.Y + (cell.H - slot) / 2, slot, slot);
-        L->DrawCompactQueueIcon(c, icon, a->IconOwner(), index == 0, L->Cancelled.count(a->UID) != 0);
+        L->DrawCompactQueueIcon(c, icon, a->IconOwner(), active, cancelled);
         L->Hit(cell, "queue" + std::to_string(index));
         _QueueUIDs.push_back(a->UID);
-    }
+    });
     if (_QueueUIDs.empty()) DrawTextCentered(c, FontId::Small, r, "-", theme::TextDim);
 }
 
@@ -1169,7 +1166,7 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
     DrawSpeed(c, Rect(a.Right() - 108, a.Y + 1, 106, 30));
 
     if (!L->CompactLivePanelOpen()) {
-        L->DrawTouchView(c, Rect(a.X + 1, a.Y + 33, 225, 134));
+        L->DrawTouchView(c, TouchArea(a));
         DrawQueue(c, Rect(a.X + 228, a.Y + 33, a.W - 229, 134), sim);
         return;
     }
@@ -1177,7 +1174,7 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
     Rect info;
     if (!Expanded) {
         // the touch view + the queue column
-        L->DrawTouchView(c, Rect(a.X + 1, a.Y + 33, 225, 134));
+        L->DrawTouchView(c, TouchArea(a));
         DrawQueue(c, Rect(a.X + 228, a.Y + 33, a.W - 229, 134), sim);
         DrawTabs(c, Rect(a.X + 2, a.Y + 169, a.W - 2, 18));
         info = Rect(a.X + 2, a.Y + 189, a.W - 4, a.H - 190);

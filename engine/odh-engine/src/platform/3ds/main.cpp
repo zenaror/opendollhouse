@@ -35,6 +35,7 @@
 #include "app/Font.h"
 #include "app/front/ThaiLineBreaks.h"
 #include "app/HandheldLanguage.h"
+#include "app/front/CompactText.h"
 #include "reference_patch_setup.hpp"
 #include "odh/game_languages.hpp"
 #include "audio/GameAudio.h"
@@ -418,7 +419,7 @@ static std::optional<uint8_t> StartupLanguage() {
             top.Clear(navy);
             DrawTextCentered(top,FontId::Title,{0,47,400,34},"Choose your language",white);
             const auto& lang = odh_host::game_languages[selected];
-            DrawTextCentered(top,FontId::Bold,{0,87,400,24},std::string(lang.ascii_name)+" ("+lang.tag+")",white);
+            front::TextCenteredUTF8(top,FontId::Bold,{0,87,400,24},std::string(lang.name)+" ("+lang.tag+")",white);
             DrawTextCentered(top,FontId::Small,{0,139,400,24},"Use the D-pad or touch a language, then select OK.",white);
             if (writeError) DrawTextCentered(top,FontId::Small,{0,171,400,24},"Could not save the language. Check the SD card and retry.",white);
             bottom.Clear(navy);
@@ -426,9 +427,7 @@ static std::optional<uint8_t> StartupLanguage() {
                 const Rect cell((n/rows)*160+3,(n%rows)*rowHeight+1,154,rowHeight-1);
                 if (n==selected) bottom.FillRoundRect(cell,3,blue);
                 const auto& item = odh_host::game_languages[n];
-                // The built-in font supports Latin-1. Other scripts keep their readable ASCII labels.
-                auto label = static_cast<unsigned char>(item.name[0]) < 128 ? ToLatin1(item.name) : std::string(item.ascii_name);
-                DrawTextCentered(bottom,FontId::Small,cell,label,white);
+                front::TextCenteredUTF8(bottom, FontId::Small, cell, item.name, white);
             }
             bottom.FillRoundRect(confirm,4,blue);
             bottom.FillRoundRect(cancel,4,blue);

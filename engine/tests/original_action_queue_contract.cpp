@@ -308,6 +308,30 @@ int main(){try{VM::UseWorld(false);
   const auto tiles=simapp::OriginalPCUI::QueueTiles(f.actor.get(),800,600);require(tiles.size()==1&&tiles[0].action_index==0&&tiles[0].identity.uid==active->UID,"desktop omits hidden cleanup and retains original queue index");
   t.Pop(VMPrimitiveExitCode::RETURN_TRUE);auto p=t.Stack.back();require(f.idle(p.get(),1)==VMPrimitiveExitCode::GOTO_TRUE,"resumed Idle does not take ordinary cleanup before its own branch");
  });
+ scenario("visible queue retains exact actor, modes and execution index",[]{
+  Fixture f;
+  auto& thread=*f.actor->Thread;
+  thread.Queue.clear();
+  for (const auto mode : {VMQueueMode::ParentExit, VMQueueMode::ParentIdle, VMQueueMode::ParentIdle, VMQueueMode::Normal, VMQueueMode::ParentExit}) {
+      auto action=f.action();
+      action->Mode=mode;
+      action->UID=uint16_t(1+thread.Queue.size());
+      thread.Queue.push_back(action);
+  }
+  auto tiles=simapp::OriginalPCUI::QueueTiles(f.actor.get(),400,240);
+  require(tiles.size()==3 && tiles[0].action_index==0 && tiles[1].action_index==1 && tiles[2].action_index==3,"first parent exit and only one parent idle remain visible");
+  thread.ActiveQueueBlock=3;
+  thread.Queue[3]->Cancelled=true;
+  f.actor->SetPersonData(VMPersonDataVariable::Priority,0);
+  tiles=simapp::OriginalPCUI::QueueTiles(f.actor.get(),400,240);
+  require(tiles.size()==1 && tiles[0].active && tiles[0].cancelled && tiles[0].identity.uid==4,"active queue index has the cancelled actor's tile");
+  Fixture second;
+  auto same=second.action();
+  same->UID=4;
+  second.actor->Thread->Queue={same};
+  tiles=simapp::OriginalPCUI::QueueTiles(second.actor.get(),400,240);
+  require(tiles.size()==1 && !tiles[0].cancelled,"reused UID on a second Sim remains uncancelled");
+ });
  scenario("TSO Gosub remains a no-op",[]{Fixture f;f.vm.TS1=false;auto p=f.parent();require(VMGosubFoundAction().Execute(p.get(),nullptr)==VMPrimitiveExitCode::GOTO_TRUE&&f.actor->Thread->Queue.empty(),"TSO opcode30 retains syslog no-op behavior");});
  std::cout<<checks<<" checks, "<<failures<<" failed scenarios\n";return failures?1:0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

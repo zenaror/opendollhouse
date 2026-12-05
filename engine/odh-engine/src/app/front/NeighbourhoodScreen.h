@@ -122,6 +122,7 @@ private:
     int16_t _MovingFamily = -1;
     std::string _Tip;
     double _TipTime = 0, _Time = 0;
+    int _PopupHouse = -1, _PopupPage = 0, _PopupPages = 1;
     double _PressT = 0;
 
     void BuildArt();

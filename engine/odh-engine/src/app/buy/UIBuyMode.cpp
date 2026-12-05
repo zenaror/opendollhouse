@@ -6,6 +6,8 @@
 // sims app — see UIBuyMode.h (FreeSims UI/Panels/UIBuyMode.cs, UI/Controls/Catalog/UICatalogItem.cs)
 #include "app/buy/UIBuyMode.h"
 #include "app/front/CompactText.h"
+#include "app/front/CompactControlText.h"
+#include "app/front/FrontStrings.h"
 #include "app/ui/OriginalTextEncoding.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
@@ -162,11 +164,9 @@ void UIBuyMode::Activate() {
     DesktopQueryVisible = false;
     // The original PC starts each fresh Buy entry by function. Repeating F2
     // or clicking its active mode button toggles within that visit instead.
-    if (L->Desktop) {
-        RoomCategories = false;
-        Category = -1;
-        Subsort = -1;
-    }
+    RoomCategories = false;
+    Category = -1;
+    Subsort = -1;
     Refresh();
 }
 
@@ -183,7 +183,7 @@ void UIBuyMode::Deactivate() {
 void UIBuyMode::Refresh(bool keepPreview) {
     _DesktopPickupPress.reset();
     DesktopQueryUnaffordable=false;DesktopQueryItem=nullptr;
-    if (L->Desktop && L->Holder->Holding && (!keepPreview || L->Holder->Holding->IsBought()))
+    if (L->Holder->Holding && (!keepPreview || L->Holder->Holding->IsBought()))
         L->Holder->ClearSelected();
     DesktopQueryVisible=false;
     auto& cat = UICatalog::Get();
@@ -329,7 +329,7 @@ int UIBuyMode::DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std
             int w = std::max(1, (int)(ic.Width * sc)), h = std::max(1, (int)(ic.Height * sc));
             c.BlitScaled(ic.Px.data(), ic.Width, ic.Height, Rect(thumb.X + (36 - w) / 2, thumb.Y + (36 - h) / 2, w, h), true);
         } else {
-            DrawTextCentered(c, FontId::Small, thumb, Ellipsize(FontId::Small, d.Name, 34), theme::TextDim);
+            front::TextCenteredUTF8(c, FontId::Small, thumb, front::FitUTF8(FontId::Small, d.NameUTF8, 34), theme::TextDim);
         }
         if (!afford) c.Dim(thumb.X, thumb.Y, thumb.W, thumb.H, 140);
         if (sel) c.StrokeRect(thumb.X - 1, thumb.Y - 1, thumb.W + 2, thumb.H + 2, RGBA(0, 255, 255));
@@ -355,6 +355,7 @@ std::array<Rect, 2> UIBuyMode::DrawDesktopPages(LotScreen* L, Canvas& c, const R
 }
 
 void UIBuyMode::DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool canPlace) {
+    const auto& labels = front::CompactControls();
     auto& H = *L->Holder;
     c.FillRect(r, RGBA(6, 10, 60));
     int x = r.X + 4, y = r.Y + 3;
@@ -365,18 +366,18 @@ void UIBuyMode::DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool can
     c.FillRoundRect(pr, 6, canPlace ? RGBA(30, 140, 50) : RGBA(50, 60, 80));
     c.StrokeRoundRect(pr.X, pr.Y, pr.W, pr.H, 6, canPlace ? RGBA(150, 255, 150) : RGBA(100, 110, 140));
     bool bought = H.Holding && H.Holding->IsBought();
-    DrawTextCentered(c, FontId::Bold, pr, bought ? "Place" : "Buy", canPlace ? RGBA(255, 255, 255) : theme::TextDim);
+    front::TextCenteredUTF8(c, FontId::Bold, pr, front::FitUTF8(FontId::Bold, labels.place, pr.W-4), canPlace ? RGBA(255, 255, 255) : theme::TextDim);
     L->Hit(pr, "hold_place");
     // sell back / cancel (C# SellBack: Delete key; the TS1 hand tool's sell button)
     Rect sr(x + 132, y, 60, 30);
     c.FillRoundRect(sr, 6, bought ? RGBA(150, 40, 30) : RGBA(70, 50, 90));
     c.StrokeRoundRect(sr.X, sr.Y, sr.W, sr.H, 6, RGBA(255, 160, 140));
-    DrawTextCentered(c, FontId::Bold, sr, bought ? "Sell" : "Cancel", RGBA(255, 255, 255));
+    front::TextCenteredUTF8(c, FontId::Bold, sr, front::FitUTF8(FontId::Bold, bought ? std::string(labels.sell) : front::FrontStrings::Get().GetUTF8(152,1,"Cancel"), sr.W-4), RGBA(255, 255, 255));
     L->Hit(sr, "hold_sell");
     Rect cr(x + 196, y, r.Right() - x - 200, 30);
     if (bought) {
         c.FillRoundRect(cr, 6, RGBA(40, 50, 110));
-        DrawTextCentered(c, FontId::Small, cr, "Put back", theme::TextBright);
+        front::TextCenteredUTF8(c, FontId::Small, cr, front::FrontStrings::Get().GetUTF8(152, 1, "Cancel"), theme::TextBright);
         L->Hit(cr, "hold_cancel");
     }
     // status line: name / price / error
@@ -384,17 +385,20 @@ void UIBuyMode::DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool can
     uint32_t col = theme::TextBright;
     if (H.Holding) {
         if (H.Holding->CanPlace != VMPlacementError::Success) {
-            status = GameText::Get().PlacementError((int)H.Holding->CanPlace);
+            status = original::UIString(GameText::Get().PlacementError((int)H.Holding->CanPlace));
             col = RGBA(255, 110, 90);
         } else if (bought) {
             auto obj = L->S->VM()->GetObjectById(H.Holding->MoveTarget);
-            status = "Sells for " + UIUCP::Money(H.SaleValue(obj));
+            status = std::string(labels.sell) + "  " + original::LegacyToUTF8(UIUCP::Money(H.SaleValue(obj)), 1);
         } else {
-            status = UIUCP::Money(H.Holding->Price) + "  -  tap again or A to buy";
+            status = "A  " + std::string(labels.place) + "  " + original::LegacyToUTF8(UIUCP::Money(H.Holding->Price), 1);
         }
     }
-    DrawText(c, FontId::Small, r.X + 6, r.Y + 37, Ellipsize(FontId::Small, status, r.W - 12), col);
-    DrawText(c, FontId::Small, r.X + 6, r.Y + 51, "Y / buttons: rotate   B: cancel   X: sell", RGBA(120, 130, 200));
+    front::TextUTF8(c, FontId::Small, r.X + 6, r.Y + 37, front::FitUTF8(FontId::Small, status, r.W - 12), col);
+    const auto cancel = front::FrontStrings::Get().GetUTF8(152, 1, "Cancel");
+    const std::string shortcuts = "Y  < >     B  " + cancel + "     X  " + labels.sell;
+    front::TextUTF8(c, FontId::Small, r.X + 6, r.Y + 51,
+                    front::FitUTF8(FontId::Small, shortcuts, r.W - 12), RGBA(120, 130, 200));
 }
 
 static std::vector<std::string> CatalogEffects(const UICatalogElement& item) {
@@ -658,15 +662,16 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
         else {
             c.FillRect(a.X, a.Y + 166, a.W, a.H - 166, RGBA(6, 10, 60));
             L->DrawArtButton(c, Rect(a.X + 4, a.Y + 170, 40, 34), "cpanel/Buttons/toolBtnHand.bmp", 4, true, false, "Hand", "hand");
-            DrawText(c, FontId::Bold, a.X + 50, a.Y + 172, gt.UI(139, 11, "Hand Tool"), RGBA(255, 230, 120));
-            DrawText(c, FontId::Small, a.X + 50, a.Y + 188, "Tap an object to move or sell it.", theme::Text);
+            front::TextUTF8(c, FontId::Bold, a.X + 50, a.Y + 172, gt.UIUTF8(139, 11, "Hand Tool"), RGBA(255, 230, 120));
+            front::TextUTF8(c, FontId::Small, a.X + 50, a.Y + 188, std::string("A  ") + front::CompactControls().select, theme::Text);
             Rect back(a.Right() - 80, a.Y + 208, 74, 26);
             c.FillRoundRect(back, 6, theme::ButtonBg);
-            DrawTextCentered(c, FontId::Bold, back, "Catalog", theme::TextBright);
+            front::TextCenteredUTF8(c, FontId::Bold, back, gt.UIUTF8(138,11,"Buy Mode"), theme::TextBright);
             L->Hit(back, "catalog");
         }
         return;
     }
+    const auto& labels = front::CompactControls();
     const int yFilters = a.Y + 35;
     if (publicArt) {
         // Public lots keep their own categories even on the compact touch panel.
@@ -691,8 +696,8 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
         Rect tog1(a.X + 3, a.Y + 2, 28, 15), tog2(a.X + 3, a.Y + 18, 28, 15);
         c.FillRoundRect(tog1, 3, !RoomCategories ? RGBA(30, 60, 160) : RGBA(14, 22, 90));
         c.FillRoundRect(tog2, 3, RoomCategories ? RGBA(30, 60, 160) : RGBA(14, 22, 90));
-        DrawTextCentered(c, FontId::Small, tog1, "Fn", !RoomCategories ? RGBA(0, 255, 255) : theme::Text);
-        DrawTextCentered(c, FontId::Small, tog2, "Rm", RoomCategories ? RGBA(0, 255, 255) : theme::Text);
+        front::TextCenteredUTF8(c, FontId::Small, tog1, front::FitUTF8(FontId::Small, labels.function, 26), !RoomCategories ? RGBA(0, 255, 255) : theme::Text);
+        front::TextCenteredUTF8(c, FontId::Small, tog2, front::FitUTF8(FontId::Small, labels.room, 26), RoomCategories ? RGBA(0, 255, 255) : theme::Text);
         L->Hit(tog1, "sort_function"); L->Hit(tog2, "sort_room");
         int cw = (a.W - 36) / 8;
         for (int i = 0; i < 8; i++) {
@@ -701,7 +706,7 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
             bool sel = Category == i;
             if (sel) c.FillRoundRect(br, 4, RGBA(30, 60, 160));
             if (!UIGraphics::Get().DrawButtonFit(c, art, sel ? ButtonState::Highlight : ButtonState::Normal, br))
-                DrawTextCentered(c, FontId::Small, br, Ellipsize(FontId::Small, RoomCategories ? RoomNames[i] : FunctionNames[i], br.W), sel ? RGBA(0, 255, 255) : theme::Text);
+                front::TextCenteredUTF8(c, FontId::Small, br, front::FitUTF8(FontId::Small, gt.UIUTF8(150, RoomCategories ? i : 8 + i, RoomCategories ? RoomNames[i] : FunctionNames[i]), br.W), sel ? RGBA(0, 255, 255) : theme::Text);
             L->Hit(br, "cat" + std::to_string(i));
         }
         if (Category >= 0) {
@@ -720,9 +725,9 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
     Rect grid(a.X + 14, yFilters + 21, a.W - 28, 46 * 3);
     _GridRect = grid;
     if (Category < 0) {
-        DrawTextCentered(c, FontId::Bold, Rect(grid.X, grid.Y + 40, grid.W, 16), RoomCategories ? "Pick a room" : "Pick a category", theme::Text);
+        front::TextCenteredUTF8(c, FontId::Bold, Rect(grid.X, grid.Y + 40, grid.W, 16), labels.select, theme::Text);
         if(L->S->HasFamilyBudget())
-            DrawTextCentered(c, FontId::Small, Rect(grid.X, grid.Y + 60, grid.W, 14), UIUCP::Money(L->S->Budget()) + " to spend", RGBA(120, 255, 120));
+            DrawTextCentered(c, FontId::Small, Rect(grid.X, grid.Y + 60, grid.W, 14), UIUCP::Money(L->S->Budget()), RGBA(120, 255, 120));
     } else {
         const int cells = CompactPageSize(grid);
         Page = std::min(Page, Current.empty() ? 0 : int(Current.size() - 1) / cells);
@@ -741,19 +746,19 @@ void UIBuyMode::Draw(Canvas& c, const Rect& a) {
     c.FillRect(a.X + 1, iy, a.W - 2, a.Bottom() - iy - 1, RGBA(4, 8, 50));
     std::string head;
     if (publicArt) {
-        head = Category < 0 ? "Buy catalog" : gt.UI(150, publicArt->Tooltips[Category], "Buy catalog");
+        head = Category < 0 ? gt.UIUTF8(138,11,"Buy Mode") : gt.UIUTF8(150, publicArt->Tooltips[Category], "Buy catalog");
         if (Category >= 0 && Subsort >= 0)
-            head += " / " + gt.UI(150, 8 + Subsort, FunctionNames[Subsort]);
+            head += " / " + gt.UIUTF8(150, 8 + Subsort, FunctionNames[Subsort]);
     } else {
-        head = Category < 0 ? std::string(RoomCategories ? "Buy by room" : "Buy by function")
-            : (RoomCategories ? gt.UI(150, Category, RoomNames[Category]) : gt.UI(150, 8 + Category, FunctionNames[Category]));
+        head = Category < 0 ? std::string(RoomCategories ? labels.room : labels.function)
+            : (RoomCategories ? gt.UIUTF8(150, Category, RoomNames[Category]) : gt.UIUTF8(150, 8 + Category, FunctionNames[Category]));
     }
     char pg[32]; snprintf(pg, sizeof pg, "%d/%d", Page + 1, _Pages);
-    DrawText(c, FontId::Bold, a.X + 6, iy + 2,
-        Ellipsize(FontId::Bold, head, a.W - 18 - (Category >= 0 ? TextWidth(FontId::Small, pg) : 0)),
+    front::TextUTF8(c, FontId::Bold, a.X + 6, iy + 2,
+        front::FitUTF8(FontId::Bold, head, a.W - 18 - (Category >= 0 ? TextWidth(FontId::Small, pg) : 0)),
         RGBA(255, 230, 120));
     if (Category >= 0) DrawText(c, FontId::Small, a.Right() - 8 - TextWidth(FontId::Small, pg), iy + 3, pg, theme::TextDim);
-    DrawText(c, FontId::Small, a.X + 6, iy + 17, Category < 0 ? "Tap an item to pick it up, then place it on the lot." : (std::to_string(Current.size()) + " items, cheapest first"), theme::Text);
+    if (Category >= 0) front::TextUTF8(c, FontId::Small, a.X + 6, iy + 17, std::to_string(Current.size()), theme::Text);
 }
 
 bool UIBuyMode::Select(int index) {
@@ -813,13 +818,12 @@ bool UIBuyMode::Tap(const std::string& id) {
     auto& H = *L->Holder;
     const auto catalogType = UICatalog::Get().Type;
     const bool publicCatalog = catalogType != CatalogType::Residential;
-    const bool publicDesktop = L->Desktop && publicCatalog;
-    const bool keepResidentialPreview = L->Desktop && !publicCatalog;
-    const bool downtownDesktop = L->Desktop && catalogType == CatalogType::Downtown;
+    const bool keepResidentialPreview = !publicCatalog;
+    const bool downtown = catalogType == CatalogType::Downtown;
     const bool repeatedPointerClick = id == "active_buy_pointer";
-    if (L->Desktop && repeatedPointerClick) ResetDesktopPages();
-    if (publicDesktop && repeatedPointerClick) {
-        if (downtownDesktop && Category >= 0) {
+    if (repeatedPointerClick) ResetDesktopPages();
+    if (publicCatalog && repeatedPointerClick) {
+        if (downtown && Category >= 0) {
             Category = -1;
             Subsort = -1;
             Refresh(true);
@@ -830,7 +834,7 @@ bool UIBuyMode::Tap(const std::string& id) {
         // F2 and Back return to the destination's categories without
         // switching to residential room sort.
         if (Category >= 0) { Category = -1; Subsort = -1; Refresh(); }
-        else if (downtownDesktop && id != "catalog_back" && H.Holding) H.ClearSelected();
+        else if (downtown && id != "catalog_back" && H.Holding) H.ClearSelected();
         return true;
     }
     if (repeatedPointerClick || id == "sort_function" || id == "sort_room") {
@@ -1087,7 +1091,7 @@ void UIBuyMode::DrawTop(Canvas& top) {
             DrawText(top, FontId::Bold, x + 5, y + 2, err, upperStoryPlant ? RGBA(0, 0, 0) : RGBA(170, 0, 0));
         }
     } else if (!L->Desktop) {
-        DrawText(top, FontId::Bold, 6, 4, GameText::Get().UI(138, 11, "Buy Mode"), RGBA(255, 255, 255));
+        front::TextUTF8(top, FontId::Bold, 6, 4, GameText::Get().UIUTF8(138, 11, "Buy Mode"), RGBA(255, 255, 255));
     }
 }
 

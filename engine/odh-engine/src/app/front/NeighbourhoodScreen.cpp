@@ -14,6 +14,7 @@
 #include "app/front/FrontStrings.h"
 #include "app/front/TS1Font.h"
 #include "app/front/CompactText.h"
+#include "app/front/CompactControlText.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "files/LoadProgress.h"
 #include <algorithm>
@@ -1647,16 +1648,19 @@ void NeighbourhoodScreen::DrawCompactDestinationFilters(Canvas& canvas) {
     const auto& lots = _FE->Model().Lots;
     auto label = [&](int i) {
         const auto& option = filters.Options[i];
-        return InterfaceText(option.englishCaption, option.portugueseCaption);
+        const auto language = original::TextLanguage();
+        if (language == 1) return std::string(option.englishCaption);
+        if (language == 14) return original::LegacyToUTF8(option.portugueseCaption, 14);
+        return FrontStrings::Get().GetUTF8(171, option.label, option.fallback);
     };
     auto draw = [&](const Rect& rect, const std::string& text, bool selected, bool enabled) {
         canvas.FillRoundRect(rect, 4, selected ? RGBA(46, 71, 165) : RGBA(15, 23, 91));
-        TextCentered(canvas, TS1Size::S10, rect, Fit(TS1Size::S10, text, rect.W - 6),
+        TextCenteredUTF8(canvas, TS1Size::S10, rect, FitUTF8(TS1Size::S10, text, rect.W - 6),
             enabled ? RGBA(255, 255, 255) : RGBA(127, 142, 177));
     };
     if (!_CompactFiltersOpen) {
         draw(compactFilterButton, _CompactDestinationFilter >= 0 ? label(_CompactDestinationFilter)
-                : InterfaceText("Destinations", "Destinos"), false, true);
+                : CompactControls().destinations, false, true);
         if (_CompactDestinationFilter >= 0) {
             const auto feature = filters.Options[_CompactDestinationFilter].feature;
             for (const auto& lot : lots) if (lot.Community && (lot.DestinationFeatures & feature)) {
@@ -1668,7 +1672,7 @@ void NeighbourhoodScreen::DrawCompactDestinationFilters(Canvas& canvas) {
         return;
     }
     canvas.FillRoundRect(Rect(10, 5, 300, 26 + filters.Count * 21), 5, RGBA(9, 16, 71));
-    TextCentered(canvas, TS1Size::S11, Rect(18, 8, 284, 18), InterfaceText("Destinations", "Destinos"), RGBA(255, 240, 127));
+    TextCenteredUTF8(canvas, TS1Size::S11, Rect(18, 8, 284, 18), CompactControls().destinations, RGBA(255, 240, 127));
     for (int i = 0; i < filters.Count; ++i) {
         const auto feature = filters.Options[i].feature;
         const bool available = std::any_of(lots.begin(), lots.end(), [feature](const auto& lot) {
@@ -1690,6 +1694,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
     if (Dialog.Open) Dialog.Update(in);
     else if (Picker.Open) Picker.Update(in);
     else if (!CompactDestinationInput(in)) {
+        if ((in.Down & BTN_Y) && _PopupPages > 1) _PopupPage = (_PopupPage + 1) % _PopupPages;
         bool consumed = false;
         for (auto& b : _Buttons) {
             bool click = b.Update(in);
@@ -1766,7 +1771,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
 void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int sy) {
     auto& M = _FE->Model();
     const FamilyInfo* moving = (_Mode == Mode::MoveIn) ? M.Family(_MovingFamily) : nullptr;
-    std::string text = M.Rollover(lot, moving, _FE->IsDesktop());
+    std::string text = M.Rollover(lot, moving, _FE->IsDesktop(), _PickDone && _Area == Area::Neighbourhood);
     if (_Mode == Mode::Evict) {
         auto& T = FrontStrings::Get();
         if (lot.Family >= 0) {
@@ -1802,23 +1807,25 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
     }
     int pw = _Popup.Width > 0 ? _Popup.Width : 200, ph = _Popup.Height > 0 ? _Popup.Height : 166;
     auto lines = WrapUTF8(TS1Size::S10, text, pw - 26);
-    // long descriptions (Magic Town, Vacation): keep the last lines (cost / instructions), shorten the middle
-    if (lines.size() > 9) {
-        std::vector<UTF8Line> keep(lines.begin(), lines.begin() + 5);
-        keep.back().Visual += "...";
-        size_t tail = 0;
-        for (size_t i = 0; i < lines.size(); i++) if (lines[i].Visual.rfind("Cost:", 0) == 0 || lines[i].Visual.rfind("This is", 0) == 0 || lines[i].Visual.rfind("Please", 0) == 0 || lines[i].Visual.rfind("Pick or", 0) == 0) { tail = i; break; }
-        if (tail > 5) keep.insert(keep.end(), lines.begin() + tail, lines.end());
-        if (keep.size() > 10) keep.resize(10);
-        lines = keep;
-    }
     // occupied: TS1(sims) adds the members under the family line
     std::string members;
     if (lot.Family >= 0) if (auto f = M.Family(lot.Family)) for (auto& m : f->Members)
         members += (members.empty() ? "" : ", ") + original::PersonalLabelUTF8(
             m.FirstName,m.SourceLanguage,m.TextUTF8,m.TextAmbiguous);
-    int needH = 30 + (int)lines.size() * 13 + (members.empty() ? 0 : 60);
-    ph = std::max(ph, needH);
+    const auto memberLines = WrapUTF8(TS1Size::S9, members, pw - 26);
+    const int memberHeight = members.empty() ? 0 : 32 + 12 * int(memberLines.size());
+    // Page the complete description in its original order. Allow a full-height
+    // card; long destination descriptions are common in all game languages.
+    const int available = top.Height - 4;
+    const int pageSize = std::max(1, (available - 47 - memberHeight) / 13);
+    if (_PopupHouse != lot.House) { _PopupHouse = lot.House; _PopupPage = 0; }
+    _PopupPages = std::max(1, (int(lines.size()) + pageSize - 1) / pageSize);
+    _PopupPage = std::min(_PopupPage, _PopupPages - 1);
+    const size_t first = size_t(_PopupPage) * pageSize;
+    const size_t end = std::min(lines.size(), first + pageSize);
+    const int needH = 30 + int(end - first) * 13 + memberHeight + (_PopupPages > 1 ? 17 : 0);
+    ph = std::min(available, std::max(ph, needH));
+    sy = std::clamp(sy, 2, top.Height - ph - 2);
     if (_Popup.Width > 0 && ph == _Popup.Height) top.Blit(_Popup.Px.data(), _Popup.Width, _Popup.Height, sx, sy, true);
     else {
         auto& art = FrontArt::Get();
@@ -1826,7 +1833,7 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
         else top.FillRoundRect(sx, sy, pw, ph, 12, RGBA(0, 0, 80, 220));
     }
     int y = sy + 14;
-    for (size_t i = 0; i < lines.size(); i++) {
+    for (size_t i = first; i < end; i++) {
         bool head = i == 0;
         TextUTF8(top, head ? TS1Size::S11 : TS1Size::S10, sx + 13, y, lines[i], head ? RGBA(255, 216, 96) : RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
         y += head ? 16 : 13;
@@ -1849,7 +1856,11 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
             }
             if (any) y += 28;
         }
-        for (auto& l : WrapUTF8(TS1Size::S9, members, pw - 26)) { TextUTF8(top, TS1Size::S9, sx + 13, y, l, RGBA(150, 200, 255), RGBA(0, 0, 30, 180)); y += 12; }
+        for (const auto& l : memberLines) { TextUTF8(top, TS1Size::S9, sx + 13, y, l, RGBA(150, 200, 255), RGBA(0, 0, 30, 180)); y += 12; }
+    }
+    if (_PopupPages > 1) {
+        const std::string page = "Y  " + std::to_string(_PopupPage + 1) + "/" + std::to_string(_PopupPages);
+        TextCentered(top, TS1Size::S9, {sx, sy + ph - 18, pw, 14}, page, RGBA(255, 216, 96));
     }
 }
 

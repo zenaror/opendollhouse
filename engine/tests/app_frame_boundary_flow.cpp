@@ -1146,7 +1146,7 @@ static int casUnicode(bool desktop, const std::string& data, const std::string& 
         input.TouchUp = true;
         screen.Update(input, 16);
     };
-    const std::string surname = "東京", given = "Ира", bio = "あ 東京 Ира";
+    const std::string surname = "東京", given = "Ира", bio = "あ 東京 Ира \n";
     std::string value, old;
     bool keep = true, multiline = false;
     screen.TextInput = [&](const CASTextRequest& request, std::string& output) {

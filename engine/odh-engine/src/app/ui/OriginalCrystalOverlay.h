@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
-#ifndef __3DS__
 #include "app/Canvas.h"
 #include "odh/raster.hpp"
 #include <algorithm>
@@ -16,7 +15,7 @@ inline void ComposeCrystal(Canvas& canvas,const std::vector<float>& depth,const 
     const int ox=viewport.X+int(origin[0]),oy=viewport.Y+int(origin[1]);
     const int endX=std::min(right,ox+int(layer.width)),endY=std::min(bottom,oy+int(layer.height));
     for(int y=std::max(top,oy);y<endY;++y)for(int x=std::max(left,ox);x<endX;++x){
-        const auto local=size_t(y-oy)*layer.width+size_t(x-ox),target=size_t(y)*canvas.Width+x;
+        const size_t local=size_t(y-oy)*layer.width+size_t(x-ox),target=size_t(y)*canvas.Width+x;
         const float crystalDepth=layer.depth[local]+bias;
         if(std::isfinite(crystalDepth) && crystalDepth<=depth[target]){
             const auto& p=layer.pixels[local];
@@ -25,4 +24,3 @@ inline void ComposeCrystal(Canvas& canvas,const std::vector<float>& depth,const 
     }
 }
 }
-#endif

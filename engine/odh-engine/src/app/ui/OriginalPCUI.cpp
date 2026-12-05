@@ -1,6 +1,7 @@
 #ifndef __3DS__
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/ui/OriginalPCUI.h"
+#include "app/live/VisibleQueue.h"
 #include "app/ui/DialogObjectPicture.h"
 #include "app/ui/OriginalPresentation.h"
 #include "app/front/TS1Font.h"
@@ -312,18 +313,12 @@ void OriginalPCUI::DrawPortrait(Canvas& c,odh::UiBitmapRect r,bool selected,Avat
 #endif
 }
 std::vector<odh_host::QueueTile> OriginalPCUI::QueueTiles(Avatar* a,int width,int height){
-    if(!a||!a->Thread)return {};
-    odh::InteractionQueueSnapshot snapshot{};snapshot.actor_id=a->ObjectID;snapshot.actor_generation=snapshot.run_generation=1;
-    const auto& actions=a->Thread->Queue;
-    for(size_t index=0;index<actions.size();++index){const auto& q=actions[index];odh::InteractionActionSnapshot item{};item.uid=q->UID;item.priority=q->Priority;item.notify_idle=q->Cancelled;
-        using M=FSO::SimAntics::Engine::VMQueueMode;
-        item.mode=(index<size_t(std::max(0,int(a->Thread->ActiveQueueBlock)))||q->HasHiddenIcon()||q->Mode==M::Idle)?odh::InteractionQueueMode::idle:q->Mode==M::ParentIdle?odh::InteractionQueueMode::parent_idle:q->Mode==M::ParentExit?odh::InteractionQueueMode::parent_exit:odh::InteractionQueueMode::normal;
-        snapshot.actions.push_back(item);
-    }
-    int active=a->Thread->ActiveQueueBlock;
-    if(active>=0&&size_t(active)<actions.size())snapshot.active=odh::InteractionActiveSnapshot{actions[size_t(active)]->UID,0,{}};
-    auto tiles=odh_host::original_queue_layout(snapshot,width,height,a->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::Priority));
-    if(active>0)for(auto& tile:tiles)tile.active=tile.action_index==size_t(active);
+    std::vector<odh_host::QueueTile> tiles;
+    if (!a || !a->Thread || width <= 0 || height <= 0) return tiles;
+    VisitVisibleQueue(*a, a->Thread->Queue.size(), [&](size_t index, const auto& action, bool active, bool cancelled) {
+        const int x = 32 + int(tiles.size()) * 50;
+        tiles.push_back({{a->ObjectID, 1, 1, action->UID}, {x, 32, 45, 45}, index, active, cancelled});
+    });
     return tiles;
 }
 void OriginalPCUI::DrawQueue(Canvas& c,Avatar* a){

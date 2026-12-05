@@ -5,8 +5,10 @@
  */
 // sims app — see UIBuildMode.h (FreeSims UI/Panels/UIBuildMode.cs)
 #include "app/build/UIBuildMode.h"
-#ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/front/CompactText.h"
+#include "app/front/CompactControlText.h"
+#ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
 #endif
 #include "app/build/UIWallPlacer.h"
@@ -625,9 +627,19 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
     L->DrawPanelFrame(c, a);
     auto& gt = GameText::Get();
     auto& H = *L->Holder;
+    const auto& labels = front::CompactControls();
+    auto history = [&](int x, int y) {
+        for (bool redo : {false, true}) {
+            const bool enabled = !_WasHeld && (!H.Holding || !H.Holding->IsBought()) && L->S->CanChangeBuildHistory(redo);
+            L->DrawArtButton(c, {x + (redo ? 26 : 0), y, 24, 18},
+                redo ? "cpanel/buttons/redo.bmp" : "cpanel/buttons/undo.bmp", 4,
+                false, !enabled, redo ? ">" : "<", redo ? "build_redo" : "build_undo");
+        }
+    };
     if (H.Holding) {
         L->DrawTouchView(c, Rect(a.X + 1, a.Y + 1, a.W - 2, 162));
         UIBuyMode::DrawHoldToolbar(L, c, Rect(a.X, a.Y + 166, a.W, a.H - 166), H.Holding->CanPlace == VMPlacementError::Success);
+        if (!H.Holding->IsBought()) history(a.Right() - 55, a.Y + 175);
         return;
     }
     if ((Control && CurrentTool != Tool::Roof) || CurrentTool == Tool::Hand) {
@@ -635,12 +647,13 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         Rect tb(a.X, a.Y + 166, a.W, a.H - 166);
         c.FillRect(tb, RGBA(6, 10, 60));
         if (CurrentTool == Tool::Hand) {
+            history(tb.Right() - 55, tb.Y + 7);
             L->DrawArtButton(c, Rect(tb.X + 4, tb.Y + 4, 40, 34), "cpanel/Buttons/toolBtnHand.bmp", 4, true, false, "Hand", "tool8");
-            DrawText(c, FontId::Bold, tb.X + 50, tb.Y + 6, gt.UI(139, 11, "Hand Tool"), RGBA(255, 230, 120));
-            DrawText(c, FontId::Small, tb.X + 50, tb.Y + 22, "Tap an object to move or sell it.", theme::Text);
+            front::TextUTF8(c, FontId::Bold, tb.X + 50, tb.Y + 6, gt.UIUTF8(139, 11, "Hand Tool"), RGBA(255, 230, 120));
+            front::TextUTF8(c, FontId::Small, tb.X + 50, tb.Y + 22, std::string("A  ") + labels.select, theme::Text);
             Rect back(tb.Right() - 80, tb.Y + 44, 74, 26);
             c.FillRoundRect(back, 6, theme::ButtonBg);
-            DrawTextCentered(c, FontId::Bold, back, "Tools", theme::TextBright);
+            front::TextCenteredUTF8(c, FontId::Bold, back, gt.UIUTF8(210, 0, "Back"), theme::TextBright);
             L->Hit(back, "catalog");
             return;
         }
@@ -649,26 +662,31 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         bool terrain = dynamic_cast<UITerrainTool*>(Control.get()) != nullptr;
         bool pool = CurrentTool == Tool::Pool;
         Rect er(tb.X + 4, tb.Y + 4, 64, 28), sr(tb.X + 72, tb.Y + 4, 72, 28), dr(tb.Right() - 70, tb.Y + 4, 64, 28);
+        history(tb.Right() - 127, tb.Y + 8);
+        const auto remove = front::FrontStrings::Get().GetUTF8(144, 4, "Delete");
+        const std::string area = wall ? labels.room : (terrain ? labels.invert : labels.fill);
         c.FillRoundRect(er, 6, Erase ? RGBA(160, 50, 40) : theme::ButtonBg);
         if (!terrain) {
-            DrawTextCentered(c, FontId::Bold, er, wall || pool ? "Delete" : "Erase", theme::TextBright);
+            front::TextCenteredUTF8(c, FontId::Bold, er, front::FitUTF8(FontId::Bold, remove, er.W - 4), theme::TextBright);
             L->Hit(er, "draw_erase");
         } else c.FillRoundRect(er, 6, RGBA(6, 10, 60));
         if (!pool) {
             c.FillRoundRect(sr, 6, Shift ? RGBA(30, 120, 170) : theme::ButtonBg);
-            DrawTextCentered(c, FontId::Bold, sr, wall ? "Room" : (terrain ? "Invert" : "Fill"), theme::TextBright);
+            front::TextCenteredUTF8(c, FontId::Bold, sr, front::FitUTF8(FontId::Bold, area, sr.W - 4), theme::TextBright);
             L->Hit(sr, "draw_shift");
         }
         c.FillRoundRect(dr, 6, RGBA(30, 120, 50));
-        DrawTextCentered(c, FontId::Bold, dr, "Done", theme::TextBright);
+        front::TextCenteredUTF8(c, FontId::Bold, dr, front::FitUTF8(FontId::Bold, front::FrontStrings::Get().GetUTF8(129, 3, "Done"), dr.W - 4), theme::TextBright);
         L->Hit(dr, "draw_done");
-        std::string name = _ActiveElement ? UICatalog::Get().GetDetails(*_ActiveElement).Name : std::string("");
+        std::string name = _ActiveElement ? UICatalog::Get().GetDetails(*_ActiveElement).NameUTF8 : std::string("");
         int price = _ActiveElement ? (int)_ActiveElement->Price : 0;
-        if (!L->Desktop && !_ActiveElement && SubSelection >= 0 && SubSelection < (int)SubTools.size()) { name = SubTools[(size_t)SubSelection].Name; price = SubTools[(size_t)SubSelection].Price; }
-        char line[160];
-        snprintf(line, sizeof line, "%s  %s", name.c_str(), price ? UIUCP::Money(price).c_str() : "");
-        DrawText(c, FontId::Small, tb.X + 6, tb.Y + 37, Ellipsize(FontId::Small, line, tb.W - 12), RGBA(255, 230, 120));
-        DrawText(c, FontId::Small, tb.X + 6, tb.Y + 51, wall ? "Drag to build walls  (Y delete, X room)" : terrain ? "Tap/drag, hold to continue  (X invert)" : pool ? "Drag to dig  (Y delete)" : "Drag to paint  (Y erase, X fill)", RGBA(120, 130, 200));
+        if (!L->Desktop && !_ActiveElement && SubSelection >= 0 && SubSelection < (int)SubTools.size()) { name = original::UIString(SubTools[(size_t)SubSelection].Name); price = SubTools[(size_t)SubSelection].Price; }
+        if (price) name += "  " + original::LegacyToUTF8(UIUCP::Money(price), 1);
+        front::TextUTF8(c, FontId::Small, tb.X + 6, tb.Y + 37, front::FitUTF8(FontId::Small, name, tb.W - 12), RGBA(255, 230, 120));
+        std::string bindings;
+        if (!terrain) bindings = "Y  " + remove;
+        if (!pool) bindings += "    X  " + area;
+        front::TextUTF8(c, FontId::Small, tb.X + 6, tb.Y + 51, bindings, RGBA(120, 130, 200));
         return;
     }
     // ---- tool rows (TS1 order, two rows of six)
@@ -679,22 +697,17 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         bool sel = (int)CurrentTool == i;
         if (sel) c.FillRoundRect(br, 4, RGBA(30, 60, 160));
         if (!UIGraphics::Get().DrawButtonFit(c, ToolArt[i], sel ? ButtonState::Highlight : ButtonState::Normal, br))
-            DrawTextCentered(c, FontId::Small, br, Ellipsize(FontId::Small, ToolNames[i], br.W), sel ? RGBA(0, 255, 255) : theme::Text);
+            front::TextCenteredUTF8(c, FontId::Small, br, front::FitUTF8(FontId::Small, gt.UIUTF8(139, ToolTip[i], ToolNames[i]), br.W), sel ? RGBA(0, 255, 255) : theme::Text);
         L->Hit(br, "tool" + std::to_string(i));
     }
     int y = a.Y + 47;
-    std::string head = CurrentTool == Tool::None ? gt.UI(138, 12, "Build Mode") : gt.UI(139, ToolTip[(int)CurrentTool], ToolNames[(int)CurrentTool]);
-    DrawText(c, FontId::Bold, a.X + 6, y, Ellipsize(FontId::Bold, head, a.W - 106), RGBA(255, 230, 120));
-    for (bool redo : {false, true}) {
-        const bool enabled = L->S->CanChangeBuildHistory(redo);
-        const Rect button(a.Right() - (redo ? 67 : 91), y - 2, 22, 16);
-        L->DrawArtButton(c, button, redo ? "cpanel/buttons/redo.bmp" : "cpanel/buttons/undo.bmp", 4,
-            false, !enabled, redo ? ">" : "<", redo ? "build_redo" : "build_undo");
-    }
+    std::string head = CurrentTool == Tool::None ? gt.UIUTF8(138, 12, "Build Mode") : gt.UIUTF8(139, ToolTip[(int)CurrentTool], ToolNames[(int)CurrentTool]);
+    front::TextUTF8(c, FontId::Bold, a.X + 6, y, front::FitUTF8(FontId::Bold, head, a.W - 106), RGBA(255, 230, 120));
+    history(a.Right() - 94, y - 2);
     y += 16;
     Rect grid(a.X + 14, y, a.W - 28, 46 * 3);
     if (CurrentTool == Tool::None) {
-        DrawTextCentered(c, FontId::Small, Rect(grid.X, grid.Y + 30, grid.W, 14), "Pick a tool", theme::Text);
+        front::TextCenteredUTF8(c, FontId::Small, Rect(grid.X, grid.Y + 30, grid.W, 14), labels.select, theme::Text);
         _Pages = 1;
     } else if (CurrentTool == Tool::Terrain) {
         DrawSubTools(c, grid);
@@ -722,7 +735,7 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
     int iy = grid.Bottom() + 2;
     if (a.Bottom() - iy > 14) {
         c.FillRect(a.X + 1, iy, a.W - 2, a.Bottom() - iy - 1, RGBA(4, 8, 50));
-        DrawText(c, FontId::Small, a.X + 6, iy + 2, "Pick an item, then draw or place it.  Game paused.", theme::TextDim);
+        front::TextUTF8(c, FontId::Small, a.X + 6, iy + 2, gt.UIUTF8(138, 15, "Pause"), theme::TextDim);
     }
 }
 
@@ -752,12 +765,16 @@ void UIBuildMode::DrawSubTools(Canvas& c, const Rect& grid) {
     int ty = grid.Y + 66;
     if (SubSelection >= 0 && SubSelection < (int)SubTools.size()) {
         auto& t = SubTools[(size_t)SubSelection];
-        DrawText(c, FontId::Bold, grid.X, ty, t.Name, RGBA(255, 230, 120));
-        const char* hint = CurrentTool == Tool::Pool ? "Drag to dig  (Y: delete)" :
-            (t.Id == 2 ? "Drag across to level" : (t.Id == 3 ? "Drag to plant grass" : "Tap or drag; hold to keep going  (X: invert)"));
-        DrawText(c, FontId::Small, grid.X, ty + 15, hint, RGBA(120, 130, 200));
+        front::TextUTF8(c, FontId::Bold, grid.X, ty, front::FitUTF8(FontId::Bold, original::UIString(t.Name), grid.W), RGBA(255, 230, 120));
+        const auto lines = front::WrapUTF8(FontId::Small, original::UIString(t.Desc), grid.W);
+        int y = ty + 15;
+        for (const auto& line : lines) {
+            if (y + LineHeight(FontId::Small) > grid.Bottom()) break;
+            front::TextUTF8(c, FontId::Small, grid.X, y, line, RGBA(120, 130, 200));
+            y += LineHeight(FontId::Small);
+        }
     } else {
-        DrawText(c, FontId::Small, grid.X, ty, CurrentTool == Tool::Pool ? "Pick the pool or the water tool." : "Pick raise, lower or level.", theme::Text);
+        front::TextUTF8(c, FontId::Small, grid.X, ty, front::CompactControls().select, theme::Text);
     }
 }
 
@@ -952,15 +969,15 @@ void UIBuildMode::DrawTop(Canvas& top) {
             top.StrokeRoundRect(p.X, p.Y, p.W, p.H, 6, RGBA(140, 150, 230));
             UIGraphics::Get().DrawImage(top, t.Popup, Rect(p.X + 4, p.Y + 4, 75, 54));
             int tx = p.X + 84;
-            std::string head = t.Name + (t.Price > 0 ? "   " + UIUCP::Money(t.Price) : std::string());
-            DrawText(top, FontId::Bold, tx, p.Y + 3, Ellipsize(FontId::Bold, head, p.Right() - tx - 6), RGBA(255, 230, 120));
-            auto lines = WrapText(FontId::Small, t.Desc.substr(0, t.Desc.find("\r")), p.Right() - tx - 6);
+            std::string head = original::UIString(t.Name) + (t.Price > 0 ? "   " + original::LegacyToUTF8(UIUCP::Money(t.Price), 1) : std::string());
+            front::TextUTF8(top, FontId::Bold, tx, p.Y + 3, front::FitUTF8(FontId::Bold, head, p.Right() - tx - 6), RGBA(255, 230, 120));
+            auto lines = front::WrapUTF8(FontId::Small, original::UIString(t.Desc.substr(0, t.Desc.find("\r"))), p.Right() - tx - 6);
             int yy = p.Y + 18;
-            for (size_t i = 0; i < lines.size() && i < 3; i++) { DrawText(top, FontId::Small, tx, yy, lines[i], theme::TextBright); yy += LineHeight(FontId::Small); }
+            for (size_t i = 0; i < lines.size() && i < 3; i++) { front::TextUTF8(top, FontId::Small, tx, yy, lines[i], theme::TextBright); yy += LineHeight(FontId::Small); }
         }
         return;
     }
-    if(!L->Desktop) DrawText(top, FontId::Bold, 6, 4, GameText::Get().UI(138, 12, "Build Mode"), RGBA(255, 255, 255));
+    if(!L->Desktop) front::TextUTF8(top, FontId::Bold, 6, 4, GameText::Get().UIUTF8(138, 12, "Build Mode"), RGBA(255, 255, 255));
 }
 
 }

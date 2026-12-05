@@ -6,6 +6,8 @@
 // sims app — see LotScreen.h
 #include "app/LotScreen.h"
 #include "app/LotScenePresentation.h"
+#include "app/live/VisibleQueue.h"
+#include "app/front/CompactControlText.h"
 #ifndef __3DS__
 #include "original_button_state.hpp"
 #endif
@@ -18,8 +20,8 @@
 #include "catalog_info_text.hpp"
 #include "original_live_help.hpp"
 #include "original_control_panel.hpp"
-#include "app/ui/OriginalSelectedCrystal.h"
 #endif
+#include "app/ui/OriginalSelectedCrystal.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/front/CompactText.h"
 #include <cstring>
@@ -442,49 +444,6 @@ void LotScreen::PollTutorial() {
     });
 }
 
-// Retained 3DS presentation. Desktop uses the preserved original head-arrow
-// mesh/texture and mood curve through DrawOriginalSelectedCrystal. Four equator corners at
-// angle a + k*90 degrees; a facet is drawn when its outward normal faces the viewer, back to front.
-static void DrawPlumbob(Canvas& c, float cx, float cy, float halfW, float halfH, float angle) {
-    const float PI = 3.14159265f;
-    float lx = -0.55f, ly = -0.6f, lz = 0.58f; // light direction (towards the light; x right, y up, z to viewer)
-    struct Facet { float depth; int x0, y0, x1, y1, x2, y2; uint32_t col; };
-    Facet f[8]; int n = 0;
-    for (int k = 0; k < 4; k++) {
-        float a0 = angle + k * PI * 0.5f, a1 = a0 + PI * 0.5f, am = a0 + PI * 0.25f;
-        float x0 = std::cos(a0) * halfW, z0 = std::sin(a0), x1 = std::cos(a1) * halfW, z1 = std::sin(a1);
-        float zm = std::sin(am); // the facet pair's horizontal facing (toward the viewer when > 0)
-        if (zm <= -0.05f) continue;
-        for (int half = 0; half < 2; half++) { // 0 = upper facet, 1 = lower
-            // facet normal: horizontal part along (cos am, sin am) scaled, vertical part up/down
-            float hx = std::cos(am) * 0.70710678f * halfH, hz = zm * 0.70710678f * halfH;
-            float ny = (half == 0 ? 1.0f : -1.0f) * 0.70710678f * halfW * 0.9f;
-            float len = std::sqrt(hx * hx + hz * hz + ny * ny);
-            float d = (hx * lx + ny * ly * -1.0f + hz * lz) / (len > 0 ? len : 1); // y up in light space
-            float l = 0.35f + 0.65f * std::max(0.0f, d);
-            if (half == 1) l *= 0.78f;
-            float r = 60 * l + 20, g = 255 * l, b = 50 * l + 10;
-            Facet& ff = f[n++];
-            ff.depth = zm;
-            ff.x0 = (int)std::lround(cx + x0); ff.y0 = (int)std::lround(cy);
-            ff.x1 = (int)std::lround(cx + x1); ff.y1 = (int)std::lround(cy);
-            ff.x2 = (int)std::lround(cx); ff.y2 = (int)std::lround(half == 0 ? cy - halfH : cy + halfH);
-            ff.col = RGBA((int)std::min(255.0f, r), (int)std::min(255.0f, g), (int)std::min(255.0f, b));
-            (void)z0; (void)z1;
-        }
-    }
-    // back to front
-    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (f[j].depth < f[i].depth) std::swap(f[i], f[j]);
-    for (int i = 0; i < n; i++) c.FillTriangle(f[i].x0, f[i].y0, f[i].x1, f[i].y1, f[i].x2, f[i].y2, f[i].col);
-    // a thin bright rim on the equator and the silhouette, as the original's lit edges
-    int top = (int)std::lround(cy - halfH), bot = (int)std::lround(cy + halfH);
-    float ex = 0;
-    for (int k = 0; k < 4; k++) ex = std::max(ex, std::fabs(std::cos(angle + k * PI * 0.5f)) * halfW);
-    int l = (int)std::lround(cx - ex), r = (int)std::lround(cx + ex), m = (int)std::lround(cx), y = (int)std::lround(cy);
-    c.Line(l, y, m, top, RGBA(20, 90, 20, 200)); c.Line(m, top, r, y, RGBA(20, 90, 20, 200));
-    c.Line(l, y, m, bot, RGBA(10, 60, 10, 200)); c.Line(m, bot, r, y, RGBA(10, 60, 10, 200));
-}
-
 static UIModePanel* PanelOf(LotScreen* l) {
     switch (l->CurrentMode) {
         case LotScreen::Mode::Buy: return (UIModePanel*)l->Buy.get();
@@ -649,29 +608,30 @@ void LotScreen::DrawArtButton(Canvas& c, const Rect& r, const std::string& art, 
     if (!hitId.empty() && !disabled) Hit(r, hitId);
 }
 
+void LotScreen::UpdateTouchThumbnail(const uint32_t* pixels, int width, int height, const Rect& area) {
+    const float scale = std::min(float(area.W) / Top->Width, float(area.H) / Top->Height);
+    const int w = int(Top->Width * scale), h = int(Top->Height * scale);
+    if (w <= 0 || h <= 0 || width <= 0 || height <= 0) return;
+    if (ViewRect.W != w || ViewRect.H != h || ViewThumb.Width != w || ViewThumb.Height != h) {
+        ViewThumb.Resize(w, h);
+        ViewFrameNo = 0;
+    }
+    ViewRect = {area.X + (area.W - w) / 2, area.Y + (area.H - h) / 2, w, h};
+    ViewScale = scale;
+    if (ViewFrameNo++ % uint32_t(std::max(1, ThumbInterval)) == 0)
+        ViewThumb.BlitScaled(pixels, width, height, {0, 0, w, h}, false, &ViewThumbSamples);
+}
+
 void LotScreen::DrawTouchView(Canvas& c, const Rect& area) {
     if (Desktop) { ViewRect = Rect(0,0,Top->Width,Top->Height-100); ViewScale = 1; return; }
-    auto& f = S->LastFrame();
-    float sc = std::min((float)area.W / Top->Width, (float)area.H / Top->Height);
-    int w = (int)(Top->Width * sc), h = (int)(Top->Height * sc);
-    Rect r(area.X + (area.W - w) / 2, area.Y + (area.H - h) / 2, w, h);
-    if (r.W != ViewRect.W || r.H != ViewRect.H) ViewFrameNo = 0;
-    ViewRect = r; ViewScale = sc;
-    if (f.Width > 0) {
-        if (ViewThumb.Width != w || ViewThumb.Height != h) { ViewThumb.Resize(w, h); ViewFrameNo = 0; }
-        if (ViewFrameNo++ % (uint32_t)std::max(1, ThumbInterval) == 0)
-            ViewThumb.BlitScaled(f.Color.data(), f.Width, f.Height, Rect(0, 0, w, h), false, &ViewThumbSamples);
-        c.Blit(ViewThumb.Px.data(), w, h, r.X, r.Y, false);
+    if (CurrentMode != Mode::Live) {
+        const auto& f = S->LastFrame();
+        UpdateTouchThumbnail(f.Color.data(), f.Width, f.Height, area);
     }
+    const auto& r = ViewRect;
+    if (ViewThumb.Width <= 0 || ViewThumb.Height <= 0) return;
+    c.Blit(ViewThumb.Px.data(), ViewThumb.Width, ViewThumb.Height, r.X, r.Y, false);
     c.StrokeRect(r.X - 1, r.Y - 1, r.W + 2, r.H + 2, RGBA(90, 100, 190));
-    // the selected Sim's plumbob, the cursor
-    if (auto sim = S->SelectedSim()) {
-        float x, y;
-        if (CurrentMode == Mode::Live && sim->Position().Level <= S->World()->State.Level() && S->EntityScreenPos(sim, x, y, 2.05f)) {
-            int px, py; TopToView(x, y, px, py); py -= 4;
-            if (r.Contains(px, py)) { c.FillTriangle(px - 3, py, px + 3, py, px, py - 5, theme::Plumbob); c.FillTriangle(px - 3, py, px + 3, py, px, py + 5, theme::PlumbobDark); }
-        }
-    }
     if (CursorShown) {
         int px, py; TopToView((float)CursorX, (float)CursorY, px, py);
         c.Line(px - 3, py, px + 3, py, RGBA(255, 255, 255, 200));
@@ -733,10 +693,10 @@ static bool DecodeBmpChunk(FSO::Files::Formats::IFF::Chunks::BMP* bmp, Canvas& o
     return true;
 }
 
-const Canvas* LotScreen::IconFor(VMEntity* e) {
+const Canvas* LotScreen::IconFor(VMEntity* e, bool queueTile) {
     if (auto av = dynamic_cast<VMAvatar*>(e)) {
         // Original queue icons use BMP2004, not the separate 35x41 HUD face.
-        if(Desktop && av->Object && av->Object->Resource) {
+        if((Desktop || queueTile) && av->Object && av->Object->Resource) {
             uint64_t key=av->Object->GUID;
             auto found=_Icons.find(key);
             if(found!=_Icons.end())return found->second.get();
@@ -751,15 +711,13 @@ const Canvas* LotScreen::IconFor(VMEntity* e) {
     auto go = dynamic_cast<VMGameObject*>(e);
     if (go == nullptr || go->Object == nullptr || go->Object->OBJ == nullptr || go->Object->Resource == nullptr) return nullptr;
     // multitile parts: the master's catalogue icon
-    uint64_t key = go->Object->GUID;
+    const uint64_t key = uint64_t(go->Object->GUID) | (uint64_t(queueTile) << 32);
     auto it = _Icons.find(key);
     if (it != _Icons.end()) return it->second.get();
     std::unique_ptr<Canvas> c(new Canvas());
-    auto definition = Desktop && go->MasterDefinition ? go->MasterDefinition : go->Object->OBJ;
+    auto definition = go->MasterDefinition ? go->MasterDefinition : go->Object->OBJ;
     auto bmp = go->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(definition->CatalogStringsID);
-    if(!Desktop && !bmp && go->MasterDefinition)
-        bmp=go->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(go->MasterDefinition->CatalogStringsID);
-    if (!DecodeBmpChunk(bmp, *c, true, Desktop)) c.reset();
+    if (!DecodeBmpChunk(bmp, *c, !queueTile, Desktop)) c.reset();
     auto res = c.get();
     _Icons[key] = std::move(c);
     return res;
@@ -840,13 +798,13 @@ const Canvas* LotScreen::FaceFor(VMAvatar* a, int frame) {
 
 void LotScreen::MoneyPopup(int amount, VMEntity* at) {
     if (amount == 0) return;
-    if (Desktop && CurrentMode == Mode::Build && S->VM()->TS1 && P.Active && amount < 0 && at) {
+    if (CurrentMode == Mode::Build && S->VM()->TS1 && (P.Active || !Desktop) && amount < 0 && at) {
         const auto* definition = at->MasterDefinition ? at->MasterDefinition : at->Object->OBJ;
         if (definition && definition->BuildModeType == 3) {
             // The stair purchase notice uses the net charge after the floor credit.
             const auto price = UIUCP::Money(-amount);
             const int halfWidth = (TextWidth(FontId::Bold, price) + 10) / 2;
-            ShowTopTip(price, P.X + 17 + halfWidth, P.Y - 5, RGBA(0, 0, 0), 500);
+            ShowTopTip(price, (P.Active ? P.X : CursorX) + 17 + halfWidth, (P.Active ? P.Y : CursorY) - 5, RGBA(0, 0, 0), 500);
             _LastBudget = S->Budget();
             return;
         }
@@ -908,7 +866,7 @@ void LotScreen::OpenPieAt(int tx, int ty) {
     int fam = S->IndexOfFamily(target);
     if (!Desktop && fam >= 0 && fam != S->Selected) {
         PieChoice sel;
-        sel.Name = "Select " + FirstName(title);
+        sel.Name = std::string(front::CompactControls().select) + " " + FirstName(title);
         sel.NameUTF8 = true;
         sel.ID = 255; sel.Param0 = SELECT_SIM_PARAM;
         pie.insert(pie.begin(), sel);
@@ -979,7 +937,7 @@ void LotScreen::HandleTap(const std::string& id) {
             else SetMode(Mode::Live);
         }
         else if (id == "mode_buy") {
-            if (Desktop && CurrentMode == Mode::Buy && !DesktopBuyCollapsed)
+            if (CurrentMode == Mode::Buy && (!Desktop || !DesktopBuyCollapsed))
                 Buy->Tap("active_buy_pointer");
             else SetMode(Mode::Buy);
         }
@@ -1565,6 +1523,8 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     // ADDED(sims): live mode: the pointer fades out after POINTER_HIDE_MS without pad movement
     if (CursorShown && CurrentMode == Mode::Live && Time - PointerMovedAt >= POINTER_HIDE_MS + POINTER_FADE_MS) HidePointer();
     if (CursorShown) { CutFollow = true; CutX = CursorX; CutY = CursorY; }
+    if ((CurrentMode == Mode::Buy || CurrentMode == Mode::Build) && s.IsPublicEditor() &&
+        P.Active && Holder->Holding) s.MarkPublicObjectPreviewShown();
     panel->PointerUpdate();
 }
 
@@ -1761,14 +1721,22 @@ void LotScreen::DrawCompactQueueIcon(Canvas& canvas, const Rect& rect, VMEntity*
     if (tile.Width != size) tile.Resize(size, size);
     std::fill(tile.Px.begin(), tile.Px.end(), 0);
     auto* avatar = dynamic_cast<VMAvatar*>(owner);
-    const Canvas* icon = avatar ? FaceFor(avatar, 0) : IconFor(owner);
+    const Canvas* icon = avatar ? FaceFor(avatar, 0) : IconFor(owner, true);
+    const bool avatarThumbnail = avatar && !icon;
+    if (avatarThumbnail) icon = IconFor(avatar, true);
     const auto* plate = art.Image(avatar ? "CPanel/People/PeopleTemplate.bmp" : "CPanel/Catalog/ThumbTemplate.bmp");
     if (icon && plate && plate->Width >= size && plate->Height == size) {
         for (int y = 0; y < size; ++y)
             std::copy_n(plate->Px.data() + y * plate->Width, size, tile.Px.data() + y * size);
     }
-    if (icon) {
-        const int limit = avatar ? 41 : size;
+    if (icon && !avatar) {
+        // Match the PC queue's native-scale left cell and clip in the 45px tile.
+        const int crop = icon->Width > size ? icon->Width / 2 : icon->Width;
+        for (int y = 0; y < icon->Height; ++y)
+            tile.Blit(icon->Px.data() + size_t(y) * icon->Width, crop, 1,
+                      (size - crop) / 2, (size - icon->Height) / 2 + y, true);
+    } else if (icon) {
+        const int limit = avatarThumbnail ? 37 : 41;
         const float scale = std::min({1.f, float(limit)/icon->Width, float(limit)/icon->Height});
         const int w = std::max(1, int(icon->Width * scale)), h = std::max(1, int(icon->Height * scale));
         tile.BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect((size-w)/2, (size-h)/2, w, h), true);
@@ -1793,13 +1761,9 @@ void LotScreen::DrawQueueTop(VMAvatar* sim) {
 #endif
     if (!sim || !sim->Thread) return;
     int x = 4, shown = 0;
-    for (size_t i = 0; i < sim->Thread->Queue.size() && shown < UILiveMode::CompactQueueSlots; ++i) {
-        auto& action = sim->Thread->Queue[i];
-        if (!action || int(i) < sim->Thread->ActiveQueueBlock || action->HasHiddenIcon() ||
-            action->Mode == Engine::VMQueueMode::ParentExit || action->Mode == Engine::VMQueueMode::Idle) continue;
-        const int size = shown == 0 ? 34 : 26;
-        DrawCompactQueueIcon(*Top, Rect(x, 4, size, size), action->IconOwner(), shown == 0,
-                             Cancelled.count(action->UID) != 0);
+    VisitVisibleQueue(*sim, UILiveMode::CompactQueueSlots, [&](size_t, const auto& action, bool active, bool cancelled) {
+        const int size = active ? 34 : 26;
+        DrawCompactQueueIcon(*Top, Rect(x, 4, size, size), action->IconOwner(), active, cancelled);
         if (shown == 0) {
             const auto name = original::UIString(action->Name);
             front::TextUTF8(*Top, FontId::Bold, 4, 41, front::FitUTF8(FontId::Bold, name, 190),
@@ -1807,7 +1771,7 @@ void LotScreen::DrawQueueTop(VMAvatar* sim) {
         }
         x += size + 3;
         ++shown;
-    }
+    });
 }
 
 void LotScreen::DrawHeadlines(Canvas& scene) {
@@ -1919,23 +1883,9 @@ void LotScreen::DrawLotScene(Canvas& scene) {
     if (live) {
         DrawHeadlines(scene);
         // plumbob over the selected Sim (TS1)
-#ifndef __3DS__
-        if(Desktop) DrawOriginalSelectedCrystal(scene,*s.World(),f,sim,Time);
-        else
-#endif
-        if (sim != nullptr && sim->Position().Level <= s.World()->State.Level()) {
-            float x, y;
-            auto zoom = s.World()->State.Zoom();
-            float zs = (zoom == FSO::LotView::WorldZoom::Near) ? 2.0f : (zoom == FSO::LotView::WorldZoom::Medium ? 1.0f : 0.5f);
-            float lift = (sim->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::PersonsAge) < 18) ? 1.5f : 2.05f;
-            if (s.EntityScreenPos(sim, x, y, lift)) {
-                int px = (int)x, py = (int)y - (int)(8 * zs);
-                int w = std::max(3, (int)(6 * zs)), h = std::max(5, (int)(10 * zs));
-                py += (int)(std::sin((float)Time / 300.0f) * 1.5f * zs);
-                // TS1(sims): spinning, shaded 3-D plumbob (one turn every 2.4 s)
-                DrawPlumbob(scene, (float)px, (float)py, (float)w, (float)h, (float)std::fmod(Time / 2400.0, 1.0) * 6.2831853f);
-            }
-        }
+        DrawOriginalSelectedCrystal(scene, *s.World(), f, sim, Time);
+        if (!Desktop && CurrentMode == Mode::Live && (!CompactLivePanelOpen() || !Live->Expanded))
+            UpdateTouchThumbnail(scene.Px.data(), scene.Width, scene.Height, UILiveMode::TouchArea(PanelRect));
         if (!Desktop && Pie.IsOpen && PieMarkX >= 0) {
             int r = 6 + (int)(2 * std::sin((float)Time / 120.0f));
             scene.StrokeCircle((int)PieMarkX, (int)PieMarkY, r, RGBA(255, 255, 255, 230));
@@ -2175,7 +2125,7 @@ std::string LotScreen::DescribeQueue() {
     if (sim == nullptr || sim->Thread == nullptr) return r;
     r = sim->ToString() + ":";
     for (auto& a : sim->Thread->Queue)
-        r += " [" + a->Name + (a->Callee ? " @ " + a->Callee->ToString() : std::string("")) + (Cancelled.count(a->UID) ? " (cancelled)" : "") + "]";
+        r += " [" + a->Name + (a->Callee ? " @ " + a->Callee->ToString() : std::string("")) + (a->Cancelled ? " (cancelled)" : "") + "]";
     auto p = sim->Position();
     char b[64]; snprintf(b, sizeof b, " pos (%d,%d)", p.TileX(), p.TileY());
     return r + b;

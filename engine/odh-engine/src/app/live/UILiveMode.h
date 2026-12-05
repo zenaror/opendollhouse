@@ -40,6 +40,7 @@ public:
     std::string CursorArt() const override;
 
     Tab CurrentTab = Tab::Mood;
+    static Rect TouchArea(const Rect& panel) { return {panel.X + 1, panel.Y + 33, 225, 134}; }
     bool Expanded = false;
     UIMotiveDisplay Motives;
 

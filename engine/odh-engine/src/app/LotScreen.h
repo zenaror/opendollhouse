@@ -152,6 +152,7 @@ public:
     uint32_t ViewFrameNo = 0;
     int ThumbInterval = 1;
     void DrawTouchView(Canvas& c, const Rect& r);
+    void UpdateTouchThumbnail(const uint32_t* pixels, int width, int height, const Rect& area);
     bool ViewToTop(int bx, int by, int& tx, int& ty) const;
     void TopToView(float tx, float ty, int& bx, int& by) const;
 
@@ -182,7 +183,7 @@ public:
     void ShowTopTip(const std::string& s, int x, int y, uint32_t color, double ms = 1500);
 
     // icons (catalog BMP of objects, FreeSims VMGameObject.GetIcon; Sims: the face from their character file)
-    const Canvas* IconFor(FSO::SimAntics::VMEntity* e);
+    const Canvas* IconFor(FSO::SimAntics::VMEntity* e, bool queueTile = false);
     void DrawCompactQueueIcon(Canvas&, const Rect&, FSO::SimAntics::VMEntity*, bool active, bool cancelled);
     /// TS1(sims): catalogue icon / name of an object by GUID (inventory tokens are not on the lot)
     const Canvas* IconForGUID(uint32_t guid);
@@ -195,7 +196,6 @@ public:
     bool PieGoto = false;
     float PieMarkX = -1, PieMarkY = -1;
     void OpenPieAt(int tx, int ty);
-    std::set<uint16_t> Cancelled;
     double PickMsLast = 0;
     std::function<double()> NowMs;
 

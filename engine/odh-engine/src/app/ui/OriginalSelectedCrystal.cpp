@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#ifndef __3DS__
 #include "app/ui/OriginalSelectedCrystal.h"
 #include "app/ui/OriginalCrystalProjection.h"
 #include "app/ui/OriginalCrystalOverlay.h"
@@ -70,4 +69,3 @@ void DrawOriginalSelectedCrystal(Canvas& canvas, FSO::LotView::World& world,
     // Decorative pixels never alter the engine's depth or object picking data.
 }
 }
-#endif

@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
-#ifndef __3DS__
 #include "odh/projection.hpp"
 #include <cmath>
 namespace simapp {
@@ -20,4 +19,3 @@ inline OriginalCrystalViewport CrystalViewport(std::array<float,3> head,
     return result;
 }
 }
-#endif
