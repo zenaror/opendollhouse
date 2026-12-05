@@ -166,57 +166,9 @@ std::shared_ptr<const odh_host::CharacterUiImages> relationship_images(FSO::Cont
 }
 
 Canvas DesktopTutorialRelationshipPortrait(LotSession& session){
-    auto* selected=session.SelectedSim();
-    auto* content=FSO::Content::Content::Get();
-    auto* neighborhood=content&&content->Neighborhood?content->Neighborhood.get():nullptr;
-    auto* vm=session.VM();
-    if(!selected||!vm||!neighborhood||!neighborhood->Neighbors||!content->WorldObjects)return {};
-    auto& world=*content->WorldObjects;
-    const auto selectedGuid=selected->Object->GUID;
-    const auto& entries=neighborhood->Neighbors->Entries;
-    const auto owner=std::find_if(entries.begin(),entries.end(),[&](const auto& person){
-        return person->NeighbourID>0&&person->GUID==selectedGuid;
-    });
-    if(owner==entries.end())return {};
-    const auto* family=neighborhood->GameState.ActiveFamily;
-    const auto& avatars=vm->Context->ObjectQueries->Avatars;
-    const std::string localDirectory=neighborhood->LoadedCharacterDirectory+"/";
-    const auto& registeredFiles=neighborhood->CharacterFiles;
-    std::unordered_set<uint32_t> seen;
-    // DVD selector 3 sorts the directional relationship from the active Sim.
-    // The tie uses registered character definitions; retain the load order of
-    // the local character files when equivalent scores reach that tie.
-    using Rank=std::tuple<bool,bool,int,std::size_t,std::string_view,uint32_t>;
-    std::optional<Rank> best;
-    for(const auto& person:entries){
-        const auto guid=person->GUID;
-        if(person->NeighbourID<=0||guid==selectedGuid||!seen.insert(guid).second)continue;
-        const auto relation=(*owner)->Relationships.find(person->NeighbourID);
-        if(relation==(*owner)->Relationships.end()||relation->second.empty())continue;
-        const auto definition=world.Entries.find(guid);
-        if(definition==world.Entries.end()||!definition->second.Person)continue;
-
-        const auto it=std::find_if(avatars.begin(),avatars.end(),[&](auto* actor){
-            return actor&&!actor->Dead&&!actor->GhostImage&&actor->Object->GUID==guid;
-        });
-        const auto personWord=[&](int index){
-            if(it!=avatars.end())return static_cast<VMAvatar*>(*it)->GetPersonData(static_cast<VMPersonDataVariable>(index));
-            return std::size_t(index)<person->PersonData.size()?person->PersonData[index]:int16_t{};
-        };
-        const auto& path=definition->second.FileName;
-        constexpr int familyNumber=61; // The TS1 word has a different meaning from TSO IncomingFriends.
-        if(personWord(int(VMPersonDataVariable::PersonType))!=6&&
-           (path.compare(0,localDirectory.size(),localDirectory)!=0||personWord(familyNumber)==0))continue;
-
-        const bool inFamily=family&&std::find(family->FamilyGUIDs.begin(),family->FamilyGUIDs.end(),guid)
-            !=family->FamilyGUIDs.end();
-        const auto file=std::find(registeredFiles.begin(),registeredFiles.end(),path);
-        Rank rank{!inFamily,it==avatars.end(),-int(relation->second.front()),
-            std::size_t(file-registeredFiles.begin()),path,guid};
-        if(!best||rank<*best)best=rank;
-    }
-    if(!best)return {};
-    auto* definition=world.Get(std::get<5>(*best),true);
+    auto* content = FSO::Content::Content::Get();
+    const auto guid = session.TutorialRelationshipSubject();
+    auto* definition = guid && content && content->WorldObjects ? content->WorldObjects->Get(guid, true) : nullptr;
     if(!definition||!definition->Resource||!definition->OBJ||!definition->Resource->Get<BMP>(2003))return {};
     try {
         const auto images=relationship_images(definition);

@@ -7,6 +7,9 @@ Notable changes for players and contributors, following
 
 ### Portable controls and saves
 
+- New 3DS shows the original illustrations in SimAntics pop-ups and
+  displays Unicode text in their titles, messages and buttons, and in
+  Create a Family names and biographies.
 - New 3DS shows the adult or child spellbook with the original recipe order,
   illustrations, and discoveries. The phonebook shows the selected Sim's
   portrait and supports names in Latin, Cyrillic, and Japanese script.

@@ -57,13 +57,15 @@ public:
 
     // strings
     std::string Str(int table, int index, const char* fallback) const;
+    std::string StrUTF8(int table, int index, const char* fallback) const;
     std::string Personality(int index, const char* fallback) const; // Live.iff STR#131
 
     /// Area-average resample (premultiplied alpha) of src's rectangle to w x h.
     static Canvas Resample(const Canvas& src, const Rect& from, int w, int h);
 
 private:
-    std::map<int, std::string> _Strings;   // table*1000+index -> UIText
+    struct AuthoredText { std::string Bytes; uint8_t Language; bool UTF8; };
+    std::map<int, AuthoredText> _Strings;   // table*1000+index -> UIText
     std::map<int, std::string> _Live131;
     void LoadStrings(const std::string& gameData);
 };

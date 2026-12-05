@@ -5,6 +5,7 @@
  */
 // sims front end — see FrontUI.h. TS1(sims).
 #include "app/front/FrontUI.h"
+#include "app/front/CompactText.h"
 #include "app/cas/CASTextInput.h"
 #include "app/front/FrontStrings.h"
 #include "app/Font.h"
@@ -89,7 +90,7 @@ bool TextButton::Update(const AppInput& in) {
     return false;
 }
 
-void TextButton::Draw(Canvas& c) const {
+void TextButton::Draw(Canvas& c, bool utf8) const {
     auto& art = FrontArt::Get();
     const bool desktop=c.Width>=640;
     const auto& buttonArt=desktop?art.NativeWinBtn:art.WinBtn;
@@ -136,7 +137,8 @@ void TextButton::Draw(Canvas& c) const {
         original::Copy(frame,c);return;
     }
 #endif
-    TextCentered(c, size, R, Fit(size, Label, R.W - 10), tc, RGBA(0, 0, 40, 200));
+    if (utf8) TextCenteredUTF8(c, size, R, FitUTF8(size, Label, R.W - 10), tc, RGBA(0, 0, 40, 200));
+    else TextCentered(c, size, R, Fit(size, Label, R.W - 10), tc, RGBA(0, 0, 40, 200));
 }
 
 void DrawOriginalDialogPanel(Canvas& dst, const Rect& r) {

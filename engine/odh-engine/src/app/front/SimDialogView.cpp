@@ -6,6 +6,7 @@
 // sims front end — see SimDialogView.h
 #include "app/front/SimDialogView.h"
 #include "app/ui/OriginalDialogButtons.h"
+#include "app/ui/DialogObjectPicture.h"
 #include "app/front/FrontAudio.h"
 #include "app/front/CompactText.h"
 #include "app/front/FrontStrings.h"
@@ -15,6 +16,7 @@
 #include "app/Font.h"
 #include "app/Theme.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/ui/OriginalDialogText.h"
 #include "app/ui/OriginalPhonebook.h"
 #include "app/cas/CASSimPreview.h"
 #include "app/cas/CASTextInput.h"
@@ -42,6 +44,7 @@
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/Texture.h"
 #include "files/formats/iff/chunks/BMP.h"
+#include "files/formats/iff/chunks/OBJD.h"
 #include "app/ui/UIGraphics.h"
 #ifndef __3DS__
 #include "linux_vm_dialog.hpp"
@@ -51,7 +54,6 @@
 #include "app/ui/OriginalPCUI.h"
 #include "app/ui/OriginalDialogArt.h"
 #include "app/ui/DesktopLivePanels.h"
-#include "app/ui/OriginalDialogText.h"
 #include "app/ui/OriginalTextBackend.h"
 #endif
 
@@ -74,8 +76,15 @@ std::optional<ConsoleTextField> SimDialogView::ActiveConsoleTextField(const LotS
 void SimDialogView::Layout(LotSession& s) {
     auto& d = s.Dialogs.front();
     auto& T = FrontStrings::Get();
-    std::vector<std::string> labels;std::vector<int> codes;
-    for(const auto& button:original::DialogButtonLabels(d.Type,d.Yes,d.No,d.Cancel,T.Get(152,0,"OK"),T.Get(152,2,"Yes"),T.Get(152,3,"No"),T.Get(152,1,"Cancel"))){labels.push_back(ToLatin1(button.Label));codes.push_back(button.Code);}
+    const auto text = [&](const std::string& value) { return original::DialogStringUTF8(value, d.TextUTF8); };
+    const auto label = [&](int index, const char* fallback) { return original::LegacyToUTF8(T.Get(152, index, fallback)); };
+    std::vector<std::string> labels;
+    std::vector<int> codes;
+    for (const auto& button : original::DialogButtonLabels(d.Type, text(d.Yes), text(d.No), text(d.Cancel),
+                                                          label(0, "OK"), label(2, "Yes"), label(3, "No"), label(1, "Cancel"))) {
+        labels.push_back(button.Label);
+        codes.push_back(button.Code);
+    }
     bool changed=labels.size()!=_Btns.size() || codes!=_Codes;
     for(size_t i=0;!changed && i<labels.size();++i)changed=_Btns[i].Label!=labels[i];
     if(changed) {
@@ -777,8 +786,9 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
             if (_DesktopWidth) response = _DesktopInput;
             else if (!(in.Down & BTN_B)) {
                 cas::CASTextRequest request;
-                request.Hint = FSO::SimAntics::VM::IsTS1TextInputValid(dialog.Title)
-                    ? dialog.Title : InterfaceText("Enter text", "Digite o texto");
+                request.Hint = original::DialogStringUTF8(dialog.Title, dialog.TextUTF8);
+                if (!FSO::SimAntics::VM::IsTS1TextInputValid(request.Hint))
+                    request.Hint = original::LegacyToUTF8(InterfaceText("Enter text", "Digite o texto"));
                 request.MaxLength = FSO::SimAntics::VM::TS1TextInputMaxBytes;
                 request.AllowEmpty = request.UTF8 = true;
                 if (!cas::CASSystemKeyboard(request, response)) return true;
@@ -1122,8 +1132,8 @@ bool SimDialogView::UpdatePetChoice(LotSession& session, const AppInput& input) 
     return true;
 }
 
-#ifndef __3DS__
-static const Canvas* NamedDialogImage(std::string_view descriptor, uint32_t& objectGuid) {
+namespace {
+const Canvas* NamedDialogImage(std::string_view descriptor, uint32_t& objectGuid) {
     const auto space = descriptor.find(' ');
     if (space == std::string_view::npos) return nullptr;
     std::string command(descriptor.substr(0, space));
@@ -1150,7 +1160,120 @@ static const Canvas* NamedDialogImage(std::string_view descriptor, uint32_t& obj
     }
     return nullptr;
 }
+// Limit allocation before decoding an indexed/RLE bitmap for a 56-pixel
+// picture well. A short compressed file can declare a much larger canvas.
+bool DecodeCompactPopupBitmap(const std::vector<uint8_t>& bytes, Canvas& image) {
+    if (bytes.size() < 26 || bytes[0] != 'B' || bytes[1] != 'M') return false;
+    const auto word = [&](size_t offset) {
+        return uint32_t(bytes[offset]) | (uint32_t(bytes[offset + 1]) << 8);
+    };
+    const auto dword = [&](size_t offset) { return word(offset) | (word(offset + 2) << 16); };
+    const auto dib = dword(14);
+    if (dib != 12 && dib < 40) return false;
+    const uint32_t width = dib == 12 ? word(18) : dword(18);
+    const uint32_t rawHeight = dib == 12 ? word(20) : dword(22);
+    const uint32_t height = rawHeight & 0x80000000u ? 0u - rawHeight : rawHeight;
+    if (!width || !height || width > 1024 || height > 1024) return false;
+    return DecodeImage(bytes, image, true);
+}
+
+Canvas CompactDefinitionPortrait(uint32_t guid, bool relationship) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    const auto* content = FSO::Content::Content::Get();
+    auto* definition = content && content->WorldObjects && guid ? content->WorldObjects->Get(guid, true) : nullptr;
+    if (!definition || !definition->Resource || !definition->OBJ || definition->OBJ->ObjectType != OBJDType::Person)
+        return {};
+    auto& resource = *definition->Resource;
+    const int frames = relationship ? 5 : 3;
+    if (const auto* bmp = resource.Get<BMP>(relationship ? 2003 : 2002)) {
+        Canvas strip;
+        if (DecodeCompactPopupBitmap(bmp->GetData(), strip) && strip.Width >= frames && strip.Width % frames == 0) {
+            Canvas portrait;
+            const int width = strip.Width / frames;
+            Crop(strip, portrait, relationship ? width * 2 : 0, 0, width, strip.Height);
+            return portrait;
+        }
+    }
+    if (relationship) return {};
+    if (auto* strings = resource.Get<STR>(definition->OBJ->BodyStringID)) {
+        auto portrait = cas::CASSimPreview::SavedHUDPortrait(*strings);
+        if (portrait.Width) return portrait;
+    }
+    Canvas thumbnail;
+    if (const auto* bmp = resource.Get<BMP>(2004))
+        if (!DecodeCompactPopupBitmap(bmp->GetData(), thumbnail)) return {};
+    return thumbnail;
+}
+
+}
+
+const Canvas* SimDialogView::SelectPopupArt(LotSession& session, LotScreen& lot, const PendingDialog& dialog,
+                                           bool desktop, bool refresh, bool& face) {
+    face = false;
+    if (dialog.IconMode == 3) {
+        if (_IndexedBytes != dialog.IndexedIconBMP) {
+            _IndexedBytes = dialog.IndexedIconBMP;
+            _IndexedIcon = {};
+            if (!_IndexedBytes.empty()) {
+                if (desktop) DecodeImage(_IndexedBytes, _IndexedIcon, true);
+                else if (!DecodeCompactPopupBitmap(_IndexedBytes, _IndexedIcon)) _IndexedIcon = {};
+            }
+        }
+        return _IndexedIcon.Width && _IndexedIcon.Height ? &_IndexedIcon : nullptr;
+    }
+
+    uint32_t objectGuid = 0;
+    switch (dialog.IconMode) {
+    case 0: {
+        auto* entity = dialog.IconID && session.VM() ? session.VM()->GetObjectById(dialog.IconID) : nullptr;
+        if (auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(entity)) {
+            face = true;
+            return lot.FaceFor(avatar, 0);
+        }
+        if (entity && !entity->Dead && entity->Object && entity->Object->OBJ)
+            objectGuid = (entity->MasterDefinition ? entity->MasterDefinition : entity->Object->OBJ)->GUID;
+        break;
+    }
+    case 2:
+        if (!dialog.IconNeighborGUID) return nullptr;
+        face = true;
+#ifndef __3DS__
+        if (desktop) {
+            auto* content = FSO::Content::Content::Get();
+            return content && content->WorldObjects
+                ? OriginalPCUI::Get().DefinitionFace(content->WorldObjects->Get(dialog.IconNeighborGUID, true))
+                : nullptr;
+        }
 #endif
+        if (_NeighborPopupGUID != dialog.IconNeighborGUID) {
+            _NeighborPopupGUID = dialog.IconNeighborGUID;
+            _NeighborPopupIcon = CompactDefinitionPortrait(_NeighborPopupGUID, false);
+        }
+        return _NeighborPopupIcon.Width ? &_NeighborPopupIcon : nullptr;
+    case 4:
+        if (dialog.IconDescriptor == "rel") {
+            if (refresh) {
+#ifndef __3DS__
+                if (desktop) _RelationshipIcon = original::DesktopTutorialRelationshipPortrait(session);
+                else
+#endif
+                    _RelationshipIcon = CompactDefinitionPortrait(session.TutorialRelationshipSubject(), true);
+            }
+            return _RelationshipIcon.Width ? &_RelationshipIcon : nullptr;
+        }
+        if (const auto* named = NamedDialogImage(dialog.IconDescriptor, objectGuid)) return named;
+        break;
+    default:
+        return nullptr;
+    }
+    if (!objectGuid) return nullptr;
+    if (_DialogObjectPictureGUID != objectGuid) {
+        _DialogObjectPictureGUID = objectGuid;
+        _DialogObjectPicture = original::BuildDialogObjectPicture(objectGuid, desktop);
+    }
+    return _DialogObjectPicture.Width ? &_DialogObjectPicture : lot.IconForGUID(objectGuid);
+}
+
 
 bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     const auto& dialog=s.Dialogs.front();
@@ -1158,16 +1281,12 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     const bool foldableLesson = dialog.Type==4 && dialog.Tutorial && !dialog.Block;
     _DesktopTutorialToggle = Rect();
     _DesktopTutorialCard = Rect();
-    const auto identity=std::to_string(dialog.Type)+":"+std::to_string(dialog.Block)+":"+std::to_string(dialog.CallerID)+":"+std::to_string(dialog.IconID)+":"+std::to_string(dialog.IconNeighborGUID)+":"+dialog.IconDescriptor+":"+std::to_string(dialog.TextUTF8)+":"+title+"\n"+message;
-    if(identity!=_DesktopMessageIdentity) {
+    const auto identity=std::to_string(dialog.Type)+":"+std::to_string(dialog.Block)+":"+std::to_string(dialog.CallerID)+":"+std::to_string(dialog.IconMode)+":"+std::to_string(dialog.IconID)+":"+std::to_string(dialog.IconNeighborGUID)+":"+dialog.IconDescriptor+":"+std::to_string(dialog.TextUTF8)+":"+title+"\n"+message;
+    const bool newDialog = identity != _DesktopMessageIdentity;
+    if (newDialog) {
         _DesktopFirstLine=0;_DesktopInput.clear();_DesktopPressed=-1;_DesktopMessageIdentity=identity;
         _ConsoleTextDismissed = false;
         _DesktopHelpOpen=false;_DesktopHelpButton=Canvas();_DesktopTutorialTogglePressed=false;
-#ifndef __3DS__
-        _RelationshipIcon={};
-        if(dialog.IconMode==4&&dialog.IconDescriptor=="rel")
-            _RelationshipIcon=original::DesktopTutorialRelationshipPortrait(s);
-#endif
         if (dialog.Type == 4) {
             _DesktopHelpOpen = dialog.Block || dialog.Tutorial;
             if (auto vm = s.VM()) LoadHelpButton(vm->GetObjectById(dialog.CallerID),
@@ -1197,56 +1316,21 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
         return false; // Visible help notification, not an open modal.
     }
     Canvas portrait;
-    const Canvas* illustration=nullptr;
-    if(dialog.IconMode==3) {
-        if(_IndexedBytes!=dialog.IndexedIconBMP) {
-            _IndexedBytes=dialog.IndexedIconBMP;_IndexedIcon=Canvas();
-            if(!_IndexedBytes.empty())DecodeImage(_IndexedBytes,_IndexedIcon,true);
+    bool face = false;
+    const Canvas* illustration = SelectPopupArt(s, lot, dialog, true, newDialog, face);
+    if (face && illustration && illustration->Width && illustration->Height) {
+        if (const auto* halo = UIGraphics::Get().Image("cpanel/SimStub.bmp")) {
+            portrait = *halo;
+            const Rect frame(portrait.Width / 2 - 22, portrait.Height / 2 - 22, 45, 45);
+            UIGraphics::Get().DrawButton(portrait, "cpanel/People/PeopleTemplate.bmp", ButtonState::Normal, frame);
+            constexpr float extent = 41.f;
+            const float scale = std::min({1.f, extent / illustration->Width, extent / illustration->Height});
+            const int width = std::max(1, int(illustration->Width * scale));
+            const int height = std::max(1, int(illustration->Height * scale));
+            portrait.BlitScaled(illustration->Px.data(), illustration->Width, illustration->Height,
+                                Rect(frame.X + (45 - width) / 2, frame.Y + (45 - height) / 2, width, height), true);
+            illustration = &portrait;
         }
-        if(_IndexedIcon.Width && _IndexedIcon.Height)illustration=&_IndexedIcon;
-    } else {
-        const Canvas* named = nullptr;
-        uint32_t objectGuid=0;
-#ifndef __3DS__
-        if (dialog.IconMode == 4) {
-            if(dialog.IconDescriptor=="rel")named=_RelationshipIcon.Width?&_RelationshipIcon:nullptr;
-            else named=NamedDialogImage(dialog.IconDescriptor,objectGuid);
-        }
-#endif
-        auto* entity = dialog.IconMode == 0 && dialog.IconID ? s.VM()->GetObjectById(dialog.IconID) : nullptr;
-        auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
-        const Canvas* icon = avatar ? lot.FaceFor(avatar,0) : nullptr;
-#ifndef __3DS__
-        if(entity&&!avatar&&!entity->Dead&&entity->Object&&entity->Object->OBJ)
-            objectGuid=(entity->MasterDefinition?entity->MasterDefinition:entity->Object->OBJ)->GUID;
-        if(objectGuid){
-            if(_DesktopObjectPictureGUID!=objectGuid){
-                _DesktopObjectPicture=OriginalPCUI::BuildDialogObjectPicture(objectGuid);
-                _DesktopObjectPictureGUID=objectGuid;
-            }
-            named=_DesktopObjectPicture.Width?&_DesktopObjectPicture:lot.IconForGUID(objectGuid);
-        }
-        if (dialog.IconMode == 2 && dialog.IconNeighborGUID) {
-            // The NBRS definition can outlive or precede any simulated instance.
-            const auto content = FSO::Content::Content::Get();
-            if (content && content->WorldObjects) {
-                const auto definition = content->WorldObjects->Get(dialog.IconNeighborGUID,true);
-                icon = OriginalPCUI::Get().DefinitionFace(definition);
-            }
-        }
-#endif
-        if(icon && icon->Width && icon->Height) {
-            if(const auto* halo=UIGraphics::Get().Image("cpanel/SimStub.bmp")) {
-                portrait=*halo;
-                const Rect frame(portrait.Width/2-22,portrait.Height/2-22,45,45);
-                UIGraphics::Get().DrawButton(portrait,"cpanel/People/PeopleTemplate.bmp",ButtonState::Normal,frame);
-                constexpr float extent=41.f;
-                const float scale=std::min({1.f,extent/icon->Width,extent/icon->Height});
-                const int w=std::max(1,int(icon->Width*scale)),h=std::max(1,int(icon->Height*scale));
-                portrait.BlitScaled(icon->Px.data(),icon->Width,icon->Height,Rect(frame.X+(45-w)/2,frame.Y+(45-h)/2,w,h),true);
-                illustration=&portrait;
-            } else illustration=icon;
-        } else illustration=named;
     }
 #ifndef __3DS__
     _DesktopWidth=canvas.Width;
@@ -1352,6 +1436,12 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     _SituationHelpRect = Rect();
     if (s.Dialogs.empty()) {
         _CompactDialog = nullptr;
+        if (!_IndexedBytes.empty()) std::vector<uint8_t>{}.swap(_IndexedBytes);
+        _IndexedIcon = {};
+        _NeighborPopupGUID = _DialogObjectPictureGUID = 0;
+        _NeighborPopupIcon = {};
+        _DialogObjectPicture = {};
+        _RelationshipIcon = {};
         if (!helpTarget) return false;
         const auto& icon = _SituationHelpButton;
         const int width = icon.Width ? icon.Width : 40;
@@ -1398,22 +1488,22 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     };
     // ---- top: the whole dialog, large
     if (!compactLesson) top.Dim(0, 0, top.Width, top.Height, 150);
-    std::string title = ToLatin1(d.Title), msg = ToLatin1(d.Message);
-    const Canvas* pic = nullptr;
-    if (auto vm = s.VM()) {
-        auto e = vm->GetObjectById(d.IconID ? d.IconID : d.CallerID);
-        if (auto av = dynamic_cast<FSO::SimAntics::VMAvatar*>(e)) pic = lot.FaceFor(av, 0);
-        else if (e) pic = lot.IconFor(e);
-    }
+    const auto title = original::DialogStringUTF8(d.Title, d.TextUTF8);
+    const auto msg = original::DialogStringUTF8(d.Message, d.TextUTF8);
+    const bool newDialog = _CompactDialog != &d || _CompactMessage != msg;
+    bool face = false;
+    const auto* pic = SelectPopupArt(s, lot, d, false, newDialog, face);
     int dialogWidth = desktop ? 500 : top.Width;
     int textX = 18, textW = dialogWidth - 36;
     if (pic) { textX = 82; textW = dialogWidth - 100; }
     const auto messageSize = compactLesson ? TS1Size::S10 : TS1Size::S12;
     const int rowHeight = compactLesson ? 13 : 16;
-    const int maxLines = compactLesson ? std::max(1, (top.Height - 56) / rowHeight) : 8;
+    constexpr int bottomTextTop = 54, bottomTextLimit = 150, bottomRowHeight = 13;
+    const int maxLines = compactLesson ? std::max(1, (top.Height - 56) / rowHeight)
+                                       : (bottomTextLimit - bottomTextTop) / bottomRowHeight;
     const int wrapWidth = (desktop || compactLesson) ? textW : std::min(textW, bottom.Width - 40);
-    const auto lines = Wrap(messageSize, msg, wrapWidth);
-    if (_CompactDialog != &d || _CompactMessage != msg) {
+    const auto lines = WrapUTF8(messageSize, msg, wrapWidth);
+    if (newDialog) {
         _CompactDialog = &d;
         _CompactMessage = msg;
         _CompactFirstLine = 0;
@@ -1446,21 +1536,22 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         Rect pr(p.X + 12, p.Y + 30, 56, 56);
         top.FillRoundRect(pr, 4, RGBA(0, 0, 30));
         float sc = std::min(52.0f / pic->Width, 52.0f / pic->Height);
-        int w = (int)(pic->Width * sc), hh = (int)(pic->Height * sc);
+        int w = std::max(1, int(pic->Width * sc)), hh = std::max(1, int(pic->Height * sc));
         top.BlitScaled(pic->Px.data(), pic->Width, pic->Height, Rect(pr.X + (pr.W - w) / 2, pr.Y + (pr.H - hh) / 2, w, hh), true);
         top.StrokeRoundRect(pr.X, pr.Y, pr.W, pr.H, 4, RGBA(140, 160, 230));
     }
-    TextCentered(top, TS1Size::S14, Rect(p.X, p.Y + 6, p.W, 20), Fit(TS1Size::S14, title, p.W - 20), RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
+    TextCenteredUTF8(top, TS1Size::S14, Rect(p.X, p.Y + 6, p.W, 20), FitUTF8(TS1Size::S14, title, p.W - 20),
+                     RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
     int y = p.Y + 32;
     for (int i = _CompactFirstLine; i < endLine; ++i) {
-        Text(top, messageSize, p.X + textX - 8, y, lines[size_t(i)], RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
+        TextUTF8(top, messageSize, p.X + textX - 8, y, lines[size_t(i)], RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
         y += rowHeight;
     }
     if (compactLesson) return true;
     if (desktop) {
         _DesktopWidth = top.Width; _DesktopButtonY = p.Bottom()-40;
         Layout(s);
-        for (auto& b : _Btns) b.Draw(top);
+        for (auto& b : _Btns) b.Draw(top, true);
         return true;
     }
     _DesktopWidth = 0;
@@ -1469,11 +1560,13 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     Rect bp(8, 26, bottom.Width - 16, 186);
     panel(bottom, bp);
     bottom.StrokeRoundRect(bp.X + 1, bp.Y + 1, bp.W - 2, bp.H - 2, 8, RGBA(120, 140, 230, 180));
-    TextCentered(bottom, TS1Size::S12, Rect(bp.X, bp.Y + 8, bp.W, 18), Fit(TS1Size::S12, title.empty() ? std::string("...") : title, bp.W - 16), RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
-    int sy = bp.Y + 28;
+    TextCenteredUTF8(bottom, TS1Size::S12, Rect(bp.X, bp.Y + 8, bp.W, 18),
+                     FitUTF8(TS1Size::S12, title.empty() ? "..." : title, bp.W - 16),
+                     RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
+    int sy = bottomTextTop;
     for (int i = _CompactFirstLine; i < endLine; ++i) {
-        Text(bottom, TS1Size::S10, bp.X + 12, sy, lines[size_t(i)], RGBA(220, 230, 255), RGBA(0, 0, 30, 180));
-        sy += 13;
+        TextUTF8(bottom, TS1Size::S10, bp.X + 12, sy, lines[size_t(i)], RGBA(220, 230, 255), RGBA(0, 0, 30, 180));
+        sy += bottomRowHeight;
     }
     if (_CompactFirstLine > 0) {
         _CompactPrevious = Rect(bp.X + 10, 150, 34, 20);
@@ -1483,7 +1576,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         _CompactNext = Rect(bp.Right() - 44, 150, 34, 20);
         drawControl(bottom, _CompactNext, ">");
     }
-    for (auto& b : _Btns) b.Draw(bottom);
+    for (auto& b : _Btns) b.Draw(bottom, true);
     return true;
 }
 

@@ -5,6 +5,7 @@
  */
 // sims — Create-A-Sim art + strings (see CASArt.h). TS1(sims).
 #include "app/cas/CASArt.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include "files/FAR1/FAR1Archive.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -105,7 +106,11 @@ void CASArt::LoadStrings(const std::string& gameData) {
         for (int t : { 128, 129, 130, 152, 164 }) {
             auto s = ui.Get<STR>((uint16_t)t);
             if (!s) continue;
-            for (int i = 0; i < s->Length() && i < 100; i++) _Strings[t * 1000 + i] = s->GetString(i);
+            const auto* selected = s->GetLanguageSet(FSO::Files::Formats::IFF::Chunks::STRLangCode::Default);
+            if (!selected) continue;
+            const auto language = uint8_t(selected - s->LanguageSets.data() + 1);
+            for (int i = 0; size_t(i) < selected->Strings.size() && i < 100; ++i)
+                _Strings[t * 1000 + i] = {s->GetString(i), language, s->SourceFormat == -1 || s->SourceFormat == -4};
         }
     } catch (...) {}
     try {
@@ -117,7 +122,14 @@ void CASArt::LoadStrings(const std::string& gameData) {
 
 std::string CASArt::Str(int table, int index, const char* fallback) const {
     auto it = _Strings.find(table * 1000 + index);
-    return (it == _Strings.end() || it->second.empty()) ? std::string(fallback) : it->second;
+    return (it == _Strings.end() || it->second.Bytes.empty()) ? std::string(fallback) : it->second.Bytes;
+}
+
+std::string CASArt::StrUTF8(int table, int index, const char* fallback) const {
+    const auto it = _Strings.find(table * 1000 + index);
+    if (it == _Strings.end() || it->second.Bytes.empty()) return fallback;
+    const auto& source = it->second;
+    return original::PersonalToUTF8(source.Bytes, source.Language, source.UTF8);
 }
 
 std::string CASArt::Personality(int index, const char* fallback) const {

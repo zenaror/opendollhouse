@@ -151,6 +151,7 @@ public:
     int64_t Updates = 0;
     std::vector<PendingDialog> Dialogs;
     bool PetChoiceCurrent(const PendingDialog& dialog) const;
+    uint32_t TutorialRelationshipSubject();
     void RespondDialog(int code, const std::string& text = ""); // answers Dialogs.front() (0 yes/ok, 1 no, 2 cancel; text = ResponseText)
     int Resets = 0;               // SimAntics exceptions so far
 

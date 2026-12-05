@@ -319,6 +319,7 @@ endif()
 target_include_directories(odh_engine PUBLIC "${ODH_ENGINE_SOURCE_ROOT}")
 # Reuse portable presentation services without an old VM dependency.
 target_sources(odh_engine PRIVATE odh-engine/src/app/ui/OriginalPCUI.cpp
+  odh-engine/src/app/ui/DialogObjectPicture.cpp
   odh-engine/src/world/utils/TS1LightMap.cpp
   odh-engine/src/world/utils/TS1TerrainRaster.cpp
   odh-engine/src/app/ui/LiveHousePanel.cpp

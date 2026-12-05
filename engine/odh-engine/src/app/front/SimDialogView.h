@@ -47,8 +47,10 @@ private:
     std::vector<uint8_t> _IndexedBytes;
     Canvas _IndexedIcon;
     Canvas _RelationshipIcon;
-    uint32_t _DesktopObjectPictureGUID=0;
-    Canvas _DesktopObjectPicture;
+    uint32_t _NeighborPopupGUID = 0;
+    Canvas _NeighborPopupIcon;
+    uint32_t _DialogObjectPictureGUID = 0;
+    Canvas _DialogObjectPicture;
     Canvas _DesktopHelpButton;
     Canvas _SituationHelpButton;
     const FSO::SimAntics::VMEntity* _SituationHelpTarget = nullptr;
@@ -81,6 +83,7 @@ private:
     bool DrawPetChoice(LotSession& s, Canvas& top, Canvas& bottom);
     bool UpdatePetChoice(LotSession& s, const AppInput& in);
     bool DrawDesktop(LotSession& s, LotScreen& lot, Canvas& canvas);
+    const Canvas* SelectPopupArt(LotSession&, LotScreen&, const PendingDialog&, bool desktop, bool refresh, bool& face);
     std::vector<TextButton> _Btns;
     std::vector<int> _Codes;
     Canvas _Tile;

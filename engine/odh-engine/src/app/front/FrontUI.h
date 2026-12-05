@@ -58,7 +58,7 @@ struct TextButton {
     std::string Label, Id;
     bool Disabled = false, Selected = false;
     bool Update(const AppInput& in); // true on click
-    void Draw(Canvas& c) const;
+    void Draw(Canvas& c, bool utf8 = false) const;
     bool Pressed() const { return _Down && _Over; }
     bool Hovered() const { return _Over; }
 private:

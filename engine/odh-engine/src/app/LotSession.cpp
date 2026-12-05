@@ -19,9 +19,7 @@
 #include "files/formats/iff/chunks/NBRS.h"
 #include "app/ui/OriginalPhonebook.h"
 #include "phonebook_candidates.hpp"
-#ifndef __3DS__
 #include "app/ui/OriginalDialogText.h"
-#endif
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "app/WorldPicking.h"
@@ -63,6 +61,7 @@
 #include "world/model/Blueprint.h"
 #include "world/components/AvatarComponent.h"
 #include <unordered_set>
+#include <tuple>
 #include "simantics/VMClock.h"
 #include "app/front/FrontStrings.h"
 #include "simantics/model/VMStackObjectVariable.h"
@@ -379,9 +378,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         d.Yes = info.Yes; d.HasYes = info.HasYes;
         d.No = info.No; d.HasNo = info.HasNo;
         d.Cancel = info.Cancel; d.HasCancel = info.HasCancel;
-#ifndef __3DS__
         original::ApplyDialogTextUTF8(info, d);
-#endif
         d.Block = info.Block;
         d.CallerID = info.Caller ? info.Caller->ObjectID : 0;
         d.Type = (uint8_t)info.Operand.Type;
@@ -392,9 +389,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
             auto& T = simapp::front::FrontStrings::Get();
             const auto label = [&](int index, const char* fallback) {
                 auto bytes = T.Get(152, index, fallback);
-#ifndef __3DS__
                 if (d.TextUTF8) return original::LegacyToUTF8(bytes);
-#endif
                 return bytes;
             };
             auto t = info.Operand.Type;
@@ -1533,6 +1528,61 @@ static bool IsVacantEditorNotice(const VMEntity& caller, uint8_t type) {
         default:
             return false;
     }
+}
+
+uint32_t LotSession::TutorialRelationshipSubject() {
+    auto* selected = SelectedSim();
+    auto* content=FSO::Content::Content::Get();
+    auto* neighborhood=content&&content->Neighborhood?content->Neighborhood.get():nullptr;
+    auto* vm = VM();
+    if(!selected||!selected->Object||!vm||!neighborhood||!neighborhood->Neighbors||!content->WorldObjects)return 0;
+    auto& world=*content->WorldObjects;
+    const auto selectedGuid=selected->Object->GUID;
+    const auto& entries=neighborhood->Neighbors->Entries;
+    const auto owner=std::find_if(entries.begin(),entries.end(),[&](const auto& person){
+        return person->NeighbourID>0&&person->GUID==selectedGuid;
+    });
+    if(owner==entries.end())return 0;
+    const auto* family=neighborhood->GameState.ActiveFamily;
+    const auto& avatars=vm->Context->ObjectQueries->Avatars;
+    const std::string localDirectory=neighborhood->LoadedCharacterDirectory+"/";
+    const auto& registeredFiles=neighborhood->CharacterFiles;
+    std::unordered_set<uint32_t> seen;
+    // DVD selector 3 sorts the directional relationship from the active Sim.
+    // The tie uses registered character definitions; retain the load order of
+    // the local character files when equivalent scores reach that tie.
+    using FSO::SimAntics::Model::VMPersonDataVariable;
+    using FSO::SimAntics::VMAvatar;
+    using Rank=std::tuple<bool,bool,int,std::size_t,std::string_view,uint32_t>;
+    std::optional<Rank> best;
+    for(const auto& person:entries){
+        const auto guid=person->GUID;
+        if(person->NeighbourID<=0||guid==selectedGuid||!seen.insert(guid).second)continue;
+        const auto relation=(*owner)->Relationships.find(person->NeighbourID);
+        if(relation==(*owner)->Relationships.end()||relation->second.empty())continue;
+        const auto definition=world.Entries.find(guid);
+        if(definition==world.Entries.end()||!definition->second.Person)continue;
+
+        const auto it=std::find_if(avatars.begin(),avatars.end(),[&](auto* actor){
+            return actor&&!actor->Dead&&!actor->GhostImage&&actor->Object->GUID==guid;
+        });
+        const auto personWord=[&](int index){
+            if(it!=avatars.end())return static_cast<VMAvatar*>(*it)->GetPersonData(static_cast<VMPersonDataVariable>(index));
+            return std::size_t(index)<person->PersonData.size()?person->PersonData[index]:int16_t{};
+        };
+        const auto& path=definition->second.FileName;
+        constexpr int familyNumber=61; // The TS1 word has a different meaning from TSO IncomingFriends.
+        if(personWord(int(VMPersonDataVariable::PersonType))!=6&&
+           (path.compare(0,localDirectory.size(),localDirectory)!=0||personWord(familyNumber)==0))continue;
+
+        const bool inFamily=family&&std::find(family->FamilyGUIDs.begin(),family->FamilyGUIDs.end(),guid)
+            !=family->FamilyGUIDs.end();
+        const auto file=std::find(registeredFiles.begin(),registeredFiles.end(),path);
+        Rank rank{!inFamily,it==avatars.end(),-int(relation->second.front()),
+            std::size_t(file-registeredFiles.begin()),path,guid};
+        if(!best||rank<*best)best=rank;
+    }
+    return best ? std::get<5>(*best) : 0;
 }
 
 void LotSession::RespondDialog(int code, const std::string& text) {

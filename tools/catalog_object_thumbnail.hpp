@@ -19,7 +19,7 @@ struct CatalogObjectThumbnailSprite {
     std::array<float,3> tile_position{};
     std::uint16_t owner_id=0;
 };
-// Host-only resource presentation. Does not create a World, run Init, or modify
+// Resource presentation. Does not create a World, run Init, or modify
 // caller visuals. The caller authenticates the parts and their graphics state;
 // this class never guesses a multitile group from catalog metadata.
 // Definitions must outlive this cache. select replaces the previous result even
@@ -40,6 +40,11 @@ public:
     // Explicit authored DGRP zoom; the existing overload retains near zoom3.
     static CatalogObjectThumbnailResult compose_prepared(
         const std::vector<CatalogObjectThumbnailSprite>&,std::uint8_t rotation,std::uint8_t zoom);
+    // Retain the virtual camera and depth while limiting the allocated surface
+    // to the layer bounds. The cropped output is the same.
+    static CatalogObjectThumbnailResult compose_prepared(
+        const std::vector<CatalogObjectThumbnailSprite>&,std::uint8_t rotation,std::uint8_t zoom,
+        bool crop_to_layers);
 private:
     const odh::DefinitionIndex& definitions_;
     SavedObjectRenderer renderer_;

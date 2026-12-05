@@ -192,6 +192,7 @@ private:
     void DrawDice(Canvas& c, const Rect& r, bool pressed) const;
     std::string TraitName(int t) const;
     std::string FullName(const CASSimDesc& s) const;
+    std::string BioCaption(bool keyboard = false) const;
 };
 
 }}

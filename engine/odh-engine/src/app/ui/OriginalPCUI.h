@@ -52,9 +52,6 @@ public:
     std::string ControlAt(int x,int y) const;
     static bool IsControl(const std::string& id);
 private:
-    enum class ThumbnailLayers { Catalog, Help, ObjectDialog };
-    static odh_host::CatalogObjectThumbnailResult BuildCatalogThumbnail(std::uint32_t guid,
-        std::uint8_t zoom,bool authoredFront,ThumbnailLayers layers=ThumbnailLayers::Catalog);
     explicit OriginalPCUI(const std::string& root);
     struct Impl;std::unique_ptr<Impl> P;
 };

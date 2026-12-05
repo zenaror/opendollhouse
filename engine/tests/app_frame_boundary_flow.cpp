@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Asset-backed App frame scheduling fixture. No input saves or state edits.
 #include "app/App.h"
+#include "app/Theme.h"
 #include "app/cas/CASScreen.h"
 #include "app/buy/UICatalog.h"
 #include "app/ui/CheatState.h"
@@ -12,6 +13,7 @@
 #include "app/front/CompactText.h"
 #include "app/front/Spellbook.h"
 #include "app/ui/OriginalPhonebook.h"
+#include "app/ui/DialogObjectPicture.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/GameText.h"
 #include "app/front/GameOptions.h"
@@ -35,6 +37,7 @@
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/engine/VMSuitProvider.h"
 #include "simantics/engine/VMThread.h"
+#include "simantics/model/VMDialogInfo.h"
 #include "world/model/Blueprint.h"
 #include <algorithm>
 #include <chrono>
@@ -994,6 +997,221 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
     return 0;
 }
 
+static void checkGlyphs(const Canvas& screen, const Canvas& glyphs, uint32_t color, int offsetX=0, int offsetY=0) {
+    int expected = 0, matching = 0;
+    for (int y = 0; y < glyphs.Height; ++y) {
+        for (int x = 0; x < glyphs.Width; ++x) {
+            if (glyphs.Px[size_t(y) * glyphs.Width + x] != color) continue;
+            ++expected;
+            matching += screen.Px[size_t(y + offsetY) * screen.Width + x + offsetX] == color;
+        }
+    }
+    require(expected > 8 && matching == expected, "Expected Unicode glyphs are absent from the rendered panel");
+}
+
+static int casUnicode(bool desktop, const std::string& data, const std::string& save) {
+    using namespace simapp::cas;
+    using namespace simapp::front;
+    CASScreen::Config config;
+    config.DataRoot = data;
+    config.UserDataDir = save + "/UserData";
+    config.Desktop = desktop;
+    CASScreen screen(config);
+    require(screen.Ready(), "CAS Unicode fixture failed to initialize");
+    Canvas top(desktop ? 800 : 400, desktop ? 600 : 240), bottom(320, 240);
+    const auto draw = [&] { screen.Draw(top, bottom); };
+    const auto press = [&](uint32_t key) { AppInput input; input.Down = key; screen.Update(input, 16); };
+    const auto tap = [&](const char* id) {
+        AppInput input;
+        require(screen.ScriptButtonPos(id, input.TouchX, input.TouchY), "CAS text field is missing");
+        input.DesktopPointer = desktop;
+        input.TouchDown = input.Touching = true;
+        screen.Update(input, 16);
+        input.TouchDown = input.Touching = false;
+        input.TouchUp = true;
+        screen.Update(input, 16);
+    };
+    const std::string surname = "東京", given = "Ира", bio = "あ 東京 Ира";
+    std::string value, old;
+    bool keep = true, multiline = false;
+    screen.TextInput = [&](const CASTextRequest& request, std::string& output) {
+        require(request.UTF8, "Compact keyboard requested a legacy encoding");
+        old = request.Initial;
+        multiline = request.Multiline;
+        if (multiline) require(request.Hint.find(given) != std::string::npos, "Biography prompt corrupted the Sim name");
+        output = value;
+        return keep;
+    };
+    auto commit = [&](const std::string& name) {
+        require(screen.WantsTextInput(), "Desktop field is not editing");
+        AppInput text;
+        text.TextEvents = {{AppInput::TextEvent::Type::Insert, name}, {AppInput::TextEvent::Type::Accept, {}}};
+        screen.Update(text, 16);
+    };
+    draw();
+    if (desktop) commit(surname);
+    else { value = surname; press(BTN_SELECT); }
+    require(screen.Family().LastName == surname, "Surname failed UTF-8 input");
+    draw();
+    if (!desktop) {
+        Canvas sample(400, 50);
+        TextCenteredUTF8(sample, TS1Size::S16, Rect(80, 8, 240, 24), surname, theme::TextBright);
+        checkGlyphs(top, sample, theme::TextBright);
+    }
+    press(BTN_X);
+    if (desktop) commit(given);
+    else { value = given; press(BTN_SELECT); }
+    draw();
+    if (!desktop) {
+        Canvas sample(185, 18);
+        TextUTF8(sample, TS1Size::S12, 0, 0, given, theme::TextBright);
+        checkGlyphs(bottom, sample, theme::TextBright, 11, 6);
+    }
+    value = bio;
+    tap("bio");
+    if (desktop) {
+        require(screen.WantsTextInput(), "PC biography field is not editing");
+        AppInput text;
+        text.TextEvents = {{AppInput::TextEvent::Type::Insert, bio}};
+        screen.Update(text, 16);
+        tap("firstname"); // Clicking away commits the multiline field; Enter inserts a newline.
+        commit("");
+    } else require(multiline, "Biography did not open the multiline keyboard");
+    draw();
+    if (!desktop) {
+        Canvas sample(138, 13);
+        TextUTF8(sample, TS1Size::S10, 0, 0, bio, theme::TextBright);
+        checkGlyphs(bottom, sample, theme::TextBright, 10, 177);
+    }
+    keep = false;
+    tap("bio");
+    if (desktop) {
+        const auto field = screen.ActiveConsoleTextField();
+        require(field && field->Value == bio, "PC biography did not reopen with UTF-8 text");
+        AppInput cancel;
+        cancel.TextCancel = true;
+        screen.Update(cancel, 16);
+    } else require(old == bio, "Compact biography did not reopen with UTF-8 text");
+    press(BTN_A);
+    if (screen.Family().Members.empty()) press(BTN_A);
+    require(screen.Family().Members.size() == 1, "Unicode CAS draft did not confirm");
+    const auto& member = screen.Family().Members.front();
+    require(member.FirstName == given && member.Bio == bio, "UTF-8 text changed when the Sim was added");
+    std::cout << "PASS CAS Unicode surname=" << surname << " given=" << given << " bio=" << bio << '\n';
+    return 0;
+}
+
+static std::vector<uint8_t> popupBitmap(uint32_t color) {
+    // One-pixel 8-bit BMP with a two-entry palette and padded row.
+    std::vector<uint8_t> bytes(66);
+    bytes[0] = 'B'; bytes[1] = 'M'; bytes[2] = 66; bytes[10] = 62;
+    bytes[14] = 40; bytes[18] = bytes[22] = bytes[26] = 1;
+    bytes[28] = 8; bytes[34] = 4; bytes[46] = 2;
+    bytes[58] = (color >> 16) & 255; bytes[59] = (color >> 8) & 255; bytes[60] = color & 255;
+    bytes[62] = 1;
+    return bytes;
+}
+
+static FSO::SimAntics::VMAvatar& fixtureAdult(LotSession& lot);
+
+static int ordinaryPopup(App& app, LotSession& lot) {
+    using FSO::Files::Formats::IFF::Chunks::BMP;
+    using FSO::Files::Formats::IFF::Chunks::STRLangCode;
+    using FSO::SimAntics::Model::VMDialogInfo;
+    using namespace FSO::SimAntics::Primitives;
+    app.Speed = 0;
+    auto& actor = fixtureAdult(lot);
+    auto* content = FSO::Content::Content::Get();
+    uint32_t absent = 0;
+    for (const auto* family : content->Neighborhood->ListFamilies()) {
+        for (const auto guid : family->FamilyGUIDs) {
+            if (std::any_of(lot.VM()->Entities.begin(), lot.VM()->Entities.end(), [&](const auto* entity) {
+                return entity && entity->Object && entity->Object->OBJ && entity->Object->OBJ->GUID == guid;
+            })) continue;
+            int16_t id = 0;
+            if (!content->Neighborhood->GetNeighborIDForGUID(guid, id)) continue;
+            const auto* definition = content->WorldObjects->Get(guid, true);
+            if (definition && definition->Resource && definition->Resource->Get<BMP>(2002)) { absent = guid; break; }
+        }
+        if (absent) break;
+    }
+    require(absent != 0, "The fixture needs a persistent neighbor absent from this lot");
+    VMDialogInfo info;
+    info.Operand.Type = VMDialogType::YesNo;
+    info.Block = true;
+    info.Caller = info.Icon = &actor;
+    info.IconNeighborGUID = absent;
+    info.Title = "Popup parity";
+    info.Message = "Ordinary SimAntics dialog";
+    const auto show = [&](int mode) {
+        lot.Dialogs.clear();
+        info.Operand.Flags = VMDialogFlags(mode << 1);
+        lot.VM()->SignalDialog(info);
+        frame16(app);
+        require(app.DrawnFrame().modal && lot.Dialogs.size() == 1, "VM popup did not reach the drawn frame");
+        return app.Top.Px;
+    };
+    const auto blank = show(1);
+    const auto caller = show(0);
+    const auto neighbor = show(2);
+    require(caller != blank && neighbor != blank && neighbor != caller, "Popup did not distinguish stack Sim and persistent neighbor");
+    const auto first = RGBA(214, 73, 128), second = RGBA(44, 175, 131);
+    info.IndexedIconBMP = popupBitmap(first);
+    const auto firstBitmap = show(3);
+    info.IndexedIconBMP = popupBitmap(second);
+    const auto secondBitmap = show(3);
+    require(std::count(firstBitmap.begin(), firstBitmap.end(), first) > std::count(blank.begin(), blank.end(), first) &&
+            std::count(secondBitmap.begin(), secondBitmap.end(), second) > std::count(firstBitmap.begin(), firstBitmap.end(), second),
+            "The two indexed images did not paint their resource-local palette colors");
+    require(show(1) == blank, "A suppressed popup showed a caller or inherited indexed picture");
+    info.IconName = "job 1";
+    const auto career = show(4);
+    require(career != blank && career != caller && career != neighbor, "The job descriptor did not produce its own image");
+    constexpr uint32_t fireplace = 0x497a0c3e;
+    const auto desktopPicture = original::BuildDialogObjectPicture(fireplace, true);
+    const auto compactPicture = original::BuildDialogObjectPicture(fireplace, false);
+    require(desktopPicture.Width == 120 && desktopPicture.Px == compactPicture.Px &&
+            std::any_of(compactPicture.Px.begin(), compactPicture.Px.end(), [](uint32_t pixel) { return pixel >> 24; }),
+            "Compact authored object picture differs from the PC composition");
+    info.IconName = "guid " + std::to_string(fireplace);
+    const auto object = show(4);
+    require(object != blank && object != career, "Object and job descriptors did not select distinct pictures");
+    std::cout << "PASS popup art modes=0,1,2,3,4 neighbor_guid=" << absent
+              << " indexed=two palettes named=job,guid object=120px_identical\n";
+
+    info.HasTextParts = info.HasYes = info.HasNo = true;
+    const std::string mixed = "あ Aiko 東京 Ø";
+    for (auto field : {VMDialogInfo::TitleText, VMDialogInfo::MessageText, VMDialogInfo::YesText, VMDialogInfo::NoText}) {
+        auto& fragments = info.TextParts[field];
+        fragments.Append("\x82\xa0 ", uint8_t(STRLangCode::Japanese), false);
+        fragments.Append("Aiko 東京 Ø", 0, true);
+    }
+    info.TextParts[VMDialogInfo::MessageText].Append("\r\nOne\r\nTwo\r\nThree\r\nFour\r\nFive\r\nSix\r\nSeven\r\nLast page", 0, true);
+    auto answer = std::make_shared<VMDialogResult>();
+    answer->Type = info.Operand.Type;
+    actor.Thread->BlockingState = answer;
+    require(show(1) != blank, "Unicode text did not change the popup pixels");
+    const auto& dialog = lot.Dialogs.front();
+    require(dialog.TextUTF8 && dialog.Title == mixed && dialog.Message.find(mixed) == 0 &&
+            dialog.Yes == mixed && dialog.No == mixed, "The popup lost fragment-level encoding");
+    int x = 0, y = 0;
+    require(app.ScriptButtonPos("simdlg0", x, y), "The Unicode response button is missing");
+    if (app.IsDesktop()) click16(app, x, y);
+    else {
+        Canvas sample(240, 12);
+        const auto color = RGBA(220, 230, 255);
+        front::TextUTF8(sample, front::TS1Size::S10, 0, 0, mixed, color);
+        checkGlyphs(app.Bottom, sample, color, 20, 54);
+        const auto beforePage = app.Bottom.Px;
+        button16(app, BTN_DOWN);
+        require(app.Bottom.Px != beforePage, "Long CRLF text did not page");
+        button16(app, BTN_A);
+    }
+    require(answer->Responded && answer->ResponseCode == 0 && lot.Dialogs.empty(), "Unicode label changed the VM response");
+    std::cout << "PASS popup Unicode title=message=responses mixed CP932/UTF-8; response code=0\n";
+    return 0;
+}
+
 static void checkVisitIllustration(App& app, const char* name) {
     Canvas art;
     require(front::ResGraphics::Get().Load(name, art) && art.Width > 0 && art.Height > 0,
@@ -1378,7 +1596,7 @@ static int oldTownArt(App& app) {
 }
 
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details|compact-popup|desktop-popup|compact-cas-text|desktop-cas-text");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
  const bool compact = mode.rfind("compact-",0)==0;
@@ -1401,9 +1619,11 @@ int main(int argc,char**argv){try{
      };
  }
  require(a.Init(c),"init failed");
- if (mode=="desktop-cas-default" || mode=="compact-cas-default") {
+ if (mode=="desktop-cas-default" || mode=="compact-cas-default" ||
+     mode=="desktop-cas-text" || mode=="compact-cas-text") {
   int x=0,y=0;
   require(a.ScriptHousePos(69,x,y),"CAS fixture did not finish the game startup");
+  if(mode=="desktop-cas-text" || mode=="compact-cas-text") return casUnicode(c.Desktop,c.DataRoot,c.SaveRoot);
   return casDefault(c.Desktop,c.DataRoot,c.SaveRoot);
  }
  if (audioTest) return lotLoadingAudio(a, mode, titleMusicRequested);
@@ -1420,7 +1640,8 @@ int main(int argc,char**argv){try{
                            mode=="desktop-visit-art" || mode=="compact-visit-art" ||
                            mode=="desktop-spellbook" || mode=="compact-spellbook" ||
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
-                           mode=="desktop-details" || mode=="compact-details";
+                           mode=="desktop-details" || mode=="compact-details" ||
+                           mode=="desktop-popup" || mode=="compact-popup";
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -1440,6 +1661,7 @@ int main(int argc,char**argv){try{
  if(mode=="desktop-spellbook" || mode=="compact-spellbook")return spellbookParity(a,*s);
  if(mode=="desktop-phonebook" || mode=="compact-phonebook")return phonebookParity(a,*s);
  if(mode=="desktop-details" || mode=="compact-details")return catalogDetailsParity(a,*s);
+ if(mode=="desktop-popup" || mode=="compact-popup")return ordinaryPopup(a,*s);
  if(mode=="compact-save")return compactSave(a,*s);
  if(mode=="desktop-reopen")return desktopReopen(*s);
  if(lighting)return worldLighting(a,*s);

@@ -112,7 +112,8 @@ int Width(TS1Size size, std::string_view text) {
 
 }
 
-int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, std::string_view text, uint32_t color) {
+int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, std::string_view text, uint32_t color, uint32_t shadow) {
+    if (shadow >> 24) TextUTF8(canvas, size, x + 1, y + 1, text, shadow);
     while (!text.empty()) {
         const auto scalar = ReadScalar(text);
         x += Glyph(&canvas, size, x, y, scalar, text.substr(0, scalar.length), color);
@@ -121,9 +122,10 @@ int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, std::string_view text, 
     return x;
 }
 
-void TextCenteredUTF8(Canvas& canvas, TS1Size size, const Rect& rect, std::string_view text, uint32_t color) {
+void TextCenteredUTF8(Canvas& canvas, TS1Size size, const Rect& rect, std::string_view text,
+                      uint32_t color, uint32_t shadow) {
     TextUTF8(canvas, size, rect.X + std::max(0, (rect.W - Width(size, text)) / 2),
-             rect.Y + (rect.H - TextH(size)) / 2, text, color);
+             rect.Y + (rect.H - TextH(size)) / 2, text, color, shadow);
 }
 
 std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth) {
@@ -144,22 +146,27 @@ std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth) {
 
 std::vector<std::string> WrapUTF8(TS1Size size, std::string_view text, int maxWidth) {
     std::vector<std::string> result;
+    const auto lineBreak = [](char c) { return c == '\n' || c == '\r'; };
     while (!text.empty()) {
         size_t position = 0, lastSpace = std::string_view::npos;
         int width = 0;
-        while (position < text.size() && text[position] != '\n') {
+        while (position < text.size() && !lineBreak(text[position])) {
             const auto scalar = ReadScalar(text.substr(position));
             if (scalar.value == U' ') lastSpace = position;
             width += Glyph(nullptr, size, 0, 0, scalar, text.substr(position, scalar.length), 0);
             if (width > maxWidth && position) break;
             position += scalar.length;
         }
-        const bool soft = position < text.size() && text[position] != '\n';
+        const bool soft = position < text.size() && !lineBreak(text[position]);
         if (soft && lastSpace != std::string_view::npos && lastSpace > 0) position = lastSpace;
         result.emplace_back(text.substr(0, position));
         text.remove_prefix(position);
-        if (!text.empty() && text.front() == '\n') text.remove_prefix(1);
-        else if (soft) while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+        if (!text.empty() && lineBreak(text.front())) {
+            const bool crlf = text.size() > 1 && text[0] == '\r' && text[1] == '\n';
+            text.remove_prefix(crlf ? 2 : 1);
+        } else if (soft) {
+            while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+        }
     }
     return result;
 }
