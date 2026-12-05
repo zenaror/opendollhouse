@@ -6,6 +6,7 @@
 #include "app/buy/UIBuyMode.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/front/FrontEnd.h"
+#include "app/front/FrontUI.h"
 #include "app/front/GameOptions.h"
 #include "app/front/ResGraphics.h"
 #include "audio/GameAudio.h"
