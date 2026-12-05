@@ -38,7 +38,7 @@ root=pathlib.Path(sys.argv[1])
 # headers and presentation sources so this package cannot silently mix revisions.
 files=[root/'CMakeLists.txt',root/'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin']+[p for directory in ('engine','src','include','tools')
     for p in (root/directory).rglob('*')
-    if p.is_file() and (p.suffix in ('.cpp','.c','.h','.hpp','.inl','.inc','.cmake','.sh') or p.name=='CMakeLists.txt')]
+    if p.is_file() and (p.suffix in ('.cpp','.c','.h','.hpp','.inl','.inc','.cmake','.sh','.rc','.manifest') or p.name=='CMakeLists.txt')]
 print(json.dumps({str(p.relative_to(root)):
     hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)},indent=2))
 PY

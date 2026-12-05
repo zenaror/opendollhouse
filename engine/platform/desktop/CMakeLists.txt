@@ -38,7 +38,7 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID) OR CMAKE_SYSTEM_NAME STR
     ${PROJECT_SOURCE_DIR}/tools/neighborhood_storage.cpp)
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(opendollhouse PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(opendollhouse PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
 endif()
 install(TARGETS opendollhouse RUNTIME DESTINATION bin)
 install(FILES "${PROJECT_SOURCE_DIR}/engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" DESTINATION share/opendollhouse)
