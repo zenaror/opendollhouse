@@ -14,6 +14,8 @@ Notable changes for players and contributors, following
 - New 3DS can page through long messages and reopen tutorial help from the
   touch screen. The House and Relationships panels show the PC's lot
   measurements, ratings and relationship badges.
+- New 3DS shows school report cards, career skill requirements and the
+  friendship and skill requirements for Superstar fame.
 - New 3DS shows Build catalog prices and descriptions even when the family
   cannot afford the item. Free Will applies as shown in Options, and leaving
   an unchanged home goes straight to the quit confirmation.

@@ -12,6 +12,8 @@
 #include "audio/GameAudio.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
+#include "content/TS1JobProvider.h"
+#include "files/formats/iff/chunks/CARR.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "odh/loading_label.hpp"
 #include "simantics/VM.h"
@@ -449,6 +451,32 @@ static int compactTutorial(App& app, LotSession& session) {
     require(visible("compact_detail_close"), "touching a need did not show its authored help");
     tap("compact_detail_close");
     tap("tab_job");
+    using FSO::SimAntics::Model::VMPersonDataVariable;
+    auto* jobs = FSO::Content::Content::Get()->Jobs.get();
+    auto* career = jobs ? jobs->GetJob(1) : nullptr;
+    require(career && !career->JobLevels.empty(), "fixture needs an authored career");
+    auto& requirement = career->JobLevels.front().MinRequired[1];
+    const auto savedRequirement = requirement;
+    const auto age = controller->GetPersonData(VMPersonDataVariable::PersonsAge);
+    const auto job = controller->GetPersonData(VMPersonDataVariable::JobType);
+    const auto level = controller->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
+    controller->SetPersonData(VMPersonDataVariable::PersonsAge, 18);
+    controller->SetPersonData(VMPersonDataVariable::JobType, 1);
+    controller->SetPersonData(VMPersonDataVariable::JobPromotionLevel, 0);
+    requirement = 0;
+    frame16(app);
+    const auto countMarkers = [&] {
+        return std::count(app.Bottom.Px.begin(), app.Bottom.Px.end(), RGBA(195, 205, 205));
+    };
+    const auto withoutRequirement = countMarkers();
+    requirement = 1000;
+    frame16(app);
+    require(countMarkers() > withoutRequirement, "compact Job panel did not draw its career threshold");
+    requirement = savedRequirement;
+    controller->SetPersonData(VMPersonDataVariable::PersonsAge, age);
+    controller->SetPersonData(VMPersonDataVariable::JobType, job);
+    controller->SetPersonData(VMPersonDataVariable::JobPromotionLevel, level);
+    frame16(app);
     tap("compact_detail_career");
     require(visible("compact_detail_close"), "compact career detail did not open");
     tap("compact_detail_close");

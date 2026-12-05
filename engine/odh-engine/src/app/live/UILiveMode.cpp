@@ -425,17 +425,19 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     int level = sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
     int perf = sim->GetPersonData(VMPersonDataVariable::JobPerformance);
     FSO::Files::Formats::IFF::Chunks::CARR* job = (content && content->Jobs && jobType > 0) ? content->Jobs->GetJob((int16_t)jobType) : nullptr;
+    const auto* careerLevel = job && level >= 0 && size_t(level) < job->JobLevels.size()
+        ? &job->JobLevels[size_t(level)] : nullptr;
     int lh = LineHeight(FontId::Small);
     int y = r.Y + 2;
     L->Hit(Rect(r.X,y,splitX-r.X,lh+1),"compact_detail_career");
-    if (job == nullptr || level < 0 || level >= (int)job->JobLevels.size()) {
+    if (!careerLevel) {
         DrawText(c, FontId::Bold, r.X + 4, y, jobType > 0 ? job == nullptr ? std::string("Job #") + std::to_string(jobType) : ToLatin1(job->Name) : gt.Live(136, 7, "Unemployed"), RGBA(255, 230, 120));
         y += lh + 2;
         if (jobType <= 0 && r.H > 60) {
             for (auto& l : WrapText(FontId::Small, gt.Live(137, 13, ""), splitX - r.X - 8)) { if (y > r.Bottom() - lh) break; DrawText(c, FontId::Small, r.X + 4, y, l, theme::Text); y += lh; }
         }
     } else {
-        auto& jl = job->JobLevels[(size_t)level];
+        const auto& jl = *careerLevel;
         DrawText(c, FontId::Bold, r.X + 4, y, Ellipsize(FontId::Bold, ToLatin1(jl.JobName), splitX - r.X - 6), RGBA(255, 230, 120));
         y += lh + 1;
         char buf[96];
@@ -506,7 +508,15 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
         int col = i / rows, row = i % rows;
         int xx = colX[col], yy = r.Y + row * rowH;
         DrawText(c, FontId::Small, xx, yy + (rowH - lh) / 2, Ellipsize(FontId::Small, gt.Live(136, i + 1, names[i]), colLabelW[col]), theme::Text);
-        DrawPips(c, xx + colLabelW[col] + 2, yy + (rowH - 6) / 2, sim->GetPersonData(skills[i]), pipW, 6, RGBA(80, 230, 255), RGBA(30, 40, 90));
+        const int barX = xx + colLabelW[col] + 2;
+        const int barY = yy + (rowH - 6) / 2;
+        DrawPips(c, barX, barY, sim->GetPersonData(skills[i]), pipW, 6, RGBA(80, 230, 255), RGBA(30, 40, 90));
+        if (careerLevel && careerLevel->MinRequired[i + 1] > 0) {
+            const int points = std::clamp(careerLevel->MinRequired[i + 1], 0, 1000) / 100;
+            const int markX = barX + points * (pipW + 1) - 1;
+            c.Line(barX - 1, barY + 6, markX, barY + 6, RGBA(195, 205, 205));
+            c.Line(markX, barY + 6, markX, barY + 2, RGBA(195, 205, 205));
+        }
         const int end = col + 1 < cols ? colX[col + 1] : r.Right();
         L->Hit(Rect(xx, yy, end - xx, std::min(rowH, r.Bottom() - yy)),
                "compact_detail_skill_" + std::to_string(i));
@@ -908,6 +918,16 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
                     friends += " " + odh_host::format_panel_value(std::move(format), "%d", minimum);
                 } else friends += " " + value;
                 body += "\n\n" + friends;
+            }
+        }
+        const auto& thresholds = content->GetFameTuning().SkillsNeeded;
+        if (size_t(level) < thresholds.size()) {
+            const auto& row = thresholds[size_t(level)];
+            for (size_t skill = 0; skill < std::min<size_t>(6, row.size()); ++skill) {
+                const auto points = row[skill];
+                if (points <= 0 || points > 10) continue;
+                const auto name = gt.Live(136, int(skill) + 1, "");
+                if (!name.empty()) body += "\n" + name + ": " + std::to_string(points);
             }
         }
     }else{
