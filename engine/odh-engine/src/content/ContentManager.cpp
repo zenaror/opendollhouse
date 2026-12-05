@@ -181,6 +181,7 @@ static std::vector<std::string> DownloadObjectFiles(const std::string& root) {
 }
 
 void WorldObjectProvider::Init(bool withSprites) {
+    RefreshedPatternCaches.clear();
     WithSprites = withSprites;
     Entries.clear();
     Cache.clear();

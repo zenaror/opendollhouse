@@ -239,6 +239,9 @@ private:
     uint32_t ScanArchives(ArchiveScanMode mode, const std::vector<std::vector<std::string>>& manifests = {});
     IffFile* LoadIffFromArchives(const std::string& name, int32_t preferredFar);
     OTFFile* LoadOtfFromArchives(const std::string& name);
+public:
+    // Cache paths verified against this open archive set on filesystems with weak metadata.
+    std::unordered_set<std::string> RefreshedPatternCaches;
 };
 
 /// Provides access to global (*.otf, *.iff) data (Global.far + objectdata/globals/).

@@ -305,13 +305,14 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
     const uint32_t prefix = std::min(length, prefixSize);
     std::vector<uint8_t> head(prefix);
     readAt(0, prefix, head.data());
-    const bool definitionsOnly = onlyType && std::strcmp(onlyType, "OBJD") == 0;
+    const bool catalogMetadata = onlyType &&
+        (std::strcmp(onlyType, "OBJD") == 0 || std::strcmp(onlyType, "STR#") == 0);
     auto fullRead = [&]() {
-        if (definitionsOnly && length > prefix) {
+        if (catalogMetadata && length > prefix) {
             // Older IFFs can lack a usable resource map. For object indexing
-            // and cache verification, walk their chunk headers and retain only
-            // the definition records. Skip sprite and sound payloads on SD.
-            std::vector<uint8_t> definitions(head.begin(), head.begin() + 64);
+            // and pattern metadata, walk their chunk headers and retain only
+            // the requested records. Skip sprite and sound payloads on SD.
+            std::vector<uint8_t> selected(head.begin(), head.begin() + 64);
             uint32_t off = 64;
             while (length - off >= 76) {
                 uint8_t header[76];
@@ -319,16 +320,16 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
                 else readAt(off, sizeof header, header);
                 const uint32_t size = BE32(header + 4);
                 if (size < sizeof header || size > length - off) break;
-                if (std::memcmp(header, "OBJD", 4) == 0) {
-                    definitions.insert(definitions.end(), header, header + sizeof header);
-                    const size_t start = definitions.size();
+                if (std::memcmp(header, onlyType, 4) == 0) {
+                    selected.insert(selected.end(), header, header + sizeof header);
+                    const size_t start = selected.size();
                     const uint32_t bytes = size - sizeof header;
-                    definitions.resize(start + bytes);
+                    selected.resize(start + bytes);
                     const auto cached = off + sizeof header < prefix
                         ? std::min<size_t>(bytes, prefix - off - sizeof header) : 0;
-                    if (cached) std::memcpy(definitions.data() + start, head.data() + off + sizeof header, cached);
+                    if (cached) std::memcpy(selected.data() + start, head.data() + off + sizeof header, cached);
                     if (cached < bytes) readAt(off + sizeof header + cached, bytes - cached,
-                                              definitions.data() + start + cached);
+                                              selected.data() + start + cached);
                 } else if (off + size == length &&
                            !CHUNK_TYPES().count(std::string(reinterpret_cast<const char*>(header), 4))) {
                     // Keep Read's handling of an unknown, trailing chunk.
@@ -336,7 +337,7 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
                 }
                 off += size;
             }
-            if (off == length) { Read(definitions); return; }
+            if (off == length) { Read(selected); return; }
             // Malformed layout: retain the established full reader's outcome.
         }
         if (length > prefix) {

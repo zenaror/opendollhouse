@@ -43,7 +43,7 @@ static void SetPatternMetadata(TS1ExpansionContent::ArchiveItem& item, STR* stri
 }
 
 static bool ReadPatternCache(const std::string& path, const std::string& header,
-        std::vector<TS1ExpansionContent::ArchiveItem>& items) {
+        std::vector<TS1ExpansionContent::ArchiveItem>& items, bool compareOnly = false) {
     std::vector<uint8_t> bytes;
     if (!ReadAllBytes(path, bytes) || bytes.empty()) return false;
     std::string_view rows(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -70,9 +70,15 @@ static bool ReadPatternCache(const std::string& path, const std::string& header,
         int32_t price;
         const auto parsed = std::from_chars(priceStart, priceEnd, price);
         if (parsed.ec != std::errc{} || parsed.ptr != priceEnd) return false;
-        item.Name = line.substr(tabs[0] + 1, tabs[1] - tabs[0] - 1);
-        item.Price = price;
-        item.Description = line.substr(from);
+        const auto name = line.substr(tabs[0] + 1, tabs[1] - tabs[0] - 1);
+        const auto description = line.substr(from);
+        if (compareOnly) {
+            if (item.Name != name || item.Price != price || item.Description != description) return false;
+        } else {
+            item.Name = name;
+            item.Price = price;
+            item.Description = description;
+        }
     }
     return rows.empty();
 }
@@ -125,12 +131,14 @@ std::vector<TS1ExpansionContent::ArchiveItem> TS1ExpansionContent::ListArchiveIt
     // or manifest layout. Use the provider's local identity and locale together.
     const std::string cachePath = content->CacheDir + "/wallfloor" + ext.substr(1) + ".cache";
     const auto identity = content->WorldObjects->ArchiveIdentityStamp();
-    // Some ports cannot identify changes to individual files with stat.
-    // They still reuse complete rows for the same archive layout and locale.
+    // A zero identity means an off-device edit could have preserved all metadata.
+    // Read pattern strings once per opened archive set before trusting this cache.
+    auto& refreshed = content->WorldObjects->RefreshedPatternCaches;
     const std::string expectedHeader = "STWF3 " + std::to_string(int(STR::DefaultLangCode)) +
         " " + std::to_string(content->WorldObjects->ArchiveLayoutSignature()) +
         " " + std::to_string(identity) + " " + std::to_string(result.size());
-    if (!ReadPatternCache(cachePath, expectedHeader, result)) {
+    const bool verify = !identity && !refreshed.count(cachePath);
+    if (verify || !ReadPatternCache(cachePath, expectedHeader, result)) {
         for (auto& r : result) {
             const auto& archive = archives[(size_t)r.Far];
             const auto found = archive.EntriesByName.find(ToLowerInvariant(r.Entry));
@@ -145,10 +153,12 @@ std::vector<TS1ExpansionContent::ArchiveItem> TS1ExpansionContent::ListArchiveIt
             }
             SetPatternMetadata(r, read ? iff.Get<STR>(0) : nullptr);
         }
-        if (FILE* f = FSO::Files::SafeFile::BeginWrite(cachePath)) {
+        if (verify && ReadPatternCache(cachePath, expectedHeader, result, true)) {
+            refreshed.insert(cachePath);
+        } else if (FILE* f = FSO::Files::SafeFile::BeginWrite(cachePath)) {
             fprintf(f, "%s\n", expectedHeader.c_str());
             for (auto& r : result) fprintf(f, "%s\t%s\t%d\t%s\n", MakeReference(r).c_str(), r.Name.c_str(), (int)r.Price, r.Description.c_str());
-            FSO::Files::SafeFile::EndWrite(cachePath, f);
+            if (FSO::Files::SafeFile::EndWrite(cachePath, f) && !identity) refreshed.insert(cachePath);
         }
     }
     // Overlay selected catalog strings after the unpatched disk-cache pass.

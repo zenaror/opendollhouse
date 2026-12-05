@@ -630,6 +630,15 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
    auto provider=std::move(c->WorldObjects);
    c->WorldObjects=std::make_unique<FSO::Content::WorldObjectProvider>(c);
    provider->Archives.swap(c->WorldObjects->Archives);
+   // A previous run on SD can leave a complete cache with matching layout,
+   // locale and zero filesystem identity but different strings in the FAR.
+   auto zeroHeader = contents.substr(0, firstRow);
+   const auto countSeparator = zeroHeader.rfind(' ');
+   const auto identityStart = zeroHeader.rfind(' ', countSeparator - 1) + 1;
+   zeroHeader.replace(identityStart, countSeparator - identityStart, "0");
+   auto staleRows = contents.substr(firstRow);
+   staleRows.replace(staleRows.find("\t27\t") + 1, 2, "87");
+   text(cacheFile, zeroHeader + staleRows);
    require(!c->WorldObjects->ArchiveIdentityStamp() && list()[0].Price==27,"identity-free catalog refresh");
    const auto fallback=read(cacheFile);
    const auto beforeFallback=FSO::Files::FilePool::Stats.BytesRead;
