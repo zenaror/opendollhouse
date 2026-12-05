@@ -185,12 +185,87 @@ static void CheckCanvasUpload() {
     verify(pixels.size()*4);
     verify(0);
 }
+// Replace the backing pixels without changing the logical size, just as a
+// device reset can. A target reset may also retain no usable base.
+static void CheckResetPresentation(Uint32 eventType, bool move) {
+    constexpr int w = 64, h = 48;
+    using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
+    using Renderer = std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)>;
+    using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
+    Surface surface(SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ABGR8888), SDL_FreeSurface);
+    Renderer renderer(SDL_CreateSoftwareRenderer(surface.get()), SDL_DestroyRenderer);
+    Texture texture(nullptr, SDL_DestroyTexture);
+    auto recreate = [&] {
+        texture.reset(SDL_CreateTexture(renderer.get(), SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, w, h));
+        Check(bool(texture), "create reset fixture texture");
+    };
+    recreate();
+    std::vector<Uint32> canvas(w * h), readback(w * h);
+    for (std::size_t i = 0; i < canvas.size(); ++i) canvas[i] = 0xff000000u | Uint32(i);
+    odh::CursorImage cursor;
+    cursor.width = 2;
+    cursor.height = 1;
+    cursor.pixels = {{{0, 0, 0, 0}}, {{255, 255, 255, 255}}};
+    cursor.invert = {1, 0};
+    SdlCanvasUpload upload;
+    AppInput point;
+    point.TouchX = 3;
+    point.TouchY = 7;
+    auto paint = [&] {
+        Check(SdlPortableInput::UploadCursor(texture.get(), canvas, w, h, point, &cursor, false,
+                                              &upload.paintedCursor), "paint reset fixture cursor");
+    };
+    auto present = [&] {
+        Check(SDL_RenderCopy(renderer.get(), texture.get(), nullptr, nullptr) == 0, "copy reset frame");
+        SDL_RenderPresent(renderer.get());
+        Check(SDL_RenderReadPixels(renderer.get(), nullptr, SDL_PIXELFORMAT_ABGR8888, readback.data(),
+                                   w * sizeof(Uint32)) == 0, "read reset frame");
+        auto expected = canvas;
+        const auto at = point.TouchY * w + point.TouchX;
+        expected[at] ^= 0x00ffffffu;
+        expected[at + 1] = 0xffffffffu;
+        Check(readback == expected, "presented frame after SDL reset differs from the full scene and cursor");
+    };
+    Check(upload.Upload(texture.get(), canvas, w, h), "upload initial scene");
+    paint();
+    present();
+    if (eventType == SDL_RENDER_DEVICE_RESET) recreate();
+    std::vector<Uint32> lost(w * h, 0xffff00ffu);
+    Check(SDL_UpdateTexture(texture.get(), nullptr, lost.data(), w * sizeof(Uint32)) == 0, "discard old base");
+    upload.Invalidate();
+    auto hover = [&](int nextX) {
+        if (upload.HasUploadedBase() && point.TouchX != nextX) {
+            Check(SdlPortableInput::UploadCursor(texture.get(), canvas, w, h, point, &cursor, true),
+                  "restore previous cursor background");
+            point.TouchX = nextX;
+            paint();
+            present();
+            return true;
+        }
+        point.TouchX = nextX;
+        return false;
+    };
+    Check(!hover(move ? 21 : point.TouchX), "wait for scene upload after reset");
+    upload.bytes = 0;
+    Check(upload.Upload(texture.get(), canvas, w, h, true) && upload.bytes == canvas.size() * sizeof(Uint32)
+          && upload.paintedCursor.w == 0, "rebuild the entire base before painting the cursor");
+    paint();
+    present();
+    Check(hover(point.TouchX + 1), "early hover resumes on restored texture");
+    canvas.back() ^= 0x80u;
+    upload.bytes = 0;
+    Check(upload.Upload(texture.get(), canvas, w, h, true) && upload.bytes == sizeof(Uint32),
+          "incremental updates resume after reset");
+    present();
+}
 int main(){SDL_SetMainReady();try{
  SDL_setenv("SDL_VIDEODRIVER","dummy",1);SDL_setenv("SDL_AUDIODRIVER","dummy",1);
  SdlPortableInput::Configure(PortableInputProfile::Switch);
  Check(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER|SDL_INIT_JOYSTICK|SDL_INIT_EVENTS)==0,SDL_GetError());
  struct End{~End(){SDL_Quit();}} end;
  CheckCanvasUpload();
+ for (auto type : {SDL_RENDER_DEVICE_RESET, SDL_RENDER_TARGETS_RESET})
+     for (bool moving : {false, true}) CheckResetPresentation(type, moving);
  std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("input fixture",0,0,1280,720,SDL_WINDOW_SHOWN),SDL_DestroyWindow);Check(bool(window),SDL_GetError());
  std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_SOFTWARE),SDL_DestroyRenderer);Check(bool(renderer),SDL_GetError());
  const auto box=PortableCanvas::Fit(1280,720,800,600);Check(box.Box.x==160&&box.Box.y==0&&box.Box.w==960&&box.Box.h==720,"uniform letterbox");

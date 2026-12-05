@@ -1387,7 +1387,8 @@ int Run(Options options) {
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
         // On a slow frame, show stick motion on the last completed scene before
         // simulation or drawing can block again. Clicks keep their ordered position.
-        if(havePresented && elapsed>=32 && app.Stats.Total>=32 && inputFocused() && softwareCursor &&
+        if(havePresented && canvasUpload.HasUploadedBase() && elapsed>=32 && app.Stats.Total>=32 &&
+           inputFocused() && softwareCursor &&
            packet.Type==InputKind::State && !packet.Input.Touching && !packet.Input.MouseRightHeld &&
            (cursorInput.TouchX!=packet.Input.TouchX || cursorInput.TouchY!=packet.Input.TouchY)){
             const auto& previous=app.DesktopCanvas();

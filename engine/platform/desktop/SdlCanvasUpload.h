@@ -22,6 +22,7 @@ public:
     explicit SdlCanvasUpload(Region region = Region::Bounds) : region_(region) {}
     SDL_Rect paintedCursor{};
     std::uint64_t bytes = 0;
+    bool HasUploadedBase() const { return valid_; }
     void Invalidate() { valid_ = false; paintedCursor = {}; }
 
     bool Upload(SDL_Texture* texture, const std::vector<Uint32>& pixels, int width, int height,
@@ -78,9 +79,9 @@ public:
             }
             return true;
         };
-        if (!valid_ || broadChange()) {
+        if (!valid_ || noCache_ || broadChange()) {
             if (!write({0, 0, width, height})) return false;
-            valid_ = !noCache_;
+            valid_ = true;
         } else {
             SDL_Rect spans[8]{};
             unsigned count = 0;
