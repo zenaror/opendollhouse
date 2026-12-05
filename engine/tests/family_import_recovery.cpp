@@ -461,6 +461,48 @@ void verifyHomeExportRecovery(const fs::path& root) {
     reset();
 
     const std::string generatedAlias = "Resident household (2)_10.FAM";
+#ifndef _WIN32
+    // Model a removable filesystem listing that omitted existing names while
+    // direct path reads still work. Restore access even after a failed check.
+    struct HideExportListing {
+        fs::path Directory;
+        fs::perms Previous;
+        explicit HideExportListing(const fs::path& path)
+            : Directory(path), Previous(fs::status(path).permissions()) {
+            fs::permissions(Directory,fs::perms::owner_write|fs::perms::owner_exec);
+        }
+        ~HideExportListing() {
+            std::error_code ignored;
+            fs::permissions(Directory,Previous,ignored);
+        }
+        bool Effective() const {
+            std::error_code error;
+            static_cast<void>(fs::directory_iterator(Directory,error));
+            return error==std::errc::permission_denied;
+        }
+    };
+    writeImage(canonicalName, owned);
+    {
+        const HideExportListing hidden(exports);
+        if (hidden.Effective()) {
+            require(prepare(output) && output.Filename==canonicalName && output.Before==owned,
+                "a directly accessible owned export was lost when omitted from the listing");
+        }
+    }
+    reset();
+    writeImage(canonicalName, foreign);
+    writeImage(generatedAlias, foreign);
+    {
+        const HideExportListing hidden(exports);
+        if (hidden.Effective()) {
+            require(prepare(output) && output.Filename=="Resident household (3)_10.FAM" && !output.Before,
+                "a directly accessible foreign export was accepted as a free filename");
+        }
+    }
+    require(images()==std::map<std::string,Bytes>{{canonicalName,foreign},{generatedAlias,foreign}},
+        "checking filenames omitted from the listing changed existing archives");
+    reset();
+#endif
     const auto commitPreparedHome = [&](bool fail) {
         using Transaction = FSO::Files::LotRezoneTransaction;
         std::vector<Transaction::Change> changes(3);

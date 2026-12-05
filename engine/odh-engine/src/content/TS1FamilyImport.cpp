@@ -979,15 +979,16 @@ static bool SelectHomeExport(const std::string& userDir, int house, const RawIff
     FamilyExportCopies selected;
     size_t winner = selected.size();
     std::set<std::string> occupiedNames;
-    for (const auto& name : ListFamilyExports(userDir)) {
+    const auto inspect = [&](const std::string& name, bool listed) {
         const auto folded=Lower(name);
-        if (folded.size()<=familySuffix.size() ||
-            folded.compare(folded.size()-familySuffix.size(),familySuffix.size(),familySuffix)!=0) continue;
-        if ((removing || automaticOnly) &&
-            !IsAutomaticExportName(folded,conventionalName,familySuffix.size())) continue;
-        occupiedNames.insert(folded);
         FamilyExportCopies copies;
         const bool readable = InspectHomeExport(userDir,house,name,copies);
+        if (!listed && !readable) {
+            error="Cannot check the destination household export";
+            return false;
+        }
+        if (listed || std::any_of(copies.begin(),copies.end(),[](const auto& copy){return copy.has_value();}))
+            occupiedNames.insert(folded);
         std::array<bool, ExportSuffixes.size()> owned{};
         std::array<bool, ExportSuffixes.size()> complete{};
         for (size_t i=0; i<copies.size(); ++i) {
@@ -997,7 +998,7 @@ static bool SelectHomeExport(const std::string& userDir, int house, const RawIff
             owned[i]=complete[i] && RawIff::Parse(*copies[i],chunks,true) && MatchesSavedFamily(chunks,family);
         }
         const auto firstOwned=std::find(owned.begin(),owned.end(),true);
-        if (firstOwned==owned.end()) continue;
+        if (firstOwned==owned.end()) return true;
         if (!readable || (complete[0] && !owned[0])) {
             error="The household export has conflicting or unreadable files";
             return false;
@@ -1028,9 +1029,33 @@ static bool SelectHomeExport(const std::string& userDir, int house, const RawIff
         winner=size_t(firstOwned-owned.begin());
         selected=std::move(copies);
         prepared.Filename=name;
+        return true;
+    };
+    for (const auto& name : ListFamilyExports(userDir)) {
+        const auto folded=Lower(name);
+        if (folded.size()<=familySuffix.size() ||
+            folded.compare(folded.size()-familySuffix.size(),familySuffix.size(),familySuffix)!=0) continue;
+        if ((removing || automaticOnly) &&
+            !IsAutomaticExportName(folded,conventionalName,familySuffix.size())) continue;
+        if (!inspect(name,true)) return false;
     }
-    if (winner==selected.size())
-        return removing || ChooseExportName(occupiedNames,familySuffix.size(),prepared.Filename,error);
+    // A directory listing can omit a filename that can still be opened
+    // directly. Authenticate such an export before it can be reused, and
+    // check numbered aliases the same way before treating one as new.
+    while (winner==selected.size()) {
+        auto destination=conventionalName;
+        if (removing) {
+            if (occupiedNames.count(Lower(destination))) return true;
+        } else if (!ChooseExportName(occupiedNames,familySuffix.size(),destination,error)) {
+            return false;
+        }
+        if (!inspect(destination,false)) return false;
+        if (winner!=selected.size()) break;
+        if (removing || !occupiedNames.count(Lower(destination))) {
+            prepared.Filename=std::move(destination);
+            return true;
+        }
+    }
     if (std::any_of(selected.begin()+1,selected.end(),[](const auto& copy){return copy.has_value();})) {
         FamilyExportCopies current;
         std::string path;
