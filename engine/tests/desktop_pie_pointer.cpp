@@ -132,6 +132,13 @@ static void compact_details_reader() {
     picker.ShowImport(&model,{std::move(family)});
     Canvas top(400,240);
     picker.DrawTop(top);
+    require(top.Px[79 * 400 + 31]!=RGBA(108,28,192), "the compact picker selected a family on open");
+    AppInput select;
+    select.Down=BTN_DOWN;
+    picker.Update(select);
+    top.Clear(RGBA(0,0,0));
+    picker.DrawTop(top);
+    require(top.Px[79 * 400 + 31]==RGBA(108,28,192), "the compact picker did not select the first family");
     AppInput right;right.Down=BTN_RIGHT;
     for (int i=0; i<7; ++i) {picker.Update(right);top.Clear(RGBA(0,0,0));picker.DrawTop(top);}
     require(top.Px[79 * 400 + 31]==RGBA(197,222,105), "last adult was omitted from the compact family picker");
