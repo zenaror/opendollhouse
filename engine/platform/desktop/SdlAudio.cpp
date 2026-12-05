@@ -26,6 +26,7 @@ bool SdlAudio::Start(simaudio::AudioMixer& mixer) {
             return false;
         }
         mixer.SetLock(Lock, Unlock, mutex_, TryLock);
+        mixer.SetStreamReadAhead(true);
         requested.callback = Callback;
         requested.userdata = this;
     }
@@ -50,7 +51,10 @@ void SdlAudio::Stop() {
     if (device_) SDL_CloseAudioDevice(device_);
     device_ = 0;
     if (mutex_) {
-        if (mixer_) mixer_->SetLock(nullptr, nullptr, nullptr);
+        if (mixer_) {
+            mixer_->SetLock(nullptr, nullptr, nullptr);
+            mixer_->SetStreamReadAhead(false);
+        }
         SDL_DestroyMutex(mutex_);
         mutex_ = nullptr;
     }

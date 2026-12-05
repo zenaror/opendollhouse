@@ -63,6 +63,7 @@ bool NdspBackend::Start(AudioMixer& mixer) {
     LightLock_Init(&g_Lock);
     LightEvent_Init(&g_Wake, RESET_ONESHOT);
     mixer.SetLock(LockFn, UnlockFn, nullptr, TryLockFn);
+    mixer.SetStreamReadAhead(true);
 
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspChnReset(0);
@@ -112,7 +113,10 @@ void NdspBackend::Stop() {
         ndspExit();
         g_Ndsp = false;
     }
-    if (g_Mixer != nullptr) g_Mixer->SetLock(nullptr, nullptr, nullptr);
+    if (g_Mixer != nullptr) {
+        g_Mixer->SetLock(nullptr, nullptr, nullptr);
+        g_Mixer->SetStreamReadAhead(false);
+    }
     g_Mixer = nullptr;
     if (g_Pcm != nullptr) { linearFree(g_Pcm); g_Pcm = nullptr; }
 }

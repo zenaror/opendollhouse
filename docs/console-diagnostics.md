@@ -34,14 +34,42 @@ failures. `run-as` works with the debug APK; clearing app cache removes this log
 3. If possible, enter a house and observe it for another 30 seconds.
 4. On Vita, move the right stick and touch the front screen during the wait.
    Mention which of those inputs responded and which stalled.
-5. Quit normally. Copy the log before opening the game again.
+5. Quit normally and copy `opendollhouse-session.log`. The preceding completed
+   report is retained as `opendollhouse-previous-session.log`.
+
+### Read a session's full history
+
+The cache's `opendollhouse-log-history` directory contains one subdirectory per
+session with published text. Each numbered TXT segment has its byte range and
+checksum. The latest two summary reports keep their usual paths. Logs already
+present on first startup are kept as `legacy-latest.txt` and, when available,
+`legacy-previous.txt`.
+
+Copy a `session-…` directory to your computer and reconstruct it from the
+checkout. The command validates the segments and prints the recovered text in
+order. It shows gaps where bytes were overwritten in RAM before a write window
+became available.
+
+```sh
+python3 tools/reconstruct_session_history.py /path/to/session-directory > session-history.log
+```
+
+Segments are published between completed frames when there is enough new text
+and storage is available. Normal exit publishes the remaining text. On
+interruption, the last published segment determines the recovery boundary. Text
+still in RAM can be lost and power loss can affect persistence. A full storage
+volume leaves published segments accessible. Later attempts retry the same
+range while it is still in memory. History uses cache space as you play, so
+keep its folder when collecting diagnostics across sessions.
 
 ## Collect a report after a crash
 
 Look in the same cache directory for `opendollhouse-recovery.txt`. It marks the
 current session as incomplete. The game starts it before loading content and
-can update it once before loading a lot and after successful player saves when
-no audio is streaming from storage. After relaunch, look for
+can update it before the first lot load, after successful player saves and at
+periodic frame boundaries. The audio callback can play its buffered samples
+while a checkpoint owns storage. A decoder refill already in progress defers
+the checkpoint. After relaunch, look for
 `opendollhouse-previous-recovery.txt`. The report contains the last saved
 checkpoint. A hard crash or power loss can still lose events recorded after it.
 

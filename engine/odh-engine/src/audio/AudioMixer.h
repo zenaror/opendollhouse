@@ -59,11 +59,15 @@ public:
     void Mix(int16_t* out, int frames);
 
     int ActiveVoices() const;
-    // Try to reserve an I/O window between host frames. Active decoders keep
-    // ownership of storage. With the reservation live, the mixer can still
-    // mix PCM, and no new streaming voice can be admitted.
+    // The asynchronous portable backends opt in before starting their callback.
+    // Keep one extra decoded chunk per streaming voice for short storage windows.
+    void SetStreamReadAhead(bool enabled) noexcept { _StreamReadAhead = enabled; }
+
+    // Between completed host frames, try to exclude decoder storage operations.
+    // An ongoing refill defers the reservation. Buffered streams and resident
+    // effects can keep mixing while no decoder may read, rewind or close.
     template <class Work>
-    bool WithNoStreaming(Work&& work) noexcept {
+    bool WithExclusiveStorage(Work&& work) noexcept {
         if (!ReserveStreamWindow()) return false;
         struct Window {
             AudioMixer& Mixer;
@@ -108,6 +112,7 @@ private:
     TryLockFn _TryLock = nullptr;
     void* _LockCtx = nullptr;
     bool _StreamWindowReserved = false;
+    bool _StreamReadAhead = false;
 
     Voice* Find(int handle) const;
     int HitFadeClockPhase() const;
@@ -116,6 +121,7 @@ private:
     void TargetGains(Voice* v) const;
     void MixVoice(Voice* v, int32_t* acc, int frames);
     void MixFadingVoice(Voice* v, int frames);
+    void RetireVoice(Voice* v);
     bool RefillStream(Voice* v);
     bool ReserveStreamWindow();
     void ReleaseStreamWindow();

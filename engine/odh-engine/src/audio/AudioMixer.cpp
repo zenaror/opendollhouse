@@ -45,6 +45,9 @@ struct AudioMixer::Voice {
     std::vector<int16_t> Window;  // stream: decoded frames [0, WinFrames)
     int WinFrames = 0;
     bool StreamEnded = false;
+    bool StreamWaiting = false;
+    int StreamFadeOut = 0;
+    int32_t LastStreamL = 0, LastStreamR = 0;
     const int16_t* Data = nullptr;
     size_t Frames = 0;
     int Channels = 1, SrcRate = 22050;
@@ -63,7 +66,9 @@ struct AudioMixer::Voice {
         ObjectFade = false;
         Buf.reset(); Stream.reset();
         Window.clear(); Window.shrink_to_fit();
-        WinFrames = 0; StreamEnded = false; Data = nullptr; Frames = 0; Pos = 0; StreamBase = 0; Fresh = true;
+        WinFrames = 0; StreamEnded = StreamWaiting = false; StreamFadeOut = 0;
+        LastStreamL = LastStreamR = 0;
+        Data = nullptr; Frames = 0; Pos = 0; StreamBase = 0; Fresh = true;
     }
 };
 
@@ -144,7 +149,7 @@ int AudioMixer::Play(SoundBufferPtr buf, float volume, float pan, bool loop, int
     Guard g(*this);
     for (auto& vp : _Voices) {
         Voice* v = vp.get();
-        if (v->Active) continue;
+        if (v->Active || (_StreamWindowReserved && v->Stream)) continue;
         v->Clear();
         v->Buf = buf;
         v->Data = buf->Samples.data();
@@ -170,7 +175,8 @@ int AudioMixer::PlayStream(std::unique_ptr<AudioStream> stream, float volume, fl
         v->Channels = stream->Channels();
         v->SrcRate = stream->Rate();
         v->Stream = std::move(stream);
-        v->Window.assign((size_t)(kStreamWindow + 8) * v->Channels, 0);
+        const int capacity = (_StreamReadAhead ? 2 : 1) * kStreamWindow + 8;
+        v->Window.assign(size_t(capacity) * v->Channels, 0);
         v->WinFrames = 0;
         int h = Start(v, group, volume, pan, loop);
         RefillStream(v);
@@ -192,9 +198,10 @@ bool AudioMixer::RefillStream(Voice* v) {
         v->Pos -= (uint64_t)from << 32;
         v->StreamBase += from;
     }
-    int got = v->Stream->Read(v->Window.data() + (size_t)keep * ch, kStreamWindow);
+    const int available = std::min(kStreamWindow, int(v->Window.size() / ch) - keep);
+    int got = v->Stream->Read(v->Window.data() + (size_t)keep * ch, available);
     if (got <= 0 && v->Loop) {
-        if (v->Stream->Rewind()) got = v->Stream->Read(v->Window.data() + (size_t)keep * ch, kStreamWindow);
+        if (v->Stream->Rewind()) got = v->Stream->Read(v->Window.data() + (size_t)keep * ch, available);
     }
     if (got <= 0) { v->StreamEnded = true; v->WinFrames = keep; v->Frames = (size_t)keep; return false; }
     v->WinFrames = keep + got;
@@ -207,7 +214,7 @@ void AudioMixer::Stop(int voice) {
     Guard g(*this);
     Voice* v = Find(voice);
     if (v == nullptr) return;
-    if (v->Paused) { v->Clear(); return; }
+    if (v->Paused) { RetireVoice(v); return; }
     v->Stopping = true;
     TargetGains(v);
 }
@@ -228,7 +235,7 @@ void AudioMixer::FadeHitObject(int voice, float sourceVolume, float baseVolume, 
     Voice* v = Find(voice);
     if (v == nullptr || v->Stopping || v->ObjectFade) return;
     if (v->Paused) {
-        v->Clear();
+        RetireVoice(v);
         return;
     }
     v->ObjectFade = true;
@@ -262,7 +269,7 @@ void AudioMixer::StopObjectFades() {
     for (auto& v : _Voices) {
         if (!v->Active || !v->ObjectFade) continue;
         if (v->Paused) {
-            v->Clear();
+            RetireVoice(v.get());
             continue;
         }
         v->Stopping = true;
@@ -277,7 +284,7 @@ void AudioMixer::StopGroup(int group) {
 
 void AudioMixer::StopAll() {
     Guard g(*this);
-    for (auto& vp : _Voices) if (vp->Active) vp->Clear();
+    for (auto& vp : _Voices) if (vp->Active) RetireVoice(vp.get());
 }
 
 bool AudioMixer::IsPlaying(int voice) const {
@@ -342,7 +349,6 @@ bool AudioMixer::ReserveStreamWindow() {
     Guard g(*this, true);
     if (!g.Acquired()) return false;
     if (_StreamWindowReserved) return false;
-    for (const auto& voice : _Voices) if (voice->Stream) return false;
     _StreamWindowReserved = true;
     return true;
 }
@@ -350,6 +356,14 @@ bool AudioMixer::ReserveStreamWindow() {
 void AudioMixer::ReleaseStreamWindow() {
     Guard g(*this);
     _StreamWindowReserved = false;
+    for (const auto& voice : _Voices)
+        if (!voice->Active && voice->Stream) voice->Clear();
+}
+
+void AudioMixer::RetireVoice(Voice* v) {
+    // A file-backed decoder can close its file in the destructor.
+    if (_StreamWindowReserved && v->Stream) v->Active = false;
+    else v->Clear();
 }
 
 // 4-point Catmull-Rom interpolation, t in Q15. Cheap on the ARM11 (SMULL) and much cleaner than linear for the
@@ -368,6 +382,11 @@ static inline int32_t Cubic(int16_t p0, int16_t p1, int16_t p2, int16_t p3, int3
 
 void AudioMixer::MixVoice(Voice* v, int32_t* acc, int frames) {
     const int ch = v->Channels;
+    const bool rememberStreamSample = v->Stream && (_StreamReadAhead || _StreamWindowReserved);
+    if (v->StreamWaiting && !_StreamWindowReserved) {
+        v->StreamWaiting = false;
+        v->GL = v->GR = 0;
+    }
     int rampLeft = (v->GL != v->TL || v->GR != v->TR) ? kRampFrames : 0;
     int32_t dL = rampLeft ? (v->TL - v->GL) / kRampFrames : 0;
     int32_t dR = rampLeft ? (v->TR - v->GR) / kRampFrames : 0;
@@ -378,10 +397,25 @@ void AudioMixer::MixVoice(Voice* v, int32_t* acc, int frames) {
         // source exhausted / stream window used up?
         if (v->Stream) {
             if (!v->StreamEnded && idx + 2 >= (size_t)v->WinFrames) {
+                if (_StreamWindowReserved) {
+                    // An unusually slow publication can outlast the decoded
+                    // PCM. Fade to silence without advancing the stream, then
+                    // ramp back in when the callback can refill again.
+                    if (!v->StreamWaiting) {
+                        v->StreamWaiting = true;
+                        v->StreamFadeOut = kRampFrames;
+                    }
+                    for (; i < frames && v->StreamFadeOut > 0; ++i) {
+                        const int gain = --v->StreamFadeOut;
+                        acc[i * 2] += v->LastStreamL * gain / kRampFrames;
+                        acc[i * 2 + 1] += v->LastStreamR * gain / kRampFrames;
+                    }
+                    return;
+                }
                 RefillStream(v);
                 idx = (size_t)(v->Pos >> 32);
             }
-            if (v->StreamEnded && idx >= (size_t)v->WinFrames) { v->Clear(); return; }
+            if (v->StreamEnded && idx >= (size_t)v->WinFrames) { RetireVoice(v); return; }
         } else if (idx >= v->Frames) {
             if (v->Loop) { v->Pos -= (uint64_t)v->Frames << 32; idx = (size_t)(v->Pos >> 32); }
             else { v->Clear(); return; }
@@ -404,11 +438,16 @@ void AudioMixer::MixVoice(Voice* v, int32_t* acc, int frames) {
             v->GL += dL; v->GR += dR;
             if (--rampLeft == 0) { v->GL = v->TL; v->GR = v->TR; }
         }
-        acc[i * 2] += (l * v->GL) >> 14;
-        acc[i * 2 + 1] += (r * v->GR) >> 14;
+        const int32_t left = (l * v->GL) >> 14, right = (r * v->GR) >> 14;
+        acc[i * 2] += left;
+        acc[i * 2 + 1] += right;
+        if (rememberStreamSample) {
+            v->LastStreamL = left;
+            v->LastStreamR = right;
+        }
         v->Pos += v->Step;
     }
-    if (v->Stopping && rampLeft == 0 && v->GL == 0 && v->GR == 0) v->Clear();
+    if (v->Stopping && rampLeft == 0 && v->GL == 0 && v->GR == 0) RetireVoice(v);
 }
 
 void AudioMixer::MixFadingVoice(Voice* v, int frames) {
@@ -427,7 +466,7 @@ void AudioMixer::MixFadingVoice(Voice* v, int frames) {
             // cTrack stops on crossing the target; an exact zero stays
             // silent until the following audio tick.
             if (v->FadeVolume < 0 || (!v->ObjectFade && v->FadeVolume == 0)) {
-                v->Clear(); return;
+                RetireVoice(v); return;
             }
             TargetGains(v);
         }
@@ -443,6 +482,13 @@ void AudioMixer::Mix(int16_t* out, int frames) {
         if (!v->Active || v->Paused) continue;
         if (v->FadeVolume >= 0) MixFadingVoice(v, frames);
         else MixVoice(v, _Acc.data(), frames);
+        if (_StreamReadAhead && !_StreamWindowReserved && v->Active && v->Stream) {
+            // A partial chunk just before the loop boundary may need a second
+            // refill. Keep the callback work and extra PCM bounded.
+            for (int fill = 0; fill < 2 && !v->StreamEnded &&
+                    (v->Pos >> 32) + kStreamWindow > uint64_t(v->WinFrames); ++fill)
+                RefillStream(v);
+        }
     }
     int peak = 0;
     for (int i = 0; i < frames * 2; i++) {

@@ -5,10 +5,13 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include "files/SafeFile.h"
@@ -77,10 +80,13 @@ public:
     void StartRecovery(const std::string& directory) noexcept try {
         Started = std::time(nullptr);
         StartupTick = static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count());
+        const std::string completed = directory + "/opendollhouse-session.log";
+        FinishCompletedRotation(completed, nullptr);
+        StartArchive(directory, completed);
         const std::string active = directory + "/opendollhouse-recovery.txt";
         const std::string previous = directory + "/opendollhouse-previous-recovery.txt";
         const auto interrupted = ReadCheckpoint(active);
-        if (!interrupted.empty() && !AlreadyExported(directory + "/opendollhouse-session.log", interrupted)) {
+        if (!interrupted.empty() && !AlreadyExported(completed, interrupted)) {
             // Repeated crashes at startup must not displace the last report
             // that reached a lot or a player save.
             // Publish the copy before replacing the active report. If either
@@ -109,7 +115,8 @@ public:
     }
 
     // The host calls this between completed frames with its audio storage gate.
-    // The gate must keep any other game-data reader outside the callback.
+    // A true result denotes a new rolling checkpoint. Incremental history
+    // also uses this exclusive window and has its own sequence and counters.
     template <class WithExclusiveStorage>
     bool ServiceRecovery(uint64_t monotonicMs, WithExclusiveStorage&& withExclusiveStorage) noexcept {
         if (RecoveryPath.empty() || Frozen) return false;
@@ -117,15 +124,22 @@ public:
             RecoveryScheduled = true;
             NextPeriodicCheckpoint = monotonicMs + PeriodicCheckpointMs;
         }
-        if (monotonicMs < NextCheckpointAttempt ||
-            (!PendingCheckpoint && monotonicMs < NextPeriodicCheckpoint)) return false;
+        if (monotonicMs < NextCheckpointAttempt) return false;
+        const bool checkpointDue = PendingCheckpoint || monotonicMs >= NextPeriodicCheckpoint;
+        const bool archiveDue = ArchiveDue();
+        if (!checkpointDue && !archiveDue) return false;
         NextCheckpointAttempt = monotonicMs + CheckpointRetryMs;
-        ++CheckpointAttempts;
+        if (checkpointDue) ++CheckpointAttempts;
         bool admitted = false;
         const bool published = withExclusiveStorage([&]() noexcept {
             admitted = true;
-            return WriteCheckpoint(PendingCheckpoint ? PendingStage : CheckpointStage::CompletedFrame);
+            const bool checkpoint = checkpointDue &&
+                WriteCheckpoint(PendingCheckpoint ? PendingStage : CheckpointStage::CompletedFrame);
+            if (archiveDue && !WriteArchiveSegment(false)) ++ArchiveFailures;
+            return checkpoint;
         });
+        if (archiveDue && !admitted) ++ArchiveDeferrals;
+        if (!checkpointDue) return false;
         if (!admitted) ++CheckpointDeferrals;
         else if (!published) ++CheckpointFailures;
         else {
@@ -141,6 +155,7 @@ public:
         while (Locked.test_and_set(std::memory_order_acquire)) {}
         Frozen = true;
         Locked.clear(std::memory_order_release);
+        if (!FinishCompletedRotation(path, error)) return false;
         FILE* file = FSO::Files::SafeFile::BeginWrite(path, error);
         if (!file) return false;
         const size_t begin = (Next + Tail.size() - Used) % Tail.size();
@@ -156,15 +171,22 @@ public:
         if (ok) ok = std::fprintf(file, "[session-log] checkpoints_published=%llu frame_attempts=%llu "
             "deferred=%llu publication_failures=%llu\n",
             CheckpointPublications, CheckpointAttempts, CheckpointDeferrals, CheckpointFailures) > 0;
+        if (ok) ok = std::fprintf(file, "[session-log] archive_available=%d archive_segments_before_exit=%llu "
+            "archive_bytes_through_before_exit=%llu archive_deferrals=%llu archive_failures=%llu\n",
+            int(!ArchiveDirectory.empty()), ArchiveSequence, ArchiveThrough, ArchiveDeferrals, ArchiveFailures) > 0;
         if (ok) ok = WriteEvents(file, Events) && std::fputs("[session-log] text begin\n", file) >= 0;
         if (ok && heading) ok = std::fwrite(Beginning.data(), 1, heading, file) == heading;
         if (ok && Overwritten > heading) ok = std::fputs("\n[session-log] gap before recent text\n", file) >= 0;
         if (ok) ok = std::fwrite(Tail.data() + begin, 1, first, file) == first &&
             std::fwrite(Tail.data(), 1, Used - first, file) == Used - first;
         if (ok && extra) ok = std::fputc('\n', file) != EOF && extra(file);
-        if (!FSO::Files::SafeFile::EndWrite(path, file, error, ok)) return false;
+        if (!FSO::Files::SafeFile::EndWrite(path, file, error, ok,
+                FSO::Files::SafeFile::BackupPolicy::KeepAfterPublish)) return false;
         if (!RecoveryPath.empty()) std::remove(RecoveryPath.c_str());
-        return true;
+        const bool archived = ArchiveDirectory.empty() || WriteArchiveSegment(true);
+        const bool rotated = FinishCompletedRotation(path, error);
+        if (!archived && rotated && error) *error = "Session report exported, but the final log archive segment could not be published";
+        return archived && rotated;
     } catch (...) {
         return false;
     }
@@ -172,6 +194,170 @@ public:
 private:
     static constexpr std::string_view CheckpointEnd = "[session-log] checkpoint end\n";
     static constexpr std::string_view CheckpointText = "[session-log] checkpoint tail begin\n";
+
+    static std::string PreviousCompleted(const std::string& path) {
+        const auto slash = path.find_last_of("/\\");
+        return (slash == std::string::npos ? std::string{} : path.substr(0, slash + 1)) +
+            "opendollhouse-previous-session.log";
+    }
+
+    static bool CopyReport(const std::string& sourcePath, const std::string& target, std::string* error) {
+        using FSO::Files::SafeFile;
+        const auto close = [](FILE* file) { std::fclose(file); };
+        std::unique_ptr<FILE, decltype(close)> source(std::fopen(sourcePath.c_str(), "rb"), close);
+        if (!source) {
+            if (error) *error = "Read completed session log: " + std::string(std::strerror(errno));
+            return false;
+        }
+        FILE* destination = SafeFile::BeginWrite(target, error);
+        if (!destination) return false;
+        std::array<char, 2048> chunk;
+        bool ok = true;
+        while (const size_t size = std::fread(chunk.data(), 1, chunk.size(), source.get())) {
+            if (std::fwrite(chunk.data(), 1, size, destination) != size) {
+                ok = false;
+                break;
+            }
+        }
+        const bool read = !std::ferror(source.get());
+        const bool closed = std::fclose(source.release()) == 0;
+        return SafeFile::EndWrite(target, destination, error, ok && read && closed);
+    }
+
+    void StartArchive(const std::string& directory, const std::string& completed) noexcept try {
+        namespace fs = std::filesystem;
+        using FSO::Files::SafeFile;
+        const std::string history = directory + "/opendollhouse-log-history";
+        std::error_code error;
+        fs::create_directory(history, error);
+        if (error) return;
+        const auto marker = history + "/.legacy-imported";
+        if (!SafeFile::Exists(marker)) {
+            const auto retain = [&](const std::string& source, const char* name) {
+                const auto target = history + '/' + name;
+                return SafeFile::Exists(target) || !SafeFile::Exists(source) || CopyReport(source, target, nullptr);
+            };
+            if (retain(completed, "legacy-latest.txt") &&
+                retain(PreviousCompleted(completed), "legacy-previous.txt"))
+                SafeFile::WriteText(marker, "legacy session reports checked\n");
+        }
+        char session[80];
+        std::snprintf(session, sizeof session, "/session-%020lld-%020llu",
+            static_cast<long long>(Started), StartupTick);
+        ArchiveDirectory = history + session;
+    } catch (...) {
+        // History is optional when the cache cannot be written. Recovery and
+        // the final TXT keep their original output paths.
+    }
+
+    bool ArchiveDue() noexcept {
+        if (ArchiveDirectory.empty() || Locked.test_and_set(std::memory_order_acquire)) return false;
+        const bool due = Overwritten + Used - ArchiveThrough >= Tail.size() / 2;
+        Locked.clear(std::memory_order_release);
+        return due;
+    }
+
+    bool WriteArchiveSegment(bool final) noexcept try {
+        using FSO::Files::SafeFile;
+        if (Locked.test_and_set(std::memory_order_acquire)) return false;
+        const auto through = Overwritten + Used;
+        Locked.clear(std::memory_order_release);
+        if (!final && through == ArchiveThrough) return true;
+        if (!ArchiveSequence) {
+            std::error_code error;
+            std::filesystem::create_directory(ArchiveDirectory, error);
+            if (error) return false;
+        }
+        auto cursor = ArchiveThrough;
+        char index[32];
+        std::snprintf(index, sizeof index, "/%020llu.txt", ArchiveSequence + 1);
+        const auto path = ArchiveDirectory + index;
+        FILE* file = SafeFile::BeginWrite(path);
+        if (!file) return false;
+        bool ok = std::fprintf(file, "[session-history] schema=1 from=%llu through=%llu final=%d\n",
+            ArchiveThrough, through, int(final)) > 0;
+        uint32_t hash = 2166136261u;
+        unsigned long long gaps = 0;
+        while (ok && cursor < through) {
+            if (Locked.test_and_set(std::memory_order_acquire)) { ok = false; break; }
+            const auto earliest = Overwritten;
+            if (cursor < earliest && cursor >= BeginningUsed) {
+                Locked.clear(std::memory_order_release);
+                const auto end = std::min(earliest, through);
+                ok = std::fprintf(file, "gap %llu %llu\n", cursor, end) > 0;
+                gaps += end - cursor;
+                cursor = end;
+                continue;
+            }
+            size_t count = static_cast<size_t>(std::min<unsigned long long>(through - cursor, CheckpointTail.size()));
+            if (cursor < earliest) {
+                // The fixed beginning can still supply the oldest bytes after
+                // the rolling ring wraps before its first write window.
+                const auto headEnd = std::min<unsigned long long>(earliest, BeginningUsed);
+                count = static_cast<size_t>(std::min<unsigned long long>(count, headEnd - cursor));
+                std::memcpy(CheckpointTail.data(), Beginning.data() + static_cast<size_t>(cursor), count);
+            } else {
+                const auto begin = (Next + Tail.size() - Used + static_cast<size_t>(cursor - earliest)) % Tail.size();
+                const auto first = std::min(count, Tail.size() - begin);
+                std::memcpy(CheckpointTail.data(), Tail.data() + begin, first);
+                std::memcpy(CheckpointTail.data() + first, Tail.data(), count - first);
+            }
+            Locked.clear(std::memory_order_release);
+            for (size_t i = 0; i < count; ++i) hash = (hash ^ static_cast<unsigned char>(CheckpointTail[i])) * 16777619u;
+            ok = std::fprintf(file, "data %lu\n", static_cast<unsigned long>(count)) > 0 &&
+                std::fwrite(CheckpointTail.data(), 1, count, file) == count && std::fputc('\n', file) != EOF;
+            cursor += count;
+        }
+        if (ok) ok = std::fprintf(file, "[session-history] end gap_bytes=%llu contended_bytes=%lu hash=%08x\n",
+            gaps, static_cast<unsigned long>(Skipped.load(std::memory_order_relaxed)), unsigned(hash)) > 0;
+        if (!SafeFile::EndWrite(path, file, nullptr, ok)) return false;
+        ++ArchiveSequence;
+        ArchiveThrough = through;
+        return true;
+    } catch (...) {
+        return false;
+    }
+
+    // A backup with no current report means the old report was moved out of
+    // the way but the new session did not commit. With a current report, the
+    // backup is the previous completed session. Keep it until the separate
+    // history rename has committed, so a failed export cannot erase either TXT.
+    static bool FinishCompletedRotation(const std::string& path, std::string* error) {
+        using FSO::Files::SafeFile;
+        const auto fail = [&](const std::string& operation) {
+            if (error) *error = operation + ": " + std::strerror(errno);
+            return false;
+        };
+        const std::string backup = path + ".bak";
+        const std::string previous = PreviousCompleted(path);
+        const std::string priorBackup = previous + ".bak";
+        if (!SafeFile::Exists(backup)) {
+            if (!SafeFile::Exists(priorBackup)) return true;
+            if (!SafeFile::Exists(previous)) {
+                if (std::rename(priorBackup.c_str(), previous.c_str()) != 0) return fail("Restore previous session log");
+            } else if (std::remove(priorBackup.c_str()) != 0) return fail("Remove old previous session log backup");
+            return true;
+        }
+        if (!SafeFile::Exists(path)) {
+            if (std::rename(backup.c_str(), path.c_str()) != 0) return fail("Restore completed session log");
+            return true;
+        }
+
+        if (SafeFile::Exists(previous)) {
+            if (SafeFile::Exists(priorBackup) && std::remove(priorBackup.c_str()) != 0)
+                return fail("Remove old previous session log backup");
+            if (std::rename(previous.c_str(), priorBackup.c_str()) != 0) return fail("Back up previous session log");
+        }
+        if (std::rename(backup.c_str(), previous.c_str()) != 0) {
+            const int saved = errno;
+            if (SafeFile::Exists(priorBackup)) std::rename(priorBackup.c_str(), previous.c_str());
+            errno = saved;
+            return fail("Publish previous session log");
+        }
+        if (SafeFile::Exists(priorBackup) && std::remove(priorBackup.c_str()) != 0)
+            return fail("Remove old previous session log backup");
+        return true;
+    }
 
     static unsigned TailHash(std::string_view text) noexcept {
         // Detect incomplete or damaged tails at recovery. This is not an
@@ -341,6 +527,8 @@ private:
     std::time_t Started = 0;
     unsigned long long StartupTick = 0;
     std::string RecoveryPath;
+    std::string ArchiveDirectory;
+    unsigned long long ArchiveSequence = 0, ArchiveThrough = 0, ArchiveDeferrals = 0, ArchiveFailures = 0;
 };
 
 }

@@ -43,8 +43,11 @@ public:
     }
     /// Streaming form (fprintf writers): BeginWrite opens <path>.new; EndWrite flushes, closes and puts it in place
     /// (steps 1-5). writeOk = false (a failed fwrite) drops the new file and keeps the old one.
+    /// KeepAfterPublish leaves the previous file in .bak for the caller to consume.
+    enum class BackupPolicy { RemoveAfterPublish, KeepAfterPublish };
     static FILE* BeginWrite(const std::string& path, std::string* error = nullptr);
-    static bool EndWrite(const std::string& path, FILE* f, std::string* error = nullptr, bool writeOk = true);
+    static bool EndWrite(const std::string& path, FILE* f, std::string* error = nullptr, bool writeOk = true,
+                         BackupPolicy backupPolicy = BackupPolicy::RemoveAfterPublish);
     static bool WriteText(const std::string& path, const std::string& text, std::string* error = nullptr) {
         return Write(path, text.data(), text.size(), error);
     }

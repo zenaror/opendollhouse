@@ -101,7 +101,8 @@ FILE* SafeFile::BeginWrite(const std::string& path, std::string* error) {
     return f;
 }
 
-bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bool writeOk) {
+bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bool writeOk,
+                        BackupPolicy backupPolicy) {
     if (f == nullptr) return false;
     const auto close = [](FILE* file) { std::fclose(file); };
     std::unique_ptr<FILE, decltype(close)> stream(f, close);
@@ -140,7 +141,8 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
         return Fail(path, why, false, error);
     }
     // 5. done: the backup goes (a leftover is harmless: Recover() removes it once <path> validates)
-    if (hadOld && std::remove(bak.c_str()) != 0) Say("note: could not remove " + bak + ": " + Errno(errno));
+    if (hadOld && backupPolicy == BackupPolicy::RemoveAfterPublish && std::remove(bak.c_str()) != 0)
+        Say("note: could not remove " + bak + ": " + Errno(errno));
     return true;
 }
 
