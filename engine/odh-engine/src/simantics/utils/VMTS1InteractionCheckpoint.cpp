@@ -47,6 +47,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -876,7 +877,16 @@ public:
         }
         auto entity = [&](int16_t id) {
             auto e = id > 0 ? vm.GetObjectById(id) : nullptr;
-            Require(e && !e->Dead && !e->GhostImage, "unresolved classic instance " + std::to_string(id));
+            if (!e || e->Dead || e->GhostImage) {
+                std::string identity = "unresolved classic instance " + std::to_string(id);
+                const auto saved=objm.ObjectData.find(id);
+                if (saved!=objm.ObjectData.end() && saved->second.Instance && saved->second.Instance->OBJT) {
+                    char guid[16];
+                    std::snprintf(guid,sizeof(guid),"%08X",unsigned(saved->second.Instance->OBJT->GUID));
+                    identity += " (saved GUID " + std::string(guid) + ")";
+                }
+                Require(false,identity);
+            }
             return e;
         };
         auto routine = [&](Content::GameObject* owner, uint16_t id) {
@@ -3058,8 +3068,12 @@ void ClockState(Archive& io, VMClock& c, uint64_t& seed) {
     io.value(c.Ticks); io.value(c.MinuteFractions); io.value(c.TicksPerMinute);
     io.value(c.Hours); io.value(c.Minutes); io.value(c.DayOfMonth); io.value(c.Month); io.value(c.Year);
     io.value(c.FirePercent); io.value(seed);
-    Require(c.Ticks >= 0 && c.TicksPerMinute > 0 && c.MinuteFractions >= 0 && c.MinuteFractions < c.TicksPerMinute &&
-            c.Minutes >= 0 && c.Minutes < 60 && c.Hours >= 0 && c.Hours < 24, "invalid clock");
+    if (c.Ticks < 0 || c.TicksPerMinute <= 0 || c.MinuteFractions < 0 || c.MinuteFractions >= c.TicksPerMinute ||
+        c.Minutes < 0 || c.Minutes >= 60 || c.Hours < 0 || c.Hours >= 24) {
+        Require(false,"invalid clock (hours=" + std::to_string(c.Hours) + ", minutes=" + std::to_string(c.Minutes) +
+            ", fraction=" + std::to_string(c.MinuteFractions) + ", ticks_per_minute=" + std::to_string(c.TicksPerMinute) +
+            ", ticks=" + std::to_string(c.Ticks) + ")");
+    }
 }
 void DepartureState(Archive& io, TS1Departure& departure) {
     io.value(departure.source); io.value(departure.destination); io.value(departure.family);

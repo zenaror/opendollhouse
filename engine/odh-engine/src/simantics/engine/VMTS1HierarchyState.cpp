@@ -3,7 +3,7 @@
 #include "simantics/VM.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/entities/VMEntity.h"
-#include <array>
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -46,7 +46,7 @@ void VMContext::TS1ValidateHierarchy(const VMTS1HierarchyState& state) const {
  StateNeed(state.Records.size()<=32767,"source hierarchy object domain exceeded");
  const auto cells=StateCells(context);
  for(const auto& heads:state.TileHeads){StateNeed(heads.size()==cells,"source hierarchy tile grid extent changed");for(auto id:heads)StateNeed(id==0||(id>0&&state.Records.count(id)),"source hierarchy tile head has no saved identity");}
- size_t live=0,totalSlots=0;
+ size_t live=0,totalSlots=0,highestObjectID=0;
  for(auto* entity:VM->Entities)if(StateLive(entity)){
   ++live;const auto found=state.Records.find(entity->ObjectID);
   StateNeed(found!=state.Records.end(),"source hierarchy omits a live identity");
@@ -56,6 +56,7 @@ void VMContext::TS1ValidateHierarchy(const VMTS1HierarchyState& state) const {
  for(const auto& entry:state.Records){
   const auto& record=entry.second;auto* entity=VM->GetObjectById(entry.first);
   StateNeed(entry.first>0&&record.ObjectID==entry.first&&StateLive(entity)&&entity->Object->OBJ->GUID==record.GUID,"source hierarchy object/GUID binding changed");
+  highestObjectID=std::max(highestObjectID,size_t(entry.first));
   StateNeed(!record.Node.Slots.empty()&&record.Node.Slots.size()<=32767,"source hierarchy vector extent exceeds its classic domain");
   totalSlots+=record.Node.Slots.size();
   // A bounded snapshot cannot expand into a quadratic object-by-slot matrix.
@@ -66,7 +67,9 @@ void VMContext::TS1ValidateHierarchy(const VMTS1HierarchyState& state) const {
  }
  // Generic authored writes to14/26/67 do not modify the child vector. Validate
  // that actual vector, never invent parent reciprocity from the scalar bank.
- std::array<uint8_t,32768> color{};
+ // New 3DS has a 32 KiB main stack. Size this scratch bank from the
+ // validated positive IDs so ordinary lots also avoid clearing 32 KiB.
+ std::vector<uint8_t> color(highestObjectID+1,0);
  std::vector<std::pair<int16_t,size_t>> pending;pending.reserve(state.Records.size());
  for(const auto& entry:state.Records){
   if(color[uint16_t(entry.first)]==2)continue;
