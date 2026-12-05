@@ -625,8 +625,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             if (!openedPurchase) s = std::make_unique<LotSession>();
             s->SetOpenProbe(_Cfg.LotOpenProbe);
             if (openedPurchase) MarkLotOpen(LotOpenPhase::ReuseHouse);
-            s->ApplyFreeWillPreference(_Front->Settings().FreeWill &&
-                (_Front->IsDesktop() || _Front->Settings().AutonomyLevel > 0));
+            s->ApplyFreeWillPreference(_Front->Settings().FreeWill);
             s->SetHalfResolutionLot(_Cfg.HalfResolutionLot);
             std::string err;
             double tl = Now();

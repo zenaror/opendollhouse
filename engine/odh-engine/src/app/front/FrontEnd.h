@@ -55,7 +55,7 @@ struct FrontSettings {
     bool AutoCentering = true, FreeWill = true, EdgeScrolling = true, QuickTips = true, AutoSnapshot = true, LivePIP = true;
     bool BackgroundSimulation = false;
     bool ExportHTML = true;
-    int AutonomyLevel = 3;                       // TS1(sims): 0 (none) .. 3 (full) for the family Sims
+    int AutonomyLevel = 3; // Legacy profile field. FreeWill controls the simulation.
     // TS1(sims): 3DS
     bool PlayIntro = true;
     bool HandheldGraphics = false;

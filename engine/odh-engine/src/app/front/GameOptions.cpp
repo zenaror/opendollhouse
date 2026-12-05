@@ -209,7 +209,6 @@ bool GameOptions::Tap(const std::string& id, int) {
     else if (id == "gopt_autocenter") { st.AutoCentering = !st.AutoCentering; help(56); Changed(); }
     else if (id == "gopt_freewill") {
         st.FreeWill = !st.FreeWill;
-        if (st.FreeWill && st.AutonomyLevel == 0) st.AutonomyLevel = 3;
         help(59);
         Changed();
     }

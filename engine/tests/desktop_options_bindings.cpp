@@ -119,8 +119,8 @@ int main(){try{
     legacyCompact.Settings().QuickTips=false;
     portable.FE=&legacyCompact;
     need(portable.Tap("gopt_freewill")&&legacyCompact.Settings().FreeWill&&
-        legacyCompact.Settings().AutonomyLevel==3&&portable.Help.empty(),
-        "compact Free Will restores real autonomy for old profiles without showing disabled tips");
+        legacyCompact.Settings().AutonomyLevel==0&&portable.Help.empty(),
+        "compact Free Will preserves the legacy numeric setting and respects disabled tips");
     portable.FE=&fe;
     const auto snapshot=CaptureDesktopOptions(st,true,false);
     need(st.AntiAlias&&snapshot.state.values[size_t(Id::anti_alias)]==1&&

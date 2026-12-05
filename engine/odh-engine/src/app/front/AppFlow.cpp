@@ -168,7 +168,6 @@ void App::UnloadLot() {
 }
 
 /// The DVD applies the Free Will preference separately from unrelated settings.
-/// Portable hosts retain their existing numeric autonomy setting.
 void App::ApplyPlaySettings() {
     if (!_Session || !_Front) return;
     auto& st = _Front->Settings();
@@ -219,17 +218,15 @@ void App::ApplyPlaySettings() {
                 roof.SetCharacterDetail(st.CharacterDetail, materialCommand);
             state.CharacterDetail = st.CharacterDetail;
             state.CharacterDetailRevision = st.CharacterDetailRevision;
-            if (desktop) {
-                // Ordinary DVD world roof draws retain zero D3D ambient at day,
-                // dusk and night. Roof lighting uses its own directional light.
-                roof.SetLightingAmbient({{0,0,0}});
-                if (!state.OriginalAvatarLighting) {
-                    state.OriginalAvatarLighting = true;
-                    blueprint->AvatarLight.Active = true;
-                    if (auto* context = _Session->Context()) context->VisualLightingDirty = true;
-                }
-                state.OriginalRoofLighting = roof.GetLighting().Available();
+            // The world renderer uses the same materials on both layouts.
+            // Roofs have their own directional light and zero D3D ambient.
+            roof.SetLightingAmbient({{0,0,0}});
+            if (!state.OriginalAvatarLighting) {
+                state.OriginalAvatarLighting = true;
+                blueprint->AvatarLight.Active = true;
+                if (auto* context = _Session->Context()) context->VisualLightingDirty = true;
             }
+            state.OriginalRoofLighting = roof.GetLighting().Available();
         }
         if (st.HandheldGraphics)
             std::printf("[portable-graphics] shadows=%d simple_terrain=%d terrain_detail=%d "
@@ -238,7 +235,7 @@ void App::ApplyPlaySettings() {
     }
     if (auto* context = _Session->Context())
         FSO::SimAntics::Primitives::VMSpecialEffect::SetLivePIPPreference(*context, st.LivePIP);
-    const bool freeWill = st.FreeWill && (_Front->IsDesktop() || st.AutonomyLevel > 0);
+    const bool freeWill = st.FreeWill;
     if (auto vm = _Session->VM()) {
         if (vm->FreeWillEnabled != freeWill) {
             _Session->ApplyFreeWillPreference(freeWill);
@@ -390,7 +387,12 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
             const int titleTable = map == 3 ? 213 : 212;
             std::string title = FS.Get(titleTable, 0,
                 map == 3 ? "Where would you like to stay?" : "Where would you like to go?");
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+            // Keep this UI-only choice independent of the simulation RNG.
+            static std::mt19937 pickerTitleRandom(static_cast<uint64_t>(Now() * 1000.0));
+            const auto index = std::uniform_int_distribution<int>(0, 2)(pickerTitleRandom);
+            title = FS.Get(titleTable, index, "Choose Destination...");
+#else
             if (_Cfg.Desktop) {
                 // The PC picker draws one of three prompts per opening using a UI RNG.
                 static std::mt19937 pickerTitleRandom(std::random_device{}());
@@ -446,7 +448,6 @@ bool App::FrontBoot() {
     _Front->IntroSound = front::FrontIntroSound; // ADDED(sims)
     _Front->BootContent = [this](std::string& error) -> bool {
         try {
-            FSO::Content::TS1::TS1AvatarContent::Get()->AvatarMeshes.KeepBlendNormals = _Cfg.Desktop;
             FSO::Content::Content::Init(_Cfg.DataRoot, _Cfg.CacheDir, _Cfg.ResourcePatchRoot);
         } catch (std::bad_alloc&) {
             error = "Out of memory while loading the game data (step: " + _LoadStep + "). Start sims as the CIA "
@@ -1042,7 +1043,7 @@ bool App::LotFlow(const AppInput& in) {
                 ConfirmLotQuit();
                 return true;
             }
-            if (_Cfg.Desktop && _Session && _Session->CanEnterLive() &&
+            if (_Session && _Session->CanEnterLive() &&
                 !_Session->HasUnsavedHomeChanges() && vm &&
                 !vm->Departure.caller &&
                 !_Front->Model().HasPendingHomePurchase(_Session->HouseNumber)) {

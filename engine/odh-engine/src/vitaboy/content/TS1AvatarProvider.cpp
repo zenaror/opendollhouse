@@ -611,14 +611,16 @@ Mesh* TS1BMFProvider::Get(const std::string& name) {
     if (it != Cache.end()) return it->second.get();
     std::unique_ptr<Mesh> mesh;
     std::vector<uint8_t> data;
+    // World avatar lighting poses both the base and authored blend normals.
+    constexpr bool keepBlendNormals = true;
     try {
         if (BaseProvider->GetBytes(key + ".bmf", data)) {
             mesh.reset(new Mesh());
-            mesh->Read(data, true, KeepBlendNormals);
+            mesh->Read(data, true, keepBlendNormals);
         } else if (BaseProvider->GetBytes(key + ".skn", data)) {
             CMXReadProxy io(data, false);
             mesh.reset(new Mesh());
-            mesh->Read(io, true, KeepBlendNormals);
+            mesh->Read(io, true, keepBlendNormals);
         }
     } catch (...) {
         fprintf(stderr, "[vitaboy] failed to read mesh %s\n", key.c_str());
