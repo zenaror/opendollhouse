@@ -138,7 +138,10 @@ Pango/Cairo. See dependencies and language selection in the
 
 ## Windows
 
-Use the **Windows x86_64** package.
+Use the **Windows x86_64** package. On Windows 10 version 1903 and later, the
+launcher executable requests UTF-8 for game, save and cache paths, including
+names outside the system language’s code page. Earlier Windows versions ignore
+this manifest setting. [Microsoft’s UTF-8 code page documentation](https://learn.microsoft.com/en-us/windows/apps/design/globalizing/use-utf8-code-page)
 
 1. Extract the package until you have the `odl-launcher` folder.
 2. Place that entire folder inside the game installation, beside `GameData`.

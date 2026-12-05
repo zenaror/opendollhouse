@@ -45,6 +45,7 @@ FAR1Archive::FAR1Archive(const std::string& Path, bool v1b)
     // the manifest runs to the end of the file: one read instead of 4-5 small reads per entry
     int64_t size = FSO::Files::FilePool::Size(Path, &err);
     if (size < (int64_t)m_ManifestOffset + 4) throw std::runtime_error("FAR1: truncated archive " + Path);
+    if (size - m_ManifestOffset > INT32_MAX) throw std::runtime_error("FAR1: manifest too large " + Path);
     std::vector<uint8_t> man = ReadBytesAt(m_ManifestOffset, (int32_t)(size - m_ManifestOffset));
     size_t p = 0;
     auto need = [&](size_t n) { if (p + n > man.size()) throw std::runtime_error("FAR1: read past end (" + Path + ")"); };
@@ -58,7 +59,7 @@ FAR1Archive::FAR1Archive(const std::string& Path, bool v1b)
         need(v1b ? 14 : 16);
         Entry.DataLength = (int32_t)RdU32(&man[p]);
         Entry.DataLength2 = (int32_t)RdU32(&man[p + 4]);
-        Entry.DataOffset = (int32_t)RdU32(&man[p + 8]);
+        Entry.DataOffset = RdU32(&man[p + 8]);
         if (v1b) { Entry.FilenameLength = (int16_t)(man[p + 12] | (man[p + 13] << 8)); p += 14; }
         else { Entry.FilenameLength = (int16_t)RdU32(&man[p + 12]); p += 16; }
         size_t n = Entry.FilenameLength < 0 ? 0 : (size_t)Entry.FilenameLength;
@@ -99,7 +100,7 @@ std::vector<uint8_t> FAR1Archive::GetEntry(const FarEntry& Entry, bool* found)
     // TS1(sims): callers pass entries of this archive's manifest (or copies of them in their own index): read
     // them directly instead of searching the manifest by name (O(n) string compares per read; the manifest may have
     // been dropped, see DropManifest).
-    if (Entry.DataLength >= 0 && Entry.DataOffset >= 0)
+    if (Entry.DataLength >= 0 && Entry.DataOffset != UINT32_MAX)
     {
         if (found) *found = true;
         return ReadBytesAt(Entry.DataOffset, Entry.DataLength);

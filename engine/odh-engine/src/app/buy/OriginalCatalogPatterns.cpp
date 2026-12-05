@@ -137,7 +137,7 @@ bool ReadPatternArchive(const WorldObjectProvider::Archive& source, DynamicPatte
         if (found == files.end()) continue;
         auto& patterns = HasExtension(name, floors.Extension) ? floors : wallpapers;
         const auto& entry = *found->second;
-        if (entry.DataOffset < 0 || entry.DataLength <= 0 ||
+        if (entry.DataLength <= 0 ||
             uint64_t(entry.DataOffset) + uint64_t(entry.DataLength) > archive.ManifestOffset())
             return false;
         IffFile iff;

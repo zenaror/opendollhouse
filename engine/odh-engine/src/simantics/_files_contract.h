@@ -74,7 +74,7 @@ namespace FAR1 {
     public:
         int32_t DataLength = 0;
         int32_t DataLength2 = 0;
-        int32_t DataOffset = 0;
+        uint32_t DataOffset = 0;
         int16_t FilenameLength = 0;
         std::string Filename;
     };

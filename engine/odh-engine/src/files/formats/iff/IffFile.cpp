@@ -305,7 +305,40 @@ void IffFile::ReadMappedFile(const std::string& path, int64_t base, uint32_t len
     const uint32_t prefix = std::min(length, prefixSize);
     std::vector<uint8_t> head(prefix);
     readAt(0, prefix, head.data());
+    const bool definitionsOnly = onlyType && std::strcmp(onlyType, "OBJD") == 0;
     auto fullRead = [&]() {
+        if (definitionsOnly && length > prefix) {
+            // Older IFFs can lack a usable resource map. For object indexing
+            // and cache verification, walk their chunk headers and retain only
+            // the definition records. Skip sprite and sound payloads on SD.
+            std::vector<uint8_t> definitions(head.begin(), head.begin() + 64);
+            uint32_t off = 64;
+            while (length - off >= 76) {
+                uint8_t header[76];
+                if (off <= prefix - sizeof header) std::memcpy(header, head.data() + off, sizeof header);
+                else readAt(off, sizeof header, header);
+                const uint32_t size = BE32(header + 4);
+                if (size < sizeof header || size > length - off) break;
+                if (std::memcmp(header, "OBJD", 4) == 0) {
+                    definitions.insert(definitions.end(), header, header + sizeof header);
+                    const size_t start = definitions.size();
+                    const uint32_t bytes = size - sizeof header;
+                    definitions.resize(start + bytes);
+                    const auto cached = off + sizeof header < prefix
+                        ? std::min<size_t>(bytes, prefix - off - sizeof header) : 0;
+                    if (cached) std::memcpy(definitions.data() + start, head.data() + off + sizeof header, cached);
+                    if (cached < bytes) readAt(off + sizeof header + cached, bytes - cached,
+                                              definitions.data() + start + cached);
+                } else if (off + size == length &&
+                           !CHUNK_TYPES().count(std::string(reinterpret_cast<const char*>(header), 4))) {
+                    // Keep Read's handling of an unknown, trailing chunk.
+                    break;
+                }
+                off += size;
+            }
+            if (off == length) { Read(definitions); return; }
+            // Malformed layout: retain the established full reader's outcome.
+        }
         if (length > prefix) {
             head.resize(length);
             readAt(prefix, length - prefix, head.data() + prefix);

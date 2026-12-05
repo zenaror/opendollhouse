@@ -4,12 +4,20 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // sims — see FilePool.h
+#if defined(__3DS__) && !defined(_LARGEFILE_SOURCE)
+#define _LARGEFILE_SOURCE 1 // Expose newlib fseeko/ftello in strict C++17 mode.
+#endif
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "files/FilePool.h"
 #include "odh/installed_directory.hpp"
 #include "core/io.h"
 #include "files/LoadProgress.h"
 #include <cerrno>
+#include <climits>
+#if defined(__vita__)
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 #include <cstring>
 #include <stdexcept>
 #include <unordered_set>
@@ -50,6 +58,9 @@ namespace {
 struct Slot {
     std::string Path;
     FILE* F = nullptr;
+#if defined(__vita__)
+    SceUID LargeReader = -1; // Vita newlib has 32-bit off_t. Open on demand for high offsets.
+#endif
     int64_t Pos = -1;   // stream position as far as we know (-1 = unknown)
     int64_t Size = -1;
     uint64_t LastUse = 0;
@@ -66,6 +77,9 @@ std::string ErrText(const std::string& path, int e) {
 }
 
 void CloseSlot(size_t i) {
+#if defined(__vita__)
+    if (g_Slots[i].LargeReader >= 0) sceIoClose(g_Slots[i].LargeReader);
+#endif
     if (g_Slots[i].F) std::fclose(g_Slots[i].F);
     g_Slots.erase(g_Slots.begin() + (long)i);
 }
@@ -126,8 +140,48 @@ FILE* OpenBuffered(const char* path, const char* mode) {
 int64_t FilePool::ReadAt(const std::string& path, int64_t offset, void* dst, size_t len, std::string* err) {
     Slot* s = Acquire(path, err);
     if (s == nullptr) return -1;
+    if (offset < 0) {
+        if (err) *err = ErrText(path, EINVAL);
+        return -1;
+    }
+#if defined(__vita__)
+    if (s->LargeReader >= 0 || offset > LONG_MAX || uint64_t(len) > uint64_t(LONG_MAX - offset)) {
+        if (s->LargeReader < 0) {
+            s->LargeReader = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
+            Stats.Opens++;
+            if (s->LargeReader < 0) {
+                Stats.OpenFailures++;
+                if (err) *err = path + ": could not open large file for reading";
+                return -1;
+            }
+            std::fclose(s->F);
+            s->F = nullptr;
+        }
+        size_t done = 0;
+        while (done < len) {
+            const auto chunk = static_cast<unsigned>(std::min<size_t>(len - done, INT_MAX));
+            const int got = sceIoPread(s->LargeReader, static_cast<uint8_t*>(dst) + done, chunk, offset + done);
+            Stats.Reads++;
+            if (got < 0) {
+                if (err) *err = path + ": sceIoPread failed (" + std::to_string(got) + ")";
+                return -1;
+            }
+            Stats.BytesRead += got;
+            done += static_cast<size_t>(got);
+            if (static_cast<unsigned>(got) < chunk) break;
+        }
+        return static_cast<int64_t>(done);
+    }
+#endif
     if (s->Pos != offset) {
-        if (std::fseek(s->F, (long)offset, SEEK_SET) != 0) {
+#if defined(_WIN32)
+        const int status = _fseeki64(s->F, offset, SEEK_SET);
+#elif defined(__vita__)
+        const int status = std::fseek(s->F, static_cast<long>(offset), SEEK_SET); // range checked above
+#else
+        const int status = fseeko(s->F, static_cast<off_t>(offset), SEEK_SET);
+#endif
+        if (status != 0) {
             if (err) *err = ErrText(path, errno);
             s->Pos = -1;
             return 0;
@@ -155,8 +209,15 @@ int64_t FilePool::Size(const std::string& path, std::string* err) {
     Slot* s = Acquire(path, err);
     if (s == nullptr) return -1;
     if (s->Size < 0) {
-        std::fseek(s->F, 0, SEEK_END);
-        s->Size = (int64_t)std::ftell(s->F);
+#if defined(__vita__)
+        SceIoStat info {};
+        if (sceIoGetstat(path.c_str(), &info) >= 0) s->Size = info.st_size;
+#elif defined(_WIN32)
+        if (_fseeki64(s->F, 0, SEEK_END) == 0) s->Size = _ftelli64(s->F);
+#else
+        if (fseeko(s->F, 0, SEEK_END) == 0) s->Size = ftello(s->F);
+#endif
+        if (s->Size < 0 && err) *err = path + ": could not determine file size";
         s->Pos = -1;
         Stats.Seeks++;
     }

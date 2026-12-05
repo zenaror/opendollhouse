@@ -118,6 +118,25 @@ int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PR
           "warm cache kept removed loose content or hid the FAR");
   require(cachedBytes==read(saved),"loose definitions polluted the shared archive cache");
  });
+ test("OBJD verification skips unrelated payloads in an unmapped IFF", [&] {
+    using FSO::Files::FilePool;
+    const auto path = root / "verify" / "definitions.iff";
+    auto file = raw();
+    file.HadRsmp = false;
+    file.Set("BMP_", 10, Bytes(256 * 1024, 0x5a));
+    for (const uint32_t guid : {0x1234u, 0x5678u}) {
+        file.Set("OBJD", 1, obj(guid), "definition");
+        const auto image = file.Write();
+        FilePool::CloseAll();
+        bytes(path, image);
+        const auto before = FilePool::Stats.BytesRead;
+        IffFile result;
+        result.ReadFromFile(path.string(), 0, uint32_t(image.size()), true, "OBJD");
+        const auto* entry = result.Get<OBJD>(1);
+        require(entry && entry->GUID == guid, "stale or missing object definition");
+        require(FilePool::Stats.BytesRead - before < 16 * 1024, "verification read the bitmap payload");
+    }
+ });
  test("IFF reuses its read prefix in loose files and FAR slices", [&] {
     using FSO::Files::FilePool;
     constexpr size_t prefix = 8 * 1024;

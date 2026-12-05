@@ -30,6 +30,12 @@
 #include <tuple>
 #include <sys/stat.h>
 #include <filesystem>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 // Directory scanning (Downloads/ folder). Plain arm-none-eabi newlib has no <dirent.h>; devkitARM+libctru does,
 // so 3DS builds enable it with -DST_HAVE_DIRENT.
 #if !defined(__3DS__) || defined(ST_HAVE_DIRENT)
@@ -538,11 +544,43 @@ std::string WorldObjectProvider::RelativeToInstall(const std::string& path) cons
 }
 
 uint64_t WorldObjectProvider::ArchiveStamp() const {
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__)
+    // The SD filesystem has no reliable inode-change time. Verify only the
+    // OBJD ranges before reusing the index, including after an off-device copy
+    // that preserves modification dates. There is no reason to stat each FAR.
+    return 0;
+#else
     // Local filesystem identity is the quick check, not the reusable content
     // key. A copied installation can have different inode and timestamps.
     uint64_t stamp = 14695981039346656037ULL;
     const auto mix = [&stamp](uint64_t value) { stamp = (stamp ^ value) * 1099511628211ULL; };
+    // Do not trust an older build's timestamp-only key on these filesystems.
+#ifdef _WIN32
+    mix(1);
+#endif
     for (const auto& archive : Archives) {
+#ifdef _WIN32
+        const auto path = std::filesystem::u8path(archive.Path);
+        HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return 0;
+        FILE_BASIC_INFO dates {};
+        BY_HANDLE_FILE_INFORMATION info {};
+        const bool valid = GetFileInformationByHandle(file, &info) &&
+            GetFileInformationByHandleEx(file, FileBasicInfo, &dates, sizeof dates);
+        CloseHandle(file);
+        if (!valid) return 0;
+        mix(info.dwVolumeSerialNumber);
+        mix(info.nFileIndexHigh);
+        mix(info.nFileIndexLow);
+        mix(info.nFileSizeHigh);
+        mix(info.nFileSizeLow);
+        mix(dates.LastWriteTime.QuadPart);
+        mix(dates.ChangeTime.QuadPart);
+        // A volume with coarse (or absent) change times cannot prove that
+        // OBJD bytes are unchanged when a copy preserves the modification date.
+        if (dates.ChangeTime.QuadPart % 10000000 == 0) return 0;
+#else
         struct stat info {};
         if (stat(archive.Path.c_str(), &info) != 0) return 0;
         if (info.st_ino == 0 && info.st_mtime == 0 && info.st_ctime == 0) return 0;
@@ -558,8 +596,10 @@ uint64_t WorldObjectProvider::ArchiveStamp() const {
         mix(info.st_mtim.tv_nsec);
         mix(info.st_ctim.tv_nsec);
 #endif
+#endif
     }
     return stamp;
+#endif
 }
 
 bool WorldObjectProvider::LoadCache(const std::string& path, uint64_t stamp) {

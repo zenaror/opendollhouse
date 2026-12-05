@@ -24,7 +24,7 @@ public:
     //of compression.
     int32_t DataLength2 = 0;
     //A 4-byte unsigned integer specifying the offset of the file from the beginning of the archive.
-    int32_t DataOffset = 0;
+    uint32_t DataOffset = 0;
     //A 4-byte unsigned integer specifying the length of the filename field that follows.
     int16_t FilenameLength = 0;
     //Filename - The name of the archived file; size depends on the previous field.
