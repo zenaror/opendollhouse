@@ -13,6 +13,95 @@ static SDL_Event Finger(Uint32 type,SDL_Window* w,SDL_FingerID id,float x,float 
  SDL_Event e{};e.type=type;e.tfinger.windowID=SDL_GetWindowID(w);e.tfinger.touchId=device;e.tfinger.fingerId=id;e.tfinger.x=x;e.tfinger.y=y;return e;
 }
 static SDL_Event Pad(Uint32 type,SDL_JoystickID id,Uint8 button){SDL_Event e{};e.type=type;e.cbutton.which=id;e.cbutton.button=button;e.cbutton.state=type==SDL_CONTROLLERBUTTONDOWN?SDL_PRESSED:SDL_RELEASED;return e;}
+static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile) {
+    const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+        SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);
+    Check(device>=0,SDL_GetError());
+    SdlPortableInput input(window,renderer,800,600,profile);
+    auto* joystick=SDL_JoystickFromInstanceID(input.ControllerId());
+    Check(joystick!=nullptr,"virtual controller opened by the portable backend");
+    SDL_FlushEvents(SDL_CONTROLLERAXISMOTION,SDL_CONTROLLERDEVICEREMAPPED);
+    AppInput state;
+    InputSequence events;
+    input.InitialState(state);
+    input.Frame(0,state,events,true);
+    Drain(events);
+    const auto pump=[&](bool holding=false, const simapp::Rect& reading={}) {
+        SDL_JoystickUpdate();
+        SDL_Event e{};
+        while(SDL_PeepEvents(&e,1,SDL_GETEVENT,SDL_CONTROLLERAXISMOTION,SDL_CONTROLLERDEVICEREMAPPED)>0)
+            input.Handle(e,state,events,true,false,holding,reading);
+    };
+    const auto button=[&](SDL_GameControllerButton key,bool pressed,bool holding=false,const simapp::Rect& reading={}) {
+        Check(SDL_JoystickSetVirtualButton(joystick,key,pressed)==0,SDL_GetError());
+        pump(holding,reading);
+    };
+    const auto axis=[&](SDL_GameControllerAxis key,Sint16 value) {
+        Check(SDL_JoystickSetVirtualAxis(joystick,key,value)==0,SDL_GetError());
+        pump();
+    };
+    button(SDL_CONTROLLER_BUTTON_B,true,true);
+    button(SDL_CONTROLLER_BUTTON_B,false,true);
+    auto commands=Drain(events);
+    Check(commands.size()==1&&commands[0].DesktopEscape&&commands[0].TextCancel&&
+          (commands[0].Down&simapp::BTN_B)&&!commands[0].DesktopDelete,
+          "virtual pad B cancels a held object exactly once");
+    button(SDL_CONTROLLER_BUTTON_BACK,true);
+    input.SetKeyboardShift(state,false);
+    button(SDL_CONTROLLER_BUTTON_B,true,true);
+    button(SDL_CONTROLLER_BUTTON_B,false,true);
+    commands=Drain(events);
+    Check(commands.size()==2&&commands[0].DesktopShift&&commands[1].DesktopDelete&&
+          !commands[1].TextCancel,"virtual pad modifier can deliberately sell");
+    axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,32767);
+    axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,-32768);
+    commands=Drain(events);
+    Check(commands.size()==2&&commands[0].TouchDown&&commands[1].TouchUp&&
+          commands[0].DesktopShift&&commands[1].DesktopShift,
+          "virtual pad delivers the purchase modifier for both placement edges");
+    input.SetKeyboardShift(state,true);
+    button(SDL_CONTROLLER_BUTTON_BACK,false);
+    Check(state.DesktopShift,"releasing the pad modifier retains keyboard Shift");
+    input.SetKeyboardShift(state,false);
+    Drain(events);
+
+    const int x=state.TouchX;
+    axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,32767);
+    axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,22000);
+    commands=Drain(events);
+    Check(commands.size()==1&&commands[0].MouseRightDown&&commands[0].MouseRightHeld&&
+          !commands[0].TouchDown,"virtual pad L2 emits one secondary click");
+    axis(SDL_CONTROLLER_AXIS_RIGHTX,32767);
+    input.Frame(100,state,events,true);
+    commands=Drain(events);
+    Check(commands.size()==1&&commands[0].TouchX>x&&commands[0].MouseRightHeld&&
+          !commands[0].MouseRightDown,"right stick drags the held virtual secondary pointer");
+    axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,-32768);
+    axis(SDL_CONTROLLER_AXIS_RIGHTX,0);
+    commands=Drain(events);
+    Check(commands.size()==1&&commands[0].MouseRightUp&&!commands[0].MouseRightHeld,
+          "virtual pad L2 releases the secondary pointer exactly once");
+
+    const simapp::Rect reading(200,160,400,300);
+    button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,true,false,reading);
+    button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false,false,reading);
+    commands=Drain(events);
+    Check(commands.size()==1&&commands[0].ReadingScroll==-1&&
+          commands[0].DesktopAction==simapp::DesktopCommand::None,
+          "virtual D-pad scrolls a reading area without zooming");
+    button(SDL_CONTROLLER_BUTTON_B,true);
+    button(SDL_CONTROLLER_BUTTON_B,false);
+    commands=Drain(events);
+    Check(commands.size()==1&&commands[0].DesktopEscape&&!commands[0].DesktopDelete,
+          "virtual pad Escape reaches empty-handed consumers");
+    axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,32767);
+    Drain(events);
+    Check(SDL_JoystickDetachVirtual(device)==0,SDL_GetError());
+    input.Frame(0,state,events,true);
+    commands=Drain(events);
+    Check(commands.size()==1&&commands[0].PointerCancelled&&!state.MouseRightHeld,
+          "disconnect cancels a virtual secondary capture without activating it");
+}
 static void CheckCanvasUpload() {
     constexpr int w=800, h=600;
     using Surface=std::unique_ptr<SDL_Surface,decltype(&SDL_FreeSurface)>;
@@ -156,14 +245,23 @@ int main(){SDL_SetMainReady();try{
  packets=button(SDL_CONTROLLER_BUTTON_A);Check(packets.size()==1&&packets[0].DesktopAction==simapp::DesktopCommand::Live,"bottom mode button");
  packets=button(SDL_CONTROLLER_BUTTON_X);Check(packets[0].DesktopAction==simapp::DesktopCommand::Buy,"left mode button");
  packets=button(SDL_CONTROLLER_BUTTON_Y);Check(packets[0].DesktopAction==simapp::DesktopCommand::Build,"top mode button");
- packets=button(SDL_CONTROLLER_BUTTON_B,true);Check(packets[0].DesktopDelete&&!packets[0].Down,"sell grabbed object without Escape cancelling it first");
- packets=button(SDL_CONTROLLER_BUTTON_B);Check((packets[0].Down&simapp::BTN_B)&&!packets[0].DesktopDelete,"otherwise back/cancel");
+ packets=button(SDL_CONTROLLER_BUTTON_B,true);
+ Check(packets.size()==1&&(packets[0].Down&simapp::BTN_B)&&packets[0].DesktopEscape&&
+       packets[0].TextCancel&&!packets[0].DesktopDelete,"cancel returns a grabbed object without selling it");
+ packets=button(SDL_CONTROLLER_BUTTON_B);
+ Check(packets.size()==1&&(packets[0].Down&simapp::BTN_B)&&packets[0].DesktopEscape&&!packets[0].DesktopDelete,
+       "back/cancel is Escape without an object in hand too");
  packets=button(SDL_CONTROLLER_BUTTON_START);Check(packets[0].DesktopAction==simapp::DesktopCommand::Pause&&!packets[0].Down,"pause does not synthesize map-exit Start");
  packets=button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);Check((packets[0].Down&simapp::BTN_L)&&packets[0].DesktopRotateLeft,"camera/object rotation uses existing command path");
  portable.Handle(Pad(SDL_CONTROLLERBUTTONDOWN,portable.ControllerId(),SDL_CONTROLLER_BUTTON_BACK),state,q,true,false);
+ packets=Drain(q);Check(packets.size()==1&&packets[0].DesktopShift,"Select holds the purchase modifier");
+ packets=button(SDL_CONTROLLER_BUTTON_B,true);
+ Check(packets.size()==1&&packets[0].DesktopDelete&&!packets[0].Down&&!packets[0].DesktopEscape,
+       "Select plus back deliberately sells the held object");
  packets=button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);Check(packets[0].DesktopAction==simapp::DesktopCommand::SpeedUltra,"modifier exposes third speed");
  packets=button(SDL_CONTROLLER_BUTTON_DPAD_UP);Check(packets[0].Down&simapp::BTN_ZR,"modifier exposes floor up");
  portable.Handle(Pad(SDL_CONTROLLERBUTTONUP,portable.ControllerId(),SDL_CONTROLLER_BUTTON_BACK),state,q,true,false);
+ packets=Drain(q);Check(packets.size()==1&&!packets[0].DesktopShift,"Select release clears the purchase modifier");
  const simapp::Rect reading(200,160,400,300);
  packets=button(SDL_CONTROLLER_BUTTON_DPAD_UP,false,false,reading);
  Check(packets.size()==1&&packets[0].ReadingScroll==1&&packets[0].DesktopAction==simapp::DesktopCommand::None,
@@ -254,13 +352,25 @@ int main(){SDL_SetMainReady();try{
  rear(SDL_FINGERDOWN,10,.75f);auto packets=Drain(q);Check(packets.size()==1&&packets[0].TouchDown&&state.Touching,"rear right starts held cursor click");
  Check(state.TouchX==origin[0]&&state.TouchY==origin[1],"rear buttons never move cursor");
  SDL_Joystick* vitaPad=SDL_JoystickFromInstanceID(portable.ControllerId());Check(vitaPad,"Vita virtual pad instance");SDL_JoystickSetVirtualAxis(vitaPad,SDL_CONTROLLER_AXIS_RIGHTX,32767);SDL_JoystickUpdate();portable.Frame(100,state,q,true);packets=Drain(q);Check(state.Touching&&state.TouchX>origin[0]&&!packets.empty()&&!packets.back().TouchDown,"right stick drags cursor while rear R2 remains held");SDL_JoystickSetVirtualAxis(vitaPad,SDL_CONTROLLER_AXIS_RIGHTX,0);SDL_JoystickUpdate();
- rear(SDL_FINGERDOWN,11,.25f);packets=Drain(q);Check(packets.size()==2&&packets[0].DesktopAction==simapp::DesktopCommand::NextSim&&packets[1].DesktopAction==simapp::DesktopCommand::CenterSim,"rear left sends Space then Enter semantics");
- Check(state.Touching&&packets[0].Touching&&!packets[0].TouchDown&&!packets[1].TouchUp,"left trigger does not release or reclick held right");
+ rear(SDL_FINGERDOWN,11,.25f);Check(!q.Pending()&&state.Touching,"rear left does not steal rear right's pointer capture");
  rear(SDL_FINGERMOTION,11,.9f);rear(SDL_FINGERMOTION,10,.1f);Check(!q.Pending()&&state.Touching,"crossing halves neither repeats nor reassigns trigger");
  rear(SDL_FINGERDOWN,12,.75f);rear(SDL_FINGERUP,12,.75f);Check(!q.Pending()&&state.Touching,"second rear finger cannot steal or release right trigger");
  rear(SDL_FINGERUP,11,.9f);Check(!q.Pending()&&state.Touching,"left release leaves right held");
  rear(SDL_FINGERUP,10,.1f);packets=Drain(q);Check(packets.size()==1&&packets[0].TouchUp&&!state.Touching,"right finger release ends exactly one click");
- rear(SDL_FINGERDOWN,13,.25f);Drain(q);rear(SDL_FINGERDOWN,14,.75f);Drain(q);rear(SDL_FINGERUP,14,.75f);packets=Drain(q);Check(packets.size()==1&&packets[0].TouchUp&&!state.Touching,"right release is independent while left remains held");rear(SDL_FINGERMOTION,13,.25f);rear(SDL_FINGERUP,13,.25f);Check(!q.Pending(),"held left does not repeat after independent right release");
+ rear(SDL_FINGERDOWN,13,.25f);packets=Drain(q);
+ Check(packets.size()==1&&packets[0].MouseRightDown&&state.MouseRightHeld,"rear left starts secondary pointer capture");
+ rear(SDL_FINGERDOWN,14,.75f);rear(SDL_FINGERUP,14,.75f);
+ Check(!q.Pending()&&state.MouseRightHeld&&!state.Touching,"rear right cannot steal or release rear left's pointer capture");
+ rear(SDL_FINGERMOTION,13,.75f);rear(SDL_FINGERUP,13,.75f);packets=Drain(q);
+ Check(packets.size()==1&&packets[0].MouseRightUp&&!state.MouseRightHeld,"rear release follows the original secondary finger");
+ portable.Handle(Pad(SDL_CONTROLLERBUTTONDOWN,portable.ControllerId(),SDL_CONTROLLER_BUTTON_BACK),state,q,true,false);
+ Drain(q);
+ rear(SDL_FINGERDOWN,15,.25f);packets=Drain(q);
+ Check(packets.size()==2&&packets[0].DesktopAction==simapp::DesktopCommand::NextSim&&
+       packets[1].DesktopAction==simapp::DesktopCommand::CenterSim,"Select plus rear left preserves next Sim and center");
+ rear(SDL_FINGERUP,15,.25f);
+ portable.Handle(Pad(SDL_CONTROLLERBUTTONUP,portable.ControllerId(),SDL_CONTROLLER_BUTTON_BACK),state,q,true,false);
+ Drain(q);
  rear(SDL_FINGERDOWN,20,.25f);Drain(q);rear(SDL_FINGERDOWN,21,.75f);Drain(q);
  q.SetFocused(false);portable.Reset(state);state=AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;packets=Drain(q);Check(packets.size()==1&&packets[0].PointerCancelled&&!packets[0].Touching,"focus cancels both rear roles without selecting anything");
  q.SetFocused(true);q.BeginPoll();rear(SDL_FINGERDOWN,22,.75f);Check(!q.Pending(),"held cancelled rear half requires its old release");
@@ -284,8 +394,12 @@ int main(){SDL_SetMainReady();try{
  const int v=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);Check(v>=0,SDL_GetError());SDL_Event added{};added.type=SDL_CONTROLLERDEVICEADDED;added.cdevice.which=v;portable.Handle(added,state,q,true,false);Check(portable.HasController(),"Android opens newly connected mapped controller");portable.Frame(0,state,q,true);Drain(q);
  const auto id=portable.ControllerId();portable.Handle(Pad(SDL_CONTROLLERBUTTONDOWN,id,SDL_CONTROLLER_BUTTON_X),state,q,true,false);portable.Handle(Pad(SDL_CONTROLLERBUTTONUP,id,SDL_CONTROLLER_BUTTON_X),state,q,true,false);packets=Drain(q);Check(packets.size()==1&&packets[0].DesktopAction==simapp::DesktopCommand::Buy,"Android external pad uses physical left-face buy mapping");
  auto axis=[&](Uint8 control,Sint16 value,bool text=false){SDL_Event e{};e.type=SDL_CONTROLLERAXISMOTION;e.caxis.which=id;e.caxis.axis=control;e.caxis.value=value;portable.Handle(e,state,q,true,text);};
- axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,20000);axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,21000);axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,20000);axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,25000);packets=Drain(q);Check(packets.size()==3&&packets[0].TouchDown&&packets[1].DesktopAction==simapp::DesktopCommand::NextSim&&packets[2].DesktopAction==simapp::DesktopCommand::CenterSim,"Android R2 held plus one L2 pair; trigger noise never repeats");
- axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,0);Check(!q.Pending()&&state.Touching,"L2 release does not release R2");axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,0);packets=Drain(q);Check(packets.size()==1&&packets[0].TouchUp&&!state.Touching,"Android R2 release matches its press");
+ axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,20000);axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,21000);
+ axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,20000);axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,25000);packets=Drain(q);
+ Check(packets.size()==1&&packets[0].TouchDown&&!state.MouseRightHeld,"Android R2 keeps ownership during an L2 press");
+ axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,0);Check(!q.Pending()&&state.Touching,"L2 release does not release R2");
+ axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,0);packets=Drain(q);
+ Check(packets.size()==1&&packets[0].TouchUp&&!state.Touching,"Android R2 release matches its press");
  portable.Handle(Finger(SDL_FINGERDOWN,window.get(),3,.5f,.5f,9),state,q,true,false);Drain(q);axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,20000);Check(!q.Pending(),"front touch wins ownership over R2");portable.Handle(Finger(SDL_FINGERUP,window.get(),3,.5f,.5f,9),state,q,true,false);Drain(q);axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,22000);Check(!q.Pending()&&!state.Touching,"held trigger cannot adopt released front capture on analog noise");axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,0);
  axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,20000,true);axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,25000);Check(!q.Pending(),"text-owned L2 stays suppressed until release");axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT,0);
  axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,20000);Drain(q);SDL_JoystickDetachVirtual(v);SDL_Event removed{};removed.type=SDL_CONTROLLERDEVICEREMOVED;removed.cdevice.which=id;portable.Handle(removed,state,q,true,false);packets=Drain(q);Check(!portable.HasController()&&packets.size()==1&&packets[0].PointerCancelled,"Android observed disconnect cancels held controller click");q.BeginPoll();portable.Frame(0,state,q,true);Drain(q);portable.Handle(Finger(SDL_FINGERDOWN,window.get(),4,.6f,.5f,9),state,q,true,false);portable.Handle(Finger(SDL_FINGERUP,window.get(),4,.6f,.5f,9),state,q,true,false);packets=Drain(q);Check(packets.size()==2&&packets[0].TouchDown&&packets[1].TouchUp,"Android touch continues after controller disconnect");
@@ -309,6 +423,7 @@ int main(){SDL_SetMainReady();try{
  }
  {SdlPortableInput disabled(window.get(),renderer.get(),800,600,PortableInputProfile::Disabled);InputSequence q;AppInput state;Check(!disabled.Handle(Finger(SDL_FINGERDOWN,window.get(),1,.5f,.5f),state,q,true,false),"PC keeps existing event path");}
  for (const auto profile : {PortableInputProfile::Switch, PortableInputProfile::Vita, PortableInputProfile::Android}) {
+    CheckVirtualControllerActions(window.get(),renderer.get(),profile);
     SdlPortableInput native(window.get(), renderer.get(), 800, 600, profile, false);
     InputSequence events;
     AppInput input;

@@ -85,6 +85,10 @@ public:
         std::fflush(stdout);
     }
     void InitialState(simapp::AppInput& state)const{if(Enabled())SetPoint(state);}
+    void SetKeyboardShift(simapp::AppInput& state,bool held) {
+        keyboardShift_=held;
+        UpdateShift(state);
+    }
     // Caller cancellation (focus, leave, overflow) also clears portable capture.
     void Reset(const simapp::AppInput& state){
         if(owner_==Owner::Touch)blockedFinger_=finger_;
@@ -94,6 +98,7 @@ public:
             rear_[side].reset();
         }
         owner_=Owner::None;finger_.reset();reading_.reset();ResetControllerState();pointerInside_=false;
+        keyboardShift_=false;
     }
     bool HasController()const{return pad_!=nullptr;}
     PortableInputProfile Profile()const{return profile_;}
@@ -112,7 +117,7 @@ public:
         switchControllerNeutral_=connected&&neutral;
         if((!connected||sourceChanged)&&switchControllerAvailable_){
             if(owner_==Owner::Controller)Cancel(state,inputs);
-            else ResetControllerState();
+            else {ResetControllerState();UpdateShift(state);}
             state.CircleX=state.CircleY=0;
             if(pad_)SDL_GameControllerClose(pad_);
             pad_=nullptr;
@@ -220,15 +225,25 @@ public:
                     if(event.caxis.value>16000&&!padTriggerHeld_){padTriggerHeld_=true;ControllerPrimary(true,state,inputs);}
                     else if(event.caxis.value<8000&&padTriggerHeld_){padTriggerHeld_=false;ControllerPrimary(false,state,inputs);}
                 }else if(event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT){
-                    if(event.caxis.value>16000&&!padSecondary_){
-                        padSecondary_=true;SelectAndCenter(state,inputs,textOwner);
-                    }else if(event.caxis.value<8000)padSecondary_=false;
+                    if(event.caxis.value>16000&&!padLeftTriggerHeld_){
+                        padLeftTriggerHeld_=true;
+                        if(!textOwner){
+                            if(ModifierHeld())SelectAndCenter(state,inputs);
+                            else StartSecondary(Owner::Controller,state,inputs);
+                        }
+                    }else if(event.caxis.value<8000&&padLeftTriggerHeld_){
+                        padLeftTriggerHeld_=false;
+                        EndSecondary(Owner::Controller,state,inputs);
+                    }
                 }
             }else if(event.cbutton.button<buttons_.size()){
                 const auto b=SDL_GameControllerButton(event.cbutton.button);const bool down=event.type==SDL_CONTROLLERBUTTONDOWN;
                 if(buttons_[b]==down)return true;
                 buttons_[b]=down;
-                if(down)Button(b,state,inputs,textOwner,holdingObject,readingArea.W>0&&readingArea.H>0);
+                if(b==SDL_CONTROLLER_BUTTON_BACK){
+                    UpdateShift(state);
+                    inputs.Push(state,InputSequence::Kind::State);
+                }else if(down)Button(b,state,inputs,textOwner,holdingObject,readingArea.W>0&&readingArea.H>0);
             }
             return true;
         }
@@ -253,8 +268,8 @@ public:
         }else if(event.button.button==SDL_BUTTON_RIGHT){
             const bool down=event.type==SDL_MOUSEBUTTONDOWN;
             if(!down&&!state.MouseRightHeld)return true;
-            state.MouseRightHeld=down;owner_=(down||state.Touching)?Owner::Mouse:Owner::None;
-            auto input=state;input.MouseRightDown=down;input.MouseRightUp=!down;inputs.Push(input,InputSequence::Kind::Action);
+            owner_=(down||state.Touching)?Owner::Mouse:Owner::None;
+            Secondary(down,state,inputs);
         }
         return true;
     }
@@ -331,7 +346,8 @@ private:
     Owner owner_=Owner::None;std::optional<Finger> finger_,blockedFinger_;
     std::optional<ReadingTouch> reading_;
     std::array<std::optional<Finger>,2> rear_{},blockedRear_{};
-    bool active_=true,padPrimary_=false,padSecondary_=false,padTriggerHeld_=false,padBlocked_=true,mouseBlocked_=false,pointerInside_=true;
+    bool active_=true,padPrimary_=false,padLeftTriggerHeld_=false,padTriggerHeld_=false,padBlocked_=true,mouseBlocked_=false,pointerInside_=true;
+    bool keyboardShift_=false;
     std::array<bool,SDL_CONTROLLER_BUTTON_MAX> buttons_{};
     double x_=0,y_=0;unsigned touchTrace_=0,padTrace_=0;
     static bool Same(Finger f,const SDL_TouchFingerEvent& e){return f.Device==e.touchId&&f.Id==e.fingerId;}
@@ -349,8 +365,10 @@ private:
     void Cancel(simapp::AppInput& state,InputSequence& inputs){
         Reset(state);state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;inputs.Cancel();
     }
+    bool ModifierHeld()const{return buttons_[SDL_CONTROLLER_BUTTON_BACK];}
+    void UpdateShift(simapp::AppInput& state)const{state.DesktopShift=keyboardShift_||ModifierHeld();}
     void ResetControllerState(){
-        padPrimary_=padSecondary_=padTriggerHeld_=false;
+        padPrimary_=padLeftTriggerHeld_=padTriggerHeld_=false;
         buttons_.fill(false);
         padBlocked_=true;
     }
@@ -361,8 +379,23 @@ private:
         if(down){if(owner_!=Owner::None)return;owner_=Owner::Controller;padPrimary_=true;pointerInside_=true;SetPoint(state);Primary(true,state,inputs);}
         else if(padPrimary_){Primary(false,state,inputs);padPrimary_=false;owner_=Owner::None;}
     }
-    void SelectAndCenter(const simapp::AppInput& state,InputSequence& inputs,bool textOwner){
-        if(textOwner)return;
+    void Secondary(bool down,simapp::AppInput& state,InputSequence& inputs){
+        state.MouseRightHeld=down;
+        auto input=state;
+        input.MouseRightDown=down;
+        input.MouseRightUp=!down;
+        inputs.Push(input,InputSequence::Kind::Action);
+    }
+    void StartSecondary(Owner source,simapp::AppInput& state,InputSequence& inputs){
+        if(owner_!=Owner::None)return;
+        owner_=source;pointerInside_=true;SetPoint(state);
+        Secondary(true,state,inputs);
+    }
+    void EndSecondary(Owner source,simapp::AppInput& state,InputSequence& inputs){
+        if(owner_!=source||!state.MouseRightHeld)return;
+        Secondary(false,state,inputs);owner_=Owner::None;
+    }
+    void SelectAndCenter(const simapp::AppInput& state,InputSequence& inputs){
         // Same two gameplay commands as Space then Enter; no synthetic keys,
         // text insertion or repeated action while the trigger stays held.
         auto input=state;input.DesktopAction=simapp::DesktopCommand::NextSim;
@@ -380,7 +413,8 @@ private:
         // trigger, nor releases a trigger still held by its original finger.
         for(size_t side=0;side<rear_.size();++side)if(rear_[side]&&Same(*rear_[side],e)){
             if(event.type==SDL_FINGERUP){
-                if(side==1&&owner_==Owner::RearTrigger){Primary(false,state,inputs);owner_=Owner::None;}
+                if(side==0)EndSecondary(Owner::RearTrigger,state,inputs);
+                else if(owner_==Owner::RearTrigger&&state.Touching){Primary(false,state,inputs);owner_=Owner::None;}
                 rear_[side].reset();
             }
             return;
@@ -390,7 +424,12 @@ private:
         const size_t side=e.x<.5f?0:1;
         if(rear_[side]||blockedRear_[side])return;
         rear_[side]=Finger{e.touchId,e.fingerId};
-        if(side==0)SelectAndCenter(state,inputs,textOwner);
+        if(side==0){
+            if(!textOwner){
+                if(ModifierHeld())SelectAndCenter(state,inputs);
+                else StartSecondary(Owner::RearTrigger,state,inputs);
+            }
+        }
         else if(owner_==Owner::None){
             owner_=Owner::RearTrigger;pointerInside_=true;SetPoint(state);Primary(true,state,inputs);
         }
@@ -399,18 +438,19 @@ private:
     }
     void Button(SDL_GameControllerButton b,simapp::AppInput& state,InputSequence& inputs,
                 bool textOwner,bool holdingObject,bool reading){
-        using C=simapp::DesktopCommand;auto input=state;const bool shift=buttons_[SDL_CONTROLLER_BUTTON_BACK];
+        using C=simapp::DesktopCommand;auto input=state;const bool shift=ModifierHeld();
         if(textOwner){
             if(b==SDL_CONTROLLER_BUTTON_A){input.TextAccept=true;input.Down=simapp::BTN_A;input.TextEvents.push_back({simapp::AppInput::TextEvent::Type::Accept,{}});}
-            else if(b==SDL_CONTROLLER_BUTTON_B){input.TextCancel=true;input.Down=simapp::BTN_B;input.TextEvents.push_back({simapp::AppInput::TextEvent::Type::Cancel,{}});}
+            else if(b==SDL_CONTROLLER_BUTTON_B){input.DesktopEscape=true;input.TextCancel=true;input.Down=simapp::BTN_B;input.TextEvents.push_back({simapp::AppInput::TextEvent::Type::Cancel,{}});}
             else return;
         }else switch(b){
         case SDL_CONTROLLER_BUTTON_A:input.DesktopAction=C::Live;break;
         case SDL_CONTROLLER_BUTTON_X:input.DesktopAction=C::Buy;break;
         case SDL_CONTROLLER_BUTTON_Y:input.DesktopAction=C::Build;break;
         case SDL_CONTROLLER_BUTTON_B:
-            if(holdingObject)input.DesktopDelete=true;
-            else {input.Down=simapp::BTN_B;input.TextCancel=true;}break;
+            if(shift&&holdingObject)input.DesktopDelete=true;
+            else {input.Down=simapp::BTN_B;input.TextCancel=true;input.DesktopEscape=true;}
+            break;
         case SDL_CONTROLLER_BUTTON_START:input.DesktopAction=C::Pause;break;
         case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:input.Down=simapp::BTN_L;input.DesktopRotateLeft=true;break;
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:input.Down=simapp::BTN_R;input.DesktopRotateRight=true;break;

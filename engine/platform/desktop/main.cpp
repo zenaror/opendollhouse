@@ -1076,7 +1076,7 @@ int Run(Options options) {
     };
     auto keyboardState=[&](SDL_Keymod modifiers) {
         state.DesktopCtrl=(modifiers&KMOD_CTRL)!=0;
-        state.DesktopShift=(modifiers&KMOD_SHIFT)!=0;
+        portable.SetKeyboardShift(state,(modifiers&KMOD_SHIFT)!=0);
         state.CircleX=float(keyboard[SDL_SCANCODE_RIGHT])-float(keyboard[SDL_SCANCODE_LEFT]);
         state.CircleY=float(keyboard[SDL_SCANCODE_UP])-float(keyboard[SDL_SCANCODE_DOWN]);
     };

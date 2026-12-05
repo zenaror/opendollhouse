@@ -37,7 +37,7 @@ object IFF files in `game/Downloads` or its subfolders.
 
 Presentation reuses the 800×600 PC canvas while preserving its aspect ratio on
 the display. SDL supplies front touch and controller input. The left half of the
-rear touchpad acts as L2 (next Sim and center); the right half acts as R2 (hold
+rear touchpad acts as L2 (right-click or drag); the right half acts as R2 (hold
 a cursor click). Physical L/R rotate. Sticks move the camera and cursor. See the
 [complete mapping](../../../docs/controls.md). Computer input tests do not
 establish device behavior; touch, half orientation, controls, suspension,

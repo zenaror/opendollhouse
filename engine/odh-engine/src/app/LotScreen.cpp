@@ -1067,7 +1067,9 @@ void LotScreen::HandleButtons(const AppInput& in) {
     if (!Desktop && (in.Down & (BTN_ZL | BTN_ZR | BTN_SELECT))) ClearCompactObjectHover();
     if (in.Down & BTN_ZL) S->ChangeLevel(-1, CurrentMode == Mode::Build);
     if (in.Down & BTN_ZR) S->ChangeLevel(+1, CurrentMode == Mode::Build);
-    if (in.Down & BTN_SELECT) S->SetWallsMode(S->WallsMode + 1);
+    const bool catalogPlacement = !Desktop && CurrentMode == Mode::Buy &&
+        Holder->Holding && !Holder->Holding->IsBought();
+    if ((in.Down & BTN_SELECT) && !catalogPlacement) S->SetWallsMode(S->WallsMode + 1);
     if ((in.Down & BTN_X) && CurrentMode == Mode::Live) SelectSpeedPreset(0);
     if ((in.Down & BTN_B) && !consumed && CurrentMode == Mode::Options &&
         !(Desktop && in.DesktopEscape)) SetMode(DefaultMode());
@@ -1434,6 +1436,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
 #endif
         return;
     }
+    P.Shift = CurrentMode == Mode::Buy && (in.Held & BTN_SELECT);
     HandleButtons(in);
     if (LeaveRequested || QuitRequested) return;
     auto panel = PanelOf(this);

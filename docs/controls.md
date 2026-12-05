@@ -15,14 +15,17 @@ Confirmation on the devices is still in progress. Check the
 | Left stick | Move the camera. |
 | Right stick | Move the cursor. |
 | Right trigger: R2, RT or ZR | Click at the cursor. Hold to drag. |
-| Left trigger: L2, LT or ZL | Select the next Sim and center the camera on them. |
+| Left trigger: L2, LT or ZL | Right-click at the cursor. Hold while moving the cursor to pan. |
+| Select or `−` + left trigger | Select the next Sim and center the camera on them. |
 | L/R or L1/R1 | Rotate the camera or the object being placed. |
 | Bottom face button | Open Live Mode. |
 | Left face button | Open Buy Mode. |
 | Top face button | Open Build Mode. |
-| Right face button | Remove the held object or go back, depending on the screen. |
+| Right face button | Cancel or go back. Cancel puts a held object back. |
+| Select or `−` + right face button | Sell the held object. |
+| Hold Select or `−` while placing a new Buy Mode item | Pick up another copy after placement, if funds cover it. |
 | Start or `+` | Pause or resume. |
-| D-pad up / down | Zoom in / out. |
+| D-pad up / down | Scroll a long panel when open, otherwise zoom in / out. |
 | D-pad left / right | Normal / fast speed. |
 | Select or `−` + D-pad right | Maximum speed. |
 | Click left / right stick | Go down / up one floor. |
@@ -36,7 +39,8 @@ the sides are outside the game area.
 
 ### Vita rear touchpad
 
-- **Left half:** works as L2. A touch selects the next Sim and centers the camera.
+- **Left half:** works as L2 for a right-click or drag. Hold Select and touch the
+  left half to select the next Sim and center the camera.
 - **Right half:** works as R2. Keep your finger on it to hold the click and use
   the right stick to move the cursor. Lift your finger to release.
 - **Select + D-pad down / up:** go down / up one floor, since the Vita sticks
@@ -68,6 +72,7 @@ base. It **does not use the table above**. With a house open:
 | D-pad left / right, in Live Mode | Select the previous / next family member. |
 | ZL / ZR | Go down / up one floor. |
 | Select | Cycle wall visibility. |
+| Hold Select while placing a new Buy Mode item | Pick up another copy after placement, if funds cover it. |
 | X, in Live Mode | Pause or resume. |
 | Y, in Live Mode | Center on the selected Sim. |
 | Start | Open or close Options. |

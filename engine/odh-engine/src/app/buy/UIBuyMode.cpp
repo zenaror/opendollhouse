@@ -925,7 +925,10 @@ bool UIBuyMode::Tap(const std::string& id) {
             if (!H.Holding)
                 L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), L->CursorX, L->CursorY - 30, RGBA(170, 0, 0));
         }
-        else { Selection = -1; if (L->Log) *L->Log += "placed\n"; }
+        else {
+            if (!H.Holding) Selection = -1;
+            if (L->Log) *L->Log += "placed\n";
+        }
         return true;
     }
     if (id == "hold_sell") { H.SellBack(); Selection = -1; return true; }
