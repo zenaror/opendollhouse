@@ -60,6 +60,7 @@
 #include "reference_patch_setup.hpp"
 #if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
 #include "DesktopPaths.h"
+#include "odh/host_filesystem.hpp"
 #endif
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
 #ifndef _WIN32
@@ -98,7 +99,7 @@ struct Options {
 void Usage() {
     std::puts("OpenDollhouse — native desktop application\n"
         "Usage: opendollhouse [options]\n\n"
-        "  --data-root DIR    Installed data override (default: parent of odl-launcher)\n"
+        "  --data-root DIR    Installed game data directory override\n"
         "  --save-root DIR    Writable saves override (default: user profile)\n"
         "  --cache-dir DIR    Writable cache override (default: user profile)\n"
         "  --resource-patches DIR  TS1 patches override for this run (read source)\n"
@@ -170,13 +171,6 @@ Options Parse(int argc, char** argv) {
     return result;
 }
 
-bool Contains(const fs::path& parent, const fs::path& child) {
-    auto p = parent.begin(), c = child.begin();
-    for (; p != parent.end(); ++p, ++c)
-        if (c == child.end() || *p != *c) return false;
-    return true;
-}
-
 void Prepare(Options& o) {
 #if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
     if (o.data.empty()) {
@@ -232,7 +226,7 @@ void Prepare(Options& o) {
     const fs::path roots[] = {o.data, o.saves, o.cache};
     for (int i = 0; i < 3; ++i)
         for (int j = i + 1; j < 3; ++j)
-            if (Contains(roots[i], roots[j]) || Contains(roots[j], roots[i]))
+            if (odh::hostfs::contains_path(roots[i], roots[j]) || odh::hostfs::contains_path(roots[j], roots[i]))
                 throw std::runtime_error("Data, save and cache directories must be separate and must not contain one another.");
     if (!o.screenshot.empty()) {
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
@@ -240,7 +234,7 @@ void Prepare(Options& o) {
 #else
         o.screenshot = fs::weakly_canonical(fs::absolute(o.screenshot));
 #endif
-        if (Contains(o.data, o.screenshot) || Contains(o.saves, o.screenshot))
+        if (odh::hostfs::contains_path(o.data, o.screenshot) || odh::hostfs::contains_path(o.saves, o.screenshot))
             throw std::runtime_error("Diagnostic screenshots must be outside game data and saves.");
     }
     odh_host::validate_reference_patch_source(o.saves,o.importPatches);
@@ -252,7 +246,12 @@ void Prepare(Options& o) {
 #else
     fs::create_directories(o.saves);
     fs::create_directories(o.cache);
+    const bool newSaveRoot = !fs::exists(o.saves);
 #endif
+    if (newSaveRoot && (odh::hostfs::contains_path(o.saves, o.cache) ||
+                        odh::hostfs::contains_path(o.cache, o.saves) ||
+                        (!o.screenshot.empty() && odh::hostfs::contains_path(o.saves, o.screenshot))))
+        throw std::runtime_error("The new save directory overlaps the selected cache or screenshot.");
 }
 
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
@@ -503,6 +502,16 @@ int Run(Options options) {
     Prepare(options);
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
     OpenSessionLog(options.cache / "opendollhouse-session.log");
+#ifdef __APPLE__
+    // Only write the .command launch record after Prepare has checked all roots.
+    if (std::getenv("ODH_MAC_LAUNCHER")) {
+        if (FILE* record = std::fopen((options.cache / "launcher.log").c_str(), "a")) {
+            std::fprintf(record, "OpenDollhouse launch\nGame data: %s\nSaves: %s\nLog: %s/opendollhouse.log\n",
+                         options.data.c_str(), options.saves.c_str(), options.cache.c_str());
+            std::fclose(record);
+        }
+    }
+#endif
     ConsoleStage("startup");
 #else
     OpenLog(options.cache / "opendollhouse.log");

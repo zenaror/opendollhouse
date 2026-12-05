@@ -32,6 +32,17 @@ int main(int argc,char**argv) {
     const auto root=odh::hostfs::canonical(game);
     assert(odh::hostfs::is_absolute(root));
     assert(contained(root,odh::hostfs::canonical(game/"UIGraphics/UIGraphics.far")));
+    assert(odh::hostfs::contains_path(root, root));
+    assert(odh::hostfs::contains_path(root, root/"future/output"));
+    assert(!odh::hostfs::contains_path(root, game.parent_path()/"game-backup/cache"));
+    const auto upper = game.parent_path()/"GAME";
+#if defined(__SWITCH__) || defined(__vita__)
+    assert(odh::hostfs::contains_path(upper, game/"future/output"));
+#else
+    // Match the actual test volume (case-sensitive Linux or case-insensitive Windows/Mac).
+    const bool sameDirectory = fs::exists(upper) && fs::equivalent(upper, game);
+    assert(odh::hostfs::contains_path(upper, game/"future/output") == sameDirectory);
+#endif
     assert(!contained(root,odh::hostfs::canonical(save/"Neighborhood.iff")));
     assert(odh::hostfs::canonical(save/"Houses/../Neighborhood.iff")==odh::hostfs::canonical(save/"Neighborhood.iff"));
     std::error_code error;

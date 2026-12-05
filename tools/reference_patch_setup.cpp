@@ -58,31 +58,8 @@ fs::path source_directory(const fs::path& selected,const ReferencePatchIdentitie
     if(direct && nested)fail("ambiguous source; choose the TS1Patch directory explicitly");
     return nested?repo:selected;
 }
-// Both endpoints exist. Compare actual directory identities at each parent,
-// so symlink aliases and case-insensitive filesystem names share the rule.
-bool ancestor(const fs::path& parent,fs::path child){
-#if defined(__3DS__) || defined(__SWITCH__) || defined(__vita__)
-    // Device mounts have no links and FAT does not supply reliable inode IDs.
-    // These paths have already been normalized against the native mount.
-    const auto fold=[](std::string name) {
-        for (auto& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-        return name;
-    };
-    const auto base=fold(parent.generic_string()), candidate=fold(child.generic_string());
-    return candidate==base || (candidate.size()>base.size() &&
-        candidate[base.size()]=='/' && candidate.compare(0,base.size(),base)==0);
-#else
-    if(!fs::exists(parent))return false;
-    for(;;){
-        if(fs::exists(child) && fs::equivalent(parent,child))return true;
-        const auto next=child.parent_path();
-        if(next.empty() || next==child)return false;
-        child=next;
-    }
-#endif
-}
 void separate_source(const fs::path& saves,const fs::path& source){
-    if(ancestor(saves,source) || ancestor(source,saves))
+    if(odh::hostfs::contains_path(saves,source) || odh::hostfs::contains_path(source,saves))
         fail("save root and import source must be separate and must not contain one another: "+source.string());
 }
 struct Temporary {

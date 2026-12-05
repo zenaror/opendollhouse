@@ -112,4 +112,33 @@ inline fs::path weakly_canonical(const fs::path& input) {
     return fs::weakly_canonical(input);
 #endif
 }
+// Both inputs have already been normalized for the active host. Check
+// component boundaries even when the proposed output does not exist yet.
+inline bool contains_path(const fs::path& parent, const fs::path& child) {
+    auto p = parent.begin(), c = child.begin();
+    for (; p != parent.end() && c != child.end(); ++p, ++c) {
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
+        // FAT device mounts cannot be compared by inode. Fold ASCII names,
+        // including the standard GameData, UserData, saves and cache folders.
+        const auto fold = [](std::string name) {
+            for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+            return name;
+        };
+        if (fold(p->generic_string()) != fold(c->generic_string())) break;
+#else
+        if (*p != *c) break;
+#endif
+    }
+    if (p == parent.end()) return true;
+#if !defined(__SWITCH__) && !defined(__vita__) && !defined(__3DS__)
+    // Resolve aliases using the filesystem's own case and normalization rules.
+    if (fs::exists(parent)) {
+        for (auto current = child; !current.empty(); current = current.parent_path()) {
+            if (fs::exists(current) && fs::equivalent(parent, current)) return true;
+            if (current == current.root_path()) break;
+        }
+    }
+#endif
+    return false;
+}
 } // namespace odh::hostfs
