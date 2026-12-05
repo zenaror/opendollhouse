@@ -24,6 +24,7 @@ namespace FSO { namespace SimAntics { namespace Model { namespace TSOPlatform { 
 namespace simapp {
 class LotSession;
 class LotScreen;
+struct PendingDialog;
 namespace front {
 
 class SimDialogView {
@@ -52,6 +53,12 @@ private:
     const FSO::SimAntics::VMEntity* _SituationHelpTarget = nullptr;
     Rect _SituationHelpRect{};
     bool _SituationHelpPressed = false;
+    const PendingDialog* _CompactDialog = nullptr;
+    std::string _CompactMessage;
+    int _CompactFirstLine = 0, _CompactLastPage = 0, _CompactPageLines = 0;
+    Rect _CompactPrevious{}, _CompactNext{}, _CompactLessonToggle{};
+    bool _CompactLessonOpen = true;
+    bool UpdateCompactPage(const PendingDialog&, const AppInput&, bool modal);
     bool _DesktopHelpOpen = false;
     Rect _DesktopTutorialToggle{}, _DesktopTutorialCard{};
     bool _DesktopTutorialTogglePressed = false;

@@ -319,7 +319,7 @@ target_include_directories(odh_engine PUBLIC "${ODH_ENGINE_SOURCE_ROOT}")
 target_sources(odh_engine PRIVATE odh-engine/src/app/ui/OriginalPCUI.cpp
   odh-engine/src/world/utils/TS1LightMap.cpp
   odh-engine/src/world/utils/TS1TerrainRaster.cpp
-  odh-engine/src/app/ui/DesktopHousePanel.cpp
+  odh-engine/src/app/ui/LiveHousePanel.cpp
   odh-engine/src/app/ui/DesktopOptionsPanel.cpp
   odh-engine/src/app/ui/DesktopLivePanels.cpp
   odh-engine/src/app/ui/DesktopExpansionPanels.cpp

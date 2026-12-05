@@ -64,15 +64,19 @@ void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
     // walls: up / cutaway / down
     static const char* wallArt[3] = { "cpanel/Buttons/dynacut.bmp", "cpanel/Buttons/nowall.bmp", "cpanel/Buttons/nocut.bmp" };
     static const char* wallIds[3] = { "opt_walls0", "opt_walls1", "opt_walls2" };
-    int wx = x0 + 150;
+    int wx = x0 + 146;
     for (int i = 0; i < 3; i++) {
         int mode = (i == 0) ? 2 : (i == 1 ? 0 : 1); // left to right: up, cutaway, down (TS1 order)
-        L->DrawArtButton(c, Rect(wx + i * 36, y + 2, 32, 26), wallArt[mode], 4, s.WallsMode == mode, false, L->Str->Walls(mode), wallIds[mode]);
+        L->DrawArtButton(c, Rect(wx + i * 29, y + 2, 26, 26), wallArt[mode], 4,
+                         !s.RoofView() && s.WallsMode == mode, false, L->Str->Walls(mode), wallIds[mode]);
     }
+    const auto roofLabel = gt.UI(138, 2, "Roof");
+    L->DrawArtButton(c, Rect(wx + 87, y + 2, 26, 26), "cpanel/Buttons/levroof.bmp", 4,
+                     s.RoofView(), false, roofLabel, "roof");
     y += 34;
-    char wl[64]; snprintf(wl, sizeof wl, "%s", L->Str->Walls(s.WallsMode).c_str());
+    const auto wl = s.RoofView() ? roofLabel : L->Str->Walls(s.WallsMode);
     // FIX(sims) QA2: right-aligned under the wall buttons; at wx it ran into "Second Story" ("Second StoryWalls Cutaway")
-    DrawText(c, FontId::Small, std::max(x0 + 160, wx + 3 * 36 - 4 - TextWidth(FontId::Small, wl)), y, wl, RGBA(200, 210, 255));
+    DrawText(c, FontId::Small, std::max(x0 + 160, wx + 113 - TextWidth(FontId::Small, wl)), y, wl, RGBA(200, 210, 255));
     // stories
     int level = s.World()->State.Level();
     L->DrawArtButton(c, Rect(x0, y, 40, 18), "cpanel/Buttons/Lev1.BMP", 4, level == 1, false, gt.UI(138, 0, "First Story"), "opt_lev1");
@@ -92,10 +96,10 @@ bool UIOptionsPanel::Tap(const std::string& id) {
 #endif
     if (front::GameOptions::Get().Tap(id)) return true; // "gopt_*"
     auto& s = *L->S;
-    if (id == "opt_rotl") s.Rotate(-1);
-    else if (id == "opt_rotr") s.Rotate(+1);
-    else if (id == "opt_zin") s.Zoom(+1);
-    else if (id == "opt_zout") s.Zoom(-1);
+    if (id == "opt_rotl") L->RotateCamera(-1);
+    else if (id == "opt_rotr") L->RotateCamera(+1);
+    else if (id == "opt_zin") L->ZoomCamera(+1);
+    else if (id == "opt_zout") L->ZoomCamera(-1);
     else if (id == "opt_walls0") s.SetWallsMode(0);
     else if (id == "opt_walls1") s.SetWallsMode(1);
     else if (id == "opt_walls2") s.SetWallsMode(2);

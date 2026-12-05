@@ -816,6 +816,8 @@ void NeighbourhoodScreen::BuildButtons() {
         add("prev", "kNghPrevious", 233, T.Get(151, 4, "Switch To Previous Neighborhood")).PadX = 5;
         add("next", "kNghNext", 263, T.Get(151, 5, "Switch To Next Neighborhood")).PadX = 5;
         add("exit", "kNghExit", 293, T.Get(151, 2, "Quit"));
+        if (!_FE->IsDesktop() && M.Unleashed())
+            add("rezone", "NghUI/Rezone.bmp", 293, T.Get(250, 0, "Rezone Lot")).Y = BAR_H + 2;
     } else {
         int tips = _Area == Area::Downtown ? 169 : _Area == Area::Vacation ? 170 : _Area == Area::StudioTown ? 173 : 174;
         const AreaDef& def = GetAreaDef(_Area, M.Unleashed());
@@ -1115,18 +1117,24 @@ void NeighbourhoodScreen::ConfirmQueuedEditorLotImport(const std::string& path) 
         }
         apply(false);
     }, cancel);
-#ifndef __3DS__
     const auto* picture = RawIff::Find(chunks, "BMP_", 512);
     if (!picture) picture = RawIff::Find(chunks, "BMP_", 513);
     if (picture) {
-        try {
-            Dialog.SetIllustration(odh::read_bmp(odh::View(picture->Data.data(), picture->Data.size()),
-                {}, odh::BmpExtentPolicy::iff_container));
-        } catch (const odh::FormatError&) {
-            // A missing or unsupported preview does not change the lot data.
+#ifndef __3DS__
+        if (_FE->IsDesktop()) {
+            try {
+                Dialog.SetIllustration(odh::read_bmp(odh::View(picture->Data.data(), picture->Data.size()),
+                    {}, odh::BmpExtentPolicy::iff_container));
+            } catch (const odh::FormatError&) {
+                // A missing or unsupported preview does not change the lot data.
+            }
+            return;
         }
-    }
 #endif
+        Canvas preview;
+        if (DecodeImage(picture->Data, preview, false))
+            Dialog.SetCompactIllustration(std::move(preview));
+    }
 }
 
 void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
@@ -1457,14 +1465,16 @@ void NeighbourhoodScreen::Activate(int idx) {
         Dialog.Show(strings.Get(133, 0, "No one lives here!"),
                     strings.Get(133, 1, "You must pick a family and move them in first."),
                     {strings.Get(152, 0, "OK")}, nullptr);
-#ifndef __3DS__
         Canvas strip;
         if (ResGraphics::Get().Load("NghUI/MoveIn.bmp", strip) && strip.Width >= 4 && strip.Width % 4 == 0) {
             Canvas icon;
             Crop(strip, icon, 0, 0, strip.Width / 4, strip.Height);
-            Dialog.SetIllustration(original::Bitmap(icon));
-        }
+#ifndef __3DS__
+            if (_FE->IsDesktop()) Dialog.SetIllustration(original::Bitmap(icon));
+            else
 #endif
+            Dialog.SetCompactIllustration(std::move(icon));
+        }
         return;
     }
     EnterLot(lot.House);
@@ -1562,7 +1572,8 @@ void NeighbourhoodScreen::OnButton(const std::string& id) {
         SetToolMode(_Mode==Mode::Evict?Mode::Normal:Mode::Evict);return;
     }
     // Another banner action leaves the tool before navigating/replacing UI.
-    if(_FE->IsDesktop() && (_Mode==Mode::Evict||_Mode==Mode::Rezone))SetToolMode(Mode::Normal);
+    if (_Mode == Mode::Rezone || (_FE->IsDesktop() && _Mode == Mode::Evict))
+        SetToolMode(Mode::Normal);
     Sound("ui_click");
     if (id == "credits") { _FE->ShowSubScreen(MakeCreditsScreen()); return; }
     if (id == "movein") { SetToolMode(Mode::Normal); OpenPicker(-1); return; }
@@ -1729,7 +1740,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
         if (_PickDone) { if (in.Down & (BTN_B | BTN_START)) FinishPick(-1); }
         else {
         if (in.Down & BTN_B) { SetToolMode(Mode::Normal); _MovingFamily = -1; }
-        if (in.Down & BTN_X) OpenPicker(-1);
+        if (in.Down & BTN_X) OnButton("movein");
         if (in.Down & BTN_START) OnButton("exit");
         if (in.Down & BTN_L) { for (auto& b : _Buttons) if (b.Id == "prev") { SwitchNeighbourhood(-1); break; } }
         if (in.Down & BTN_R) { for (auto& b : _Buttons) if (b.Id == "next") { SwitchNeighbourhood(+1); break; } }
@@ -1963,7 +1974,10 @@ bool NeighbourhoodScreen::DrawBottom(Canvas& bottom) {
     // banner + buttons
     if (_Banner.Width > 0) bottom.Blit(_Banner.Px.data(), _Banner.Width, _Banner.Height, 0, 0, true);
     else bottom.FillRect(0, 0, bottom.Width, BAR_H, RGBA(40, 40, 120, 220));
-    for (auto& b : _Buttons) b.Draw(bottom);
+    for (auto& b : _Buttons) {
+        if (b.Id == "rezone") b.Selected = _Mode == Mode::Rezone;
+        b.Draw(bottom);
+    }
     if (_Area == Area::Neighbourhood) {
         // the neighbourhood number between Previous and Next (NghUI/Current.bmp)
         int x = 248, y = 3;

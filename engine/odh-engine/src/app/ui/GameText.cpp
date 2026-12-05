@@ -34,7 +34,7 @@ static void LoadTables(const std::string& path, const int* tables, int n, std::m
 void GameText::Load(const std::string& gameDataDir) {
     if (!_UI.empty()) return;
     static const int ui[] = { 133, 136, 137, 138, 139, 140, 145, 147, 148, 149, 150, 152, 159, 160, 200, 201, 202, 203, 204, 205, 206, 207, 210, 240 };
-    static const int live[] = { 130, 131, 132, 133, 134, 136, 137, 139, 140, 142, 143, 145, 146, 147, 170, 180 };
+    static const int live[] = { 130, 131, 132, 133, 134, 136, 137, 138, 139, 140, 142, 143, 145, 146, 147, 170, 180 };
     LoadTables(gameDataDir + "/UIText.iff", ui, (int)(sizeof ui / sizeof ui[0]), _UI);
     LoadTables(gameDataDir + "/Live.iff", live, (int)(sizeof live / sizeof live[0]), _Live);
 }

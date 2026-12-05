@@ -89,6 +89,7 @@ public:
 #ifndef __3DS__
     void SetIllustration(odh::BitmapImage image) { _Illustration = std::move(image); }
 #endif
+    void SetCompactIllustration(Canvas image) { _CompactIllustration = std::move(image); }
     bool WantsTextInput() const { return Open && _LotDetails && _LotDetails->Focus >= 0; }
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     /// Feeds input; returns true when the dialog consumed it.
@@ -111,6 +112,8 @@ private:
     void DrawLotDetails(Canvas& c);
     std::optional<LotDetails> _LotDetails;
     std::optional<std::array<int,2>> _Pointer;
+    Canvas _CompactIllustration;
+    Rect _ScrollUp{}, _ScrollDown{};
 #ifndef __3DS__
     std::optional<odh::BitmapImage> _Illustration;
 #endif

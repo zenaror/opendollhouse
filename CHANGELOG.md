@@ -7,6 +7,16 @@ Notable changes for players and contributors, following
 
 ### Portable controls and saves
 
+- New 3DS uses the same original lighting for Sims and pets as the PC.
+- New 3DS can rezone lots from the neighborhood, show roofs in Live Mode,
+  and cancel every queued player action. The camera keeps its focus when
+  rotating or zooming.
+- New 3DS can page through long messages and reopen tutorial help from the
+  touch screen. The House and Relationships panels show the PC's lot
+  measurements, ratings and relationship badges.
+- New 3DS shows Build catalog prices and descriptions even when the family
+  cannot afford the item. Free Will applies as shown in Options, and leaving
+  an unchanged home goes straight to the quit confirmation.
 - New 3DS can open and collapse tutorial help on the top screen and inspect
   the Live Mode details. Buy Mode displays catalog information when a
   household cannot afford an item.

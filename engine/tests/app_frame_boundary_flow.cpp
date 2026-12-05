@@ -6,6 +6,7 @@
 #include "app/buy/UIBuyMode.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/front/FrontEnd.h"
+#include "app/front/GameOptions.h"
 #include "app/front/ResGraphics.h"
 #include "audio/GameAudio.h"
 #include "content/ContentManager.h"
@@ -16,7 +17,11 @@
 #include "simantics/VMArchitecture.h"
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/engine/VMQueuedAction.h"
+#include "simantics/engine/VMThread.h"
+#include "world/model/Blueprint.h"
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 using namespace simapp;
@@ -28,6 +33,16 @@ static void click(App& a,int x,int y){AppInput i;i.DesktopPointer=true;i.TouchX=
 static void frame16(App& a,AppInput input=AppInput{}){a.Frame(input,16);}
 static void button16(App& a,uint32_t button){AppInput input;input.Down=button;frame16(a,input);}
 static void click16(App& a,int x,int y){AppInput input;input.DesktopPointer=true;input.TouchX=x;input.TouchY=y;input.TouchDown=input.Touching=true;frame16(a,input);input.TouchDown=input.Touching=false;input.TouchUp=true;frame16(a,input);}
+static void touch16(App& app, int x, int y) {
+    AppInput input;
+    input.TouchX = x;
+    input.TouchY = y;
+    input.TouchDown = input.Touching = true;
+    frame16(app, input);
+    input.TouchDown = input.Touching = false;
+    input.TouchUp = true;
+    frame16(app, input);
+}
 static void reportPresented(const App& a,const char* step){
  const auto& p=a.DrawnFrame();
  std::cout<<"PRESENTED_FIXTURE step="<<step<<" scene="<<int(p.scene)<<" house="<<p.house<<" area="<<p.area
@@ -36,6 +51,114 @@ static void reportPresented(const App& a,const char* step){
 }
 static bool plainMap(const FramePresentation& p){return p.scene==FramePresentation::Scene::Map&&!p.modal&&!p.family_picker&&!p.destination_picker&&!p.cheats&&!p.pie;}
 static bool plainLot(const FramePresentation& p){return p.scene==FramePresentation::Scene::Lot&&p.house==9&&!p.modal&&!p.family_picker&&!p.destination_picker&&!p.cheats&&!p.pie;}
+
+static int worldLighting(App& app, LotSession& session) {
+    using FSO::LotView::Framebuffer;
+    app.Speed = 0;
+    auto& world = *session.World();
+    auto& blueprint = *world.GetBlueprint();
+    auto& state = world.State;
+    auto& settings = app.Front()->Settings();
+    require(!session.Family.empty(), "Lighting fixture requires an occupied house");
+    require(state.OriginalRoofLighting && blueprint.RoofComp.GetLighting().Available(),
+            "Lot entry did not bind the original roof material");
+    require(blueprint.RoofComp.GetLighting().Ambient == FSO::Common::TS1::RoofRGB{},
+            "Original roof ambient should be zero");
+
+    session.SetWallsMode(2);
+    settings.Shadows = false;
+    settings.AntiAlias = true;
+    settings.Lighting = true;
+    settings.TerrainDetail = 2;
+    settings.ApplyCharacterDetail(2);
+    app.Front()->SaveSettings();
+    frame16(app);
+    require(state.OriginalAvatarLighting && blueprint.AvatarLight.Active &&
+            blueprint.AvatarLight.ResourceReady && state.AvatarSourceFrame.Bound,
+            "The running lot did not bind the original avatar light resource");
+    bool sawBlendNormals = false;
+    for (const auto* component : blueprint.Avatars) {
+        if (!component || !component->Avatar) continue;
+        for (const auto& binding : component->Avatar->Bindings) {
+            if (binding && binding->Mesh && !binding->Mesh->BlendData.empty()) {
+                require(binding->Mesh->BlendNormals.size() == binding->Mesh->BlendData.size(),
+                        "An avatar mesh omitted authored blend normals");
+                sawBlendNormals = true;
+            }
+        }
+    }
+    require(sawBlendNormals, "Fixture did not load an avatar with blended normals");
+
+    // Compare the same viewport and camera in both frontends. The offscreen
+    // draw keeps the current pose and clock fixed while changing only lighting.
+    session.CenterOn(session.Family.front());
+    world.FreeCenter = true;
+    Framebuffer lit(App::TOP_W, App::TOP_H), fallback(App::TOP_W, App::TOP_H);
+    const auto hash = [](const Framebuffer& frame) {
+        uint64_t digest = 0xcbf29ce484222325ULL;
+        for (const auto color : frame.Color) digest = (digest ^ color) * 0x100000001b3ULL;
+        return digest;
+    };
+    world.Draw(lit);
+    state.OriginalAvatarLighting = false;
+    world.Draw(fallback);
+    state.OriginalAvatarLighting = true;
+    size_t changed = 0;
+    for (size_t i = 0; i < lit.Color.size(); ++i) changed += lit.Color[i] != fallback.Color[i];
+    require(changed && lit.Depth == fallback.Depth,
+            "Original light should change avatar color with identical depth in the same pose");
+    const auto litHash = hash(lit), fallbackHash = hash(fallback);
+
+    if (!app.IsDesktop()) {
+        using Clock = std::chrono::steady_clock;
+        for (int repetition = 0; repetition < 3; ++repetition) {
+            for (bool enabled : {repetition % 2 == 0, repetition % 2 != 0}) {
+                state.OriginalAvatarLighting = enabled;
+                for (int i = 0; i < 8; ++i) world.Draw(lit);
+                std::vector<double> samples;
+                for (int i = 0; i < 40; ++i) {
+                    const auto begin = Clock::now();
+                    world.Draw(lit);
+                    samples.push_back(std::chrono::duration<double, std::milli>(Clock::now() - begin).count());
+                }
+                std::sort(samples.begin(), samples.end());
+                std::cout << "LIGHT_DRAW host_sample=" << repetition << " original=" << enabled
+                          << " median_ms=" << (samples[19] + samples[20]) / 2
+                          << " p95_ms=" << samples[37] << '\n';
+            }
+        }
+        state.OriginalAvatarLighting = true;
+    }
+    world.FreeCenter = false;
+
+    auto& options = front::GameOptions::Get();
+    if (!app.IsDesktop()) {
+        const auto oldLighting = settings.Lighting;
+        require(options.Tap("gopt_lighting"), "Compact Lighting option unavailable");
+        frame16(app);
+        require(state.ObjectLighting != oldLighting && state.AvatarSourceFrame.Bound &&
+                state.OriginalRoofLighting, "Object lighting changed the avatar or roof lighting path");
+        require(options.Tap("gopt_lighting"), "Could not restore compact Lighting");
+        require(options.Tap("gopt_chardetail0") && state.CharacterDetail == 0 &&
+                blueprint.RoofComp.GetRawCharacterDetail() == 0, "Compact Low did not reach the materials");
+        require(options.Tap("gopt_chardetail2") && state.CharacterDetail == 2 &&
+                blueprint.RoofComp.GetRawCharacterDetail() == 2, "Compact High did not reach the materials");
+    }
+
+    session.ShowRoof();
+    session.CenterOn(session.Family.front());
+    world.FreeCenter = true;
+    world.Draw(lit);
+    world.FreeCenter = false;
+    require(state.DrawRoofs && blueprint.RoofComp.LastStats.Pixels > 0,
+            "The lit roof was not drawn");
+    std::cout << "WORLD_LIGHTING layout=" << (app.IsDesktop() ? "desktop" : "compact")
+              << " avatar_changed_pixels=" << changed
+              << " roof_pixels=" << blueprint.RoofComp.LastStats.Pixels
+              << " lit_hash=" << std::hex << litHash << " fallback_hash=" << fallbackHash
+              << " roof_hash=" << hash(lit) << std::dec << '\n';
+    return 0;
+}
 
 static int vacationPicker(App& app, LotSession& session) {
  require(session.CanEnterLive() && !session.Family.empty(), "Vacation fixture needs an occupied household");
@@ -313,6 +436,12 @@ static int compactTutorial(App& app, LotSession& session) {
     };
     require(!app.Lot()->HasModalSimDialog() && !visible("tab_mood"),
             "nonblocking lesson captured the panel or registration did not collapse it");
+    touch16(app, 24, 224);
+    require(!app.DrawnFrame().modal && session.Dialogs.size() == 1,
+            "compact lesson did not fold or sent a VM response");
+    touch16(app, 24, 224);
+    require(app.DrawnFrame().modal && session.Dialogs.size() == 1,
+            "compact lesson did not reopen");
     tap("mode_live");
     require(visible("tab_mood"), "compact panel did not open behind the lesson");
     tap("compact_detail_need_0");
@@ -420,6 +549,17 @@ static int compactCatalog(App& app, LotSession& session) {
     require(!lot->Buy->DesktopQueryVisible, "closing a compact quote did not return to the catalog");
 
     lot->SetMode(LotScreen::Mode::Build);
+    lot->Build->SetTool(UIBuildMode::Tool::Door);
+    const auto& doors = lot->Build->Current;
+    const auto door = std::find_if(doors.begin(), doors.end(), [](const auto* entry) { return entry->Price > 0; });
+    require(door != doors.end(), "fixture needs a paid Build catalog item");
+    require(!lot->Build->Select(int(door - doors.begin())) && !lot->Holder->Holding &&
+            !lot->Build->Control && lot->Buy->DesktopQueryVisible, "unaffordable door did not show a quote");
+    frame16(app);
+    require(app.Top.Px[size_t(y) * app.Top.Width + 20] == RGBA(230, 75, 65) &&
+            session.Budget() == 0 && session.VM()->Entities.size() == entities,
+            "compact door quote was not painted or changed the household");
+    button16(app, BTN_B);
     lot->Build->SetTool(UIBuildMode::Tool::Floor);
     const auto& floors = lot->Build->Current;
     const auto floor = std::find_if(floors.begin(), floors.end(), [](const auto* entry) {
@@ -465,11 +605,164 @@ static int compactCatalog(App& app, LotSession& session) {
     return 0;
 }
 
+static int compactRezone(App& app) {
+    front::FrontDialog choices;
+    Canvas bottom(App::BOT_W, App::BOT_H);
+    int result = -1, zone = -1;
+    choices.ShowChoice("Lot zoning", "Current zone: residential", {"Residential", "Community"},
+                       {"OK", "Cancel"}, [&](int response, int selection) {result = response; zone = selection;});
+    choices.Draw(bottom);
+    const auto row = choices.Choices.at(1).R;
+    require(row.W > 0 && row.H > 0, "compact zoning choice was not drawn");
+    AppInput tap;
+    tap.TouchX = row.X + row.W / 2;
+    tap.TouchY = row.Y + row.H / 2;
+    tap.TouchDown = tap.Touching = true;
+    choices.Update(tap);
+    tap.TouchDown = tap.Touching = false;
+    tap.TouchUp = true;
+    choices.Update(tap);
+    AppInput accept;
+    accept.Down = BTN_A;
+    choices.Update(accept);
+    require(result == 0 && zone == 1, "compact choice did not deliver the touched zone");
+
+    int lotX = 0, lotY = 0, x = 0, y = 0;
+    require(app.ScriptHousePos(9, lotX, lotY), "fixture needs a residential map lot");
+    frame16(app);
+    require(app.Front()->Model().Unleashed() && app.ScriptButtonPos("rezone", x, y),
+            "compact Unleashed map omitted the Rezone tool");
+    const auto* record = app.Front()->Model().Lot(9);
+    require(record && record->Exists, "fixture map lot unavailable");
+    const auto family = record->Family;
+    const auto community = record->Community;
+    touch16(app, x, y);
+    touch16(app, lotX, lotY);
+    if (!app.DrawnFrame().modal) touch16(app, lotX, lotY);
+    require(app.DrawnFrame().modal && app.ScriptButtonPos("dlg1", x, y),
+            "touching the lot did not open the zone selection and Cancel");
+    button16(app, BTN_B);
+    record = app.Front()->Model().Lot(9);
+    require(!app.DrawnFrame().modal && !app.Session() && record &&
+            record->Family == family && record->Community == community,
+            "canceling zone selection changed the lot or started a session");
+    std::cout << "PASS compact zoning uses the shared map transaction and preserves the lot on Cancel\n";
+    return 0;
+}
+
+static int compactParity(App& app, LotSession& session) {
+    using namespace FSO::SimAntics::Engine;
+    app.Speed = 0;
+    frame16(app);
+    auto& settings = app.Front()->Settings();
+    require(settings.AutonomyLevel == 0 && settings.FreeWill && session.VM()->FreeWillEnabled,
+            "the explicit Free Will setting lost to the legacy numeric field on entry");
+    auto& options = front::GameOptions::Get();
+    require(options.Tap("gopt_freewill") && !session.VM()->FreeWillEnabled, "turning Free Will off did not reach the VM");
+    require(options.Tap("gopt_freewill") && session.VM()->FreeWillEnabled && settings.AutonomyLevel == 0,
+            "turning Free Will on did not reach the VM or rewrote the legacy field");
+
+    auto* person = session.SelectedSim();
+    require(person && person->Thread, "queue fixture needs a selected resident");
+    auto& thread = *person->Thread;
+    thread.Queue.clear();
+    thread.ActiveQueueBlock = 0;
+    for (uint16_t i = 0; i < 9; ++i) {
+        auto action = std::make_shared<VMQueuedAction>();
+        action->UID = 200 + i;
+        action->IconOwner(person);
+        thread.Queue.push_back(std::move(action));
+    }
+    frame16(app);
+    int x = 0, y = 0;
+    require(app.ScriptButtonPos("queue8", x, y), "the ninth queue item had no compact hit target");
+    touch16(app, x, y);
+    require(thread.Queue.size() == 8 && thread.Queue.back()->UID == 207,
+            "the last compact queue hit removed the wrong action");
+    thread.Queue.clear();
+    thread.ActiveQueueBlock = -1;
+
+    PendingDialog notice;
+    notice.Title = "Compact paging fixture";
+    notice.Block = true;
+    notice.HasYes = true;
+    for (int i = 0; i < 8; ++i) notice.Message += "This is on the first page.\n";
+    for (int i = 0; i < 4; ++i) notice.Message += "The remainder is on the next page.\n";
+    session.Dialogs.push_back(std::move(notice));
+    frame16(app);
+    const auto first = app.Top.Px;
+    button16(app, BTN_DOWN);
+    require(app.DrawnFrame().modal && session.Dialogs.size() == 1 && app.Top.Px != first,
+            "paging the compact notice did not show the remainder or answered the dialog");
+    button16(app, BTN_A);
+    require(session.Dialogs.empty(), "the paged notice could not be answered");
+
+    button16(app, BTN_START);
+    require(app.ScriptButtonPos("roof", x, y), "compact camera options have no Roof control");
+    touch16(app, x, y);
+    require(session.RoofView() && session.World()->DesktopCameraConstrained,
+            "compact controls did not show the roof or constrain the camera");
+    const auto rotation = session.World()->State.Rotation();
+    require(app.ScriptButtonPos("opt_rotl", x, y), "compact camera options omitted rotation");
+    touch16(app, x, y);
+    require(session.World()->State.Rotation() != rotation, "compact camera options did not rotate");
+
+    session.MarkLotSaved();
+    require(!session.HasUnsavedHomeChanges() && app.ScriptButtonPos("gopt_quit", x, y),
+            "fixture needs a clean home and a Quit control");
+    touch16(app, x, y);
+    require(app.DrawnFrame().modal && app.ScriptButtonPos("dlg1", x, y) &&
+            !app.ScriptButtonPos("dlg2", x, y), "clean compact home offered the extra save choice");
+    button16(app, BTN_B);
+    require(app.Session() == &session && !app.DrawnFrame().modal && !app.QuitRequested,
+            "canceling the compact quit did not restore the home");
+    std::cout << "PASS compact autonomy, full player queue, dialog paging, roof/camera and clean-home quit\n";
+    return 0;
+}
+
+static constexpr int fixtureBudget = 4321;
+
+static int compactSave(App& app, LotSession& session) {
+    app.Speed = 0;
+    require(session.CanEnterLive() && !session.Family.empty(), "save fixture needs an occupied home");
+    session.SetBudget(fixtureBudget);
+    session.MarkLotEdited();
+    auto& settings = app.Front()->Settings();
+    settings.ExportHTML = false;
+    button16(app, BTN_START);
+    int x = 0, y = 0;
+    require(app.ScriptButtonPos("gopt_play", x, y), "compact Play Options missing");
+    touch16(app, x, y);
+    require(app.ScriptButtonPos("gopt_html", x, y), "compact HTML export option missing");
+    touch16(app, x, y);
+    require(settings.ExportHTML, "compact HTML export option did not apply");
+    require(app.ScriptButtonPos("gopt_save", x, y), "compact Save control missing");
+    touch16(app, x, y);
+    frame16(app);
+    require(app.Session() == &session && !session.HasUnsavedHomeChanges() &&
+            app.Log.find("saved house and neighbourhood") != std::string::npos,
+            "player save did not durably complete");
+    require(app.Log.find("[save] exported family HTML") != std::string::npos,
+            "player save did not export the requested HTML report");
+    std::cout << "PASS compact player save and HTML export budget=" << session.Budget()
+              << " residents=" << session.Family.size() << '\n';
+    return 0;
+}
+
+static int desktopReopen(LotSession& session) {
+    require(session.CanEnterLive() && !session.Family.empty() && session.Budget() == fixtureBudget,
+            "PC did not reopen the occupied house and budget saved by the compact frontend");
+    std::cout << "PASS PC reopened the compact save budget=" << session.Budget()
+              << " residents=" << session.Family.size() << '\n';
+    return 0;
+}
+
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-save|desktop-reopen");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
- const bool compact = mode == "compact-tutorial" || mode == "compact-focus" || mode == "compact-catalog";
+ const bool compact = mode.rfind("compact-",0)==0;
+ const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
  // Compact fixtures exercise presentation and input without independent
  // lot scripts introducing dialogs at the same frame boundary.
  if(compact)CheatState::Get().Sweep=false;
@@ -490,18 +783,28 @@ int main(int argc,char**argv){try{
  require(a.Init(c),"init failed");
  if (audioTest) return lotLoadingAudio(a, mode, titleMusicRequested);
  if(mode=="presented")return presented(a);
- const int house=compact?69:mode=="vacation-picker"?5:9;
+ if(mode=="compact-rezone")return compactRezone(a);
+ if(mode=="compact-parity"){
+  a.Front()->Settings().AutonomyLevel=0;
+  a.Front()->Settings().FreeWill=true;
+ }
+ const bool crossSave = mode=="compact-save" || mode=="desktop-reopen";
+ const int house=(compact || lighting || crossSave)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
  for(int i=0;i<240&&!a.Session();++i)a.Frame(AppInput{},0);require(a.Session()&&a.CurrentMode()==App::Mode::Live,"house not live");
  auto s=a.Session();
- if(compact)s->Dialogs.clear(); // The copied house also has authentic startup notices.
+ if(compact || lighting || crossSave)s->Dialogs.clear(); // The copied house also has authentic startup notices.
  else require(s->Dialogs.empty(),"unexpected baseline dialog");
  auto vm=s->VM();
  if(mode=="vacation-picker")return vacationPicker(a,*s);
  if(mode=="compact-tutorial")return compactTutorial(a,*s);
  if(mode=="compact-focus")return compactFocus(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
+ if(mode=="compact-parity")return compactParity(a,*s);
+ if(mode=="compact-save")return compactSave(a,*s);
+ if(mode=="desktop-reopen")return desktopReopen(*s);
+ if(lighting)return worldLighting(a,*s);
  bool hook=false;int64_t boundary=0;const auto before=s->Updates;
  vm->OnTraceInstruction=[&](auto*,uint16_t,int){if(hook||mode=="normal"||(mode=="edge"&&s->Updates-before<151))return;hook=true;boundary=s->Updates+1;
   if(mode=="travel"){require(bool(vm->OnRequestLotSwitch),"App travel consumer missing");vm->OnRequestLotSwitch(-1);}

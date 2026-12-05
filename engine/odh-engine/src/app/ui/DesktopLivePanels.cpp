@@ -6,7 +6,7 @@
 #include "content/TS1NeighbourProvider.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "app/ui/OriginalPCUI.h"
-#include "app/ui/DesktopHousePanel.h"
+#include "app/ui/LiveHousePanel.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/LotScreen.h"
 #include "app/ui/UIGraphics.h"
@@ -444,7 +444,7 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
             }
         }
     }
-    if(tab==odh_host::LivePanelTab::house)out.house=DesktopHouseSnapshot(session);
+    if(tab==odh_host::LivePanelTab::house)out.house=LiveHouseSnapshot(session);
     return out;
 }
 void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTab tab,

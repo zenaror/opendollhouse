@@ -205,12 +205,15 @@ public:
     bool ScriptButtonPos(const std::string& id, int& x, int& y) const;
     bool ScriptObjectPos(const std::string& name, int& x, int& y, std::string* found);
     std::string DescribeQueue();
-    void ConstrainDesktopCamera();
+    void ConstrainCamera();
+    void RotateCamera(int dir);
+    void ZoomCamera(int dir);
     bool ShowStats = false;
     std::string StatsLine;
 
     static const Rect GadgetRect;   // left column of the control panel
     static const Rect PanelRect;    // right part (mode panel)
+    static constexpr int CompactTutorialFooterHeight = 27;
 
 private:
     Canvas _CompactPreviousPane;
@@ -227,7 +230,7 @@ private:
     bool DesktopDetailsVisible() const {
         return !DesktopBuyCollapsed && (CurrentMode != Mode::Live || TutorialLivePanelOpen);
     }
-    std::optional<st::Point> DesktopCameraViewport() const;
+    st::Point CameraViewport() const;
     std::string TutorialHighlight;
     Rect TutorialRelationshipTarget{};
     double TutorialHighlightSince=-1;
@@ -244,8 +247,6 @@ private:
 
     void HandleInput(const AppInput& in, double dtMs);
     void HandleButtons(const AppInput& in);
-    void RotateCamera(int dir);
-    void ZoomCamera(int dir);
     void HandleTap(const std::string& id);
     void DrawTop();
     void DrawBottom();

@@ -5,6 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <optional>
+#include <string>
+#include <string_view>
 
 namespace odh_host {
 // Original EXE0050f668:19topics share four adult/child pairs.
@@ -27,4 +30,13 @@ enum class LiveRelationshipFilter { family, friends, stars, all };
 inline std::size_t live_relationship_frame(int longTerm) noexcept {
     return static_cast<std::size_t>(std::min(4,(std::clamp(longTerm,-100,100)+100)/40));
 }
+struct LiveHouseInfo {
+    std::optional<std::uint32_t> area_square_feet, bedrooms, bathrooms;
+    std::array<std::optional<std::int16_t>,5> ratings{}; // Size, Furnishings, Yard, Upkeep, Layout.
+    std::optional<std::string> lot_name; // Localized classification from Live.iff.
+};
+enum class HouseAreaUnits { square_feet, square_metres };
+HouseAreaUnits original_house_area_units(std::uint8_t authenticated_language);
+std::uint32_t house_display_area(std::uint32_t square_feet, HouseAreaUnits);
+std::string format_panel_value(std::string format, std::string_view token, const std::string& value);
 }

@@ -1001,21 +1001,20 @@ void LotScreen::HandleTap(const std::string& id) {
     PanelOf(this)->Tap(id);
 }
 
-std::optional<st::Point> LotScreen::DesktopCameraViewport() const {
-    if (!Desktop) return std::nullopt;
-    return st::Point(Top->Width, Top->Height - (DesktopDetailsVisible() ? 100 : 0));
+st::Point LotScreen::CameraViewport() const {
+    return st::Point(Top->Width, Top->Height - (Desktop && DesktopDetailsVisible() ? 100 : 0));
 }
 
-void LotScreen::ConstrainDesktopCamera() {
-    if (auto viewport = DesktopCameraViewport()) S->ConstrainDesktopCamera(*viewport);
+void LotScreen::ConstrainCamera() {
+    S->ConstrainDesktopCamera(CameraViewport());
 }
 
 void LotScreen::RotateCamera(int dir) {
-    S->Rotate(dir, DesktopCameraViewport());
+    S->Rotate(dir, CameraViewport());
 }
 
 void LotScreen::ZoomCamera(int dir) {
-    S->Zoom(dir, DesktopCameraViewport());
+    S->Zoom(dir, CameraViewport());
 }
 
 void LotScreen::HandleButtons(const AppInput& in) {
@@ -1347,7 +1346,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
             if(motion.diagonal_edge)delta.Y*=.5f;
             const auto before = s.World()->State.CenterTile();
             s.World()->State.CenterTile(before + delta);
-            ConstrainDesktopCamera();
+            ConstrainCamera();
             if (s.World()->State.CenterTile() != before) ++s.PlayerScrollRevision;
         }
         odh_host::OriginalCursorPolicyInput cursor;
@@ -1698,9 +1697,9 @@ void LotScreen::DrawQueueTop(VMAvatar* sim) {
 #endif
     if (!sim || !sim->Thread) return;
     int x = 4, shown = 0;
-    for (size_t i = 0; i < sim->Thread->Queue.size() && shown < 8; ++i) {
+    for (size_t i = 0; i < sim->Thread->Queue.size() && shown < UILiveMode::CompactQueueSlots; ++i) {
         auto& action = sim->Thread->Queue[i];
-        if (int(i) < sim->Thread->ActiveQueueBlock || action->HasHiddenIcon() ||
+        if (!action || int(i) < sim->Thread->ActiveQueueBlock || action->HasHiddenIcon() ||
             action->Mode == Engine::VMQueueMode::ParentExit || action->Mode == Engine::VMQueueMode::Idle) continue;
         const int size = shown == 0 ? 34 : 26;
         DrawCompactQueueIcon(*Top, Rect(x, 4, size, size), action->IconOwner(), shown == 0,

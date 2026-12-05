@@ -274,27 +274,21 @@ bool UIBuildMode::Select(int index, bool automatic) {
     const auto* e = Current[(size_t)index];
     const auto prepareQueryArt = [&]() {
 #ifndef __3DS__
-        if (L->Buy->DesktopQueryVisible) {
+        if (L->Desktop && L->Buy->DesktopQueryVisible) {
             const auto diagnostic = OriginalPCUI::Get().PrepareCatalogThumbnail(e->GUID);
             if (L->Log && !diagnostic.empty()) *L->Log += "catalog thumbnail: " + diagnostic + "\n";
         }
 #endif
     };
-    const bool desktop = L->Desktop;
     const bool unaffordable = !L->S->CanAfford(int(e->Price));
     // A brush's price is only known after the gesture: removing material
     // can be free or return money. Placed objects still need funds up front.
     const bool quoteOnly = unaffordable && e->Special == UICatalogElement::SpecialType::None;
-    if (!desktop && quoteOnly) {
-        PlayUISound(UISounds::Error);
-        L->ShowTopTip(GameText::Get().PlacementError((int)VMPlacementError::InsufficientFunds), 200, 100, RGBA(170, 0, 0));
-        return false;
-    }
     ReleaseControl();
     if (L->Holder->Holding) L->Holder->ClearSelected();
     Selection = index;
     _ActiveElement = e;
-    L->Buy->DesktopQueryVisible = L->Desktop && !automatic;
+    L->Buy->DesktopQueryVisible = (L->Desktop || quoteOnly) && !automatic;
     switch (e->Special) {
         case UICatalogElement::SpecialType::WallStyle:
             Control.reset(new UIWallPlacer(L->S, { (int)e->Pattern, (int)e->ResID }));
@@ -309,7 +303,7 @@ bool UIBuildMode::Select(int index, bool automatic) {
         default: {
             if (!quoteOnly) {
                 auto* vm = L->S->VM();
-                const auto facing = desktop && vm->TS1 && CurrentTool == Tool::Fireplace ? Direction::WEST : Direction::NORTH;
+                const auto facing = vm->TS1 && CurrentTool == Tool::Fireplace ? Direction::WEST : Direction::NORTH;
                 auto group = vm->Context->CreateObjectInstance(e->GUID, LotTilePos::OUT_OF_WORLD, facing, true, true);
                 if (group == nullptr || group->Objects.empty()) { Selection = -1; return false; }
                 L->Holder->SetSelected(group, (int)e->Price, e->GUID);
@@ -933,9 +927,9 @@ void UIBuildMode::DrawTerrainMarkers(Canvas& top) {
 
 void UIBuildMode::DrawTop(Canvas& top) {
     if (L->Holder->Holding) { L->Buy->DrawTop(top); return; }
-    if (_ActiveElement && (L->Desktop ? L->Buy->DesktopQueryVisible : bool(Control))) {
+    if (_ActiveElement && (L->Buy->DesktopQueryVisible || (!L->Desktop && Control))) {
         const int price = int(_ActiveElement->Price);
-        const bool unaffordable = L->Desktop && !L->S->CanAfford(price);
+        const bool unaffordable = (L->Desktop || !Control) && !L->S->CanAfford(price);
         UIBuyMode::DrawQueryPanel(L, top, _ActiveElement, price, false, unaffordable);
     }
     if (Control) {

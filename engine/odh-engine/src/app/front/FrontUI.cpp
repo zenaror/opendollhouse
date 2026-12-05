@@ -160,19 +160,19 @@ void FrontDialog::Show(const std::string& title, const std::string& message,
     _Confirmation = false;
     _LotDetails.reset();
     _FirstLine=_MaxFirstLine=0;
+    _ScrollUp = _ScrollDown = {};
     Choices.clear();SelectedChoice=0;
     Buttons.clear();
     for (size_t i = 0; i < buttons.size(); i++) { TextButton b; b.Label = buttons[i]; b.Id = std::to_string(i); Buttons.push_back(b); }
     OnResult = onResult;
     _CancelButton = cancelButton;
+    _CompactIllustration = {};
+    if (!illustration.empty()) {
+        ResGraphics::Get().Load(illustration, _CompactIllustration);
+    }
 #ifndef __3DS__
     _Illustration.reset();
-    if (!illustration.empty()) {
-        Canvas image;
-        if (ResGraphics::Get().Load(illustration, image)) _Illustration.emplace(original::Bitmap(image));
-    }
-#else
-    (void)illustration;
+    if (_CompactIllustration.Width) _Illustration.emplace(original::Bitmap(_CompactIllustration));
 #endif
     Open = true;
 }
@@ -344,6 +344,16 @@ bool FrontDialog::Update(const AppInput& in) {
     if(_Desktop && Choices.empty()) {
         _FirstLine=std::clamp(_FirstLine-in.WheelY*3+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0),0,_MaxFirstLine);
     }
+    if (!_Desktop && !_LotDetails && _MaxFirstLine) {
+        const bool previous = (in.TouchDown && _ScrollUp.W && _ScrollUp.Contains(in.TouchX, in.TouchY)) ||
+                              (Choices.empty() && (in.Down & BTN_UP));
+        const bool next = (in.TouchDown && _ScrollDown.W && _ScrollDown.Contains(in.TouchX, in.TouchY)) ||
+                          (Choices.empty() && (in.Down & BTN_DOWN));
+        if (previous || next) {
+            _FirstLine = std::clamp(_FirstLine + int(next) - int(previous), 0, _MaxFirstLine);
+            return true;
+        }
+    }
     int chosen = -1;
     for (size_t i = 0; i < Buttons.size(); i++) if (Buttons[i].Update(in)) chosen = (int)i;
     if (chosen < 0 && !acceptUsed && ((in.Down & BTN_A) || in.DesktopAccept) && !Buttons.empty()) chosen = 0;
@@ -441,10 +451,17 @@ bool FrontDialog::Draw(Canvas& c) {
     }
 #endif
     c.Dim(0, 0, c.Width, c.Height, 120);
-    auto lines = Wrap(TS1Size::S10, Message, DLG_W - 24);
-    if (lines.size() > 10) lines.resize(10);
-    int lh = TextH(TS1Size::S10) + 1;
-    int h = 34 + (int)lines.size() * lh + 36;
+    const bool hasPicture = _CompactIllustration.Width > 0 && _CompactIllustration.Height > 0;
+    const int pictureSpace = hasPicture ? 68 : 0;
+    const auto lines = Wrap(TS1Size::S10, ToLatin1(Message), DLG_W - 24 - pictureSpace);
+    const int lh = TextH(TS1Size::S10) + 1;
+    const int choiceHeight = 22 * int(Choices.size());
+    const int maxLines = std::max(1, (c.Height - 80 - choiceHeight) / lh);
+    _MaxFirstLine = std::max(0, int(lines.size()) - maxLines);
+    _FirstLine = std::min(_FirstLine, _MaxFirstLine);
+    const int endLine = std::min(int(lines.size()), _FirstLine + maxLines);
+    const int bodyHeight = std::max(hasPicture ? 60 : 0, (endLine - _FirstLine) * lh);
+    const int h = 70 + bodyHeight + choiceHeight;
     Rect p((c.Width - DLG_W) / 2, std::max(2, (c.Height - h) / 2), DLG_W, h);
     auto& art = FrontArt::Get();
     if (art.DialogTiler.Width > 0) {
@@ -452,9 +469,49 @@ bool FrontDialog::Draw(Canvas& c) {
         NineSlice(c, art.DialogTiler, Rect(p.X + 4, p.Y + 4, p.W - 8, p.H - 8), 14);
     } else c.FillRoundRect(p, 10, RGBA(0, 10, 80, 235));
     c.StrokeRoundRect(p.X + 2, p.Y + 2, p.W - 4, p.H - 4, 10, RGBA(90, 120, 210, 200));
-    TextCentered(c, TS1Size::S12, Rect(p.X, p.Y + 7, p.W, 18), Fit(TS1Size::S12, Title, p.W - 16), RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
+    TextCentered(c, TS1Size::S12, Rect(p.X, p.Y + 7, p.W, 18), Fit(TS1Size::S12, ToLatin1(Title), p.W - 48), RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
+    if (hasPicture) {
+        const auto& pic = _CompactIllustration;
+        const float scale = std::min(60.f / pic.Width, 60.f / pic.Height);
+        const int w = std::max(1, int(pic.Width * scale)), height = std::max(1, int(pic.Height * scale));
+        c.BlitScaled(pic.Px.data(), pic.Width, pic.Height, Rect(p.X + 12, p.Y + 30, w, height), true);
+    }
     int y = p.Y + 30;
-    for (auto& l : lines) { Text(c, TS1Size::S10, p.X + 12, y, l, RGBA(255, 255, 255), RGBA(0, 0, 30, 160)); y += lh; }
+    for (int i = _FirstLine; i < endLine; ++i) {
+        Text(c, TS1Size::S10, p.X + 12 + pictureSpace, y, lines[size_t(i)], RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
+        y += lh;
+    }
+    y = p.Y + 30 + bodyHeight;
+    for (size_t i = 0; i < Choices.size(); ++i) {
+        auto& choice = Choices[i];
+        choice.R = Rect(p.X + 28, y, p.W - 56, 20);
+        const bool selected = SelectedChoice == int(i);
+        const auto& radio = art.RadioBtn;
+        if (radio.Width == 120 && radio.Height == 20) {
+            Canvas cell;
+            Crop(radio, cell, (selected ? 1 : 0) * 20, 0, 20, 20);
+            c.Blit(cell.Px.data(), 20, 20, choice.R.X, y, true);
+        } else {
+            c.StrokeCircle(choice.R.X + 10, y + 10, 6, RGBA(190, 205, 245));
+            if (selected) c.FillCircle(choice.R.X + 10, y + 10, 3, RGBA(255, 216, 96));
+        }
+        Text(c, TS1Size::S10, choice.R.X + 24, y + 2, Fit(TS1Size::S10, ToLatin1(choice.Label), choice.R.W - 25),
+             RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
+        y += 22;
+    }
+    _ScrollUp = _ScrollDown = {};
+    if (_FirstLine > 0) {
+        TextButton previous;
+        previous.R = _ScrollUp = Rect(p.X + 5, p.Y + 6, 19, 19);
+        previous.Label = "<";
+        previous.Draw(c);
+    }
+    if (_FirstLine < _MaxFirstLine) {
+        TextButton next;
+        next.R = _ScrollDown = Rect(p.Right() - 24, p.Y + 6, 19, 19);
+        next.Label = ">";
+        next.Draw(c);
+    }
     int n = (int)Buttons.size();
     int bw = std::min(100, (p.W - 24) / std::max(1, n) - 6);
     int bx = p.X + (p.W - n * (bw + 6) + 6) / 2;

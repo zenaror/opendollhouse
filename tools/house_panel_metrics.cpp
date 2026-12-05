@@ -1,10 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "house_panel_metrics.hpp"
+#include "live_panel_fields.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace odh_host {
+HouseAreaUnits original_house_area_units(std::uint8_t language) {
+    if (language < 1 || language > 20)
+        throw odh::FormatError("House area language outside authenticated range");
+    return language == 1 || language == 2 ? HouseAreaUnits::square_feet : HouseAreaUnits::square_metres;
+}
+
+std::uint32_t house_display_area(std::uint32_t squareFeet, HouseAreaUnits units) {
+    if (units == HouseAreaUnits::square_feet) return squareFeet;
+    if (units != HouseAreaUnits::square_metres) throw odh::FormatError("unknown House area units");
+    // Original 0x52e79d rounds the float32 conversion for display.
+    float value = static_cast<float>(squareFeet) * 0.09290304034948349f;
+    value += 0.5f;
+    return static_cast<std::uint32_t>(value);
+}
+
+std::string format_panel_value(std::string format, std::string_view token, const std::string& value) {
+    const auto at = format.find(token);
+    if (at != std::string::npos) format.replace(at, token.size(), value);
+    return format;
+}
+
 namespace {
 std::optional<std::int16_t> rating(float value){
     if(!std::isfinite(value))return {};

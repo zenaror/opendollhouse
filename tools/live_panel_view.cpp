@@ -12,17 +12,6 @@ template<std::size_t N> bool complete(const std::array<std::optional<std::int16_
     return std::all_of(values.begin(),values.end(),[](const auto& value){return value.has_value();});
 }
 }
-HouseAreaUnits original_house_area_units(std::uint8_t language){
-    if(language<1||language>20)throw odh::FormatError("House area language outside authenticated range");
-    return language==1||language==2?HouseAreaUnits::square_feet:HouseAreaUnits::square_metres;
-}
-std::uint32_t house_display_area(std::uint32_t square_feet,HouseAreaUnits units){
-    if(units==HouseAreaUnits::square_feet)return square_feet;
-    if(units!=HouseAreaUnits::square_metres)throw odh::FormatError("unknown House area units");
-    // Original52e79d: rounded float32 conversion affects presentation only.
-    float value=static_cast<float>(square_feet)*0.09290304034948349f;
-    value+=0.5f;return static_cast<std::uint32_t>(value);
-}
 LiveCareerSource live_career_source(std::int16_t age,std::int16_t job,std::int16_t level)noexcept{
     // Original004eaa44/004ea85e: school owns CARR-1/level0 and uses PD57.
     return age<18?LiveCareerSource{-1,0,57,true}:LiveCareerSource{job,level,63,false};
@@ -192,13 +181,6 @@ LiveHouseLayout live_house_layout(const OriginalControlPanelLayout& common){
     for(unsigned n=0;n<4;++n)out.values[n]=panel_rect(common,0,float(18+20*n),80,16);
     return out;
 }
-namespace {
-std::string house_value_text(std::string format,std::string_view token,const std::string& value){
-    const auto at=format.find(token);
-    if(at!=std::string::npos)format.replace(at,token.size(),value);
-    return format;
-}
-}
 LiveSchoolLayout live_school_layout(const OriginalControlPanelLayout& common){
     // Original532d31..532d7e sizes the grade button to the whole school
     // container width and its font height, then centers it vertically.
@@ -284,9 +266,9 @@ void LivePanelView::draw(odh::RasterFrame& frame,const LivePanelSnapshot& snapsh
         const auto house_layout=live_house_layout(common);const auto& house=*snapshot.house;
         text(text_.house,house_layout.title,true);
         const std::array<std::optional<std::uint32_t>,3> counts{house.area_square_feet,house.bedrooms,house.bathrooms};
-        for(unsigned n=0;n<3;++n)text(house_value_text(text_.house_value_formats[n],"%d",
+        for(unsigned n=0;n<3;++n)text(format_panel_value(text_.house_value_formats[n],"%d",
             counts[n]?std::to_string(n==0?house_display_area(*counts[n],text_.house_area_units):*counts[n]):text_.house_missing),house_layout.values[n],false,LiveTextAlignment::right);
-        text(house_value_text(text_.house_value_formats[3],"%s",house.lot_name?*house.lot_name:text_.house_missing),
+        text(format_panel_value(text_.house_value_formats[3],"%s",house.lot_name?*house.lot_name:text_.house_missing),
             house_layout.values[3],false,LiveTextAlignment::right);
         for(unsigned n=0;n<5;++n){
             text(text_.house_rating_names[n],house_layout.rating_labels[n],false,LiveTextAlignment::right);

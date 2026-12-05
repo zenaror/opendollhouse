@@ -1152,7 +1152,7 @@ add_library(odh_buy_mode_view tools/original_control_panel.cpp tools/object_pick
   tools/live_panel_view.cpp tools/live_panel_snapshot.cpp tools/original_options_view.cpp)
 target_include_directories(odh_buy_mode_view PUBLIC tools)
 target_link_libraries(odh_buy_mode_view PUBLIC odh_buy_mode odh_saved_object_renderer odh_catalog_object_thumbnail odh_catalog_object_visuals
-  odh_graphics_state odh_formats odh_definition_index odh_original_ui_art odh_world odh_relationship)
+  odh_graphics_state odh_formats odh_definition_index odh_original_ui_art odh_world odh_relationship odh_house_panel_metrics)
 target_compile_features(odh_buy_mode_view PUBLIC cxx_std_17)
 set_target_properties(odh_buy_mode_view PROPERTIES CXX_EXTENSIONS OFF)
 if(TARGET odh_linux_ui_strings AND ODH_LINUX_TEXT_TARGET)

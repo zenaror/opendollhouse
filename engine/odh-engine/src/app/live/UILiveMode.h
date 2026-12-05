@@ -44,11 +44,15 @@ public:
 
 private:
     friend class LotScreen;
+    static constexpr int CompactQueueSlots = 9; // One active action and eight waiting.
     std::vector<uint16_t> _QueueUIDs;
+    int _QueueOwner = 0;
     int _RelScroll = 0;
     int _InterestScroll = 0;
     int _CompactInterestTopic = -1;
     std::optional<bool> _CompactRelationshipStars;
+    std::optional<odh_host::LiveHouseInfo> _HouseSnapshot;
+    double _HouseSnapshotAt = -1;
     enum class CompactDetailKind : int16_t {
         Other, Need = 2, Relationship = 9, Career = 11, Skill = 13, Trait = 15
     };

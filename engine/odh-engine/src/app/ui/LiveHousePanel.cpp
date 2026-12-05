@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+#include "app/ui/LiveHousePanel.h"
 #ifndef __3DS__
-#include "app/ui/DesktopHousePanel.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "linux_ui_strings.hpp"
+#else
+#include "app/ui/GameText.h"
+#endif
 #include "app/LotSession.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
@@ -19,7 +23,6 @@
 #include "files/FAR1/FAR1Archive.h"
 #include "house_panel_metrics.hpp"
 #include "house_panel_resources.hpp"
-#include "linux_ui_strings.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -49,15 +52,18 @@ const odh_host::HousePanelResources* house_resources(){
         // not registered by IffFile, so absence must be proved in the FAR member.
         if(iff->SourcePath!=provider->GlobalFar->Path())throw odh::FormatError("House selected Global source differs from provider");
         std::vector<uint8_t> bytes;bool found=false;
+        const odh_host::HousePanelResourceLimits limits;
         for(const auto& entry:provider->GlobalFar->GetAllFarEntries()){
             auto name=entry.Filename;for(auto& c:name)c=char(std::tolower(static_cast<unsigned char>(c)));
             if(name!="global.iff")continue;
             if(found)throw odh::FormatError("House selected Global has duplicate members");
+            if (entry.DataLength < 0 || uint64_t(entry.DataLength) > limits.iff_bytes)
+                throw odh::FormatError("House selected Global exceeds byte budget");
             found=true;bytes=provider->GlobalFar->GetEntry(entry);
         }
         if(!found)throw odh::FormatError("House selected Global member unavailable");
         std::string raw(reinterpret_cast<const char*>(bytes.data()),bytes.size());std::istringstream stream(raw,std::ios::binary);
-        auto values=odh_host::read_house_panel_resources(odh::View(stream,bytes.size()));
+        auto values=odh_host::read_house_panel_resources(odh::View(stream,bytes.size()), limits);
         // Use the selected runtime STR505, which may have an admitted patch.
         // Tunings above retain complete raw FCNS authentication and defaults.
         values.size_curve.reset();values.furnishings_curve.reset();
@@ -108,7 +114,7 @@ std::optional<std::vector<uint8_t>> current_pools(LotSession& session,const VMAr
     return out;
 }
 }
-std::optional<odh_host::LiveHouseInfo> DesktopHouseSnapshot(LotSession& session){
+std::optional<odh_host::LiveHouseInfo> LiveHouseSnapshot(LotSession& session){
     const auto content=FSO::Content::Content::Get();const auto hood=content?content->Neighborhood.get():nullptr;
     const auto vm=session.VM();const auto context=session.Context();
     const auto family=vm?FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::CurrentFamily(vm):nullptr;
@@ -159,12 +165,16 @@ std::optional<odh_host::LiveHouseInfo> DesktopHouseSnapshot(LotSession& session)
     odh_host::LiveHouseInfo out;out.area_square_feet=calculated.area_square_feet;
     out.bedrooms=calculated.bedrooms;out.bathrooms=calculated.bathrooms;out.ratings=calculated.ratings;
     if(const auto classification=odh_host::house_lot_class(simi->GlobalData[23])){
+#ifndef __3DS__
         odh_host::GameUiStrings labels(content->SimsCompleteDir,odh_host::GameUiStringResource::live_panels);
         const auto text=labels.get(138,*classification,TextLanguage(),"");if(!text.empty())out.lot_name=text;
+#else
+        const auto text = GameText::Get().Live(138, int(*classification), "");
+        if (!text.empty()) out.lot_name = text;
+#endif
     }
     // Furnishings requires current complete object/architecture valuation;
     // Layout requires actual routing history. Neither is a cached SIMI total.
     return out;
 }
 }}
-#endif

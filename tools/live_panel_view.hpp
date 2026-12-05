@@ -81,12 +81,6 @@ struct LiveRelationshipInfo {
     std::optional<std::int16_t> daily,long_term;
     bool friends=false,love=false,deep_love=false;
 };
-struct LiveHouseInfo {
-    std::optional<std::uint32_t> area_square_feet,bedrooms,bathrooms;
-    std::array<std::optional<std::int16_t>,5> ratings{}; // Size/Furnishings/Yard/Upkeep/Layout,0..100.
-    // Already localized actual classification/name for Live133[9], not filename.
-    std::optional<std::string> lot_name;
-};
 struct LivePanelSnapshot {
     bool has_selected_person=false;
     std::array<std::optional<std::int16_t>,6> skills{};
@@ -100,10 +94,6 @@ struct LivePanelSnapshot {
     std::optional<LiveInterestsInfo> interests;
     std::optional<LiveHouseInfo> house;
 };
-enum class HouseAreaUnits { square_feet,square_metres };
-// Original interface locale uses imperial for USEnglish1/UKEnglish2 only.
-HouseAreaUnits original_house_area_units(std::uint8_t authenticated_language);
-std::uint32_t house_display_area(std::uint32_t square_feet,HouseAreaUnits);
 struct LivePanelText {
     std::string career="Job",skills="Skills",performance="Performance",salary="Salary",unemployed="Unemployed",
         personality="Personality",relationships="Relationships",no_relationships="";

@@ -401,7 +401,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
 
     // ---------------- render
     double t1 = Now();
-    lot.ConstrainDesktopCamera();
+    lot.ConstrainCamera();
     // FreeSims: walls cut around the mouse. ADDED(sims): around the pointer or the stylus, whichever is in use;
     // with the pointer hidden and no touch the last cut stays.
     if (in.PointerCancelled)

@@ -56,20 +56,27 @@ void UIUCP::Draw(LotScreen& L, Canvas& c, const Rect& r) {
     L.Hit(Rect(r.X, r.Y + 174, r.W, 14), "clock");
 
     // TS1 mood meter: green bars rise above the line for a good mood, red ones fall below it for a bad one
-    Rect meter(r.X + 10, r.Y + 191, 27, 46);
+    const auto& dialogs = L.S->Dialogs;
+    const bool tutorialFooter = !L.Pie.IsOpen && (dialogs.empty()
+        ? L.S->VM()->TS1TutorialHelpTarget() != nullptr
+        : dialogs.front().Type == 4 && dialogs.front().Tutorial && !dialogs.front().Block);
+    Rect meter(r.X + 10, r.Y + 191, 27, tutorialFooter ? 20 : 46);
+    const int half = (meter.H - 2) / 2;
     c.FillRect(meter, RGBA(0, 0, 30));
-    c.FillRect(meter.X - 2, meter.Y + 22, meter.W + 4, 1, RGBA(140, 150, 230));
+    c.FillRect(meter.X - 2, meter.Y + half, meter.W + 4, 1, RGBA(140, 150, 230));
     auto sim = L.S->SelectedSim();
     if (sim != nullptr) {
         int mood = std::max(-100, std::min(100, (int)sim->GetMotiveData(FSO::SimAntics::Model::VMMotive::Mood)));
         if (mood > 0) {
-            int h = std::max(1, mood * 22 / 100);
-            if (!UIGraphics::Get().DrawImage(c, "cpanel/Greenbars.BMP", Rect(meter.X, meter.Y + 22 - h, 27, h), Rect(0, 25 - (h * 25 + 21) / 22, 27, (h * 25 + 21) / 22)))
-                for (int k = 0; k < h; k += 4) c.FillRect(meter.X + 2, meter.Y + 21 - k - 2, 23, 3, RGBA(40, 220, 60));
+            int h = std::max(1, mood * half / 100);
+            const int sourceHeight = (h * 25 + half - 1) / half;
+            if (!UIGraphics::Get().DrawImage(c, "cpanel/Greenbars.BMP", Rect(meter.X, meter.Y + half - h, 27, h), Rect(0, 25 - sourceHeight, 27, sourceHeight)))
+                for (int k = 0; k < h; k += 4) c.FillRect(meter.X + 2, meter.Y + half - k - 3, 23, 3, RGBA(40, 220, 60));
         } else if (mood < 0) {
-            int h = std::max(1, -mood * 22 / 100);
-            if (!UIGraphics::Get().DrawImage(c, "cpanel/Redbars.bmp", Rect(meter.X, meter.Y + 24, 27, h), Rect(0, 0, 27, (h * 25 + 21) / 22)))
-                for (int k = 0; k < h; k += 4) c.FillRect(meter.X + 2, meter.Y + 24 + k, 23, 3, RGBA(230, 40, 40));
+            int h = std::max(1, -mood * half / 100);
+            const int sourceHeight = (h * 25 + half - 1) / half;
+            if (!UIGraphics::Get().DrawImage(c, "cpanel/Redbars.bmp", Rect(meter.X, meter.Y + half + 2, 27, h), Rect(0, 0, 27, sourceHeight)))
+                for (int k = 0; k < h; k += 4) c.FillRect(meter.X + 2, meter.Y + half + 2 + k, 23, 3, RGBA(230, 40, 40));
         }
     }
 }

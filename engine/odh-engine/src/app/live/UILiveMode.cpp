@@ -7,6 +7,7 @@
 // UIPersonPage.cs, UIJobInfo.cs)
 #include "app/live/UILiveMode.h"
 #include "app/ui/LiveInventorySort.h"
+#include "app/ui/LiveHousePanel.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "original_live_help.hpp"
 #include "audio/GameAudio.h"
@@ -25,10 +26,8 @@
 #include "content/TS1NeighbourProvider.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
-#include "simantics/VMArchitecture.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
-#include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMQueuedAction.h"
@@ -40,8 +39,8 @@
 #include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/STR.h"
 #include "world/World.h"
-#include "world/model/FloorTile.h"
 #include <algorithm>
 #include <cstdio>
 #include <charconv>
@@ -68,7 +67,7 @@ UILiveMode::UILiveMode(LotScreen* owner) : UIModePanel(owner) {
     for (int i = 0; i < 8; i++) Motives.MotiveNames[i] = gt.Live(130, idx[i], Motives.MotiveNames[i].c_str());
 }
 
-void UILiveMode::Activate() { Motives.Reset(); _MotiveSim = -1; }
+void UILiveMode::Activate() { Motives.Reset(); _MotiveSim = -1; _HouseSnapshotAt = -1; }
 
 std::string UILiveMode::CursorArt() const { return _CursorArt; }
 
@@ -93,6 +92,7 @@ bool UILiveMode::Tap(const std::string& id) {
         if (i >= 0 && i < (int)_QueueUIDs.size()) {
             const auto uid = _QueueUIDs[(size_t)i];
             auto caller = s.SelectedSim();
+            if (!caller || caller->ObjectID != _QueueOwner) return true;
             auto thread = caller ? caller->Thread.get() : nullptr;
             const int callerID = caller ? caller->ObjectID : 0;
             const auto callerGUID = caller && caller->Object && caller->Object->OBJ ? caller->Object->OBJ->GUID : 0u;
@@ -145,6 +145,7 @@ bool UILiveMode::Tap(const std::string& id) {
         else if (id == "tab_house") t = Tab::House;
         else if (id == "tab_inv") t = Tab::Inventory;
         else if (id == "tab_interest") t = Tab::Interests;
+        if (t == Tab::House) _HouseSnapshotAt = -1;
         if (t == CurrentTab) Expanded = !Expanded;
         else CurrentTab = t;
         _RelScroll = 0;
@@ -342,20 +343,24 @@ void UILiveMode::DrawSpeed(Canvas& c, const Rect& r) {
 void UILiveMode::DrawQueue(Canvas& c, const Rect& r, VMAvatar* sim) {
     c.FillRect(r, RGBA(4, 8, 50));
     c.StrokeRect(r.X, r.Y, r.W, r.H, RGBA(70, 80, 160));
-    _QueueUIDs.clear();
     if (sim == nullptr || sim->Thread == nullptr) return;
-    int slot = std::min(r.W - 4, (r.H - 4) / 3);
-    int y = r.Y + 2;
-    for (size_t i = 0; i < sim->Thread->Queue.size() && _QueueUIDs.size() < 3; i++) {
+    _QueueOwner = sim->ObjectID;
+    const int columns = 3;
+    const int rows = CompactQueueSlots / columns;
+    const int cellWidth = (r.W - 4) / columns;
+    const int cellHeight = (r.H - 4) / rows;
+    const int slot = std::min(cellWidth, cellHeight) - 2;
+    for (size_t i = 0; i < sim->Thread->Queue.size() && _QueueUIDs.size() < CompactQueueSlots; i++) {
         auto& a = sim->Thread->Queue[i];
-        if (int(i) < sim->Thread->ActiveQueueBlock || a->HasHiddenIcon()) continue;
+        if (!a || int(i) < sim->Thread->ActiveQueueBlock || a->HasHiddenIcon()) continue;
         if (a->Mode == Engine::VMQueueMode::ParentExit || a->Mode == Engine::VMQueueMode::Idle) continue;
-        Rect qr(r.X + (r.W - slot) / 2, y, slot, slot);
-        L->DrawCompactQueueIcon(c, qr, a->IconOwner(), _QueueUIDs.empty(), L->Cancelled.count(a->UID) != 0);
-        char id[16]; snprintf(id, sizeof id, "queue%d", (int)_QueueUIDs.size());
-        L->Hit(qr, id);
+        const int index = int(_QueueUIDs.size());
+        const Rect cell(r.X + 2 + index % columns * cellWidth, r.Y + 2 + index / columns * cellHeight,
+                        cellWidth, cellHeight);
+        const Rect icon(cell.X + (cell.W - slot) / 2, cell.Y + (cell.H - slot) / 2, slot, slot);
+        L->DrawCompactQueueIcon(c, icon, a->IconOwner(), index == 0, L->Cancelled.count(a->UID) != 0);
+        L->Hit(cell, "queue" + std::to_string(index));
         _QueueUIDs.push_back(a->UID);
-        y += slot + 2;
     }
     if (_QueueUIDs.empty()) DrawTextCentered(c, FontId::Small, r, "-", theme::TextDim);
 }
@@ -400,6 +405,17 @@ void UILiveMode::DrawMood(Canvas& c, const Rect& r, VMAvatar* sim) {
 
 void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     auto& gt = GameText::Get();
+    auto content = FSO::Content::Content::Get();
+    if (!sim->IsPet() && sim->GetPersonData(VMPersonDataVariable::PersonsAge) < 18) {
+        DrawText(c, FontId::Bold, r.X + 4, r.Y + 2, gt.Live(139, 0, "Report Card"), RGBA(255, 230, 120));
+        const Rect grade(r.X + 4, r.Y + 2 + LineHeight(FontId::Bold), r.W - 8, 24);
+        const int raw = sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
+        auto* grades = content && content->Jobs ? content->Jobs->JobStrings(4097) : nullptr;
+        if (grades && raw >= 0 && size_t(raw) < grades->Length())
+            DrawTextCentered(c, FontId::Bold, grade, ToLatin1(grades->GetString(raw)), theme::TextBright);
+        L->Hit(grade, "compact_detail_career");
+        return;
+    }
     // left: career; right: the six skills (TS1 job panel)
     // FIX(sims) QA2: on the touch screen the skill names were cut to "Coo... Me... Cha... Cre...": narrower career column
     // and thinner skill pips there; the performance bar goes on the working-hours row (it was clipped at the bottom edge).
@@ -408,7 +424,6 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     int jobType = sim->GetPersonData(VMPersonDataVariable::JobType);
     int level = sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
     int perf = sim->GetPersonData(VMPersonDataVariable::JobPerformance);
-    auto content = FSO::Content::Content::Get();
     FSO::Files::Formats::IFF::Chunks::CARR* job = (content && content->Jobs && jobType > 0) ? content->Jobs->GetJob((int16_t)jobType) : nullptr;
     int lh = LineHeight(FontId::Small);
     int y = r.Y + 2;
@@ -454,7 +469,7 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
         // below the career when the panel is tall (top screen), else at the right end of the title row (3DS bottom)
         int top = y + (jobType > 0 && !barOnHours ? 9 : 0), left = r.X + 4;
         if (top + barH > r.Bottom()) { top = r.Y + 2; left = splitX - 4 - barW; }
-        if (level > 0 || score != 0) {
+        if ((content && content->GetFameResource()) || level > 0 || score != 0) {
             Rect dst(left, top, barW, barH);
             L->Hit(dst,"compact_detail_fame");
             if (!UIGraphics::Get().DrawImage(c, "cpanel/Backgrounds/FameSubBarsOff.bmp", dst)) c.FillRect(dst, RGBA(0, 0, 60));
@@ -645,6 +660,7 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
     for (int k = 0; k < perPage && start + k < (int)rels.size(); k++) {
         int16_t other = rels[(size_t)(start + k)];
         const auto* nb = Neighborhood::GetNeighbor(other);
+        if (!nb) continue;
         const auto& vals = mine->Relationships.at(other);
         int daily = vals.size() > 0 ? vals[0] : 0;
         int life = vals.size() > 2 ? vals[2] : 0;
@@ -687,6 +703,16 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
                 c.BlitScaled(face->Px.data(),face->Width,face->Height,fr,true);
             else art.DrawButton(c,"cpanel/buttons/unknownface.bmp",ButtonState::Normal,fr);
         }
+        const auto reverse = nb->Relationships.find(me);
+        const bool friends = daily >= threshold && reverse != nb->Relationships.end() &&
+                             !reverse->second.empty() && reverse->second[0] >= threshold;
+        const bool love = vals.size() > 1 && vals[1] != 0;
+        const bool deepLove = vals.size() > 3 && vals[3] != 0;
+        if (friends)
+            art.DrawImage(c, "cpanel/buttons/smiley.bmp", Rect(cell.X, fr.Y, 12, 12));
+        const Rect heart(cell.Right() - 12, fr.Y, 12, 12);
+        if (!(deepLove && art.DrawImage(c, "cpanel/buttons/heartdeep.bmp", heart)) && love)
+            art.DrawImage(c, "cpanel/buttons/heart.bmp", heart);
         // daily (top) and lifetime (bottom) bars
         auto bar = [&](int y, int v) {
             Rect b(cell.X, y, cell.W, 3);
@@ -866,6 +892,24 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         if(!labels)return false;
         title=ToLatin1(labels->GetString(13+2*level));
         body=ToLatin1(labels->GetString(14+2*level));
+        if (content->Neighborhood) {
+            const auto neighbor = sim->GetPersonData(VMPersonDataVariable::NeighborId);
+            const int half = content->Neighborhood->GetFriendFameInHalfStars(neighbor);
+            const auto value = half > 0 ? std::to_string(half / 2) + (half % 2 ? ".5" : ".0")
+                                        : std::to_string(half) + ".0";
+            auto friends = ToLatin1(labels->GetString(37));
+            if (!friends.empty()) {
+                auto* required = fame->Get<STR>(4);
+                const auto minimum = required ? required->GetString(level) : std::string();
+                int target = 0;
+                const auto parsed = std::from_chars(minimum.data(), minimum.data() + minimum.size(), target);
+                if (parsed.ec == std::errc() && parsed.ptr == minimum.data() + minimum.size() && half < 2LL * target) {
+                    auto format = odh_host::format_panel_value(ToLatin1(labels->GetString(12)), "%s", value);
+                    friends += " " + odh_host::format_panel_value(std::move(format), "%d", minimum);
+                } else friends += " " + value;
+                body += "\n\n" + friends;
+            }
+        }
     }else{
         const auto index = indexFor("compact_detail_inventory_");
         if(CurrentTab!=Tab::Inventory||!index||!content->Neighborhood)return false;
@@ -915,46 +959,39 @@ void UILiveMode::DrawCompactDetail(Canvas& c, const Rect& r) {
 }
 
 void UILiveMode::DrawHouse(Canvas& c, const Rect& r) {
-    auto& gt = GameText::Get();
-    auto& s = *L->S;
-    auto arch = s.Context()->Architecture();
-    // TS1 house panel numbers: square feet (indoor floor tiles x 100), bedrooms, bathrooms, value
-    int tiles = 0;
-    for (size_t lv = 0; lv < arch->Floors.size() && lv < 2; lv++) {
-        auto& fl = arch->Floors[lv];
-        auto& rooms = arch->Rooms[lv].Map;
-        for (size_t i = 0; i < fl.size(); i++) {
-            if (fl[i].Pattern == 0) continue;
-            uint32_t room = (i < rooms.size()) ? (rooms[i] & 0xFFFF) : 0;
-            if (room > 0 && room < arch->RoomData.size() && !arch->RoomData[room].IsOutside) tiles++;
-        }
+    if (_HouseSnapshotAt < 0 || L->Time - _HouseSnapshotAt >= 250) {
+        _HouseSnapshot = original::LiveHouseSnapshot(*L->S);
+        _HouseSnapshotAt = L->Time;
     }
-    int beds = 0, baths = 0, value = 0;
-    std::set<void*> groups;
-    for (auto e : s.VM()->Entities) {
-        auto go = dynamic_cast<VMGameObject*>(e);
-        if (go == nullptr || go->MultitileGroup == nullptr || groups.count(go->MultitileGroup)) continue;
-        groups.insert(go->MultitileGroup);
-        auto base = go->MultitileGroup->BaseObject();
-        auto def = base->MasterDefinition ? base->MasterDefinition : (base->Object ? base->Object->OBJ : nullptr);
-        if (def == nullptr) continue;
-        if (def->Price > 0) value += def->Price;
-        if ((def->FunctionFlags & 0x01) && (def->RoomFlags & 0x02) && def->Price >= 300) beds++;   // seating/bedroom = beds
-        if ((def->FunctionFlags & 0x10) && def->BHAV_WashHandsID == 0 && (def->RoomFlags & 0x04) && def->Price >= 200) baths++;
+    const auto& gt = GameText::Get();
+    if (!_HouseSnapshot) {
+        DrawTextCentered(c, FontId::Small, r, gt.Live(133, 0, "House"), theme::TextDim);
+        return;
     }
-    int lh = LineHeight(FontId::Small);
-    char buf[96];
-    int y = r.Y + 2;
-    auto line = [&](const std::string& s1) { DrawText(c, FontId::Small, r.X + 6, y, s1, theme::Text); y += lh + 1; };
-    std::string fmt = gt.Live(133, 6, "Sq. Ft.: %d");
-    snprintf(buf, sizeof buf, fmt.c_str(), tiles * 100); line(buf);
-    fmt = gt.Live(133, 7, "Bedrooms: %d"); snprintf(buf, sizeof buf, fmt.c_str(), std::max(0, beds)); line(buf);
-    fmt = gt.Live(133, 8, "Bathrooms: %d"); snprintf(buf, sizeof buf, fmt.c_str(), std::max(0, baths)); line(buf);
-    DrawText(c, FontId::Bold, r.X + r.W / 2, r.Y + 2, gt.Live(133, 0, "House"), RGBA(255, 230, 120));
-    snprintf(buf, sizeof buf, "Furnishings %s", UIUCP::Money(value).c_str());
-    DrawText(c, FontId::Small, r.X + r.W / 2, r.Y + 3 + lh, buf, RGBA(120, 255, 120));
-    std::string fam = s.FamilyName.empty() ? std::string("") : ("The " + ToLatin1(s.FamilyName) + " family");
-    DrawText(c, FontId::Small, r.X + r.W / 2, r.Y + 4 + 2 * lh, Ellipsize(FontId::Small, fam, r.W / 2 - 4), theme::Text);
+    const auto& house = *_HouseSnapshot;
+    const auto units = odh_host::original_house_area_units(original::TextLanguage());
+    const char* area = units == odh_host::HouseAreaUnits::square_feet ? "Sq. Ft.: %d" : "Sq. m: %d";
+    const int height = LineHeight(FontId::Small) + 1;
+    const int rows = (r.H - 4) / height;
+    const int half = r.W / 2;
+    const auto draw = [&](int column, int row, const std::string& label) {
+        DrawText(c, FontId::Small, r.X + 4 + column * half, r.Y + 2 + row * height,
+                 Ellipsize(FontId::Small, label, half - 8), theme::Text);
+    };
+    const auto number = [](const auto& value) { return value ? std::to_string(*value) : "-"; };
+    const std::array<std::optional<uint32_t>, 3> counts{
+        house.area_square_feet ? std::optional<uint32_t>{odh_host::house_display_area(*house.area_square_feet, units)}
+                               : std::nullopt,
+        house.bedrooms, house.bathrooms};
+    const char* formats[]{area, "Bedrooms: %d", "Bathrooms: %d"};
+    for (int i = 0; i < std::min(rows, 3); ++i)
+        draw(0, i, odh_host::format_panel_value(gt.Live(133, 6 + i, formats[i]), "%d", number(counts[size_t(i)])));
+    if (rows > 3)
+        draw(0, 3, odh_host::format_panel_value(gt.Live(133, 9, "Lot: %s"), "%s",
+            ToLatin1(house.lot_name.value_or("-"))));
+    const char* ratings[]{"Size", "Furnishings", "Yard", "Upkeep", "Layout"};
+    for (int i = 0; i < std::min(rows, 5); ++i)
+        draw(1, i, gt.Live(133, 1 + i, ratings[i]) + ": " + number(house.ratings[size_t(i)]));
 }
 
 void UILiveMode::UpdateMotiveDisplay() {
@@ -982,6 +1019,8 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
     L->DrawPanelFrame(c, a);
     UpdateMotiveDisplay();
     _CompactDetailDrawn = false;
+    _QueueUIDs.clear();
+    _QueueOwner = 0;
 
     // row 0: portraits + speed
     DrawPortraits(c, Rect(a.X + 3, a.Y + 1, a.W - 112, 30));
