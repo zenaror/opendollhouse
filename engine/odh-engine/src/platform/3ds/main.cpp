@@ -41,6 +41,7 @@
 #include "audio/GameAudio.h"
 #include "platform/3ds/AudioNdsp.h"
 #include "files/FilePool.h"
+#include "odh/profile_startup.hpp"
 #include "odh/ConsoleDiagnostics.h"
 #include "platform/common/NewlibSessionLog.h"
 #include "platform/common/SessionLogHooks.h"
@@ -401,7 +402,7 @@ static bool BlitCanvas(const Canvas& c, gfxScreen_t screen) {
 static std::optional<uint8_t> StartupLanguage() {
     const auto saved = ReadHandheldLanguage(SAVE_ROOT);
     hidScanInput();
-    if (saved && !(hidKeysHeld() & KEY_L)) {
+    if (saved && odh_host::has_default_neighborhood(SAVE_ROOT) && !(hidKeysHeld() & KEY_L)) {
         std::printf("[language] saved code=%u\n", unsigned(*saved));
         return saved;
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "app/HandheldLanguage.h"
 #include "odh/game_languages.hpp"
+#include "odh/profile_startup.hpp"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -82,6 +83,20 @@ int main(int argc, char** argv) {
         }
         require(simapp::WriteHandheldLanguage(root, 14), "Could not reselect Brazilian Portuguese");
         const auto previous = readFile(preference);
+        // A legacy preference may outlive a reset. Keep it as the picker
+        // default and leave interrupted saves to the boot recovery path.
+        const auto neighborhood = house.parent_path() / "Neighborhood.iff";
+        require(simapp::ReadHandheldLanguage(root) == 14 && !odh_host::has_default_neighborhood(saves),
+                "A surviving language preference or a house file hid the recreated profile picker");
+        for (const auto* suffix : {"", ".new", ".tmp", ".bak"}) {
+            auto file = neighborhood;
+            file += suffix;
+            writeFile(file, "neighborhood fixture");
+            require(odh_host::has_default_neighborhood(saves) && readFile(file) == "neighborhood fixture",
+                    "A neighborhood or recovery sidecar was ignored or changed at startup");
+            fs::remove(file);
+        }
+        require(readFile(preference) == previous, "Profile check rewrote the previously selected language");
         for (uint8_t code : {0, 21, 255}) {
             require(!simapp::WriteHandheldLanguage(root, code), "Out-of-range selection was accepted");
             require(readFile(preference) == previous, "Invalid selection overwrote a confirmed language");

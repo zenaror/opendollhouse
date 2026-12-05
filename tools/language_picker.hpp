@@ -22,7 +22,8 @@ public:
             std::to_string(language()) + " - " +
             (ascii?game_languages[selected_].ascii_name:game_languages[selected_].name);
     }
-    odh::RasterFrame draw(int width,int height,bool ascii=false,bool text=true,std::string_view notice={},std::string_view instructions={}) const;
+    odh::RasterFrame draw(int width,int height,bool ascii=false,bool text=true,std::string_view notice={},
+                          std::string_view instructions={},bool fallback_to_ascii=false) const;
 private:
     int selected_=0;
 };

@@ -6,7 +6,8 @@
 #include <limits>
 #include <stdexcept>
 namespace odh_host {
-odh::RasterFrame LanguagePicker::draw(int width,int height,bool ascii,bool text,std::string_view notice,std::string_view instructions) const {
+odh::RasterFrame LanguagePicker::draw(int width,int height,bool ascii,bool text,std::string_view notice,
+        std::string_view instructions,bool fallback_to_ascii) const {
     if(width<800 || height<600 || width>3840 || height>2160)throw std::invalid_argument("language picker canvas outside supported bounds");
     odh::RasterFrame frame{};frame.width=width;frame.height=height;
     frame.pixels.assign(std::size_t(width)*height,{35,39,48,255});
@@ -28,8 +29,11 @@ odh::RasterFrame LanguagePicker::draw(int width,int height,bool ascii,bool text,
     draw_text_overlay(frame,instructions,language(),style);
     for(int index=0;index<20;++index){
         style.y=56+index*25;
-        draw_text_overlay(frame,std::string(index==selected_?"> ":"  ")+std::to_string(index+1)+"  "+
-            (ascii?game_languages[index].ascii_name:game_languages[index].name),language(),style);
+        const auto prefix = std::string(index==selected_?"> ":"  ")+std::to_string(index+1)+"  ";
+        const auto& item = game_languages[index];
+        const auto result = draw_text_overlay(frame,prefix+(ascii?item.ascii_name:item.name),language(),style);
+        if (!ascii && fallback_to_ascii && result.missing_glyphs)
+            draw_text_overlay(frame,prefix+item.ascii_name,language(),style);
     }
     style.y=height-32;
     if(notice.empty()) {

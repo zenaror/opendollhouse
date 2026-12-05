@@ -55,8 +55,10 @@
 #include "app/buy/UIObjectHolder.h"
 #include "app/front/ThaiLineBreaks.h"
 #include "DesktopHotkeys.h"
+#include "SdlLanguageKeys.h"
 #include "SdlOriginalCursor.h"
 #include "language_picker.hpp"
+#include "odh/profile_startup.hpp"
 #include "reference_patch_setup.hpp"
 #include "odh/host_filesystem.hpp"
 #if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
@@ -396,13 +398,13 @@ std::optional<uint8_t> ChooseLanguage(SDL_Window* window,SDL_Renderer* renderer,
         SDL_Event event;
         if(!SDL_WaitEventTimeout(&event,100))continue;
         if(event.type==SDL_QUIT)return {};
-        if(event.type==SDL_KEYDOWN && event.key.windowID==windowID && !event.key.repeat){
-            const auto key=event.key.keysym.sym;
-            if(key==SDLK_ESCAPE)return {};
-            if(key==SDLK_RETURN||key==SDLK_KP_ENTER)return picker.language();
-            if(key==SDLK_TAB||key==SDLK_DOWN||key==SDLK_UP){
-                picker.move(key==SDLK_UP||(key==SDLK_TAB&&(event.key.keysym.mod&KMOD_SHIFT))?-1:1);dirty=true;
-            }
+        using odh::desktop::LanguageKey;
+        switch (odh::desktop::PickerKey(event, windowID)) {
+            case LanguageKey::Previous: picker.move(-1); dirty=true; break;
+            case LanguageKey::Next: picker.move(1); dirty=true; break;
+            case LanguageKey::Confirm: return picker.language();
+            case LanguageKey::Cancel: return {};
+            case LanguageKey::None: break;
         }
         if(event.type==SDL_WINDOWEVENT && event.window.windowID==windowID){
             dirty=true;if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST)pressed.reset();
@@ -621,13 +623,14 @@ int Run(Options options) {
     if (!options.languageExplicit) {
         const auto saveRoot = options.saves.generic_string();
         const auto saved = simapp::ReadHandheldLanguage(saveRoot);
-        if (!saved || options.chooseLanguage || portable.LanguageSelectionRequested()) {
+        const bool needsChoice = !saved || !odh_host::has_default_neighborhood(options.saves);
+        if (needsChoice || options.chooseLanguage || portable.LanguageSelectionRequested()) {
             const auto chosen = odh::desktop::ChoosePortableLanguage(window.get(), renderer.get(), texture.get(),
                 portable, options.width, options.height, saved.value_or(options.language), false, recreateScreenTexture);
-            if (!chosen && (!saved || SDL_HasEvent(SDL_QUIT))) return 0;
-            if (chosen && !simapp::WriteHandheldLanguage(saveRoot, *chosen))
+            if (!chosen) return 0;
+            if (!simapp::WriteHandheldLanguage(saveRoot, *chosen))
                 throw std::runtime_error("Could not save the language in " + saveRoot + "/language.txt");
-            options.language = chosen.value_or(saved.value_or(options.language));
+            options.language = *chosen;
         } else {
             options.language = *saved;
         }
@@ -644,13 +647,10 @@ int Run(Options options) {
 #endif
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
 #ifdef _WIN32
-    const bool needsLanguageChoice = !savedLanguage.has_value();
+    const bool needsLanguageChoice = !savedLanguage || !odh_host::has_default_neighborhood(options.saves);
     constexpr bool invalidSettings = false;
-#elif defined(__linux__) && !defined(__ANDROID__)
-    const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice_for_save(options.saves);
-    const bool invalidSettings = !languageSetup.readable;
 #else
-    const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice();
+    const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice_for_save(options.saves);
     const bool invalidSettings = !languageSetup.readable;
 #endif
     if(!options.languageExplicit && (options.chooseLanguage || needsLanguageChoice)){
