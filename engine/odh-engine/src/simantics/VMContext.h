@@ -195,6 +195,15 @@ public:
     void AddPrimitive(Engine::VMPrimitiveRegistration* primitive) { AddPrimitive(std::unique_ptr<Engine::VMPrimitiveRegistration>(primitive)); }
 
 private:
+    struct VisualCounts {
+        std::array<int, 2048> People;
+        std::array<int, 2048> Lamps;
+    };
+    // One workspace per game-thread context. The initial render can visit
+    // actors before collecting its own snapshot, on a 32 KiB ARM11 stack.
+    std::unique_ptr<VisualCounts> VisualCountScratch;
+    const VisualCounts& CollectVisualCounts(bool refreshGraphics = false);
+    std::vector<size_t> SpatialRoomIndices;
     bool _UsesDebugSeed = false;
     Entities::VMMultitileGroup* CreateObjectInstanceImpl(uint32_t guid,
         const FSO::LotView::Model::LotTilePos& pos, std::optional<FSO::LotView::Model::Direction> direction,

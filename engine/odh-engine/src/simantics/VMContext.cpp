@@ -369,27 +369,32 @@ void VMContext::RefreshEnvironmentScores() {
     EnvironmentObjectsDirty = false;
 }
 
-static void CollectVisualCounts(VMContext& ctx, std::array<int, 2048>& people, std::array<int, 2048>& lamps, bool refreshGraphics = false) {
-    const auto* arch = ctx.Architecture();
-    for (auto* ent : ctx.VM->Entities) {
+const VMContext::VisualCounts& VMContext::CollectVisualCounts(bool refreshGraphics) {
+    if (!VisualCountScratch) VisualCountScratch = std::make_unique<VisualCounts>();
+    auto& [people, lamps] = *VisualCountScratch;
+    people.fill(0);
+    lamps.fill(0);
+    const auto* arch = Architecture();
+    for (auto* ent : VM->Entities) {
         if (refreshGraphics) if (auto* object = dynamic_cast<VMGameObject*>(ent)) object->RefreshLight();
         if (!ent || ent->Dead || !ent->Object || !ent->Object->OBJ ||
             ent->GetValue(VMStackObjectVariable::Hidden) != 0 || ent->GetValue(VMStackObjectVariable::Room) < 0) continue;
         const auto pos = ent->Position();
-        if (pos.Level < 1 || size_t(pos.Level) > ctx.EnvironmentTileRooms.size()) continue;
+        if (pos.Level < 1 || size_t(pos.Level) > EnvironmentTileRooms.size()) continue;
         if (pos.TileX() < 0 || pos.TileY() < 0 || pos.TileX() >= arch->Width || pos.TileY() >= arch->Height) continue;
-        const auto& tiles = ctx.EnvironmentTileRooms[pos.Level - 1];
+        const auto& tiles = EnvironmentTileRooms[pos.Level - 1];
         const auto found = tiles.find(pos.TileY() * arch->Width + pos.TileX());
         if (found == tiles.end()) continue;
         const auto type = ent->Object->OBJ->ObjectType;
         const bool valid = pos.TileX() > 0 && pos.TileY() > 0 && pos.TileX() < arch->Width - 1 && pos.TileY() < arch->Height - 1;
         for (const auto& visit : found->second) {
-            const auto id = ctx.EnvironmentRooms[visit.first].CanonicalID;
+            const auto id = EnvironmentRooms[visit.first].CanonicalID;
             if (type == OBJDType::Person) people[id] += int(visit.second);
             if (valid && type != OBJDType::Portal &&
                 (uint16_t(ent->GetValue(VMStackObjectVariable::FlagField2)) & 0x400)) lamps[id] += int(visit.second);
         }
     }
+    return *VisualCountScratch;
 }
 
 void VMContext::ObserveVisualActor(VMEntity* entity, bool removing) {
@@ -406,8 +411,7 @@ void VMContext::ObserveVisualActor(VMEntity* entity, bool removing) {
     // Observe at the actor tick boundary. Several VM ticks may happen before
     // one draw; publication must not erase an intermediate visit to a pet room.
     RefreshEnvironmentScores();
-    std::array<int, 2048> people{}, lamps{};
-    CollectVisualCounts(*this, people, lamps);
+    const auto& [people, lamps] = CollectVisualCounts();
     const auto setOverhead = [&](int id, bool value) {
         if (id < 0 || VisualRoomFlags[size_t(id)] != 0 || bool(VisualOverhead[size_t(id)]) == value) return;
         VisualOverhead[size_t(id)] = value;
@@ -523,10 +527,10 @@ void VMContext::FlushSpatialLighting() {
     const auto* arch = Architecture();
     Common::TS1::SpatialRoomMapView map{arch->Width, arch->Height, &EnvironmentMaps, &SpatialCanonicalIds};
     std::vector<uint16_t> ordered;
-    std::array<size_t, 2048> indices{};
+    SpatialRoomIndices.resize(VisualOverhead.size());
     for (size_t i = 1; i < EnvironmentRooms.size(); ++i) {
         const auto id = EnvironmentRooms[i].CanonicalID;
-        ordered.push_back(id); indices[id] = i;
+        ordered.push_back(id); SpatialRoomIndices[id] = i;
     }
     std::sort(ordered.begin(), ordered.end());
     // Allocate before consuming any dirty bit or mutating source cells. Reuse
@@ -536,7 +540,7 @@ void VMContext::FlushSpatialLighting() {
     pending.reserve(VM->Entities.size() + 1);
     ++SpatialCollectorPasses;
     SpatialSchedule.Flush(ordered, [&](uint16_t id) {
-        auto& room = EnvironmentRooms[indices[id]];
+        auto& room = EnvironmentRooms[SpatialRoomIndices[id]];
         // 00466d14 snapshots BEFORE resetting counters. Overhead can have
         // changed since the last collection, so caching the old effective
         // result would introduce an extra F1 and alter future source order.
@@ -618,8 +622,7 @@ Common::TS1::VisualLighting VMContext::BuildPictureVisualLighting(int period) {
     const auto content = Content::Content::Get();
     const auto provider = content ? content->WorldObjectGlobals.get() : nullptr;
     const auto& tuning = provider ? provider->Environment : defaults;
-    std::array<int,2048> people{},lamps{};
-    CollectVisualCounts(*this,people,lamps,false);
+    const auto& [people, lamps] = CollectVisualCounts();
     visual.Tones.assign(EnvironmentRooms.size()*2,0);
     visual.Intensities.assign(EnvironmentRooms.size()*2,0);
     visual.Grid.assign(size_t(2)*visual.Width*visual.Height,0);
@@ -724,8 +727,7 @@ void VMContext::PrepareVisualLighting() {
         for (auto* ent : VM->Entities) ObserveVisualActor(ent);
         FlushSpatialLighting(); // bootstrap actor F1 belongs before this snapshot
     }
-    std::array<int, 2048> people{}, lamps{};
-    CollectVisualCounts(*this, people, lamps, true);
+    const auto& [people, lamps] = CollectVisualCounts(true);
     for (size_t i = 1; i < EnvironmentRooms.size(); ++i) {
         auto& room = EnvironmentRooms[i];
         const auto id = room.CanonicalID;
