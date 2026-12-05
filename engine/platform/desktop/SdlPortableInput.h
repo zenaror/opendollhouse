@@ -100,6 +100,18 @@ public:
         owner_=Owner::None;finger_.reset();reading_.reset();ResetControllerState();pointerInside_=false;
         keyboardShift_=false;
     }
+    // Android may destroy a Surface without delivering the old finger's UP.
+    // Restore only the visual position. Stale motion/UP has no capture owner.
+    void RestoreSurfacePointer(SDL_Point lastPresented, simapp::AppInput& visual) {
+        blockedFinger_.reset();
+        pointerInside_ = lastPresented.x >= 0 && lastPresented.y >= 0;
+        if (pointerInside_) {
+            x_ = lastPresented.x;
+            y_ = lastPresented.y;
+        }
+        SetPoint(visual);
+        visual.PointerCancelled = false;
+    }
     bool HasController()const{return pad_!=nullptr;}
     PortableInputProfile Profile()const{return profile_;}
     bool LanguageSelectionRequested()const{

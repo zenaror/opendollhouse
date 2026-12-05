@@ -723,6 +723,7 @@ int Run(Options options) {
     bool rebuildAndroidTexture = false;
     bool androidNeedsFrame = false;
     bool androidInBackground = false;
+    SDL_Point lastAndroidCursor{-1, -1};
 #endif
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH) || defined(__ANDROID__)
     const odh::CursorImage* paintedImage = nullptr;
@@ -888,12 +889,12 @@ int Run(Options options) {
 #endif
         };
 #if defined(__ANDROID__)
+        auto viewport = portable.Canvas();
+        if (androidNeedsFrame && (viewport.Box.w <= 0 || viewport.Box.h <= 0)) return;
         if (rebuildAndroidTexture) {
             texture.reset();
             texture.reset(createTexture());
         }
-        auto viewport = portable.Canvas();
-        if (!rebuildAndroidTexture && androidNeedsFrame && (viewport.Box.w <= 0 || viewport.Box.h <= 0)) return;
         bool drawn = texture && viewport.Box.w > 0 && viewport.Box.h > 0 && draw(viewport);
         if (!drawn && androidNeedsFrame) {
             texture.reset();
@@ -904,6 +905,7 @@ int Run(Options options) {
                 texture.reset(createTexture());
                 canvasUpload.Invalidate();
                 viewport = portable.Canvas();
+                if (viewport.Box.w <= 0 || viewport.Box.h <= 0) return;
                 drawn = texture && viewport.Box.w > 0 && viewport.Box.h > 0 && draw(viewport);
             }
         } else if (!drawn && useCanvasBands && texture && viewport.Box.w > 0 && viewport.Box.h > 0) {
@@ -925,6 +927,8 @@ int Run(Options options) {
         SDL_RenderPresent(renderer.get());
 #if defined(__ANDROID__)
         androidSubmitted = true;
+        if (!androidNeedsFrame && portable.Focused() && !cursorInput.PointerCancelled)
+            lastAndroidCursor = {cursorInput.TouchX, cursorInput.TouchY};
         if (androidNeedsFrame) {
             std::printf("[portable-display] android_resume_submit texture_reset=%d\n", int(rebuildAndroidTexture));
             androidNeedsFrame = rebuildAndroidTexture = false;
@@ -1417,6 +1421,9 @@ int Run(Options options) {
 #endif
         cursorInput=packet.Input; // Cursor and engine consume the same ordered point.
 #if defined(__ANDROID__)
+        // The engine still receives the cancellation packet. Redraw the last
+        // presented pointer separately, before accepting another gesture.
+        if (androidNeedsFrame && !androidInBackground) portable.RestoreSurfacePointer(lastAndroidCursor, cursorInput);
         // A running but unfocused Activity can stop simulation like PC.
         // SDL/Android still controls whether the process is suspended at all.
         app.SetHostFocused(!androidInBackground && SDL_GetKeyboardFocus()==window.get());
@@ -1438,7 +1445,11 @@ int Run(Options options) {
             if (std::ferror(stdout)) std::fputs("Application log write failed; unexported messages retained.\n", stderr);
         }
 #endif
+#if defined(__ANDROID__)
+        const bool cursorActive = portable.Focused();
+#else
         const bool cursorActive=portable.Enabled()?inputFocused():SDL_GetMouseFocus()==window.get() && SDL_GetKeyboardFocus()==window.get();
+#endif
         const auto cursorPath=!cursorActive?std::string{}:
             (!portable.Enabled() && app.CurrentMode()==simapp::App::Mode::Loading)?std::string("Shared/cursors/HOURGLASS.cur"):
             app.Lot()?app.Lot()->DesktopCameraCursorPath():

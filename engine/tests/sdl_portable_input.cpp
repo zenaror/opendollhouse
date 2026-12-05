@@ -13,6 +13,36 @@ static SDL_Event Finger(Uint32 type,SDL_Window* w,SDL_FingerID id,float x,float 
  SDL_Event e{};e.type=type;e.tfinger.windowID=SDL_GetWindowID(w);e.tfinger.touchId=device;e.tfinger.fingerId=id;e.tfinger.x=x;e.tfinger.y=y;return e;
 }
 static SDL_Event Pad(Uint32 type,SDL_JoystickID id,Uint8 button){SDL_Event e{};e.type=type;e.cbutton.which=id;e.cbutton.button=button;e.cbutton.state=type==SDL_CONTROLLERBUTTONDOWN?SDL_PRESSED:SDL_RELEASED;return e;}
+static void CheckAndroidSurfacePointer(SDL_Window* window, SDL_Renderer* renderer) {
+    SdlPortableInput input(window, renderer, 800, 600, PortableInputProfile::Android, false);
+    InputSequence queue;
+    AppInput state;
+    input.Handle(Finger(SDL_FINGERDOWN, window, 12, .5f, .5f), state, queue, true, false);
+    Check(state.Touching, "active capture before Android background");
+    const SDL_Point presented{state.TouchX, state.TouchY};
+    SDL_Event event{};
+    event.type = SDL_APP_WILLENTERBACKGROUND;
+    input.Handle(event, state, queue, true, false);
+    event.type = SDL_APP_DIDENTERFOREGROUND;
+    input.Handle(event, state, queue, false, false);
+    const auto cancelled = queue.Next().Input;
+    auto visual = cancelled;
+    input.RestoreSurfacePointer(presented, visual);
+    Check(cancelled.PointerCancelled && !cancelled.Touching && cancelled.TouchX == -1,
+          "surface restoration leaves the engine cancellation intact");
+    Check(!visual.PointerCancelled && visual.TouchX == presented.x && visual.TouchY == presented.y,
+          "first Android presentation can paint the last point without input");
+    queue.BeginPoll();
+    input.Frame(0, state, queue, true);
+    Check(!state.Touching && state.TouchX == presented.x && state.TouchY == presented.y,
+          "stationary cursor persists after Android recovery");
+    Drain(queue);
+    input.Handle(Finger(SDL_FINGERMOTION, window, 12, .7f, .5f), state, queue, true, false);
+    Check(!queue.Pending(), "old Android gesture cannot resume without a new press");
+    input.Handle(Finger(SDL_FINGERDOWN, window, 13, .7f, .5f), state, queue, true, false);
+    Check(queue.Pending() == 1 && queue.Next().Input.TouchDown && state.TouchX > presented.x,
+          "fresh Android gesture does not require a release from the lost Surface");
+}
 static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile) {
     const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
         SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);
@@ -268,6 +298,7 @@ int main(){SDL_SetMainReady();try{
      for (bool moving : {false, true}) CheckResetPresentation(type, moving);
  std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("input fixture",0,0,1280,720,SDL_WINDOW_SHOWN),SDL_DestroyWindow);Check(bool(window),SDL_GetError());
  std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_SOFTWARE),SDL_DestroyRenderer);Check(bool(renderer),SDL_GetError());
+ CheckAndroidSurfacePointer(window.get(),renderer.get());
  const auto box=PortableCanvas::Fit(1280,720,800,600);Check(box.Box.x==160&&box.Box.y==0&&box.Box.w==960&&box.Box.h==720,"uniform letterbox");
  Check(box.Point(.5,.5,1280,720)==std::optional<std::array<int,2>>({400,300}),"center maps once");
  Check(!box.Point(0,.5,1280,720)&&!box.Point(1,.5,1280,720)&&!box.Point(.875,.5,1280,720),"black bars/right boundary rejected");
