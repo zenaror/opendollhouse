@@ -58,9 +58,9 @@
 #include "SdlOriginalCursor.h"
 #include "language_picker.hpp"
 #include "reference_patch_setup.hpp"
+#include "odh/host_filesystem.hpp"
 #if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
 #include "DesktopPaths.h"
-#include "odh/host_filesystem.hpp"
 #endif
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
 #ifndef _WIN32
@@ -244,14 +244,14 @@ void Prepare(Options& o) {
     odh::console::EnsureDeviceDirectory(o.saves.generic_string());
     odh::console::EnsureDeviceDirectory(o.cache.generic_string());
 #else
-    fs::create_directories(o.saves);
-    fs::create_directories(o.cache);
     const bool newSaveRoot = !fs::exists(o.saves);
-#endif
+    fs::create_directories(o.saves);
     if (newSaveRoot && (odh::hostfs::contains_path(o.saves, o.cache) ||
                         odh::hostfs::contains_path(o.cache, o.saves) ||
                         (!o.screenshot.empty() && odh::hostfs::contains_path(o.saves, o.screenshot))))
         throw std::runtime_error("The new save directory overlaps the selected cache or screenshot.");
+    fs::create_directories(o.cache);
+#endif
 }
 
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
@@ -500,8 +500,6 @@ bool LoadStartupThaiDictionary() {
 
 int Run(Options options) {
     Prepare(options);
-#if defined(ODH_PORTABLE_DIAGNOSTICS)
-    OpenSessionLog(options.cache / "opendollhouse-session.log");
 #ifdef __APPLE__
     // Only write the .command launch record after Prepare has checked all roots.
     if (std::getenv("ODH_MAC_LAUNCHER")) {
@@ -512,6 +510,8 @@ int Run(Options options) {
         }
     }
 #endif
+#if defined(ODH_PORTABLE_DIAGNOSTICS)
+    OpenSessionLog(options.cache / "opendollhouse-session.log");
     ConsoleStage("startup");
 #else
     OpenLog(options.cache / "opendollhouse.log");
