@@ -629,12 +629,8 @@ bool UIObjectHolder::BuyObject(uint32_t GUID, int16_t x, int16_t y, int8_t level
     auto vm = Session->VM();
     if (!Session->CanAfford(price)) return false;
     const auto type = ClassicBuildType(*vm, *Holding->Group->BaseObject());
-#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
-    constexpr bool plant = false, fireplace = false;
-#else
     const bool plant = type == 4;
     const bool fireplace = type == 5;
-#endif
     const bool verifyUnchangedArchitecture = plant || fireplace;
     const bool retainPlacement = type == 1 || type == 2 || verifyUnchangedArchitecture;
     const bool staircase = type == 3;

@@ -28,8 +28,10 @@ bool CASSystemKeyboard(const CASTextRequest& req, std::string& result) {
     SwkbdState kb;
     int maxLen = req.MaxLength > 0 ? req.MaxLength : 32;
     swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, maxLen);
-    swkbdSetHintText(&kb, ToUTF8(req.Hint).c_str());
-    if (!req.Initial.empty()) swkbdSetInitialText(&kb, ToUTF8(req.Initial).c_str());
+    const auto hint = req.UTF8 ? req.Hint : ToUTF8(req.Hint);
+    const auto initial = req.UTF8 ? req.Initial : ToUTF8(req.Initial);
+    swkbdSetHintText(&kb, hint.c_str());
+    if (!initial.empty()) swkbdSetInitialText(&kb, initial.c_str());
     swkbdSetValidation(&kb, req.AllowEmpty ? SWKBD_ANYTHING : SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
     if (req.Multiline) swkbdSetFeatures(&kb, SWKBD_MULTILINE);
     swkbdSetButton(&kb, SWKBD_BUTTON_LEFT, "Cancel", false);
@@ -37,7 +39,7 @@ bool CASSystemKeyboard(const CASTextRequest& req, std::string& result) {
     std::vector<char> buf((size_t)maxLen * 4 + 4, 0);
     SwkbdButton button = swkbdInputText(&kb, buf.data(), buf.size());
     if (button != SWKBD_BUTTON_CONFIRM && button != SWKBD_BUTTON_RIGHT) return false;
-    result = ToLatin1(std::string(buf.data()));
+    result = req.UTF8 ? std::string(buf.data()) : ToLatin1(std::string(buf.data()));
     return true;
 }
 void CASQueueScriptedText(const std::string&) {}

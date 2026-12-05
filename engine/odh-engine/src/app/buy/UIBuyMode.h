@@ -50,6 +50,7 @@ public:
     static int DrawCatalogPage(LotScreen* L, Canvas& c, const Rect& r, const std::vector<const UICatalogElement*>& items,
                                int page, int selected, const std::string& prefix, int budget);
     static int DesktopPageSize(const Rect& grid);
+    static int CompactPageSize(const Rect& grid);
     /// The holding toolbar shared with build mode (rotate, place, sell/cancel) + item info.
     static bool DrawDesktopHeldSalePanel(LotScreen* L, Canvas& c, const Rect& panel, bool build);
     static void DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool canPlace);

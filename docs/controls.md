@@ -48,9 +48,9 @@ for direct selection. The physical L/R buttons remain free for rotation.
 
 ### Current limits
 
-On Switch, release the triggers before disconnecting the controller: the game
-may not be notified correctly when it is physically disconnected. Suspend,
-resume and different Android controller models still need their own tests.
+On Switch, SDL removal and sampled controller disconnection both cancel a held
+gesture. Physical detach and reconnect, suspend and resume, and different Android
+controller models still need device tests.
 
 ## New Nintendo 3DS
 
@@ -72,6 +72,9 @@ base. It **does not use the table above**. With a house open:
 | Y, in Live Mode | Center on the selected Sim. |
 | Start | Open or close Options. |
 
-Some buttons change function in Create a Family, Buy Mode and Build Mode.
+Some buttons change function in Create a Family, Buy Mode and Build Mode. The
+Build Mode tool page offers Undo and Redo. From the destination map, X opens the
+lot feature filters. Phone contacts and pet coats can be selected on the lower
+screen.
 Also use the controls shown on the screen. Installation details and limits are
 in the [platform guide](installation.md#new-nintendo-3ds).

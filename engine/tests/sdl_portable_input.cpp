@@ -181,7 +181,16 @@ int main(){SDL_SetMainReady();try{
  q.SetFocused(true);q.BeginPoll();portable.Frame(0,state,q,true);Drain(q);portable.Handle(physical,state,q,true,false);Check(state.Touching,"mouse released outside clears suppression before first new gesture");physical.type=SDL_MOUSEBUTTONUP;portable.Handle(physical,state,q,true,false);Drain(q);
  q.BeginPoll();touch(Finger(SDL_FINGERDOWN,window.get(),40,.5f,.5f));Drain(q);portable.Frame(0,state,q,true);packets=Drain(q);Check(state.Touching&&std::none_of(packets.begin(),packets.end(),[](const auto& p){return p.PointerCancelled;}),"touch hold ignores released physical mouse");touch(Finger(SDL_FINGERUP,window.get(),40,.5f,.5f));Drain(q);
  q.BeginPoll();portable.Frame(0,state,q,true);Drain(q);axis.caxis.value=32767;portable.Handle(axis,state,q,true,false);Drain(q);portable.Frame(0,state,q,true);packets=Drain(q);Check(state.Touching&&std::none_of(packets.begin(),packets.end(),[](const auto& p){return p.PointerCancelled;}),"controller hold ignores released physical mouse");axis.caxis.value=0;portable.Handle(axis,state,q,true,false);Drain(q);
- SDL_Event removed{};removed.type=SDL_CONTROLLERDEVICEREMOVED;removed.cdevice.which=portable.ControllerId();SDL_JoystickDetachVirtual(device);portable.Handle(removed,state,q,true,false);packets=Drain(q);Check(!portable.HasController()&&packets.back().PointerCancelled,"real virtual detach cancels capture");
+ q.BeginPoll();axis.caxis.value=32767;portable.Handle(axis,state,q,true,false);Drain(q);
+ Check(state.Touching,"controller owns a gesture before disconnect");
+ SDL_Event removed{};removed.type=SDL_CONTROLLERDEVICEREMOVED;removed.cdevice.which=portable.ControllerId();
+ Check(SDL_JoystickDetachVirtual(device)==0,SDL_GetError());
+ // Some backends see attachment loss before delivering the removal event.
+ portable.Frame(0,state,q,true);packets=Drain(q);
+ Check(!portable.HasController()&&!state.Touching&&packets.size()==1&&packets[0].PointerCancelled&&packets[0].TouchX==-1,
+       "sampled disconnect cancels a held gesture without a click");
+ portable.Handle(removed,state,q,true,false);
+ Check(!q.Pending(),"late disconnect event must not cancel the gesture twice");
  }
  SDL_JoystickClose(joystick);
  { // Vita rear halves are independent L2/R2; front remains direct touch.

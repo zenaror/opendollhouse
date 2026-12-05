@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "character_ui_images.hpp"
+#include "live_panel_fields.hpp"
 #include <algorithm>
 #include <sstream>
 
 namespace odh_host {
 std::size_t character_relationship_frame(std::optional<std::int16_t> value) noexcept {
-    return static_cast<std::size_t>(std::min(4,(std::clamp<int>(value.value_or(0),-100,100)+100)/40));
+    return live_relationship_frame(value.value_or(0));
 }
 namespace {
 void append_image(CharacterUiImages& out,std::array<bool,5>& seen,std::uint64_t& consumed,

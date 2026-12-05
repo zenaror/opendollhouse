@@ -48,12 +48,6 @@ using FSO::SimAntics::Model::VMPlacementError;
 using FSO::LotView::Model::LotTilePos;
 using FSO::LotView::Model::Direction;
 
-#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
-static constexpr bool DesktopBuildControls = false;
-#else
-static constexpr bool DesktopBuildControls = true;
-#endif
-
 static std::string DesktopBuildLabel(const std::string& raw){
 #ifndef __3DS__
     return original::LegacyToUTF8(raw);
@@ -99,11 +93,11 @@ static std::string BuildStr(int id, int index, const char* fallback) {
 }
 
 UIBuildMode::UIBuildMode(LotScreen* owner)
-    : UIModePanel(owner), CurrentTool(DesktopBuildControls && owner->Desktop ? Tool::Hand : Tool::None) {}
+    : UIModePanel(owner), CurrentTool(Tool::Hand) {}
 UIBuildMode::~UIBuildMode() { Control.reset(); }
 
 void UIBuildMode::Activate() {
-    L->S->EnableBuildHistory(L->Desktop);
+    L->S->EnableBuildHistory(true, !L->Desktop);
     L->S->World()->State.ShowWallOpenings(CurrentTool == Tool::Door || CurrentTool == Tool::Window);
     auto content = FSO::Content::Content::Get();
     if (!UICatalog::Get().Ready() && content) UICatalog::Get().Init(content->CacheDir.empty() ? content->SimsCompleteDir : content->CacheDir);
@@ -143,7 +137,7 @@ void UIBuildMode::SetTool(Tool t) {
 }
 
 bool UIBuildMode::DesktopTerrainTool() const {
-    return DesktopBuildControls && L->Desktop && CurrentTool == Tool::Terrain;
+    return CurrentTool == Tool::Terrain;
 }
 
 UIBuildMode::DesktopSelection UIBuildMode::CaptureDesktopSelection() const {
@@ -151,7 +145,6 @@ UIBuildMode::DesktopSelection UIBuildMode::CaptureDesktopSelection() const {
 }
 
 void UIBuildMode::LoadDesktopSelection(const DesktopSelection& selection) {
-    if (!DesktopBuildControls || !L->Desktop) return;
     CurrentTool = selection.Category;
     _DesktopCatalogSelections = selection.Items;
     _DesktopTerrainSelection = selection.TerrainAction;
@@ -159,8 +152,7 @@ void UIBuildMode::LoadDesktopSelection(const DesktopSelection& selection) {
 }
 
 bool UIBuildMode::DesktopCatalogTool() const {
-    return DesktopBuildControls && L->Desktop &&
-        (CurrentTool == Tool::Door || CurrentTool == Tool::Window || CurrentTool == Tool::Stairs ||
+    return (CurrentTool == Tool::Door || CurrentTool == Tool::Window || CurrentTool == Tool::Stairs ||
          CurrentTool == Tool::Fireplace || CurrentTool == Tool::Plant || CurrentTool == Tool::Wall ||
          CurrentTool == Tool::Wallpaper || CurrentTool == Tool::Floor || CurrentTool == Tool::Pool);
 }
@@ -168,7 +160,7 @@ bool UIBuildMode::DesktopCatalogTool() const {
 void UIBuildMode::RestoreDesktopSelection() {
     _ArmCatalogSelection = false;
     _RevealCatalogSelection = false;
-    if (DesktopTerrainTool() && !SubTools.empty()) {
+    if (L->Desktop && DesktopTerrainTool() && !SubTools.empty()) {
         const auto found = std::find_if(SubTools.begin(), SubTools.end(), [&](const auto& tool) {
             return tool.Id == _DesktopTerrainSelection;
         });
@@ -192,18 +184,17 @@ void UIBuildMode::Refresh() {
     const auto zoning = content && content->Neighborhood ? content->Neighborhood->GetZoning((int16_t)L->S->HouseNumber) : 0;
     const auto vm = L->S->VM();
     cat.Type = CatalogTypeForLot(L->S->HouseNumber, zoning, vm ? vm->GetGlobalValue(32) : 0);
-    const bool originalOrder = DesktopBuildControls && L->Desktop;
     Current.clear();
     switch (CurrentTool) {
-        case Tool::Wall: Current = cat.WallsAndFences(originalOrder); break;
-        case Tool::Wallpaper: Current = cat.Wallpapers(originalOrder); break;
-        case Tool::Floor: Current = cat.Floors(originalOrder); break;
-        case Tool::Door: Current = cat.ByBuildType(1, originalOrder); break;
-        case Tool::Window: Current = cat.ByBuildType(2, originalOrder); break;
-        case Tool::Stairs: Current = cat.ByBuildType(3, originalOrder); break;
-        case Tool::Fireplace: Current = cat.ByBuildType(5, originalOrder); break;
-        case Tool::Plant: Current = cat.ByBuildType(4, originalOrder); break;
-        case Tool::Pool: if (originalOrder) Current = cat.PoolAndWater(); break;
+        case Tool::Wall: Current = cat.WallsAndFences(true); break;
+        case Tool::Wallpaper: Current = cat.Wallpapers(true); break;
+        case Tool::Floor: Current = cat.Floors(true); break;
+        case Tool::Door: Current = cat.ByBuildType(1, true); break;
+        case Tool::Window: Current = cat.ByBuildType(2, true); break;
+        case Tool::Stairs: Current = cat.ByBuildType(3, true); break;
+        case Tool::Fireplace: Current = cat.ByBuildType(5, true); break;
+        case Tool::Plant: Current = cat.ByBuildType(4, true); break;
+        case Tool::Pool: Current = cat.PoolAndWater(); break;
         default: break;
     }
     // TS1(sims): sub-tools of the terrain / water / roof tools
@@ -222,7 +213,7 @@ void UIBuildMode::Refresh() {
         sub("cpanel/Build/TerrainLevelIcon.BMP", "cpanel/Build/PopupTerrainLevel.bmp", "Shared/cursors/SimsLevel.cur", 128, 2, "Level Terrain", 2);
         if (UIGraphics::Get().Image("cpanel/HDBuild/TerrainGrassIcon.BMP"))   // Hot Date grass tool
             sub("cpanel/HDBuild/TerrainGrassIcon.BMP", "cpanel/HDBuild/popupGrass.bmp", "Shared/cursors/SimsPlace.cur", 128, 3, "Grass", 3);
-        if (originalOrder) {
+        {
             // The PC Terrain category retains the global price/name order.
             // Compare the authored string bytes before converting for display.
             std::stable_sort(SubTools.begin(), SubTools.end(), [](const auto& a, const auto& b) {
@@ -230,14 +221,15 @@ void UIBuildMode::Refresh() {
                 return a.Name < b.Name;
             });
         }
-    } else if (CurrentTool == Tool::Hand && originalOrder) {
+        if (!L->Desktop) {
+            const auto found = std::find_if(SubTools.begin(), SubTools.end(),
+                [&](const auto& tool) { return tool.Id == _DesktopTerrainSelection; });
+            if (found != SubTools.end()) SubSelection = int(found - SubTools.begin());
+        }
+    } else if (CurrentTool == Tool::Hand && L->Desktop) {
         sub("cpanel/Build/HandIcon.bmp", "cpanel/Build/PopupHand.bmp",
             "Shared/cursors/hand.cur", 132, 0, "Hand Tool", 0);
         SubSelection = 0;
-    } else if (CurrentTool == Tool::Pool && !originalOrder) {
-        sub("cpanel/Build/PoolToolIcon.bmp", "cpanel/Build/PopupPool.BMP", "Shared/cursors/water.cur", 133, 0, "Pool Tool", 65535);
-        if (UIGraphics::Get().Image("cpanel/HDBuild/WaterToolIcon.bmp"))      // Hot Date water tool (ponds)
-            sub("cpanel/HDBuild/WaterToolIcon.bmp", "cpanel/HDBuild/PopupWaterTool.bmp", "Shared/cursors/water.cur", 133, 1, "Water Tool", 65534);
     } else if (CurrentTool == Tool::Roof) {
         static const char* pitchArt[4] = { "cpanel/Build/roofshallow.bmp", "cpanel/Build/roofmedium.bmp", "cpanel/Build/roofsteep.bmp", "cpanel/Build/roofflat.bmp" };
         static const int pitchText[4] = { 1, 3, 5, 12 }; // UIText.iff STR# 147, roofpanelstrs
@@ -252,7 +244,6 @@ void UIBuildMode::Refresh() {
         }
         // Opening the catalogue preserves the current view. Applying a roof
         // choice below selects Roof view, as in the DVD.
-        if (!originalOrder) _RoofPage = 0;
     }
     Page = 0;
     Selection = -1;
@@ -287,7 +278,7 @@ bool UIBuildMode::Select(int index, bool automatic) {
         }
 #endif
     };
-    const bool desktop = DesktopBuildControls && L->Desktop;
+    const bool desktop = L->Desktop;
     const bool unaffordable = !L->S->CanAfford(int(e->Price));
     // On PC a brush stays available for edits with zero or negative cost.
     // Object cards remain readable, but a purchase preview needs funds.
@@ -346,10 +337,7 @@ bool UIBuildMode::SelectSub(int index) {
     auto& t = SubTools[(size_t)index];
     if (CurrentTool == Tool::Terrain) {
         if (DesktopTerrainTool()) _DesktopTerrainSelection = t.Id;
-        const double* desktopClock = nullptr;
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
-        if (L->Desktop) desktopClock = &L->Time;
-#endif
+        const double* desktopClock = &L->Time;
         Control = std::make_unique<UITerrainTool>(L->S, UITerrainTool::Mode(t.Id), desktopClock);
     }
     else if (CurrentTool == Tool::Pool) Control.reset(new UIFloorPainter(L->S, { t.Id }));
@@ -370,7 +358,7 @@ void UIBuildMode::SetRoof(float pitch, int style) {
 bool UIBuildMode::Tap(const std::string& id) {
     if (id == "build_undo" || id == "build_redo") {
         const auto& held = L->Holder->Holding;
-        if (!L->Desktop || _WasHeld || (held && held->IsBought())) return false;
+        if (_WasHeld || (held && held->IsBought())) return false;
         if (!L->S->ChangeBuildHistory(id == "build_redo")) return false;
         if (auto* painter = dynamic_cast<UIWallPainter*>(Control.get())) painter->ClearPreview();
         else if (Control) Control->Release();
@@ -389,7 +377,7 @@ bool UIBuildMode::Tap(const std::string& id) {
         if (t == CurrentTool && (DesktopTerrainTool() || DesktopCatalogTool())) {
             if (!L->Holder->Holding && !Control && !_ArmCatalogSelection) RestoreDesktopSelection();
         } else {
-            const bool staysOpen = t == Tool::Hand || (DesktopBuildControls && L->Desktop && t == Tool::Roof);
+            const bool staysOpen = t == Tool::Hand || (L->Desktop && t == Tool::Roof);
             SetTool(t == CurrentTool && !staysOpen ? Tool::None : t);
         }
         return true;
@@ -498,7 +486,9 @@ void UIBuildMode::PointerUpdate() {
         if (P.Down) { _WasHeld=true; L->Buy->DesktopQueryVisible=false; }
         if (P.Up) _WasHeld=false;
         ControlState.MouseX = P.X / L->S->SceneScale(); ControlState.MouseY = P.Y / L->S->SceneScale();
-        ControlState.CtrlDown = Erase; ControlState.ShiftDown = Shift;
+        ControlState.CtrlDown = !L->Desktop && terrain ? Shift : Erase;
+        ControlState.ShiftDown = Shift;
+        if (!L->Desktop && terrain) terrain->ObserveDesktopCtrl(ControlState.CtrlDown);
         ControlState.PointerHeld = P.Active && !P.Up && (P.Down || P.Held);
         // TS1(sims): the terrain tool keeps raising while the stylus is held: it needs Update every frame
         if (P.Down) {
@@ -599,8 +589,8 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         else {
             // The PC Build catalogue starts 338 pixels into the panel and
             // leaves four pixels at the right before fitting whole columns.
-            constexpr int start = DesktopBuildControls ? 338 : 300;
-            constexpr int endMargin = DesktopBuildControls ? 4 : 10;
+            constexpr int start = 338;
+            constexpr int endMargin = 4;
             const Rect catalog(a.X + start, grid.Y, std::max(45, a.W - start - endMargin), grid.H);
             if (_RevealCatalogSelection) {
                 if (Selection >= 0) Page = Selection / UIBuyMode::DesktopPageSize(catalog);
@@ -680,19 +670,29 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
     }
     int y = a.Y + 47;
     std::string head = CurrentTool == Tool::None ? gt.UI(138, 12, "Build Mode") : gt.UI(139, ToolTip[(int)CurrentTool], ToolNames[(int)CurrentTool]);
-    DrawText(c, FontId::Bold, a.X + 6, y, head, RGBA(255, 230, 120));
+    DrawText(c, FontId::Bold, a.X + 6, y, Ellipsize(FontId::Bold, head, a.W - 106), RGBA(255, 230, 120));
+    for (bool redo : {false, true}) {
+        const bool enabled = L->S->CanChangeBuildHistory(redo);
+        const Rect button(a.Right() - (redo ? 67 : 91), y - 2, 22, 16);
+        L->DrawArtButton(c, button, redo ? "cpanel/buttons/redo.bmp" : "cpanel/buttons/undo.bmp", 4,
+            false, !enabled, redo ? ">" : "<", redo ? "build_redo" : "build_undo");
+    }
     y += 16;
     Rect grid(a.X + 14, y, a.W - 28, 46 * 3);
     if (CurrentTool == Tool::None) {
         DrawTextCentered(c, FontId::Small, Rect(grid.X, grid.Y + 30, grid.W, 14), "Pick a tool", theme::Text);
         _Pages = 1;
-    } else if (CurrentTool == Tool::Terrain || CurrentTool == Tool::Pool) {
+    } else if (CurrentTool == Tool::Terrain) {
         DrawSubTools(c, grid);
         _Pages = 1;
     } else if (CurrentTool == Tool::Roof) {
         DrawRoofPanel(c, grid);
         _Pages = 1;
     } else {
+        if (_RevealCatalogSelection) {
+            if (Selection >= 0) Page = Selection / UIBuyMode::CompactPageSize(grid);
+            _RevealCatalogSelection = false;
+        }
         _Pages = UIBuyMode::DrawCatalogPage(L, c, grid, Current, Page, Selection, "bitem", L->S->HasFamilyBudget()?L->S->Budget():-1);
         bool prev = Page > 0, next = Page + 1 < _Pages;
         Rect pl(a.X + 1, grid.Y, 12, grid.H), pr(a.Right() - 13, grid.Y, 12, grid.H);
@@ -725,7 +725,7 @@ void UIBuildMode::DrawSubTools(Canvas& c, const Rect& grid) {
         }
         return;
     }
-    int cell = 58;
+    const int cell = std::max(32, std::min(58, grid.W / std::max(1, int(SubTools.size())) - 6));
     for (size_t i = 0; i < SubTools.size(); i++) {
         auto& t = SubTools[i];
         Rect r(grid.X + (int)i * (cell + 6), grid.Y + 4, cell, 46);

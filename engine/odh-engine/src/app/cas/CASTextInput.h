@@ -17,6 +17,7 @@ struct CASTextRequest {
     int MaxLength = 32;    // characters
     bool Multiline = false;
     bool AllowEmpty = false;
+    bool UTF8 = false;
 };
 
 /// The console keyboard. Returns true and the text (Latin-1) when the player confirmed. Always false on the host.

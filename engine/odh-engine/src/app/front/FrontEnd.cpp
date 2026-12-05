@@ -43,6 +43,10 @@ bool CompleteOptionsWrite(const std::vector<uint8_t>& bytes) {
 void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
     HandheldGraphics = handheldGraphics;
     AntiAlias = !HandheldGraphics;
+#ifdef __3DS__
+    ExportHTML = false;
+    bool compactHtmlPreference = false;
+#endif
     if (HandheldGraphics) {
         EdgeScrolling = false;
         Shadows = Lighting = InterfaceEffects = false;
@@ -64,6 +68,9 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         if (sscanf(line, "%63[^=]=%d", key, &v) != 2) continue;
         std::string k = key;
         if (k == "HandheldGraphicsVersion") handheldGraphicsVersion = v;
+#ifdef __3DS__
+        else if (k == "CompactHtmlPreference") compactHtmlPreference = v == 1;
+#endif
         else if (k == "AntiAlias") AntiAlias = v != 0;
         else if (k == "Shadows") Shadows = v != 0;
         else if (k == "Lighting") Lighting = v != 0;
@@ -86,6 +93,9 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         else if (k == "LastNeighbourhood") LastNeighbourhood = v;
     }
     fclose(f);
+#ifdef __3DS__
+    if (!compactHtmlPreference) ExportHTML = false;
+#endif
     SoundVolume=std::clamp(SoundVolume,0,100);
     MusicVolume=std::clamp(MusicVolume,0,100);
     VoxVolume=std::clamp(VoxVolume,0,100);
@@ -118,6 +128,9 @@ void FrontSettings::Save(const std::string& path) const {
     fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);
     fprintf(f, "AutoCentering=%d\nFreeWill=%d\nEdgeScrolling=%d\nQuickTips=%d\nAutoSnapshot=%d\nLivePIP=%d\nAutonomyLevel=%d\n", AutoCentering, FreeWill, EdgeScrolling, QuickTips, AutoSnapshot, LivePIP, AutonomyLevel);
     fprintf(f, "BackgroundSimulation=%d\n", BackgroundSimulation);
+#ifdef __3DS__
+    fprintf(f, "CompactHtmlPreference=1\n");
+#endif
     fprintf(f, "ExportHTML=%d\n", ExportHTML);
     fprintf(f, "PlayIntro=%d\n%s%d\n", PlayIntro, LastNeighbourhoodKey, LastNeighbourhood);
     FSO::Files::SafeFile::EndWrite(path, f);

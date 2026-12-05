@@ -11,6 +11,7 @@
 #include "app/front/ResGraphics.h"
 #include "app/front/TS1Font.h"
 #include "app/Font.h"
+#include "app/Theme.h"
 #include "app/cas/CASSimPreview.h"
 #include "simantics/engine/VMSuitProvider.h"
 #include "app/LotScreen.h"
@@ -32,6 +33,9 @@
 #include "simantics/engine/VMTS1Outfits.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "vitaboy/content/TS1AvatarProvider.h"
+#include "vitaboy/AvatarRenderer.h"
+#include "vitaboy/Outfit.h"
+#include "vitaboy/SimAvatar.h"
 #include "vitaboy/Texture.h"
 #include "files/formats/iff/chunks/BMP.h"
 #include "app/ui/UIGraphics.h"
@@ -601,7 +605,8 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         // Pending nonblocking help must not capture the lot's ordinary controls.
         return hit && (in.TouchDown || in.TouchUp || in.Touching);
     }
-    if (s.Dialogs.front().Type == 9 && _DesktopWidth) return UpdatePetChoice(s, in);
+    if (s.Dialogs.front().Type == 9) return UpdatePetChoice(s, in);
+    if (s.Dialogs.front().Type == 10 && !_DesktopWidth) return UpdateCompactPhonebook(s, in);
     if (s.Dialogs.front().Type == 6) return UpdateClothes(s, in); // TS1(sims)
     if (s.Dialogs.front().Type == 12) return UpdateSpellbook(s, in); // FIX(sims)
     if(!_DesktopWidth)Layout(s);
@@ -667,9 +672,140 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     return true;
 }
 
-bool SimDialogView::DrawPetChoice(LotSession& session, Canvas& canvas) {
-#ifndef __3DS__
-    _DesktopWidth = canvas.Width;
+namespace {
+constexpr int CompactContacts = 7;
+constexpr int CompactContactHeight = 21;
+}
+
+bool SimDialogView::DrawCompactPhonebook(LotSession& session, Canvas& canvas) {
+    const auto& dialog = session.Dialogs.front();
+    if (_DesktopType != 10 || _PhoneWait.lock() != dialog.ChoiceCallerState.lock()) {
+        _PhoneWait = dialog.ChoiceCallerState;
+        _PhoneSelected = -1;
+        _PhoneFirst = 0;
+        _DesktopPressed = -1;
+    }
+    _DesktopWidth = 0;
+    _DesktopType = 10;
+    const int count = int(dialog.Choices.size());
+    auto& strings = FrontStrings::Get();
+    const Rect panel(12, 8, canvas.Width - 24, canvas.Height - 16);
+    canvas.FillRoundRect(panel, 9, RGBA(8, 14, 78));
+    canvas.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 9, RGBA(137, 151, 212));
+    DrawTextCentered(canvas, FontId::Bold, Rect(panel.X, 16, panel.W, 20),
+        InterfaceText("Call Neighbour", "Chamar Vizinho"), theme::TextBright);
+    _DesktopChoiceRects.clear();
+    for (int i = 0; i < CompactContacts && _PhoneFirst + i < count; ++i) {
+        const int index = _PhoneFirst + i;
+        const Rect row(panel.X + 10, 40 + i * CompactContactHeight, panel.W - 20, 19);
+        canvas.FillRoundRect(row, 3, index == _PhoneSelected ? theme::ButtonHi : theme::ButtonBg);
+        DrawText(canvas, FontId::Small, row.X + 6, row.Y + 4,
+            Ellipsize(FontId::Small, ToLatin1(dialog.Choices[size_t(index)].Label), row.W - 12), theme::TextBright);
+        _DesktopChoiceRects.emplace_back(size_t(index), row);
+    }
+    if (count == 0)
+        DrawTextCentered(canvas, FontId::Small, Rect(panel.X, 76, panel.W, 20),
+            InterfaceText("No contacts", "Sem contatos"), theme::TextDim);
+    _Btns.resize(4);
+    _Btns[0].R = Rect(panel.X + 40, panel.Bottom() - 31, 90, 24);
+    _Btns[1].R = Rect(panel.Right() - 130, panel.Bottom() - 31, 90, 24);
+    _Btns[2].R = Rect(panel.X + 8, panel.Bottom() - 31, 24, 24);
+    _Btns[3].R = Rect(panel.Right() - 32, panel.Bottom() - 31, 24, 24);
+    _Btns[0].Label = InterfaceText("Call", "Ligar");
+    _Btns[1].Label = ToLatin1(strings.Get(152, 1, "Cancel"));
+    _Btns[2].Label = "<";
+    _Btns[3].Label = ">";
+    _Btns[0].Disabled = !dialog.ChoicesReady || _PhoneSelected < 0 || _PhoneSelected >= count;
+    _Btns[1].Disabled = false;
+    _Btns[2].Disabled = _PhoneFirst == 0;
+    _Btns[3].Disabled = _PhoneFirst + CompactContacts >= count;
+    for (int i = 0; i < int(_Btns.size()); ++i) {
+        _Btns[size_t(i)].Selected = _DesktopPressed == i;
+        _Btns[size_t(i)].Draw(canvas);
+    }
+    return true;
+}
+
+bool SimDialogView::UpdateCompactPhonebook(LotSession& session, const AppInput& input) {
+    const auto& dialog = session.Dialogs.front();
+    if (_DesktopType != 10 || _Btns.size() != 4 || _PhoneWait.lock() != dialog.ChoiceCallerState.lock())
+        return true;
+    const int count = int(dialog.Choices.size());
+    int hit = -1;
+    for (int i = 0; i < int(_Btns.size()); ++i)
+        if (!_Btns[size_t(i)].Disabled && _Btns[size_t(i)].R.Contains(input.TouchX, input.TouchY)) hit = i;
+    if (input.PointerCancelled) _DesktopPressed = -1;
+    if (input.TouchDown) {
+        _DesktopPressed = hit;
+        for (const auto& row : _DesktopChoiceRects)
+            if (row.first < dialog.Choices.size() && row.second.Contains(input.TouchX, input.TouchY))
+                _PhoneSelected = int(row.first);
+    }
+    int action = -1;
+    if (input.TouchUp) {
+        if (hit >= 0 && hit == _DesktopPressed) action = hit;
+        _DesktopPressed = -1;
+    }
+    if (input.Down & BTN_B) action = 1;
+    else if (input.Down & BTN_A) action = 0;
+    else if ((input.Down & BTN_LEFT) && !_Btns[2].Disabled) action = 2;
+    else if ((input.Down & BTN_RIGHT) && !_Btns[3].Disabled) action = 3;
+    if (action >= 2) {
+        _PhoneFirst = std::clamp(_PhoneFirst + (action == 2 ? -CompactContacts : CompactContacts),
+            0, std::max(0, count - CompactContacts));
+        _PhoneSelected = _PhoneFirst;
+        FrontSound("ui_click");
+    } else if (action == 1 || (action == 0 && dialog.ChoicesReady && _PhoneSelected >= 0 && _PhoneSelected < count)) {
+        const auto text = action == 0 ? std::to_string(dialog.Choices[size_t(_PhoneSelected)].Value) : "-1";
+        const auto countBefore = session.Dialogs.size();
+        session.RespondDialog(action == 0 ? 1 : 0, text);
+        if (session.Dialogs.size() != countBefore) {
+            FrontSound("ui_click");
+            _DesktopType = 0;
+            _PhoneWait.reset();
+            _Btns.clear();
+            _DesktopChoiceRects.clear();
+        }
+    } else if (count && (input.Down & (BTN_UP | BTN_DOWN))) {
+        const int delta = (input.Down & BTN_UP) ? -1 : 1;
+        _PhoneSelected = std::clamp(_PhoneSelected + delta, 0, count - 1);
+        _PhoneFirst = std::clamp(_PhoneFirst, std::max(0, _PhoneSelected - CompactContacts + 1), _PhoneSelected);
+    }
+    return true;
+}
+
+static Canvas CompactPetBody(FSO::SimAntics::VMAvatar& pet, const std::string& coat) {
+    using namespace FSO::Vitaboy;
+    if (!pet.Avatar || !pet.Avatar->BaseSkeleton) return {};
+    const std::string hands[6]{};
+    Outfit outfit;
+    outfit.Read(coat, hands);
+    SimAvatar preview(pet.Avatar->BaseSkeleton);
+    preview.Appearance = pet.Avatar->Appearance.Value();
+    preview.Head = pet.Avatar->Head.Value();
+    const auto head = preview.Bindings.size();
+    preview.Body = &outfit;
+    if (preview.Bindings.size() == head) return {};
+
+    constexpr int extent = 128;
+    Canvas image(extent, extent);
+    image.Clear(0);
+    std::vector<float> z(size_t(extent) * extent, 1.0f);
+    WorldCamera camera;
+    camera.Zoom = FSO::Vitaboy::WorldZoom::Near;
+    camera.PreciseZoom = 1.1f;
+    camera.ViewDimensions = {extent, extent};
+    camera.CenterTile = {10.5f, 10.5f};
+    camera.PixelOffset = {0.f, 18.f};
+    Framebuffer color(extent, extent, reinterpret_cast<uint8_t*>(image.Px.data()));
+    ZBuffer depth(extent, extent, z.data());
+    const auto result = DrawAvatar(color, depth, camera, preview, {10.5f, 10.5f, 0.f}, 2.35619449f);
+    return result.Pixels > 0 ? std::move(image) : Canvas{};
+}
+
+bool SimDialogView::DrawPetChoice(LotSession& session, Canvas& canvas, Canvas& bottom) {
+    const bool compact = &canvas != &bottom;
+    _DesktopWidth = compact ? 0 : canvas.Width;
     const auto& dialog = session.Dialogs.front();
     if (!session.PetChoiceCurrent(dialog)) return false;
     const auto avatarID = dialog.AvatarID;
@@ -690,16 +826,52 @@ bool SimDialogView::DrawPetChoice(LotSession& session, Canvas& canvas) {
         _PetPreview = Canvas();
         if (pet && !dialog.Choices.empty()) {
             try {
-                _PetPreview = OriginalPCUI::Get().PetBody(pet, dialog.Choices[_PetIndex].Label);
+#ifndef __3DS__
+                if (!compact) _PetPreview = OriginalPCUI::Get().PetBody(pet, dialog.Choices[_PetIndex].Label);
+                else
+#endif
+                    _PetPreview = CompactPetBody(*pet, dialog.Choices[_PetIndex].Label);
             } catch (const std::exception& error) {
                 printf("Pet preview: %s\n", error.what());
             }
         }
     }
 
+    auto& strings = FrontStrings::Get();
+    if (compact) {
+        const Rect imagePanel((canvas.Width - 152) / 2, (canvas.Height - 164) / 2, 152, 164);
+        canvas.FillRoundRect(imagePanel, 8, RGBA(8, 14, 78));
+        if (_PetPreview.Width)
+            canvas.Blit(_PetPreview.Px.data(), _PetPreview.Width, _PetPreview.Height,
+                imagePanel.X + 12, imagePanel.Y + 18, true);
+        const Rect panel(12, 44, bottom.Width - 24, 146);
+        bottom.FillRoundRect(panel, 9, RGBA(8, 14, 78));
+        bottom.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 9, RGBA(137, 151, 212));
+        DrawTextCentered(bottom, FontId::Bold, Rect(panel.X, panel.Y + 9, panel.W, 20),
+            ToLatin1(strings.Get(221, 4, "Please Select Your Pet")), theme::TextBright);
+        const auto count = dialog.Choices.size();
+        const auto position = count ? std::to_string(_PetIndex + 1) + " / " + std::to_string(count) : "";
+        DrawTextCentered(bottom, FontId::Bold, Rect(panel.X, panel.Y + 55, panel.W, 20), position, theme::TextBright);
+        _Btns[0].R = Rect(panel.X + 30, panel.Bottom() - 39, 96, 29);
+        _Btns[1].R = Rect(panel.Right() - 126, panel.Bottom() - 39, 96, 29);
+        _Btns[2].R = Rect(panel.X + 18, panel.Y + 44, 40, 32);
+        _Btns[3].R = Rect(panel.Right() - 58, panel.Y + 44, 40, 32);
+        _Btns[0].Label = ToLatin1(strings.Get(152, 0, "OK"));
+        _Btns[1].Label = ToLatin1(strings.Get(152, 1, "Cancel"));
+        _Btns[2].Label = "<";
+        _Btns[3].Label = ">";
+        _Btns[0].Disabled = !_PetPreview.Width;
+        _Btns[1].Disabled = false;
+        _Btns[2].Disabled = _Btns[3].Disabled = count < 2;
+        for (int i = 0; i < int(_Btns.size()); ++i) {
+            _Btns[size_t(i)].Selected = _DesktopPressed == i;
+            _Btns[size_t(i)].Draw(bottom);
+        }
+        return true;
+    }
+#ifndef __3DS__
     auto& art = FrontArt::Get();
     art.Load(ResGraphics::Get());
-    auto& strings = FrontStrings::Get();
     // The commercial arrow strips and WinBtn establish the unscaled size
     // of this centered panel, independently of the desktop resolution.
     const Rect panel((canvas.Width - 304) / 2, (canvas.Height - 304) / 2, 304, 304);
@@ -782,9 +954,10 @@ bool SimDialogView::UpdatePetChoice(LotSession& session, const AppInput& input) 
         }
         return true;
     }
-    if (choice == 0 && (!count || !_PetPreview.Width)) return true;
+    if (choice == 0 && (!count || !_PetPreview.Width || _PetRendered != _PetIndex)) return true;
     FrontSound("ui_click");
-    session.RespondDialog(choice == 0 ? 1 : 0, choice == 0 ? std::to_string(_PetIndex) : "-1");
+    session.RespondDialog(choice == 0 ? 1 : 0,
+        choice == 0 ? std::to_string(dialog.Choices[size_t(_PetIndex)].Value) : "-1");
     _PetPreview = Canvas();
     _PetWait.reset();
     _Btns.clear();
@@ -1025,13 +1198,14 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         return false;
     }
     if (IsLotSelection(s.Dialogs.front().Type)) return false;
-    if (&top == &bottom && s.Dialogs.front().Type == 9) {
-        return DrawPetChoice(s, top);
+    if (s.Dialogs.front().Type == 9) {
+        return DrawPetChoice(s, top, bottom);
     }
     if(&top==&bottom && s.Dialogs.front().Type!=6 && s.Dialogs.front().Type!=12) {
         return DrawDesktop(s,lot,top);
     }
     _DesktopWidth=0;
+    if (s.Dialogs.front().Type == 10) return DrawCompactPhonebook(s, bottom);
     if (s.Dialogs.front().Type == 6) { DrawClothes(s, top, bottom); return true; } // TS1(sims)
     if (s.Dialogs.front().Type == 12) { DrawSpellbook(s, top, bottom); return true; } // FIX(sims)
     if (!_TileLoaded) { ResGraphics::Get().Load("Shared/Dlg/Gendlg.bmp", _Tile, false); _TileLoaded = true; }

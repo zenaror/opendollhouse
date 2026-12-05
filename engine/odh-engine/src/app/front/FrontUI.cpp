@@ -5,12 +5,15 @@
  */
 // sims front end — see FrontUI.h. TS1(sims).
 #include "app/front/FrontUI.h"
+#include "app/cas/CASTextInput.h"
+#include "app/front/FrontStrings.h"
+#include "app/Font.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include <algorithm>
 #include <utility>
 #ifndef __3DS__
 #include "original_win_button.hpp"
 #include "app/ui/OriginalDialogArt.h"
-#include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalTextBackend.h"
 #endif
 
@@ -217,8 +220,22 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
     auto& details = *_LotDetails;
     if (in.TouchDown) {
         details.Focus = -1;
-        if (_Desktop) for (size_t i = 0; i < details.Fields.size(); ++i) {
+        for (size_t i = 0; i < details.Fields.size(); ++i) {
             if (!details.Fields[i].Contains(in.TouchX, in.TouchY)) continue;
+            if (!_Desktop) {
+                cas::CASTextRequest request;
+                request.Hint = original::LegacyToUTF8(i == 0
+                    ? InterfaceText("Lot name", "Nome do lote")
+                    : InterfaceText("Description", "Descri\xe7\xe3o"));
+                request.Initial = details.Values[i];
+                request.MaxLength = i == 0 ? 128 : 512;
+                request.Multiline = i == 1;
+                request.AllowEmpty = true;
+                request.UTF8 = true;
+                std::string value;
+                if (cas::CASSystemKeyboard(request, value)) details.Values[i] = std::move(value);
+                return true;
+            }
             details.Focus = int(i);
             details.Cursor = details.Values[i].size();
             details.RevealCursor = true;
@@ -509,11 +526,11 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
     {
         TextCentered(c, TS1Size::S10, question, Fit(TS1Size::S10, Message, question.W), col::Text, 0);
         Text(c, TS1Size::S10, details.Fields[0].X + 5, details.Fields[0].Y + 4,
-            Fit(TS1Size::S10, details.Values[0], details.Fields[0].W - 10), col::Text, 0);
+            Fit(TS1Size::S10, ToLatin1(details.Values[0]), details.Fields[0].W - 10), col::Text, 0);
         const auto& desc = details.Fields[1];
         const int lineHeight = TextH(TS1Size::S10) + 1;
         int y = desc.Y + 4;
-        for (const auto& line : Wrap(TS1Size::S10, details.Values[1], desc.W - 10)) {
+        for (const auto& line : Wrap(TS1Size::S10, ToLatin1(details.Values[1]), desc.W - 10)) {
             if (y + lineHeight > desc.Bottom()) break;
             Text(c, TS1Size::S10, desc.X + 5, y, line, col::Text, 0);
             y += lineHeight;

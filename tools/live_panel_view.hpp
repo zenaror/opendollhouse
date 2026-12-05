@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
+#include "live_panel_fields.hpp"
 #include "odh/ui_bitmap.hpp"
 #include <array>
 #include <functional>
@@ -16,16 +17,6 @@ enum class LivePanelTab : unsigned { needs,relationships,career,personality,inte
 // Pinned TS1 VMPersonDataVariable / UIJobSubpanel / UIPersonalitySubpanel.
 inline constexpr std::array<unsigned,6> live_skill_indices{10,12,11,17,18,15};
 inline constexpr std::array<unsigned,5> live_personality_indices{7,6,3,5,2};
-// Original EXE0050f668:19topics share four adult/child pairs.
-inline constexpr std::array<unsigned,19> live_interest_indices{46,47,48,49,50,51,52,53,46,47,48,49,13,14,16,20,26,54,55};
-inline constexpr std::array<const char*,19> live_interest_icon_keys{
-    "cpanel\\buttons\\interesttravel.bmp","cpanel\\buttons\\interestviolence.bmp","cpanel\\buttons\\interestpolitics.bmp",
-    "cpanel\\buttons\\interestthe60s.bmp","cpanel\\buttons\\interestweather.bmp","cpanel\\buttons\\interestsports.bmp",
-    "cpanel\\buttons\\interestmusic.bmp","cpanel\\buttons\\interestoutdoors.bmp","cpanel\\buttons\\interesttoys.bmp",
-    "cpanel\\buttons\\interestaliens.bmp","cpanel\\buttons\\interestpets.bmp","cpanel\\buttons\\interestschool.bmp",
-    "cpanel\\buttons\\interestexercise.bmp","cpanel\\buttons\\interestfood.bmp","cpanel\\buttons\\interestparties.bmp",
-    "cpanel\\buttons\\intereststyle.bmp","cpanel\\buttons\\interestcharisma.bmp","cpanel\\buttons\\interesthealth.bmp",
-    "cpanel\\buttons\\interestromance.bmp"};
 struct LiveInterestsInfo {std::int16_t age=0;std::array<std::int16_t,19> raws{};};
 using LivePersonDataReader=std::function<std::optional<std::int16_t>(unsigned)>;
 // Same immutable boundary for both engine adapters. Original TS1 aliases are
@@ -81,7 +72,6 @@ struct LiveCareerInfo {
     std::optional<std::int16_t> performance;
     std::array<std::optional<std::int32_t>,6> required_skills{}; // Raw 0..1000.
 };
-enum class LiveRelationshipFilter { family, friends, stars, all };
 struct LiveRelationshipInfo {
     std::int16_t neighbor_id=0;
     std::string name;

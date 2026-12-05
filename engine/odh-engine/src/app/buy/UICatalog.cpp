@@ -6,10 +6,8 @@
 // sims app — see UICatalog.h (FreeSims UI/Controls/Catalog/UICatalog.cs + FreeSO TS1ObjectProvider catalogue)
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "app/buy/UICatalog.h"
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
 #include "app/buy/OriginalCatalogObjects.h"
 #include "app/buy/OriginalCatalogPatterns.h"
-#endif
 #ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalPCUI.h"
@@ -455,7 +453,6 @@ void UICatalog::Sort(std::vector<const UICatalogElement*>& v) const {
     }
 }
 
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
 namespace {
 struct CatalogKey {
     uint64_t Identity;
@@ -554,10 +551,8 @@ void SortCatalogOrder(CatalogOrder& rows) {
     }
 }
 } // namespace
-#endif
 
 void UICatalog::OrderDesktopTies(std::vector<const UICatalogElement*>& items) const {
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
     using FSO::Files::Formats::IFF::Chunks::STR;
     const auto language = uint8_t(STR::DefaultLangCode);
     if (_DesktopRankLanguage != language) {
@@ -608,9 +603,6 @@ void UICatalog::OrderDesktopTies(std::vector<const UICatalogElement*>& items) co
         }
         first = last;
     }
-#else
-    (void)items;
-#endif
 }
 
 std::vector<const UICatalogElement*> UICatalog::ByFunction(int index, int subsort) const {

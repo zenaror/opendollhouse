@@ -39,8 +39,8 @@
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "core/io.h"
-#ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
+#ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
 #endif
 #include <exception>
@@ -564,7 +564,6 @@ static bool PrepareLotZoning(const std::string& userDir, int house, bool communi
     return true;
 }
 
-#ifndef __3DS__
 std::pair<std::string, std::string> NhoodModel::LotDetails(int house) const {
     auto* provider = Prov();
     if (!provider || provider->UserPath != UserDir || house < 1 || house > 99) return {};
@@ -689,7 +688,6 @@ void NhoodModel::CompleteEditorSave(int house, bool descriptionChanged) {
     RefreshFamilies();
     if (descriptionChanged) RefreshLotDescription(house);
 }
-#endif
 
 void NhoodModel::RefreshLotDescription(int house) {
     auto* provider = Prov();

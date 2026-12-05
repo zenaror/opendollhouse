@@ -114,7 +114,6 @@ public:
     bool AreaAvailable(Area a) const; // the area's lots exist in this neighbourhood (expansion pack installed)
     bool Unleashed() const;           // Old Town lots present: the Unleashed map
     LotInfo* Lot(int house);
-#ifndef __3DS__
     std::pair<std::string, std::string> LotDetails(int house) const;
     bool PrepareLotDetails(int house, const std::string& name, const std::string& desc,
                                  std::vector<uint8_t>& bytes, std::string& error) const;
@@ -122,7 +121,6 @@ public:
     bool ImportEditorLot(int house, bool residential, const std::array<std::string, 2>& details,
                             const std::vector<uint8_t>& archive, std::string& error);
     void CompleteEditorSave(int house, bool descriptionChanged);
-#endif
 
     /// Rollover text of a lot (STR#134) for the selected/moving family.
     std::string Rollover(const LotInfo& lot, const FamilyInfo* movingFamily,

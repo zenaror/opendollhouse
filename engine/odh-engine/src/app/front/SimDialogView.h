@@ -58,10 +58,15 @@ private:
     int _DesktopPressed=-1;
     std::vector<std::pair<size_t,Rect>> _DesktopChoiceRects;
     uint8_t _DesktopType=0;
+    int _PhoneSelected = -1;
+    int _PhoneFirst = 0;
+    std::weak_ptr<FSO::SimAntics::Model::TSOPlatform::VMAsyncState> _PhoneWait;
+    bool DrawCompactPhonebook(LotSession& s, Canvas& canvas);
+    bool UpdateCompactPhonebook(LotSession& s, const AppInput& in);
     int _PetAvatar = 0, _PetIndex = 0, _PetRendered = -1;
     std::weak_ptr<FSO::SimAntics::Model::TSOPlatform::VMAsyncState> _PetWait;
     Canvas _PetPreview;
-    bool DrawPetChoice(LotSession& s, Canvas& canvas);
+    bool DrawPetChoice(LotSession& s, Canvas& top, Canvas& bottom);
     bool UpdatePetChoice(LotSession& s, const AppInput& in);
     bool DrawDesktop(LotSession& s, LotScreen& lot, Canvas& canvas);
     std::vector<TextButton> _Btns;

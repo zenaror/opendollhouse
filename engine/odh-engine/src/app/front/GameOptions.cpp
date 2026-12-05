@@ -154,6 +154,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         // Keep these legacy profile values visible as disabled controls.
         check(r.X + 6, py + 36, T.Get(145, 75, "Auto Snapshot"), st.AutoSnapshot, "gopt_snapshot", true);
         check(col2, py + 36, T.Get(145, 78, "Live PIP"), st.LivePIP, "gopt_pip", true);
+        check(col2, py + 62, T.Get(145, 81, "Export HTML"), st.ExportHTML, "gopt_html", false);
         const bool reset = FE && FE->Model().CanResetTutorial();
         const auto label = T.Get(153, 7, "Reset Tutorial");
         const Rect box(r.X + 6, py + 56, std::min(r.W - 12, TextW(TS1Size::S10, label) + 30), 30);
@@ -210,6 +211,7 @@ bool GameOptions::Tap(const std::string& id, int) {
         Changed();
     }
     else if (id == "gopt_edgescroll") { st.EdgeScrolling = !st.EdgeScrolling; help(62); Changed(); }
+    else if (id == "gopt_html") { st.ExportHTML = !st.ExportHTML; help(81); Changed(); }
     else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; help(72); Changed(); }
     else if (id == "gopt_aa") help(14);
     return true;

@@ -49,7 +49,6 @@
 #include <memory>
 #include <set>
 #include <vector>
-#ifndef __3DS__
 #include "app/cas/CASFamilyWriter.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/ResGraphics.h"
@@ -60,7 +59,6 @@
 #define STB_IMAGE_WRITE_STATIC
 #define STBI_WRITE_NO_STDIO
 #include "third_party/stb/stb_image_write.h"
-#endif
 
 namespace simapp { namespace front {
 
@@ -377,7 +375,6 @@ bool PersistTutorialCompletion(const LotSession& session, std::string& error) tr
 
 using SavedLotChunks = std::vector<FSO::Content::TS1::RawIffChunk>;
 
-#ifndef __3DS__
 static std::string EscapeHtml(std::string_view text) {
     std::string escaped;
     for (const char c : text) {
@@ -475,7 +472,6 @@ static bool ExportFamilyHtml(NhoodModel& model, int house, const SavedLotChunks&
     UserDataSetup::MakeDirs(dir);
     return FSO::Files::SafeFile::WriteText(dir + "/familyhome.html", html, &error);
 }
-#endif
 
 static bool ReadSavedTerrain(const SavedLotChunks& chunks, std::vector<uint8_t>& heights) {
     const FSO::Content::TS1::RawIffChunk* found = nullptr;
@@ -647,7 +643,6 @@ static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
         if (!rebased) log += terrainWarning;
         if (!refreshed) log += previewWarning;
     } catch (const std::exception&) {}
-#ifndef __3DS__
     if (exportHtml && intent == LotSaveIntent::Player) {
         try {
             std::string exportError;
@@ -662,16 +657,12 @@ static bool SaveFamilyHome(LotSession& session, NhoodModel& model,
             catch (const std::exception&) {}
         }
     }
-#else
-    (void)exportHtml;
-#endif
     return true;
 } catch (const std::exception& e) {
     error = e.what();
     return false;
 }
 
-#ifndef __3DS__
 struct LotExportFormat {
     const char* Extension;
     const char* Section;
@@ -889,8 +880,6 @@ bool SaveEditorLot(LotSession& session, NhoodModel& model, std::vector<uint8_t> 
     catch (const std::exception&) {}
     return true;
 }
-
-#endif
 
 static bool SaveVisitingLot(LotSession& session, NhoodModel& model,
                             FSO::Content::TS1::TS1NeighborhoodProvider& hood,

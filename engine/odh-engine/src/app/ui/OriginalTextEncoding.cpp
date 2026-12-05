@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "linux_text_codec.hpp"
@@ -18,4 +17,3 @@ std::string UIString(std::string_view text){
     return odh_json_detail::valid_utf8(owned)?owned:LegacyToUTF8(text);
 }
 }}
-#endif

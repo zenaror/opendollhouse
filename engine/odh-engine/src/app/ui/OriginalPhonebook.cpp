@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#ifndef __3DS__
 #include "app/ui/OriginalPhonebook.h"
 #include "app/ui/OriginalTextEncoding.h"
+#ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
-#include "app/LotSession.h"
 #include "app/front/ResGraphics.h"
+#include "odh/avatar_body.hpp"
+#endif
+#include "app/LotSession.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
 #include "content/TS1PersonalText.h"
@@ -15,7 +17,6 @@
 #include "files/formats/iff/chunks/BMP.h"
 #include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/STR.h"
-#include "odh/avatar_body.hpp"
 #include "phonebook_candidates.hpp"
 #include <unordered_map>
 namespace simapp { namespace original {
@@ -76,6 +77,7 @@ void PreparePhonebook(LotSession& session,PendingDialog& dialog){
     for(const auto& choice:result.choices){
         PendingDialogChoice entry;entry.Label=choice.label;entry.Value=choice.value;
         auto neighbor=provider->GetNeighborByID(int16_t(choice.value));entry.GUID=neighbor->GUID;
+#ifndef __3DS__
         auto object=content->WorldObjects->Get(entry.GUID,true);
         if(auto bmp=object->Resource->Get<BMP>(2002)){
             Canvas faces;if(front::DecodeImage(bmp->GetData(),faces,true)&&faces.Width>=3)front::Crop(faces,entry.Portrait,0,0,faces.Width/3,faces.Height);
@@ -87,8 +89,8 @@ void PreparePhonebook(LotSession& session,PendingDialog& dialog){
                 Canvas faces;if(OriginalPCUI::Get().GenerateFaces(body,faces))front::Crop(faces,entry.Portrait,0,0,faces.Width/3,faces.Height);
             }
         }
+#endif
         dialog.Choices.push_back(std::move(entry));
     }
 }
 }}
-#endif

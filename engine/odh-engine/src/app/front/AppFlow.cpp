@@ -148,7 +148,7 @@ void App::UnloadLot() {
     }
 #endif
     _PendingLotDetails.reset();
-    if (_Lot && _Cfg.Desktop) _DesktopBuildSelection = _Lot->Build->CaptureDesktopSelection();
+    if (_Lot) _DesktopBuildSelection = _Lot->Build->CaptureDesktopSelection();
     _Lot.reset();
     _Session.reset();
     front::FrontLotUnloaded();
@@ -866,7 +866,6 @@ bool App::SaveOpenLot(bool leaving) {
             content->Neighborhood->GetFamilyForHouse(int16_t(_Session->HouseNumber)) : nullptr;
         if (family) _Front->Model().SetBudget(int16_t(family->ChunkID), _Session->Budget());
 
-#ifndef __3DS__
         if (_PendingLotDetails) {
             const auto& [name, description] = *_PendingLotDetails;
             auto& model = _Front->Model();
@@ -876,11 +875,9 @@ bool App::SaveOpenLot(bool leaving) {
                     return front::SaveEditorLot(*_Session, model, std::move(details), error, Log);
                 });
             }
-        } else
-#endif
-        {
+        } else {
             saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log, front::LotSaveIntent::Player,
-                _Cfg.Desktop && _Front->Settings().ExportHTML);
+                _Front->Settings().ExportHTML);
         }
     } catch (const std::exception& ex) {
         error = ex.what();
@@ -968,7 +965,6 @@ bool App::LotFlow(const AppInput& in) {
     const int visitLeaveText = _Session ? _Session->VisitLeaveTextTable() : 0;
     const bool uneditedEditorLot = editorLot &&
         !_Session->LotHasEdits() && !_Session->PublicObjectPreviewShown() && !_PendingLotDetails;
-#ifndef __3DS__
     auto editorSaveDialog = [&](const std::string& message, const std::vector<std::string>& buttons) {
         _LotQuitDialog = act == front::GameOptions::Action::Quit;
         auto details = _PendingLotDetails ? *_PendingLotDetails
@@ -989,7 +985,6 @@ bool App::LotFlow(const AppInput& in) {
                 }
             });
     };
-#endif
     switch (act) {
         case front::GameOptions::Action::ResetTutorial:
             if (!_Session || !_Front->Model().CanResetTutorial()) return true;
@@ -1033,12 +1028,10 @@ bool App::LotFlow(const AppInput& in) {
                 _PendingLeave = 2;
                 return true;
             }
-#ifndef __3DS__
-            if (_Cfg.Desktop && editorLot) {
+            if (editorLot) {
                 editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);
                 return true;
             }
-#endif
             _LotDialog->ShowConfirmation(T.Get(153, 3, "Save"), T.Get(153, 4, "Do you want to save the game?"), ync, [this](int r) {
                 if (r == 2) return;
                 _PendingLeave = r == 0 ? 1 : 2;
@@ -1059,12 +1052,10 @@ bool App::LotFlow(const AppInput& in) {
                     return true;
                 }
             }
-#ifndef __3DS__
-            if (_Cfg.Desktop && editorLot && !(_Session->IsPublicEditor() && desktopWindowClose)) {
+            if (editorLot && !(_Session->IsPublicEditor() && desktopWindowClose)) {
                 editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);
                 return true;
             }
-#endif
             _LotQuitDialog = true;
             _LotDialog->ShowConfirmation(T.Get(153, 5, "Quit?"), T.Get(153, 6, "Do you want to save before quitting?"), ync, [this](int r) {
                 _LotQuitDialog = false;
@@ -1073,12 +1064,10 @@ bool App::LotFlow(const AppInput& in) {
             });
             return true;
         case front::GameOptions::Action::Save:
-#ifndef __3DS__
-            if (_Cfg.Desktop && editorLot) {
+            if (editorLot) {
                 editorSaveDialog(T.Get(153, 15, "Save House"), { T.Get(152, 0, "OK") });
                 return true;
             }
-#endif
             SaveOpenLot(false);
             return true;
         default:

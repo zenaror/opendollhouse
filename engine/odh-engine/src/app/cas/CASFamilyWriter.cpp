@@ -10,9 +10,7 @@
 #include "content/TS1NeighbourhoodWriter.h"
 #include "files/LotRezoneTransaction.h"
 #include "content/TS1CharacterFiles.h"
-#ifndef __3DS__
 #include "app/ui/OriginalTextEncoding.h"
-#endif
 #include <stdexcept>
 #include "core/io.h"
 #include "files/FAR1/FAR1Archive.h"
@@ -98,7 +96,6 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
     // Validate every user field before template IO, directory creation or any
     // character write. An unrepresentable later member cannot leave partial files.
     if(textEncoding==TextEncoding::UTF8){
-#ifndef __3DS__
         try {
             textLanguage=original::TextLanguage();
             family.LastName=original::UTF8ToLegacy(source.LastName);
@@ -107,9 +104,6 @@ CASSaveResult CASFamilyWriter::Save(const CASFamilyDesc& source, const std::vect
                 family.Members[i].Bio=original::UTF8ToLegacy(source.Members[i].Bio);
             }
         }catch(const std::exception& error){res.Error=std::string("Cannot save family text: ")+error.what();return res;}
-#else
-        res.Error="UTF-8 family saving requires the platform text codec.";return res;
-#endif
     }
     auto rnd = Random32 ? Random32 : NextCharacterGuid;
     if (family.Members.empty() || family.Members.size() > CASFamilyDesc::MaxMembers) {

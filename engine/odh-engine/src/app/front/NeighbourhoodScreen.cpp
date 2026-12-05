@@ -23,12 +23,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#ifndef __3DS__
 #include <charconv>
 #include <filesystem>
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
 #include "files/SafeFile.h"
+#ifndef __3DS__
 #include "content/TS1LotLocationFiles.h"
 #include "neighborhood_presentation.hpp"
 #include "app/ui/OriginalNeighborhoodResources.h"
@@ -55,7 +55,6 @@ std::string InterfaceLabel(const std::string& raw) {
     return raw;
 #endif
 }
-#ifndef __3DS__
 namespace fs = std::filesystem;
 namespace WCF = FSO::Content::WorldContentFiles;
 
@@ -76,7 +75,6 @@ bool IsPrivateImportFile(const std::string& path, const std::string& saveRoot, c
     std::error_code error;
     return fs::symlink_status(path, error).type() == fs::file_type::regular && !error;
 }
-#endif
 
 }
 
@@ -92,7 +90,6 @@ static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std:
     const auto* extension = magic ? ".mtf" : ".fam";
     const auto queue = WCF::Find(saveRoot, "UserData/Import");
     std::vector<std::string> files;
-#ifndef __3DS__
     if (IsPrivateImportDirectory(queue, saveRoot, dataRoot)) {
         for (auto& path : WCF::FilesWithExt(queue, extension, false)) {
             std::error_code error;
@@ -100,17 +97,12 @@ static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std:
                 files.push_back(std::move(path));
         }
     }
-#else
-    files = WCF::FilesWithExt(queue, extension, false);
-#endif
     if (!magic && (!classicInbox || queue.empty())) {
         for (const auto& dir : {WCF::Find(userDir, "Export"), WCF::Find(saveRoot, "Export"),
                                WCF::Find(dataRoot, "Export")}) {
             for (auto& f : WCF::FilesWithExt(dir, ".fam", false)) {
-#ifndef __3DS__
                 std::error_code error;
                 if (!fs::is_regular_file(f, error) || error) continue;
-#endif
                 if (std::find(files.begin(), files.end(), f) == files.end()) files.push_back(std::move(f));
             }
         }
@@ -136,7 +128,6 @@ static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std:
     return entries;
 }
 
-#ifndef __3DS__
 namespace {
 using FSO::Content::TS1::TS1FamFile;
 using FSO::Content::TS1::TS1FamilyImport;
@@ -262,7 +253,6 @@ struct QueuedFamilyImport {
     std::vector<uint8_t> Source;
 };
 }
-#endif
 
 static const int MAP_W = 800, MAP_H = 600;
 static const float BS = 0.4f;   // touch screen scale of the 800x600 screens
@@ -271,7 +261,6 @@ static const float BS = 0.4f;   // touch screen scale of the 800x600 screens
 static const float BTN = 0.5f;
 static const int BAR_H = 26;
 
-#ifndef __3DS__
 namespace {
 struct DestinationFilter {
     uint16_t feature;
@@ -327,7 +316,12 @@ Rect DestinationFilterBox(int index, int count) {
     const int step = (MAP_W - 30) / count;
     return Rect(18 + index * step, 26, step - 6, 23);
 }
+const Rect compactFilterButton(208, 3, 108, 20);
+Rect CompactFilterRow(int index) {
+    return Rect(16, 29 + index * 21, 288, 19);
 }
+}
+#ifndef __3DS__
 struct NeighbourhoodScreen::DesktopPresentation {
     odh_host::PreparedNeighborhoodMap Map;
     odh_host::NeighborhoodMapPresentation View;
@@ -586,20 +580,15 @@ NeighbourhoodScreen::~NeighbourhoodScreen() { SetToolMode(Mode::Normal); }
 
 void NeighbourhoodScreen::SetToolMode(Mode mode) {
     if(_Mode==mode)return;
-#ifndef __3DS__
-    const bool desktop=_FE->IsDesktop();
-    if(desktop && _Mode==Mode::Evict){
+    if(_Mode==Mode::Evict){
         Sound("ui_nhood_bdoze_end");
     }
-#endif
     _Mode=mode;
-#ifndef __3DS__
-    if(desktop && mode==Mode::Evict){
+    if(mode==Mode::Evict){
         // BdozeStart itself starts track 1551 (GenericLooped); BdozeStop
         // kills that track. A second explicit loop would double its volume.
         Sound("ui_nhood_bdoze");
     }
-#endif
 }
 
 
@@ -756,6 +745,8 @@ void NeighbourhoodScreen::RefreshLots() {
 void NeighbourhoodScreen::BeginPick(Area a, const std::string& title, std::function<void(int)> done) {
     _PickDone = done;
     _PickTitle = title;
+    _CompactDestinationFilter = DestinationFilters(a).Initial;
+    _CompactFiltersOpen = false;
     Enter(a);
     if (a == Area::StudioTown && _FE->Music) _FE->Music("StudioPicker");
     // start on the first lot that can be visited
@@ -768,6 +759,7 @@ void NeighbourhoodScreen::FinishPick(int house) {
     auto cb = _PickDone;
     _PickDone = nullptr;
     _PickTitle.clear();
+    _CompactFiltersOpen = false;
     BuildButtons();
     if (cb) cb(house);
 }
@@ -831,7 +823,7 @@ void NeighbourhoodScreen::BuildButtons() {
         add("return", def.ReturnButton, 38, T.Get(tips, 0, "Return to Neighborhood View"));
         add("bulldoze", _Area == Area::Downtown ? "kDowntownBulldoze" : _Area == Area::StudioTown ? "kStudiotownBulldoze" : "kNghBulldoze", 65, T.Get(tips, 4, "Bulldoze Lot"));
         add("import", _Area == Area::Downtown ? "kDowntownImport" : _Area == Area::Vacation ? "kVacationImport" : _Area == Area::StudioTown ? "kStudiotownImport" : "kMagictownImport",
-            92, T.Get(tips, 3, "Import Lot")).Disabled = true; // STUB(3ds): lot import
+            92, T.Get(tips, 3, "Import Lot"));
         if (_Area == Area::MagicTown) add("movein", "kNghMoveIn", 119, T.Get(174, 5, "Select or Create Family"));
         add("exit", "kNghExit", 293, T.Get(151, 2, "Quit"));
     }
@@ -938,9 +930,11 @@ void NeighbourhoodScreen::OpenPicker(int target) {
 // Player archives in the map's import inbox are distinct from installer defaults.
 void NeighbourhoodScreen::OpenImport() {
     auto& M = _FE->Model();
-    auto entries = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, _FE->IsDesktop(), _Area);
-#ifndef __3DS__
-    if (_FE->IsDesktop() && !WCF::Find(_FE->SaveRoot(), "UserData/Import").empty()) {
+    const bool queued = IsPrivateImportDirectory(WCF::Find(_FE->SaveRoot(), "UserData/Import"),
+        _FE->SaveRoot(), _FE->_Cfg.DataRoot);
+    auto entries = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot,
+        _FE->IsDesktop() || queued, _Area);
+    if (queued) {
         _ImportQueue.clear();
         _MagicFamilyPlaced = false;
         for (auto& entry : entries) _ImportQueue.push_back({std::move(entry.Path), true});
@@ -949,7 +943,6 @@ void NeighbourhoodScreen::OpenImport() {
         AdvanceImportQueue();
         return;
     }
-#endif
     Picker.Desktop=_FE->IsDesktop();
     Picker.ShowImport(&M, std::move(entries));
     Picker.OnCancel = [this]() { Picker.Close(); SetToolMode(Mode::Normal); };
@@ -973,7 +966,6 @@ void NeighbourhoodScreen::OpenImport() {
     };
 }
 
-#ifndef __3DS__
 void NeighbourhoodScreen::AdvanceImportQueue() {
     if (_ImportQueue.empty()) return;
     auto entry = std::move(_ImportQueue.front());
@@ -1123,6 +1115,7 @@ void NeighbourhoodScreen::ConfirmQueuedEditorLotImport(const std::string& path) 
         }
         apply(false);
     }, cancel);
+#ifndef __3DS__
     const auto* picture = RawIff::Find(chunks, "BMP_", 512);
     if (!picture) picture = RawIff::Find(chunks, "BMP_", 513);
     if (picture) {
@@ -1133,6 +1126,7 @@ void NeighbourhoodScreen::ConfirmQueuedEditorLotImport(const std::string& path) 
             // A missing or unsupported preview does not change the lot data.
         }
     }
+#endif
 }
 
 void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
@@ -1279,8 +1273,6 @@ void NeighbourhoodScreen::ConfirmQueuedFamilyImport(const std::string& path) {
         else showError("The family was saved. The import claim still needs cleanup.");
     }, 1);
 }
-#endif
-
 void NeighbourhoodScreen::TryMoveIn(int16_t fam, int house) {
     auto& M = _FE->Model();
     auto& T = FrontStrings::Get();
@@ -1460,24 +1452,22 @@ void NeighbourhoodScreen::Activate(int idx) {
     if (_Mode == Mode::Rezone) { TryRezone(lot.House); return; }
     if (_Mode == Mode::Evict) { TryEvict(lot.House); return; }
     if (_Mode == Mode::MoveIn && _MovingFamily >= 0) { TryMoveIn(_MovingFamily, lot.House); return; }
-#ifndef __3DS__
-    if (_FE->IsDesktop() && _Area == Area::MagicTown && !lot.Community && lot.Family < 0) {
+    if (_Area == Area::MagicTown && !lot.Community && lot.Family < 0) {
         auto& strings = FrontStrings::Get();
         Dialog.Show(strings.Get(133, 0, "No one lives here!"),
                     strings.Get(133, 1, "You must pick a family and move them in first."),
                     {strings.Get(152, 0, "OK")}, nullptr);
+#ifndef __3DS__
         Canvas strip;
         if (ResGraphics::Get().Load("NghUI/MoveIn.bmp", strip) && strip.Width >= 4 && strip.Width % 4 == 0) {
             Canvas icon;
             Crop(strip, icon, 0, 0, strip.Width / 4, strip.Height);
             Dialog.SetIllustration(original::Bitmap(icon));
         }
+#endif
         return;
     }
-#endif
-    if (_FE->IsDesktop() || lot.Family >= 0 || lot.Community) { EnterLot(lot.House); return; }
-    // an empty house: pick or create a family to move in (STR#134 #1 "Pick or create a family and move them in to play.")
-    OpenPicker(lot.House);
+    EnterLot(lot.House);
 }
 
 void NeighbourhoodScreen::GoToNeighbourhood(int n) {
@@ -1576,7 +1566,7 @@ void NeighbourhoodScreen::OnButton(const std::string& id) {
     Sound("ui_click");
     if (id == "credits") { _FE->ShowSubScreen(MakeCreditsScreen()); return; }
     if (id == "movein") { SetToolMode(Mode::Normal); OpenPicker(-1); return; }
-    if (id == "import" && (_Area == Area::Neighbourhood || _FE->IsDesktop())) {
+    if (id == "import") {
         SetToolMode(Mode::Normal); OpenImport(); return;
     }
     if (id == "downtown") { Enter(Area::Downtown); return; }
@@ -1611,6 +1601,79 @@ void NeighbourhoodScreen::RecordDrawnFrame(bool modalDrawn) {
     _DrawnFrame.destination_picker = Picking();
 }
 
+bool NeighbourhoodScreen::CompactDestinationInput(const AppInput& input) {
+    if (!_PickDone) return false;
+    const auto filters = DestinationFilters(_Area);
+    if (filters.Count == 0) return false;
+    if (!_CompactFiltersOpen) {
+        if (!(input.Down & BTN_X) && !(input.TouchDown && compactFilterButton.Contains(input.TouchX, input.TouchY)))
+            return false;
+        _CompactFilterCursor = std::max(0, _CompactDestinationFilter);
+        _CompactFiltersOpen = true;
+        return true;
+    }
+    if (input.Down & (BTN_B | BTN_X)) {
+        _CompactFiltersOpen = false;
+        return true;
+    }
+    if (input.Down & BTN_UP) _CompactFilterCursor = std::max(0, _CompactFilterCursor - 1);
+    if (input.Down & BTN_DOWN) _CompactFilterCursor = std::min(filters.Count - 1, _CompactFilterCursor + 1);
+    int picked = input.Down & BTN_A ? _CompactFilterCursor : -1;
+    if (input.TouchDown)
+        for (int i = 0; i < filters.Count; ++i)
+            if (CompactFilterRow(i).Contains(input.TouchX, input.TouchY)) picked = i;
+    if (picked >= 0) {
+        const auto feature = filters.Options[picked].feature;
+        const auto& lots = _FE->Model().Lots;
+        if (std::any_of(lots.begin(), lots.end(), [feature](const auto& lot) {
+                return lot.Community && (lot.DestinationFeatures & feature);
+            })) {
+            _CompactDestinationFilter = picked;
+            _CompactFiltersOpen = false;
+            Sound("ui_click");
+        }
+    }
+    return true;
+}
+
+void NeighbourhoodScreen::DrawCompactDestinationFilters(Canvas& canvas) {
+    if (!_PickDone) return;
+    const auto filters = DestinationFilters(_Area);
+    if (filters.Count == 0) return;
+    const auto& lots = _FE->Model().Lots;
+    auto label = [&](int i) {
+        const auto& option = filters.Options[i];
+        return InterfaceText(option.englishCaption, option.portugueseCaption);
+    };
+    auto draw = [&](const Rect& rect, const std::string& text, bool selected, bool enabled) {
+        canvas.FillRoundRect(rect, 4, selected ? RGBA(46, 71, 165) : RGBA(15, 23, 91));
+        TextCentered(canvas, TS1Size::S10, rect, Fit(TS1Size::S10, text, rect.W - 6),
+            enabled ? RGBA(255, 255, 255) : RGBA(127, 142, 177));
+    };
+    if (!_CompactFiltersOpen) {
+        draw(compactFilterButton, _CompactDestinationFilter >= 0 ? label(_CompactDestinationFilter)
+                : InterfaceText("Destinations", "Destinos"), false, true);
+        if (_CompactDestinationFilter >= 0) {
+            const auto feature = filters.Options[_CompactDestinationFilter].feature;
+            for (const auto& lot : lots) if (lot.Community && (lot.DestinationFeatures & feature)) {
+                const int x = int(lot.CX * BS);
+                const int y = std::max(BAR_H + 5, int((lot.CY - 27) * BS));
+                canvas.FillTriangle(x - 4, y - 5, x + 4, y - 5, x, y + 3, RGBA(255, 223, 65));
+            }
+        }
+        return;
+    }
+    canvas.FillRoundRect(Rect(10, 5, 300, 26 + filters.Count * 21), 5, RGBA(9, 16, 71));
+    TextCentered(canvas, TS1Size::S11, Rect(18, 8, 284, 18), InterfaceText("Destinations", "Destinos"), RGBA(255, 240, 127));
+    for (int i = 0; i < filters.Count; ++i) {
+        const auto feature = filters.Options[i].feature;
+        const bool available = std::any_of(lots.begin(), lots.end(), [feature](const auto& lot) {
+            return lot.Community && (lot.DestinationFeatures & feature);
+        });
+        draw(CompactFilterRow(i), label(i), _CompactFilterCursor == i, available);
+    }
+}
+
 void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom) {
     _DrawnFrame = {};
     auto& M = _FE->Model();
@@ -1622,7 +1685,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
     // ---------------- input (dialog > picker > banner > map)
     if (Dialog.Open) Dialog.Update(in);
     else if (Picker.Open) Picker.Update(in);
-    else {
+    else if (!CompactDestinationInput(in)) {
         bool consumed = false;
         for (auto& b : _Buttons) {
             bool click = b.Update(in);
@@ -1907,6 +1970,7 @@ bool NeighbourhoodScreen::DrawBottom(Canvas& bottom) {
         TextCentered(bottom, TS1Size::S11, Rect(x, y, _CurrentBtn.Width > 0 ? _CurrentBtn.Width : 14, _CurrentBtn.Height > 0 ? _CurrentBtn.Height : 19),
                      std::to_string(M.Current + 1), RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
     }
+    DrawCompactDestinationFilters(bottom);
     return Dialog.Draw(bottom);
 }
 

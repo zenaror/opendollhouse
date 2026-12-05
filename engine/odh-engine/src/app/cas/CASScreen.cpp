@@ -13,6 +13,7 @@
 #include "files/LoadProgress.h"
 #include "app/Font.h"
 #include "app/Theme.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include "audio/GameAudio.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
@@ -269,10 +270,12 @@ void CASScreen::EditText(const std::string& what) {
     else if (what == "bio") {
         std::string h = _Art.Str(130, 25, "Bio for %s");
         auto p = h.find("%s");
-        if (p != std::string::npos) h.replace(p, 2, _Edit.FirstName.empty() ? std::string("?") : _Edit.FirstName);
+        if (p != std::string::npos) h.replace(p, 2, _Edit.FirstName.empty() ? std::string("?") : ToLatin1(_Edit.FirstName));
         req.Hint = h; req.Initial = _Edit.Bio; req.MaxLength = 200; req.Multiline = true; req.AllowEmpty = true; target = &_Edit.Bio;
     }
     if (!target) return;
+    req.Hint = original::LegacyToUTF8(req.Hint,1);
+    req.UTF8 = true;
     std::string out;
     if (TextInput(req, out)) {
         // trim; names are single words in TS1 (spaces allowed, leading/trailing removed)
@@ -340,10 +343,7 @@ void CASScreen::SaveFamily() {
     FSO::Files::LoadProgress::Step("cas: saving the family"); // TS1(sims) hardware pass
     CASFamilyWriter w(_Cfg.UserDataDir, _Cfg.DataRoot + "/GameData/Objects/Objects.far");
     w.GUIDInUse = GUIDInUse;
-#ifndef __3DS__
-    if(_Cfg.Desktop)_SaveResult=w.Save(_Family,portraits,CASFamilyWriter::TextEncoding::UTF8);else
-#endif
-    _SaveResult = w.Save(_Family, portraits);
+    _SaveResult = w.Save(_Family, portraits, CASFamilyWriter::TextEncoding::UTF8);
     if (!_SaveResult.Ok) {
         _State = State::Editing;
         Log += "[cas] save failed: " + _SaveResult.Error + "\n";
@@ -720,7 +720,7 @@ std::string CASScreen::TraitName(int t) const {
 std::string CASScreen::FullName(const CASSimDesc& s) const {
     std::string n = s.FirstName;
     if (!_Family.LastName.empty()) n += (n.empty() ? "" : " ") + _Family.LastName;
-    return n;
+    return _Cfg.Desktop ? n : ToLatin1(n);
 }
 
 static int Wrapped(Canvas& c, FontId f, const Rect& r, const std::string& text, uint32_t col, int maxLines) {
@@ -791,10 +791,10 @@ void CASScreen::DrawSimTop(Canvas& c) {
         if (!_Edit.FirstName.empty()) {
             h = _Art.Str(130, 25, "Bio for %s");
             auto p = h.find("%s");
-            if (p != std::string::npos) h.replace(p, 2, _Edit.FirstName);
+            if (p != std::string::npos) h.replace(p, 2, ToLatin1(_Edit.FirstName));
         }
         DrawText(c, FontId::Bold, in.X, in.Y, h, theme::TextYellow);
-        Wrapped(c, FontId::Small, Rect(in.X, in.Y + 18, in.W, in.H - 18), _Edit.Bio.empty() ? std::string("-") : _Edit.Bio, theme::Text, 7);
+        Wrapped(c, FontId::Small, Rect(in.X, in.Y + 18, in.W, in.H - 18), _Edit.Bio.empty() ? std::string("-") : ToLatin1(_Edit.Bio), theme::Text, 7);
     }
 }
 
@@ -803,7 +803,7 @@ void CASScreen::DrawSimBottom(Canvas& c) {
     // first name
     DrawPanel(c, L::Name);
     if (_Edit.FirstName.empty()) DrawText(c, FontId::Bold, L::Name.X + 7, L::Name.Y + 4, _Art.Str(130, 26, "Enter First Name:"), TextHint);
-    else DrawText(c, FontId::Bold, L::Name.X + 7, L::Name.Y + 4, Ellipsize(FontId::Bold, _Edit.FirstName, L::Name.W - 14), theme::TextBright);
+    else DrawText(c, FontId::Bold, L::Name.X + 7, L::Name.Y + 4, Ellipsize(FontId::Bold, ToLatin1(_Edit.FirstName), L::Name.W - 14), theme::TextBright);
     // points left (numeric) next to it
     DrawPanel(c, L::Points);
     {
@@ -878,9 +878,9 @@ void CASScreen::DrawSimBottom(Canvas& c) {
     DrawPanel(c, L::Bio);
     {
         std::string h = _Art.Str(130, 24, "BIO");
-        if (!_Edit.FirstName.empty()) { h = _Art.Str(130, 25, "Bio for %s"); auto p = h.find("%s"); if (p != std::string::npos) h.replace(p, 2, _Edit.FirstName); }
+        if (!_Edit.FirstName.empty()) { h = _Art.Str(130, 25, "Bio for %s"); auto p = h.find("%s"); if (p != std::string::npos) h.replace(p, 2, ToLatin1(_Edit.FirstName)); }
         DrawText(c, FontId::Small, L::Bio.X + 6, L::Bio.Y + 3, h, TextHint);
-        Wrapped(c, FontId::Small, Rect(L::Bio.X + 6, L::Bio.Y + 17, L::Bio.W - 12, 27), _Edit.Bio.empty() ? std::string("...") : _Edit.Bio, theme::TextBright, 2);
+        Wrapped(c, FontId::Small, Rect(L::Bio.X + 6, L::Bio.Y + 17, L::Bio.W - 12, 27), _Edit.Bio.empty() ? std::string("...") : ToLatin1(_Edit.Bio), theme::TextBright, 2);
     }
     // random
     {
@@ -899,7 +899,7 @@ void CASScreen::DrawSimBottom(Canvas& c) {
 void CASScreen::DrawFamilyTop(Canvas& c) {
     if (_Art.FamilyTop.Width) c.Blit(_Art.FamilyTop.Px.data(), 400, 240, 0, 0, false);
     else { c.Clear(theme::ScreenBg); DrawPanel(c, Rect(4, 4, 392, 232)); }
-    std::string title = _Family.LastName.empty() ? _Art.Str(129, 9, "CREATE A FAMILY") : _Family.LastName;
+    std::string title = _Family.LastName.empty() ? _Art.Str(129, 9, "CREATE A FAMILY") : ToLatin1(_Family.LastName);
     DrawTextCentered(c, FontId::Title, Rect(0, 8, 400, 24), title, _Family.LastName.empty() ? TextHint : theme::TextBright);
     std::string funds = Money(_Family.Budget);
     DrawText(c, FontId::Bold, 392 - TextWidth(FontId::Bold, funds) - 8, 12, funds, RGBA(150, 230, 120));
@@ -929,7 +929,7 @@ void CASScreen::DrawFamilyTop(Canvas& c) {
             c.FillTriangle(px - 6, py, px + 6, py, px, py + 10, theme::PlumbobDark);
             c.Line(px, py - 9, px, py + 10, RGBA(170, 255, 140));
         }
-        std::string nm = Ellipsize(FontId::Small, _Family.Members[(size_t)i].FirstName, (int)slot - 2);
+        std::string nm = Ellipsize(FontId::Small, ToLatin1(_Family.Members[(size_t)i].FirstName), (int)slot - 2);
         DrawTextCentered(c, FontId::Small, Rect((int)(fx - slot / 2), 214, (int)slot, 14), nm, sel ? theme::TextBright : theme::Text);
     }
 }
@@ -939,7 +939,7 @@ void CASScreen::DrawFamilyBottom(Canvas& c) {
     else { c.Clear(theme::ScreenBg); DrawPanel(c, F::Name); DrawPanel(c, F::Members); }
     // last name
     if (_Family.LastName.empty()) DrawTextCentered(c, FontId::Small, F::Name, _Art.Str(129, 12, "Enter Last Name:"), TextHint);
-    else DrawTextCentered(c, FontId::Bold, Rect(F::Name.X, F::Name.Y - 1, F::Name.W, F::Name.H), Ellipsize(FontId::Bold, _Family.LastName, F::Name.W - 4), theme::TextBright);
+    else DrawTextCentered(c, FontId::Bold, Rect(F::Name.X, F::Name.Y - 1, F::Name.W, F::Name.H), Ellipsize(FontId::Bold, ToLatin1(_Family.LastName), F::Name.W - 4), theme::TextBright);
     // members: portraits in two rows of four
     for (int i = 0; i < CASFamilyDesc::MaxMembers; i++) {
         int col = i % 4, row = i / 4;
@@ -954,7 +954,7 @@ void CASScreen::DrawFamilyBottom(Canvas& c) {
         _Lineup[(size_t)i]->DrawHead(c, Rect(face.X + 1, face.Y + 1, face.W - 2, face.H - 2), face.X + 20.0f, face.Y + 22.0f, 40.0f, 0.0f, false);
         c.StrokeRoundRect(face.X, face.Y, face.W, face.H, 4, sel ? RGBA(0, 255, 255) : RGBA(70, 90, 170));
         DrawTextCentered(c, FontId::Small, Rect(cell.X - 1, cell.Y + 43, cell.W + 2, 13),
-                         Ellipsize(FontId::Small, _Family.Members[(size_t)i].FirstName, cell.W + 2), sel ? theme::TextBright : theme::Text);
+                         Ellipsize(FontId::Small, ToLatin1(_Family.Members[(size_t)i].FirstName), cell.W + 2), sel ? theme::TextBright : theme::Text);
     }
     // Add / Delete / Edit
     bool haveSel = _Selected >= 0 && _Selected < (int)_Family.Members.size();

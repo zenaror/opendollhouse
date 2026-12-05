@@ -92,8 +92,8 @@ std::optional<LiveInterestsInfo> live_interests_snapshot(const LivePersonDataRea
 }
 std::vector<unsigned> live_interest_topics(std::int16_t age){
     // EXE0051e1a1:age0 follows the adult list, unlike some animation rules.
-    if(age==0||age>=18)return {0,1,2,3,4,5,6,7,12,13,14,15,16,17,18};
-    return {8,9,10,11,4,5,6,7};
+    if(live_adult_interests(age))return {std::begin(live_adult_topics),std::end(live_adult_topics)};
+    return {std::begin(live_child_topics),std::end(live_child_topics)};
 }
 unsigned live_job_performance_grade(std::int16_t raw) noexcept {
     return raw<-60?0u:raw<-30?1u:raw<30?2u:raw<60?3u:4u;

@@ -35,6 +35,9 @@ shared_sources={'src/pose.cpp':'common/odh_pose.cpp',
                 'tools/career_dialog_text.cpp':'common/odh_career_dialog_text.cpp',
                 'tools/career_dialog_text.hpp':'career_dialog_text.hpp',
                 'tools/linux_text_codec.cpp':'common/odh_legacy_text_codec.cpp',
+                'tools/phonebook_candidates.cpp':'common/odh_phonebook_candidates.cpp',
+                'tools/phonebook_candidates.hpp':'phonebook_candidates.hpp',
+                'tools/live_panel_fields.hpp':'live_panel_fields.hpp',
                 'tools/linux_text_codec.hpp':'linux_text_codec.hpp'}
 for path, target in shared_sources.items():
  p=root/path;q=dest/target;data=p.read_bytes();files[path]=hashlib.sha256(data).hexdigest()

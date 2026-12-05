@@ -984,7 +984,7 @@ void LotScreen::HandleTap(const std::string& id) {
 }
 
 std::optional<st::Point> LotScreen::DesktopCameraViewport() const {
-    if (!PCOptionsNavigation || !Desktop) return std::nullopt;
+    if (!Desktop) return std::nullopt;
     return st::Point(Top->Width, Top->Height - (DesktopDetailsVisible() ? 100 : 0));
 }
 
@@ -1934,7 +1934,8 @@ void LotScreen::DrawBottom() {
     PanelOf(this)->Draw(*Bottom, PanelRect);
     // TS1: the active Sim's head in the middle of the pie (C# UIPieMenu draws the avatar head)
     if (Pie.IsOpen) Pie.Draw(*Bottom, S->SelectedSim() ? FaceFor(S->SelectedSim(), 0) : nullptr);
-    if (!S->Dialogs.empty()) DrawDialog();
+    if (!S->Dialogs.empty() && S->Dialogs.front().Type != 9 && S->Dialogs.front().Type != 10)
+        DrawDialog();
 }
 
 void LotScreen::DrawDialog() {

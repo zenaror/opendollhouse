@@ -17,10 +17,10 @@
 #include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/HOUS.h"
 #include "files/formats/iff/chunks/NBRS.h"
-#ifndef __3DS__
 #include "app/ui/OriginalPhonebook.h"
-#include "app/ui/OriginalDialogText.h"
 #include "phonebook_candidates.hpp"
+#ifndef __3DS__
+#include "app/ui/OriginalDialogText.h"
 #endif
 #include "files/formats/iff/chunks/SIMI.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -71,6 +71,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <type_traits>
 
 namespace simapp {
 
@@ -167,6 +168,18 @@ struct LotSession::BuildEdit {
     bool RestoreObjectEditBudget = false;
     std::function<bool(bool)> ChangeObject;
     std::function<void()> FinalizeObject;
+
+    size_t RetainedBytes() const {
+        const auto bytes = [](const auto& entries) {
+            return entries.capacity() * sizeof(typename std::decay_t<decltype(entries)>::value_type);
+        };
+        size_t result = sizeof(*this) + bytes(Floors) + bytes(Terrain) + bytes(TerrainGrass) +
+            bytes(Walls) + bytes(PoolRim) + bytes(BeforePoolShape) + bytes(AfterPoolShape) +
+            bytes(BeforePond) + bytes(AfterPond);
+        for (const auto& wall : Walls)
+            result += bytes(wall.Cells) + bytes(wall.BeforeOrder) + bytes(wall.AfterOrder);
+        return result;
+    }
 
     void ApplyFloors(VMArchitecture& arch, bool redo) const {
         for (const auto& cell : Floors) {
@@ -430,9 +443,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
                 if (so) d.AvatarID = so->ObjectID;
             }
         }
-        #ifndef __3DS__
         if(d.Type==10)original::PreparePhonebook(*this,d);
-        #endif
         // Fresh native restore already owns its validated wait before emitting
         // the UI. Bind choice identity now: modal UI prevents a first tick.
         if ((d.Type == 9 || d.Type == 10) && d.Block && info.Caller && info.Caller->Thread) {
@@ -446,9 +457,6 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
                 return pending.Tutorial && !pending.Block;
             }), Dialogs.end());
         }
-#ifdef __3DS__
-        if (Dialogs.size() < 8) Dialogs.push_back(d);
-#else
         const auto pendingHelp = [](const auto& pending) { return pending.Type == 4 && !pending.Block; };
         if (Dialogs.size() >= 8 && !pendingHelp(d)) {
             // Continue help has no VMDialogResult. Evict the newest notification
@@ -460,10 +468,9 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         // Blocking producers will install a response wait. Retain it even
         // if all eight existing entries are non-removable waits/notices.
         if (d.Block || Dialogs.size() < 8) {
-            if (pendingHelp(d)) Dialogs.push_back(d);
-            else Dialogs.insert(std::find_if(Dialogs.begin(), Dialogs.end(), pendingHelp), d);
+            if (pendingHelp(d)) Dialogs.push_back(std::move(d));
+            else Dialogs.insert(std::find_if(Dialogs.begin(), Dialogs.end(), pendingHelp), std::move(d));
         }
-#endif
     };
     _VM->OnSimanticsException = [this](VMEntity*, VMEntity*, const std::string&) { Resets++; };
 
@@ -503,10 +510,8 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         Blueprint = act.LoadFromIff(_House.get(), true, privateResidence ? LoadedHousePath : std::string{},
             _OpenedStockPublicLot && !travel && IsPublicEditor() && IsLotEditor(), _OpenProbe, houseNumber);
         _MissingPublicEditorObjects = act.LastRestore.MissingPublicEditorObjects;
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         // Replacing unavailable objects changes the property before the first edit.
         if (_MissingPublicEditorObjects) MarkLotEdited();
-#endif
     } catch (const VMWorldActivator::MissingResidentFiles& e) {
         using namespace FSO::Files::Formats::IFF::Chunks;
         const bool portuguese = STR::DefaultLangCode == STRLangCode::Portuguese;
@@ -765,9 +770,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         if (IsLotEditor() && !IsPublicEditor()) _VM->SetGlobalValue(32, 1);
         if (_VM->TS1 && hasCheckpoint && !travel && IsPublicEditor() && area == front::Area::Neighbourhood)
             VMWorldActivator::RestoreTS1CommunityEditorPhone(*_VM);
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
         if (!travel && IsLotEditor()) VMWorldActivator::RunTS1EditorTransientUnplacement(_VM.get());
-#endif
     }
     catch (const std::exception& e) { error = std::string("Object load failed: ") + e.what(); return false; }
     MarkOpen(LotOpenPhase::View);
@@ -793,7 +796,7 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
         camera->CameraZoom == DisplayZoom() && camera->CameraZoom == _VM->GetGlobalValue(2) &&
         ValidCameraScroll(camera->CameraScrollX) && ValidCameraScroll(camera->CameraScrollY)) {
         auto& space = st.WorldSpace;
-        const st::Vector2 sourceScroll(float(camera->CameraScrollX), float(camera->CameraScrollY));
+        const auto sourceScroll = ScenePoint(camera->CameraScrollX, camera->CameraScrollY);
         const st::Vector2 midpoint(space.WorldPxWidth * 0.5f, space.WorldPxHeight * 0.5f);
         st.CenterTile(space.GetTileFromScreen(midpoint - sourceScroll - EditorCameraRotationOffset(st)));
     } else {
@@ -961,7 +964,6 @@ void LotSession::Update(int n, bool originalOwnerPass) {
             // absent original wait closes this binding permanently as well.
             dialog.ResolveChoiceSourceAfterUpdate(wait);
         }
-#ifndef __3DS__
         // ShowDialog is synchronous inside the primitive, just before it
         // installs VMDialogResult. Capture that exact source after the update,
         // once; a later timeout/reused ObjectID must not rebind an old prompt.
@@ -977,7 +979,6 @@ void LotSession::Update(int n, bool originalOwnerPass) {
             // prompt's source. Never capture a later Type10 on the same Sim.
             dialog.ResolveChoiceSourceAfterUpdate(captured);
         }
-#endif
         // TS1(sims): objects lose value once a day (OBJD DailyDepreciation, down to DepreciationLimit), on the
         // object's current value (object data 41 CurrentValue, saved in the house file's OBJM records)
         int day = _Ctx->Clock->DayOfMonth;
@@ -1019,10 +1020,11 @@ void LotSession::SetBudget(int value) {
     _VM->SetGlobalValue(VMTS1Neighbourhood::GLOBAL_BUDGET_MOD, (int16_t)(value % 10000));
 }
 
-void LotSession::EnableBuildHistory(bool enabled) {
-    if (enabled == _BuildHistoryEnabled) return;
+void LotSession::EnableBuildHistory(bool enabled, bool compact) {
+    if (enabled == _BuildHistoryEnabled && compact == _CompactBuildHistory) return;
     ClearBuildHistory();
     _BuildHistoryEnabled = enabled;
+    _CompactBuildHistory = compact;
 }
 
 void LotSession::ClearBuildHistory() {
@@ -1085,7 +1087,29 @@ bool LotSession::RecordBuildEdit(BuildEdit edit) {
     _BuildHistory.push_back(std::move(edit));
     _BuildCursor = _BuildHistory.size();
     _BuildRevision = _Ctx->Architecture()->CommittedRevision();
+    TrimCompactBuildHistory();
     return true;
+}
+
+void LotSession::TrimCompactBuildHistory() {
+    if (!_CompactBuildHistory || _BuildHistory.size() < 2) return;
+    // Keep the newest whole gesture and bound the older deltas on compact hosts.
+    constexpr size_t retainedBytes = 1024 * 1024;
+    constexpr size_t retainedEdits = 24;
+    size_t used = 0;
+    for (const auto& edit : _BuildHistory) used += edit.RetainedBytes();
+    while (_BuildHistory.size() > 1 && (_BuildHistory.size() > retainedEdits || used > retainedBytes)) {
+        auto& first = _BuildHistory.front();
+        try {
+            if (first.FinalizeObject) first.FinalizeObject();
+        } catch (const std::exception&) {
+            _BuildHistoryFinalizePending = true;
+            return;
+        }
+        used -= first.RetainedBytes();
+        _BuildHistory.erase(_BuildHistory.begin());
+        --_BuildCursor;
+    }
 }
 
 bool LotSession::SetBuildRoof(float pitch, uint32_t style) {
@@ -1459,6 +1483,7 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
                     stroke.AfterBudget = edit.AfterBudget;
                     stroke.AfterSpent = edit.AfterSpent;
                     _BuildRevision = arch->CommittedRevision();
+                    TrimCompactBuildHistory();
                 } else {
                     RecordBuildEdit(std::move(edit));
                 }
@@ -1533,8 +1558,7 @@ void LotSession::RespondDialog(int code, const std::string& text) {
         Dialogs.erase(Dialogs.begin());
         return;
     }
-    auto d = Dialogs.front();
-#ifndef __3DS__
+    const auto& d = Dialogs.front();
     if(d.Type==10){
         auto source=dynamic_cast<VMAvatar*>(_VM->GetObjectById(d.CallerID));
         auto currentContent=FSO::Content::Content::Get();auto currentProvider=currentContent?currentContent->Neighborhood.get():nullptr;
@@ -1563,11 +1587,13 @@ void LotSession::RespondDialog(int code, const std::string& text) {
             if(!related)return;
         }
     }
-#endif
+    const auto callerID = d.CallerID;
+    const auto type = d.Type;
+    const auto blocked = d.Block;
     Dialogs.erase(Dialogs.begin());
-    if (!d.Block) return;
+    if (!blocked) return;
     // VMNetDialogResponseCmd
-    auto caller = _VM->GetObjectById(d.CallerID);
+    auto caller = _VM->GetObjectById(callerID);
     if (caller == nullptr || caller->Thread == nullptr || caller->Thread->BlockingState == nullptr) return;
     if (caller->Thread->BlockingState->StateType() != Model::TSOPlatform::VMAsyncStateType::DialogResult) return;
     auto state = std::static_pointer_cast<Primitives::VMDialogResult>(caller->Thread->BlockingState);
@@ -1577,7 +1603,7 @@ void LotSession::RespondDialog(int code, const std::string& text) {
     // The Help System and expansion introductions can update neighborhood
     // settings without changing the vacant property. An explicit save still
     // persists their script state.
-    if (!_VM->TS1 || !IsLotEditor() || IsPublicEditor() || !IsVacantEditorNotice(*caller, d.Type))
+    if (!_VM->TS1 || !IsLotEditor() || IsPublicEditor() || !IsVacantEditorNotice(*caller, type))
         MarkLotEdited();
 }
 
@@ -1602,12 +1628,16 @@ void LotSession::Draw() {
 
 void LotSession::ConstrainDesktopCamera(st::Point viewportSize) {
     auto& state = _World->State;
-    if (!_VM->TS1 || SceneScale() != 1 || !Blueprint->Terrain || Blueprint->Width < 3 ||
+    if (!_VM->TS1 || !Blueprint->Terrain || Blueprint->Width < 3 ||
         Blueprint->Width > 64 || Blueprint->Width != Blueprint->Height) {
         _World->DesktopCameraConstrained = false;
         return;
     }
 
+    // The plans and camera origin are expressed in scene pixels. Scaled
+    // framebuffer presentation must not expand the playable camera region.
+    const int scale=SceneScale();
+    viewportSize={viewportSize.X/scale,viewportSize.Y/scale};
     const auto generation = Blueprint->Terrain->OriginalHeightGeneration();
     const int zoom = int(state.Zoom()), rotation = int(state.Rotation());
     if (!_CameraLimits || _CameraLimits->TerrainGeneration != generation ||
@@ -1660,7 +1690,7 @@ void LotSession::CenterDesktopCameraOn(st::Point viewportSize, st::Point anchor)
     const int scale = SceneScale();
     const st::Point center(viewportSize.X / 2, viewportSize.Y / 2);
     auto desired = center - Utils::ProjectOriginalCameraAnchor(state, *Blueprint, anchor, scale);
-    desired.X = (desired.X + 1) & ~3;
+    desired.X = ((desired.X + scale) & ~(4*scale-1));
     const auto delta = Utils::OriginalRoomCutDetail::CameraOrigin(state, scale) - desired;
     state.CenterTile(state.CenterTile() + state.WorldSpace.GetTileFromScreen(ScenePoint(delta.X, delta.Y)));
     ConstrainDesktopCamera(viewportSize);
@@ -1684,11 +1714,7 @@ int LotSession::DisplayZoom() const {
 }
 
 bool LotSession::UsesSavedEditorCamera() const {
-#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
-    return false; // Keep the portable editor defaults and scene buffer.
-#else
     return IsLotEditor();
-#endif
 }
 
 std::optional<st::Point> LotSession::EditorCameraScroll() const {
@@ -1696,7 +1722,8 @@ std::optional<st::Point> LotSession::EditorCameraScroll() const {
     auto& state = _World->State;
     const auto offset = state.WorldSpace.GetScreenOffset();
     const auto origin = FSO::LotView::Utils::TileProjectionOrigin(state, {-offset.X, -offset.Y});
-    const auto scroll = origin - EditorCameraRotationOffset(state);
+    // HOUS uses display pixels, independent of the render target scale.
+    const auto scroll = (origin - EditorCameraRotationOffset(state)) * float(SceneScale());
     if (!ValidCameraScroll(scroll.X) || !ValidCameraScroll(scroll.Y)) return {};
     return st::Point(int32_t(scroll.X), int32_t(scroll.Y));
 }
@@ -1719,6 +1746,7 @@ void LotSession::Zoom(int dir, std::optional<st::Point> viewportSize) {
     }
     const auto assetZoom = WorldZoom(z - (scale == 2 ? 1 : 0));
     if (st.Zoom() == assetZoom) {
+        if (viewportSize) CenterDesktopCameraOn(*viewportSize, anchor);
         if (Blueprint) UpdateCutaway(); // only the framebuffer changed
         return;
     }

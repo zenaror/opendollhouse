@@ -163,7 +163,7 @@ public:
     bool RunArchitecture(std::vector<FSO::SimAntics::Model::VMArchitectureCommand>& commands, int& cost,
                          std::optional<uint64_t> previousElevationRevision = {});
     bool SetBuildRoof(float pitch, uint32_t style);
-    void EnableBuildHistory(bool enabled);
+    void EnableBuildHistory(bool enabled, bool compact = false);
     void ClearBuildHistory();
     bool ClearBuildHistory(std::string& error);
     enum class BuildObjectHistory { Unavailable, Ready, Blocked };
@@ -228,7 +228,9 @@ private:
     bool FinalizeBuildRange(size_t first, std::string* error = nullptr);
     bool RecordBuildEdit(BuildEdit edit);
     bool FinalizeBuildHistory(std::string* error);
+    void TrimCompactBuildHistory();
     bool _BuildHistoryEnabled = false;
+    bool _CompactBuildHistory = false;
     bool _BuildHistoryFinalizePending = false;
     std::vector<BuildEdit> _BuildHistory;
     size_t _BuildCursor = 0;

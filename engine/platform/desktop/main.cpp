@@ -834,7 +834,7 @@ int Run(Options options) {
         if (auto* log = ActiveSessionLog()) odh::console::NotePlayerSave(*log, house, saved, error);
     };
 #endif
-#if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH) && !defined(__ANDROID__)
+#if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
     config.HostFocusEvents = true;
 #endif
     config.DesktopWidth = options.width;
@@ -1163,7 +1163,11 @@ int Run(Options options) {
         }
 #endif
         cursorInput=packet.Input; // Cursor and engine consume the same ordered point.
-#if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH) && !defined(__ANDROID__)
+#if defined(__ANDROID__)
+        // A running but unfocused Activity can stop simulation like PC.
+        // SDL/Android still controls whether the process is suspended at all.
+        app.SetHostFocused(!androidInBackground && SDL_GetKeyboardFocus()==window.get());
+#elif !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
         app.SetHostFocused(SDL_GetKeyboardFocus()==window.get());
 #endif
         app.Frame(packet.Input, elapsed);

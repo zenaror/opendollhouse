@@ -117,7 +117,7 @@ public:
         if(!Enabled())return false;
         if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_)Open(event.cdevice.which);return true;}
         if(event.type==SDL_CONTROLLERDEVICEREMOVED){
-            if(pad_&&event.cdevice.which==padId_){Cancel(state,inputs);SDL_GameControllerClose(pad_);pad_=nullptr;padId_=-1;OpenFirst();}
+            if(pad_&&event.cdevice.which==padId_)RemoveController(state,inputs);
             return true;
         }
         if(event.type==SDL_CONTROLLERDEVICEREMAPPED){
@@ -219,6 +219,7 @@ public:
                 Cancel(state,inputs);if(!(held&SDL_BUTTON_LMASK))mouseBlocked_=false;return;
             }
         }
+        if(pad_&&!SDL_GameControllerGetAttached(pad_)){RemoveController(state,inputs);return;}
         if(pad_&&padBlocked_){
             bool neutral=SDL_GameControllerGetAxis(pad_,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)<8000&&
                 SDL_GameControllerGetAxis(pad_,SDL_CONTROLLER_AXIS_TRIGGERLEFT)<8000;
@@ -359,6 +360,13 @@ private:
         default:return;
         }
         inputs.Push(input,InputSequence::Kind::Action);
+    }
+    void RemoveController(simapp::AppInput& state,InputSequence& inputs){
+        Cancel(state,inputs);
+        SDL_GameControllerClose(pad_);
+        pad_=nullptr;
+        padId_=-1;
+        OpenFirst();
     }
     void OpenFirst(){
         for(int i=0;i<SDL_NumJoysticks();++i)if(Open(i))return;

@@ -129,7 +129,6 @@ private:
     void Composite();
     int LotAtBottom(int x, int y) const;
     void Activate(int lotIndex);
-#ifndef __3DS__
     void AdvanceImportQueue();
     void ConfirmQueuedEditorLotImport(const std::string& path);
     void ConfirmQueuedFamilyImport(const std::string& path);
@@ -137,7 +136,6 @@ private:
     std::deque<ImportEntry> _ImportQueue;
     bool _MagicFamilyPlaced = false;
     int _ImportPreviewHouse = -1;
-#endif
     void TryMoveIn(int16_t family, int house);
     void TryEvict(int house);
     void TryRezone(int house);
@@ -154,6 +152,11 @@ private:
     bool _SuppressTap = false;
     std::function<void(int)> _PickDone;
     std::string _PickTitle;
+    int _CompactDestinationFilter = -1;
+    int _CompactFilterCursor = 0;
+    bool _CompactFiltersOpen = false;
+    bool CompactDestinationInput(const AppInput& in);
+    void DrawCompactDestinationFilters(Canvas& canvas);
     void FinishPick(int house);
 };
 

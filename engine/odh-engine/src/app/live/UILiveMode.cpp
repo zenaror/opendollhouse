@@ -19,6 +19,9 @@
 #include "app/ui/UIUCP.h"
 #include "content/ContentManager.h"
 #include "content/TS1JobProvider.h"
+#include "content/TS1FriendshipThreshold.h"
+#include "files/FilePool.h"
+#include "app/front/ResGraphics.h"
 #include "content/TS1NeighbourProvider.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
@@ -121,7 +124,7 @@ bool UILiveMode::Tap(const std::string& id) {
     }
     if(id=="tab_interest"){
         auto selected=s.SelectedSim();
-        if(!L->Desktop||!selected||selected->Dead||selected->IsPet())return false;
+        if(!selected||selected->Dead||selected->IsPet())return false;
     }
     if (id.rfind("tab_", 0) == 0) {
 #ifndef __3DS__
@@ -138,16 +141,17 @@ bool UILiveMode::Tap(const std::string& id) {
         else CurrentTab = t;
         _RelScroll = 0;
         _InterestScroll = 0;
+        _CompactInterestTopic = -1;
         return true;
     }
-#ifndef __3DS__
     constexpr std::string_view relationshipFilter="rel_filter_";
-    if(L->Desktop&&id.size()==relationshipFilter.size()+1&&id.rfind(relationshipFilter,0)==0
+    if(id.size()==relationshipFilter.size()+1&&id.rfind(relationshipFilter,0)==0
         &&id.back()>='0'&&id.back()<='3'){
         _RelationshipFilter=static_cast<odh_host::LiveRelationshipFilter>(id.back()-'0');
         _RelScroll=0;
         return true;
     }
+#ifndef __3DS__
     if(L->Desktop&&id.rfind("pc_career_",0)==0)return original::HandleDesktopCareerInput(s,_DesktopCareer,id);
     if(L->Desktop&&(id=="pc_fame_level"||id=="pc_fame_close")) {
         _DesktopFame.Reconcile(original::CaptureDesktopFame(s));
@@ -163,6 +167,12 @@ bool UILiveMode::Tap(const std::string& id) {
     if (id.rfind("inv_sort", 0) == 0) { _InvSort = atoi(id.c_str() + 8); _InvScroll = 0; return true; }
     if (id == "inv_prev") { _InvScroll = std::max(0, _InvScroll - 1); return true; }
     if (id == "inv_next") { _InvScroll++; return true; }
+    if (id == "interest_close") { _CompactInterestTopic = -1; return true; }
+    if (!L->Desktop && id.rfind("interest_topic_",0)==0) {
+        _CompactInterestTopic = atoi(id.c_str()+15);
+        Expanded = true;
+        return true;
+    }
     if (id == "interest_prev") { _InterestScroll = std::max(0, _InterestScroll - 1); return true; }
     if (id == "interest_next") { _InterestScroll++; return true; }
     if (id == "rel_prev") { _RelScroll = std::max(0, _RelScroll - 1); return true; }
@@ -182,6 +192,7 @@ bool UILiveMode::Buttons(const AppInput& in) {
         if (in.Down & BTN_LEFT) s.Select((s.Selected + n - 1) % n);
     }
     if (in.Down & BTN_Y) s.CenterOn(s.SelectedSim());
+    if ((in.Down & BTN_B) && _CompactInterestTopic >= 0) { _CompactInterestTopic = -1; return true; }
     if ((in.Down & BTN_B) && Expanded) { Expanded = false; return true; }
     return false;
 }
@@ -347,25 +358,27 @@ void UILiveMode::DrawQueue(Canvas& c, const Rect& r, VMAvatar* sim) {
 void UILiveMode::DrawTabs(Canvas& c, const Rect& r) {
     // TS1 live mode buttons (cpanel\Buttons\Mood.bmp, Job.bmp, Personality.bmp, Relationship.BMP, House.bmp)
     // TS1(sims): Hot Date's inventory button (cpanel\Buttons\Gift.bmp, Live.iff ModeTips 6 "Inventory")
-    static const char* art[6] = { "cpanel/Buttons/Mood.bmp", "cpanel/Buttons/Job.bmp", "cpanel/Buttons/Personality.bmp",
-                                  "cpanel/Buttons/Relationship.BMP", "cpanel/Buttons/House.bmp", "cpanel/Buttons/Gift.bmp" };
-    static const char* ids[6] = { "tab_mood", "tab_job", "tab_pers", "tab_rel", "tab_house", "tab_inv" };
-    static const int tipIdx[6] = { 0, 2, 4, 1, 3, 6 }; // Live.iff STR# 134 ModeTips
-    static const char* fallback[6] = { "Mood", "Job", "Personality", "Relationships", "House", "Inventory" };
-    int w = r.W / 6;
-    for (int i = 0; i < 6; i++) {
+    static const char* art[] = { "cpanel/Buttons/Mood.bmp", "cpanel/Buttons/Job.bmp", "cpanel/Buttons/Personality.bmp",
+                                  "cpanel/Buttons/Relationship.BMP", "cpanel/Buttons/House.bmp", "cpanel/Buttons/Gift.bmp", "cpanel/Buttons/Interest.bmp" };
+    static const char* ids[] = { "tab_mood", "tab_job", "tab_pers", "tab_rel", "tab_house", "tab_inv", "tab_interest" };
+    static const int tipIdx[] = { 0, 2, 4, 1, 3, 6, 5 }; // Live.iff STR# 134 ModeTips
+    static const char* fallback[] = { "Mood", "Job", "Personality", "Relationships", "House", "Inventory", "Interests" };
+    const int w = r.W / int(std::size(art));
+    auto* selected = L->S->SelectedSim();
+    for (int i = 0; i < int(std::size(art)); i++) {
         Rect tr(r.X + i * w, r.Y, w - 2, r.H);
-        bool sel = (int)CurrentTab == i;
+        const bool enabled = i != int(Tab::Interests) || (selected && !selected->IsPet() && !selected->Dead);
+        bool sel = enabled && (int)CurrentTab == i;
         c.FillRoundRect(tr, 4, sel ? RGBA(30, 60, 160) : RGBA(14, 22, 90));
         if (sel) c.StrokeRoundRect(tr.X, tr.Y, tr.W, tr.H, 4, RGBA(0, 255, 255));
         int ih = r.H - 2, iw = (i == 0) ? ih * 32 / 39 : ih * 27 / 30;
         Rect ir(tr.X + 3, tr.Y + 1, iw, ih);
-        if (!UIGraphics::Get().DrawButton(c, art[i], sel ? ButtonState::Highlight : ButtonState::Normal, ir))
+        if (!UIGraphics::Get().DrawButton(c, art[i], enabled ? (sel ? ButtonState::Highlight : ButtonState::Normal) : ButtonState::Disabled, ir))
             c.FillCircle(ir.X + iw / 2, ir.Y + ih / 2, ih / 3, sel ? RGBA(0, 255, 255) : theme::Text);
         std::string label = GameText::Get().Live(134, tipIdx[i], fallback[i]);
         DrawText(c, FontId::Small, ir.Right() + 2, tr.Y + (tr.H - LineHeight(FontId::Small)) / 2,
                  Ellipsize(FontId::Small, label, tr.W - iw - 6), sel ? RGBA(0, 255, 255) : theme::Text);
-        L->Hit(Rect(tr.X - 1, r.Y - 3, w, r.H + 6), ids[i]); // FIX(sims) FB1: 24 px tall touch area (the art stays 18)
+        if (enabled) L->Hit(Rect(tr.X - 1, r.Y - 3, w, r.H + 6), ids[i]); // FIX(sims) FB1: 24 px tall touch area (the art stays 18)
     }
 }
 
@@ -505,40 +518,126 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
     }
 }
 
-void UILiveMode::DrawRelationships(Canvas& c, const Rect& r, VMAvatar* sim) {
-    using FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood;
-    auto provider = VMTS1Neighbourhood::Provider();
-    int16_t me = VMTS1Neighbourhood::NeighborIDOf(sim);
-    auto mine = me > 0 ? VMTS1Neighbourhood::GetNeighbor(me) : nullptr;
-    if (provider == nullptr || mine == nullptr || mine->Relationships.empty()) {
-        DrawTextCentered(c, FontId::Small, r, "No relationships yet", theme::TextDim);
+void UILiveMode::DrawInterests(Canvas& c, const Rect& r, VMAvatar* sim) {
+    if (sim->IsPet() || sim->Dead) return;
+    const auto& gt = GameText::Get();
+    const auto age=sim->GetPersonData(VMPersonDataVariable(58));
+    const bool adult=odh_host::live_adult_interests(age);
+    const auto* topics=adult?odh_host::live_adult_topics:odh_host::live_child_topics;
+    const int count=adult?int(std::size(odh_host::live_adult_topics)):int(std::size(odh_host::live_child_topics));
+    const int line=LineHeight(FontId::Small);
+    if (_CompactInterestTopic>=0 && _CompactInterestTopic<int(odh_host::live_interest_indices.size()) &&
+        std::find(topics,topics+count,unsigned(_CompactInterestTopic))!=topics+count) {
+        const auto title=gt.Live(140,_CompactInterestTopic+1,"Interests");
+        DrawText(c,FontId::Bold,r.X+5,r.Y+3,title,theme::TextBright);
+        int y=r.Y+line+6;
+        for (const auto& row:WrapText(FontId::Small,gt.Live(142,_CompactInterestTopic+1,""),r.W-10)) {
+            if(y+line>r.Bottom())break;
+            DrawText(c,FontId::Small,r.X+5,y,row,theme::Text);
+            y+=line;
+        }
+        const Rect close(r.Right()-22,r.Y+1,20,line+4);
+        DrawTextCentered(c,FontId::Small,close,"X",theme::TextBright);
+        L->Hit(close,"interest_close");
         return;
     }
-    // sorted by daily relationship, best first
-    std::vector<std::pair<int, int16_t>> rels;
-    for (auto& kv : mine->Relationships) {
-        if (kv.first == me || kv.second.empty()) continue;
-        rels.push_back({ kv.second[0], (int16_t)kv.first });
+    const int across=3,rowHeight=44,arrows=19;
+    const int columns=std::max(1,(r.H-3)/rowHeight)*across;
+    const int cellWidth=(r.W-2*arrows)/across;
+    _InterestScroll=std::clamp(_InterestScroll,0,(count-1)/columns);
+    const int first=_InterestScroll*columns;
+    auto& graphics=UIGraphics::Get();
+    for (int i=0;i<columns && first+i<count;i++) {
+        const auto topic=topics[first+i];
+        const int x=r.X+arrows+(i%across)*cellWidth,y=r.Y+(i/across)*rowHeight;
+        graphics.DrawImage(c,odh_host::live_interest_icon_keys[topic],Rect(x+4,y+1,cellWidth-8,22));
+        const int points=std::clamp<int>(sim->GetPersonData(VMPersonDataVariable(odh_host::live_interest_indices[topic])),0,10);
+        const Rect bar(x+4,y+24,cellWidth-8,8);
+        graphics.DrawImage(c,"cpanel/backgrounds/interestbarsbackground.bmp",bar);
+        if(points)graphics.DrawImage(c,"cpanel/interestbars.bmp",Rect(bar.X,bar.Y,bar.W*points/10,bar.H),Rect(0,0,points*4,16));
+        const auto label=gt.Live(140,int(topic)+1,"");
+        if(y+43<=r.Bottom())DrawTextCentered(c,FontId::Small,Rect(x,y+32,cellWidth,line),
+            Ellipsize(FontId::Small,label,cellWidth-2),theme::Text);
+        L->Hit(Rect(x,y,cellWidth,std::min(rowHeight,r.Bottom()-y)),"interest_topic_"+std::to_string(topic));
     }
-    std::sort(rels.begin(), rels.end(), [](const std::pair<int, int16_t>& a, const std::pair<int, int16_t>& b) { return a.first > b.first; });
+    const int y=r.Y+(r.H-24)/2;
+    const Rect prev(r.X,y,arrows,24),next(r.Right()-arrows,y,arrows,24);
+    if(_InterestScroll){graphics.DrawButton(c,"cpanel/buttons/scrollleft.bmp",ButtonState::Normal,prev);L->Hit(prev,"interest_prev");}
+    if(first+columns<count){graphics.DrawButton(c,"cpanel/buttons/scrollright.bmp",ButtonState::Normal,next);L->Hit(next,"interest_next");}
+}
+
+void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
+    using Neighborhood=FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood;
+    using Filter=odh_host::LiveRelationshipFilter;
+    auto* content = FSO::Content::Content::Get();
+    const int16_t me=Neighborhood::NeighborIDOf(sim);
+    const auto* mine=me>0?Neighborhood::GetNeighbor(me):nullptr;
+    if(!mine||mine->Unknown1!=1||!sim->Object||mine->GUID!=sim->Object->GUID||!content)return;
+
+    // The four source buttons use the same filters and neighbor order as PC.
+    auto& art=UIGraphics::Get();
+    static const char* filters[]={"cpanel/buttons/relfamilysort.bmp","cpanel/buttons/relfriendsort.bmp",
+        "cpanel/buttons/relstarsort.bmp","cpanel/buttons/relallsort.bmp"};
+    if(!_CompactRelationshipStars)
+        _CompactRelationshipStars=FSO::Files::InstallFileExists(content->SimsCompleteDir+"/ExpansionPack6/ExpansionPack6.far");
+    const bool starsAvailable=*_CompactRelationshipStars;
+    if(_RelationshipFilter==Filter::stars&&!starsAvailable)_RelationshipFilter=Filter::all;
+    for(int i=0;i<int(std::size(filters));i++){
+        const auto filter=static_cast<Filter>(i);
+        const Rect button(area.X+2,area.Y+1+12*i,18,12);
+        const bool enabled=filter!=Filter::stars||starsAvailable;
+        const auto state=enabled?(filter==_RelationshipFilter?ButtonState::Highlight:ButtonState::Normal):ButtonState::Disabled;
+        art.DrawButton(c,filters[i],state,button);
+        if(enabled)L->Hit(button,"rel_filter_"+std::to_string(i));
+    }
+    const Rect r(area.X+21,area.Y,area.W-21,area.H);
+    const auto word=[](const auto& neighbor,size_t index){
+        return index<neighbor.PersonData.size()?neighbor.PersonData[index]:int16_t(0);
+    };
+    const auto threshold=FSO::Content::TS1::FriendshipThreshold(*content);
+    std::set<uint32_t> seen;
+    std::vector<int16_t> rels;
+    for(const auto key:mine->OrderedRelationshipKeys()){
+        if(key<=0||key>32767||key==me)continue;
+        const auto id=int16_t(key);
+        const auto* neighbor=Neighborhood::GetNeighbor(id);
+        if(!neighbor||neighbor->Unknown1!=1||neighbor->GUID==mine->GUID)continue;
+        const auto& words=mine->Relationships.at(key);
+        if(words.empty()||!seen.insert(neighbor->GUID).second)continue;
+        if(_RelationshipFilter==Filter::family&&word(*mine,61)!=word(*neighbor,61))continue;
+        if(_RelationshipFilter==Filter::friends){
+            const auto reverse=neighbor->Relationships.find(me);
+            if(words[0]<threshold||reverse==neighbor->Relationships.end()||
+                reverse->second.empty()||reverse->second[0]<threshold)continue;
+        }
+        if(_RelationshipFilter==Filter::stars){
+            auto* avatar=Neighborhood::FindAvatarForNeighbor(L->S->VM(),id);
+            if(!(avatar&&avatar->Object->GUID==neighbor->GUID
+                ?avatar->GetPersonData(VMPersonDataVariable(81)):word(*neighbor,81)))continue;
+        }
+        rels.push_back(id);
+    }
+    if(rels.empty()){
+        DrawTextCentered(c,FontId::Small,r,GameText::Get().Live(132,0,"Relationships"),theme::TextDim);
+        return;
+    }
     int cellW = 52;
     int perPage = std::max(1, (r.W - 24) / cellW);
     if (r.H > 80) perPage *= std::max(1, r.H / 60);
     int cols = std::max(1, (r.W - 24) / cellW);
     _RelScroll = std::min(_RelScroll, std::max(0, ((int)rels.size() - 1) / perPage));
     int start = _RelScroll * perPage;
-    auto content = FSO::Content::Content::Get();
     int lh = LineHeight(FontId::Small);
     for (int k = 0; k < perPage && start + k < (int)rels.size(); k++) {
-        int16_t other = rels[(size_t)(start + k)].second;
-        auto nb = VMTS1Neighbourhood::GetNeighbor(other);
-        auto& vals = mine->Relationships[other];
+        int16_t other = rels[(size_t)(start + k)];
+        const auto* nb = Neighborhood::GetNeighbor(other);
+        const auto& vals = mine->Relationships.at(other);
         int daily = vals.size() > 0 ? vals[0] : 0;
-        int life = vals.size() > 2 ? vals[2] : daily;
+        int life = vals.size() > 2 ? vals[2] : 0;
         int col = k % cols, row = k / cols;
         Rect cell(r.X + 12 + col * cellW, r.Y + row * 60, cellW - 4, std::min(r.H, 58));
         // face on the relationship colour (character BMP_ 2003 "rel. images": 5 colours, red .. green)
-        int band = daily < -50 ? 0 : daily < 0 ? 1 : daily < 25 ? 2 : daily < 50 ? 3 : 4;
+        const int band = int(odh_host::live_relationship_frame(life));
         int fs = std::min(cell.W - 14, cell.H - 14);
         Rect fr(cell.X + (cell.W - fs) / 2, cell.Y, fs, fs);
         bool drawn = false;
@@ -553,14 +652,15 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& r, VMAvatar* sim) {
                 if (obj && obj->Resource) {
                     auto bmp = obj->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(2003);
                     Canvas all;
-                    if (bmp && UIGraphics::DecodeBMP(bmp->GetData(), all) && all.Width >= 5) {
+                    if (bmp && front::DecodeImage(bmp->GetData(),all,false) && all.Width >= 5 && all.Width%5==0 &&
+                        all.Width<=640 && all.Height<=128) {
                         int fw = all.Width / 5;
                         frame.reset(new Canvas(fw, all.Height));
                         for (int yy = 0; yy < all.Height; yy++)
                             for (int xx = 0; xx < fw; xx++) frame->Px[(size_t)yy * fw + xx] = all.Px[(size_t)yy * all.Width + band * fw + xx] | 0xFF000000u;
                     }
                 }
-                if (relFaces.size() > 256) relFaces.clear();
+                if (relFaces.size() >= 32) relFaces.clear();
                 it = relFaces.emplace(key, std::move(frame)).first;
             }
             if (it->second) { c.BlitScaled(it->second->Px.data(), it->second->Width, it->second->Height, fr, false); drawn = true; }
@@ -568,7 +668,10 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& r, VMAvatar* sim) {
         if (!drawn) {
             static const uint32_t bandCol[5] = { RGBA(200, 30, 30), RGBA(130, 50, 40), RGBA(70, 100, 100), RGBA(40, 140, 60), RGBA(30, 210, 40) };
             c.FillRect(fr, bandCol[band]);
-            if (nb) DrawTextCentered(c, FontId::Small, fr, ToLatin1(nb->Name).substr(0, 3), RGBA(255, 255, 255));
+            auto* avatar=Neighborhood::FindAvatarForNeighbor(L->S->VM(),other);
+            if (const auto* face=L->FaceFor(avatar,0))
+                c.BlitScaled(face->Px.data(),face->Width,face->Height,fr,true);
+            else art.DrawButton(c,"cpanel/buttons/unknownface.bmp",ButtonState::Normal,fr);
         }
         // daily (top) and lifetime (bottom) bars
         auto bar = [&](int y, int v) {
@@ -744,7 +847,7 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
         case Tab::Relationships: DrawRelationships(c, info, sim); break;
         case Tab::House: DrawHouse(c, info); break;
         case Tab::Inventory: DrawInventory(c, info, sim); break;
-        case Tab::Interests: break; // Desktop service owns this tab.
+        case Tab::Interests: DrawInterests(c, info, sim); break;
     }
 }
 

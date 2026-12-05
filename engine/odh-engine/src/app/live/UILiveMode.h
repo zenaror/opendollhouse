@@ -12,9 +12,11 @@
 // the stylus; tapping the open sub-panel's button again enlarges the sub-panel over the touch view.
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <vector>
 #include "app/ui/UIModePanel.h"
 #include "app/live/UIMotiveDisplay.h"
+#include "live_panel_fields.hpp"
 #ifndef __3DS__
 #include "app/ui/DesktopExpansionPanels.h"
 #include "app/ui/DesktopCursorRefresh.h"
@@ -44,13 +46,15 @@ private:
     friend class LotScreen;
     std::vector<uint16_t> _QueueUIDs;
     int _RelScroll = 0;
-    int _InterestScroll = 0; // PC presentation only; independent of relationships.
+    int _InterestScroll = 0;
+    int _CompactInterestTopic = -1;
+    std::optional<bool> _CompactRelationshipStars;
+    odh_host::LiveRelationshipFilter _RelationshipFilter=odh_host::LiveRelationshipFilter::all;
     int _MotiveSim = -1;
     void UpdateMotiveDisplay();
     std::string _CursorArt = "Shared/cursors/LiveNothing.cur";
     int _HoverCheckX = -1, _HoverCheckY = -1;
 #ifndef __3DS__
-    odh_host::LiveRelationshipFilter _RelationshipFilter=odh_host::LiveRelationshipFilter::all;
     void UpdateDesktopCursor(); // Only called when Live owns the displayed cursor.
 #if defined(__vita__) || defined(__SWITCH__)
     double _NextHoverCheck = 0;
@@ -66,6 +70,7 @@ private:
     void DrawJob(Canvas& c, const Rect& r, FSO::SimAntics::VMAvatar* sim);
     void DrawPersonality(Canvas& c, const Rect& r, FSO::SimAntics::VMAvatar* sim);
     void DrawRelationships(Canvas& c, const Rect& r, FSO::SimAntics::VMAvatar* sim);
+    void DrawInterests(Canvas& c, const Rect& r, FSO::SimAntics::VMAvatar* sim);
     void DrawHouse(Canvas& c, const Rect& r);
     void DrawInventory(Canvas& c, const Rect& r, FSO::SimAntics::VMAvatar* sim);
     int _InvSort = 0, _InvScroll = 0;
