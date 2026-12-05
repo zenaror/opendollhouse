@@ -17,9 +17,9 @@ bool ParseWavHeader(const uint8_t* data, size_t size, WavInfo& info) {
     if (size < 12 || std::memcmp(data, "RIFF", 4) != 0 || std::memcmp(data + 8, "WAVE", 4) != 0) return false;
     size_t p = 12;
     bool haveFmt = false;
-    while (p + 8 <= size) {
+    while (size - p >= 8) {
         uint32_t len = RdU32(data + p + 4);
-        if (std::memcmp(data + p, "fmt ", 4) == 0 && p + 8 + 16 <= size) {
+        if (std::memcmp(data + p, "fmt ", 4) == 0 && size - p >= 24) {
             info.Format = RdU16(data + p + 8);
             info.Channels = RdU16(data + p + 10);
             info.Rate = (int)RdU32(data + p + 12);
@@ -31,7 +31,11 @@ bool ParseWavHeader(const uint8_t* data, size_t size, WavInfo& info) {
             // some Maxis WAVs (and XA-converted ones) declare more data than present; the caller clamps
             return haveFmt && info.Format == 1 && (info.Bits == 16 || info.Bits == 8) && info.Channels >= 1 && info.Channels <= 2 && info.Rate > 0;
         }
-        p += 8 + len + (len & 1);
+        // A malformed chunk length must not wrap the cursor or repeat a header.
+        p += 8;
+        if (len > size - p) return false;
+        p += len;
+        if ((len & 1) != 0 && p < size) ++p;
     }
     return false;
 }

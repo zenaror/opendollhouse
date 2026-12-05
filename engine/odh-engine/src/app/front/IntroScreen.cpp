@@ -36,7 +36,7 @@ bool IntroVideo::Open(const std::string& path) {
     _W = h[4] | (h[5] << 8); _H = h[6] | (h[7] << 8);
     _Fps = (h[8] | (h[9] << 8)) / 100.0; if (_Fps <= 0) _Fps = 30;
     _Frames = h[10] | (h[11] << 8);
-    if (_W <= 0 || _H <= 0 || _W > 400 || _H > 240) { fclose(f); return false; }
+    if (_W <= 0 || _H <= 0 || _W > 400 || _H > 240 || _Frames == 0) { fclose(f); return false; }
     _F = f;
     _Grey.assign((size_t)_W * _H, 0);
     _Index = -1; _T = 0;
@@ -48,11 +48,19 @@ bool IntroVideo::ReadFrame() {
     uint8_t sz[4];
     if (fread(sz, 1, 4, f) != 4) return false;
     uint32_t n = sz[0] | (sz[1] << 8) | (sz[2] << 16) | ((uint32_t)sz[3] << 24);
+    if (n == 0 || (n & 1) != 0 || n > _Grey.size() * 2) return false;
     std::vector<uint8_t> rle(n);
-    if (n && fread(rle.data(), 1, n, f) != n) return false;
-    size_t o = 0;
-    for (size_t i = 0; i + 1 < rle.size() && o < _Grey.size(); i += 2)
-        for (int k = 0; k < rle[i] && o < _Grey.size(); k++) _Grey[o++] = rle[i + 1];
+    if (fread(rle.data(), 1, n, f) != n) return false;
+    size_t pixels = 0;
+    for (size_t i = 0; i < rle.size(); i += 2) {
+        const auto count = rle[i];
+        if (count == 0 || count > _Grey.size() - pixels) return false;
+        pixels += count;
+    }
+    if (pixels != _Grey.size()) return false;
+    auto output = _Grey.begin();
+    for (size_t i = 0; i < rle.size(); i += 2)
+        output = std::fill_n(output, rle[i], rle[i + 1]);
     return true;
 }
 
