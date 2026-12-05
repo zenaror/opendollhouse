@@ -355,8 +355,9 @@ int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, 
             // Sara Am adds a following vowel and a dot above the preceding
             // consonant. With a tone, the dot belongs below it.
             const int dotY = y + (thaiTone ? (LegacyHeight(face) + 7) / 8 : 0);
-            Glyph(&canvas, face, x, dotY, previousWidth, {0x0E4D, 3}, u8"ํ", color);
-            advance = Glyph(&canvas, face, x, y, previousWidth, {0x0E32, 3}, u8"า", color);
+            // The font input takes UTF-8 bytes in both C++17 and C++20.
+            Glyph(&canvas, face, x, dotY, previousWidth, {0x0E4D, 3}, "\xE0\xB9\x8D", color);
+            advance = Glyph(&canvas, face, x, y, previousWidth, {0x0E32, 3}, "\xE0\xB8\xB2", color);
         } else {
             advance = Glyph(&canvas, face, x, y, previousWidth, scalar, text.substr(0, scalar.length), color);
         }
