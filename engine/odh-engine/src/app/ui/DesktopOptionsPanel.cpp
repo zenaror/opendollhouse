@@ -3,6 +3,7 @@
 #include "app/ui/DesktopOptionsPanel.h"
 #include "simantics/VM.h"
 #include "world/World.h"
+#include "world/components/AvatarComponent.h"
 #include "world/components/TerrainComponent.h"
 #include <algorithm>
 #include "app/LotScreen.h"
@@ -74,12 +75,16 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     out.capabilities[index(Id::auto_center)]=graphics_world!=nullptr;
     out.capabilities[index(Id::quick_tips)]=graphics_world!=nullptr;
     out.capabilities[index(Id::background_simulation)]=host_focus_events;
-    out.capabilities[index(Id::export_html)]=!st.HandheldGraphics;
-    out.capabilities[index(Id::character_detail)]=graphics_world && graphics_world->State.OriginalRoofLighting;
     const auto* blueprint=graphics_world?graphics_world->GetBlueprint():nullptr;
+    out.capabilities[index(Id::export_html)]=true;
+    out.capabilities[index(Id::character_detail)]=graphics_world &&
+        (graphics_world->State.OriginalRoofLighting || (blueprint &&
+        std::any_of(blueprint->Avatars.begin(),blueprint->Avatars.end(),
+            [](const auto* component){return component && component->Avatar;})));
     out.capabilities[index(Id::terrain_detail)]=blueprint &&
         blueprint->TerrainFactor>0 && blueprint->Width<=64 && blueprint->Terrain &&
-        blueprint->Terrain->HasOriginalDetailSource(blueprint->Width, true);
+        (st.HandheldGraphics?blueprint->Terrain->CanDrawOriginalTerrain(blueprint->Width):
+            blueprint->Terrain->HasOriginalDetailSource(blueprint->Width, true));
     // Other stored preferences remain visible but unavailable until their actual
     // native consumer is recovered; this does not classify them as C1 or accepted.
     return out;

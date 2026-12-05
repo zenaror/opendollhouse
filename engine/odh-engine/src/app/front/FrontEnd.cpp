@@ -47,6 +47,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         EdgeScrolling = false;
         Shadows = Lighting = InterfaceEffects = false;
         TerrainDetail = CharacterDetail = 0;
+        ExportHTML = false;
     }
 
     FILE* f = fopen(path.c_str(), "r");
@@ -101,6 +102,8 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
             InterfaceEffects = false;
             TerrainDetail = 0;
         }
+        // The previously stored value did not request an export on this host.
+        if (handheldGraphicsVersion < 3) ExportHTML = false;
         AntiAlias = false;
     }
 }
@@ -109,7 +112,7 @@ void FrontSettings::Save(const std::string& path) const {
     FILE* f = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: the crash-safe writer
     if (!f) return;
     fputs(OptionsHeader, f);
-    if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=2\n");
+    if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=3\n");
     else fprintf(f, "AntiAlias=%d\n", AntiAlias);
     fprintf(f, "Shadows=%d\nLighting=%d\nInterfaceEffects=%d\nTerrainDetail=%d\nCharacterDetail=%d\n", Shadows, Lighting, InterfaceEffects, TerrainDetail, CharacterDetail);
     fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);

@@ -105,7 +105,12 @@ static const PublicCatalogArt* GetPublicCatalogArt(CatalogType type) {
 
 UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {
     L->Holder->OnPutDown = [this](const UIObjectSelection& placed) {
-        if (!L->Desktop || placed.IsBought()) return;
+        if (placed.IsBought()) return;
+        const bool catalogPlacement = L->CurrentMode == LotScreen::Mode::Buy &&
+            (L->S->IsPublicEditor() || L->S->HasFamilyBudget());
+        if (catalogPlacement && _PlacementDirectionGUID == placed.GUID)
+            _PlacementDirection = placed.Dir;
+        if (!L->Desktop) return;
         if (L->CurrentMode == LotScreen::Mode::Build) {
             auto& build = *L->Build;
             const bool repeatFireplace = DesktopCatalogControls && build.CurrentTool == UIBuildMode::Tool::Fireplace;
@@ -118,10 +123,7 @@ UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {
                 build.Select(index, true);
             return;
         }
-        if (L->CurrentMode != LotScreen::Mode::Buy ||
-            (!L->S->IsPublicEditor() && !L->S->HasFamilyBudget())) return;
-        if (_PlacementDirectionGUID == placed.GUID)
-            _PlacementDirection = placed.Dir;
+        if (!catalogPlacement) return;
         if (!L->P.Shift && !placed.CatalogAutoRepeat) return;
         int index = Selection;
         const UICatalogElement* item = nullptr;
@@ -744,7 +746,7 @@ bool UIBuyMode::SelectItem(const UICatalogElement* item, int index, bool describ
     auto vm = L->S->VM();
     // The classic catalog starts ordinary furniture facing west. Selecting
     // the same item remembers its last successful placement, even after Escape.
-    const bool classicFacing = DesktopCatalogControls && L->Desktop && vm->TS1 && item->BuildModeType == 0;
+    const bool classicFacing = vm->TS1 && item->BuildModeType == 0;
     const auto facing = !classicFacing ? Direction::NORTH :
         (_PlacementDirectionGUID == item->GUID ? _PlacementDirection : Direction::WEST);
     auto group = vm->Context->CreateObjectInstance(item->GUID, LotTilePos::OUT_OF_WORLD, facing, true, true);

@@ -126,6 +126,15 @@ bool TerrainComponent::HasOriginalDetailSource(int32_t liveWidth, bool includeTh
         OriginalSourceHeights.size()==sourceCells*4 && OriginalSourceGrass.size()==sourceCells;
 }
 
+bool TerrainComponent::CanDrawOriginalTerrain(int32_t liveWidth) const {
+    if (HeightWidth<=0 || liveWidth<HeightWidth || liveWidth>64 || GrassWidth!=HeightWidth)
+        return false;
+    const auto cells=size_t(HeightWidth)*HeightWidth;
+    if (GrassState.size()!=cells || Heights.size()!=cells) return false;
+    return (LightType==TerrainType::GRASS && DarkType==TerrainType::GRASS) ||
+        (DarkType!=TerrainType::GRASS && HasOriginalDetailSource(liveWidth,true));
+}
+
 bool TerrainComponent::SetOriginalHeightSource(const std::vector<uint8_t>& heightQuads) {
     if (OriginalStorageWidth != 64 || heightQuads.size() != 64u * 64u * 4u) return false;
     OriginalSourceHeights = heightQuads;
@@ -410,15 +419,10 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
     if (Blueprint == nullptr) return;
     // The original terrain themes share the indexed strip raster.
     // Save pictures select the original DAY period too.
-    const bool ordinaryGrass = LightType==TerrainType::GRASS && DarkType==TerrainType::GRASS;
-    const bool themed = DarkType!=TerrainType::GRASS &&
-        HasOriginalDetailSource(Blueprint->Width, true);
-    const bool sand = themed && DarkType==TerrainType::SAND;
-    const bool snow = themed && DarkType==TerrainType::SNOW;
-    const bool original =
-        (ordinaryGrass || themed) &&
-        GrassWidth==HeightWidth && GrassState.size()==size_t(GrassWidth)*GrassWidth &&
+    const bool original = CanDrawOriginalTerrain(Blueprint->Width) &&
         BuildOriginalShades(world.TerrainPeriod,int(world.Rotation()),Blueprint->Width);
+    const bool sand = original && DarkType==TerrainType::SAND;
+    const bool snow = original && DarkType==TerrainType::SNOW;
     const bool grain = !world.SimpleTerrain || world.RenderingThumbnail;
     if (grain && !original) GenerateBlades();
     auto& ws = world.WorldSpace;

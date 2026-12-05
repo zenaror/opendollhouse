@@ -7,9 +7,11 @@ Notable changes for players and contributors, following
 
 ### Added
 
-- Desktop Play Options can export an offline HTML report when saving an
-  occupied home. The report includes household members and lot pictures
-  and is saved under `Web Pages` in the active neighborhood.
+- Play Options on PC, Android, Switch and Vita can export an offline HTML
+  report when saving an occupied home. It includes household members and lot
+  pictures under `Web Pages` in the active neighborhood.
+- New 3DS offers Reset Tutorial in Play Options when the active neighborhood
+  has an eligible tutorial save.
 
 ### Changed
 
@@ -22,6 +24,9 @@ Notable changes for players and contributors, following
 - Vita and Switch remember explicit graphics choices. New 3DS graphics
   controls now apply shadows, lighting, terrain detail and character detail
   to the active lot.
+- Switch, Vita and Android show destination filters when choosing where to
+  travel. Furniture in Buy Mode starts with the classic orientation and
+  remembers the last placement direction on every target.
 
 - Resource loading reuses bytes already read from the same IFF file. The
   neighborhood map also skips an extra pixel copy while house roofs animate.

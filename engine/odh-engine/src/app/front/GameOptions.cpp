@@ -15,7 +15,7 @@
 namespace simapp { namespace front {
 
 static UIButton g_Nbhd, g_Save, g_Exit, g_Graphics, g_Sound, g_Play;
-static Canvas g_Check, g_Radio, g_RadioSel, g_Knob;
+static Canvas g_Check, g_Radio, g_RadioSel, g_Knob, g_TutorialReset;
 
 GameOptions& GameOptions::Get() {
     static GameOptions o;
@@ -36,6 +36,7 @@ void GameOptions::LoadArt() {
     ui.LoadScaled("kNewOptionRadio", 0.6f, g_Radio);                  // 4 frames
     ui.LoadScaled("kNewOptionRadioSelected", 0.6f, g_RadioSel);
     ui.LoadScaled("kOptSliderOn", 0.8f, g_Knob);
+    ui.LoadScaled("CPanel/Buttons/OptTutReset.bmp", 1.0f, g_TutorialReset);
     _ArtLoaded = true;
 }
 
@@ -123,10 +124,10 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
     int col2 = r.X + r.W / 2 + 2;
     _Sliders.clear();
     if (Current == Page::Graphics) {
-        check(r.X + 6, py, T.Get(145, 14, "Anti-alias"), true, "gopt_aa", true);          // the 3DS LCD: nothing to choose
+        check(r.X + 6, py, T.Get(145, 14, "Anti-alias"), desktop && st.AntiAlias, "gopt_aa", true);
         check(col2, py, T.Get(145, 17, "Shadows"), st.Shadows, "gopt_shadows", false);
         check(r.X + 6, py + 18, T.Get(145, 20, "Lighting"), st.Lighting, "gopt_lighting", false);
-        check(col2, py + 18, T.Get(145, 23, "Interface Effects"), st.InterfaceEffects, "gopt_effects", false);
+        check(col2, py + 18, T.Get(145, 23, "Interface Effects"), st.InterfaceEffects, "gopt_effects", !desktop);
         radios(r.X + 6, py + 42, T.Get(145, 28, "Terrain Detail"), st.TerrainDetail, 3, "gopt_terrain", lmh);
         radios(r.X + 6, py + 60, T.Get(145, 31, "Character Detail"), st.CharacterDetail, 3, "gopt_chardetail", lmh);
     } else if (Current == Page::Sound) {
@@ -153,23 +154,34 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         // Keep these legacy profile values visible as disabled controls.
         check(r.X + 6, py + 36, T.Get(145, 75, "Auto Snapshot"), st.AutoSnapshot, "gopt_snapshot", true);
         check(col2, py + 36, T.Get(145, 78, "Live PIP"), st.LivePIP, "gopt_pip", true);
-        // The original PC panel has one Free Will checkbox. Keep the older
-        // console-only level control and its settings file compatibility.
-        if (!desktop) radios(r.X + 6, py + 58, "Autonomy", st.FreeWill ? st.AutonomyLevel : 0, 4, "gopt_autonomy", { "0", "1", "2", "3" });
+        const bool reset = FE && FE->Model().CanResetTutorial();
+        const auto label = T.Get(153, 7, "Reset Tutorial");
+        const Rect box(r.X + 6, py + 56, std::min(r.W - 12, TextW(TS1Size::S10, label) + 30), 30);
+        DrawFrame(c, g_TutorialReset, 4, reset ? 0 : 3, box.X, box.Y);
+        Text(c, TS1Size::S10, box.X + 26, box.Y + 8, label,
+            reset ? RGBA(255, 255, 255) : RGBA(120, 130, 170));
+        if (reset) hit(box, "gopt_tutorial_reset");
     }
 }
 
 bool GameOptions::Tap(const std::string& id, int) {
     if (id.rfind("gopt_", 0) != 0) return false;
     if (id == "gopt_snapshot" || id == "gopt_pip") return false;
+    if (id == "gopt_effects" && (!FE || !FE->IsDesktop())) return false;
+    if (id == "gopt_tutorial_reset" && (!FE || !FE->Model().CanResetTutorial())) return false;
     auto& T = FrontStrings::Get();
     FrontSettings dummy;
     FrontSettings& st = FE ? FE->Settings() : dummy;
-    auto help = [&](int titleIdx) { Help = T.Get(145, titleIdx + 1, "") + "\n" + T.Get(145, titleIdx + 2, ""); HelpTime = 6000; };
+    auto help = [&](int titleIdx) {
+        if (!st.QuickTips) { Help.clear(); HelpTime = 0; return; }
+        Help = T.Get(145, titleIdx + 1, "") + "\n" + T.Get(145, titleIdx + 2, "");
+        HelpTime = 6000;
+    };
     FrontSound("ui_click");
     if (id == "gopt_nbhd") Pending = Action::Neighbourhood;
     else if (id == "gopt_save") Pending = Action::Save;
     else if (id == "gopt_quit") Pending = Action::Quit;
+    else if (id == "gopt_tutorial_reset") Pending = Action::ResetTutorial;
     else if (id == "gopt_graphics") Current = Page::Graphics;
     else if (id == "gopt_sound") Current = Page::Sound;
     else if (id == "gopt_play") Current = Page::Play;
@@ -191,15 +203,14 @@ bool GameOptions::Tap(const std::string& id, int) {
         Changed();
     }
     else if (id == "gopt_autocenter") { st.AutoCentering = !st.AutoCentering; help(56); Changed(); }
-    else if (id == "gopt_freewill") { st.FreeWill = !st.FreeWill; help(59); Changed(); }
-    else if (id == "gopt_edgescroll") { st.EdgeScrolling = !st.EdgeScrolling; help(62); Changed(); }
-    else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; help(72); Changed(); }
-    else if (id.rfind("gopt_autonomy", 0) == 0) {
-        st.AutonomyLevel = atoi(id.c_str() + 13);
-        st.FreeWill = st.AutonomyLevel > 0;
+    else if (id == "gopt_freewill") {
+        st.FreeWill = !st.FreeWill;
+        if (st.FreeWill && st.AutonomyLevel == 0) st.AutonomyLevel = 3;
         help(59);
         Changed();
     }
+    else if (id == "gopt_edgescroll") { st.EdgeScrolling = !st.EdgeScrolling; help(62); Changed(); }
+    else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; help(72); Changed(); }
     else if (id == "gopt_aa") help(14);
     return true;
 }

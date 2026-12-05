@@ -880,7 +880,7 @@ bool App::SaveOpenLot(bool leaving) {
 #endif
         {
             saved = SaveLotAndNeighbourhood(*_Session, *_Front, error, Log, front::LotSaveIntent::Player,
-                _Cfg.Desktop && !_Front->Settings().HandheldGraphics && _Front->Settings().ExportHTML);
+                _Cfg.Desktop && _Front->Settings().ExportHTML);
         }
     } catch (const std::exception& ex) {
         error = ex.what();
@@ -992,7 +992,7 @@ bool App::LotFlow(const AppInput& in) {
 #endif
     switch (act) {
         case front::GameOptions::Action::ResetTutorial:
-            if (!_Cfg.Desktop || !_Session || !_Front->Model().CanResetTutorial()) return true;
+            if (!_Session || !_Front->Model().CanResetTutorial()) return true;
             _LotDialog->Show(T.Get(153, 7, "Reset Tutorial"),
                 T.Get(153, 8, "Reset the tutorial? The family living on the tutorial lot will be evicted."),
                 { T.Get(152, 0, "OK"), T.Get(152, 1, "Cancel") }, [this, ync](int result) {
@@ -1049,7 +1049,6 @@ bool App::LotFlow(const AppInput& in) {
                 ConfirmLotQuit();
                 return true;
             }
-#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
             if (_Cfg.Desktop && _Session && _Session->CanEnterLive() &&
                 !_Session->HasUnsavedHomeChanges() && vm &&
                 !vm->Departure.caller &&
@@ -1060,7 +1059,6 @@ bool App::LotFlow(const AppInput& in) {
                     return true;
                 }
             }
-#endif
 #ifndef __3DS__
             if (_Cfg.Desktop && editorLot && !(_Session->IsPublicEditor() && desktopWindowClose)) {
                 editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);

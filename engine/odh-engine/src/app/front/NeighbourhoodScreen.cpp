@@ -381,9 +381,7 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     if(!_Original)PrepareDesktopPresentation();auto owner=_Original;auto& p=*owner;auto& view=p.View;auto& map=p.Map;
     auto& M=_FE->Model();
     const auto filters = DestinationFilters(_Area);
-#if !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
     view.picking_destination = _PickDone && filters.Count > 0;
-#endif
     view.can_manage=!_PickDone&&std::any_of(M.Lots.begin(),M.Lots.end(),[](const auto& lot){return lot.Exists;});
     view.allow_create_family=!_PickDone;
     view.allow_family_import=!_PickDone&&!p.Imports.empty();

@@ -59,18 +59,20 @@ int main(){try{
     handheld.InterfaceEffects=true;
     handheld.TerrainDetail=2;
     handheld.CharacterDetail=1;
+    need(!handheld.ExportHTML,"previously inert handheld HTML preferences start disabled");
+    handheld.ExportHTML=true;
     handheld.Save(legacyPortable.string());
     front::FrontSettings reopenedHandheld;
     reopenedHandheld.Load(legacyPortable.string(),true);
     need(reopenedHandheld.Shadows&&reopenedHandheld.Lighting&&reopenedHandheld.InterfaceEffects&&
-         reopenedHandheld.TerrainDetail==2&&reopenedHandheld.CharacterDetail==1,
+         reopenedHandheld.TerrainDetail==2&&reopenedHandheld.CharacterDetail==1&&reopenedHandheld.ExportHTML,
          "handheld graphics choices survive restart");
     const auto portableV1=dir/"handheld-v1.txt";
-    {std::ofstream f(portableV1);f<<"HandheldGraphicsVersion=1\nShadows=1\nLighting=1\nCharacterDetail=2\n";}
+    {std::ofstream f(portableV1);f<<"HandheldGraphicsVersion=1\nShadows=1\nLighting=1\nCharacterDetail=2\nExportHTML=1\n";}
     front::FrontSettings migratedHandheld;
     migratedHandheld.Load(portableV1.string(),true);
     need(migratedHandheld.Shadows&&migratedHandheld.Lighting&&migratedHandheld.CharacterDetail==2&&
-         !migratedHandheld.InterfaceEffects&&migratedHandheld.TerrainDetail==0,
+         !migratedHandheld.InterfaceEffects&&migratedHandheld.TerrainDetail==0&&!migratedHandheld.ExportHTML,
          "new handheld settings keep prior editable choices and retain the inexpensive defaults");
     front::FrontSettings freshHandheld;
     freshHandheld.Load((dir/"nonexistent").string(),true);
@@ -90,11 +92,25 @@ int main(){try{
         [&](const Rect&,const std::string& id){portableHits.insert(id);},true);
     need(portableHits.count("gopt_freewill")&&portableHits.count("gopt_quicktips"),
         "portable Play Options should offer supported controls");
+    need(!portableHits.count("gopt_autonomy0")&&!portableHits.count("gopt_tutorial_reset")&&
+         !portable.Tap("gopt_tutorial_reset")&&portable.Pending==front::GameOptions::Action::None,
+        "compact options require an eligible neighborhood to offer a tutorial reset");
     need(!portableHits.count("gopt_snapshot")&&!portableHits.count("gopt_pip"),
         "portable Play Options should omit touch targets for unsupported services");
     need(!portable.Tap("gopt_snapshot")&&!portable.Tap("gopt_pip")&&
         !st.AutoSnapshot&&st.LivePIP&&portable.Help.empty(),
         "unsupported portable commands should preserve loaded preferences");
+    front::FrontEnd legacyCompact;
+    legacyCompact._Cfg.SaveRoot=dir.string();
+    legacyCompact._Cfg.Desktop=false;
+    legacyCompact.Settings().FreeWill=false;
+    legacyCompact.Settings().AutonomyLevel=0;
+    legacyCompact.Settings().QuickTips=false;
+    portable.FE=&legacyCompact;
+    need(portable.Tap("gopt_freewill")&&legacyCompact.Settings().FreeWill&&
+        legacyCompact.Settings().AutonomyLevel==3&&portable.Help.empty(),
+        "compact Free Will restores real autonomy for old profiles without showing disabled tips");
+    portable.FE=&fe;
     const auto snapshot=CaptureDesktopOptions(st,true,false);
     need(st.AntiAlias&&snapshot.state.values[size_t(Id::anti_alias)]==1&&
          !snapshot.capabilities[size_t(Id::anti_alias)],
@@ -242,10 +258,11 @@ int main(){try{
     app.ApplyPlaySettings();
     need(visiblePart->OriginalMaterial.Mode==2&&hiddenPart->OriginalMaterial.Mode==2,
         "first App bind initializes visible and unrendered actors from the preference");
-    // This data-free scene has no roof resource. Model the same already
-    // available original graphics capability used above, then use real events.
-    world.State.OriginalRoofLighting=true;
+    // A roofless lot must still offer the material control for its inhabitants.
+    world.State.OriginalRoofLighting=false;
     const auto actorOptions=CaptureDesktopOptions(graphics,false,{},&world);
+    need(actorOptions.capabilities[size_t(Id::character_detail)],
+        "character detail has an avatar consumer even without a lit roof");
     for(const auto step:std::vector<std::pair<int,int>>{{0,2},{1,0},{2,1},{2,2}}) {
         need(ApplyDesktopOption(graphics,{Id::character_detail,step.first},actorOptions.capabilities),
             "real character-detail radio command accepted");
@@ -291,10 +308,12 @@ int main(){try{
     terrain.LightType=TerrainType::GRASS;
     terrain.SetOriginalSource({},sourceGrass,32);
     need(!CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::terrain_detail)],"missing authored source falsely offered detail");
-    terrain.SetOriginalSource(sourceHeights,sourceGrass,32);
     graphics.HandheldGraphics=true;
     need(CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::terrain_detail)],
-         "handhelds can select the authored terrain quality levels");
+         "handhelds can select terrain quality on the renderer's live lawn grid");
+    need(CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::export_html)],
+        "handhelds with the classic panel can opt into the available HTML export");
+    terrain.SetOriginalSource(sourceHeights,sourceGrass,32);
     graphics.HandheldGraphics=false;
     terrainOptions=CaptureDesktopOptions(graphics,false,{},&world);
     const auto storedTerrainDetail=graphics.TerrainDetail;

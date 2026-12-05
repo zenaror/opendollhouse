@@ -59,6 +59,7 @@ public:
     // O(1) source binding check for the original terrain-detail settings consumer.
     // Does not build shades, draw, or depend on a first rendered frame.
     bool HasOriginalDetailSource(int32_t liveWidth, bool includeThemed = false) const;
+    bool CanDrawOriginalTerrain(int32_t liveWidth) const;
     int OriginalGridWidth() const { return OriginalStorageWidth; }
     std::array<int,4> OriginalTerrainShadeCorners(int worldX,int worldY) const;
     // Shared original roof/terrain input. Includes authored corners outside the

@@ -25,6 +25,8 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "app/cas/CASFamilyWriter.h"
 #include "app/cas/CASSimPreview.h"
+#include "app/front/FrontEnd.h"
+#include "app/front/GameOptions.h"
 #include "app/front/ResGraphics.h"
 #include "files/formats/iff/chunks/CTSS.h"
 #include "audio/GameAudio.h"
@@ -66,8 +68,6 @@
 #include "world/model/Blueprint.h"
 #include <algorithm>
 #ifndef __3DS__
-#include "app/front/GameOptions.h"
-#include "app/front/FrontEnd.h"
 #include "lot_camera.hpp"
 #include "original_cursor_policy.hpp"
 #endif
@@ -1367,14 +1367,17 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     if (cx != 0 || cy != 0) {
         ShowPointer(); // ADDED(sims)
         float px = 220.0f * (float)dtMs / 1000.0f;
-        float nx = CursorX + cx * px, ny = CursorY - cy * px;
+        const float nx = CursorX + cx * px, ny = CursorY - cy * px;
         // TS1 edge scrolling: pushing the cursor against the screen edge scrolls the lot
         const int EDGE = 6;
-        if (nx < EDGE) { sx += nx - EDGE; nx = EDGE; }
-        if (nx > Top->Width - 1 - EDGE) { sx += nx - (Top->Width - 1 - EDGE); nx = (float)(Top->Width - 1 - EDGE); }
-        if (ny < EDGE) { sy += ny - EDGE; ny = EDGE; }
-        if (ny > Top->Height - 1 - EDGE) { sy += ny - (Top->Height - 1 - EDGE); ny = (float)(Top->Height - 1 - EDGE); }
-        CursorX = (int)std::lround(nx); CursorY = (int)std::lround(ny);
+        auto* frontend = front::GameOptions::Get().FE;
+        const float x = std::clamp(nx, float(EDGE), float(Top->Width - 1 - EDGE));
+        const float y = std::clamp(ny, float(EDGE), float(Top->Height - 1 - EDGE));
+        if (!frontend || frontend->Settings().EdgeScrolling) {
+            sx = nx - x;
+            sy = ny - y;
+        }
+        CursorX = (int)std::lround(x); CursorY = (int)std::lround(y);
     }
     float kx = in.CStickX, ky = in.CStickY;
     if (std::fabs(kx) < 0.15f) kx = 0;
