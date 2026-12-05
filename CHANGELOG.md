@@ -219,6 +219,8 @@ Notable changes for players and contributors, following
 
 ### Fixed
 
+- The classic control panel moves the white mode marker when switching between
+  Live, Buy, Build and Options.
 - Fixed a New Nintendo 3DS startup error in packages built with GCC 16.
 - Sims choose a surface for automatically placed objects, including Superstar
   trophies, using the original surface scores and distance rules.

@@ -41,7 +41,7 @@ OriginalControlPanelLayout original_control_panel_layout(std::uint32_t width,std
     // Original LiveGadget is the tab divider BETWEEN family portraits and
     // needs. Asset dimensions are authored; positioning follows the original
     // control-panel composition, not a right-anchored desktop toolbar.
-    l.live_gadget=rect(414,500,108,100);l.camera_patch=rect(158,500,55,100);
+    l.live_gadget=rect(414,500,108,100);
     l.rotate_left=rect(43,544,27,27);l.rotate_right=rect(9,544,27,27);
     l.zoom_in=rect(26,522,27,27);l.zoom_out=rect(26,566,27,27);
     l.walls_up=rect(56,497,21,21);l.walls_down=rect(103,512,22,15);l.pause=rect(85,552,15,15);
@@ -75,7 +75,7 @@ std::vector<std::string> required_panel_art(){
     return needed;
 }
 std::vector<std::string> optional_panel_art(){
-    std::vector<std::string> optional{"cpanel\\backgrounds\\backpatch.bmp","cpanel\\backgrounds\\universalback.tga","cpanel\\catalog\\thumbtemplate.bmp","cpanel\\people\\peopletemplate.bmp","cpanel\\backgrounds\\livegadget.bmp","cpanel\\backgrounds\\camerapatch.bmp","cpanel\\greenbars.bmp","cpanel\\redbars.bmp","cpanel\\people\\thumbback.bmp","cpanel\\people\\unknownthumbnail.bmp",
+    std::vector<std::string> optional{"cpanel\\backgrounds\\backpatch.bmp","cpanel\\backgrounds\\universalback.tga","cpanel\\catalog\\thumbtemplate.bmp","cpanel\\people\\peopletemplate.bmp","cpanel\\backgrounds\\livegadget.bmp","cpanel\\backgrounds\\camerapatch.bmp","cpanel\\backgrounds\\optionspatch.bmp","cpanel\\greenbars.bmp","cpanel\\redbars.bmp","cpanel\\people\\thumbback.bmp","cpanel\\people\\unknownthumbnail.bmp",
         "cpanel\\jobsubbars.bmp","cpanel\\backgrounds\\jobsubbarsoff.bmp","cpanel\\backgrounds\\persbkg.bmp",
         "cpanel\\backgrounds\\tallsubpanel.tga",
         "cpanel\\skillshilite.bmp","cpanel\\buttons\\jobiconmultibutton.bmp",
@@ -96,7 +96,8 @@ OriginalControlPanelArt::OriginalControlPanelArt(const std::filesystem::path& ro
     :art_(root,required_panel_art(),optional_panel_art()){
     for(const auto* key:{"cpanel\\backgrounds\\backpatch.bmp","cpanel\\backgrounds\\panelback.bmp",
             "cpanel\\backgrounds\\universalback.tga","cpanel\\backgrounds\\livepatch.bmp",
-            "cpanel\\backgrounds\\buypatch.bmp","cpanel\\backgrounds\\buildpatch.bmp"})
+            "cpanel\\backgrounds\\buypatch.bmp","cpanel\\backgrounds\\buildpatch.bmp",
+            "cpanel\\backgrounds\\camerapatch.bmp","cpanel\\backgrounds\\optionspatch.bmp"})
         if(const auto* image=find(key))prepare_backdrop(*image);
 }
 void OriginalControlPanelArt::prepare_backdrop(const BitmapImage& image){
@@ -278,17 +279,8 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
             {right,l.panel_background.y,int(frame.width)-right,l.panel_background.height},
             {int(panel_back.width)-1,0,1,int(panel_back.height)});
     }
-    const auto baseline=static_cast<float>(frame.height)-600*l.scale;
-    const auto patch=[&](const char* key,int h,int inset=0){const auto& image=at(key);backdrop(image,{static_cast<std::int32_t>(std::lround(inset*l.scale)),static_cast<std::int32_t>(std::lround(baseline+(600-h)*l.scale)),static_cast<std::int32_t>(std::lround(image.width*l.scale)),static_cast<std::int32_t>(std::lround(h*l.scale))});};
     const auto* universal=art_.find("cpanel\\backgrounds\\universalback.tga");
     if(universal)backdrop(*universal,l.left_patch);
-    // UniversalBack supplies the base, not LivePatch's white curve and grey
-    // connector. The authored live overlay starts seven pixels to its right.
-    if(mode==OriginalPanelMode::live||mode==OriginalPanelMode::options){
-        if(state.details_visible || !universal)patch("cpanel\\backgrounds\\livepatch.bmp",153,7);
-    }
-    else if(!universal&&mode==OriginalPanelMode::buy)patch("cpanel\\backgrounds\\buypatch.bmp",148);
-    else if(!universal)patch("cpanel\\backgrounds\\buildpatch.bmp",132);
     const auto visual=[&](const std::string& key,const BuyUiRect& box,unsigned base){
         if(!state.pointer)return base; // Existing speed-pointer consumers retain their explicit frames.
         const auto* image=art_.find(key);
@@ -305,8 +297,32 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
     control("cpanel\\buttons\\people.bmp",l.modes[0],visual("cpanel\\buttons\\people.bmp",l.modes[0],state.live_enabled?(mode==OriginalPanelMode::live?1:0):3));
     control("cpanel\\buttons\\objects.bmp",l.modes[1],visual("cpanel\\buttons\\objects.bmp",l.modes[1],state.build_buy_enabled?(mode==OriginalPanelMode::buy?1:0):3));
     control("cpanel\\buttons\\arch.bmp",l.modes[2],visual("cpanel\\buttons\\arch.bmp",l.modes[2],state.build_buy_enabled?(mode==OriginalPanelMode::build?1:0):3));
+    // The DVD's mode patch meets the right panel at x=220 and the bottom
+    // of the canvas. Its rim remains visible where it meets a mode button.
+    const auto patch=[&](const char* key,int x,int h){
+        if(const auto* image=art_.find(key))
+            backdrop(*image,{int(std::lround(x*l.scale)),int(std::lround(float(frame.height)-h*l.scale)),
+                int(std::lround(image->width*l.scale)),int(std::lround(h*l.scale))});
+    };
+    switch(mode){
+    case OriginalPanelMode::live:
+        if(state.details_visible || !universal)
+            patch("cpanel\\backgrounds\\livepatch.bmp",7,153);
+        break;
+    case OriginalPanelMode::buy:
+        patch("cpanel\\backgrounds\\buypatch.bmp",64,148);
+        break;
+    case OriginalPanelMode::build:
+        patch("cpanel\\backgrounds\\buildpatch.bmp",113,132);
+        break;
+    case OriginalPanelMode::photo:
+        patch("cpanel\\backgrounds\\camerapatch.bmp",165,100);
+        break;
+    case OriginalPanelMode::options:
+        patch("cpanel\\backgrounds\\optionspatch.bmp",183,100);
+        break;
+    }
     const auto optional_image=[&](const char* key,const BuyUiRect& box){if(const auto* image=art_.find(key))paint(*image,box,{0,0,int(image->width),int(image->height)});};
-    if(!universal)optional_image("cpanel\\backgrounds\\camerapatch.bmp",l.camera_patch);
     const auto button=[&](const char* leaf,const BuyUiRect& box,unsigned selected){const auto key=std::string("cpanel\\buttons\\")+leaf+".bmp";if(art_.find(key))control(key,box,visual(key,box,selected));};
     button("rotleft",l.rotate_left,0);button("rotright",l.rotate_right,0);
     button("zoomin",l.zoom_in,0);button("zoomout",l.zoom_out,0);
@@ -314,7 +330,7 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
     button("lev2",l.level_up,state.can_level_up?(state.can_level_up.value()?0:3):3);
     button("lev1",l.level_down,state.can_level_down?(state.can_level_down.value()?0:3):3);
     button("levroof",l.roof,state.roof?(*state.roof?1:0):3);button("dynacut",l.walls_cutaway,state.cutaway?(*state.cutaway?1:0):3);
-    button("camera",l.camera,3);button("options",l.options,state.options_enabled?(state.options_open?1:0):3);
+    button("camera",l.camera,mode==OriginalPanelMode::photo?1:3);button("options",l.options,state.options_enabled?(state.options_open?1:0):3);
     if(const auto* pause=art_.find("cpanel\\buttons\\pause.bmp")){
         const auto width=static_cast<int>(pause->width/4);
         paint(*pause,l.pause,{width*int(visual("cpanel\\buttons\\pause.bmp",l.pause,state.paused?1:0)),0,width,std::min(15,static_cast<int>(pause->height))});

@@ -16,7 +16,7 @@ inline constexpr const char* original_panel_category_art[8]={"cpanel\\catalog\\b
     "cpanel\\catalog\\buyfappliances.bmp","cpanel\\catalog\\buyfelectronics.bmp","cpanel\\catalog\\buyfplumbing.bmp",
     "cpanel\\catalog\\buyfdecorative.bmp","cpanel\\catalog\\buyfmisc.bmp","cpanel\\catalog\\buyflighting.bmp"};
 using BuyUiRect=odh::UiBitmapRect;
-enum class OriginalPanelMode { live,buy,build,options };
+enum class OriginalPanelMode { live,buy,build,options,photo };
 enum class OriginalPanelAction { none,pause,rotate_camera_left,rotate_camera_right,zoom_in,zoom_out,walls_up,walls_down,level_up,level_down,walls_cutaway,options,live_needs,live_relationships,live_career,live_personality,live_interests,live_house,live_inventory,speed_normal,speed_fast,speed_ultra,roof };
 struct OriginalPanelState {bool paused=false,walls_down=false,build_buy_enabled=true;std::optional<std::int16_t> mood={};bool show_family_funds=true;
     // Optional capabilities come from actual host view state. Missing ones are
@@ -42,7 +42,7 @@ struct OriginalControlPanelLayout {
     BuyUiRect base,left_patch,panel_background,clock,budget,portraits,right_content;
     std::array<BuyUiRect,3> modes; // Live, Buy, Build, using original four-state art.
     std::array<BuyUiRect,8> needs; // Hunger/Comfort/Hygiene/Bladder then Energy/Fun/Social/Room.
-    BuyUiRect needs_title,green_mood,red_mood,live_gadget,camera_patch,pause,rotate_left,rotate_right,zoom_in,zoom_out,walls_up,walls_down;
+    BuyUiRect needs_title,green_mood,red_mood,live_gadget,pause,rotate_left,rotate_right,zoom_in,zoom_out,walls_up,walls_down;
     BuyUiRect level_up,level_down,roof,walls_cutaway,camera,options;
     std::array<BuyUiRect,3> speeds;
     std::array<BuyUiRect,6> tabs; // Mood, relationship, job, personality, interests, house.

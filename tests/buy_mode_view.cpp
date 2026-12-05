@@ -162,13 +162,31 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
     }
     {
         auto entries=ui;
-        auto overlay=solid_bmp(213,153,{255,0,255});
-        constexpr unsigned stride=(213*3+3)&~3U;
-        for(unsigned y=0;y<153;++y)for(unsigned x=205;x<213;++x){
-            const auto offset=54+y*stride+x*3;
-            overlay[offset]=99;overlay[offset+1]=88;overlay[offset+2]=77;
+        struct PatchFixture {
+            OriginalPanelMode mode;
+            const char* key;
+            unsigned width,height;
+            std::array<std::uint8_t,4> color;
+        };
+        const PatchFixture patches[]{
+            {OriginalPanelMode::live,"cpanel/Backgrounds/LivePatch.bmp",213,153,{77,88,99,255}},
+            {OriginalPanelMode::buy,"cpanel/Backgrounds/BuyPatch.bmp",156,148,{54,66,78,255}},
+            {OriginalPanelMode::build,"cpanel/Backgrounds/BuildPatch.bmp",107,132,{92,81,70,255}},
+            {OriginalPanelMode::photo,"cpanel/Backgrounds/CameraPatch.bmp",55,100,{100,50,25,255}},
+            {OriginalPanelMode::options,"cpanel/Backgrounds/OptionsPatch.bmp",37,100,{75,110,45,255}},
+        };
+        for(const auto& patch:patches){
+            auto overlay=solid_bmp(patch.width,patch.height,{255,0,255});
+            const auto stride=(patch.width*3+3)&~3U;
+            for(unsigned y=0;y<patch.height;++y)for(unsigned x=patch.width-8;x<patch.width;++x){
+                const auto offset=54+y*stride+x*3;
+                for(unsigned channel=0;channel<3;++channel)overlay[offset+channel]=char(patch.color[2-channel]);
+            }
+            const auto old=std::find_if(entries.begin(),entries.end(),
+                [&](const auto& entry){return entry.first==patch.key;});
+            if(old==entries.end())entries.emplace_back(patch.key,std::move(overlay));
+            else old->second=std::move(overlay);
         }
-        for(auto& entry:entries)if(entry.first=="cpanel/Backgrounds/LivePatch.bmp")entry.second=overlay;
         for(auto& entry:entries)if(entry.first=="cpanel/Backgrounds/PanelBack.bmp")
             entry.second=solid_bmp(804,100,{9,10,80});
         auto universal=tga(2,2,40);
@@ -180,16 +198,16 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
         const OriginalControlPanelArt layered(game);
         for(const auto size:{std::array<unsigned,2>{800,600},std::array<unsigned,2>{1024,768},std::array<unsigned,2>{400,300}}){
             const auto geometry=original_control_panel_layout(size[0],size[1]);
-            for(const auto mode:{OriginalPanelMode::live,OriginalPanelMode::options}){
+            for(const auto& patch:patches){
                 RasterFrame frame;frame.width=size[0];frame.height=size[1];
                 frame.pixels.resize(frame.width*frame.height,{11,22,33,255});
                 frame.depth.resize(frame.pixels.size(),9);frame.owner_ids.resize(frame.pixels.size(),42);
-                layered.draw(frame,mode);
+                layered.draw(frame,patch.mode);
                 const auto x=static_cast<unsigned>(std::lround(214*geometry.scale));
                 const auto y=static_cast<unsigned>(std::lround(size[1]-20*geometry.scale));
                 const auto at=std::size_t(y)*frame.width+x;
-                require(frame.pixels[at]==std::array<std::uint8_t,4>{77,88,99,255},
-                    "live connector overlays universal base at authored seven-pixel inset across viewports and options");
+                require(frame.pixels[at]==patch.color,
+                    "each mode draws its own authored connector over the shared backdrop across viewports");
                 require(frame.depth[at]==9&&frame.owner_ids[at]==42,
                     "HUD connector composition preserves world depth and picking");
                 const auto backing_x=static_cast<unsigned>(std::lround(200*geometry.scale));
@@ -203,7 +221,7 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
                 require(corner_frame.pixels[std::size_t(corner_y)*frame.width+corner_x]==std::array<std::uint8_t,4>{9,10,80,255},
                     "panel begins after the backing at its original pixel size");
                 require(frame.pixels[std::size_t(y)*frame.width+backing_x]==std::array<std::uint8_t,4>{24,14,4,255},
-                    "universal foreground covers backing while transparent live overlay retains it");
+                    "universal foreground covers backing through the transparent mode overlay");
             }
         }
         write(game/"UIGraphics/UIGraphics.far",far(ui));
