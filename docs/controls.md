@@ -72,9 +72,10 @@ base. It **does not use the table above**. With a house open:
 | Y, in Live Mode | Center on the selected Sim. |
 | Start | Open or close Options. |
 
-Some buttons change function in Create a Family, Buy Mode and Build Mode. The
-Build Mode tool page offers Undo and Redo. From the destination map, X opens the
-lot feature filters. Phone contacts and pet coats can be selected on the lower
-screen.
+Some buttons change function in Create a Family, Buy Mode and Build Mode. In Build
+Mode, Undo and Redo are available on the tool page and after finishing a stroke
+with the current tool. In the destination map, X opens the lot feature filters.
+When a lot description spans multiple pages, Y advances to the next page and
+wraps to the first. Select phone contacts and pet coats on the lower screen.
 Also use the controls shown on the screen. Installation details and limits are
 in the [platform guide](installation.md#new-nintendo-3ds).

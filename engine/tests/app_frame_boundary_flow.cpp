@@ -635,6 +635,20 @@ static int compactCatalog(App& app, LotSession& session) {
     auto* lot = app.Lot();
     session.SetBudget(0);
     lot->SetMode(LotScreen::Mode::Buy);
+    auto tap = [&](const char* id) {
+        int x = 0, y = 0;
+        frame16(app);
+        require(lot->ScriptButtonPos(id, x, y), id);
+        touch16(app, x, y);
+    };
+    tap("mode_buy");
+    require(lot->Buy->RoomCategories, "pressing active Buy did not switch to room categories");
+    tap("cat0");
+    require(lot->Buy->Category == 0, "room category did not open");
+    lot->SetMode(LotScreen::Mode::Build);
+    lot->SetMode(LotScreen::Mode::Buy);
+    require(!lot->Buy->RoomCategories && lot->Buy->Category == -1 && lot->Buy->Subsort == -1,
+            "fresh Buy entry retained the previous mode or category");
     const auto items = UICatalog::Get().ByFunction(0, -1);
     const auto item = std::find_if(items.begin(), items.end(), [](const auto* entry) { return entry->Price > 0; });
     require(item != items.end(), "fixture needs a paid Buy catalog item");
@@ -703,6 +717,13 @@ static int compactCatalog(App& app, LotSession& session) {
     session.SetBudget(1000);
     auto eraser = tryFloor(true);
     require(session.Budget() < 1000, "successful floor edit did not charge the family");
+    const auto floorCommand = eraser.front();
+    tap("build_undo");
+    require(arch->GetFloor(floorCommand.x, floorCommand.y, 1).Pattern == 0 &&
+            lot->Build->CurrentTool == UIBuildMode::Tool::Floor, "undo failed with the floor brush selected");
+    tap("build_redo");
+    require(arch->GetFloor(floorCommand.x, floorCommand.y, 1).Pattern == floorCommand.pattern &&
+            lot->Build->CurrentTool == UIBuildMode::Tool::Floor, "redo failed with the floor brush selected");
     session.SetBudget(0);
     eraser.front().pattern = 0;
     int price = 0;

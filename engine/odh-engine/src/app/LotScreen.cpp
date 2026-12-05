@@ -697,12 +697,19 @@ const Canvas* LotScreen::IconFor(VMEntity* e, bool queueTile) {
     if (auto av = dynamic_cast<VMAvatar*>(e)) {
         // Original queue icons use BMP2004, not the separate 35x41 HUD face.
         if((Desktop || queueTile) && av->Object && av->Object->Resource) {
-            uint64_t key=av->Object->GUID;
+            // Keep the cropped queue variant independent of the full definition thumbnail.
+            const uint64_t key = uint64_t(av->Object->GUID) | (uint64_t(queueTile) << 32);
             auto found=_Icons.find(key);
             if(found!=_Icons.end())return found->second.get();
             auto bmp=av->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(2004);
             std::unique_ptr<Canvas> thumb(new Canvas());
             if(bmp && front::DecodeImage(bmp->GetData(),*thumb,true)) {
+                if (queueTile && thumb->Width * 10 > thumb->Height * 11 &&
+                    thumb->Width != 127 && thumb->Width != 128) {
+                    Canvas cell;
+                    front::Crop(*thumb, cell, 0, 0, thumb->Width / 2, thumb->Height);
+                    *thumb = std::move(cell);
+                }
                 auto result=thumb.get();_Icons[key]=std::move(thumb);return result;
             }
         }
@@ -1746,7 +1753,7 @@ void LotScreen::DrawCompactQueueIcon(Canvas& canvas, const Rect& rect, VMEntity*
         const int xOffset = active ? size : 0;
         for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
             const auto pixel = frame->Px[y * frame->Width + xOffset + x];
-            if ((pixel & 0xffffffu) != (RGBA(0, 0, 255) & 0xffffffu))
+            if (!icon || (pixel & 0xffffffu) != (RGBA(0, 0, 255) & 0xffffffu))
                 tile.Px[y*size+x] = pixel;
         }
     }
