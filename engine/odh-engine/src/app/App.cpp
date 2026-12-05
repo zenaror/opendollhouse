@@ -72,8 +72,20 @@ App::~App() {
 }
 
 bool App::WantsTextInput() const {
-    return Cheats.Open || (_LotDialog && _LotDialog->WantsTextInput()) ||
-        (_Mode == Mode::Front && _Front && _Front->WantsTextInput());
+    if (Cheats.Open) return true;
+    if (_LotDialog && _LotDialog->Open) return _LotDialog->WantsTextInput();
+    if (_Mode == Mode::Front && _Front && _Front->WantsTextInput()) return true;
+    return _Cfg.Desktop && _Mode == Mode::Live && _Session && !_Session->Dialogs.empty() &&
+        _Session->Dialogs.front().Type == uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry);
+}
+
+std::optional<ConsoleTextField> App::ActiveConsoleTextField() const {
+    if (!_Cfg.Desktop || Cheats.Open) return {};
+    if (_LotDialog && _LotDialog->Open) return _LotDialog->ActiveConsoleTextField();
+    if (_Mode == Mode::Front && _Front) return _Front->ActiveConsoleTextField();
+    if (_Mode == Mode::Live && _Session && _SimDialog)
+        return _SimDialog->ActiveConsoleTextField(*_Session);
+    return {};
 }
 
 static bool FileExists(const std::string& p) {
@@ -203,6 +215,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
 #endif
     if (!_Lot) {
         _Lot.reset(new LotScreen(_Session.get(), &_Str, &Top, &UI(), _Cfg.Desktop));
+        _Lot->PortableControls = _Cfg.PortableControls;
         _Lot->Build->LoadDesktopSelection(_DesktopBuildSelection);
         _Lot->Log = &Log;
         _Lot->NowMs = [this]() { return Now(); };
@@ -245,9 +258,10 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     }
     // ---------------- input (LotScreen: pie menu, dialogs, panels, cursor, touch view)
     AppInput passive;
+    passive.PointerCancelled = in.PointerCancelled;
     if(_Cfg.Desktop){
         // A modal consumes actions, not the physical pointer's position/focus.
-        passive.DesktopPointer=in.DesktopPointer;passive.PointerCancelled=in.PointerCancelled;
+        passive.DesktopPointer=in.DesktopPointer;
         passive.TouchX=in.TouchX;passive.TouchY=in.TouchY;
     }
     entryMark("flow-and-setup");
@@ -446,6 +460,13 @@ void App::OpenCheats() {
 AppInput App::FilterChord(const AppInput& in0, bool& openCheats) {
     AppInput in = in0;
     openCheats = false;
+    if (!_Cfg.Desktop && in.PointerCancelled) {
+        _Chord = false;
+        _ShoulderPending = _ShoulderFrames = 0;
+        AppInput cancelled;
+        cancelled.PointerCancelled = true;
+        return cancelled;
+    }
     const uint32_t LR = BTN_L | BTN_R;
     bool both = (in.Held & LR) == LR;
     if (both) {

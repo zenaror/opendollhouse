@@ -45,6 +45,7 @@ public:
 
     struct Config {
         bool Desktop = false;
+        bool PortableControls = false; // Single-screen touch or controller hosts.
         bool HostFocusEvents = false; // Host reports focus whenever its process can run.
         bool HalfResolutionLot = false; // authored smaller sprites for a single-screen handheld
         uint8_t LanguageCode = 1;      // TS1 STR language; fixed before loading localized resources
@@ -85,6 +86,7 @@ public:
     const Canvas& DesktopCanvas() const { return Top; }
     /// Platforms open a software keyboard only while a visible text field needs it.
     bool WantsTextInput() const;
+    std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool IsDesktop() const { return _Cfg.Desktop; }
     // On desktop the UI and world share one drawing surface; Bottom is never presented.
     Canvas& UI() { return _Cfg.Desktop ? Top : Bottom; }

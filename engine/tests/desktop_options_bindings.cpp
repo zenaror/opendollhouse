@@ -61,11 +61,13 @@ int main(){try{
     handheld.CharacterDetail=1;
     need(!handheld.ExportHTML,"previously inert handheld HTML preferences start disabled");
     handheld.ExportHTML=true;
+    handheld.AntiAlias=true;
     handheld.Save(legacyPortable.string());
     front::FrontSettings reopenedHandheld;
     reopenedHandheld.Load(legacyPortable.string(),true);
     need(reopenedHandheld.Shadows&&reopenedHandheld.Lighting&&reopenedHandheld.InterfaceEffects&&
-         reopenedHandheld.TerrainDetail==2&&reopenedHandheld.CharacterDetail==1&&reopenedHandheld.ExportHTML,
+         reopenedHandheld.TerrainDetail==2&&reopenedHandheld.CharacterDetail==1&&reopenedHandheld.ExportHTML&&
+         reopenedHandheld.AntiAlias,
          "handheld graphics choices survive restart");
     const auto portableV1=dir/"handheld-v1.txt";
     {std::ofstream f(portableV1);f<<"HandheldGraphicsVersion=1\nShadows=1\nLighting=1\nCharacterDetail=2\nExportHTML=1\n";}
@@ -78,6 +80,15 @@ int main(){try{
     freshHandheld.Load((dir/"nonexistent").string(),true);
     need(!freshHandheld.AntiAlias&&!freshHandheld.Shadows&&!freshHandheld.Lighting&&!freshHandheld.InterfaceEffects&&
          freshHandheld.TerrainDetail==0&&freshHandheld.CharacterDetail==0,"low handheld profile applies on first boot");
+    const auto compactPreferences=dir/"compact-graphics.txt";
+    {std::ofstream f(compactPreferences);f<<"AntiAlias=1\n";}
+    front::FrontSettings compactGraphics;
+    compactGraphics.Load(compactPreferences.string(),false,true);
+    need(!compactGraphics.AntiAlias,"legacy compact settings did not enable antialiasing");
+    compactGraphics.AntiAlias=true;
+    compactGraphics.Save(compactPreferences.string());
+    compactGraphics.Load(compactPreferences.string(),false,true);
+    need(compactGraphics.AntiAlias,"explicit compact antialiasing survives restart");
     const auto malformed=dir/"malformed.txt";
     {std::ofstream f(malformed);f<<"SoundVolume=-12\nMusicVolume=777\nVoxVolume=60\nTerrainDetail=-2\nCharacterDetail=99\nAutonomyLevel=7\n";}
     front::FrontSettings bounded;bounded.Load(malformed.string());
@@ -114,7 +125,7 @@ int main(){try{
     const auto snapshot=CaptureDesktopOptions(st,true,false);
     need(st.AntiAlias&&snapshot.state.values[size_t(Id::anti_alias)]==1&&
          !snapshot.capabilities[size_t(Id::anti_alias)],
-         "old desktop profiles keep antialiasing on while the hidden setting stays unavailable");
+         "old desktop profiles keep antialiasing on before a world is available");
     need(snapshot.state.values[size_t(Id::sound_effects)]==3&&snapshot.state.values[size_t(Id::music)]==6&&
         snapshot.state.values[size_t(Id::voices)]==9&&snapshot.state.values[size_t(Id::free_will)]==0,"producer reads real loaded native settings");
     need(!snapshot.state.values[size_t(Id::background_simulation)]&&
@@ -195,20 +206,30 @@ int main(){try{
         "disabling antialiasing reaches the World and survives cold preference load");
     graphics.HandheldGraphics=true;
     app.ApplyPlaySettings();
-    need(!world.State.OriginalSpriteAntialiasing&&!world.State.OriginalSpriteOpaqueCoverage,
-        "the handheld preset does not enable desktop sprite coverage");
+    need(!world.State.OriginalSpriteAntialiasing&&world.State.OriginalSpriteOpaqueCoverage,
+        "handhelds use the same unfiltered sprite coverage when antialiasing is off");
     graphics.HandheldGraphics=false;
     graphics.AntiAlias=true;
     app._Front->SaveSettings();
     need(world.State.OriginalSpriteAntialiasing&&!world.State.OriginalSpriteOpaqueCoverage,
         "reenabling antialiasing reaches the same World");
-    const auto graphicsSnapshot=CaptureDesktopOptions(graphics,false,{},&world);
-    need(graphicsSnapshot.capabilities[size_t(Id::shadows)]&&
+    const auto graphicsSnapshot=CaptureDesktopOptions(graphics,false,{},&world,false,true);
+    need(!CaptureDesktopOptions(graphics,false,{},&world).capabilities[size_t(Id::anti_alias)],
+        "PC keeps the observed Graphics page layout");
+    need(graphicsSnapshot.capabilities[size_t(Id::anti_alias)]&&graphicsSnapshot.capabilities[size_t(Id::shadows)]&&
         graphicsSnapshot.capabilities[size_t(Id::lighting)]&&
         graphicsSnapshot.capabilities[size_t(Id::interface_effects)]&&
         !graphicsSnapshot.capabilities[size_t(Id::terrain_detail)]&&
         !graphicsSnapshot.capabilities[size_t(Id::character_detail)],
         "shadow, object-light and interface effects offered; unbound terrain and character detail remain unavailable");
+    need(ApplyDesktopOption(graphics,{Id::anti_alias,0},graphicsSnapshot.capabilities),
+        "the graphics page can turn off antialiasing with a world loaded");
+    app._Front->SaveSettings();
+    need(!world.State.OriginalSpriteAntialiasing&&world.State.OriginalSpriteOpaqueCoverage,
+        "the graphics checkbox reaches the renderer");
+    need(ApplyDesktopOption(graphics,{Id::anti_alias,1},graphicsSnapshot.capabilities),
+        "the graphics page can turn antialiasing back on");
+    app._Front->SaveSettings();
     world.State.OriginalRoofLighting=true;
     const auto roofSnapshot=CaptureDesktopOptions(graphics,false,{},&world);
     need(roofSnapshot.capabilities[size_t(Id::character_detail)],"source-bound roof exposes original material detail command");
@@ -423,6 +444,16 @@ int main(){try{
     auto& options=front::GameOptions::Get();auto* previous=options.FE;const auto pending=options.Pending;
     struct Restore{front::GameOptions& o;front::FrontEnd* fe;front::GameOptions::Action a;~Restore(){o.FE=fe;o.Pending=a;}}restore{options,previous,pending};
     options.FE=app._Front.get();
+    options.Current=front::GameOptions::Page::Graphics;
+    portableHits.clear();
+    options.Draw(portableCanvas,Rect(0,0,400,320),
+        [&](const Rect&,const std::string& id){portableHits.insert(id);},true);
+    need(portableHits.count("gopt_aa")&&options.Tap("gopt_aa")&&
+         !compactWorld.State.OriginalSpriteAntialiasing&&compactWorld.State.OriginalSpriteOpaqueCoverage,
+        "compact graphics offers and applies the shared antialiasing preference");
+    need(options.Tap("gopt_aa")&&compactWorld.State.OriginalSpriteAntialiasing&&
+         !compactWorld.State.OriginalSpriteOpaqueCoverage,
+        "compact graphics returns to the filtered renderer");
     options.FE->_Cfg.HostFocusEvents=false;
     need(!options.Tap("gopt_background"),"compact hosts without focus cannot change the option");
     options.FE->_Cfg.HostFocusEvents=true;

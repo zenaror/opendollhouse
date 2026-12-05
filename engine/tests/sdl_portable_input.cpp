@@ -193,6 +193,44 @@ int main(){SDL_SetMainReady();try{
  Check(!q.Pending(),"late disconnect event must not cancel the gesture twice");
  }
  SDL_JoystickClose(joystick);
+ { // Switch SDL keeps the slot attached when its native source disappears.
+ const int v=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);Check(v>=0,SDL_GetError());
+ SdlPortableInput portable(window.get(),renderer.get(),800,600,PortableInputProfile::Switch);
+ InputSequence q;AppInput state;portable.InitialState(state);
+ const auto id=portable.ControllerId();
+ auto* fixedSlot=SDL_JoystickFromInstanceID(id);
+ Check(fixedSlot&&SDL_JoystickGetAttached(fixedSlot),"Switch fixture keeps an SDL slot attached");
+ auto sample=[&](bool connected,bool neutral,bool changed=false){portable.ObserveSwitchController(connected,neutral,changed,state,q);};
+ auto trigger=[&](Sint16 value){SDL_Event event{};event.type=SDL_CONTROLLERAXISMOTION;event.caxis.which=id;
+  event.caxis.axis=SDL_CONTROLLER_AXIS_TRIGGERRIGHT;event.caxis.value=value;portable.Handle(event,state,q,true,false);};
+ sample(true,true);portable.Frame(0,state,q,true);Drain(q);
+ trigger(32767);Check(state.Touching&&!Drain(q).empty(),"Switch native fixture starts a held trigger");
+ sample(false,false);auto packets=Drain(q);
+ Check(!portable.HasController()&&!state.Touching&&packets.size()==1&&packets[0].PointerCancelled,
+       "native disconnect cancels the held gesture with no SDL removal");
+ q.BeginPoll();sample(false,false);trigger(0);
+ Check(!q.Pending(),"ongoing absence and stale release do not repeat cancellation");
+ portable.Handle(Finger(SDL_FINGERDOWN,window.get(),41,.5f,.5f),state,q,true,false);Drain(q);
+ sample(true,false);Check(!portable.HasController()&&state.Touching&&!q.Pending(),"native hold blocks reopen without discarding front touch");
+ portable.Handle(Finger(SDL_FINGERUP,window.get(),41,.5f,.5f),state,q,true,false);
+ packets=Drain(q);Check(packets.size()==1&&packets[0].TouchUp&&!packets[0].PointerCancelled,
+       "touch gesture still completes while the controller is unavailable");
+ sample(true,true);Check(portable.HasController()&&portable.ControllerId()==id,"neutral native pad reopens the same SDL slot");
+ trigger(0);trigger(32767);
+ sample(true,false);portable.Frame(0,state,q,true);Drain(q);trigger(32767);
+ Check(!q.Pending()&&!state.Touching,"stale SDL edges and native non-neutral state cannot arm the reopened slot");
+ sample(true,true);portable.Frame(0,state,q,true);Drain(q);trigger(32767);trigger(0);
+ packets=Drain(q);Check(packets.size()==2&&packets[0].TouchDown&&packets[1].TouchUp,
+       "first fresh trigger gesture works again without restarting the game");
+ SDL_Event mouse{};mouse.type=SDL_MOUSEBUTTONDOWN;mouse.button.windowID=SDL_GetWindowID(window.get());
+ mouse.button.button=SDL_BUTTON_LEFT;mouse.button.x=640;mouse.button.y=360;
+ portable.Handle(mouse,state,q,true,false);Drain(q);
+ sample(true,false,true);
+ Check(!portable.HasController()&&state.Touching&&!q.Pending(),"connected source transition preserves mouse capture");
+ mouse.type=SDL_MOUSEBUTTONUP;portable.Handle(mouse,state,q,true,false);packets=Drain(q);
+ Check(packets.size()==1&&packets[0].TouchUp&&!packets[0].PointerCancelled,"mouse release still works after source transition");
+ Check(SDL_JoystickDetachVirtual(v)==0,SDL_GetError());
+ }
  { // Vita rear halves are independent L2/R2; front remains direct touch.
  const int v=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);Check(v>=0,SDL_GetError());
  SdlPortableInput portable(window.get(),renderer.get(),800,600,PortableInputProfile::Vita);

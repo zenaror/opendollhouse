@@ -89,6 +89,15 @@ std::string* CASScreen::DesktopText() {
     if(_TextField=="bio") return &_Edit.Bio;
     return nullptr;
 }
+
+std::optional<ConsoleTextField> CASScreen::ActiveConsoleTextField() const {
+    if (!WantsTextInput()) return {};
+    if (_TextField == "familyname") return ConsoleTextField{&_Family.LastName, _Family.LastName, 20};
+    if (_TextField == "firstname") return ConsoleTextField{&_Edit.FirstName, _Edit.FirstName, 20};
+    if (_TextField == "bio") return ConsoleTextField{&_Edit.Bio, _Edit.Bio, 200, true};
+    return {};
+}
+
 void CASScreen::EndDesktopText(bool cancel) {
     if(auto* value=DesktopText()) {
         if(cancel) *value=_TextBefore;
@@ -102,7 +111,12 @@ void CASScreen::EndDesktopText(bool cancel) {
 void CASScreen::UpdateDesktopText(const AppInput& in) {
     using Event=AppInput::TextEvent;
     auto edits=in.TextEvents;
-    if(edits.empty()) {
+    if (in.ConsoleText) {
+        if (!in.ConsoleText->Accepted) { EndDesktopText(true); return; }
+        if (auto* value = DesktopText()) value->clear();
+        _TextCursor = 0;
+        edits = {{Event::Type::Insert, in.ConsoleText->Value}};
+    } else if(edits.empty()) {
         if(!in.TextUTF8.empty()) edits.push_back({Event::Type::Insert,in.TextUTF8});
         if(in.TextBackspace) edits.push_back({Event::Type::Backspace,{}});
         if(in.TextDelete) edits.push_back({Event::Type::Delete,{}});
@@ -138,6 +152,7 @@ void CASScreen::UpdateDesktopText(const AppInput& in) {
         case Event::Type::Cancel: EndDesktopText(true); break;
         }
     }
+    if (in.ConsoleText) EndDesktopText(false);
 }
 
 void CASScreen::ScrollDesktopDialog(int wheel) {

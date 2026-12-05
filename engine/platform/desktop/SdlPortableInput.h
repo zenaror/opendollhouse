@@ -92,8 +92,7 @@ public:
             if(rear_[side])blockedRear_[side]=rear_[side];
             rear_[side].reset();
         }
-        owner_=Owner::None;finger_.reset();padPrimary_=padSecondary_=padTriggerHeld_=false;
-        buttons_.fill(false);padBlocked_=true;pointerInside_=false;
+        owner_=Owner::None;finger_.reset();ResetControllerState();pointerInside_=false;
     }
     bool HasController()const{return pad_!=nullptr;}
     PortableInputProfile Profile()const{return profile_;}
@@ -102,12 +101,33 @@ public:
         return pad_ && SDL_GameControllerGetButton(pad_,SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
     }
     SDL_JoystickID ControllerId()const{return padId_;}
+    int SwitchControllerDevice()const{return switchControllerDevice_;}
+    // SDL 2.28.5 on Switch keeps the logical slot attached even when its
+    // physical pad disappears. Reopen the handle to discard SDL's old state,
+    // after the replacement pad has released its buttons and sticks.
+    void ObserveSwitchController(bool connected,bool neutral,bool sourceChanged,
+            simapp::AppInput& state,InputSequence& inputs){
+        if(profile_!=PortableInputProfile::Switch)return;
+        switchControllerNeutral_=connected&&neutral;
+        if((!connected||sourceChanged)&&switchControllerAvailable_){
+            if(owner_==Owner::Controller)Cancel(state,inputs);
+            else ResetControllerState();
+            state.CircleX=state.CircleY=0;
+            if(pad_)SDL_GameControllerClose(pad_);
+            pad_=nullptr;
+            padId_=-1;
+            switchControllerAvailable_=false;
+        }
+        if(switchControllerNeutral_&&!switchControllerAvailable_)
+            switchControllerAvailable_=Open(switchControllerDevice_);
+    }
     // Exposed to the finite virtual-device fixture; ordinary runtime opens the
     // first SDL-mapped device, and does not assume raw joystick button indices.
     bool Open(int device){
         if(pad_||!SDL_IsGameController(device))return false;
         pad_=SDL_GameControllerOpen(device);if(!pad_)return false;
         padId_=SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad_));
+        if(profile_==PortableInputProfile::Switch)switchControllerDevice_=device;
         padBlocked_=true;
         std::printf("[portable-input] controller id=%d name=%s mapping=SDL positions profile=%s\n",int(padId_),
             SDL_GameControllerName(pad_),profile_==PortableInputProfile::Vita?"vita":profile_==PortableInputProfile::Android?"android":"switch");
@@ -115,7 +135,7 @@ public:
     }
     bool Handle(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,bool focused,bool textOwner,bool holdingObject=false){
         if(!Enabled())return false;
-        if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_)Open(event.cdevice.which);return true;}
+        if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_&&switchControllerAvailable_)Open(event.cdevice.which);return true;}
         if(event.type==SDL_CONTROLLERDEVICEREMOVED){
             if(pad_&&event.cdevice.which==padId_)RemoveController(state,inputs);
             return true;
@@ -220,7 +240,7 @@ public:
             }
         }
         if(pad_&&!SDL_GameControllerGetAttached(pad_)){RemoveController(state,inputs);return;}
-        if(pad_&&padBlocked_){
+        if(pad_&&padBlocked_&&switchControllerNeutral_){
             bool neutral=SDL_GameControllerGetAxis(pad_,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)<8000&&
                 SDL_GameControllerGetAxis(pad_,SDL_CONTROLLER_AXIS_TRIGGERLEFT)<8000;
             for(int b=0;b<SDL_CONTROLLER_BUTTON_MAX;++b)neutral=neutral&&!SDL_GameControllerGetButton(pad_,SDL_GameControllerButton(b));
@@ -272,6 +292,8 @@ private:
     struct Finger{SDL_TouchID Device;SDL_FingerID Id;};
     SDL_Window* window_;SDL_Renderer* renderer_;int width_,height_;PortableInputProfile profile_;
     SDL_GameController* pad_=nullptr;SDL_JoystickID padId_=-1;int oldCursor_=-1;
+    int switchControllerDevice_=0;
+    bool switchControllerAvailable_=true,switchControllerNeutral_=true;
     Owner owner_=Owner::None;std::optional<Finger> finger_,blockedFinger_;
     std::array<std::optional<Finger>,2> rear_{},blockedRear_{};
     bool active_=true,padPrimary_=false,padSecondary_=false,padTriggerHeld_=false,padBlocked_=true,mouseBlocked_=false,pointerInside_=true;
@@ -291,6 +313,11 @@ private:
     }
     void Cancel(simapp::AppInput& state,InputSequence& inputs){
         Reset(state);state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;inputs.Cancel();
+    }
+    void ResetControllerState(){
+        padPrimary_=padSecondary_=padTriggerHeld_=false;
+        buttons_.fill(false);
+        padBlocked_=true;
     }
     void Primary(bool down,simapp::AppInput& state,InputSequence& inputs){
         state.Touching=down;auto input=state;input.TouchDown=down;input.TouchUp=!down;inputs.Push(input,InputSequence::Kind::Action);

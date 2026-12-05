@@ -54,7 +54,7 @@ bool ShowsDesktopFreeWill(int house, std::optional<int16_t> zoning) {
         VMTS1Travel::IsMagicTownVisitLot(house)) return false;
     return zoning==1 || VMTS1Travel::IsVacationLot(house);
 }
-DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool audio,std::optional<bool> live_free_will,const FSO::LotView::World* graphics_world,bool host_focus_events){
+DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool audio,std::optional<bool> live_free_will,const FSO::LotView::World* graphics_world,bool host_focus_events,bool portable_controls){
     DesktopOptionsSnapshot out;
     const auto set=[&](Id id,int value){out.state.values[index(id)]=value;};
     set(Id::anti_alias,graphics_world?graphics_world->State.OriginalSpriteAntialiasing:st.AntiAlias);
@@ -69,6 +69,7 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     for(const auto id:{Id::sound_effects,Id::music,Id::voices})out.capabilities[index(id)]=audio;
     out.capabilities[index(Id::free_will)]=live_free_will.has_value();
     out.capabilities[index(Id::edge_scrolling)]=true;
+    out.capabilities[index(Id::anti_alias)]=portable_controls && graphics_world;
     out.capabilities[index(Id::shadows)]=graphics_world!=nullptr;
     out.capabilities[index(Id::lighting)]=graphics_world!=nullptr;
     out.capabilities[index(Id::interface_effects)]=true;
@@ -111,7 +112,8 @@ bool ApplyDesktopOption(front::FrontSettings& st,const odh_host::OriginalSetting
         if(event.value<0 || event.value>1)return false;
         st.FreeWill=event.value!=0;return true;
     }
-    bool* toggle=event.id==Id::lighting?&st.Lighting:event.id==Id::interface_effects?&st.InterfaceEffects:
+    bool* toggle=event.id==Id::anti_alias?&st.AntiAlias:
+        event.id==Id::lighting?&st.Lighting:event.id==Id::interface_effects?&st.InterfaceEffects:
         event.id==Id::auto_center?&st.AutoCentering:event.id==Id::quick_tips?&st.QuickTips:
         event.id==Id::background_simulation?&st.BackgroundSimulation:
         event.id==Id::export_html?&st.ExportHTML:nullptr;
@@ -154,16 +156,18 @@ struct DesktopOptionsPanel::Impl {
     }
     std::optional<unsigned> help_press;
     bool clear_help=true;
+    bool portable_controls=false;
     odh_host::OriginalSettingsInteraction pointer;
     odh::RasterFrame frame;
     odh_host::OriginalSettingsText text;
     int alpha()const {return int(opacity*255+0.5);}
     bool pageAcceptsInput()const {return page && visible_page==page && alpha()>0;}
-    void resources(){
+    void resources(bool use_portable_controls){
         auto content=FSO::Content::Content::Get();if(!content)return;
         const auto current=TextLanguage();
-        if(actions && root==content->SimsCompleteDir && language==current)return;
-        root=content->SimsCompleteDir;language=current;pointer.reset();
+        if(actions && root==content->SimsCompleteDir && language==current &&
+           portable_controls==use_portable_controls)return;
+        root=content->SimsCompleteDir;language=current;portable_controls=use_portable_controls;pointer.reset();
         actions=std::make_unique<odh_host::OriginalOptionsView>(root);
         // Actual Complete PC observations omit unsupported Anti-alias only.
         FSO::Files::Formats::IFF::IffFile selected(root+"/GameData/UIText.iff");
@@ -177,7 +181,7 @@ struct DesktopOptionsPanel::Impl {
             if(available(set))text[i]=PersonalToUTF8(strings->LanguageSets[set].Strings[i].Value,uint8_t(set+1),
                 strings->SourceFormat==-1||strings->SourceFormat==-4);
         }
-        settings=std::make_unique<odh_host::OriginalSettingsView>(root,language,false,true,&text);
+        settings=std::make_unique<odh_host::OriginalSettingsView>(root,language,portable_controls,true,&text);
     }
 };
 DesktopOptionsPanel::DesktopOptionsPanel():p_(new Impl){}
@@ -190,7 +194,7 @@ void DesktopOptionsPanel::Reset(){
     auto& options=front::GameOptions::Get();options.Help.clear();options.HelpTime=0;
 }
 void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
-    InstallTextBackendIfNeeded();p_->resources();if(!p_->actions)return;
+    InstallTextBackendIfNeeded();p_->resources(lot.PortableControls);if(!p_->actions)return;
     if(p_->clear_help){lot.ClearDesktopSettingsHelp();p_->clear_help=false;}
     // A visible tutorial hint leaves the options controls available.
     if(!lot.S || lot.HasModalSimDialog() || lot.Pie.IsOpen){
@@ -198,7 +202,7 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
         p_->help_press.reset();
     }
     auto fe=front::GameOptions::Get().FE;
-    DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
+    DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents(),lot.PortableControls);
     p_->update(lot.Time,fe && fe->Settings().InterfaceEffects);
     snapshot.capabilities[index(Id::tutorial_reset)]=fe &&
         p_->visible_page==odh_host::OriginalSettingsPage::play && fe->Model().CanResetTutorial();
@@ -269,10 +273,10 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
 void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
     if(in.PointerCancelled || in.MouseRightDown || (in.Down&BTN_B)){p_->pointer.reset();p_->help_press.reset();return;}
     if(!p_->page)return;
-    p_->resources();auto fe=front::GameOptions::Get().FE;if(!p_->settings || !fe || !lot.Top){p_->pointer.reset();return;}
+    p_->resources(lot.PortableControls);auto fe=front::GameOptions::Get().FE;if(!p_->settings || !fe || !lot.Top){p_->pointer.reset();return;}
     p_->update(lot.Time,fe->Settings().InterfaceEffects);
     if(!p_->pageAcceptsInput())return;
-    auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents());
+    auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents(),lot.PortableControls);
     snapshot.capabilities[index(Id::tutorial_reset)]=*p_->page==odh_host::OriginalSettingsPage::play &&
         fe->Model().CanResetTutorial();
     const auto layout=p_->settings->layout(lot.Top->Width,lot.Top->Height,*p_->page,

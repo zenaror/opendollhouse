@@ -177,8 +177,8 @@ void App::ApplyPlaySettings() {
         const bool desktop = _Front->IsDesktop();
         world->DrawAvatarShadows = desktop && st.Shadows;
         world->State.OriginalObjectShadows = st.Shadows;
-        world->State.OriginalSpriteAntialiasing = desktop && st.AntiAlias && !st.HandheldGraphics;
-        world->State.OriginalSpriteOpaqueCoverage = desktop && !st.AntiAlias && !st.HandheldGraphics;
+        world->State.OriginalSpriteAntialiasing = st.AntiAlias;
+        world->State.OriginalSpriteOpaqueCoverage = !st.AntiAlias;
         if (world->State.ObjectLighting != st.Lighting) {
             world->State.ObjectLighting = st.Lighting;
             if(auto blueprint=world->GetBlueprint())blueprint->Damage.push_back(

@@ -5,6 +5,25 @@ Notable changes for players and contributors, following
 
 ## Unreleased
 
+### Portable controls and saves
+
+- New 3DS can open and collapse tutorial help on the top screen and inspect
+  the Live Mode details. Buy Mode displays catalog information when a
+  household cannot afford an item.
+- Portable Graphics Options expose sprite anti-aliasing. Switch, Vita and
+  Android give touch players access to the relevant Build tool modifiers.
+- Switch and Vita use the system keyboard for household, Sim and lot text
+  fields, with separate accept and cancel results. New 3DS text prompts also
+  preserve the typed UTF-8 response.
+- Switch discards an interrupted controller gesture when the controller
+  disconnects. Touch and mouse retain their own input state.
+- Household saves check directly for existing family exports, including when
+  an SD directory listing omits an accessible name. The game preserves
+  conflicting exports and verifies their contents before writing.
+- Vita uses NEON to check for unchanged canvas pixels. New 3DS packs groups
+  of pixels when writing its two framebuffers. Both paths use the existing
+  frame buffers and preserve the rendered pixels.
+
 ### Added
 
 - Play Options can control background simulation on New 3DS and on Switch or

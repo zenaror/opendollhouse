@@ -8,6 +8,10 @@
 #include <new>
 #include <vector>
 
+#if defined(ODH_PLATFORM_VITA) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 namespace odh::desktop {
 
 // SDL retains the texture between presentations. Compare bands of the finished
@@ -88,8 +92,8 @@ public:
                 const bool hasCursor = paintedCursor.h > 0 && y < paintedCursor.y + paintedCursor.h
                                        && paintedCursor.y < y + rows;
                 const auto first = std::size_t(y) * width;
-                if (!hasCursor && std::memcmp(previous_.data() + first, pixels.data() + first,
-                                              std::size_t(rows) * width * sizeof(Uint32)) == 0)
+                if (!hasCursor && SamePixels(previous_.data() + first, pixels.data() + first,
+                                             std::size_t(rows) * width))
                     continue;
                 const SDL_Rect bandRect{0, y, width, rows};
                 // GLES2 can upload full-width bands directly from the canvas stride.
@@ -121,6 +125,24 @@ public:
         return true;
     }
 private:
+    static bool SamePixels(const Uint32* left, const Uint32* right, std::size_t count) {
+#if defined(ODH_PLATFORM_VITA) && defined(__ARM_NEON)
+        // The Vita libc compares aligned buffers a word at a time. The canvas
+        // only needs equality, so test 16 pixels together without extra storage.
+        constexpr std::size_t block = 16;
+        for (; count >= block; count -= block, left += block, right += block) {
+            const auto first = veorq_u32(vld1q_u32(left), vld1q_u32(right));
+            const auto second = veorq_u32(vld1q_u32(left + 4), vld1q_u32(right + 4));
+            const auto third = veorq_u32(vld1q_u32(left + 8), vld1q_u32(right + 8));
+            const auto fourth = veorq_u32(vld1q_u32(left + 12), vld1q_u32(right + 12));
+            const auto difference = vorrq_u32(vorrq_u32(first, second), vorrq_u32(third, fourth));
+            const auto combined = vorr_u32(vget_low_u32(difference), vget_high_u32(difference));
+            if (vget_lane_u64(vreinterpret_u64_u32(combined), 0) != 0) return false;
+        }
+#endif
+        return std::memcmp(left, right, count * sizeof(Uint32)) == 0;
+    }
+
     SDL_Rect ChangedBounds(const SDL_Rect& band, const std::vector<Uint32>& pixels) const {
         SDL_Rect bounds{};
         if (!SDL_IntersectRect(&band, &paintedCursor, &bounds)) bounds = {};
@@ -128,16 +150,16 @@ private:
             const auto offset = std::size_t(y) * width_;
             const auto* row = pixels.data() + offset;
             const auto* previous = previous_.data() + offset;
-            if (std::memcmp(row, previous, width_ * sizeof(Uint32)) == 0) continue;
+            if (SamePixels(row, previous, width_)) continue;
             // Positions already inside the bounds cannot expand them. Avoid
             // comparing the long unchanged margins pixel by pixel on every row.
             const int oldLeft = bounds.w ? bounds.x : width_;
             const int oldRight = bounds.w ? bounds.x + bounds.w : 0;
             int left = oldLeft;
-            if (std::memcmp(row, previous, oldLeft * sizeof(Uint32)) != 0)
+            if (!SamePixels(row, previous, oldLeft))
                 left = int(std::mismatch(row, row + oldLeft, previous).first - row);
             int right = oldRight;
-            if (std::memcmp(row + oldRight, previous + oldRight, (width_ - oldRight) * sizeof(Uint32)) != 0) {
+            if (!SamePixels(row + oldRight, previous + oldRight, width_ - oldRight)) {
                 right = width_;
                 while (row[right - 1] == previous[right - 1]) --right;
             }

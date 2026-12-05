@@ -8,6 +8,7 @@
 #include "app/live/UILiveMode.h"
 #include "app/ui/LiveInventorySort.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "original_live_help.hpp"
 #include "audio/GameAudio.h"
 #include "app/LotScreen.h"
 #include "app/Font.h"
@@ -53,6 +54,12 @@ namespace simapp {
 using namespace FSO::SimAntics;
 using FSO::SimAntics::Model::VMMotive;
 using FSO::SimAntics::Model::VMPersonDataVariable;
+
+static constexpr VMPersonDataVariable PersonalityTraits[] = {
+    VMPersonDataVariable::NeatPersonality, VMPersonDataVariable::OutgoingPersonality,
+    VMPersonDataVariable::ActivePersonality, VMPersonDataVariable::PlayfulPersonality,
+    VMPersonDataVariable::NicePersonality
+};
 
 UILiveMode::UILiveMode(LotScreen* owner) : UIModePanel(owner) {
     auto& gt = GameText::Get();
@@ -385,6 +392,10 @@ void UILiveMode::DrawMood(Canvas& c, const Rect& r, VMAvatar* sim) {
                                        VMMotive::Energy, VMMotive::Fun, VMMotive::Social, VMMotive::Room };
     for (int i = 0; i < 8; i++) Motives.MotiveValues[i] = (int16_t)std::max(-100, std::min(100, (int)sim->GetMotiveData(order[i])));
     Motives.Draw(c, r);
+    const int columnWidth = r.W / 2, rowHeight = r.H / 4;
+    for (int i = 0; i < 8; ++i)
+        L->Hit(Rect(r.X + (i / 4) * columnWidth, r.Y + (i % 4) * rowHeight,
+                    columnWidth, rowHeight), "compact_detail_need_" + std::to_string(i));
 }
 
 void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
@@ -481,14 +492,15 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
         int xx = colX[col], yy = r.Y + row * rowH;
         DrawText(c, FontId::Small, xx, yy + (rowH - lh) / 2, Ellipsize(FontId::Small, gt.Live(136, i + 1, names[i]), colLabelW[col]), theme::Text);
         DrawPips(c, xx + colLabelW[col] + 2, yy + (rowH - 6) / 2, sim->GetPersonData(skills[i]), pipW, 6, RGBA(80, 230, 255), RGBA(30, 40, 90));
+        const int end = col + 1 < cols ? colX[col + 1] : r.Right();
+        L->Hit(Rect(xx, yy, end - xx, std::min(rowH, r.Bottom() - yy)),
+               "compact_detail_skill_" + std::to_string(i));
     }
 }
 
 void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
     auto& gt = GameText::Get();
     // Neat, Outgoing, Active, Playful, Nice (Live.iff STR# 131 1, 8, 15, 22, 29; person data 7, 6, 3, 5, 2)
-    static const VMPersonDataVariable traits[5] = { VMPersonDataVariable::NeatPersonality, VMPersonDataVariable::OutgoingPersonality,
-        VMPersonDataVariable::ActivePersonality, VMPersonDataVariable::PlayfulPersonality, VMPersonDataVariable::NicePersonality };
     static const char* names[5] = { "Neat", "Outgoing", "Active", "Playful", "Nice" };
     bool big = r.H > 80;
     int lh = LineHeight(FontId::Small);
@@ -499,14 +511,15 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
             int col = i / 3, row = i % 3;
             int x = r.X + 4 + col * colW, y = r.Y + row * rowH;
             DrawText(c, FontId::Small, x, y + (rowH - lh) / 2, gt.Live(131, 1 + i * 7, names[i]), theme::Text);
-            DrawPips(c, x + 54, y + (rowH - 7) / 2, sim->GetPersonData(traits[i]), 6, 7, RGBA(255, 210, 60), RGBA(40, 40, 90));
+            DrawPips(c, x + 54, y + (rowH - 7) / 2, sim->GetPersonData(PersonalityTraits[i]), 6, 7, RGBA(255, 210, 60), RGBA(40, 40, 90));
+            L->Hit(Rect(x, y, colW - 4, rowH), "compact_detail_trait_" + std::to_string(i));
         }
         return;
     }
     int rowH = r.H / 5;
     for (int i = 0; i < 5; i++) {
         int y = r.Y + i * rowH;
-        int v = sim->GetPersonData(traits[i]);
+        int v = sim->GetPersonData(PersonalityTraits[i]);
         DrawText(c, FontId::Bold, r.X + 4, y + 1, gt.Live(131, 1 + i * 7, names[i]), RGBA(255, 230, 120));
         DrawPips(c, r.X + 74, y + 3, v, 8, 9, RGBA(255, 210, 60), RGBA(40, 40, 90));
         // the description for the trait's level (low / medium / high: STR# 131 base + 4..6)
@@ -515,6 +528,7 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
         auto lines = WrapText(FontId::Small, desc, r.W - 10);
         int yy = y + lh + 3;
         for (auto& l : lines) { if (yy + lh > y + rowH) break; DrawText(c, FontId::Small, r.X + 6, yy, l, theme::TextDim); yy += lh; }
+        L->Hit(Rect(r.X, y, r.W, rowH), "compact_detail_trait_" + std::to_string(i));
     }
 }
 
@@ -685,6 +699,8 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
         bar(fr.Bottom() + 2, daily);
         bar(fr.Bottom() + 7, life);
         if (r.H > 80 && nb) DrawTextCentered(c, FontId::Small, Rect(cell.X - 2, fr.Bottom() + 10, cell.W + 4, lh), Ellipsize(FontId::Small, ToLatin1(nb->Name), cell.W + 4), theme::Text);
+        L->Hit(cell, "compact_detail_relationship_" + std::to_string(other));
+        L->OfferTutorialRelationshipTarget(fr);
     }
     // page arrows
     if (_RelScroll > 0) { c.FillTriangle(r.X + 2, r.Y + r.H / 2, r.X + 9, r.Y + r.H / 2 - 7, r.X + 9, r.Y + r.H / 2 + 7, RGBA(0, 255, 255)); L->Hit(Rect(r.X, r.Y, 11, r.H), "rel_prev"); }
@@ -752,14 +768,77 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
     }
 }
 
+bool UILiveMode::IsCompactTutorialDetailEvent(int16_t event) {
+    switch (static_cast<CompactDetailKind>(event)) {
+    case CompactDetailKind::Need:
+    case CompactDetailKind::Relationship:
+    case CompactDetailKind::Career:
+    case CompactDetailKind::Skill:
+    case CompactDetailKind::Trait:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool UILiveMode::CompactTutorialDetailVisible(int16_t event) const {
+    return _CompactDetailDrawn && !_CompactDetailTitle.empty() && _MotiveSim == L->S->Selected &&
+        static_cast<int16_t>(_CompactDetailKind) == event;
+}
+
 bool UILiveMode::OpenCompactDetail(const std::string& id) {
     const auto& gt=GameText::Get();
     auto* sim=L->S->SelectedSim();
     auto* content=FSO::Content::Content::Get();
     if(!sim||sim->Dead||!content)return false;
     std::string title, body;
+    auto kind = CompactDetailKind::Other;
+    const auto indexFor = [&](std::string_view prefix) -> std::optional<unsigned> {
+        if (id.rfind(prefix, 0) != 0) return {};
+        unsigned index = 0;
+        const char* end = id.data() + id.size();
+        const auto parsed = std::from_chars(id.data() + prefix.size(), end, index);
+        return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional<unsigned>(index) : std::nullopt;
+    };
     using namespace FSO::Files::Formats::IFF::Chunks;
-    if(id=="compact_detail_career"&&CurrentTab==Tab::Job){
+    if (const auto need = indexFor("compact_detail_need_"); CurrentTab == Tab::Mood && need) {
+        const auto help = odh_host::original_needs_help(*need, sim->IsPet());
+        if (!help) return false;
+        title = gt.Live(help->table, help->title, Motives.MotiveNames[*need].c_str());
+        body = gt.Live(help->table, help->description, "");
+        kind = CompactDetailKind::Need;
+    } else if (const auto skill = indexFor("compact_detail_skill_"); CurrentTab == Tab::Job && skill && *skill < 6) {
+        title = gt.Live(137, int(*skill * 2), "");
+        body = gt.Live(137, int(*skill * 2 + 1), "");
+        kind = CompactDetailKind::Skill;
+    } else if (const auto trait = indexFor("compact_detail_trait_"); CurrentTab == Tab::Personality && trait) {
+        if (*trait >= std::size(PersonalityTraits)) return false;
+        const auto help = odh_host::original_personality_help(
+            *trait, sim->GetPersonData(PersonalityTraits[*trait]), sim->IsPet());
+        if (!help) return false;
+        title = gt.Live(help->table, help->title, "");
+        body = gt.Live(help->table, help->description, "");
+        kind = CompactDetailKind::Trait;
+    } else if (const auto neighbor = indexFor("compact_detail_relationship_");
+               CurrentTab == Tab::Relationships && neighbor && *neighbor > 0 && *neighbor <= 32767) {
+        using Neighborhood = Engine::Utils::VMTS1Neighbourhood;
+        const int16_t ownID = Neighborhood::NeighborIDOf(sim);
+        const auto* own = ownID > 0 ? Neighborhood::GetNeighbor(ownID) : nullptr;
+        const auto* related = Neighborhood::GetNeighbor(int16_t(*neighbor));
+        if (!own || !related || related->Unknown1 != 1 || related->GUID == own->GUID ||
+            !sim->Object || own->GUID != sim->Object->GUID) return false;
+        const auto relationship = own->Relationships.find(*neighbor);
+        if (relationship == own->Relationships.end() || relationship->second.empty()) return false;
+        const auto& words = relationship->second;
+        const auto message = odh_host::original_relationship_help_title(
+            words[0], words.size() > 1 && words[1] != 0, words.size() > 3 && words[3] != 0);
+        const auto name = ToLatin1(related->Name);
+        title = gt.Live(132, message, name.c_str());
+        body = gt.Live(132, message + 1, "");
+        if (!name.empty()) body += "\n\n" + name;
+        kind = CompactDetailKind::Relationship;
+    } else if(id=="compact_detail_career"&&CurrentTab==Tab::Job){
+        kind = CompactDetailKind::Career;
         const auto age=sim->GetPersonData(VMPersonDataVariable::PersonsAge);
         if(!sim->IsPet()&&age<18){
             title=gt.Live(139,1,"School");
@@ -788,14 +867,11 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         title=ToLatin1(labels->GetString(13+2*level));
         body=ToLatin1(labels->GetString(14+2*level));
     }else{
-        constexpr std::string_view prefix="compact_detail_inventory_";
-        if(CurrentTab!=Tab::Inventory||id.rfind(prefix,0)!=0||!content->Neighborhood)return false;
-        size_t index=0;
-        const auto end=id.data()+id.size();
-        const auto parsed=std::from_chars(id.data()+prefix.size(),end,index);
+        const auto index = indexFor("compact_detail_inventory_");
+        if(CurrentTab!=Tab::Inventory||!index||!content->Neighborhood)return false;
         const auto* items=content->Neighborhood->GetInventoryByNID(sim->GetPersonData(VMPersonDataVariable::NeighborId));
-        if(parsed.ec!=std::errc{}||parsed.ptr!=end||!items||index>=items->size())return false;
-        const auto& item=(*items)[index];
+        if(!items||*index>=items->size())return false;
+        const auto& item=(*items)[*index];
         if(!original::DesktopInventoryIncludes(static_cast<original::DesktopInventorySort>(_InvSort),item.Type))return false;
         title=L->NameForGUID(item.GUID);
         if(auto* object=content->WorldObjects->Get(item.GUID,true);object&&object->OBJ&&object->Resource){
@@ -806,6 +882,8 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
     if(title.empty())return false;
     _CompactDetailTitle=std::move(title);
     _CompactDetailBody=std::move(body);
+    _CompactDetailKind = kind;
+    _CompactDetailDrawn = false;
     _CompactDetailScroll=0;
     Expanded=true;
     return true;
@@ -903,10 +981,17 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
     auto sim = s.SelectedSim();
     L->DrawPanelFrame(c, a);
     UpdateMotiveDisplay();
+    _CompactDetailDrawn = false;
 
     // row 0: portraits + speed
     DrawPortraits(c, Rect(a.X + 3, a.Y + 1, a.W - 112, 30));
     DrawSpeed(c, Rect(a.Right() - 108, a.Y + 1, 106, 30));
+
+    if (!L->CompactLivePanelOpen()) {
+        L->DrawTouchView(c, Rect(a.X + 1, a.Y + 33, 225, 134));
+        DrawQueue(c, Rect(a.X + 228, a.Y + 33, a.W - 229, 134), sim);
+        return;
+    }
 
     Rect info;
     if (!Expanded) {
@@ -922,7 +1007,11 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
     }
     c.FillRect(info, RGBA(4, 8, 50, 200));
     if (sim == nullptr) { DrawTextCentered(c, FontId::Small, info, GameText::Get().UI(133, 1, "Select a Sim"), theme::TextDim); return; }
-    if (!_CompactDetailTitle.empty()) { DrawCompactDetail(c,info); return; }
+    if (!_CompactDetailTitle.empty()) {
+        DrawCompactDetail(c,info);
+        _CompactDetailDrawn = true;
+        return;
+    }
     switch (CurrentTab) {
         case Tab::Mood: DrawMood(c, Rect(info.X, info.Y + 1, info.W, info.H - 2), sim); break;
         case Tab::Job: DrawJob(c, info, sim); break;

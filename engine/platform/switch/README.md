@@ -70,7 +70,7 @@ offers a first-run language chooser and remembers the choice in
 The screen preserves the original PC layout's proportions. The adapter accepts
 touch and controller input, displaying the original cursor when using the
 stick. See the [platform status](../../../docs/status.md#other-platforms)
-for its limits. In the SDL2 2.28.5 version used here, disconnecting a controller
-does not correctly report button releases: release the trigger before
-disconnecting. This limitation remains open. Docked mode, suspension, resume
-and physical operation require testing.
+for its limits. The adapter checks libnx connection state alongside SDL
+2.28.5 and cancels the active controller gesture on disconnect. Input resumes
+once the reconnected controller is neutral. Controller reconnection, docked
+mode, suspension and resume still require device testing.

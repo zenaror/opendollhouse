@@ -22,6 +22,7 @@
 #include "SdlCanvasUpload.h"
 #endif
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+#include "SdlConsoleKeyboard.h"
 #include "SdlPortableLanguage.h"
 #include "app/HandheldLanguage.h"
 #endif
@@ -610,6 +611,9 @@ int Run(Options options) {
     simapp::App app;
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
     odh::desktop::SdlCanvasUpload canvasUpload;
+#if defined(ODH_PLATFORM_VITA) && defined(ODH_PORTABLE_DIAGNOSTICS)
+    double vitaCanvasUploadMs = 0.0;
+#endif
 #elif defined(__ANDROID__)
     odh::desktop::SdlCanvasUpload canvasUpload(odh::desktop::SdlCanvasUpload::Region::FullWidthBands);
     const bool useCanvasBands = options.canvasBands && options.width == 800 && options.height == 600;
@@ -697,6 +701,10 @@ int Run(Options options) {
         std::printf("[portable-display] canvas_bytes=%llu presents=%llu\n",
             static_cast<unsigned long long>(canvasUpload.bytes),static_cast<unsigned long long>(performance.Presents));
         canvasUpload.bytes=0;
+#if defined(ODH_PLATFORM_VITA)
+        std::printf("[vita-display] canvas_diff_and_transfer_avg_ms=%.2f\n", vitaCanvasUploadMs / presents);
+        vitaCanvasUploadMs = 0.0;
+#endif
 #elif defined(__ANDROID__)
         std::printf("[portable-display] mode=%s canvas_bytes=%llu presents=%llu\n", useCanvasBands ? "bands" : "full",
             static_cast<unsigned long long>(canvasUpload.bytes + fullCanvasBytes),
@@ -742,7 +750,13 @@ int Run(Options options) {
                 const bool keepCursor = drawCursor && !cursorInput.PointerCancelled && softwareCursor &&
                     softwareCursor == paintedImage && paintedPoint.x == cursorInput.TouchX &&
                     paintedPoint.y == cursorInput.TouchY;
+#if defined(ODH_PLATFORM_VITA) && defined(ODH_PORTABLE_DIAGNOSTICS)
+                const double canvasStarted = NowMs();
+#endif
                 uploaded = canvasUpload.Upload(texture.get(), canvas.Px, canvas.Width, canvas.Height, keepCursor);
+#if defined(ODH_PLATFORM_VITA) && defined(ODH_PORTABLE_DIAGNOSTICS)
+                vitaCanvasUploadMs += NowMs() - canvasStarted;
+#endif
                 paintedCursor = &canvasUpload.paintedCursor;
                 drawCursor = drawCursor && paintedCursor->w == 0;
                 paintedImage = softwareCursor;
@@ -832,6 +846,7 @@ int Run(Options options) {
     config.CacheDir = options.cache.generic_string();
     config.LanguageCode = options.language;
     config.Desktop = true;
+    config.PortableControls = portable.Enabled();
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
     config.LotOpenProbe = [](FSO::SimAntics::LotOpenPhase phase, int house, uint32_t detail) noexcept {
         if (auto* log = ActiveSessionLog()) odh::console::NoteLot(*log, phase, house, detail);
@@ -895,6 +910,9 @@ int Run(Options options) {
     if (softwareKeyboard) SDL_StopTextInput();
     else SDL_StartTextInput();
     bool textInputActive = !softwareKeyboard;
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+    odh::desktop::SdlConsoleKeyboard consoleKeyboard;
+#endif
 
     double last = NowMs();
     using InputKind=odh::desktop::InputSequence::Kind;
@@ -933,6 +951,38 @@ int Run(Options options) {
         if (wasNativeFocused && !focused) resetCapture("console system focus lost");
         wasNativeFocused = focused;
         app.SetHostFocused(focused);
+    };
+#endif
+#if defined(ODH_PLATFORM_SWITCH)
+    PadState nativePad{};
+    int nativePadDevice = -1;
+    std::uint64_t nativePadSources = 0;
+    const auto syncSwitchController = [&] {
+        // Match SDL 2.28.5: the first slot merges player one and handheld,
+        // while each remaining slot reads only its numbered Npad.
+        const int device = portable.SwitchControllerDevice();
+        const auto player = static_cast<HidNpadIdType>(HidNpadIdType_No1 + device);
+        if (nativePadDevice != device) {
+            if (device == 0) padInitializeDefault(&nativePad);
+            else padInitialize(&nativePad, player);
+            nativePadDevice = device;
+            nativePadSources = 0;
+        }
+        padUpdate(&nativePad);
+        const bool connected = padIsConnected(&nativePad);
+        const auto sources = connected ?
+            (std::uint64_t(padGetStyleSet(&nativePad)) << 2) |
+            (padIsNpadActive(&nativePad, player) ? 1u : 0u) |
+            (device == 0 && padIsHandheld(&nativePad) ? 2u : 0u) : 0;
+        const bool sourceChanged = nativePadSources && nativePadSources != sources;
+        nativePadSources = sources;
+        const auto left = padGetStickPos(&nativePad, 0);
+        const auto right = padGetStickPos(&nativePad, 1);
+        constexpr int stickDeadzone = 5898; // same 18% deadzone as the portable cursor
+        const bool neutral = !padGetButtons(&nativePad) &&
+            std::abs(left.x) <= stickDeadzone && std::abs(left.y) <= stickDeadzone &&
+            std::abs(right.x) <= stickDeadzone && std::abs(right.y) <= stickDeadzone;
+        portable.ObserveSwitchController(connected, neutral, sourceChanged, state, inputs);
     };
 #endif
     const auto inputFocused = [&] {
@@ -974,8 +1024,17 @@ int Run(Options options) {
         inputs.SetFocused(inputFocused());
         inputs.BeginPoll();
 #endif
+#if defined(ODH_PLATFORM_SWITCH)
+        syncSwitchController();
+#endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+#if defined(ODH_PLATFORM_SWITCH)
+            // PollEvent can refresh SDL's pad state. Check the real connection
+            // before an old slot's queued press or release reaches gameplay.
+            if (event.type >= SDL_CONTROLLERAXISMOTION && event.type <= SDL_CONTROLLERDEVICEREMAPPED)
+                syncSwitchController();
+#endif
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
             if(event.type==SDL_RENDER_DEVICE_RESET || event.type==SDL_RENDER_TARGETS_RESET)
                 canvasUpload.Invalidate();
@@ -1017,6 +1076,11 @@ int Run(Options options) {
                     event.type==SDL_MOUSEBUTTONDOWN?"down":"up",unsigned(event.button.button),event.button.windowID,windowId,
                     event.button.x,event.button.y,int(inputs.Discarding()),int(suppressPrimary),inputs.Pending());
             }
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+            // The system applet owns input until the restored field receives
+            // its result. Queued buttons must not become lot or CAS commands.
+            if (consoleKeyboard.Field() && event.type != SDL_QUIT && event.type != SDL_WINDOWEVENT) continue;
+#endif
             // Device removal/background cancellation must be observed even if
             // the ordered input queue is discarding the rest of this poll.
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
@@ -1137,11 +1201,29 @@ int Run(Options options) {
         // SDL's Switch event pump refreshes the libnx state.
         syncNativeFocus();
 #endif
+#if defined(ODH_PLATFORM_SWITCH)
+        syncSwitchController();
+#endif
         inputs.SetFocused(inputFocused());
         if(inputs.TakeOverflow()) {
             std::fprintf(stderr,"desktop: input queue limit reached; stale input discarded and pointer capture cancelled\n");
             resetCapture("queue overflow");
         }
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+        consoleKeyboard.Poll();
+        if (const auto& result = consoleKeyboard.Completed(); result && inputFocused() &&
+            !inputs.Discarding() && !inputs.Pending()) {
+            const auto field = app.ActiveConsoleTextField();
+            if (field && field->Identity == consoleKeyboard.Field()) {
+                simapp::AppInput text;
+                text.DesktopPointer = true;
+                text.TouchX = text.TouchY = -1;
+                text.ConsoleText = *result;
+                inputs.Push(std::move(text), InputKind::Action);
+            }
+            consoleKeyboard.Close();
+        }
+#endif
         if(!inputs.Discarding()) {
             // Sampling is only the final state packet, never a replacement for a
             // queued press/release position. Raw SDL_GetMouseState needs conversion.
@@ -1167,7 +1249,11 @@ int Run(Options options) {
                 for(size_t i=0;i<keyboard.size();++i)keyboard[i]=keys[i]!=0;
                 keyboardState(SDL_GetModState());
             }
-            if(portable.Enabled())portable.Frame(begin-last,state,inputs,inputFocused(),app.WantsTextInput());
+            bool acceptsPortableInput = inputFocused();
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+            acceptsPortableInput = acceptsPortableInput && !consoleKeyboard.Field();
+#endif
+            if(portable.Enabled())portable.Frame(begin-last,state,inputs,acceptsPortableInput,app.WantsTextInput());
             else inputs.Push(state,InputKind::State);
         }
 #if defined(ODH_PLATFORM_VITA) || defined(__ANDROID__)
@@ -1249,7 +1335,13 @@ int Run(Options options) {
                 }catch(const std::exception& error){softwareCursor=nullptr;std::fprintf(stderr,"portable cursor: %s\n",error.what());}
             }
         }else originalCursor.Select(cursorPath);
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+        const auto consoleField = app.ActiveConsoleTextField();
+        const bool wantsTextInput = !consoleField && !consoleKeyboard.Field() &&
+            (!softwareKeyboard || app.WantsTextInput());
+#else
         const bool wantsTextInput = !softwareKeyboard || app.WantsTextInput();
+#endif
         if (wantsTextInput != textInputActive) {
             if (wantsTextInput) SDL_StartTextInput();
             else SDL_StopTextInput();
@@ -1297,6 +1389,17 @@ int Run(Options options) {
             std::printf("diagnostic: frame limit %d reached; exiting without an automatic save\n", frame);
             break;
         }
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+        if (consoleField && consoleField->OpenKeyboard && !consoleKeyboard.Field() && inputFocused() && !app.QuitRequested) {
+            resetCapture("console keyboard opened");
+            consoleKeyboard.Open(*consoleField);
+#if defined(ODH_PLATFORM_SWITCH)
+            // swkbdShow runs a modal applet. Do not spend that interval
+            // advancing the simulation after it gives back control.
+            last = NowMs();
+#endif
+        }
+#endif
         double frameInterval = 1000.0 / 60.0;
 #if defined(__ANDROID__)
         if (androidInBackground) frameInterval = app.HostPausesSimulation() ? 100.0 : 1000.0 / 30.0;
@@ -1306,6 +1409,9 @@ int Run(Options options) {
     }
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
     performanceReport("exit", true);
+#endif
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+    consoleKeyboard.Close();
 #endif
     SDL_StopTextInput();
     if (!options.screenshot.empty()) {

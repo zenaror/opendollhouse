@@ -72,6 +72,7 @@ private:
     int _Pages = 1;
     bool _WasHeld = false;
     bool _DesktopPreviewActive = false;
+    bool _PortableErase = false, _PortableShift = false;
     bool _ArmCatalogSelection = false;
     bool _RevealCatalogSelection = false;
     std::array<uint64_t, size_t(Tool::Count)> _DesktopCatalogSelections{};

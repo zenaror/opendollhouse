@@ -9,6 +9,7 @@
 #include "app/front/FrontStrings.h"
 #include "app/Font.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "simantics/VM.h"
 #include <algorithm>
 #include <utility>
 #ifndef __3DS__
@@ -216,8 +217,31 @@ static size_t NextTextCharacter(const std::string& text, size_t offset) {
     return offset;
 }
 
+std::optional<ConsoleTextField> FrontDialog::ActiveConsoleTextField() const {
+    if (!_Desktop || !WantsTextInput()) return {};
+    const auto& details = *_LotDetails;
+    const bool description = details.Focus == 1;
+    const auto& value = details.Values[details.Focus];
+    return ConsoleTextField{&value, value, description ? 512u : 128u, description};
+}
+
 bool FrontDialog::UpdateLotDetails(const AppInput& in) {
     auto& details = *_LotDetails;
+    if (in.ConsoleText && details.Focus >= 0) {
+        const auto& result = *in.ConsoleText;
+        const bool description = details.Focus == 1;
+        if (result.Accepted && FSO::SimAntics::VM::IsTS1TextInputValid(result.Value)) {
+            auto text = result.Value;
+            text.erase(std::remove_if(text.begin(), text.end(), [description](uint8_t byte) {
+                return byte < 32 && (!description || byte != '\n');
+            }), text.end());
+            if (text.size() > (description ? 4096u : 512u))
+                text.resize(PreviousTextCharacter(text, (description ? 4096u : 512u) + 1));
+            details.Values[details.Focus] = std::move(text);
+        }
+        details.Focus = -1;
+        return true;
+    }
     if (in.TouchDown) {
         details.Focus = -1;
         for (size_t i = 0; i < details.Fields.size(); ++i) {

@@ -40,9 +40,10 @@ bool CompleteOptionsWrite(const std::vector<uint8_t>& bytes) {
 }
 }
 
-void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
+void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool compactGraphics) {
     HandheldGraphics = handheldGraphics;
-    AntiAlias = !HandheldGraphics;
+    CompactGraphics = compactGraphics;
+    AntiAlias = !HandheldGraphics && !CompactGraphics;
 #ifdef __3DS__
     ExportHTML = false;
     bool compactHtmlPreference = false;
@@ -62,12 +63,14 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
     }
     if (!f) return;
     int handheldGraphicsVersion = 0;
+    bool compactAntialiasPreference = false;
     char line[256];
     while (fgets(line, sizeof line, f)) {
         char key[64]; int v;
         if (sscanf(line, "%63[^=]=%d", key, &v) != 2) continue;
         std::string k = key;
         if (k == "HandheldGraphicsVersion") handheldGraphicsVersion = v;
+        else if (k == "CompactAntialiasPreference") compactAntialiasPreference = v == 1;
 #ifdef __3DS__
         else if (k == "CompactHtmlPreference") compactHtmlPreference = v == 1;
 #endif
@@ -93,6 +96,9 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         else if (k == "LastNeighbourhood") LastNeighbourhood = v;
     }
     fclose(f);
+    // These profiles formerly stored an inert PC value or omitted it entirely.
+    if ((CompactGraphics && !compactAntialiasPreference) ||
+        (HandheldGraphics && handheldGraphicsVersion < 4)) AntiAlias = false;
 #ifdef __3DS__
     if (!compactHtmlPreference) ExportHTML = false;
 #endif
@@ -114,7 +120,6 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics) {
         }
         // The previously stored value did not request an export on this host.
         if (handheldGraphicsVersion < 3) ExportHTML = false;
-        AntiAlias = false;
     }
 }
 
@@ -122,8 +127,9 @@ void FrontSettings::Save(const std::string& path) const {
     FILE* f = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: the crash-safe writer
     if (!f) return;
     fputs(OptionsHeader, f);
-    if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=3\n");
-    else fprintf(f, "AntiAlias=%d\n", AntiAlias);
+    if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=4\n");
+    if (CompactGraphics) fprintf(f, "CompactAntialiasPreference=1\n");
+    fprintf(f, "AntiAlias=%d\n", AntiAlias);
     fprintf(f, "Shadows=%d\nLighting=%d\nInterfaceEffects=%d\nTerrainDetail=%d\nCharacterDetail=%d\n", Shadows, Lighting, InterfaceEffects, TerrainDetail, CharacterDetail);
     fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);
     fprintf(f, "AutoCentering=%d\nFreeWill=%d\nEdgeScrolling=%d\nQuickTips=%d\nAutoSnapshot=%d\nLivePIP=%d\nAutonomyLevel=%d\n", AutoCentering, FreeWill, EdgeScrolling, QuickTips, AutoSnapshot, LivePIP, AutonomyLevel);
@@ -160,7 +166,7 @@ bool FrontEnd::Init(const Config& cfg) {
 #if defined(__vita__) || defined(__SWITCH__)
     _Settings.Load(_Cfg.SaveRoot + "/sims_options.txt", true);
 #else
-    _Settings.Load(_Cfg.SaveRoot + "/sims_options.txt");
+    _Settings.Load(_Cfg.SaveRoot + "/sims_options.txt", false, !_Cfg.Desktop);
 #endif
     // Original F5 buttons retain their initial tooltip delay across lots.
     _OptionsTooltipDelayMs = _Settings.QuickTips ? 0 : 750;
@@ -304,6 +310,17 @@ void FrontEnd::DrawBootProgress(const std::string& text, float fraction, Canvas&
 void FrontEnd::EndIntro() {
     if (_IntroStarted && IntroSound) IntroSound("");
     _IntroStarted = false;
+}
+
+bool FrontEnd::WantsTextInput() const {
+    if (_State == State::SubScreen && _Sub) return _Sub->WantsTextInput();
+    return _State == State::Neighbourhood && _Nhood && _Nhood->Dialog.WantsTextInput();
+}
+
+std::optional<ConsoleTextField> FrontEnd::ActiveConsoleTextField() const {
+    if (_State == State::SubScreen && _Sub) return _Sub->ActiveConsoleTextField();
+    if (_State == State::Neighbourhood && _Nhood) return _Nhood->Dialog.ActiveConsoleTextField();
+    return {};
 }
 
 void FrontEnd::FinishBootNow() {

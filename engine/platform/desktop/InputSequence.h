@@ -98,6 +98,7 @@ private:
     static size_t TextBytes(const simapp::AppInput& input) {
         size_t bytes=input.TextUTF8.size();
         for(const auto& event:input.TextEvents)bytes+=event.Text.size();
+        if(input.ConsoleText)bytes+=input.ConsoleText->Value.size();
         return bytes;
     }
     static bool SameState(const simapp::AppInput& a,const simapp::AppInput& b) {

@@ -60,6 +60,7 @@ public:
     void Draw(Canvas& top, Canvas& bottom);
 
     bool WantsTextInput() const { return _Ready && _State == State::Editing && _Cfg.Desktop && !_Dialog.Open && !_TextField.empty(); }
+    std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool Ready() const { return _Ready; }          // catalogue + avatar data available (else Error says why)
     std::string Error;
     bool Done() const { return _State == State::Finished; }

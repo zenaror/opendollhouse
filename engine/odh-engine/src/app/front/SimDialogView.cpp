@@ -13,6 +13,7 @@
 #include "app/Font.h"
 #include "app/Theme.h"
 #include "app/cas/CASSimPreview.h"
+#include "app/cas/CASTextInput.h"
 #include "simantics/engine/VMSuitProvider.h"
 #include "app/LotScreen.h"
 #include "app/LotSession.h"
@@ -58,6 +59,14 @@ static void LoadHelpButton(const FSO::SimAntics::VMEntity* caller, uint16_t reso
     if (!caller || !caller->Object || !caller->Object->Resource) return;
     if (auto bmp = caller->Object->Resource->Get<FSO::Files::Formats::IFF::Chunks::BMP>(resourceId))
         UIGraphics::DecodeBMP(bmp->GetData(), icon);
+}
+
+std::optional<ConsoleTextField> SimDialogView::ActiveConsoleTextField(const LotSession& s) const {
+    if (!_DesktopWidth || _DesktopType != 3 || s.Dialogs.empty()) return {};
+    const auto& dialog = s.Dialogs.front();
+    if (dialog.Type != uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry)) return {};
+    return ConsoleTextField{&dialog, _DesktopInput, FSO::SimAntics::VM::TS1TextInputMaxBytes,
+                            false, !_ConsoleTextDismissed};
 }
 
 void SimDialogView::Layout(LotSession& s) {
@@ -573,7 +582,8 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         return consumed;
     }
     if (IsLotSelection(s.Dialogs.front().Type)) return false;
-    if (_DesktopWidth && s.Dialogs.front().Type == 4 && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
+    if (s.Dialogs.front().Type == 4 && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
+        if (!_DesktopWidth) return false; // Compact lessons stay on the top screen.
         // A lesson can be folded without replying to its VM prompt.
         if (in.WheelY && _DesktopMaxFirstLine && _DesktopTutorialCard.W &&
             _DesktopTutorialCard.Contains(in.TouchX,in.TouchY)) {
@@ -626,6 +636,12 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     int chosen = -1;
     if(_DesktopWidth) {
         if(_DesktopType==3){
+            if (in.ConsoleText) {
+                if (!in.ConsoleText->Accepted) { _ConsoleTextDismissed = true; return true; }
+                if (!FSO::SimAntics::VM::IsTS1TextInputValid(in.ConsoleText->Value)) return true;
+                _DesktopInput = in.ConsoleText->Value;
+                chosen = 0;
+            }
             for(const auto& edit:in.TextEvents){
                 if(edit.Kind==AppInput::TextEvent::Type::Insert && _DesktopInput.size()+edit.Text.size()<=4096)_DesktopInput+=edit.Text;
                 else if(edit.Kind==AppInput::TextEvent::Type::Backspace && !_DesktopInput.empty()){
@@ -644,29 +660,45 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         s.RespondDialog(0,"-1");_Btns.clear();_Codes.clear();_DesktopInput.clear();_DesktopMessageIdentity.clear();_DesktopPressed=-1;return true;
     }
     if (chosen < 0 && ((in.Down & BTN_B) || (_DesktopWidth && in.TextCancel))) chosen = (int)_Btns.size() - 1;
+    if (_DesktopWidth && _DesktopType == 3 && _ConsoleTextDismissed && chosen == 0) {
+        // A canceled applet leaves the underlying VM prompt intact. Its OK
+        // button opens the keyboard again instead of submitting an empty edit.
+        _ConsoleTextDismissed = false;
+        return true;
+    }
     if(_DesktopWidth&&_DesktopType==10&&chosen==0){
         const auto& dialog=s.Dialogs.front();
         if(!dialog.ChoicesReady||std::none_of(dialog.Choices.begin(),dialog.Choices.end(),[&](const auto& c){return std::to_string(c.Value)==_DesktopInput;}))return true;
     }
     if (chosen >= 0 && chosen < int(_Codes.size())) {
+        std::string response;
+        const auto& dialog = s.Dialogs.front();
+        if (dialog.Type == uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry)) {
+            if (_DesktopWidth) response = _DesktopInput;
+            else if (!(in.Down & BTN_B)) {
+                cas::CASTextRequest request;
+                request.Hint = FSO::SimAntics::VM::IsTS1TextInputValid(dialog.Title)
+                    ? dialog.Title : InterfaceText("Enter text", "Digite o texto");
+                request.MaxLength = FSO::SimAntics::VM::TS1TextInputMaxBytes;
+                request.AllowEmpty = request.UTF8 = true;
+                if (!cas::CASSystemKeyboard(request, response)) return true;
+            }
+            if (!FSO::SimAntics::VM::IsTS1TextInputValid(response)) return true;
+        }
         FrontSound("ui_click");
         const int code = _Codes[(size_t)chosen];
         // Identically labelled queued notices must not inherit a held click
         // when this notice was answered with Enter or Escape.
         _Btns.clear(); _Codes.clear();
         #ifndef __3DS__
-        if(_DesktopType==10){
+        if(_DesktopWidth&&_DesktopType==10){
             const auto& dialog=s.Dialogs.front();
             odh_host::PhonebookSelection offered;offered.ready=dialog.ChoicesReady;std::optional<size_t> selected;
             for(size_t i=0;i<dialog.Choices.size();++i){const auto& c=dialog.Choices[i];offered.choices.push_back({c.Label,c.Value});if(std::to_string(c.Value)==_DesktopInput)selected=i;}
             if(const auto response=odh_host::phonebook_button_response(offered,size_t(chosen),selected))s.RespondDialog(response->code,response->text);
-        }else if(_DesktopType==3){
-            try{s.RespondDialog(code,original::UTF8ToLegacy(_DesktopInput));}
-            catch(const std::exception&){return true;} // Keep the active draft; never answer with corrupt bytes.
-        }else s.RespondDialog(code);
-#else
-        s.RespondDialog(code);
+        }else
 #endif
+        s.RespondDialog(code,response);
         _DesktopInput.clear();_DesktopMessageIdentity.clear();_DesktopPressed=-1;
     }
     return true;
@@ -1007,6 +1039,7 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     const auto identity=std::to_string(dialog.Type)+":"+std::to_string(dialog.Block)+":"+std::to_string(dialog.CallerID)+":"+std::to_string(dialog.IconID)+":"+std::to_string(dialog.IconNeighborGUID)+":"+dialog.IconDescriptor+":"+std::to_string(dialog.TextUTF8)+":"+title+"\n"+message;
     if(identity!=_DesktopMessageIdentity) {
         _DesktopFirstLine=0;_DesktopInput.clear();_DesktopPressed=-1;_DesktopMessageIdentity=identity;
+        _ConsoleTextDismissed = false;
         _DesktopHelpOpen=false;_DesktopHelpButton=Canvas();_DesktopTutorialTogglePressed=false;
 #ifndef __3DS__
         _RelationshipIcon={};
@@ -1210,7 +1243,11 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     if (s.Dialogs.front().Type == 12) { DrawSpellbook(s, top, bottom); return true; } // FIX(sims)
     if (!_TileLoaded) { ResGraphics::Get().Load("Shared/Dlg/Gendlg.bmp", _Tile, false); _TileLoaded = true; }
     auto& d = s.Dialogs.front();
-    Layout(s);
+    const bool compactLesson = &top != &bottom && d.Type == 4 && d.Tutorial && !d.Block;
+    if (compactLesson) {
+        _Btns.clear();
+        _Codes.clear();
+    } else Layout(s);
     auto& art = FrontArt::Get();
     auto panel = [&](Canvas& c, const Rect& r) {
         // the neighbourhood dialogs' blue tiler, framed with the system dialog tile's bevel (Shared/Dlg/Gendlg.bmp)
@@ -1219,7 +1256,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         else c.FillRoundRect(r, 10, RGBA(14, 22, 96, 245));
     };
     // ---- top: the whole dialog, large
-    top.Dim(0, 0, top.Width, top.Height, 150);
+    if (!compactLesson) top.Dim(0, 0, top.Width, top.Height, 150);
     std::string title = ToLatin1(d.Title), msg = ToLatin1(d.Message);
     const Canvas* pic = nullptr;
     if (auto vm = s.VM()) {
@@ -1231,9 +1268,12 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     int dialogWidth = desktop ? 500 : top.Width;
     int textX = 18, textW = dialogWidth - 36;
     if (pic) { textX = 82; textW = dialogWidth - 100; }
-    auto lines = Wrap(TS1Size::S12, msg, textW);
-    if (lines.size() > 9) { lines.resize(9); lines.back() += "..."; }
-    int h = std::max(pic ? 96 : 60, 38 + (int)lines.size() * 16 + 10);
+    const auto messageSize = compactLesson ? TS1Size::S10 : TS1Size::S12;
+    const int rowHeight = compactLesson ? 13 : 16;
+    const int maxLines = compactLesson ? std::max(1, (top.Height - 56) / rowHeight) : 9;
+    auto lines = Wrap(messageSize, msg, textW);
+    if (lines.size() > size_t(maxLines)) { lines.resize(maxLines); lines.back() += "..."; }
+    int h = std::max(pic ? 96 : 60, 38 + (int)lines.size() * rowHeight + 10);
     if (desktop) h += 50;
     Rect p((top.Width-dialogWidth)/2+8, std::max(4, (top.Height - h) / 2), dialogWidth - 16, h);
     panel(top, p);
@@ -1248,7 +1288,8 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     }
     TextCentered(top, TS1Size::S14, Rect(p.X, p.Y + 6, p.W, 20), Fit(TS1Size::S14, title, p.W - 20), RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
     int y = p.Y + 32;
-    for (auto& l : lines) { Text(top, TS1Size::S12, p.X + textX - 8, y, l, RGBA(255, 255, 255), RGBA(0, 0, 30, 200)); y += 16; }
+    for (auto& l : lines) { Text(top, messageSize, p.X + textX - 8, y, l, RGBA(255, 255, 255), RGBA(0, 0, 30, 200)); y += rowHeight; }
+    if (compactLesson) return true;
     if (desktop) {
         _DesktopWidth = top.Width; _DesktopButtonY = p.Bottom()-40;
         Layout(s);

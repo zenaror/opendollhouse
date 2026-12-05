@@ -13,6 +13,7 @@
 #include "app/build/UIWallPainter.h"
 #include "app/build/UIFloorPainter.h"
 #include "app/build/UITerrainTools.h"
+#include "app/front/FrontStrings.h"
 #include "app/WorldPicking.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -123,6 +124,7 @@ void UIBuildMode::ReleaseControl() {
     ControlState.TooltipError = false;
     _ActiveElement = nullptr;
     Erase = Shift = false;
+    _PortableErase = _PortableShift = false;
     // the architecture preview has to be dropped (paused game: tick the architecture once)
     L->S->Context()->Architecture()->Tick();
 }
@@ -280,10 +282,10 @@ bool UIBuildMode::Select(int index, bool automatic) {
     };
     const bool desktop = L->Desktop;
     const bool unaffordable = !L->S->CanAfford(int(e->Price));
-    // On PC a brush stays available for edits with zero or negative cost.
-    // Object cards remain readable, but a purchase preview needs funds.
-    const bool quoteOnly = desktop && unaffordable && e->Special == UICatalogElement::SpecialType::None;
-    if (!desktop && !automatic && unaffordable && e->Special != UICatalogElement::SpecialType::PoolTool) {
+    // A brush's price is only known after the gesture: removing material
+    // can be free or return money. Placed objects still need funds up front.
+    const bool quoteOnly = unaffordable && e->Special == UICatalogElement::SpecialType::None;
+    if (!desktop && quoteOnly) {
         PlayUISound(UISounds::Error);
         L->ShowTopTip(GameText::Get().PlacementError((int)VMPlacementError::InsufficientFunds), 200, 100, RGBA(170, 0, 0));
         return false;
@@ -392,6 +394,10 @@ bool UIBuildMode::Tap(const std::string& id) {
         return true;
     }
     if (id.rfind("bitem", 0) == 0) { Select(atoi(id.c_str() + 5)); return true; }
+    if (L->Desktop && L->PortableControls && Control) {
+        if (id == "build_modifier_erase") { _PortableErase = !_PortableErase; return true; }
+        if (id == "build_modifier_area") { _PortableShift = !_PortableShift; return true; }
+    }
     if (id == "draw_erase") { Erase = !Erase; return true; }
     if (id == "draw_shift") { Shift = !Shift; return true; }
     if (id == "draw_done") { ReleaseControl(); Selection = -1; SubSelection = -1; return true; }
@@ -407,7 +413,8 @@ bool UIBuildMode::Tap(const std::string& id) {
 bool UIBuildMode::Buttons(const AppInput& in) {
     auto& H = *L->Holder;
     if (L->Desktop) {
-        Erase=in.DesktopCtrl; Shift=in.DesktopShift;
+        Erase=in.DesktopCtrl || _PortableErase;
+        Shift=in.DesktopShift || _PortableShift;
         if (auto terrain = dynamic_cast<UITerrainTool*>(Control.get())) terrain->ObserveDesktopCtrl(Erase);
         if(H.Holding) { const bool result=L->Buy->Buttons(in); if(!H.Holding)Selection=-1; return result; }
         if(in.MouseRightDown || (in.Down & BTN_B)) {
@@ -462,7 +469,7 @@ void UIBuildMode::PointerUpdate() {
     if (Control) {
         auto* terrain = dynamic_cast<UITerrainTool*>(Control.get());
         const bool desktopLevel = terrain && terrain->DesktopLevel();
-        if (L->Desktop && !P.Active) {
+        if (!P.Active && (L->Desktop || _WasHeld)) {
             const bool levelCapture = desktopLevel && terrain->CapturesDesktopLevelPointer();
             // Level keeps the last preview while the pointer crosses the HUD.
             if (levelCapture && P.Held && !P.Up) return;
@@ -605,6 +612,19 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
             if (Page + 1 < _Pages)
                 L->OfferDesktopHover(DesktopBuildLabel(GameText::Get().UI(139, 15, "Next Page")),
                                      "build-next", context, Page, next);
+        }
+        if (L->PortableControls && Control) {
+            const bool wall = CurrentTool == Tool::Wall;
+            const bool terrain = CurrentTool == Tool::Terrain;
+            const auto remove = terrain ? front::InterfaceText("Invert", "Inverter") :
+                front::InterfaceText("Remove", "Remover");
+            const auto area = wall ? front::InterfaceText("Room", "Cômodo") :
+                front::InterfaceText("Fill", "Preencher");
+            L->DrawArtButton(c, Rect(a.Right() - 92, a.Y - 34, 84, 29), {}, 1,
+                Erase, false, remove, "build_modifier_erase");
+            if (CurrentTool != Tool::Pool && !terrain)
+                L->DrawArtButton(c, Rect(a.Right() - 181, a.Y - 34, 84, 29), {}, 1,
+                    Shift, false, area, "build_modifier_area");
         }
         return;
     }

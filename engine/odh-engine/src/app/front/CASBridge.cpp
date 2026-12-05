@@ -73,6 +73,9 @@ public:
     }
     bool ScriptButtonPos(const std::string& id, int& x, int& y) override { return _Cas && _Cas->ScriptButtonPos(id, x, y); }
     bool WantsTextInput() const override { return _Cas && _Cas->WantsTextInput(); }
+    std::optional<ConsoleTextField> ActiveConsoleTextField() const override {
+        return _Cas ? _Cas->ActiveConsoleTextField() : std::nullopt;
+    }
     std::string Describe() const override { return _Cas ? "cas " + _Cas->Describe() : std::string("cas loading"); }
 private:
     void DrawLoading(Canvas& top, Canvas& bottom) {

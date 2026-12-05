@@ -49,8 +49,15 @@ private:
     int _InterestScroll = 0;
     int _CompactInterestTopic = -1;
     std::optional<bool> _CompactRelationshipStars;
+    enum class CompactDetailKind : int16_t {
+        Other, Need = 2, Relationship = 9, Career = 11, Skill = 13, Trait = 15
+    };
     std::string _CompactDetailTitle, _CompactDetailBody;
     int _CompactDetailScroll = 0;
+    CompactDetailKind _CompactDetailKind = CompactDetailKind::Other;
+    bool _CompactDetailDrawn = false;
+    static bool IsCompactTutorialDetailEvent(int16_t event);
+    bool CompactTutorialDetailVisible(int16_t event) const;
     bool OpenCompactDetail(const std::string& id);
     void DrawCompactDetail(Canvas& c, const Rect& r);
     odh_host::LiveRelationshipFilter _RelationshipFilter=odh_host::LiveRelationshipFilter::all;

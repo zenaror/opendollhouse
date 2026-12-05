@@ -341,8 +341,31 @@ static void ReportPerformance(const App& app, const char* reason, bool force=fal
     p.Reset(now);
 }
 
-// Canvas (row-major RGBA, R in the low byte) -> libctru BGR8 framebuffer (rotated 90 degrees: the LCDs are
-// portrait panels). Processed in 8-column strips so the source reads stay in cache.
+// Four pixels in a column occupy three aligned words in the BGR8 framebuffer.
+// Tile the source reads so these word stores retain the cache locality of the byte path.
+template<int Width>
+static void BlitFullCanvas(const uint32_t* src, u8* fb) {
+    constexpr int Height = 240;
+    constexpr int Columns = 8;
+    static_assert(Width % Columns == 0 && Height % 4 == 0);
+    for (int x0 = 0; x0 < Width; x0 += Columns) {
+        for (int y = 0; y < Height; y += 4) {
+            const auto* row = src + y * Width + x0;
+            auto* dest = fb + (x0 * Height + Height - 4 - y) * 3;
+            for (int x = 0; x < Columns; ++x) {
+                // The lowest LCD address in the group is the last logical row.
+                const uint32_t p0 = __builtin_bswap32(row[x + 3 * Width]) >> 8;
+                const uint32_t p1 = __builtin_bswap32(row[x + 2 * Width]) >> 8;
+                const uint32_t p2 = __builtin_bswap32(row[x + Width]) >> 8;
+                const uint32_t p3 = __builtin_bswap32(row[x]) >> 8;
+                const uint32_t packed[] = {p0 | (p1 << 24), (p1 >> 8) | (p2 << 16), (p2 >> 16) | (p3 << 8)};
+                std::memcpy(__builtin_assume_aligned(dest + x * Height * 3, 4), packed, sizeof packed);
+            }
+        }
+    }
+}
+
+// Canvas (row-major RGBA, R in the low byte) -> the rotated libctru BGR8 framebuffer.
 static bool BlitCanvas(const Canvas& c, gfxScreen_t screen) {
     u16 fbW = 0, fbH = 0; // fbW = 240 (screen height), fbH = 400/320 (screen width)
     u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, &fbW, &fbH);
@@ -350,6 +373,10 @@ static bool BlitCanvas(const Canvas& c, gfxScreen_t screen) {
     const int W = c.Width, H = c.Height;
     if (W <= 0 || H <= 0 || W > fbH || H > fbW) return false;
     const uint32_t* src = c.Px.data();
+    if (H == 240 && fbW == 240 && (reinterpret_cast<uintptr_t>(fb) & 3u) == 0) {
+        if (W == 400) { BlitFullCanvas<400>(src, fb); return true; }
+        if (W == 320) { BlitFullCanvas<320>(src, fb); return true; }
+    }
     for (int x0 = 0; x0 < W; x0 += 8) {
         int x1 = x0 + 8 < W ? x0 + 8 : W;
         for (int y = 0; y < H; y++) {
@@ -573,7 +600,7 @@ int main(int argc, char** argv) {
     AppInput in;
     double last = NowMs();
     bool wasTouching = false;
-    bool suppressTouch = false;
+    u32 suppressedKeys = 0;
     bool wasActive = aptIsActive();
     while (aptMainLoop() && !app->QuitRequested) {
         const double poll=NowMs();
@@ -587,7 +614,12 @@ int main(int argc, char** argv) {
         const bool resumed = g_aptResumed.exchange(false, std::memory_order_relaxed);
         const bool lostCapture = resumed || active != wasActive;
         wasActive = active;
-        if (lostCapture) suppressTouch = (held & KEY_TOUCH) != 0;
+        // A press already held across APT may not start a new gesture or
+        // deliver a release to the lot after the capture was cancelled.
+        if (lostCapture) suppressedKeys |= held;
+        suppressedKeys &= held;
+        down &= ~suppressedKeys;
+        held &= ~suppressedKeys;
         auto map = [](u32 k) {
             uint32_t r = 0;
             if (k & KEY_A) r |= BTN_A;
@@ -619,8 +651,7 @@ int main(int argc, char** argv) {
             in.CStickX = cs.dx / 156.0f;
             in.CStickY = cs.dy / 156.0f;
         }
-        if (!(held & KEY_TOUCH)) suppressTouch = false;
-        bool touching = (held & KEY_TOUCH) && !suppressTouch;
+        const bool touching = (held & KEY_TOUCH) != 0;
         if (touching) {
             touchPosition tp;
             hidTouchRead(&tp);

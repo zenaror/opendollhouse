@@ -30,6 +30,7 @@ class SimDialogView {
 public:
     /// Input for the first pending dialog. Returns true when a dialog is shown (the lot UI gets no input then).
     bool Update(LotSession& s, const AppInput& in);
+    std::optional<ConsoleTextField> ActiveConsoleTextField(const LotSession& s) const;
     /// Draws the first pending dialog; returns whether its presentation was drawn.
     /// Queue presence alone does not establish this (a pet choice may be stale).
     bool Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bottom);
@@ -55,6 +56,7 @@ private:
     Rect _DesktopTutorialToggle{}, _DesktopTutorialCard{};
     bool _DesktopTutorialTogglePressed = false;
     std::string _DesktopInput;
+    bool _ConsoleTextDismissed = false;
     int _DesktopPressed=-1;
     std::vector<std::pair<size_t,Rect>> _DesktopChoiceRects;
     uint8_t _DesktopType=0;

@@ -124,7 +124,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
     int col2 = r.X + r.W / 2 + 2;
     _Sliders.clear();
     if (Current == Page::Graphics) {
-        check(r.X + 6, py, T.Get(145, 14, "Anti-alias"), desktop && st.AntiAlias, "gopt_aa", true);
+        check(r.X + 6, py, T.Get(145, 14, "Anti-alias"), st.AntiAlias, "gopt_aa", false);
         check(col2, py, T.Get(145, 17, "Shadows"), st.Shadows, "gopt_shadows", false);
         check(r.X + 6, py + 18, T.Get(145, 20, "Lighting"), st.Lighting, "gopt_lighting", false);
         check(col2, py + 18, T.Get(145, 23, "Interface Effects"), st.InterfaceEffects, "gopt_effects", false);
@@ -188,6 +188,7 @@ bool GameOptions::Tap(const std::string& id, int) {
     else if (id == "gopt_graphics") Current = Page::Graphics;
     else if (id == "gopt_sound") Current = Page::Sound;
     else if (id == "gopt_play") Current = Page::Play;
+    else if (id == "gopt_aa") { st.AntiAlias = !st.AntiAlias; help(14); Changed(); }
     else if (id == "gopt_shadows") { st.Shadows = !st.Shadows; help(17); Changed(); }
     else if (id == "gopt_lighting") { st.Lighting = !st.Lighting; help(20); Changed(); }
     else if (id == "gopt_effects") { st.InterfaceEffects = !st.InterfaceEffects; help(23); Changed(); }
@@ -216,7 +217,6 @@ bool GameOptions::Tap(const std::string& id, int) {
     else if (id == "gopt_background") { st.BackgroundSimulation = !st.BackgroundSimulation; help(65); Changed(); }
     else if (id == "gopt_html") { st.ExportHTML = !st.ExportHTML; help(81); Changed(); }
     else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; help(72); Changed(); }
-    else if (id == "gopt_aa") help(14);
     return true;
 }
 

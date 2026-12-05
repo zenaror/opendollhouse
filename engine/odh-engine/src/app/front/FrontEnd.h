@@ -59,9 +59,10 @@ struct FrontSettings {
     // TS1(sims): 3DS
     bool PlayIntro = true;
     bool HandheldGraphics = false;
+    bool CompactGraphics = false;
     int LastNeighbourhood = 0;
 
-    void Load(const std::string& path, bool handheldGraphics = false);
+    void Load(const std::string& path, bool handheldGraphics = false, bool compactGraphics = false);
     void Save(const std::string& path) const;
 };
 
@@ -74,6 +75,7 @@ public:
     /// TS1(sims) host scripting: screen position of a button id (CAS: CASScreen::ScriptButtonPos), state text.
     virtual bool ScriptButtonPos(const std::string&, int&, int&) { return false; }
     virtual bool WantsTextInput() const { return false; }
+    virtual std::optional<ConsoleTextField> ActiveConsoleTextField() const { return {}; }
     virtual std::string Describe() const { return std::string(); }
     /// TS1(sims) hardware pass: redraw a "loading" state during a blocking step of this screen (App::LoadProgressFrame).
     /// False = the screen has none (nothing is drawn).
@@ -162,7 +164,8 @@ public:
     bool DrawSubProgress(const std::string& text, float fraction, Canvas& top, Canvas& bottom) {
         return _State == State::SubScreen && _Sub && _Sub->DrawProgress(text, fraction, top, bottom);
     }
-    bool WantsTextInput() const { return _State == State::SubScreen && _Sub && _Sub->WantsTextInput(); }
+    bool WantsTextInput() const;
+    std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool InSubScreen() const { return _State == State::SubScreen && _Sub != nullptr; }
     /// Runs the boot to the neighbourhood screen without the intro/label animations (host scripts, tests).
     void FinishBootNow();

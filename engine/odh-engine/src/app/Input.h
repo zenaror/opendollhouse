@@ -7,7 +7,9 @@
 // hid, or by src/tools/sim3ds_host.cpp from a script).
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace simapp {
@@ -25,6 +27,16 @@ enum class DesktopCommand : uint8_t {
     None, Live, Buy, Build, Pause, SpeedNormal, SpeedFast, SpeedUltra,
     ZoomIn, ZoomOut, WallsUp, WallsDown, NextSim, CenterSim,
     CatalogPrevious, CatalogNext, Options
+};
+
+// A system keyboard edits a single field as a transaction. The identity is
+// only compared, and the text is copied by the host before the next frame.
+struct ConsoleTextField {
+    const void* Identity;
+    std::string_view Value;
+    unsigned MaxLength;
+    bool Multiline = false;
+    bool OpenKeyboard = true;
 };
 
 struct AppInput {
@@ -47,6 +59,11 @@ struct AppInput {
     std::string TextUTF8;
     bool TextBackspace = false, TextDelete = false, TextHome = false, TextEnd = false;
     bool TextLeft = false, TextRight = false, TextAccept = false, TextCancel = false;
+    struct ConsoleTextResult {
+        bool Accepted = false;
+        std::string Value;
+    };
+    std::optional<ConsoleTextResult> ConsoleText;
     // Physical keyboard edges, separate from text editing and controller buttons.
     bool DesktopAccept = false, DesktopEscape = false;
     bool DesktopDelete = false, DesktopRotateLeft = false, DesktopRotateRight = false;

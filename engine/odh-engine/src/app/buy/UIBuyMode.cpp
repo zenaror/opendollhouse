@@ -123,8 +123,8 @@ UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {
             (L->S->IsPublicEditor() || L->S->HasFamilyBudget());
         if (catalogPlacement && _PlacementDirectionGUID == placed.GUID)
             _PlacementDirection = placed.Dir;
-        if (!L->Desktop) return;
         if (L->CurrentMode == LotScreen::Mode::Build) {
+            if (!L->Desktop) return;
             auto& build = *L->Build;
             const bool repeatFireplace = build.CurrentTool == UIBuildMode::Tool::Fireplace;
             if (build.CurrentTool != UIBuildMode::Tool::Door && build.CurrentTool != UIBuildMode::Tool::Window &&
@@ -443,7 +443,8 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
     // bottom of the top screen, or its top while the cursor / ghost is down there
     Rect p(4, L->CursorY > 150 ? 4 : 240 - 66, 392, 62);
     top.FillRoundRect(p, 6, RGBA(8, 12, 70, 225));
-    top.StrokeRoundRect(p.X, p.Y, p.W, p.H, 6, RGBA(140, 150, 230));
+    top.StrokeRoundRect(p.X, p.Y, p.W, p.H, 6,
+        unaffordable ? RGBA(230, 75, 65) : RGBA(140, 150, 230));
     int tx = p.X + 6;
     if (d.Icon.Width > 0) {
         top.FillRect(p.X + 5, p.Y + 5, 40, 40, RGBA(0, 0, 30));
@@ -721,18 +722,19 @@ bool UIBuyMode::SelectItem(const UICatalogElement* item, int index, bool describ
     _DesktopPickupPress.reset();
     if (!L->S->CanAfford((int)item->Price)) {
         PlayUISound(UISounds::Error); // FIX(sims) SND: C# Catalog_OnSelectionChange
-        if(L->Desktop){
-            // Original DVD: the rejected item is still readable, with a red
-            // preview frame. It never becomes a world/holder object.
-            if(L->Holder->Holding)L->Holder->ClearSelected();
-            Selection=index;DesktopQueryItem=item;
-            DesktopQueryVisible=true;DesktopQueryUnaffordable=true;
+        // A rejected purchase still opens the item information. No preview
+        // object enters the lot or the holder until the family can pay.
+        if (L->Holder->Holding) L->Holder->ClearSelected();
+        Selection = index;
+        DesktopQueryItem = item;
+        DesktopQueryVisible = DesktopQueryUnaffordable = true;
 #ifndef __3DS__
+        if (L->Desktop) {
             const auto diagnostic=OriginalPCUI::Get().PrepareCatalogThumbnail(item->GUID);
             if(L->Log&&!diagnostic.empty())*L->Log+="catalog thumbnail: "+diagnostic+"\n";
+        }
 #endif
-            _DesktopPressStarted=false;_TapPlaceArmed=false;
-        }else L->ShowTopTip(GameText::Get().PlacementError((int)VMPlacementError::InsufficientFunds),200,100,RGBA(170,0,0));
+        _DesktopPressStarted = _TapPlaceArmed = false;
         return false;
     }
     auto vm = L->S->VM();
@@ -746,7 +748,7 @@ bool UIBuyMode::SelectItem(const UICatalogElement* item, int index, bool describ
     _PlacementDirectionGUID = classicFacing ? item->GUID : 0;
     _PlacementDirection = facing;
     L->Holder->SetSelected(group, (int)item->Price, item->GUID);
-    if (L->Desktop && L->Holder->Holding && vm->TS1 && vm->GetGlobalValue(26) == 0) {
+    if (L->Holder->Holding && vm->TS1 && vm->GetGlobalValue(26) == 0) {
         const auto* object = group->BaseObject();
         const auto* definition = object->MasterDefinition ? object->MasterDefinition : object->Object->OBJ;
         L->Holder->Holding->CatalogAutoRepeat = definition->TS1CatalogAutoRepeat();
@@ -845,7 +847,11 @@ bool UIBuyMode::Tap(const std::string& id) {
         return true;
     }
     if (id.rfind("item", 0) == 0) { Select(atoi(id.c_str() + 4)); return true; }
-    if (id == "hand") { HandView = !HandView; return true; }
+    if (id == "hand") {
+        HandView = !HandView;
+        if (!L->Desktop) DesktopQueryVisible = false;
+        return true;
+    }
     if (id == "hold_rotl") { H.Rotate(-1); return true; }
     if (id == "hold_rotr") { H.Rotate(+1); return true; }
     if (id == "hold_place") {
@@ -888,6 +894,11 @@ bool UIBuyMode::Buttons(const AppInput& in) {
         return false;
     }
     if (in.Down & BTN_B) {
+        if (DesktopQueryVisible && DesktopQueryUnaffordable) {
+            DesktopQueryVisible = false;
+            Selection = -1;
+            return true;
+        }
         if (HandView) return Tap("catalog");
         if (Category >= 0) return Tap("catalog_back");
     }
@@ -999,7 +1010,7 @@ void UIBuyMode::PointerUpdate() {
 
 void UIBuyMode::DrawTop(Canvas& top) {
     auto& H = *L->Holder;
-    if(L->Desktop && DesktopQueryVisible && DesktopQueryUnaffordable && DesktopQueryItem && !H.Holding)
+    if (DesktopQueryVisible && DesktopQueryUnaffordable && DesktopQueryItem && !H.Holding)
         DrawQueryPanel(L,top,DesktopQueryItem,int(DesktopQueryItem->Price),false,!L->S->CanAfford(int(DesktopQueryItem->Price)));
     if (H.Holding) {
         auto e = UICatalog::Get().ByGUID(H.Holding->GUID);

@@ -325,7 +325,7 @@ LotScreen::LotScreen(LotSession* session, UIStrings* str, Canvas* top, Canvas* b
             std::string control;
             if (target == Effect::Control) {
                 for (const auto& [id, key] : TutorialControls) if (id == value) { control = key; break; }
-            } else if (target == Effect::RelationshipPanel && Desktop) {
+            } else if (target == Effect::RelationshipPanel) {
                 // The DVD finds the first relationship child in reverse
                 // insertion order. The last slot may be hidden on a short page.
                 control = TutorialRelationshipSlot;
@@ -377,10 +377,11 @@ void LotScreen::PollTutorial() {
         return;
     }
     vm->PollTS1Tutorial([&](int16_t event, int16_t data) {
-#ifndef __3DS__
-#endif
         // The DVD control-panel mode uses 0 for open and 1 for collapsed.
         if (event == 1) return int16_t(!TutorialLivePanelOpen) == data;
+        if (!Desktop && Live->IsCompactTutorialDetailEvent(event))
+            return CurrentMode == Mode::Live && TutorialLivePanelOpen &&
+                !Pie.IsOpen && !HasModalSimDialog() && Live->CompactTutorialDetailVisible(event);
 #ifndef __3DS__
         const char* helpContext = nullptr;
         switch (event) {
@@ -411,7 +412,8 @@ void LotScreen::PollTutorial() {
         if (event == 4) return TutorialLastControl && TutorialLastControl == data;
         if (event == 5) return TutorialLastPortrait && TutorialLastPortrait == data;
         if (event == 8)
-            return data == 4500 && CurrentMode == Mode::Live && Live->CurrentTab == UILiveMode::Tab::Mood;
+            return data == 4500 && CurrentMode == Mode::Live &&
+                (Desktop || TutorialLivePanelOpen) && Live->CurrentTab == UILiveMode::Tab::Mood;
         uint32_t value = 0;
         switch (event) {
             case 6: value = uint32_t(S->World()->State.Rotation()); break;
@@ -960,7 +962,8 @@ void LotScreen::HandleTap(const std::string& id) {
     if (TapClicks(id)) PlayUISound(UISounds::Click); // FIX(sims) SND
     if (id.rfind("mode_", 0) == 0) {
         if (id == "mode_live") {
-            if(Desktop && CurrentMode==Mode::Live && S->CanEnterLive())
+            if (CurrentMode == Mode::Live && S->CanEnterLive() &&
+                (Desktop || (S->VM() && S->VM()->HasTS1Tutorial())))
                 TutorialLivePanelOpen=!TutorialLivePanelOpen;
             else SetMode(Mode::Live);
         }
@@ -1018,16 +1021,16 @@ void LotScreen::ZoomCamera(int dir) {
 void LotScreen::HandleButtons(const AppInput& in) {
     auto panel = PanelOf(this);
     bool consumed = panel->Buttons(in);
-    if (Desktop) {
-        if (!consumed && in.TextCancel && (in.Down & BTN_B) && !in.MouseRightDown &&
-            S->VM() && S->VM()->HasTS1Tutorial()) {
-            try {
-                if (!S->CancelTutorial() && Log) *Log += "tutorial: cancel routine did not finish\n";
-            } catch (const std::exception& error) {
-                if (Log) *Log += std::string("tutorial: cancel routine failed: ") + error.what() + "\n";
-            }
-            return;
+    const bool cancelTutorial = Desktop ? in.TextCancel && !in.MouseRightDown : CurrentMode == Mode::Live;
+    if (!consumed && cancelTutorial && (in.Down & BTN_B) && S->VM() && S->VM()->HasTS1Tutorial()) {
+        try {
+            if (!S->CancelTutorial() && Log) *Log += "tutorial: cancel routine did not finish\n";
+        } catch (const std::exception& error) {
+            if (Log) *Log += std::string("tutorial: cancel routine failed: ") + error.what() + "\n";
         }
+        return;
+    }
+    if (Desktop) {
         using C = DesktopCommand;
         switch (in.DesktopAction) {
         case C::Pause:
@@ -1132,6 +1135,14 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         }
     }
 #endif
+    if (!Desktop && in.PointerCancelled) {
+        P = {};
+        _ViewTouch = _ViewDragging = _ABtnHeld = false;
+        CutFollow = false;
+        Holder->CancelPointerGesture();
+        if (CurrentMode == Mode::Build) Build->PointerUpdate();
+        return;
+    }
     // ADDED(sims): held objects are moved to room 65534 (UIObjectHolder.SetSelected); FreeSims' lighting
     // texture lit that entry, our RoomColors leaves it transparent black - light it like the outside.
     if (S->Blueprint != nullptr && S->Blueprint->RoomColors.size() > 65534) S->Blueprint->RoomColors[65534] = st::Color::White();
@@ -1954,7 +1965,7 @@ void LotScreen::DrawBottom() {
     }
     // TS1: the active Sim's head in the middle of the pie (C# UIPieMenu draws the avatar head)
     if (Pie.IsOpen) Pie.Draw(*Bottom, S->SelectedSim() ? FaceFor(S->SelectedSim(), 0) : nullptr);
-    if (!S->Dialogs.empty() && S->Dialogs.front().Type != 9 && S->Dialogs.front().Type != 10)
+    if (HasModalSimDialog() && S->Dialogs.front().Type != 9 && S->Dialogs.front().Type != 10)
         DrawDialog();
 }
 

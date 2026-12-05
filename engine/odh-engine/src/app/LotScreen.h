@@ -61,10 +61,17 @@ public:
     void Draw();
 
     bool Desktop = false;
+    bool PortableControls = false;
     bool DesktopHostPaused = false;
-    // Only a closed nonblocking type4 help notification leaves PC controls live.
+    // PC help and the compact tutorial lesson can leave the lot controls live.
     bool DesktopPendingHelpOnly = false;
-    bool HasModalSimDialog() const { return !S->Dialogs.empty() && !(Desktop && DesktopPendingHelpOnly); }
+    bool HasModalSimDialog() const {
+        if (S->Dialogs.empty()) return false;
+        if (Desktop) return !DesktopPendingHelpOnly;
+        const auto& dialog = S->Dialogs.front();
+        return dialog.Type != 4 || !dialog.Tutorial || dialog.Block;
+    }
+    bool CompactLivePanelOpen() const { return TutorialLivePanelOpen; }
     void DrawDesktop();
     std::string DesktopCameraCursorPath() const;
 #ifndef __3DS__

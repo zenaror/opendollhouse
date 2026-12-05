@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Asset-backed App frame scheduling fixture. No input saves or state edits.
 #include "app/App.h"
+#include "app/ui/CheatState.h"
+#include "app/build/UIBuildMode.h"
+#include "app/buy/UIBuyMode.h"
+#include "app/buy/UIObjectHolder.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/ResGraphics.h"
 #include "audio/GameAudio.h"
@@ -9,6 +13,10 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "odh/loading_label.hpp"
 #include "simantics/VM.h"
+#include "simantics/VMArchitecture.h"
+#include "simantics/VMContext.h"
+#include "simantics/entities/VMAvatar.h"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 using namespace simapp;
@@ -283,12 +291,190 @@ static int lotLoadingAudio(App& app, const std::string& mode, bool& titleMusicRe
     return 0;
 }
 
+static int compactTutorial(App& app, LotSession& session) {
+    // Register with a live fixture entity to exercise the UI lifecycle. There
+    // is no authored wait tree on this household member.
+    auto* controller = session.SelectedSim();
+    require(controller && session.VM()->RegisterTS1Tutorial(controller),
+            "compact tutorial fixture could not register");
+    app.Speed = 0;
+    PendingDialog lesson;
+    lesson.Type = 4;
+    lesson.Tutorial = true;
+    lesson.Message = "Read this on the top screen, then use the controls below.";
+    session.Dialogs.push_back(lesson);
+    frame16(app);
+
+    int x = 0, y = 0;
+    auto visible = [&](const std::string& id) { return app.ScriptButtonPos(id, x, y); };
+    auto tap = [&](const std::string& id) {
+        require(visible(id), id.c_str());
+        click16(app, x, y);
+    };
+    require(!app.Lot()->HasModalSimDialog() && !visible("tab_mood"),
+            "nonblocking lesson captured the panel or registration did not collapse it");
+    tap("mode_live");
+    require(visible("tab_mood"), "compact panel did not open behind the lesson");
+    tap("compact_detail_need_0");
+    require(visible("compact_detail_close"), "touching a need did not show its authored help");
+    tap("compact_detail_close");
+    tap("tab_job");
+    tap("compact_detail_career");
+    require(visible("compact_detail_close"), "compact career detail did not open");
+    tap("compact_detail_close");
+    tap("compact_detail_skill_0");
+    require(visible("compact_detail_close"), "compact skill help did not open");
+    tap("compact_detail_close");
+    tap("tab_pers");
+    tap("compact_detail_trait_0");
+    require(visible("compact_detail_close"), "compact personality help did not open");
+    tap("compact_detail_close");
+    tap("tab_rel");
+    const auto& hits = app.Lot()->Hits;
+    const auto relationship = std::find_if(hits.begin(), hits.end(), [](const auto& hit) {
+        return hit.Id.rfind("compact_detail_relationship_", 0) == 0;
+    });
+    require(relationship != hits.end(), "compact tutorial fixture needs a known relationship");
+    const auto relationshipId = relationship->Id;
+    tap(relationshipId);
+    require(visible("compact_detail_close"), "compact relationship help did not open");
+    tap("compact_detail_close");
+    tap("mode_live");
+    require(!visible("tab_mood") && session.Dialogs.size() == 1 && session.Dialogs.front().Tutorial,
+            "closing the compact panel answered the lesson instead");
+    require(session.VM()->UnregisterTS1Tutorial(controller), "tutorial fixture could not unregister");
+    std::cout << "PASS compact tutorial leaves the touch controls live and opens the authored live-panel details\n";
+    return 0;
+}
+
+static int compactFocus(App& app, LotSession& session) {
+    struct PointerProbe final : UICustomLotControl {
+        int presses = 0, releases = 0, cancellations = 0;
+        void MouseDown(LotControlState&) override { ++presses; }
+        void MouseUp(LotControlState&) override { ++releases; }
+        void Update(LotControlState&, bool) override {}
+        void CancelPointer() override { ++cancellations; }
+        void Release() override {}
+    };
+    app.Speed = 0;
+    auto* lot = app.Lot();
+    lot->SetMode(LotScreen::Mode::Build);
+    require(lot->CurrentMode == LotScreen::Mode::Build, "compact fixture cannot enter Build");
+    lot->Build->SetTool(UIBuildMode::Tool::Wall);
+    require(lot->Build->Select(0), "fixture could not select the wall tool");
+    auto probe = std::make_unique<PointerProbe>();
+    auto* events = probe.get();
+    lot->Build->Control = std::move(probe);
+    frame16(app);
+
+    int x = 0, y = 0;
+    require(app.ScriptButtonPos("view", x, y), "compact Build touch view missing");
+    AppInput press;
+    press.TouchX = x; press.TouchY = y;
+    press.TouchDown = press.Touching = true;
+    frame16(app, press);
+    require(events->presses == 1 && events->releases == 0, "touch did not begin a Build gesture");
+
+    PendingDialog modal;
+    modal.Block = true;
+    modal.Message = "Focus loss with an active dialog";
+    session.Dialogs.push_back(modal);
+    AppInput cancel;
+    cancel.PointerCancelled = true;
+    frame16(app, cancel);
+    require(events->cancellations == 1 && events->releases == 0, "focus loss did not cancel Build under a dialog");
+    session.Dialogs.clear();
+
+    AppInput release;
+    release.TouchX = x; release.TouchY = y; release.TouchUp = true;
+    frame16(app, release);
+    require(events->releases == 0, "orphan touch release confirmed the cancelled Build gesture");
+    frame16(app, press);
+    frame16(app, release);
+    require(events->presses == 2 && events->releases == 1 && events->cancellations == 1,
+            "fresh gesture did not reach the preserved Build tool exactly once");
+    std::cout << "PASS compact Build focus loss cancels one capture without confirming it\n";
+    return 0;
+}
+
+static int compactCatalog(App& app, LotSession& session) {
+    app.Speed = 0;
+    auto* lot = app.Lot();
+    session.SetBudget(0);
+    lot->SetMode(LotScreen::Mode::Buy);
+    const auto items = UICatalog::Get().ByFunction(0, -1);
+    const auto item = std::find_if(items.begin(), items.end(), [](const auto* entry) { return entry->Price > 0; });
+    require(item != items.end(), "fixture needs a paid Buy catalog item");
+    lot->Buy->Current = {*item};
+
+    const auto entities = session.VM()->Entities.size();
+    require(!lot->Buy->Select(0) && lot->Buy->DesktopQueryVisible && lot->Buy->DesktopQueryUnaffordable &&
+            lot->Buy->DesktopQueryItem == *item && !lot->Holder->Holding,
+            "unaffordable item did not open a quote without materializing a purchase");
+    frame16(app);
+    const int y = lot->CursorY > 150 ? 4 : 174;
+    require(app.Top.Px[size_t(y) * app.Top.Width + 20] == RGBA(230, 75, 65) &&
+            session.Budget() == 0 && session.VM()->Entities.size() == entities,
+            "unaffordable compact quote was not painted or changed the household");
+    button16(app, BTN_B);
+    require(!lot->Buy->DesktopQueryVisible, "closing a compact quote did not return to the catalog");
+
+    lot->SetMode(LotScreen::Mode::Build);
+    lot->Build->SetTool(UIBuildMode::Tool::Floor);
+    const auto& floors = lot->Build->Current;
+    const auto floor = std::find_if(floors.begin(), floors.end(), [](const auto* entry) {
+        return entry->Price > 0 && entry->ResID != 0 && entry->Special == UICatalogElement::SpecialType::Floor;
+    });
+    require(floor != floors.end() && !session.CanAfford(int((*floor)->Price)),
+            "fixture needs an unaffordable floor brush");
+    require(lot->Build->Select(int(floor - floors.begin())) && lot->Build->Control,
+            "unaffordable compact floor brush cannot be selected for free operations");
+
+    using namespace FSO::SimAntics::Model;
+    auto* arch = session.Context()->Architecture();
+    auto tryFloor = [&](bool withFunds) {
+        for (int y = 2; y + 2 < arch->Height; ++y) {
+            for (int x = 2; x + 2 < arch->Width; ++x) {
+                if (arch->GetFloor(x, y, 1).Pattern != 0) continue;
+                VMArchitectureCommand command;
+                command.Type = VMArchitectureCommandType::FLOOR_RECT;
+                command.x = x; command.y = y; command.level = 1; command.pattern = (*floor)->ResID;
+                std::vector<VMArchitectureCommand> commands{command};
+                int cost = 0;
+                const bool ran = session.RunArchitecture(commands, cost);
+                if (cost <= 0) continue;
+                require(ran == withFunds && arch->GetFloor(x, y, 1).Pattern == (withFunds ? command.pattern : 0),
+                        "the command's actual floor cost did not gate the edit");
+                return commands;
+            }
+        }
+        throw std::runtime_error("no buildable fixture floor tile");
+    };
+    tryFloor(false);
+    require(session.Budget() == 0, "rejected floor advanced the budget");
+    session.SetBudget(1000);
+    auto eraser = tryFloor(true);
+    require(session.Budget() < 1000, "successful floor edit did not charge the family");
+    session.SetBudget(0);
+    eraser.front().pattern = 0;
+    int price = 0;
+    require(session.RunArchitecture(eraser, price) && price <= 0 && session.Budget() == -price &&
+            arch->GetFloor(eraser.front().x, eraser.front().y, 1).Pattern == 0,
+            "the selected brush could not erase the floor with zero household cash");
+    std::cout << "PASS compact catalog quote, rejected paid work, paid floor and zero-cash erasure\n";
+    return 0;
+}
+
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
+ const bool compact = mode == "compact-tutorial" || mode == "compact-focus" || mode == "compact-catalog";
+ // Compact fixtures exercise presentation and input without independent
+ // lot scripts introducing dialogs at the same frame boundary.
+ if(compact)CheatState::Get().Sweep=false;
  bool titleMusicRequested = false;
- App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=true;c.SkipIntro=true;c.VMBudgetMs=0;
+ App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=!compact;c.SkipIntro=true;c.VMBudgetMs=0;
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
  if (audioTest) {
@@ -304,11 +490,18 @@ int main(int argc,char**argv){try{
  require(a.Init(c),"init failed");
  if (audioTest) return lotLoadingAudio(a, mode, titleMusicRequested);
  if(mode=="presented")return presented(a);
- const int house=mode=="vacation-picker"?5:9;
+ const int house=compact?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
+ if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
  for(int i=0;i<240&&!a.Session();++i)a.Frame(AppInput{},0);require(a.Session()&&a.CurrentMode()==App::Mode::Live,"house not live");
- auto s=a.Session();require(s->Dialogs.empty(),"unexpected baseline dialog");auto vm=s->VM();
+ auto s=a.Session();
+ if(compact)s->Dialogs.clear(); // The copied house also has authentic startup notices.
+ else require(s->Dialogs.empty(),"unexpected baseline dialog");
+ auto vm=s->VM();
  if(mode=="vacation-picker")return vacationPicker(a,*s);
+ if(mode=="compact-tutorial")return compactTutorial(a,*s);
+ if(mode=="compact-focus")return compactFocus(a,*s);
+ if(mode=="compact-catalog")return compactCatalog(a,*s);
  bool hook=false;int64_t boundary=0;const auto before=s->Updates;
  vm->OnTraceInstruction=[&](auto*,uint16_t,int){if(hook||mode=="normal"||(mode=="edge"&&s->Updates-before<151))return;hook=true;boundary=s->Updates+1;
   if(mode=="travel"){require(bool(vm->OnRequestLotSwitch),"App travel consumer missing");vm->OnRequestLotSwitch(-1);}

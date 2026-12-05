@@ -90,6 +90,7 @@ public:
     void SetIllustration(odh::BitmapImage image) { _Illustration = std::move(image); }
 #endif
     bool WantsTextInput() const { return Open && _LotDetails && _LotDetails->Focus >= 0; }
+    std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     /// Feeds input; returns true when the dialog consumed it.
     bool Update(const AppInput& in);
     /// Returns whether this dialog reached its drawing path in this call.
