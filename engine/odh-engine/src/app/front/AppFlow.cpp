@@ -1008,15 +1008,13 @@ bool App::LotFlow(const AppInput& in) {
                 const bool returnThroughHole = magicTown && _Session->VM()->GetGlobalValue(34) != 1;
                 const int body = returnThroughHole ? 2 : 0;
                 const char* illustration = "";
-                if (_Cfg.Desktop) {
-                    switch (visitLeaveText) {
-                        case 143: illustration = "Downtown/dtphone.bmp"; break;
-                        case 145: illustration = "Nbhd/NeighborhoodPhone.bmp"; break;
-                        case 146: illustration = "Studiotown/stphone.bmp"; break;
-                        case 147:
-                            illustration = returnThroughHole ? "Magicland/mtclownhole.bmp" : "Magicland/mtphone.bmp";
-                            break;
-                    }
+                switch (visitLeaveText) {
+                    case 143: illustration = "Downtown/dtphone.bmp"; break;
+                    case 145: illustration = "Nbhd/NeighborhoodPhone.bmp"; break;
+                    case 146: illustration = "Studiotown/stphone.bmp"; break;
+                    case 147:
+                        illustration = returnThroughHole ? "Magicland/mtclownhole.bmp" : "Magicland/mtphone.bmp";
+                        break;
                 }
                 _LotDialog->Show(text.Live(visitLeaveText, 1, "Leaving?"),
                     text.Live(visitLeaveText, body,

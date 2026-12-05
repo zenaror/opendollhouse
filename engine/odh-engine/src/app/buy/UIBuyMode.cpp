@@ -124,7 +124,6 @@ UIBuyMode::UIBuyMode(LotScreen* owner) : UIModePanel(owner) {
         if (catalogPlacement && _PlacementDirectionGUID == placed.GUID)
             _PlacementDirection = placed.Dir;
         if (L->CurrentMode == LotScreen::Mode::Build) {
-            if (!L->Desktop) return;
             auto& build = *L->Build;
             const bool repeatFireplace = build.CurrentTool == UIBuildMode::Tool::Fireplace;
             if (build.CurrentTool != UIBuildMode::Tool::Door && build.CurrentTool != UIBuildMode::Tool::Window &&

@@ -88,36 +88,86 @@ void SimDialogView::Layout(LotSession& s) {
 
 }
 
-// ---- TS1(sims): Clothing dialog (dialog type 6; FreeSO VMTS1PurchasableOutfitHelper lists)
-void SimDialogView::LoadOutfits(LotSession& s) {
-    auto& d = s.Dialogs.front();
-    if (_OutfitAvatar == d.AvatarID && _OutfitType == d.OutfitType) return;
-    _OutfitAvatar = d.AvatarID; _OutfitType = d.OutfitType;
-    _Outfits.clear(); _OutfitPage = 0; _OutfitSel = -1;
-    auto av = dynamic_cast<FSO::SimAntics::VMAvatar*>(s.VM()->GetObjectById(d.AvatarID));
-    if (av == nullptr) return;
-    auto list = FSO::SimAntics::Engine::Utils::VMTS1Outfits::ValidOutfits(av, d.OutfitType);
-    _OutfitSel = FSO::SimAntics::Engine::Utils::VMTS1Outfits::GetSuitIndex(av, d.OutfitType);
+// Type 6 shares the VM outfit order with the desktop selector.
+namespace {
+constexpr int outfitColumns = 4;
+constexpr int outfitsPerPage = 8;
+constexpr int outfitPreviewWidth = 144;
+constexpr int outfitPreviewHeight = 164;
+enum OutfitControl { OutfitOK = outfitsPerPage, OutfitCancel, OutfitPrevious, OutfitNext };
+
+Rect OutfitCell(int slot) {
+    return Rect(32 + (slot % outfitColumns) * 66, 30 + (slot / outfitColumns) * 88, 60, 82);
+}
+
+const std::array<Rect, 4> outfitControls{
+    Rect(56, 210, 96, 24), Rect(168, 210, 96, 24), Rect(4, 100, 20, 40), Rect(296, 100, 20, 40)
+};
+
+std::string OutfitTexture(const std::string& body) {
+    const auto marker = body.find("BODY=");
+    return marker == std::string::npos ? body : body.substr(marker + 5);
+}
+
+cas::CASSimDesc OutfitDescription(const std::vector<std::string>& body, const std::string& selection) {
+    const auto parse = [](const std::string& value, const std::string& marker) {
+        cas::CASOutfit outfit;
+        outfit.Mesh = value.substr(0, value.find(','));
+        const auto texture = value.find(marker);
+        if (texture != std::string::npos) outfit.Texture = value.substr(texture + marker.size());
+        return outfit;
+    };
+    cas::CASSimDesc person;
+    person.Age = body[0] == "child" ? cas::CASAge::Child : cas::CASAge::Adult;
+    person.Gender = body[12] == "female" ? cas::CASGender::Female : cas::CASGender::Male;
+    person.Skin = body[14] == "drk" ? cas::CASSkin::Dark :
+                  body[14] == "med" ? cas::CASSkin::Medium : cas::CASSkin::Light;
+    person.Body = parse(selection, "BODY=");
+    person.Head = parse(body[2], "HEAD-HEAD=");
+    return person;
+}
+
+Canvas OutfitThumbnail(const std::string& body) {
     auto content = FSO::Content::TS1::TS1AvatarContent::Get();
-    for (auto& o : list) {
-        OutfitThumb t;
-        auto at = o.BodyString.find("BODY=");
-        t.Texture = (at == std::string::npos) ? o.BodyString : o.BodyString.substr(at + 5);
-        if (content != nullptr && !_DesktopWidth) {
-            if (auto tex = content->AvatarTextures.Get(t.Texture)) {
-                // the body texture's upper part (the shirt) as the thumbnail, like the original dialog
-                Canvas full;
-                full.Resize(tex->Width, tex->Height);
-                for (int i = 0; i < tex->Width * tex->Height; i++) {
-                    uint32_t p = tex->Paletted ? tex->Palette[tex->Indices[(size_t)i]] : tex->Pixels[(size_t)i];
-                    full.Px[(size_t)i] = (p & 0x00FFFFFFu) | 0xFF000000u;
-                }
-                int side = std::min(tex->Width, tex->Height);
-                UIGraphics::Resample(full, Rect(0, 0, side, side), t.Img, 56, 56);
-            }
+    const auto texture = content ? content->AvatarTextures.Get(OutfitTexture(body)) : nullptr;
+    if (!texture || texture->Width <= 0 || texture->Height <= 0) return {};
+    Canvas thumbnail(56, 56);
+    const int side = std::min(texture->Width, texture->Height);
+    for (int y = 0; y < thumbnail.Height; ++y) {
+        for (int x = 0; x < thumbnail.Width; ++x) {
+            thumbnail.Px[size_t(y) * thumbnail.Width + x] =
+                texture->Fetch(x * side / thumbnail.Width, y * side / thumbnail.Height) | 0xFF000000u;
         }
-        _Outfits.push_back(std::move(t));
     }
+    return thumbnail;
+}
+} // namespace
+
+void SimDialogView::ResetClothes() {
+    _OutfitAvatar = _OutfitType = -1;
+    _Outfits.clear();
+    _OutfitThumbs = {};
+    _OutfitPreview = {};
+    _OutfitSel = _OutfitThumbPage = _OutfitRendered = _OutfitPressed = -1;
+    _CompactClothesOpen = false;
+}
+
+void SimDialogView::LoadOutfits(LotSession& s) {
+    const auto& dialog = s.Dialogs.front();
+    if (_OutfitAvatar == dialog.AvatarID && _OutfitType == dialog.OutfitType) return;
+    ResetClothes();
+    _OutfitAvatar = dialog.AvatarID;
+    _OutfitType = dialog.OutfitType;
+    auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(s.VM()->GetObjectById(dialog.AvatarID));
+    if (!avatar) return;
+    using FSO::SimAntics::Engine::Utils::VMTS1Outfits;
+    auto choices = VMTS1Outfits::ValidOutfits(avatar, dialog.OutfitType);
+    if (!choices.empty()) {
+        _OutfitSel = std::clamp(int(VMTS1Outfits::GetSuitIndex(avatar, dialog.OutfitType)),
+                               0, int(choices.size()) - 1);
+    }
+    _Outfits.reserve(choices.size());
+    for (auto& choice : choices) _Outfits.push_back(std::move(choice.BodyString));
 }
 
 bool SimDialogView::UpdateClothes(LotSession& s, const AppInput& in) {
@@ -141,29 +191,55 @@ bool SimDialogView::UpdateClothes(LotSession& s, const AppInput& in) {
         } else if (choice == 1 || (choice == 0 && _OutfitSel >= 0 && _OutfitSel < count && !_Btns[0].Disabled)) {
             FrontSound("ui_click");
             s.RespondDialog(choice == 0 ? 1 : 0, choice == 0 ? std::to_string(_OutfitSel) : "-1");
-            _OutfitAvatar = _OutfitType = -1; _Outfits.clear(); _Btns.clear(); _DesktopPressed = -1; _DesktopWidth = 0; _DesktopType = 0;
+            ResetClothes(); _Btns.clear(); _DesktopPressed = -1; _DesktopWidth = 0; _DesktopType = 0;
         }
         return true;
     }
 #endif
-    int n = (int)_Outfits.size(), pages = std::max(1, (n + 7) / 8);
-    if (in.Down & BTN_RIGHT) _OutfitPage = std::min(pages - 1, _OutfitPage + 1);
-    if (in.Down & BTN_LEFT) _OutfitPage = std::max(0, _OutfitPage - 1);
-    if (in.Down & BTN_B) { FrontSound("ui_click"); s.RespondDialog(0); return true; } // 0 = cancel (FreeSO)
-    if (in.TouchDown) {
-        for (size_t i = 0; i < _OutfitRects.size(); i++) {
-            if (!_OutfitRects[i].Contains(in.TouchX, in.TouchY)) continue;
-            int idx = _OutfitPage * 8 + (int)i;
-            if (idx >= n) break;
-            FrontSound("ui_click");
-            s.RespondDialog(1, std::to_string(idx)); // the index in temp 0/1 (VMDialogPrivateStrings TS1Clothes)
-            return true;
-        }
-        if (Rect(4, 100, 20, 40).Contains(in.TouchX, in.TouchY)) _OutfitPage = std::max(0, _OutfitPage - 1);
-        if (Rect(296, 100, 20, 40).Contains(in.TouchX, in.TouchY)) _OutfitPage = std::min(pages - 1, _OutfitPage + 1);
-        if (Rect(120, 210, 80, 24).Contains(in.TouchX, in.TouchY)) { FrontSound("ui_click"); s.RespondDialog(0); return true; }
+    if (!_CompactClothesOpen) return true; // The first draw builds the selection and preview.
+    const int count = int(_Outfits.size());
+    const int page = std::max(0, _OutfitSel) / outfitsPerPage;
+    int touch = -1;
+    for (int slot = 0; slot < outfitsPerPage && page * outfitsPerPage + slot < count; ++slot) {
+        if (OutfitCell(slot).Contains(in.TouchX, in.TouchY)) touch = slot;
     }
-    if ((in.Down & BTN_A) && _OutfitSel >= 0 && _OutfitSel < n) { s.RespondDialog(1, std::to_string(_OutfitSel)); return true; }
+    for (size_t control = 0; control < outfitControls.size(); ++control) {
+        const int button = OutfitOK + int(control);
+        if ((button == OutfitPrevious && page == 0) ||
+            (button == OutfitNext && (page + 1) * outfitsPerPage >= count)) continue;
+        if (outfitControls[control].Contains(in.TouchX, in.TouchY)) touch = button;
+    }
+    if (in.PointerCancelled) _OutfitPressed = -1;
+    else if (in.TouchDown) _OutfitPressed = touch;
+    const int action = !in.PointerCancelled && in.TouchUp && _OutfitPressed == touch ? touch : -1;
+    if (in.TouchUp) _OutfitPressed = -1;
+
+    const bool cancel = (in.Down & BTN_B) || action == OutfitCancel;
+    const bool accept = ((in.Down & BTN_A) || action == OutfitOK) &&
+                        _OutfitSel >= 0 && _OutfitSel == _OutfitRendered &&
+                        (_OutfitPreview.Width || _OutfitThumbs[size_t(_OutfitSel % outfitsPerPage)].Width);
+    if (cancel || accept) {
+        FrontSound("ui_click");
+        s.RespondDialog(cancel ? 0 : 1, cancel ? "-1" : std::to_string(_OutfitSel));
+        ResetClothes();
+        _Btns.clear();
+        return true;
+    }
+    if (!count) return true;
+    int selection = _OutfitSel;
+    if (action >= 0 && action < OutfitOK) selection = page * outfitsPerPage + action;
+    else if (action == OutfitPrevious) selection -= outfitsPerPage;
+    else if (action == OutfitNext) selection += outfitsPerPage;
+    else if (in.Down & BTN_LEFT) selection = (_OutfitSel + count - 1) % count;
+    else if (in.Down & BTN_RIGHT) selection = (_OutfitSel + 1) % count;
+    else if (in.Down & BTN_UP) selection -= outfitColumns;
+    else if (in.Down & BTN_DOWN) selection += outfitColumns;
+    selection = std::clamp(selection, 0, count - 1);
+    if (selection != _OutfitSel) {
+        _OutfitSel = selection;
+        _OutfitPressed = -1;
+        FrontSound("ui_click");
+    }
     return true;
 }
 
@@ -186,17 +262,7 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
             if (size_t(_OutfitSel) < choices.size() && body.size() > 14) {
                 // Isolated CAS renderer: selecting a preview must never dress the
                 // world avatar or mutate its character/outfit before confirmation.
-                cas::CASSimDesc person;
-                person.Age = body[0] == "child" ? cas::CASAge::Child : cas::CASAge::Adult;
-                person.Gender = body[12] == "female" ? cas::CASGender::Female : cas::CASGender::Male;
-                person.Skin = body[14] == "drk" ? cas::CASSkin::Dark : body[14] == "med" ? cas::CASSkin::Medium : cas::CASSkin::Light;
-                const auto parse = [](const std::string& value, const std::string& marker) {
-                    cas::CASOutfit outfit; const auto comma = value.find(','); outfit.Mesh = value.substr(0, comma);
-                    const auto texture = value.find(marker); if (texture != std::string::npos) outfit.Texture = value.substr(texture + marker.size());
-                    return outfit;
-                };
-                person.Body = parse(choices[size_t(_OutfitSel)].BodyString, "BODY=");
-                person.Head = parse(body[2], "HEAD-HEAD=");
+                const auto person = OutfitDescription(body, choices[size_t(_OutfitSel)].BodyString);
                 static cas::CASSimPreview preview;
                 bool head = false, dressed = false; preview.Set(person, &head, &dressed);
                 static auto last = std::chrono::steady_clock::now();
@@ -228,53 +294,106 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
         return;
     }
 #endif
-    auto& d = s.Dialogs.front();
-    auto& T = FrontStrings::Get();
-    auto& art = FrontArt::Get();
-    auto panel = [&](Canvas& c, const Rect& r) {
-        if (art.DialogTiler.Width > 0) { NineSlice(c, art.DialogTiler, r, 14); NineSlice(c, art.DialogTiler, Rect(r.X + 3, r.Y + 3, r.W - 6, r.H - 6), 14); }
-        else c.FillRoundRect(r, 10, RGBA(14, 22, 96, 245));
-    };
-    std::string title = ToLatin1(d.Title.empty() ? std::string("Clothing") : d.Title);
-    top.Dim(0, 0, top.Width, top.Height, 150);
-    Rect p(8, 40, top.Width - 16, 150);
-    panel(top, p);
-    TextCentered(top, TS1Size::S16, Rect(p.X, p.Y + 8, p.W, 22), title, RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
-    auto lines = Wrap(TS1Size::S12, ToLatin1(d.Message), p.W - 30);
-    int y = p.Y + 38;
-    for (size_t i = 0; i < lines.size() && i < 5; i++) { TextCentered(top, TS1Size::S12, Rect(p.X, y, p.W, 16), lines[i], RGBA(255, 255, 255), RGBA(0, 0, 30, 200)); y += 16; }
-    // bottom: the outfits
-    bottom.Dim(0, 0, bottom.Width, bottom.Height, 170);
-    Rect bp(4, 4, bottom.Width - 8, 232);
-    panel(bottom, bp);
-    TextCentered(bottom, TS1Size::S12, Rect(bp.X, bp.Y + 6, bp.W, 16), title, RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
-    _OutfitRects.clear();
-    int n = (int)_Outfits.size(), pages = std::max(1, (n + 7) / 8);
-    for (int k = 0; k < 8; k++) {
-        int idx = _OutfitPage * 8 + k;
-        Rect r(32 + (k % 4) * 66, 30 + (k / 4) * 88, 60, 82);
-        _OutfitRects.push_back(r);
-        if (idx >= n) continue;
-        bottom.FillRoundRect(r, 6, idx == _OutfitSel ? RGBA(40, 90, 190) : RGBA(0, 0, 40));
-        auto& o = _Outfits[(size_t)idx];
-        if (o.Img.Width > 0) bottom.Blit(o.Img.Px.data(), o.Img.Width, o.Img.Height, r.X + 2, r.Y + 2, false);
-        if (idx == _OutfitSel) bottom.StrokeRoundRect(r.X, r.Y, r.W, r.H, 6, RGBA(0, 255, 255));
-        std::string nm = o.Texture;
-        auto u = nm.find('_'); if (u != std::string::npos) nm = nm.substr(u + 1);
-        // FIX(sims) QA3: long names ("beach...") use two lines instead of an ellipsis
-        if (TextW(TS1Size::S9, nm) <= r.W - 2) TextCentered(bottom, TS1Size::S9, Rect(r.X, r.Bottom() - 22, r.W, 12), nm, RGBA(220, 230, 255));
-        else {
-            size_t cut = nm.size() / 2;
-            while (cut + 1 < nm.size() && TextW(TS1Size::S9, nm.substr(0, cut + 1)) <= r.W - 2) cut++;
-            TextCentered(bottom, TS1Size::S9, Rect(r.X, r.Bottom() - 24, r.W, 11), nm.substr(0, cut), RGBA(220, 230, 255));
-            TextCentered(bottom, TS1Size::S9, Rect(r.X, r.Bottom() - 13, r.W, 11), Fit(TS1Size::S9, nm.substr(cut), r.W - 2), RGBA(220, 230, 255));
+    _CompactClothesOpen = true;
+    const auto& dialog = s.Dialogs.front();
+    auto& strings = FrontStrings::Get();
+    const int count = int(_Outfits.size());
+    const int page = std::max(0, _OutfitSel) / outfitsPerPage;
+    if (_OutfitThumbPage != page) {
+        _OutfitThumbPage = page;
+        for (int slot = 0; slot < outfitsPerPage; ++slot) {
+            const int index = page * outfitsPerPage + slot;
+            _OutfitThumbs[size_t(slot)] = index < count ? OutfitThumbnail(_Outfits[size_t(index)]) : Canvas();
         }
     }
-    if (n == 0) TextCentered(bottom, TS1Size::S10, Rect(bp.X, 100, bp.W, 14), "No outfits to choose from.", RGBA(220, 230, 255));
-    if (_OutfitPage > 0) bottom.FillTriangle(8, 120, 20, 104, 20, 136, RGBA(150, 200, 255));
-    if (_OutfitPage + 1 < pages) bottom.FillTriangle(312, 120, 300, 104, 300, 136, RGBA(150, 200, 255));
-    TextButton cancel; cancel.Label = T.Get(152, 1, "Cancel"); cancel.R = Rect(120, 210, 80, 24);
-    cancel.Draw(bottom);
+    if (_OutfitRendered != _OutfitSel) {
+        _OutfitRendered = _OutfitSel;
+        _OutfitPreview = {};
+        auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(s.VM()->GetObjectById(dialog.AvatarID));
+        if (avatar && _OutfitSel >= 0) {
+            const auto body = FSO::SimAntics::Engine::VMSuitProvider::BodyStringsOf(avatar);
+            if (body.size() > 14) {
+                // A static pose fits the compact screen. Keep one image and release the depth buffer
+                // and preview avatar after drawing it. The live avatar never changes.
+                const auto person = OutfitDescription(body, _Outfits[size_t(_OutfitSel)]);
+                auto preview = std::make_unique<cas::CASSimPreview>();
+                bool head = false, dressed = false;
+                preview->Set(person, &head, &dressed);
+                if (preview->Valid() && head && dressed) {
+                    _OutfitPreview.Resize(outfitPreviewWidth, outfitPreviewHeight);
+                    std::fill(_OutfitPreview.Px.begin(), _OutfitPreview.Px.end(), 0u);
+                    const auto pixels = preview->Draw(_OutfitPreview, Rect(0, 0, outfitPreviewWidth, outfitPreviewHeight),
+                        outfitPreviewWidth / 2.f, outfitPreviewHeight - 6.f,
+                        person.Age == cas::CASAge::Child ? 102.f : 145.f, 0.f, false).Pixels;
+                    if (!pixels) _OutfitPreview = {};
+                }
+            }
+        }
+    }
+
+    auto& art = FrontArt::Get();
+    const auto panel = [&](Canvas& canvas, const Rect& rect) {
+        if (art.DialogTiler.Width)
+            NineSlice(canvas, art.DialogTiler, rect, 14);
+        else
+            canvas.FillRoundRect(rect, 10, RGBA(14, 22, 96, 245));
+    };
+    top.Dim(0, 0, top.Width, top.Height, 150);
+    const Rect box(8, 12, top.Width - 16, top.Height - 24);
+    panel(top, box);
+    const std::string title = ToLatin1(dialog.Title.empty()
+        ? strings.Get(220, 4, "Please Select Outfit") : dialog.Title);
+    TextCentered(top, TS1Size::S16, Rect(box.X + 8, box.Y + 8, box.W - 16, 22),
+                 Fit(TS1Size::S16, title, box.W - 16), RGBA(255, 216, 96));
+    const int previewX = box.X + 14, previewY = box.Y + 38;
+    if (_OutfitPreview.Width) {
+        top.Blit(_OutfitPreview.Px.data(), _OutfitPreview.Width, _OutfitPreview.Height, previewX, previewY, true);
+    } else if (_OutfitSel >= 0) {
+        const auto& thumb = _OutfitThumbs[size_t(_OutfitSel % outfitsPerPage)];
+        if (thumb.Width)
+            top.BlitScaled(thumb.Px.data(), thumb.Width, thumb.Height, Rect(previewX + 16, previewY + 20, 112, 112), false);
+    }
+    const int textX = previewX + outfitPreviewWidth + 12;
+    const int textWidth = box.Right() - textX - 12;
+    const auto lines = Wrap(TS1Size::S12, ToLatin1(dialog.Message), textWidth);
+    for (size_t i = 0; i < lines.size() && i < 9; ++i)
+        Text(top, TS1Size::S12, textX, previewY + int(i) * 17, lines[i], RGBA(255, 255, 255));
+
+    bottom.Dim(0, 0, bottom.Width, bottom.Height, 170);
+    const Rect strip(4, 4, bottom.Width - 8, bottom.Height - 8);
+    panel(bottom, strip);
+    TextCentered(bottom, TS1Size::S12, Rect(strip.X + 8, strip.Y + 6, strip.W - 16, 16),
+                 Fit(TS1Size::S12, title, strip.W - 16), RGBA(255, 216, 96));
+    for (int slot = 0; slot < outfitsPerPage && page * outfitsPerPage + slot < count; ++slot) {
+        const int index = page * outfitsPerPage + slot;
+        const auto rect = OutfitCell(slot);
+        const bool selected = index == _OutfitSel;
+        bottom.FillRoundRect(rect, 6, selected ? RGBA(40, 90, 190) : RGBA(0, 0, 40));
+        if (selected) bottom.StrokeRoundRect(rect.X, rect.Y, rect.W, rect.H, 6, RGBA(0, 255, 255));
+        const auto& thumb = _OutfitThumbs[size_t(slot)];
+        if (thumb.Width) bottom.Blit(thumb.Px.data(), thumb.Width, thumb.Height, rect.X + 2, rect.Y + 2, false);
+        auto name = OutfitTexture(_Outfits[size_t(index)]);
+        const auto prefix = name.find('_');
+        if (prefix != std::string::npos) name.erase(0, prefix + 1);
+        const auto nameLines = Wrap(TS1Size::S9, name, rect.W - 4);
+        for (size_t i = 0; i < nameLines.size() && i < 2; ++i) {
+            const Rect label(rect.X + 2, rect.Y + 57 + int(i) * 11, rect.W - 4, 11);
+            TextCentered(bottom, TS1Size::S9, label, Fit(TS1Size::S9, nameLines[i], label.W), RGBA(220, 230, 255));
+        }
+    }
+    if (page > 0) bottom.FillTriangle(8, 120, 20, 104, 20, 136, RGBA(150, 200, 255));
+    if ((page + 1) * outfitsPerPage < count) bottom.FillTriangle(312, 120, 300, 104, 300, 136, RGBA(150, 200, 255));
+    _Btns.resize(2);
+    _Btns[0].R = outfitControls[0];
+    _Btns[1].R = outfitControls[1];
+    _Btns[0].Label = strings.Get(152, 0, "OK");
+    _Btns[1].Label = strings.Get(152, 1, "Cancel");
+    _Btns[0].Disabled = _OutfitSel < 0 || (!_OutfitPreview.Width && !_OutfitThumbs[size_t(_OutfitSel % outfitsPerPage)].Width);
+    _Btns[1].Disabled = false;
+    for (size_t i = 0; i < _Btns.size(); ++i) {
+        _Btns[i].Selected = _OutfitPressed == OutfitOK + int(i);
+        _Btns[i].Draw(bottom);
+    }
 }
 
 // ---- FIX(sims): the spellbook (dialog type 12)
@@ -584,6 +703,10 @@ bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInpu
 }
 
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
+    if (_CompactClothesOpen && (s.Dialogs.empty() || s.Dialogs.front().Type != 6)) {
+        ResetClothes();
+        _Btns.clear();
+    }
     if (s.Dialogs.empty()) {
         if (in.PointerCancelled || !_SituationHelpTarget || !s.VM() ||
             _SituationHelpTarget != s.VM()->TS1TutorialHelpTarget()) {
@@ -1224,6 +1347,10 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
 }
 
 bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bottom) {
+    if (_CompactClothesOpen && (s.Dialogs.empty() || s.Dialogs.front().Type != 6)) {
+        ResetClothes();
+        _Btns.clear();
+    }
     const bool desktop = &top == &bottom;
     const Rect footer(4, bottom.Height - LotScreen::CompactTutorialFooterHeight,
                       LotScreen::GadgetRect.W - 8, LotScreen::CompactTutorialFooterHeight - 3);

@@ -14,6 +14,7 @@
 // The lot selection dialogs (types 5/7/8/11/13) are not drawn here: the App opens the destination map instead
 // (front/AppFlow.cpp, NeighbourhoodScreen::BeginPick).
 #pragma once
+#include <array>
 #include <vector>
 #include "app/Canvas.h"
 #include "app/Input.h"
@@ -83,12 +84,14 @@ private:
     Canvas _Tile;
     bool _TileLoaded = false;
     void Layout(LotSession& s);
-    // TS1(sims): the Clothing dialog (type 6): outfit thumbnails (their body textures), a page of 8
-    struct OutfitThumb { std::string Texture; Canvas Img; };
-    std::vector<OutfitThumb> _Outfits;
-    int _OutfitPage = 0, _OutfitSel = -1;
+    // Cache only the visible thumbnail page and the selected Sim's pose.
+    std::vector<std::string> _Outfits;
+    std::array<Canvas, 8> _OutfitThumbs;
+    Canvas _OutfitPreview;
+    int _OutfitSel = -1, _OutfitThumbPage = -1, _OutfitRendered = -1, _OutfitPressed = -1;
     int16_t _OutfitAvatar = -1, _OutfitType = -1;
-    std::vector<Rect> _OutfitRects;
+    bool _CompactClothesOpen = false;
+    void ResetClothes();
     void LoadOutfits(LotSession& s);
     bool UpdateClothes(LotSession& s, const AppInput& in);
     void DrawClothes(LotSession& s, Canvas& top, Canvas& bottom);

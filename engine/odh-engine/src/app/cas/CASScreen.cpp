@@ -133,7 +133,7 @@ void CASScreen::BeginEdit(int memberIndex) {
         // a new Sim: adult, the opposite sex of the last adult added, the family's skin tone, a random look;
         // all 25 personality points still to spend; interests from the template's 'init traits'
         _Edit = CASSimDesc();
-        CASGender g = _Cfg.Desktop ? CASGender::Male : CASGender::Female;
+        CASGender g = CASGender::Male;
         for (auto& m : _Family.Members) if (m.Age == CASAge::Adult) g = m.Gender == CASGender::Female ? CASGender::Male : CASGender::Female;
         _Edit.Gender = g;
         if (!_Family.Members.empty()) _Edit.Skin = _Family.Members.back().Skin;

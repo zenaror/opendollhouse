@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Asset-backed App frame scheduling fixture. No input saves or state edits.
 #include "app/App.h"
+#include "app/cas/CASScreen.h"
+#include "app/buy/UICatalog.h"
 #include "app/ui/CheatState.h"
 #include "app/build/UIBuildMode.h"
 #include "app/buy/UIBuyMode.h"
@@ -14,6 +16,7 @@
 #include "content/TS1NeighbourProvider.h"
 #include "content/TS1JobProvider.h"
 #include "files/formats/iff/chunks/CARR.h"
+#include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "odh/loading_label.hpp"
 #include "simantics/VM.h"
@@ -21,11 +24,16 @@
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/engine/VMQueuedAction.h"
+#include "simantics/engine/VMDialogOperand.h"
+#include "simantics/engine/VMTS1Outfits.h"
+#include "simantics/engine/VMTS1Travel.h"
+#include "simantics/engine/VMSuitProvider.h"
 #include "simantics/engine/VMThread.h"
 #include "world/model/Blueprint.h"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <cmath>
 #include <stdexcept>
 using namespace simapp;
 static void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -786,15 +794,311 @@ static int desktopReopen(LotSession& session) {
     return 0;
 }
 
+static int wardrobe(App& app, LotSession& lot) {
+    using FSO::SimAntics::Engine::Utils::VMTS1Outfits;
+    using FSO::SimAntics::Engine::VMSuitProvider;
+    using FSO::SimAntics::Primitives::VMDialogResult;
+    using FSO::SimAntics::Primitives::VMDialogType;
+    app.Speed = 0;
+    const auto adult = std::find_if(lot.Family.begin(), lot.Family.end(), [](auto* sim) {
+        return sim && !sim->IsPet() && VMTS1Outfits::CountSuits(sim, 0) > 9;
+    });
+    require(adult != lot.Family.end(), "Wardrobe fixture needs an adult with multiple pages");
+    auto* sim = *adult;
+    const int count = VMTS1Outfits::CountSuits(sim, 0);
+    const auto open = [&](int16_t outfitType = 0) {
+        auto answer = std::make_shared<VMDialogResult>();
+        answer->Type = VMDialogType::TS1Clothes;
+        sim->Thread->BlockingState = answer;
+        PendingDialog prompt;
+        prompt.Type = 6;
+        prompt.Title = "Clothing";
+        prompt.Block = true;
+        prompt.CallerID = prompt.AvatarID = sim->ObjectID;
+        prompt.OutfitType = outfitType;
+        lot.Dialogs.push_back(prompt);
+        frame16(app);
+        require(app.DrawnFrame().modal && lot.Dialogs.size() == 1, "Wardrobe was not drawn");
+        return answer;
+    };
+    const auto original = VMSuitProvider::BodyStringsOf(sim);
+    const int start = std::clamp(int(VMTS1Outfits::GetSuitIndex(sim, 0)), 0, count - 1);
+    Canvas emptyPanel;
+    if (!app.IsDesktop()) {
+        const auto empty = open(99);
+        button16(app, BTN_A);
+        require(!empty->Responded, "An empty wardrobe accepted a selection");
+        emptyPanel = app.Top;
+        button16(app, BTN_B);
+        require(empty->Responded && empty->ResponseCode == 0, "Empty wardrobe could not be dismissed");
+    }
+    auto answer = open();
+    if (!app.IsDesktop()) {
+        // The fallback swatch ends at y=182. Below it the two dialogs differ
+        // only where the isolated 3D preview renders the lower body.
+        int modelPixels = 0;
+        for (int y = 183; y < 210; ++y)
+            for (int x = 22; x < 166; ++x) {
+                const auto i = size_t(y) * app.Top.Width + x;
+                modelPixels += app.Top.Px[i] != emptyPanel.Px[i];
+            }
+        require(modelPixels > 24 && modelPixels < 144 * 27, "The isolated 3D pose did not appear below the fallback swatch");
+        std::cout << "WARDROBE_3D lower_pose_pixels=" << modelPixels << '\n';
+    }
+    int selection = start;
+    auto preview = app.Top.Px;
+    for (int i = 0; i < 9; ++i) {
+        button16(app, BTN_RIGHT);
+        selection = (selection + 1) % count;
+    }
+    require(!answer->Responded && lot.Dialogs.size() == 1, "Directional selection accepted the outfit");
+    require(VMSuitProvider::BodyStringsOf(sim) == original, "Wardrobe preview dressed the live Sim");
+    require(preview != app.Top.Px, "Selecting an outfit did not redraw the preview");
+    button16(app, BTN_A);
+    require(lot.Dialogs.empty() && answer->Responded && answer->ResponseCode == 1 &&
+            answer->ResponseText == std::to_string(selection), "A did not confirm the previewed outfit");
+
+    const int purchased = (selection + 1) % count;
+    require(VMTS1Outfits::SetSuit(sim, 0, purchased) != -2 &&
+            VMTS1Outfits::GetSuitIndex(sim, 0) == purchased, "Could not set another outfit between dialog openings");
+    const auto purchasedBody = VMSuitProvider::BodyStringsOf(sim);
+    answer = open();
+    button16(app, BTN_A);
+    require(answer->Responded && answer->ResponseText == std::to_string(purchased),
+            "Reopened wardrobe did not select the new outfit");
+
+    answer = open();
+    button16(app, BTN_RIGHT);
+    button16(app, BTN_B);
+    require(answer->Responded && answer->ResponseCode == 0 && answer->ResponseText == "-1" &&
+            VMSuitProvider::BodyStringsOf(sim) == purchasedBody, "Cancel modified the outfit");
+    if (!app.IsDesktop()) {
+        answer = open();
+        const int pageStart = purchased / 8 * 8;
+        const int slot = purchased % 8 == 0 ? 1 : 0;
+        require(pageStart + slot < count, "Fixture needs another outfit on the selected page");
+        AppInput interrupted;
+        interrupted.TouchX = 48 + slot * 66;
+        interrupted.TouchY = 55;
+        interrupted.TouchDown = interrupted.Touching = true;
+        frame16(app, interrupted);
+        interrupted.TouchDown = interrupted.Touching = false;
+        interrupted.PointerCancelled = true;
+        frame16(app, interrupted);
+        interrupted.PointerCancelled = false;
+        interrupted.TouchUp = true;
+        frame16(app, interrupted);
+        require(!answer->Responded, "Interrupted touch committed an outfit");
+        touch16(app, 48 + slot * 66, 55);
+        require(!answer->Responded && lot.Dialogs.size() == 1 &&
+                VMSuitProvider::BodyStringsOf(sim) == purchasedBody, "Touch selected and confirmed at once");
+        int x = 0, y = 0;
+        require(app.ScriptButtonPos("simdlg0", x, y), "Compact OK button missing");
+        touch16(app, x, y);
+        require(answer->Responded && answer->ResponseCode == 1 &&
+                answer->ResponseText == std::to_string(pageStart + slot), "Touch OK did not confirm the selected tile");
+    }
+    std::cout << "PASS wardrobe layout=" << (app.IsDesktop() ? "desktop" : "compact")
+              << " choices=" << count << " directional=" << selection << " reopened=" << purchased << '\n';
+    return 0;
+}
+
+static int buildRepeat(App& app, LotSession& session) {
+    using Tool = UIBuildMode::Tool;
+    using FSO::SimAntics::Model::VMPlacementError;
+    auto& holder = *app.Lot()->Holder;
+    auto& build = *app.Lot()->Build;
+    auto* architecture = session.Context()->Architecture();
+    app.Lot()->SetMode(LotScreen::Mode::Build);
+    const auto moveToFreeTile = [&](int fromX, int fromY) {
+        for (int y = fromY; y < architecture->Height - 1; ++y) {
+            for (int x = fromX; x < architecture->Width - 1; ++x) {
+                holder.MoveSelected(st::Vector2(float(x), float(y)), 1);
+                if (holder.Holding->CanPlace == VMPlacementError::Success) return true;
+            }
+        }
+        return false;
+    };
+    for (const auto tool : {Tool::Door, Tool::Window, Tool::Fireplace}) {
+        build.SetTool(tool);
+        session.SetBudget(50000);
+        int choice = -1;
+        for (size_t i = 0; i < build.Current.size(); ++i) {
+            if (build.Current[i]->Price > 0 && build.Select(int(i)) && holder.Holding &&
+                moveToFreeTile(1, 1)) {
+                choice = int(i);
+                break;
+            }
+        }
+        require(choice >= 0, "Fixture lot has no valid placement for this Build tool");
+        const auto guid = holder.Holding->GUID;
+        const auto price = holder.Holding->Price;
+        holder.MoveSelected(st::Vector2(-1.f, -1.f), 1);
+        require(!holder.PutDown(false) && holder.Holding && session.Budget() == 50000,
+                "An invalid placement caused a charge or changed the preview");
+        require(moveToFreeTile(1, 1) && holder.PutDown(false), "Valid Build placement failed");
+        require(holder.Holding && holder.Holding->GUID == guid && session.Budget() == 50000 - price,
+                "Valid Build purchase did not charge once and rearm the same item");
+        session.SetBudget(price);
+        require(moveToFreeTile(1, 1) && holder.PutDown(false), "Build could not spend the remaining balance");
+        require(!holder.Holding && session.Budget() == 0,
+                "Build rearmed an unaffordable copy or charged the wrong amount");
+        std::cout << "BUILD_REPEAT layout=" << (app.IsDesktop() ? "desktop" : "compact")
+                  << " tool=" << int(tool) << " guid=" << guid << " price=" << price << '\n';
+    }
+    std::cout << "PASS repeated door, window and fireplace placement with correct charges\n";
+    return 0;
+}
+
+static int casDefault(bool desktop, const std::string& data, const std::string& save) {
+    using namespace simapp::cas;
+    CASScreen::Config settings;
+    settings.DataRoot = data;
+    settings.UserDataDir = save + "/UserData";
+    settings.Desktop = desktop;
+    CASScreen screen(settings);
+    require(screen.Ready(), "CAS is not ready");
+    screen.TextInput = [](const CASTextRequest&, std::string& value) { value = "Pat"; return true; };
+    const auto press = [&](uint32_t button) { AppInput in; in.Down = button; screen.Update(in, 16); };
+    if (desktop && screen.WantsTextInput()) {
+        AppInput leaveName;
+        leaveName.TextCancel = true;
+        screen.Update(leaveName, 16);
+    }
+    press(BTN_X);
+    if (desktop) {
+        require(screen.WantsTextInput(), "First name field did not open in CAS");
+        AppInput input;
+        input.TextEvents.push_back({AppInput::TextEvent::Type::Insert, "Pat"});
+        input.TextEvents.push_back({AppInput::TextEvent::Type::Accept, {}});
+        screen.Update(input, 16);
+    } else press(BTN_SELECT);
+    press(BTN_A);
+    if (screen.Family().Members.empty()) press(BTN_A);
+    if (screen.Family().Members.empty()) std::cerr << screen.Describe() << screen.Log;
+    require(screen.Family().Members.size() == 1, "CAS did not confirm the draft Sim");
+    const auto& adult = screen.Family().Members.front();
+    require(adult.Age == CASAge::Adult && adult.Gender == CASGender::Male,
+            "The initial CAS draft was not a male adult");
+    std::cout << "PASS CAS first adult layout=" << (desktop ? "desktop" : "compact") << '\n';
+    return 0;
+}
+
+static void checkVisitIllustration(App& app, const char* name) {
+    Canvas art;
+    require(front::ResGraphics::Get().Load(name, art) && art.Width > 0 && art.Height > 0,
+            "Visit illustration missing from the original resources");
+    require(front::GameOptions::Get().Tap("gopt_nbhd"), "Could not request the neighborhood from Options");
+    frame16(app);
+    require(app.DrawnFrame().modal, "Visit exit prompt was not drawn");
+    if (!app.IsDesktop()) {
+        const float scale = std::min(60.f / art.Width, 60.f / art.Height);
+        const int w = std::max(1, int(scale * art.Width));
+        const int h = std::max(1, int(scale * art.Height));
+        Canvas sample(w, h);
+        sample.BlitScaled(art.Px.data(), art.Width, art.Height, Rect(0, 0, w, h), true);
+        const auto& screen = app.UI();
+        const int pictureX = (screen.Width - 280) / 2 + 12;
+        bool found = false;
+        for (int originY = 30; originY + h < screen.Height && !found; ++originY) {
+            int comparable = 0, matching = 0;
+            for (int y = 0; y < h; y += 3) {
+                for (int x = 0; x < w; x += 3) {
+                    const auto pixel = sample.Px[size_t(y) * w + x];
+                    if (pixel >> 24 != 255) continue;
+                    ++comparable;
+                    if (screen.Px[size_t(originY + y) * screen.Width + pictureX + x] == pixel) ++matching;
+                }
+            }
+            found = comparable > 50 && matching == comparable;
+        }
+        require(found, "Compact visit exit omitted or changed the original illustration");
+    }
+    button16(app, BTN_B);
+    require(!app.DrawnFrame().modal && app.CurrentMode() == App::Mode::Live, "Cancel exited the visit");
+    std::cout << "VISIT_EXIT layout=" << (app.IsDesktop() ? "desktop" : "compact") << " art=" << name << '\n';
+}
+
+static int visitArt(App& app, LotSession& home) {
+    app.Speed = 0;
+    const int originalHouse = home.HouseNumber;
+    const int originalRoute = home.VM()->GetGlobalValue(34);
+    home.HouseNumber = 26;
+    require(home.VisitLeaveTextTable() == 143, "Downtown test lot is not Downtown");
+    checkVisitIllustration(app, "Downtown/dtphone.bmp");
+    home.HouseNumber = 81;
+    require(home.VisitLeaveTextTable() == 146, "Studio test lot is not Studio Town");
+    checkVisitIllustration(app, "Studiotown/stphone.bmp");
+    home.HouseNumber = 93;
+    require(home.VisitLeaveTextTable() == 147, "Magic test lot is not Magic Town");
+    home.VM()->SetGlobalValue(34, 1);
+    checkVisitIllustration(app, "Magicland/mtphone.bmp");
+    home.VM()->SetGlobalValue(34, 0);
+    checkVisitIllustration(app, "Magicland/mtclownhole.bmp");
+    home.HouseNumber = originalHouse;
+    home.VM()->SetGlobalValue(34, int16_t(originalRoute));
+
+    std::cout << "PASS Downtown, Studio Town and both Magic Town exit illustrations\n";
+    return 0;
+}
+
+static int oldTownArt(App& app) {
+    constexpr int home = 69;
+    int x=0,y=0;
+    require(app.ScriptHousePos(home,x,y), "Old Town fixture could not load the home map");
+    int oldTown = -1;
+    for (const auto& candidate : app.Front()->Model().Lots) {
+        if (candidate.Exists && candidate.Community &&
+            front::FrontEnd::AreaOfHouse(candidate.House) == front::Area::Neighbourhood) {
+            oldTown = candidate.House;
+            break;
+        }
+    }
+    auto* provider = FSO::Content::Content::Get()->Neighborhood.get();
+    require(oldTown > 0 && provider, "Old Town layout needs a public lot");
+    app.Front()->RequestedLot = home;
+    for (int frame = 0; frame < 360 && !app.Session(); ++frame) frame16(app);
+    require(app.Session() && app.CurrentMode() == App::Mode::Live && !app.Session()->Family.empty(),
+            "Old Town fixture could not load an occupied source lot");
+    app.Speed = 0;
+    app.Session()->Dialogs.clear();
+    frame16(app);
+    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
+    auto* homeSession = app.Session();
+    require(VMTS1Travel::RequestLotSwitch(homeSession->VM(), homeSession->Family.front(), int16_t(oldTown)),
+            "Old Town trip could not be prepared");
+    // The fixture starts at arrival. The authored departure action owns the
+    // save checkpoint, so omit that step and restore the travelling family
+    // before the real public-lot load.
+    auto& activeFamily = provider->GameState.ActiveFamily;
+    auto* travellingFamily = activeFamily;
+    require(travellingFamily, "The Old Town trip has no travelling family");
+    activeFamily = nullptr;
+    frame16(app);
+    activeFamily = travellingFamily;
+    require(app.CurrentMode() == App::Mode::Loading, "Old Town arrival did not start loading");
+    for (int frame = 0; frame < 360 && (!app.Session() || app.Session()->HouseNumber != oldTown); ++frame)
+        frame16(app);
+    if (!app.Session() || app.Session()->HouseNumber != oldTown || app.Session()->VisitLeaveTextTable() != 145)
+        std::cerr << "Old Town fixture expected " << oldTown << " in live mode. " << app.Log;
+    require(app.Session() && app.Session()->HouseNumber == oldTown &&
+            app.Session()->VisitLeaveTextTable() == 145, "Old Town visit did not open");
+    app.Speed = 0;
+    app.Session()->Dialogs.clear();
+    checkVisitIllustration(app, "Nbhd/NeighborhoodPhone.bmp");
+    std::cout << "PASS Old Town exit illustration and cancellation\n";
+    return 0;
+}
+
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-save|desktop-reopen");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
  const bool compact = mode.rfind("compact-",0)==0;
  const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
  // Compact fixtures exercise presentation and input without independent
  // lot scripts introducing dialogs at the same frame boundary.
- if(compact)CheatState::Get().Sweep=false;
+ if(compact || mode=="desktop-visit-art" || mode=="desktop-old-town-art")CheatState::Get().Sweep=false;
  bool titleMusicRequested = false;
  App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=!compact;c.SkipIntro=true;c.VMBudgetMs=0;
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
@@ -810,20 +1114,29 @@ int main(int argc,char**argv){try{
      };
  }
  require(a.Init(c),"init failed");
+ if (mode=="desktop-cas-default" || mode=="compact-cas-default") {
+  int x=0,y=0;
+  require(a.ScriptHousePos(69,x,y),"CAS fixture did not finish the game startup");
+  return casDefault(c.Desktop,c.DataRoot,c.SaveRoot);
+ }
  if (audioTest) return lotLoadingAudio(a, mode, titleMusicRequested);
  if(mode=="presented")return presented(a);
+ if(mode=="desktop-old-town-art" || mode=="compact-old-town-art")return oldTownArt(a);
  if(mode=="compact-rezone")return compactRezone(a);
  if(mode=="compact-parity"){
   a.Front()->Settings().AutonomyLevel=0;
   a.Front()->Settings().FreeWill=true;
  }
  const bool crossSave = mode=="compact-save" || mode=="desktop-reopen";
- const int house=(compact || lighting || crossSave)?69:mode=="vacation-picker"?5:9;
+ const bool newLotChecks = mode=="desktop-wardrobe" || mode=="compact-wardrobe" ||
+                           mode=="desktop-build-repeat" || mode=="compact-build-repeat" ||
+                           mode=="desktop-visit-art" || mode=="compact-visit-art";
+ const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
  for(int i=0;i<240&&!a.Session();++i)a.Frame(AppInput{},0);require(a.Session()&&a.CurrentMode()==App::Mode::Live,"house not live");
  auto s=a.Session();
- if(compact || lighting || crossSave)s->Dialogs.clear(); // The copied house also has authentic startup notices.
+ if(compact || lighting || crossSave || newLotChecks)s->Dialogs.clear(); // The copied house also has authentic startup notices.
  else require(s->Dialogs.empty(),"unexpected baseline dialog");
  auto vm=s->VM();
  if(mode=="vacation-picker")return vacationPicker(a,*s);
@@ -831,6 +1144,9 @@ int main(int argc,char**argv){try{
  if(mode=="compact-focus")return compactFocus(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);
+ if(mode=="desktop-wardrobe" || mode=="compact-wardrobe")return wardrobe(a,*s);
+ if(mode=="desktop-build-repeat" || mode=="compact-build-repeat")return buildRepeat(a,*s);
+ if(mode=="desktop-visit-art" || mode=="compact-visit-art")return visitArt(a,*s);
  if(mode=="compact-save")return compactSave(a,*s);
  if(mode=="desktop-reopen")return desktopReopen(*s);
  if(lighting)return worldLighting(a,*s);

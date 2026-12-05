@@ -7,6 +7,11 @@ Notable changes for players and contributors, following
 
 ### Portable controls and saves
 
+- New 3DS previews clothing on the selected Sim and lets players choose by
+  touch or directional buttons before confirming the outfit.
+- New 3DS keeps doors, windows and fireplaces ready for another placement
+  while the household can afford one. Visit exit prompts show their original
+  illustrations, and Create a Sim starts with the same first adult as on PC.
 - New 3DS uses the same original lighting for Sims and pets as the PC.
 - New 3DS can rezone lots from the neighborhood, show roofs in Live Mode,
   and cancel every queued player action. The camera keeps its focus when
