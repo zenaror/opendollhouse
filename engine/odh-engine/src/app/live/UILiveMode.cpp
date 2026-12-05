@@ -512,7 +512,7 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
         const int barY = yy + (rowH - 6) / 2;
         DrawPips(c, barX, barY, sim->GetPersonData(skills[i]), pipW, 6, RGBA(80, 230, 255), RGBA(30, 40, 90));
         if (careerLevel && careerLevel->MinRequired[i + 1] > 0) {
-            const int points = std::clamp(careerLevel->MinRequired[i + 1], 0, 1000) / 100;
+            const int points = std::clamp<int32_t>(careerLevel->MinRequired[i + 1], 0, 1000) / 100;
             const int markX = barX + points * (pipW + 1) - 1;
             c.Line(barX - 1, barY + 6, markX, barY + 6, RGBA(195, 205, 205));
             c.Line(markX, barY + 6, markX, barY + 2, RGBA(195, 205, 205));
