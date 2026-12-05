@@ -2240,12 +2240,10 @@ static void ToChoices(const std::vector<VMPieMenuInteraction>& menu, std::vector
     for (auto& m : menu) {
         PieChoice c;
         c.Name = m.Name.empty() ? std::string("???") : m.Name;
-#ifndef __3DS__
         if (m.NameText) {
             c.Name = original::DialogTextUTF8(*m.NameText);
             c.NameUTF8 = true;
         }
-#endif
         c.ID = m.ID;
         c.Param0 = m.Param0;
         pie.push_back(c);

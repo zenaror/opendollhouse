@@ -49,6 +49,9 @@ struct AppInput {
     bool PointerCancelled = false;
     bool MouseRightDown = false, MouseRightHeld = false, MouseRightUp = false;
     int WheelY = 0;
+    // Portable reading scroll uses the active painted text viewport, which
+    // need not be under the controller cursor. Positive is towards the top.
+    int ReadingScroll = 0;
     // Ordered edits preserve typing followed by Backspace/Enter in one frame.
     struct TextEvent {
         enum class Type { Insert, Backspace, Delete, Home, End, Left, Right, Accept, Cancel };

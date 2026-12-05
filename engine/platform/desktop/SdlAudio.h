@@ -23,6 +23,7 @@ public:
     bool Start(simaudio::AudioMixer& mixer) override;
     void Stop() override;
     void Pump(double dtMs) override;
+    bool MixesOnGameThread() const override { return mode_ == Mode::Queued; }
     void SetSuspended(bool suspended) override;
     const char* Name() const override { return mode_ == Mode::Continuous ? "sdl2-continuous" : "sdl2-queued"; }
     double LatencyMs() const override;
@@ -30,6 +31,7 @@ public:
 private:
     static void Callback(void* context, Uint8* output, int bytes);
     static void Lock(void* mutex) { SDL_LockMutex(static_cast<SDL_mutex*>(mutex)); }
+    static bool TryLock(void* mutex) { return SDL_TryLockMutex(static_cast<SDL_mutex*>(mutex)) == 0; }
     static void Unlock(void* mutex) { SDL_UnlockMutex(static_cast<SDL_mutex*>(mutex)); }
     Mode mode_;
     SDL_mutex* mutex_ = nullptr;

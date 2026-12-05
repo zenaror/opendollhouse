@@ -27,6 +27,8 @@ marked in the code (`TS1(sims)`, `FIX(sims)`, `STUB(3ds)`) and listed in `src/*/
 | **stb_image_write** by Sean Barrett and contributors — [upstream revision 6b5799b](https://github.com/nothings/stb/tree/6b5799bae8a1fe3792691ef4b72ae26434c3e799) | `src/third_party/stb/` | MIT, see `LICENSES/MIT-stb-image-write.txt` |
 | **xxHash32** — xxHashSharp by Seok-Ju Yun (<https://github.com/noricube/xxHashSharp>), after the C original by Yann Collet; came in via FreeSims `sims.files/Hash.cs` | `src/files/Hash.h`, `src/files/Hash.cpp` | BSD 2-Clause (notice kept in both files) |
 | **Inter** typeface by The Inter Project Authors — <https://github.com/rsms/inter> | glyph bitmaps generated into `src/app/FontData.h` by `src/app/tools/genfont.py` | SIL Open Font License 1.1, see [LICENSES/OFL-1.1-Inter.txt](LICENSES/OFL-1.1-Inter.txt) |
+| **OpenDollhouse fallback glyph atlas**, derived from [GNU Unifont 16.0.04](https://unifoundry.com/pub/unifont/unifont-16.0.04/) | `src/third_party/odh_fallback_font/` | SIL Open Font License 1.1, see [LICENSES/OFL-1.1-OpenDollhouseFallback.txt](LICENSES/OFL-1.1-OpenDollhouseFallback.txt) |
+| **SheenBidi 2.9.0** by Muhammad Tayyab Akram — [upstream](https://github.com/Tehreer/SheenBidi/tree/v2.9.0) | `src/third_party/sheenbidi/` | Apache License 2.0, see [LICENSES/Apache-2.0-SheenBidi.txt](LICENSES/Apache-2.0-SheenBidi.txt) |
 
 ## Assets included
 

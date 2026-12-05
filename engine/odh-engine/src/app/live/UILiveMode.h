@@ -12,6 +12,7 @@
 // the stylus; tapping the open sub-panel's button again enlarges the sub-panel over the touch view.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <vector>
 #include "app/ui/UIModePanel.h"
@@ -57,6 +58,7 @@ private:
         Other, Need = 2, Relationship = 9, Career = 11, Skill = 13, Trait = 15
     };
     std::string _CompactDetailTitle, _CompactDetailBody;
+    std::array<Canvas, 2> _CompactDetailArt;
     int _CompactDetailScroll = 0;
     CompactDetailKind _CompactDetailKind = CompactDetailKind::Other;
     bool _CompactDetailDrawn = false;
@@ -71,8 +73,6 @@ private:
     int _HoverCheckX = -1, _HoverCheckY = -1;
 #ifndef __3DS__
     void UpdateDesktopCursor(); // Only called when Live owns the displayed cursor.
-#if defined(__vita__) || defined(__SWITCH__)
-#endif
     original::DesktopCursorRefresh _CursorRefresh;
     original::DesktopCursorPickIdentity _DesktopPick;
 #endif
@@ -88,6 +88,8 @@ private:
     void DrawHouse(Canvas& c, const Rect& r);
     void DrawInventory(Canvas& c, const Rect& r, FSO::SimAntics::VMAvatar* sim);
     int _InvSort = 0, _InvScroll = 0;
+    std::map<uint32_t, Canvas> _CompactInventoryIcons;
+    const Canvas* CompactInventoryIcon(uint32_t guid);
 #ifndef __3DS__
     original::DesktopInventorySelection _DesktopInventory;
     original::DesktopFameSelection _DesktopFame;

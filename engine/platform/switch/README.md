@@ -67,6 +67,12 @@ desktop options, including `--language` for a single session. The normal launch
 offers a first-run language chooser and remembers the choice in
 `saves/language.txt`. Hold L at startup to choose again.
 
+Put your four reference PIFF files in
+`sdmc:/switch/OpenDollhouse/reference-patches-import` before launch to select
+the optional pack. The game verifies the files and saves a verified copy in
+the profile. Once selected, the copy works without the import directory. Put
+loose object IFF files in `game/Downloads` or its subfolders.
+
 The screen preserves the original PC layout's proportions. The adapter accepts
 touch and controller input, displaying the original cursor when using the
 stick. See the [platform status](../../../docs/status.md#other-platforms)

@@ -51,6 +51,13 @@ application does not request broad storage access and does not save progress to
 the commercial data copy. Saves use the application's internal storage, with
 cache kept separately. Uninstalling removes these areas; back up saves first.
 
+The launcher displays a `reference-patches-import` directory beside the game
+directory. To select the optional reference patches, copy your four reference
+PIFF files there and check **Import reference patches on this launch**.
+OpenDollhouse verifies and copies all four files into the save profile.
+Subsequent launches use the selected copy without the checkbox. Loose object
+IFF files belong in `game/Downloads` or its subfolders.
+
 The debug package lets you copy saves to the computer without uninstalling:
 
 ```sh

@@ -39,10 +39,13 @@ public:
     static bool IsLotSelection(uint8_t type) { return type == 5 || type == 7 || type == 8 || type == 11 || type == 13; }
     bool ButtonPos(int index, int& x, int& y) const;
     bool PendingHelpOnly() const { return _DesktopType == 4 && _DesktopWidth > 0 && !_DesktopHelpOpen && _DesktopHelpButton.Width > 0; }
+    bool UsesPagedTextInput() const { return _UsePagedText; }
+    Rect ReadingArea() const { return _ReadingArea; }
 
 private:
     int _DesktopWidth = 0, _DesktopButtonY = 0, _DesktopPanelWidth = 0;
     int _DesktopFirstLine = 0, _DesktopMaxFirstLine = 0;
+    Rect _ReadingArea{};
     std::string _DesktopMessageIdentity;
     std::vector<uint8_t> _IndexedBytes;
     Canvas _IndexedIcon;
@@ -67,6 +70,9 @@ private:
     bool _DesktopTutorialTogglePressed = false;
     std::string _DesktopInput;
     bool _ConsoleTextDismissed = false;
+    bool _UsePagedText = false;
+    PagedTextEdit _PagedInput;
+    const PendingDialog* _PagedInputOwner = nullptr;
     int _DesktopPressed=-1;
     std::vector<std::pair<size_t,Rect>> _DesktopChoiceRects;
     uint8_t _DesktopType=0;

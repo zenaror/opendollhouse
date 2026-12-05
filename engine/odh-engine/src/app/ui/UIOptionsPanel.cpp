@@ -13,6 +13,7 @@
 #include "app/ui/GameText.h"
 #include "world/World.h"
 #include "app/front/GameOptions.h"
+#include "app/front/CompactText.h"
 #include <cstdio>
 
 namespace simapp {
@@ -49,7 +50,7 @@ void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
     L->DrawPanelFrame(c, a);
     auto& gt = GameText::Get();
     auto& s = *L->S;
-    DrawText(c, FontId::Bold, a.X + 8, a.Y + 4, gt.UI(138, 13, "Options"), RGBA(255, 230, 120));
+    front::TextUTF8(c, FontId::Bold, a.X + 8, a.Y + 4, gt.UIUTF8(138, 13, "Options"), RGBA(255, 230, 120));
     // TS1(sims): the cheat console (PC: Ctrl+Shift+C; on the console also L+R+SELECT), see app/ui/UICheatConsole.h
     L->DrawArtButton(c, Rect(a.Right() - 58, a.Y + 3, 52, 16), "", 1, false, false, "Cheat", "opt_cheat");
 
@@ -74,27 +75,30 @@ void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
     L->DrawArtButton(c, Rect(wx + 87, y + 2, 26, 26), "cpanel/Buttons/levroof.bmp", 4,
                      s.RoofView(), false, roofLabel, "roof");
     y += 34;
-    const auto wl = s.RoofView() ? roofLabel : L->Str->Walls(s.WallsMode);
+    static constexpr int wallLabels[] = {8, 9, 7};
+    const auto wl = front::FitUTF8(FontId::Small, s.RoofView() ? gt.UIUTF8(138, 2, "Roof") :
+        gt.UIUTF8(138, wallLabels[std::clamp(s.WallsMode, 0, 2)], "Walls"), a.Right() - x0 - 166);
     // FIX(sims) QA2: right-aligned under the wall buttons; at wx it ran into "Second Story" ("Second StoryWalls Cutaway")
-    DrawText(c, FontId::Small, std::max(x0 + 160, wx + 113 - TextWidth(FontId::Small, wl)), y, wl, RGBA(200, 210, 255));
+    front::TextUTF8(c, FontId::Small, std::max(x0 + 160, wx + 113 - front::TextWidthUTF8(FontId::Small, wl)), y, wl, RGBA(200, 210, 255));
     // stories
     int level = s.World()->State.Level();
     L->DrawArtButton(c, Rect(x0, y, 40, 18), "cpanel/Buttons/Lev1.BMP", 4, level == 1, false, gt.UI(138, 0, "First Story"), "opt_lev1");
     L->DrawArtButton(c, Rect(x0 + 44, y, 40, 18), "cpanel/Buttons/Lev2.BMP", 4, level == 2, false, gt.UI(138, 1, "Second Story"), "opt_lev2");
-    DrawText(c, FontId::Small, x0 + 90, y + 3, gt.UI(138, level - 1, level == 1 ? "First Story" : "Second Story"), RGBA(200, 210, 255));
+    front::TextUTF8(c, FontId::Small, x0 + 90, y + 3, front::FitUTF8(FontId::Small,
+        gt.UIUTF8(138, level - 1, level == 1 ? "First Story" : "Second Story"), 66), RGBA(200, 210, 255));
     y += 28;
 
     // ---- game: TS1's Options panel (Neighborhood / Save / Quit, Graphics / Sound / Play pages) from the front end
     // (src/app/front/GameOptions.h); its actions (save dialogs, leaving the lot) are run by the App (front/AppFlow.cpp).
     front::GameOptions::Get().Draw(c, Rect(a.X, y - 6, a.W, a.Bottom() - (y - 6)),
-        [this](const Rect& r, const std::string& id) { L->Hit(r, id); }, s.CanSaveFromOptions());
+        [this](const Rect& r, const std::string& id) { L->Hit(r, id); }, s.CanSaveFromOptions(), s.World());
 }
 
 bool UIOptionsPanel::Tap(const std::string& id) {
 #ifndef __3DS__
     if(L->Desktop)return _Desktop->Tap(id,L->Time);
 #endif
-    if (front::GameOptions::Get().Tap(id)) return true; // "gopt_*"
+    if (front::GameOptions::Get().Tap(id, L->S ? L->S->World() : nullptr)) return true; // "gopt_*"
     auto& s = *L->S;
     if (id == "opt_rotl") L->RotateCamera(-1);
     else if (id == "opt_rotr") L->RotateCamera(+1);

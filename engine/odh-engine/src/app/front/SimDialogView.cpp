@@ -66,6 +66,11 @@ static void LoadHelpButton(const FSO::SimAntics::VMEntity* caller, uint16_t reso
 }
 
 std::optional<ConsoleTextField> SimDialogView::ActiveConsoleTextField(const LotSession& s) const {
+    if (_UsePagedText) {
+        if (!s.Dialogs.empty() && &s.Dialogs.front() == _PagedInputOwner)
+            return _PagedInput.ActiveConsoleTextField();
+        return {};
+    }
     if (!_DesktopWidth || _DesktopType != 3 || s.Dialogs.empty()) return {};
     const auto& dialog = s.Dialogs.front();
     if (dialog.Type != uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry)) return {};
@@ -77,7 +82,7 @@ void SimDialogView::Layout(LotSession& s) {
     auto& d = s.Dialogs.front();
     auto& T = FrontStrings::Get();
     const auto text = [&](const std::string& value) { return original::DialogStringUTF8(value, d.TextUTF8); };
-    const auto label = [&](int index, const char* fallback) { return original::LegacyToUTF8(T.Get(152, index, fallback)); };
+    const auto label = [&](int index, const char* fallback) { return T.GetUTF8(152, index, fallback); };
     std::vector<std::string> labels;
     std::vector<int> codes;
     for (const auto& button : original::DialogButtonLabels(d.Type, text(d.Yes), text(d.No), text(d.Cancel),
@@ -352,10 +357,10 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
     top.Dim(0, 0, top.Width, top.Height, 150);
     const Rect box(8, 12, top.Width - 16, top.Height - 24);
     panel(top, box);
-    const std::string title = ToLatin1(dialog.Title.empty()
-        ? strings.Get(220, 4, "Please Select Outfit") : dialog.Title);
-    TextCentered(top, TS1Size::S16, Rect(box.X + 8, box.Y + 8, box.W - 16, 22),
-                 Fit(TS1Size::S16, title, box.W - 16), RGBA(255, 216, 96));
+    const std::string title = dialog.Title.empty() ? strings.GetUTF8(220, 4, "Please Select Outfit")
+        : original::DialogStringUTF8(dialog.Title, dialog.TextUTF8);
+    TextCenteredUTF8(top, TS1Size::S16, Rect(box.X + 8, box.Y + 8, box.W - 16, 22),
+                     FitUTF8(TS1Size::S16, title, box.W - 16), RGBA(255, 216, 96));
     const int previewX = box.X + 14, previewY = box.Y + 38;
     if (_OutfitPreview.Width) {
         top.Blit(_OutfitPreview.Px.data(), _OutfitPreview.Width, _OutfitPreview.Height, previewX, previewY, true);
@@ -366,15 +371,15 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
     }
     const int textX = previewX + outfitPreviewWidth + 12;
     const int textWidth = box.Right() - textX - 12;
-    const auto lines = Wrap(TS1Size::S12, ToLatin1(dialog.Message), textWidth);
+    const auto lines = WrapUTF8(TS1Size::S12, original::DialogStringUTF8(dialog.Message, dialog.TextUTF8), textWidth);
     for (size_t i = 0; i < lines.size() && i < 9; ++i)
-        Text(top, TS1Size::S12, textX, previewY + int(i) * 17, lines[i], RGBA(255, 255, 255));
+        TextUTF8(top, TS1Size::S12, textX, previewY + int(i) * 17, lines[i], RGBA(255, 255, 255));
 
     bottom.Dim(0, 0, bottom.Width, bottom.Height, 170);
     const Rect strip(4, 4, bottom.Width - 8, bottom.Height - 8);
     panel(bottom, strip);
-    TextCentered(bottom, TS1Size::S12, Rect(strip.X + 8, strip.Y + 6, strip.W - 16, 16),
-                 Fit(TS1Size::S12, title, strip.W - 16), RGBA(255, 216, 96));
+    TextCenteredUTF8(bottom, TS1Size::S12, Rect(strip.X + 8, strip.Y + 6, strip.W - 16, 16),
+                     FitUTF8(TS1Size::S12, title, strip.W - 16), RGBA(255, 216, 96));
     for (int slot = 0; slot < outfitsPerPage && page * outfitsPerPage + slot < count; ++slot) {
         const int index = page * outfitsPerPage + slot;
         const auto rect = OutfitCell(slot);
@@ -386,10 +391,10 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
         auto name = OutfitTexture(_Outfits[size_t(index)]);
         const auto prefix = name.find('_');
         if (prefix != std::string::npos) name.erase(0, prefix + 1);
-        const auto nameLines = Wrap(TS1Size::S9, name, rect.W - 4);
+        const auto nameLines = WrapUTF8(TS1Size::S9, original::UIString(name), rect.W - 4);
         for (size_t i = 0; i < nameLines.size() && i < 2; ++i) {
             const Rect label(rect.X + 2, rect.Y + 57 + int(i) * 11, rect.W - 4, 11);
-            TextCentered(bottom, TS1Size::S9, label, Fit(TS1Size::S9, nameLines[i], label.W), RGBA(220, 230, 255));
+            TextCenteredUTF8(bottom, TS1Size::S9, label, FitUTF8(TS1Size::S9, nameLines[i], label.W), RGBA(220, 230, 255));
         }
     }
     if (page > 0) bottom.FillTriangle(8, 120, 20, 104, 20, 136, RGBA(150, 200, 255));
@@ -397,13 +402,13 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
     _Btns.resize(2);
     _Btns[0].R = outfitControls[0];
     _Btns[1].R = outfitControls[1];
-    _Btns[0].Label = strings.Get(152, 0, "OK");
-    _Btns[1].Label = strings.Get(152, 1, "Cancel");
+    _Btns[0].Label = strings.GetUTF8(152, 0, "OK");
+    _Btns[1].Label = strings.GetUTF8(152, 1, "Cancel");
     _Btns[0].Disabled = _OutfitSel < 0 || (!_OutfitPreview.Width && !_OutfitThumbs[size_t(_OutfitSel % outfitsPerPage)].Width);
     _Btns[1].Disabled = false;
     for (size_t i = 0; i < _Btns.size(); ++i) {
         _Btns[i].Selected = _OutfitPressed == OutfitOK + int(i);
-        _Btns[i].Draw(bottom);
+        _Btns[i].Draw(bottom, true);
     }
 }
 
@@ -433,7 +438,7 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
         if(in.Down&BTN_RIGHT)page(_SpellPage+1);
         if(in.Down&BTN_UP){_SpellSel=std::max(0,_SpellSel-1);_DesktopFirstLine=0;}
         if(in.Down&BTN_DOWN){_SpellSel=std::min(std::max(0,std::min(4,int(book.rows.size())-_SpellPage*4)-1),_SpellSel+1);_DesktopFirstLine=0;}
-        _DesktopFirstLine=std::clamp(_DesktopFirstLine-in.WheelY*3,0,_DesktopMaxFirstLine);
+        _DesktopFirstLine=std::clamp(_DesktopFirstLine-(in.WheelY+in.ReadingScroll)*3,0,_DesktopMaxFirstLine);
         int hit=-1;
         for(size_t i=0;i<_Btns.size();++i)if(_Btns[i].R.Contains(in.TouchX,in.TouchY))hit=int(i);
         for(const auto& row:_DesktopChoiceRects)if(row.second.Contains(in.TouchX,in.TouchY))hit=10+int(row.first%4);
@@ -536,6 +541,7 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
             body.font_size_px=12;body.padding=0;body.wrap_lines=true;body.background={0,0,0,0};body.foreground={195,205,205,255};body.first_line=size_t(_DesktopFirstLine);
             const auto page=odh_host::draw_text_overlay(frame,selected.description,original::TextLanguage(),body);
             _DesktopFirstLine=int(page.first_line);_DesktopMaxFirstLine=int(page.max_first_line);
+            if (_DesktopMaxFirstLine > 0) _ReadingArea = {body.x,body.y,body.width,body.height};
         }else _DesktopFirstLine=_DesktopMaxFirstLine=0;
         text(Format(book.page,{std::to_string(_SpellPage+1),std::to_string(pages)}),Rect(panel.X+208,panel.Y+330,114,33),15,true);
         original::Copy(frame,top);
@@ -631,15 +637,15 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
         control.R = rect;
         control.Label = label;
         control.Disabled = !enabled;
-        control.Draw(bottom);
+        control.Draw(bottom, true);
     };
     if (_SpellDetailLast) {
         button(spellReadUp, "X ^", _SpellDetailLine > 0);
         button(spellReadDown, "Y v", _SpellDetailLine < _SpellDetailLast);
     }
-    button(spellBack, book.back.empty() ? "<" : ToLatin1(book.back), _SpellPage > 0);
-    button(spellNext, book.next.empty() ? ">" : ToLatin1(book.next), _SpellPage + 1 < pages);
-    button(spellClose, FrontStrings::Get().Get(152, 1, "Cancel"), true);
+    button(spellBack, book.back.empty() ? "<" : book.back, _SpellPage > 0);
+    button(spellNext, book.next.empty() ? ">" : book.next, _SpellPage + 1 < pages);
+    button(spellClose, FrontStrings::Get().GetUTF8(152, 1, "Cancel"), true);
 }
 
 bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInput& in, bool modal) {
@@ -661,6 +667,27 @@ bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInpu
 }
 
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
+    if (_PagedInput.IsOpen()) {
+        if (s.Dialogs.empty() || _PagedInputOwner != &s.Dialogs.front()) {
+            _PagedInput.Close();
+            _PagedInputOwner = nullptr;
+        } else {
+            const auto input = _PagedInput.Update(in, !_DesktopWidth);
+            if (input) {
+                _PagedInputOwner = nullptr;
+                if (input->Accepted && !_Codes.empty()) {
+                    FrontSound("ui_click");
+                    s.RespondDialog(_Codes.front(), input->Value);
+                    _Btns.clear(); _Codes.clear();
+                    _CompactDialog = nullptr;
+                    _DesktopMessageIdentity.clear();
+                    _DesktopInput.clear();
+                    _DesktopPressed = -1;
+                }
+            }
+            return true;
+        }
+    }
     if (!_CompactBookIdentity.empty() && (s.Dialogs.empty() || s.Dialogs.front().Type != 12)) {
         _CompactBookIdentity.clear();
         _SpellIcons = {};
@@ -693,9 +720,10 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     if (s.Dialogs.front().Type == 4 && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
         if (!_DesktopWidth) return UpdateCompactPage(s.Dialogs.front(), in, false);
         // A lesson can be folded without replying to its VM prompt.
-        if (in.WheelY && _DesktopMaxFirstLine && _DesktopTutorialCard.W &&
-            _DesktopTutorialCard.Contains(in.TouchX,in.TouchY)) {
-            _DesktopFirstLine=std::clamp(_DesktopFirstLine-in.WheelY*3,0,_DesktopMaxFirstLine);
+        const int scroll = in.ReadingScroll ? in.ReadingScroll :
+            _DesktopTutorialCard.Contains(in.TouchX, in.TouchY) ? in.WheelY : 0;
+        if (scroll && _DesktopMaxFirstLine && _DesktopTutorialCard.W) {
+            _DesktopFirstLine=std::clamp(_DesktopFirstLine-scroll*3,0,_DesktopMaxFirstLine);
             return true;
         }
         if (in.PointerCancelled) _DesktopTutorialTogglePressed = false;
@@ -740,7 +768,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
                 const int count=int(choices.size());if(delta)_DesktopInput=std::to_string(choices[size_t(((old<0&&delta<0?0:old)+delta%count+count)%count)].Value);
                 if(in.TouchDown)for(const auto& row:_DesktopChoiceRects)if(row.second.Contains(in.TouchX,in.TouchY))_DesktopInput=std::to_string(choices[row.first].Value);
             }
-        }else _DesktopFirstLine=std::clamp(_DesktopFirstLine-in.WheelY*3+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0),0,_DesktopMaxFirstLine);
+        }else _DesktopFirstLine=std::clamp(_DesktopFirstLine-(in.WheelY+in.ReadingScroll)*3+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0),0,_DesktopMaxFirstLine);
     }
     int chosen = -1;
     if(_DesktopWidth) {
@@ -764,7 +792,9 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     } else for (size_t i = 0; i < _Btns.size(); i++) if (_Btns[i].Update(in)) chosen = (int)i;
     // the buttons are rebuilt every frame: a tap is a touch-down inside a button
     if (!_DesktopWidth && chosen < 0 && in.TouchDown) for (size_t i = 0; i < _Btns.size(); i++) if (_Btns[i].R.Contains(in.TouchX, in.TouchY)) chosen = (int)i;
-    if (chosen < 0 && ((in.Down & BTN_A) || (_DesktopWidth && in.TextAccept))) chosen = 0;
+    const bool openPagedEditor = _UsePagedText && in.DesktopAction == DesktopCommand::Live &&
+        s.Dialogs.front().Type == uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry);
+    if (chosen < 0 && ((in.Down & BTN_A) || (_DesktopWidth && in.TextAccept) || openPagedEditor)) chosen = 0;
     if(_DesktopWidth&&_DesktopType==10&&((in.Down&BTN_B)||in.TextCancel)){
         s.RespondDialog(0,"-1");_Btns.clear();_Codes.clear();_DesktopInput.clear();_DesktopMessageIdentity.clear();_DesktopPressed=-1;return true;
     }
@@ -783,16 +813,14 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         std::string response;
         const auto& dialog = s.Dialogs.front();
         if (dialog.Type == uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry)) {
-            if (_DesktopWidth) response = _DesktopInput;
-            else if (!(in.Down & BTN_B)) {
-                cas::CASTextRequest request;
-                request.Hint = original::DialogStringUTF8(dialog.Title, dialog.TextUTF8);
-                if (!FSO::SimAntics::VM::IsTS1TextInputValid(request.Hint))
-                    request.Hint = original::LegacyToUTF8(InterfaceText("Enter text", "Digite o texto"));
-                request.MaxLength = FSO::SimAntics::VM::TS1TextInputMaxBytes;
-                request.AllowEmpty = request.UTF8 = true;
-                if (!cas::CASSystemKeyboard(request, response)) return true;
+            if (_UsePagedText && chosen == 0 && !(in.Down & BTN_B) && !in.TextCancel) {
+                auto title = original::DialogStringUTF8(dialog.Title, dialog.TextUTF8);
+                if (title.empty()) title = InterfaceText("Enter text", "Digite o texto");
+                _PagedInput.Start(std::move(title), _DesktopInput, FSO::SimAntics::VM::TS1TextInputMaxBytes, false);
+                _PagedInputOwner = &dialog;
+                return true;
             }
+            if (_DesktopWidth) response = _DesktopInput;
             if (!FSO::SimAntics::VM::IsTS1TextInputValid(response)) return true;
         }
         FrontSound("ui_click");
@@ -837,8 +865,8 @@ bool SimDialogView::DrawCompactPhonebook(LotSession& session, Canvas& canvas) {
     const Rect panel(12, 8, canvas.Width - 24, canvas.Height - 16);
     canvas.FillRoundRect(panel, 9, RGBA(8, 14, 78));
     canvas.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 9, RGBA(137, 151, 212));
-    DrawTextCentered(canvas, FontId::Bold, Rect(panel.X, 16, panel.W, 20),
-        InterfaceText("Call Neighbour", "Chamar Vizinho"), theme::TextBright);
+    TextCenteredUTF8(canvas, FontId::Bold, Rect(panel.X, 16, panel.W, 20),
+        InterfaceTextUTF8("Call Neighbour", "Chamar Vizinho"), theme::TextBright);
     _DesktopChoiceRects.clear();
     for (int i = 0; i < CompactContacts && _PhoneFirst + i < count; ++i) {
         const int index = _PhoneFirst + i;
@@ -866,15 +894,15 @@ bool SimDialogView::DrawCompactPhonebook(LotSession& session, Canvas& canvas) {
         }
     }
     if (count == 0)
-        DrawTextCentered(canvas, FontId::Small, Rect(panel.X, 76, panel.W, 20),
-            InterfaceText("No contacts", "Sem contatos"), theme::TextDim);
+        TextCenteredUTF8(canvas, FontId::Small, Rect(panel.X, 76, panel.W, 20),
+            InterfaceTextUTF8("No contacts", "Sem contatos"), theme::TextDim);
     _Btns.resize(4);
     _Btns[0].R = Rect(panel.X + 40, panel.Bottom() - 31, 90, 24);
     _Btns[1].R = Rect(panel.Right() - 130, panel.Bottom() - 31, 90, 24);
     _Btns[2].R = Rect(panel.X + 8, panel.Bottom() - 31, 24, 24);
     _Btns[3].R = Rect(panel.Right() - 32, panel.Bottom() - 31, 24, 24);
-    _Btns[0].Label = InterfaceText("Call", "Ligar");
-    _Btns[1].Label = ToLatin1(strings.Get(152, 1, "Cancel"));
+    _Btns[0].Label = InterfaceTextUTF8("Call", "Ligar");
+    _Btns[1].Label = strings.GetUTF8(152, 1, "Cancel");
     _Btns[2].Label = "<";
     _Btns[3].Label = ">";
     _Btns[0].Disabled = !dialog.ChoicesReady || _PhoneSelected < 0 || _PhoneSelected >= count;
@@ -883,7 +911,7 @@ bool SimDialogView::DrawCompactPhonebook(LotSession& session, Canvas& canvas) {
     _Btns[3].Disabled = _PhoneFirst + CompactContacts >= count;
     for (int i = 0; i < int(_Btns.size()); ++i) {
         _Btns[size_t(i)].Selected = _DesktopPressed == i;
-        _Btns[size_t(i)].Draw(canvas);
+        _Btns[size_t(i)].Draw(canvas, true);
     }
     return true;
 }
@@ -1011,8 +1039,8 @@ bool SimDialogView::DrawPetChoice(LotSession& session, Canvas& canvas, Canvas& b
         const Rect panel(12, 44, bottom.Width - 24, 146);
         bottom.FillRoundRect(panel, 9, RGBA(8, 14, 78));
         bottom.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 9, RGBA(137, 151, 212));
-        DrawTextCentered(bottom, FontId::Bold, Rect(panel.X, panel.Y + 9, panel.W, 20),
-            ToLatin1(strings.Get(221, 4, "Please Select Your Pet")), theme::TextBright);
+        TextCenteredUTF8(bottom, FontId::Bold, Rect(panel.X, panel.Y + 9, panel.W, 20),
+            FitUTF8(FontId::Bold, strings.GetUTF8(221, 4, "Please Select Your Pet"), panel.W - 12), theme::TextBright);
         const auto count = dialog.Choices.size();
         const auto position = count ? std::to_string(_PetIndex + 1) + " / " + std::to_string(count) : "";
         DrawTextCentered(bottom, FontId::Bold, Rect(panel.X, panel.Y + 55, panel.W, 20), position, theme::TextBright);
@@ -1020,8 +1048,8 @@ bool SimDialogView::DrawPetChoice(LotSession& session, Canvas& canvas, Canvas& b
         _Btns[1].R = Rect(panel.Right() - 126, panel.Bottom() - 39, 96, 29);
         _Btns[2].R = Rect(panel.X + 18, panel.Y + 44, 40, 32);
         _Btns[3].R = Rect(panel.Right() - 58, panel.Y + 44, 40, 32);
-        _Btns[0].Label = ToLatin1(strings.Get(152, 0, "OK"));
-        _Btns[1].Label = ToLatin1(strings.Get(152, 1, "Cancel"));
+        _Btns[0].Label = strings.GetUTF8(152, 0, "OK");
+        _Btns[1].Label = strings.GetUTF8(152, 1, "Cancel");
         _Btns[2].Label = "<";
         _Btns[3].Label = ">";
         _Btns[0].Disabled = !_PetPreview.Width;
@@ -1029,7 +1057,7 @@ bool SimDialogView::DrawPetChoice(LotSession& session, Canvas& canvas, Canvas& b
         _Btns[2].Disabled = _Btns[3].Disabled = count < 2;
         for (int i = 0; i < int(_Btns.size()); ++i) {
             _Btns[size_t(i)].Selected = _DesktopPressed == i;
-            _Btns[size_t(i)].Draw(bottom);
+            _Btns[size_t(i)].Draw(bottom, true);
         }
         return true;
     }
@@ -1367,6 +1395,7 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     if(_DesktopPressed>=0)appearance.pressed_response=std::size_t(_DesktopPressed);
     appearance.center_title=true;appearance.phonebook_cancel_button=_DesktopType==10;appearance.tutorial_corner=_DesktopType==4;
     appearance.tutorial_hint=foldableLesson;
+    appearance.portable_scroll_hint=lot.PortableControls;
     if(foldableLesson&&lot.Desktop&&canvas.Height>=240)
         appearance.body_text=original::TutorialBodyTextBackend(state.prompt.message,original::TextLanguage());
     auto image=illustration?original::Bitmap(*illustration):odh::BitmapImage{};
@@ -1382,6 +1411,9 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     if(!layout)return false;
     auto page=original::PaintDialog(canvas,state,original::TextLanguage(),_DesktopFirstLine,appearance,*layout);
     _DesktopMaxFirstLine=int(page.max_first_line);_DesktopFirstLine=int(page.first_line);
+    if (_DesktopMaxFirstLine > 0 && _DesktopType != 10)
+        _ReadingArea = {layout->x + 12, layout->y + 26, std::max(0, layout->width - 24),
+                        std::max(0, layout->height - 78)};
     if (foldableLesson) {
         _DesktopTutorialCard=Rect(layout->x,layout->y,layout->width,layout->height);
         _DesktopTutorialToggle=Rect(canvas.Width-18,6,12,11);
@@ -1410,6 +1442,15 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
 }
 
 bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bottom) {
+    _ReadingArea = {};
+    _UsePagedText = !lot.Desktop;
+#if defined(__SWITCH__) || defined(__vita__)
+    _UsePagedText = true;
+#endif
+    if (_PagedInput.IsOpen() && !s.Dialogs.empty() && _PagedInputOwner == &s.Dialogs.front()) {
+        _PagedInput.Draw(bottom);
+        return true;
+    }
     if (_CompactClothesOpen && (s.Dialogs.empty() || s.Dialogs.front().Type != 6)) {
         ResetClothes();
         _Btns.clear();

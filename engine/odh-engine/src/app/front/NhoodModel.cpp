@@ -903,20 +903,10 @@ static int MagicPrice(int house) {
 std::string NhoodModel::Rollover(const LotInfo& lot, const FamilyInfo* moving,
                                  bool addressInHeader, bool choosingOldTownDestination) const {
     auto& S = FrontStrings::Get();
-    auto text = [](const std::string& raw) {
-#ifndef __3DS__
-        return original::LegacyToUTF8(raw);
-#else
-        return raw;
-#endif
-    };
+    auto text = [](const std::string& raw) { return original::LegacyToUTF8(raw); };
     auto familyName = [](const FamilyInfo& family) {
         if (family.TextAmbiguous) return std::string("[name unavailable]");
-#ifndef __3DS__
         return original::PersonalToUTF8(family.Name, family.SourceLanguage, family.TextUTF8);
-#else
-        return family.Name;
-#endif
     };
     const auto residenceWarning = choosingOldTownDestination
         ? text(S.Get(134, 20, "%s\n%s\nThis is a Residential lot. You cannot visit here."))

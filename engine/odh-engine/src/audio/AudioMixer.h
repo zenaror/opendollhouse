@@ -59,19 +59,39 @@ public:
     void Mix(int16_t* out, int frames);
 
     int ActiveVoices() const;
-    /// Game-thread check before a diagnostic checkpoint. Streams are created on that thread.
-    bool HasStreams() const;
+    // Try to reserve an I/O window between host frames. Active decoders keep
+    // ownership of storage. With the reservation live, the mixer can still
+    // mix PCM, and no new streaming voice can be admitted.
+    template <class Work>
+    bool WithNoStreaming(Work&& work) noexcept {
+        if (!ReserveStreamWindow()) return false;
+        struct Window {
+            AudioMixer& Mixer;
+            ~Window() { Mixer.ReleaseStreamWindow(); }
+        } release{*this};
+        return work();
+    }
     uint64_t FramesMixed() const { return _FramesMixed; }
     /// Peak |sample| of the last Mix call (0..32767), for meters/tests.
     int LastPeak() const { return _LastPeak; }
 
     typedef void (*LockFn)(void* ctx);
-    void SetLock(LockFn lock, LockFn unlock, void* ctx) { _Lock = lock; _Unlock = unlock; _LockCtx = ctx; }
+    using TryLockFn = bool (*)(void* ctx);
+    void SetLock(LockFn lock, LockFn unlock, void* ctx, TryLockFn tryLock = nullptr) {
+        _Lock = lock; _Unlock = unlock; _LockCtx = ctx; _TryLock = tryLock;
+    }
 
     struct Guard {
         const AudioMixer& M;
-        explicit Guard(const AudioMixer& m) : M(m) { if (M._Lock) M._Lock(M._LockCtx); }
-        ~Guard() { if (M._Unlock) M._Unlock(M._LockCtx); }
+        explicit Guard(const AudioMixer& m, bool tryOnly = false) : M(m) {
+            if (!M._Lock) return;
+            if (tryOnly) Held = M._TryLock && M._TryLock(M._LockCtx);
+            else { M._Lock(M._LockCtx); Held = true; }
+        }
+        ~Guard() { if (Held && M._Unlock) M._Unlock(M._LockCtx); }
+        bool Acquired() const { return Held || !M._Lock; }
+    private:
+        bool Held = false;
     };
 
 private:
@@ -85,7 +105,9 @@ private:
     int _LastPeak = 0;
     uint16_t _NextGen = 1;
     LockFn _Lock = nullptr, _Unlock = nullptr;
+    TryLockFn _TryLock = nullptr;
     void* _LockCtx = nullptr;
+    bool _StreamWindowReserved = false;
 
     Voice* Find(int handle) const;
     int HitFadeClockPhase() const;
@@ -95,6 +117,8 @@ private:
     void MixVoice(Voice* v, int32_t* acc, int frames);
     void MixFadingVoice(Voice* v, int frames);
     bool RefillStream(Voice* v);
+    bool ReserveStreamWindow();
+    void ReleaseStreamWindow();
 };
 
 }

@@ -79,6 +79,7 @@ public:
     /// One frame: input -> simulation -> both canvases.
     void Frame(const AppInput& in, double dtMs);
     void SetHostFocused(bool focused) { _HostFocused = focused; }
+    void SetHostFocusEventsAvailable(bool available);
     void SetHostSurfaceAvailable(bool available) { _HostSurfaceAvailable = available; }
     bool HostPausesSimulation() const;
 
@@ -86,6 +87,7 @@ public:
     const Canvas& DesktopCanvas() const { return Top; }
     /// Platforms open a software keyboard only while a visible text field needs it.
     bool WantsTextInput() const;
+    Rect PortableReadingArea() const;
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool IsDesktop() const { return _Cfg.Desktop; }
     // On desktop the UI and world share one drawing surface; Bottom is never presented.

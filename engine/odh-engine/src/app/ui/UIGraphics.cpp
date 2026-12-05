@@ -5,6 +5,13 @@
  */
 // sims app — see UIGraphics.h
 #include "app/ui/UIGraphics.h"
+#include "app/ui/LivePanelAssets.h"
+#include "app/ui/OriginalTextEncoding.h"
+#include "content/ContentManager.h"
+#include "content/TS1PersonalText.h"
+#include "files/formats/iff/chunks/BMP.h"
+#include "files/formats/iff/chunks/CTSS.h"
+#include "files/formats/iff/chunks/OBJD.h"
 #include <sstream>
 #ifndef __3DS__
 #include "original_cursors.hpp"
@@ -16,6 +23,24 @@
 #include <cstdio>
 
 namespace simapp {
+
+original::InventoryCatalogText original::ReadInventoryCatalogText(FSO::Content::GameObject* object) {
+    using FSO::Files::Formats::IFF::Chunks::CTSS;
+    if (!object || !object->OBJ || !object->Resource) return {};
+    const auto text = FSO::Content::TS1::ResolvePersonalText(object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID));
+    InventoryCatalogText result{{}, {}, text.SourceLanguage, text.UTF8};
+    if (!text.Ambiguous && (text.SourceLanguage || text.UTF8)) {
+        result.name = PersonalToUTF8(text.Value(0), text.SourceLanguage, text.UTF8);
+        result.description = PersonalToUTF8(text.Value(1), text.SourceLanguage, text.UTF8);
+    }
+    return result;
+}
+
+const FSO::Files::Formats::IFF::Chunks::BMP* original::InventoryCatalogBitmap(FSO::Content::GameObject* object) {
+    using FSO::Files::Formats::IFF::Chunks::BMP;
+    return object && object->OBJ && object->Resource
+        ? object->Resource->Get<BMP>(object->OBJ->CatalogStringsID) : nullptr;
+}
 
 UIGraphics& UIGraphics::Get() {
     static UIGraphics instance;

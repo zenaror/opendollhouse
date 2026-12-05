@@ -2,6 +2,7 @@
 #pragma once
 #include <SDL.h>
 #include "InputSequence.h"
+#include "app/Canvas.h"
 #include "odh/cursor.hpp"
 #include <algorithm>
 #include <array>
@@ -92,7 +93,7 @@ public:
             if(rear_[side])blockedRear_[side]=rear_[side];
             rear_[side].reset();
         }
-        owner_=Owner::None;finger_.reset();ResetControllerState();pointerInside_=false;
+        owner_=Owner::None;finger_.reset();reading_.reset();ResetControllerState();pointerInside_=false;
     }
     bool HasController()const{return pad_!=nullptr;}
     PortableInputProfile Profile()const{return profile_;}
@@ -133,7 +134,8 @@ public:
             SDL_GameControllerName(pad_),profile_==PortableInputProfile::Vita?"vita":profile_==PortableInputProfile::Android?"android":"switch");
         return true;
     }
-    bool Handle(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,bool focused,bool textOwner,bool holdingObject=false){
+    bool Handle(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,bool focused,
+                bool textOwner,bool holdingObject=false,const simapp::Rect& readingArea={}){
         if(!Enabled())return false;
         if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_&&switchControllerAvailable_)Open(event.cdevice.which);return true;}
         if(event.type==SDL_CONTROLLERDEVICEREMOVED){
@@ -166,12 +168,43 @@ public:
             const auto point=FingerPoint(e.x,e.y);
             if(event.type==SDL_FINGERDOWN){
                 if(owner_!=Owner::None||!point)return true;
-                finger_=Finger{e.touchId,e.fingerId};owner_=Owner::Touch;Use(*point,state);Primary(true,state,inputs);
+                finger_=Finger{e.touchId,e.fingerId};owner_=Owner::Touch;Use(*point,state);
+                if (!textOwner && readingArea.Contains((*point)[0], (*point)[1]))
+                    reading_=ReadingTouch{*point, (*point)[1], false};
+                else Primary(true,state,inputs);
             }else if(owner_==Owner::Touch&&finger_&&Same(*finger_,e)){
                 if(!point){Cancel(state,inputs);return true;}
                 Use(*point,state);
-                if(event.type==SDL_FINGERUP){Primary(false,state,inputs);owner_=Owner::None;finger_.reset();}
+                if (reading_) {
+                    if (!readingArea.Contains(reading_->anchor[0], reading_->anchor[1]) || textOwner) {
+                        Cancel(state, inputs);
+                        return true;
+                    }
+                    // Read in logical pixels. Leave the pointer on the start
+                    // of the gesture while scrolling, even beyond the panel.
+                    constexpr int pixelsPerStep = 16;
+                    const int steps = ((*point)[1] - reading_->lastY) / pixelsPerStep;
+                    if (steps) {
+                        auto scroll = state;
+                        scroll.ReadingScroll = steps;
+                        scroll.TouchX = reading_->anchor[0];
+                        scroll.TouchY = reading_->anchor[1];
+                        inputs.Push(scroll, InputSequence::Kind::Action);
+                        reading_->lastY += steps * pixelsPerStep;
+                    }
+                    reading_->moved = reading_->moved || steps != 0 ||
+                        std::abs((*point)[0] - reading_->anchor[0]) >= pixelsPerStep;
+                    if (event.type == SDL_FINGERUP) {
+                        if (!reading_->moved && readingArea.Contains((*point)[0], (*point)[1])) {
+                            Use(reading_->anchor, state);
+                            Primary(true, state, inputs);
+                            Use(*point, state);
+                            Primary(false, state, inputs);
+                        } else Use(reading_->anchor, state);
+                    }
+                } else if (event.type == SDL_FINGERUP) Primary(false,state,inputs);
                 else inputs.Push(state,InputSequence::Kind::State);
+                if(event.type==SDL_FINGERUP){reading_.reset();owner_=Owner::None;finger_.reset();}
             }
             return true;
         }
@@ -195,7 +228,7 @@ public:
                 const auto b=SDL_GameControllerButton(event.cbutton.button);const bool down=event.type==SDL_CONTROLLERBUTTONDOWN;
                 if(buttons_[b]==down)return true;
                 buttons_[b]=down;
-                if(down)Button(b,state,inputs,textOwner,holdingObject);
+                if(down)Button(b,state,inputs,textOwner,holdingObject,readingArea.W>0&&readingArea.H>0);
             }
             return true;
         }
@@ -290,11 +323,13 @@ public:
 private:
     enum class Owner{None,Touch,Controller,Mouse,RearTrigger};
     struct Finger{SDL_TouchID Device;SDL_FingerID Id;};
+    struct ReadingTouch { std::array<int,2> anchor; int lastY; bool moved; };
     SDL_Window* window_;SDL_Renderer* renderer_;int width_,height_;PortableInputProfile profile_;
     SDL_GameController* pad_=nullptr;SDL_JoystickID padId_=-1;int oldCursor_=-1;
     int switchControllerDevice_=0;
     bool switchControllerAvailable_=true,switchControllerNeutral_=true;
     Owner owner_=Owner::None;std::optional<Finger> finger_,blockedFinger_;
+    std::optional<ReadingTouch> reading_;
     std::array<std::optional<Finger>,2> rear_{},blockedRear_{};
     bool active_=true,padPrimary_=false,padSecondary_=false,padTriggerHeld_=false,padBlocked_=true,mouseBlocked_=false,pointerInside_=true;
     std::array<bool,SDL_CONTROLLER_BUTTON_MAX> buttons_{};
@@ -362,7 +397,8 @@ private:
         // An occupied front/mouse/controller capture is not replaced. The
         // rejected rear gesture cannot acquire it later without a fresh DOWN.
     }
-    void Button(SDL_GameControllerButton b,simapp::AppInput& state,InputSequence& inputs,bool textOwner,bool holdingObject){
+    void Button(SDL_GameControllerButton b,simapp::AppInput& state,InputSequence& inputs,
+                bool textOwner,bool holdingObject,bool reading){
         using C=simapp::DesktopCommand;auto input=state;const bool shift=buttons_[SDL_CONTROLLER_BUTTON_BACK];
         if(textOwner){
             if(b==SDL_CONTROLLER_BUTTON_A){input.TextAccept=true;input.Down=simapp::BTN_A;input.TextEvents.push_back({simapp::AppInput::TextEvent::Type::Accept,{}});}
@@ -380,8 +416,16 @@ private:
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:input.Down=simapp::BTN_R;input.DesktopRotateRight=true;break;
         case SDL_CONTROLLER_BUTTON_LEFTSTICK:input.Down=simapp::BTN_ZL;break;
         case SDL_CONTROLLER_BUTTON_RIGHTSTICK:input.Down=simapp::BTN_ZR;break;
-        case SDL_CONTROLLER_BUTTON_DPAD_UP:if(shift)input.Down=simapp::BTN_ZR;else input.DesktopAction=C::ZoomIn;break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:if(shift)input.Down=simapp::BTN_ZL;else input.DesktopAction=C::ZoomOut;break;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:
+            if(shift) input.Down=simapp::BTN_ZR;
+            else if(reading) input.ReadingScroll=1;
+            else input.DesktopAction=C::ZoomIn;
+            break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+            if(shift) input.Down=simapp::BTN_ZL;
+            else if(reading) input.ReadingScroll=-1;
+            else input.DesktopAction=C::ZoomOut;
+            break;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT:input.DesktopAction=C::SpeedNormal;break;
         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:input.DesktopAction=shift?C::SpeedUltra:C::SpeedFast;break;
         default:return;

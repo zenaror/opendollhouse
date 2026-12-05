@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(OpenDollhouse VERSION 0.0.1 LANGUAGES CXX)
+project(OpenDollhouse VERSION 0.0.1 LANGUAGES C CXX)
 
 # The integrated engine is the product. Previous implementations remain available
 # explicitly for diagnostics and migration comparisons, never as a second default.

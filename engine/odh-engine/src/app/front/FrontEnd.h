@@ -118,6 +118,7 @@ public:
     bool QuitRequested = false;
     bool IsDesktop() const { return _Cfg.Desktop; }
     bool HasHostFocusEvents() const { return _Cfg.HostFocusEvents; }
+    void SetHostFocusEventsAvailable(bool available) { _Cfg.HostFocusEvents = available; }
     std::string DesktopCursorPath() const;
     std::string Error;
 
@@ -165,6 +166,7 @@ public:
         return _State == State::SubScreen && _Sub && _Sub->DrawProgress(text, fraction, top, bottom);
     }
     bool WantsTextInput() const;
+    Rect PortableReadingArea() const;
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool InSubScreen() const { return _State == State::SubScreen && _Sub != nullptr; }
     /// Runs the boot to the neighbourhood screen without the intro/label animations (host scripts, tests).

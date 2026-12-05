@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #ifndef __3DS__
 #include "app/ui/DesktopExpansionPanels.h"
+#include "app/ui/LivePanelAssets.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/UIGraphics.h"
 #include "app/LotSession.h"
@@ -56,16 +57,10 @@ DesktopInventorySnapshot CaptureDesktopInventory(LotSession& session) {
         // CTSS/BMP lookup. Never reopen an unpatched FAR object here.
         auto object=content->WorldObjects?content->WorldObjects->Get(item.GUID,true):nullptr;
         if(object&&object->OBJ&&object->Resource) {
-            const auto id=object->OBJ->CatalogStringsID;
-            if(auto strings=object->Resource->Get<Chunks::CTSS>(id)) {
-                const auto text=FSO::Content::TS1::ResolvePersonalText(strings);
-                view.text_language=text.SourceLanguage;view.text_utf8=text.UTF8;
-                if(!text.Ambiguous&&(text.SourceLanguage||text.UTF8)) {
-                    view.name=PersonalToUTF8(text.Value(0),text.SourceLanguage,text.UTF8);
-                    view.description=PersonalToUTF8(text.Value(1),text.SourceLanguage,text.UTF8);
-                }
-            }
-            if(auto bitmap=object->Resource->Get<Chunks::BMP>(id)) {
+            auto catalog = ReadInventoryCatalogText(object);
+            view.name=std::move(catalog.name);view.description=std::move(catalog.description);
+            view.text_language=catalog.language;view.text_utf8=catalog.authored_utf8;
+            if(auto bitmap=InventoryCatalogBitmap(object)) {
                 const auto& bytes=bitmap->GetData();
                 const auto digest=odh::sha256(bytes.data(),bytes.size());
                 auto cached=icons.find(item.GUID);
@@ -86,7 +81,7 @@ DesktopInventorySnapshot CaptureDesktopInventory(LotSession& session) {
         if(!view.icon_strip) {
             // Original0050e555 loads resource598, CPanel/CatalogUnknown.bmp,
             // when either the object or its authored catalog BMP is absent.
-            if(const auto* unknown=UIGraphics::Get().Image("cpanel/CatalogUnknown.bmp"))
+            if(const auto* unknown=UIGraphics::Get().Image(std::string(InventoryUnknownBitmap)))
                 view.icon_strip=std::make_shared<const Canvas>(*unknown);
         }
         out.items->push_back(std::move(view));

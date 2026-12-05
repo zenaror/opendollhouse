@@ -24,13 +24,20 @@ public:
     std::string UI(int table, int index, const char* fallback, bool strip = true) const;
     /// Live.iff string.
     std::string Live(int table, int index, const char* fallback) const;
+    std::string UIUTF8(int table, int index, const char* fallback, bool strip = true) const;
+    std::string LiveUTF8(int table, int index, const char* fallback) const;
     /// TS1 placement error text for a FreeSims VMPlacementError (TSO cst 137 order differs from TS1 STR# 137).
     std::string PlacementError(int vmPlacementError) const;
     std::string LevelTerrainError(int reason) const;
     bool Loaded() const { return !_UI.empty(); }
 
 private:
-    std::map<int, std::string> _UI, _Live; // table * 10000 + index
+    struct Entry {
+        std::string Legacy, AlternateUTF8;
+        const std::string& UTF8() const { return AlternateUTF8.empty() ? Legacy : AlternateUTF8; }
+    };
+    std::map<int, Entry> _UI, _Live; // table * 10000 + index
+    static void LoadTables(const std::string&, const int*, int, std::map<int, Entry>&);
 };
 
 }

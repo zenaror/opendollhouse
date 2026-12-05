@@ -5,6 +5,8 @@
  */
 #include "app/PieMenu.h"
 #include "app/Font.h"
+#include "app/front/CompactText.h"
+#include "app/ui/OriginalDialogText.h"
 #include "app/Theme.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/TS1Font.h"
@@ -41,10 +43,7 @@ void PieMenu::Open(const std::vector<PieChoice>& pie, const std::string& title, 
     // UIPieMenu constructor: split names on '/', build the category tree (C# Dictionary keeps insertion order)
     for (auto& item : pie) {
         std::vector<std::string> depth;
-        std::string name = ToLatin1(item.Name);
-#ifndef __3DS__
-        if(Desktop)name=item.NameUTF8?item.Name:original::LegacyToUTF8(item.Name);
-#endif
+        const auto name = original::DialogStringUTF8(item.Name, item.NameUTF8);
         size_t p = 0;
         while (true) {
             size_t e = name.find('/', p);
@@ -71,10 +70,7 @@ void PieMenu::Open(const std::vector<PieChoice>& pie, const std::string& title, 
         }
     }
     Current = Root.get();
-    Title = ToLatin1(title);
-#ifndef __3DS__
-    if(Desktop)Title=titleUTF8?title:original::LegacyToUTF8(title);
-#endif
+    Title = original::DialogStringUTF8(title, titleUTF8);
     Area = area;
     IsOpen = true;
     Highlight = -1;
@@ -101,9 +97,12 @@ void PieMenu::Open(const std::vector<PieChoice>& pie, const std::string& title, 
 void PieMenu::Layout() {
     if(Desktop) { LayoutDesktop(); return; }
     ItemRects.clear();
+    PreviousRect = NextRect = {};
     CX = Area.X + Area.W / 2;
     CY = Area.Y + Area.H / 2 + 6;
     int n = (int)Current->Children.size();
+    PageSize = n > 10 ? 8 : n;
+    PageFirst = PageSize ? PageSelection / PageSize * PageSize : 0;
     if (n == 0) return;
     const int h = 19;
     if (n <= 10) {
@@ -116,7 +115,7 @@ void PieMenu::Layout() {
             int py = CY + (int)std::lround(std::sin(ang) * ry);
             auto& node = Current->Children[(size_t)i];
             std::string label = node->Name + (node->Category ? " >" : "");
-            int w = std::min(150, TextWidth(FontId::Bold, label) + 14);
+            int w = std::min(150, front::TextWidthUTF8(front::TS1Size::S10, label) + 14);
             int x = px - w / 2;
             // items on the left/right side hang away from the centre
             float c = std::cos(ang);
@@ -127,16 +126,15 @@ void PieMenu::Layout() {
             ItemRects.push_back(Rect(x, y, w, h));
         }
     } else {
-        // many items: two columns
-        int cols = 2, rows = (n + 1) / 2;
-        int colW = (Area.W - 12) / cols;
-        int top = Area.Y + 20;
-        int rowH = std::min(h + 2, (Area.H - 24) / std::max(1, rows));
-        for (int i = 0; i < n; i++) {
-            int col = i / rows, row = i % rows;
-            ItemRects.push_back(Rect(Area.X + 4 + col * (colW + 4), top + row * rowH, colW, rowH - 2));
+        // Keep the central portrait and leave full-height targets on every page.
+        constexpr int rows = 4, step = 30;
+        const int width = (Area.W - 78) / 2;
+        for (size_t i = 0; i < std::min(PageSize, size_t(n) - PageFirst); ++i) {
+            const int x = i < rows ? Area.X + 4 : Area.Right() - width - 4;
+            ItemRects.emplace_back(x, CY - (rows * step) / 2 + int(i % rows) * step, width, 24);
         }
-        CX = -100; // no centre button in list mode (B / tap outside goes back)
+        if (PageFirst) PreviousRect = Rect(CX - 72, Area.Bottom() - 32, 38, 24);
+        if (PageFirst + PageSize < size_t(n)) NextRect = Rect(CX + 34, Area.Bottom() - 32, 38, 24);
     }
 }
 
@@ -177,12 +175,18 @@ PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
         }
         Close(); return Result::Closed;
     }
+    if ((PreviousRect.W && PreviousRect.Contains(x,y)) || (NextRect.W && NextRect.Contains(x,y))) {
+        PageSelection = PreviousRect.W && PreviousRect.Contains(x,y) ? PageFirst - PageSize : PageFirst + PageSize;
+        Highlight = -1;
+        Layout();
+        return Result::Navigated;
+    }
     for (size_t i = 0; i < ItemRects.size(); i++) {
         Rect r = ItemRects[i];
         r.X -= 2; r.Y -= 2; r.W += 4; r.H += 4;
         if (r.Contains(x, y)) {
             if (Current == Root.get()) AimCompactHead(ItemRects[i]);
-            return Activate((int)i, out);
+            return Activate(int(PageFirst + i), out);
         }
     }
     int dx = x - CX, dy = y - CY;
@@ -194,7 +198,7 @@ PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
 
 PieMenu::Result PieMenu::Button(int dx, int dy, bool a, bool b, PieChoice& out) {
     if (!IsOpen) return Result::None;
-    int n = (int)ItemRects.size();
+    const int n = Desktop ? int(ItemRects.size()) : int(Current->Children.size());
     if (b) return Back();
     if (a) return (Highlight >= 0) ? Activate(Highlight, out) : Result::None;
     if ((dx != 0 || dy != 0) && n > 0) {
@@ -206,7 +210,12 @@ PieMenu::Result PieMenu::Button(int dx, int dy, bool a, bool b, PieChoice& out) 
                 auto r=ItemRects[Highlight]; HeadTargetX=r.X+r.W/2; HeadTargetY=r.Y+r.H/2;
             }
         } else if (Current == Root.get()) {
-            AimCompactHead(ItemRects[Highlight]);
+            PageSelection = size_t(Highlight);
+            Layout();
+            AimCompactHead(ItemRects[PageSelection - PageFirst]);
+        } else {
+            PageSelection = size_t(Highlight);
+            Layout();
         }
     }
     return Result::None;
@@ -216,12 +225,13 @@ void PieMenu::Draw(Canvas& c, const Canvas* icon) {
     if (!IsOpen) return;
     if(Desktop) { DrawDesktop(c,icon); return; }
     c.Dim(Area.X, Area.Y, Area.W, Area.H, 110);
+    using namespace front;
     // title
     if (!Title.empty()) {
-        std::string t = Ellipsize(FontId::Bold, Title, Area.W - 8);
-        int w = TextWidth(FontId::Bold, t);
+        std::string t = FitUTF8(TS1Size::S11, Title, Area.W - 14);
+        int w = TextWidthUTF8(TS1Size::S11, t);
         c.FillRoundRect(Area.X + (Area.W - w) / 2 - 6, Area.Y + 1, w + 12, 16, 6, theme::PanelDark);
-        DrawText(c, FontId::Bold, Area.X + (Area.W - w) / 2, Area.Y + 1, t, theme::TextBright);
+        TextCenteredUTF8(c, TS1Size::S11, Rect(Area.X, Area.Y + 1, Area.W, 16), t, theme::TextBright);
     }
     // spokes + centre (the C# pie draws the Sim's head in the middle)
     if (CX > 0) {
@@ -242,13 +252,27 @@ void PieMenu::Draw(Canvas& c, const Canvas* icon) {
     }
     for (size_t i = 0; i < ItemRects.size(); i++) {
         auto& r = ItemRects[i];
-        auto& node = Current->Children[i];
-        bool hl = (int)i == Highlight;
+        const size_t index = PageFirst + i;
+        auto& node = Current->Children[index];
+        bool hl = int(index) == Highlight;
         c.FillRoundRect(r, 7, hl ? theme::PieItemHi : theme::PieItem);
         c.StrokeRoundRect(r.X, r.Y, r.W, r.H, 7, theme::PieEdge);
         std::string label = node->Name + (node->Category ? " >" : "");
-        label = Ellipsize(FontId::Bold, label, r.W - 8);
-        DrawTextCentered(c, FontId::Bold, r, label, hl ? theme::PieTextHi : theme::PieText);
+        label = FitUTF8(TS1Size::S10, label, r.W - 8);
+        TextCenteredUTF8(c, TS1Size::S10, r, label, hl ? theme::PieTextHi : theme::PieText);
+    }
+    if (PreviousRect.W || NextRect.W) {
+        const auto arrow = [&](Rect r, const char* label) {
+            if (!r.W) return;
+            c.FillRoundRect(r, 6, theme::PieItem);
+            c.StrokeRoundRect(r.X, r.Y, r.W, r.H, 6, theme::PieEdge);
+            TextCenteredUTF8(c, TS1Size::S10, r, label, theme::PieText);
+        };
+        arrow(PreviousRect, "<");
+        arrow(NextRect, ">");
+        const auto position = std::to_string(PageFirst / PageSize + 1) + "/" +
+                              std::to_string((Current->Children.size() + PageSize - 1) / PageSize);
+        TextCenteredUTF8(c, TS1Size::S10, Rect(CX - 30, Area.Bottom() - 32, 60, 24), position, theme::PieText);
     }
 }
 
@@ -261,8 +285,9 @@ static std::string Lower(const std::string& s) {
 bool PieMenu::FindItem(const std::string& text, int& x, int& y) const {
     if (!IsOpen || Current == nullptr) return false;
     std::string t = Lower(text);
-    for (size_t i = 0; i < Current->Children.size() && i < ItemRects.size(); i++) {
-        if (ItemRects[i].W>0 && Lower(Current->Children[i]->Name).find(t) != std::string::npos) {
+    const auto first = Desktop ? size_t(0) : PageFirst;
+    for (size_t i = 0; i < ItemRects.size(); i++) {
+        if (ItemRects[i].W>0 && Lower(Current->Children[first + i]->Name).find(t) != std::string::npos) {
             x = ItemRects[i].X + ItemRects[i].W / 2; y = ItemRects[i].Y + ItemRects[i].H / 2;
             return true;
         }
@@ -273,7 +298,12 @@ bool PieMenu::FindItem(const std::string& text, int& x, int& y) const {
 std::vector<std::string> PieMenu::VisibleLabels() const {
     std::vector<std::string> r;
     if (!IsOpen || Current == nullptr) return r;
-    for (auto& n : Current->Children) r.push_back(n->Name + (n->Category ? "/..." : ""));
+    const auto first = Desktop ? size_t(0) : PageFirst;
+    const auto last = Desktop ? Current->Children.size() : first + ItemRects.size();
+    for (size_t i = first; i < last; ++i) {
+        const auto& n = Current->Children[i];
+        r.push_back(n->Name + (n->Category ? "/..." : ""));
+    }
     return r;
 }
 
@@ -281,13 +311,12 @@ std::vector<std::string> PieMenu::VisibleLabels() const {
 void PieMenu::SetHead(FSO::SimAntics::VMAvatar* sim) {
     Head.reset();
     HeadFrameCurrent = false;
-#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+#if !defined(__3DS__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__ANDROID__)
+    if (Desktop) { OriginalHead = sim; return; }
+#endif
     if (!sim || !sim->Avatar) return;
     Head = std::make_unique<cas::CASSimPreview>();
     Head->SetResidentHead(*sim->Avatar, sim->IsPet());
-#else
-    OriginalHead = sim;
-#endif
 }
 
 void PieMenu::AimCompactHead(const Rect& choice) {

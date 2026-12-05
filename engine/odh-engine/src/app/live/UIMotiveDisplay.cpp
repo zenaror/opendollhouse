@@ -6,6 +6,7 @@
 // sims app — see UIMotiveDisplay.h (FreeSims UI/Controls/UIMotiveDisplay.cs)
 #include "app/live/UIMotiveDisplay.h"
 #include "app/Font.h"
+#include "app/front/CompactText.h"
 #include <algorithm>
 #include <cmath>
 
@@ -109,13 +110,11 @@ void UIMotiveDisplay::DrawMotive(Canvas& c, int x, int y, int w, int h, int moti
     c.FillRect(bx, by, bw, 1, RGBA(255, 255, 255, 50));
 
     // label (shadowed, like the C# style with a black copy offset by 1)
-    std::string name = Ellipsize(FontId::Small, MotiveNames[motive], labelAbove ? bw : labelW - 2);
-    if (labelAbove) {
-        int tw = TextWidth(FontId::Small, name);
-        DrawTextShadow(c, FontId::Small, bx + (bw - tw) / 2, y, name, RGBA(255, 255, 255), RGBA(0, 0, 0));
-    } else {
-        DrawTextShadow(c, FontId::Small, x, y + (h - LineHeight(FontId::Small)) / 2, name, RGBA(255, 255, 255), RGBA(0, 0, 0));
-    }
+    const auto name = front::FitUTF8(FontId::Small, MotiveNames[motive], labelAbove ? bw : labelW - 2);
+    const int textX = labelAbove ? bx + (bw - front::TextWidthUTF8(FontId::Small, name)) / 2 : x;
+    const int textY = labelAbove ? y : y + (h - LineHeight(FontId::Small)) / 2;
+    front::TextUTF8(c, FontId::Small, textX + 1, textY + 1, name, RGBA(0, 0, 0));
+    front::TextUTF8(c, FontId::Small, textX, textY, name, RGBA(255, 255, 255));
 
     // change arrows: green to the right of the bar when rising, red to the left when falling
     int arrowState = ArrowStates[motive];

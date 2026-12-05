@@ -317,6 +317,10 @@ bool FrontEnd::WantsTextInput() const {
     return _State == State::Neighbourhood && _Nhood && _Nhood->Dialog.WantsTextInput();
 }
 
+Rect FrontEnd::PortableReadingArea() const {
+    return _State == State::Neighbourhood && _Nhood ? _Nhood->Dialog.ReadingArea() : Rect{};
+}
+
 std::optional<ConsoleTextField> FrontEnd::ActiveConsoleTextField() const {
     if (_State == State::SubScreen && _Sub) return _Sub->ActiveConsoleTextField();
     if (_State == State::Neighbourhood && _Nhood) return _Nhood->Dialog.ActiveConsoleTextField();

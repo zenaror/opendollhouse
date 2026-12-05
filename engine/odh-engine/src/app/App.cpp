@@ -76,7 +76,20 @@ bool App::WantsTextInput() const {
     if (_LotDialog && _LotDialog->Open) return _LotDialog->WantsTextInput();
     if (_Mode == Mode::Front && _Front && _Front->WantsTextInput()) return true;
     return _Cfg.Desktop && _Mode == Mode::Live && _Session && !_Session->Dialogs.empty() &&
+        (!_SimDialog || !_SimDialog->UsesPagedTextInput()) &&
         _Session->Dialogs.front().Type == uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry);
+}
+
+Rect App::PortableReadingArea() const {
+    if (!_Cfg.Desktop || !_Cfg.PortableControls || Cheats.Open || _PendingLeave) return {};
+    if (_Mode == Mode::Front && _Front) return _Front->PortableReadingArea();
+    if (_Mode != Mode::Live || !_Lot || !_Session || (_Front && _Front->Picking())) return {};
+    if (_LotDialog && _LotDialog->Open) return _LotDialog->ReadingArea();
+    if (_SimDialog && !_Session->Dialogs.empty()) {
+        const auto area = _SimDialog->ReadingArea();
+        if (area.W > 0 || _Lot->HasModalSimDialog()) return area;
+    }
+    return _Lot->PortableReadingArea();
 }
 
 std::optional<ConsoleTextField> App::ActiveConsoleTextField() const {
@@ -489,6 +502,11 @@ AppInput App::FilterChord(const AppInput& in0, bool& openCheats) {
         if (released || ++_ShoulderFrames >= 6) { in.Down |= _ShoulderPending; _ShoulderPending = 0; }
     }
     return in;
+}
+
+void App::SetHostFocusEventsAvailable(bool available) {
+    _Cfg.HostFocusEvents = available;
+    if (_Front) _Front->SetHostFocusEventsAvailable(available);
 }
 
 bool App::HostPausesSimulation() const {

@@ -6,7 +6,11 @@
 // sims front end — see GameOptions.h
 #include "app/front/GameOptions.h"
 #include "app/front/FrontAudio.h"
-#include "app/front/FrontStrings.h"
+#include "app/front/CompactText.h"
+#include "app/ui/GameText.h"
+#include "world/World.h"
+#include "world/components/AvatarComponent.h"
+#include "world/components/TerrainComponent.h"
 #include "app/front/FrontUI.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/TS1Font.h"
@@ -16,6 +20,18 @@ namespace simapp { namespace front {
 
 static UIButton g_Nbhd, g_Save, g_Exit, g_Graphics, g_Sound, g_Play;
 static Canvas g_Check, g_Radio, g_RadioSel, g_Knob, g_TutorialReset;
+
+LotDetailCapabilities CaptureLotDetailCapabilities(const FrontSettings& settings, const FSO::LotView::World* world) {
+    if (!world) return {};
+    const auto* blueprint = world->GetBlueprint();
+    const bool character = world->State.OriginalRoofLighting || (blueprint &&
+        std::any_of(blueprint->Avatars.begin(), blueprint->Avatars.end(),
+            [](const auto* component) { return component && component->Avatar; }));
+    const bool terrain = blueprint && blueprint->TerrainFactor > 0 && blueprint->Width <= 64 &&
+        blueprint->Terrain && (settings.HandheldGraphics ? blueprint->Terrain->CanDrawOriginalTerrain(blueprint->Width) :
+            blueprint->Terrain->HasOriginalDetailSource(blueprint->Width, true));
+    return {terrain, character};
+}
 
 GameOptions& GameOptions::Get() {
     static GameOptions o;
@@ -57,22 +73,26 @@ void GameOptions::Changed() {
 }
 
 void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(const Rect&, const std::string&)>& hit,
-                       bool showSave) {
+                       bool showSave, const FSO::LotView::World* world) {
     LoadArt();
     const bool desktop = FE && FE->IsDesktop();
     Rect r = area;
-    auto& T = FrontStrings::Get();
+    const auto& T = GameText::Get();
     FrontSettings dummy;
     FrontSettings& st = FE ? FE->Settings() : dummy;
+    const auto details = CaptureLotDetailCapabilities(st, world);
+    const bool audio = FrontAudioAvailable();
+    const auto enabledColor = RGBA(255, 255, 255);
+    const auto disabledColor = RGBA(120, 130, 170);
     // ---- the six big buttons: Neighborhood, Save, Quit | Graphics, Sound, Play
     struct B { UIButton* Btn; const char* Id; std::string Label; bool Sel; };
     B row[6] = {
-        { &g_Nbhd, "gopt_nbhd", T.Get(145, 1, "Neighborhood"), false },
-        { &g_Save, "gopt_save", T.Get(145, 3, "Save"), false },
-        { &g_Exit, "gopt_quit", T.Get(145, 5, "Quit"), false },
-        { &g_Graphics, "gopt_graphics", T.Get(145, 7, "Graphics Options"), Current == Page::Graphics },
-        { &g_Sound, "gopt_sound", T.Get(145, 9, "Sound Options"), Current == Page::Sound },
-        { &g_Play, "gopt_play", T.Get(145, 11, "Play Options"), Current == Page::Play },
+        { &g_Nbhd, "gopt_nbhd", T.UIUTF8(145, 1, "Neighborhood"), false },
+        { &g_Save, "gopt_save", T.UIUTF8(145, 3, "Save"), false },
+        { &g_Exit, "gopt_quit", T.UIUTF8(145, 5, "Quit"), false },
+        { &g_Graphics, "gopt_graphics", T.UIUTF8(145, 7, "Graphics Options"), Current == Page::Graphics },
+        { &g_Sound, "gopt_sound", T.UIUTF8(145, 9, "Sound Options"), Current == Page::Sound },
+        { &g_Play, "gopt_play", T.UIUTF8(145, 11, "Play Options"), Current == Page::Play },
     };
     int x = r.X + 4, y = r.Y + 2;
     for (int i = 0; i < 6; i++) {
@@ -90,7 +110,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
             continue;
         }
         if (b.Btn->Texture.Width > 0) b.Btn->Draw(c);
-        else { c.FillRoundRect(x, y, 36, 28, 6, b.Sel ? RGBA(90, 140, 220) : RGBA(40, 70, 140)); TextCentered(c, TS1Size::S9, Rect(x, y, 36, 28), b.Label.substr(0, 5), RGBA(255, 255, 255)); }
+        else { c.FillRoundRect(x, y, 36, 28, 6, b.Sel ? RGBA(90, 140, 220) : RGBA(40, 70, 140)); TextCenteredUTF8(c, TS1Size::S9, Rect(x, y, 36, 28), FitUTF8(TS1Size::S9, b.Label, 34), enabledColor); }
         int w = b.Btn->Texture.Width > 0 ? b.Btn->Width() : 36, h = b.Btn->Texture.Width > 0 ? b.Btn->Height() : 28;
         hit(Rect(x, y, w, h), b.Id);
         x += w + 4;
@@ -98,86 +118,97 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
     // ---- the page
     if (desktop) r=Rect(448,c.Height-100,std::max(352,c.Width-448),100);
     int py = r.Y + (desktop ? 2 : 34);
-    std::string title = Current == Page::Graphics ? T.Get(145, 7, "Graphics Options") : Current == Page::Sound ? T.Get(145, 9, "Sound Options") : T.Get(145, 11, "Play Options");
-    Text(c, TS1Size::S11, r.X + 6, py, title, RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
+    std::string title = Current == Page::Graphics ? T.UIUTF8(145, 7, "Graphics Options") : Current == Page::Sound ? T.UIUTF8(145, 9, "Sound Options") : T.UIUTF8(145, 11, "Play Options");
+    TextUTF8(c, TS1Size::S11, r.X + 6, py, FitUTF8(TS1Size::S11, title, r.W - 12), RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
     py += desktop ? 14 : 16;
     auto check = [&](int cx, int cy, const std::string& label, bool on, const std::string& id, bool disabled) {
         if (g_Check.Width > 0) DrawFrame(c, g_Check, 6, disabled ? (on ? 5 : 4) : (on ? 2 : 0), cx, cy);
         else { c.StrokeRect(cx + 1, cy + 1, 12, 12, RGBA(200, 220, 255)); if (on) c.FillRect(cx + 4, cy + 4, 6, 6, RGBA(0, 255, 255)); }
-        Text(c, TS1Size::S10, cx + 17, cy + 1, label, disabled ? RGBA(120, 130, 170) : RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
-        if (!disabled) hit(Rect(cx - 2, cy - 2, 17 + TextW(TS1Size::S10, label) + 4, 18), id);
+        const auto fitted = FitUTF8(TS1Size::S10, label, std::max(0, r.W / 2 - 23));
+        TextUTF8(c, TS1Size::S10, cx + 17, cy + 1, fitted, disabled ? disabledColor : enabledColor, RGBA(0, 0, 30, 160));
+        if (!disabled) hit(Rect(cx - 2, cy - 2, 21 + TextWidthUTF8(TS1Size::S10, fitted), 18), id);
     };
-    auto radios = [&](int cx, int cy, const std::string& label, int value, int count, const std::string& idBase, const std::vector<std::string>& names) {
-        Text(c, TS1Size::S10, cx, cy + 1, label, RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
-        int rx = cx + 104;
-        for (int i = 0; i < count; i++) {
-            const Canvas& art = (i == value) ? g_RadioSel : g_Radio;
-            if (art.Width > 0) DrawFrame(c, art, 4, 0, rx, cy);
-            else { c.StrokeCircle(rx + 6, cy + 6, 5, RGBA(200, 220, 255)); if (i == value) c.FillCircle(rx + 6, cy + 6, 3, RGBA(0, 255, 255)); }
-            if (i < (int)names.size()) Text(c, TS1Size::S9, rx + 14, cy + 2, names[(size_t)i], RGBA(200, 215, 245));
-            int w = 14 + (i < (int)names.size() ? TextW(TS1Size::S9, names[(size_t)i]) : 0) + 6;
-            hit(Rect(rx - 2, cy - 2, w, 16), idBase + std::to_string(i));
-            rx += w;
+    const std::vector<std::string> detailSteps = {T.UIUTF8(145, 39, "Low"), T.UIUTF8(145, 40, "Med"), T.UIUTF8(145, 41, "High")};
+    auto radios = [&](int cy, const std::string& label, int value, const std::string& idBase, bool enabled) {
+        const int cx = r.X + 6;
+        const int left = std::min(104, r.W / 3);
+        const auto color = enabled ? enabledColor : disabledColor;
+        TextUTF8(c, TS1Size::S10, cx, cy + 1, FitUTF8(TS1Size::S10, label, left - 4),
+                 color, RGBA(0, 0, 30, 160));
+        const int choiceWidth = (r.W - left - 12) / int(detailSteps.size());
+        for (int i = 0; i < int(detailSteps.size()); i++) {
+            const int rx = cx + left + i * choiceWidth;
+            const Canvas& art = i == value ? g_RadioSel : g_Radio;
+            if (enabled && art.Width > 0) DrawFrame(c, art, 4, 0, rx, cy);
+            else {
+                c.StrokeCircle(rx + 6, cy + 6, 5, color);
+                if (i == value) c.FillCircle(rx + 6, cy + 6, 3, color);
+            }
+            TextUTF8(c, TS1Size::S9, rx + 14, cy + 2, FitUTF8(TS1Size::S9, detailSteps[i], choiceWidth - 15), color);
+            if (enabled) hit(Rect(rx, cy - 2, choiceWidth, 16), idBase + std::to_string(i));
         }
     };
-    std::vector<std::string> lmh = { T.Get(145, 39, "Low"), T.Get(145, 40, "Med"), T.Get(145, 41, "High") };
-    int col2 = r.X + r.W / 2 + 2;
-    _Sliders.clear();
+    const int col2 = r.X + r.W / 2 + 2;
     if (Current == Page::Graphics) {
-        check(r.X + 6, py, T.Get(145, 14, "Anti-alias"), st.AntiAlias, "gopt_aa", false);
-        check(col2, py, T.Get(145, 17, "Shadows"), st.Shadows, "gopt_shadows", false);
-        check(r.X + 6, py + 18, T.Get(145, 20, "Lighting"), st.Lighting, "gopt_lighting", false);
-        check(col2, py + 18, T.Get(145, 23, "Interface Effects"), st.InterfaceEffects, "gopt_effects", false);
-        radios(r.X + 6, py + 42, T.Get(145, 28, "Terrain Detail"), st.TerrainDetail, 3, "gopt_terrain", lmh);
-        radios(r.X + 6, py + 60, T.Get(145, 31, "Character Detail"), st.CharacterDetail, 3, "gopt_chardetail", lmh);
+        check(r.X + 6, py, T.UIUTF8(145, 14, "Anti-alias"), st.AntiAlias, "gopt_aa", !world);
+        check(col2, py, T.UIUTF8(145, 17, "Shadows"), st.Shadows, "gopt_shadows", !world);
+        check(r.X + 6, py + 18, T.UIUTF8(145, 20, "Lighting"), st.Lighting, "gopt_lighting", !world);
+        check(col2, py + 18, T.UIUTF8(145, 23, "Interface Effects"), st.InterfaceEffects, "gopt_effects", false);
+        radios(py + 42, T.UIUTF8(145, 28, "Terrain Detail"), st.TerrainDetail, "gopt_terrain", details.Terrain);
+        radios(py + 60, T.UIUTF8(145, 31, "Character Detail"), st.CharacterDetail, "gopt_chardetail", details.Character);
     } else if (Current == Page::Sound) {
         struct S { const char* Id; std::string Label; int Value; };
-        S sl[3] = { { "fx", T.Get(145, 45, "Sound Effects"), st.SoundVolume }, { "music", T.Get(145, 47, "Music"), st.MusicVolume }, { "vox", T.Get(145, 50, "Vox"), st.VoxVolume } };
+        S sl[3] = { { "fx", T.UIUTF8(145, 45, "Sound Effects"), st.SoundVolume }, { "music", T.UIUTF8(145, 47, "Music"), st.MusicVolume }, { "vox", T.UIUTF8(145, 50, "Vox"), st.VoxVolume } };
         for (int i = 0; i < 3; i++) {
             int sy = py + i * 24;
-            Text(c, TS1Size::S10, r.X + 6, sy + 2, sl[i].Label, RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
+            TextUTF8(c, TS1Size::S10, r.X + 6, sy + 2, FitUTF8(TS1Size::S10, sl[i].Label, 92),
+                     audio ? enabledColor : disabledColor, RGBA(0, 0, 30, 160));
             Rect track(r.X + 104, sy + 6, r.W - 120, 4);
             c.FillRoundRect(track, 2, RGBA(10, 20, 60));
-            c.GradientV(track.X, track.Y, track.W * sl[i].Value / 100, track.H, RGBA(120, 230, 255), RGBA(40, 120, 210));
+            if (audio) c.GradientV(track.X, track.Y, track.W * sl[i].Value / 100, track.H, RGBA(120, 230, 255), RGBA(40, 120, 210));
             int kx = track.X + track.W * sl[i].Value / 100;
-            if (g_Knob.Width > 0) c.Blit(g_Knob.Px.data(), g_Knob.Width, g_Knob.Height, kx - g_Knob.Width / 2, track.Y + 2 - g_Knob.Height / 2, true);
-            else c.FillRoundRect(kx - 8, track.Y - 4, 16, 12, 5, RGBA(200, 210, 220));
+            if (audio && g_Knob.Width > 0) c.Blit(g_Knob.Px.data(), g_Knob.Width, g_Knob.Height, kx - g_Knob.Width / 2, track.Y + 2 - g_Knob.Height / 2, true);
+            else c.FillRoundRect(kx - 8, track.Y - 4, 16, 12, 5, audio ? RGBA(200, 210, 220) : disabledColor);
             // ten touch steps along the track (the lot UI reports taps, not drags)
-            for (int k = 0; k <= 10; k++) hit(Rect(track.X + track.W * k / 10 - track.W / 20, sy - 2, track.W / 10 + 1, 20), std::string("gopt_sl_") + sl[i].Id + "_" + std::to_string(k));
+            if (audio) for (int k = 0; k <= 10; k++) hit(Rect(track.X + track.W * k / 10 - track.W / 20, sy - 2, track.W / 10 + 1, 20), std::string("gopt_sl_") + sl[i].Id + "_" + std::to_string(k));
         }
-        if (!FrontAudioAvailable()) Text(c, TS1Size::S9, r.X + 6, py + 74, "(sound engine not running)", RGBA(140, 150, 190));
     } else {
-        check(r.X + 6, py, T.Get(145, 56, "Auto-Centering"), st.AutoCentering, "gopt_autocenter", false);
-        check(col2, py, T.Get(145, 59, "Free Will"), st.FreeWill, "gopt_freewill", false);
-        check(r.X + 6, py + 18, T.Get(145, 62, "Edge Scrolling"), st.EdgeScrolling, "gopt_edgescroll", false);
-        check(col2, py + 18, T.Get(145, 72, "Quick Tips"), st.QuickTips, "gopt_quicktips", false);
+        check(r.X + 6, py, T.UIUTF8(145, 56, "Auto-Centering"), st.AutoCentering, "gopt_autocenter", !world);
+        check(col2, py, T.UIUTF8(145, 59, "Free Will"), st.FreeWill, "gopt_freewill", false);
+        check(r.X + 6, py + 18, T.UIUTF8(145, 62, "Edge Scrolling"), st.EdgeScrolling, "gopt_edgescroll", false);
+        check(col2, py + 18, T.UIUTF8(145, 72, "Quick Tips"), st.QuickTips, "gopt_quicktips", !world);
         // Keep these legacy profile values visible as disabled controls.
-        check(r.X + 6, py + 36, T.Get(145, 75, "Auto Snapshot"), st.AutoSnapshot, "gopt_snapshot", true);
-        check(col2, py + 36, T.Get(145, 78, "Live PIP"), st.LivePIP, "gopt_pip", true);
-        check(r.X + 6, py + 54, Fit(TS1Size::S10, T.Get(145, 65, "Background Simulation"), col2 - r.X - 26),
+        check(r.X + 6, py + 36, T.UIUTF8(145, 75, "Auto Snapshot"), st.AutoSnapshot, "gopt_snapshot", true);
+        check(col2, py + 36, T.UIUTF8(145, 78, "Live PIP"), st.LivePIP, "gopt_pip", true);
+        check(r.X + 6, py + 54, T.UIUTF8(145, 65, "Background Simulation"),
             st.BackgroundSimulation, "gopt_background", !FE || !FE->HasHostFocusEvents());
-        check(col2, py + 54, T.Get(145, 81, "Export HTML"), st.ExportHTML, "gopt_html", false);
+        check(col2, py + 54, T.UIUTF8(145, 81, "Export HTML"), st.ExportHTML, "gopt_html", false);
         const bool reset = FE && FE->Model().CanResetTutorial();
-        const auto label = T.Get(153, 7, "Reset Tutorial");
-        const Rect box(r.X + 6, py + 73, std::min(r.W - 12, TextW(TS1Size::S10, label) + 30), 24);
+        const auto label = FitUTF8(TS1Size::S10, T.UIUTF8(153, 7, "Reset Tutorial"), r.W - 42);
+        const Rect box(r.X + 6, py + 67, std::min(r.W - 12, TextWidthUTF8(TS1Size::S10, label) + 30), 22);
         DrawFrame(c, g_TutorialReset, 4, reset ? 0 : 3, box.X, box.Y);
-        Text(c, TS1Size::S10, box.X + 26, box.Y + 8, label,
+        TextUTF8(c, TS1Size::S10, box.X + 26, box.Y + 8, label,
             reset ? RGBA(255, 255, 255) : RGBA(120, 130, 170));
         if (reset) hit(box, "gopt_tutorial_reset");
     }
 }
 
-bool GameOptions::Tap(const std::string& id, int) {
+bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world) {
     if (id.rfind("gopt_", 0) != 0) return false;
     if (id == "gopt_snapshot" || id == "gopt_pip") return false;
+    if (!world && (id == "gopt_aa" || id == "gopt_shadows" || id == "gopt_lighting" ||
+                   id == "gopt_autocenter" || id == "gopt_quicktips")) return false;
+    if (id.rfind("gopt_sl_", 0) == 0 && !FrontAudioAvailable()) return false;
     if (id == "gopt_background" && (!FE || !FE->HasHostFocusEvents())) return false;
     if (id == "gopt_tutorial_reset" && (!FE || !FE->Model().CanResetTutorial())) return false;
-    auto& T = FrontStrings::Get();
+    const auto& T = GameText::Get();
     FrontSettings dummy;
     FrontSettings& st = FE ? FE->Settings() : dummy;
+    if (id.rfind("gopt_terrain", 0) == 0 && !CaptureLotDetailCapabilities(st, world).Terrain) return false;
+    if (id.rfind("gopt_chardetail", 0) == 0 && !CaptureLotDetailCapabilities(st, world).Character) return false;
     auto help = [&](int titleIdx) {
         if (!st.QuickTips) { Help.clear(); HelpTime = 0; return; }
-        Help = T.Get(145, titleIdx + 1, "") + "\n" + T.Get(145, titleIdx + 2, "");
+        Help = T.UIUTF8(145, titleIdx + 1, "", false) + "\n" + T.UIUTF8(145, titleIdx + 2, "", false);
         HelpTime = 6000;
     };
     FrontSound("ui_click");
@@ -224,15 +255,16 @@ void GameOptions::DrawHelp(Canvas& top, double dtMs) {
     HelpTime -= dtMs;
     size_t nl = Help.find('\n');
     std::string title = Help.substr(0, nl), body = nl == std::string::npos ? "" : Help.substr(nl + 1);
-    auto lines = Wrap(TS1Size::S10, body, top.Width - 60);
-    if (lines.size() > 5) lines.resize(5);
+    auto lines = WrapUTF8(TS1Size::S10, body, top.Width - 60);
+    const size_t visibleLines = size_t(std::max(0, (top.Height - 42) / 13));
+    if (lines.size() > visibleLines) lines.resize(visibleLines);
     int h = 26 + (int)lines.size() * 13;
     Rect p(20, top.Height - h - 8, top.Width - 40, h);
     auto& art = FrontArt::Get();
     if (art.PopupTiler.Width > 0) NineSlice(top, art.PopupTiler, p, 24); else top.FillRoundRect(p, 10, RGBA(0, 0, 80, 220));
-    Text(top, TS1Size::S11, p.X + 10, p.Y + 6, title, RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
+    TextUTF8(top, TS1Size::S11, p.X + 10, p.Y + 6, FitUTF8(TS1Size::S11, title, p.W - 20), RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
     int y = p.Y + 22;
-    for (auto& l : lines) { Text(top, TS1Size::S10, p.X + 10, y, l, RGBA(255, 255, 255), RGBA(0, 0, 30, 180)); y += 13; }
+    for (auto& l : lines) { TextUTF8(top, TS1Size::S10, p.X + 10, y, l, RGBA(255, 255, 255), RGBA(0, 0, 30, 180)); y += 13; }
 }
 
 }}

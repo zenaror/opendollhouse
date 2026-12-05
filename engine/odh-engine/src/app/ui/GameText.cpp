@@ -6,11 +6,13 @@
 // sims app — see GameText.h
 #include "app/ui/GameText.h"
 #include "app/Font.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include "simantics/model/VMArchitectureCommand.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace simapp {
 
@@ -19,22 +21,36 @@ GameText& GameText::Get() {
     return instance;
 }
 
-static void LoadTables(const std::string& path, const int* tables, int n, std::map<int, std::string>& out) {
+void GameText::LoadTables(const std::string& path, const int* tables, int n, std::map<int, Entry>& out) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
     try {
         FSO::Files::Formats::IFF::IffFile iff(path);
         for (int k = 0; k < n; k++) {
-            auto str = iff.Get<FSO::Files::Formats::IFF::Chunks::STR>((uint16_t)tables[k]);
+            auto str = iff.Get<STR>((uint16_t)tables[k]);
             if (str == nullptr) continue;
+            const auto* set = str->GetLanguageSet(STRLangCode::Default);
+            if (!set) continue;
+            const auto language = uint8_t(set - str->LanguageSets.data() + 1);
+            const bool utf8 = str->SourceFormat == -1 || str->SourceFormat == -4;
             int cnt = std::min<int>((int)str->Length(), 200);
-            for (int i = 0; i < cnt; i++) out[tables[k] * 10000 + i] = ToLatin1(str->GetString(i));
+            for (int i = 0; i < cnt; i++) {
+                auto raw = str->GetString(i);
+                auto& entry = out[tables[k] * 10000 + i];
+                if (std::all_of(raw.begin(), raw.end(), [](unsigned char ch) { return ch < 0x80; })) {
+                    entry.Legacy = std::move(raw);
+                } else {
+                    entry.Legacy = ToLatin1(raw);
+                    entry.AlternateUTF8 = original::PersonalToUTF8(raw, language, utf8);
+                }
+            }
         }
     } catch (std::exception& e) { printf("[app] %s not loaded: %s\n", path.c_str(), e.what()); }
 }
 
 void GameText::Load(const std::string& gameDataDir) {
     if (!_UI.empty()) return;
-    static const int ui[] = { 133, 136, 137, 138, 139, 140, 145, 147, 148, 149, 150, 152, 159, 160, 200, 201, 202, 203, 204, 205, 206, 207, 210, 240 };
-    static const int live[] = { 130, 131, 132, 133, 134, 136, 137, 138, 139, 140, 142, 143, 145, 146, 147, 170, 180 };
+    static const int ui[] = { 133, 136, 137, 138, 139, 140, 145, 147, 148, 149, 150, 152, 153, 159, 160, 164, 200, 201, 202, 203, 204, 205, 206, 207, 210, 240 };
+    static const int live[] = { 130, 131, 132, 133, 134, 136, 137, 138, 139, 140, 141, 142, 143, 145, 146, 147, 170, 180 };
     LoadTables(gameDataDir + "/UIText.iff", ui, (int)(sizeof ui / sizeof ui[0]), _UI);
     LoadTables(gameDataDir + "/Live.iff", live, (int)(sizeof live / sizeof live[0]), _Live);
 }
@@ -48,14 +64,26 @@ static std::string Strip(std::string s) {
 
 std::string GameText::UI(int table, int index, const char* fallback, bool strip) const {
     auto it = _UI.find(table * 10000 + index);
-    if (it == _UI.end() || it->second.empty()) return fallback;
-    return strip ? Strip(it->second) : it->second;
+    if (it == _UI.end() || it->second.Legacy.empty()) return fallback;
+    return strip ? Strip(it->second.Legacy) : it->second.Legacy;
 }
 
 std::string GameText::Live(int table, int index, const char* fallback) const {
     auto it = _Live.find(table * 10000 + index);
-    if (it == _Live.end() || it->second.empty() || it->second == "[F]") return fallback;
-    return it->second;
+    if (it == _Live.end() || it->second.Legacy.empty() || it->second.Legacy == "[F]") return fallback;
+    return it->second.Legacy;
+}
+
+std::string GameText::UIUTF8(int table, int index, const char* fallback, bool strip) const {
+    const auto it = _UI.find(table * 10000 + index);
+    if (it == _UI.end() || it->second.UTF8().empty()) return fallback;
+    return strip ? Strip(it->second.UTF8()) : it->second.UTF8();
+}
+
+std::string GameText::LiveUTF8(int table, int index, const char* fallback) const {
+    const auto it = _Live.find(table * 10000 + index);
+    if (it == _Live.end() || it->second.UTF8().empty() || it->second.UTF8() == "[F]") return fallback;
+    return it->second.UTF8();
 }
 
 std::string GameText::LevelTerrainError(int reason) const {

@@ -267,6 +267,7 @@ set(ODH_ENGINE_SOURCES
   odh-engine/src/app/front/SaveOverlay.cpp
   odh-engine/src/app/front/SimDialogView.cpp
   odh-engine/src/app/front/CompactText.cpp
+  odh-engine/src/common/PortableBidiLibrary.c
   odh-engine/src/app/front/Spellbook.cpp
   odh-engine/src/app/front/TS1Font.cpp
   odh-engine/src/app/front/UserDataSetup.cpp
@@ -332,7 +333,8 @@ target_sources(odh_engine PRIVATE odh-engine/src/app/ui/OriginalPCUI.cpp
   odh-engine/src/app/ui/OriginalPhonebook.cpp
   odh-engine/src/app/ui/OriginalTextEncoding.cpp
   odh-engine/src/app/ui/OriginalSelectedCrystal.cpp)
-target_include_directories(odh_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+target_include_directories(odh_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+  "${ODH_ENGINE_SOURCE_ROOT}/third_party/sheenbidi/Headers")
 target_compile_features(odh_engine PUBLIC cxx_std_17)
 target_compile_definitions(odh_engine PUBLIC ST_FILES_REAL)
 target_link_libraries(odh_engine PUBLIC ZLIB::ZLIB odh_original_ui)
@@ -390,7 +392,11 @@ if(BUILD_TESTING)
   target_link_libraries(odh-portable-resource-io-contract PRIVATE odh_original_ui Threads::Threads)
   add_test(NAME portable-resource-io-contract COMMAND odh-portable-resource-io-contract)
   add_executable(odh-portable-session-log-contract tests/portable_session_log.cpp)
-  target_link_libraries(odh-portable-session-log-contract PRIVATE odh_engine)
+  target_link_libraries(odh-portable-session-log-contract PRIVATE odh_engine Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(odh-portable-session-log-contract PRIVATE ODH_RECOVERY_TEST_WRAP_RENAME)
+    target_link_options(odh-portable-session-log-contract PRIVATE -Wl,--wrap=rename)
+  endif()
   add_test(NAME portable-session-log-contract COMMAND odh-portable-session-log-contract "${CMAKE_CURRENT_BINARY_DIR}")
   add_executable(odh-portable-ui-bitmap-exact ../tests/ui_bitmap_exact.cpp)
   target_link_libraries(odh-portable-ui-bitmap-exact PRIVATE odh_original_ui)

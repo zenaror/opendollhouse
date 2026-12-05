@@ -7,19 +7,28 @@
 
 namespace odh::console {
 
-inline bool AudioStorageIdle() {
-    const auto* mixer = simaudio::GameAudio::Get().Mixer();
-    return !mixer || !mixer->HasStreams();
+// Call from the host loop after a whole frame and any audio Pump have
+// returned, outside the synchronous asset readers and save producers. Queued
+// SDL audio mixes in Pump. Continuous audio reserves the stream window, so
+// the callback can mix PCM but cannot enter an asset reader.
+inline void RecoverAfterFrame(SessionLog& log, uint64_t monotonicMs) noexcept {
+    log.ServiceRecovery(monotonicMs, [](auto publish) noexcept {
+        auto& audio = simaudio::GameAudio::Get();
+        auto* mixer = audio.Mixer();
+        const auto* backend = audio.Backend();
+        if (!mixer || (backend && backend->MixesOnGameThread())) return publish();
+        return mixer->WithNoStreaming(publish);
+    });
 }
 
 inline void NoteLot(SessionLog& log, FSO::SimAntics::LotOpenPhase phase, int house, uint32_t detail) noexcept {
     using FSO::SimAntics::LotOpenPhase;
     using Event = SessionLog::Event;
     switch (phase) {
-        case LotOpenPhase::Requested: log.Note(Event::LotRequested, house, detail); break;
-        case LotOpenPhase::BeginLoad:
-            // The loading screen has been presented and the loader has yet to run.
-            if (log.NeedsFirstLoadCheckpoint() && AudioStorageIdle()) log.CheckpointFirstLoad();
+        case LotOpenPhase::Requested:
+            log.Note(Event::LotRequested, house, detail);
+            // App presents the first loading frame separately from the loader.
+            log.RequestFirstLoadCheckpoint();
             break;
         case LotOpenPhase::SessionReady: log.Note(Event::LotReady, house, detail); break;
         case LotOpenPhase::Failed: log.Note(Event::LotFailed, house, detail); break;
@@ -30,9 +39,7 @@ inline void NoteLot(SessionLog& log, FSO::SimAntics::LotOpenPhase phase, int hou
 inline void NotePlayerSave(SessionLog& log, int house, bool saved, std::string_view error) noexcept {
     using Event = SessionLog::Event;
     log.Note(saved ? Event::Save : Event::SaveFailed, house, 0, error);
-    // The game thread has finished its save. With no stream in the mixer,
-    // audio can keep mixing PCM without accessing storage during this write.
-    if (saved && AudioStorageIdle()) log.Checkpoint(SessionLog::CheckpointStage::PlayerSave);
+    if (saved) log.RequestCheckpoint(SessionLog::CheckpointStage::PlayerSave);
 }
 
 }

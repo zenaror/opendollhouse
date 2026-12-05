@@ -148,7 +148,11 @@ int main(){SDL_SetMainReady();try{
  SDL_JoystickSetVirtualAxis(joystick,SDL_CONTROLLER_AXIS_RIGHTX,26000);SDL_JoystickSetVirtualAxis(joystick,SDL_CONTROLLER_AXIS_LEFTY,-20000);SDL_JoystickUpdate();
  const int before=400;state.CircleX=state.CircleY=0;portable.Frame(100,state,q,true);packets=Drain(q);Check(state.TouchX>before&&state.CircleY>0,"right stick cursor, left stick camera");
  SDL_JoystickSetVirtualAxis(joystick,SDL_CONTROLLER_AXIS_RIGHTX,0);SDL_JoystickSetVirtualAxis(joystick,SDL_CONTROLLER_AXIS_LEFTY,0);SDL_JoystickUpdate();
- auto button=[&](Uint8 b,bool holding=false,bool text=false){portable.Handle(Pad(SDL_CONTROLLERBUTTONDOWN,portable.ControllerId(),b),state,q,true,text,holding);portable.Handle(Pad(SDL_CONTROLLERBUTTONUP,portable.ControllerId(),b),state,q,true,text,holding);return Drain(q);};
+ auto button=[&](Uint8 b,bool holding=false,bool text=false,const simapp::Rect& reading={}){
+   portable.Handle(Pad(SDL_CONTROLLERBUTTONDOWN,portable.ControllerId(),b),state,q,true,text,holding,reading);
+   portable.Handle(Pad(SDL_CONTROLLERBUTTONUP,portable.ControllerId(),b),state,q,true,text,holding,reading);
+   return Drain(q);
+ };
  packets=button(SDL_CONTROLLER_BUTTON_A);Check(packets.size()==1&&packets[0].DesktopAction==simapp::DesktopCommand::Live,"bottom mode button");
  packets=button(SDL_CONTROLLER_BUTTON_X);Check(packets[0].DesktopAction==simapp::DesktopCommand::Buy,"left mode button");
  packets=button(SDL_CONTROLLER_BUTTON_Y);Check(packets[0].DesktopAction==simapp::DesktopCommand::Build,"top mode button");
@@ -160,6 +164,16 @@ int main(){SDL_SetMainReady();try{
  packets=button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);Check(packets[0].DesktopAction==simapp::DesktopCommand::SpeedUltra,"modifier exposes third speed");
  packets=button(SDL_CONTROLLER_BUTTON_DPAD_UP);Check(packets[0].Down&simapp::BTN_ZR,"modifier exposes floor up");
  portable.Handle(Pad(SDL_CONTROLLERBUTTONUP,portable.ControllerId(),SDL_CONTROLLER_BUTTON_BACK),state,q,true,false);
+ const simapp::Rect reading(200,160,400,300);
+ packets=button(SDL_CONTROLLER_BUTTON_DPAD_UP,false,false,reading);
+ Check(packets.size()==1&&packets[0].ReadingScroll==1&&packets[0].DesktopAction==simapp::DesktopCommand::None,
+       "D-pad up reads preceding text without zooming the lot");
+ packets=button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false,false,reading);
+ Check(packets.size()==1&&packets[0].ReadingScroll==-1&&!q.Next().Input.ReadingScroll,
+       "D-pad down reads following text once per edge");
+ packets=button(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+ Check(packets.size()==1&&packets[0].ReadingScroll==0&&packets[0].DesktopAction==simapp::DesktopCommand::ZoomOut,
+       "without a scrolling document D-pad still zooms");
  packets=button(SDL_CONTROLLER_BUTTON_A,false,true);Check(packets[0].TextAccept&&packets[0].DesktopAction==simapp::DesktopCommand::None,"text owner accepts without mode switch");
  SDL_Event axis{};axis.type=SDL_CONTROLLERAXISMOTION;axis.caxis.which=portable.ControllerId();axis.caxis.axis=SDL_CONTROLLER_AXIS_TRIGGERRIGHT;axis.caxis.value=32767;
  portable.Handle(axis,state,q,true,false);portable.Handle(axis,state,q,true,false);axis.caxis.value=15000;portable.Handle(axis,state,q,true,false);axis.caxis.value=0;portable.Handle(axis,state,q,true,false);packets=Drain(q);
@@ -294,6 +308,43 @@ int main(){SDL_SetMainReady();try{
        "immediate pointer movement restores previous background and preserves hotspot");
  }
  {SdlPortableInput disabled(window.get(),renderer.get(),800,600,PortableInputProfile::Disabled);InputSequence q;AppInput state;Check(!disabled.Handle(Finger(SDL_FINGERDOWN,window.get(),1,.5f,.5f),state,q,true,false),"PC keeps existing event path");}
+ for (const auto profile : {PortableInputProfile::Switch, PortableInputProfile::Vita, PortableInputProfile::Android}) {
+    SdlPortableInput native(window.get(), renderer.get(), 800, 600, profile, false);
+    InputSequence events;
+    AppInput input;
+    const simapp::Rect readingArea(200,160,400,300);
+    auto finger = [&](Uint32 type, SDL_FingerID id, float x, float y, const simapp::Rect& area) {
+        native.Handle(Finger(type,window.get(),id,x,y),input,events,true,false,false,area);
+    };
+    finger(SDL_FINGERDOWN,1,.5f,.5f,readingArea);
+    Check(!events.Pending(),"reading body defers a press until tap versus swipe is known");
+    finger(SDL_FINGERMOTION,1,.5f,.43f,readingArea);
+    finger(SDL_FINGERUP,1,.5f,.43f,readingArea);
+    auto packets = Drain(events);
+    Check(packets.size()==1 && packets[0].ReadingScroll<0 && !packets[0].TouchDown && !packets[0].TouchUp,
+          "front touch swipe reads the next lines without clicking");
+    finger(SDL_FINGERDOWN,2,.5f,.5f,readingArea);
+    finger(SDL_FINGERUP,2,.51f,.51f,readingArea);
+    packets = Drain(events);
+    Check(packets.size()==2 && packets[0].TouchDown && packets[1].TouchUp && !packets[0].ReadingScroll,
+          "brief touch still generates one ordered tap");
+    finger(SDL_FINGERDOWN,3,.5f,.5f,readingArea);
+    finger(SDL_FINGERMOTION,3,.6f,.5f,readingArea);
+    finger(SDL_FINGERUP,3,.6f,.5f,readingArea);
+    Check(!events.Pending(), "horizontal swipe must not masquerade as a tap");
+    finger(SDL_FINGERDOWN,4,.5f,.5f,readingArea);
+    finger(SDL_FINGERMOTION,4,.5f,.43f,{});
+    finger(SDL_FINGERUP,4,.5f,.43f,{});
+    packets = Drain(events);
+    Check(packets.size()==1 && packets[0].PointerCancelled && !packets[0].ReadingScroll,
+          "disappearing or changing viewport cancels an owned gesture");
+    events.BeginPoll();
+    finger(SDL_FINGERDOWN,5,.80f,.50f,readingArea);
+    finger(SDL_FINGERUP,5,.80f,.50f,readingArea);
+    packets = Drain(events);
+    Check(packets.size()==2 && packets[0].TouchDown && packets[1].TouchUp,
+          "touch outside the reading body uses immediate ordinary capture");
+ }
  std::cout<<"PASS portable SDL geometry, ordered single-touch/cancel/focus, real virtual controller/modes/ownership/detach, Vita rear L2/R2, Android touch/controller coexistence, software cursor and PC-disabled path\n";
  return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

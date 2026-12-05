@@ -20,6 +20,8 @@ public:
     virtual void Stop() = 0;
     /// Called once per frame by backends that are driven from the main loop (dtMs of simulated time).
     virtual void Pump(double dtMs) { (void)dtMs; }
+    /// True when all asset reads from mixing run in the game thread's Pump.
+    virtual bool MixesOnGameThread() const { return false; }
     /// Suspend output (HOME menu / sleep) without losing the mixer state.
     virtual void SetSuspended(bool suspended) { (void)suspended; }
     virtual const char* Name() const = 0;

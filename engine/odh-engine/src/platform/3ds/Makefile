@@ -25,7 +25,7 @@ BUILD       := build
 REPO_SRC    := $(TOPDIR)/../..
 ENGINE_DIRS := files simantics content world vitaboy common app hit audio
 SOURCES     := $(sort $(dir $(foreach d,$(ENGINE_DIRS),$(shell find $(REPO_SRC)/$(d) -name '*.cpp' 2>/dev/null)))) $(TOPDIR)
-INCLUDES    := $(REPO_SRC) $(DEVKITPRO)/portlibs/3ds/include
+INCLUDES    := $(REPO_SRC) $(REPO_SRC)/third_party/sheenbidi/Headers $(DEVKITPRO)/portlibs/3ds/include
 EXCLUDE_CPP := selftest.cpp
 
 # Unofficial fan project: no EA/Maxis names or marks in the title (see README.md, "Legal").
@@ -45,7 +45,7 @@ CFLAGS  := -g -Wall -O2 -mword-relocations -ffunction-sections -fno-strict-alias
 CXXFLAGS := $(CFLAGS) -fexceptions -frtti -std=gnu++17 -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -Wno-reorder
 ASFLAGS := -g $(ARCH)
 LDFLAGS  = -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
-LIBS     := -lctru -liconv -lm
+LIBS     := -lctru -liconv -lz -lm
 CTRULIB  ?= $(DEVKITPRO)/libctru
 LIBDIRS  := $(CTRULIB) $(DEVKITPRO)/portlibs/3ds
 

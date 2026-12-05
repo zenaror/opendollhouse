@@ -968,6 +968,9 @@ bool App::LotFlow(const AppInput& in) {
         !_Session->LotHasEdits() && !_Session->PublicObjectPreviewShown() && !_PendingLotDetails;
     auto editorSaveDialog = [&](const std::string& message, const std::vector<std::string>& buttons) {
         _LotQuitDialog = act == front::GameOptions::Action::Quit;
+#if defined(__SWITCH__) || defined(__vita__)
+        _LotDialog->PortableKeyboard = true;
+#endif
         auto details = _PendingLotDetails ? *_PendingLotDetails
             : _Front->Model().LotDetails(_Session->HouseNumber);
         _LotDialog->ShowLotDetails(details.first, details.second, message, buttons,

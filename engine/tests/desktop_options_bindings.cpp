@@ -99,8 +99,9 @@ int main(){try{
     portable.FE=&fe;
     Canvas portableCanvas(400,320);
     std::set<std::string> portableHits;
+    FSO::LotView::World settingsWorld;
     portable.Draw(portableCanvas,Rect(0,0,400,320),
-        [&](const Rect&,const std::string& id){portableHits.insert(id);},true);
+        [&](const Rect&,const std::string& id){portableHits.insert(id);},true,&settingsWorld);
     need(portableHits.count("gopt_freewill")&&portableHits.count("gopt_quicktips"),
         "portable Play Options should offer supported controls");
     need(!portableHits.count("gopt_autonomy0")&&!portableHits.count("gopt_tutorial_reset")&&
@@ -337,6 +338,10 @@ int main(){try{
     terrain.SetOriginalSource(sourceHeights,sourceGrass,32);
     graphics.HandheldGraphics=false;
     terrainOptions=CaptureDesktopOptions(graphics,false,{},&world);
+    const auto sharedDetails=front::CaptureLotDetailCapabilities(graphics,&world);
+    need(sharedDetails.Terrain && sharedDetails.Character && terrainOptions.capabilities[size_t(Id::terrain_detail)] &&
+         terrainOptions.capabilities[size_t(Id::character_detail)],
+         "compact and desktop frontends share authored terrain and character eligibility");
     const auto storedTerrainDetail=graphics.TerrainDetail;
     need(!ApplyDesktopOption(graphics,{Id::terrain_detail,-1},terrainOptions.capabilities)&&
          !ApplyDesktopOption(graphics,{Id::terrain_detail,3},terrainOptions.capabilities)&&
@@ -447,16 +452,28 @@ int main(){try{
     options.Current=front::GameOptions::Page::Graphics;
     portableHits.clear();
     options.Draw(portableCanvas,Rect(0,0,400,320),
-        [&](const Rect&,const std::string& id){portableHits.insert(id);},true);
-    need(portableHits.count("gopt_aa")&&options.Tap("gopt_aa")&&
+        [&](const Rect&,const std::string& id){portableHits.insert(id);},true,&compactWorld);
+    need(portableHits.count("gopt_aa")&&options.Tap("gopt_aa",&compactWorld)&&
          !compactWorld.State.OriginalSpriteAntialiasing&&compactWorld.State.OriginalSpriteOpaqueCoverage,
         "compact graphics offers and applies the shared antialiasing preference");
-    need(options.Tap("gopt_aa")&&compactWorld.State.OriginalSpriteAntialiasing&&
+    need(options.Tap("gopt_aa",&compactWorld)&&compactWorld.State.OriginalSpriteAntialiasing&&
          !compactWorld.State.OriginalSpriteOpaqueCoverage,
         "compact graphics returns to the filtered renderer");
-    options.FE->_Cfg.HostFocusEvents=false;
+    need(!options.Tap("gopt_aa") && !options.Tap("gopt_terrain2", &compactWorld) &&
+         !options.Tap("gopt_chardetail2", &compactWorld) &&
+         !portableHits.count("gopt_terrain2") && !portableHits.count("gopt_chardetail2"),
+        "a stale graphics command cannot edit a disabled terrain, character or AA control");
+    options.Current=front::GameOptions::Page::Sound;
+    portableHits.clear();
+    options.Draw(portableCanvas,Rect(48,0,272,240),
+        [&](const Rect&,const std::string& id){portableHits.insert(id);},true,&compactWorld);
+    const auto volume = graphics.MusicVolume;
+    need(!portableHits.count("gopt_sl_music_0") && !options.Tap("gopt_sl_music_0",&compactWorld) &&
+         graphics.MusicVolume == volume,"a host with unavailable audio cannot change volume from the compact panel");
+    app.SetHostFocusEventsAvailable(false);
     need(!options.Tap("gopt_background"),"compact hosts without focus cannot change the option");
-    options.FE->_Cfg.HostFocusEvents=true;
+    app.SetHostFocusEventsAvailable(true);
+    need(options.FE->HasHostFocusEvents(), "late native focus capability reaches the active frontend");
     app.SetHostFocused(false);
     need(options.Tap("gopt_background") && graphics.BackgroundSimulation && !app.HostPausesSimulation(),
         "compact background setting permits simulation while the host is unfocused");

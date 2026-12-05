@@ -61,6 +61,17 @@ fs::path source_directory(const fs::path& selected,const ReferencePatchIdentitie
 // Both endpoints exist. Compare actual directory identities at each parent,
 // so symlink aliases and case-insensitive filesystem names share the rule.
 bool ancestor(const fs::path& parent,fs::path child){
+#if defined(__3DS__) || defined(__SWITCH__) || defined(__vita__)
+    // Device mounts have no links and FAT does not supply reliable inode IDs.
+    // These paths have already been normalized against the native mount.
+    const auto fold=[](std::string name) {
+        for (auto& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        return name;
+    };
+    const auto base=fold(parent.generic_string()), candidate=fold(child.generic_string());
+    return candidate==base || (candidate.size()>base.size() &&
+        candidate[base.size()]=='/' && candidate.compare(0,base.size(),base)==0);
+#else
     if(!fs::exists(parent))return false;
     for(;;){
         if(fs::exists(child) && fs::equivalent(parent,child))return true;
@@ -68,6 +79,7 @@ bool ancestor(const fs::path& parent,fs::path child){
         if(next.empty() || next==child)return false;
         child=next;
     }
+#endif
 }
 void separate_source(const fs::path& saves,const fs::path& source){
     if(ancestor(saves,source) || ancestor(source,saves))
@@ -96,6 +108,14 @@ fs::path validate_reference_patch_source(const fs::path& save_root,const fs::pat
     // prospective save root may not exist yet; inspect its existing ancestors.
     separate_source(saves,chosen);separate_source(saves,resolved);
     return resolved;
+}
+fs::path reference_patch_inbox(const fs::path& save_root){
+    if(present(save_root/".opendollhouse"/"reference-patches.txt"))return {};
+    const auto inbox=save_root.parent_path()/"reference-patches-import";
+    if(!present(inbox))return {};
+    if(odh::hostfs::symlink_status(inbox).type()!=fs::file_type::directory)
+        fail("expected an import directory: "+inbox.string());
+    return inbox;
 }
 ReferencePatchSelection prepare_reference_patches(const fs::path& save_root,const fs::path& source,
         const fs::path& override_root,const ReferencePatchIdentities& ids){

@@ -29,6 +29,12 @@ The adapter looks for the copied installation at `ux0:/data/OpenDollhouse/game`,
 with `GameData`, `UserData` and expansions at the same level. Saves and cache use
 the sibling `saves` and `cache` directories, outside the original game data.
 
+Put your four reference PIFF files in
+`ux0:/data/OpenDollhouse/reference-patches-import` before launch to select the
+optional pack. The game verifies the files and saves a verified copy in the
+profile. Once selected, the copy works without the import directory. Put loose
+object IFF files in `game/Downloads` or its subfolders.
+
 Presentation reuses the 800×600 PC canvas while preserving its aspect ratio on
 the display. SDL supplies front touch and controller input. The left half of the
 rear touchpad acts as L2 (next Sim and center); the right half acts as R2 (hold

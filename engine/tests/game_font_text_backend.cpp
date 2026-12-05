@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Exercise the real non-Pango service used by the other platform adapters.
+#include "app/front/CompactText.h"
+#include "app/front/FrontUI.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "linux_text_renderer.hpp"
 #include <stdexcept>
@@ -23,12 +25,124 @@ int main(){try{
         if(frame.pixels[y*frame.width+x]!=sentinel)top=std::min(top,int(y));
     }
     require(top>style.y+style.padding+3,"single-line labels must be vertically centered");
-    const auto unsupported=backend.draw(frame,"AあB",15,style);
-    require(unsupported.missing_glyphs==1,"DBCS conversion must not pretend that the byte atlas supports a Japanese glyph");
+    auto paint = [&](std::string_view text, uint8_t lang, size_t glyphs, size_t missing = 0) {
+        std::fill(frame.pixels.begin(), frame.pixels.end(), sentinel);
+        const auto decoded = backend.draw(frame, text, lang, style);
+        require(decoded.pixels_changed > 0 && decoded.glyphs == glyphs && decoded.missing_glyphs == missing,
+                "The real portable backend did not draw the expected Unicode glyphs");
+        return frame.pixels;
+    };
+    const auto twoMissing = paint("??", 15, 2);
+    const auto japanese = paint("東京", 15, 2);
+    const auto simplified = paint("北京", 17, 2);
+    const auto traditional = paint("臺北", 18, 2);
+    const auto hangul = paint("서울", 20, 2);
+    require(japanese != twoMissing && simplified != twoMissing && traditional != twoMissing &&
+            hangul != twoMissing && japanese != simplified && traditional != hangul,
+            "Different Unicode strings must paint their own masks, not question marks");
+    const auto cyrillicInWesternUI = paint("Ира", 14, 3);
+    require(cyrillicInWesternUI != paint("???", 14, 3) && cyrillicInWesternUI == paint("Ира", 13, 3),
+            "A name must not be interpreted as a different script under a Western locale");
+    require(paint("A𠀀B", 17, 3) != paint("A?B", 17, 3),
+            "A supported supplementary character must reach the mask cache");
+    require(paint("A\xCD\xB8" "B", 14, 3, 1) == paint("A?B", 14, 3),
+            "An unassigned character must still be reported accurately");
+    const auto hebrew = paint("שלום 123 Latin!", 12, 15);
+    require(hebrew != paint("???? 123 Latin!", 12, 15),
+            "The Hebrew text must not fall back to question marks");
+
+    using namespace simapp::front;
+    using simapp::Canvas;
+    using simapp::FontId;
+    for (auto size : {TS1Size::S10, TS1Size::S14}) {
+        Canvas canvas(160, 44);
+        Canvas missing(160, 44);
+        const auto color = simapp::RGBA(255, 255, 255);
+        const int end = TextUTF8(canvas, size, 3, 0, "北京 서울 Ира", color);
+        TextUTF8(missing, size, 3, 0, "?? ?? ???", color);
+        require(end - 3 == TextWidthUTF8(size, "北京 서울 Ира") && canvas.Px != missing.Px,
+                "The compact renderer must measure the same Unicode masks that it draws");
+        require(TextWidthUTF8(size, "á") == TextWidthUTF8(size, "a"),
+                "A combining acute accent must not add an advance");
+    }
+    require(TextWidthUTF8(FontId::Bold, "João") == simapp::TextWidth(FontId::Bold, "Jo\xE3o"),
+            "The built-in Latin alphabet must preserve its authored advances");
+    const auto compactLine = TextWidthUTF8(TS1Size::S10, "東京");
+    const auto chineseLines = WrapUTF8(TS1Size::S10, "東京北京", compactLine);
+    require(chineseLines.size() == 2 && chineseLines[0] == "東京" && chineseLines[1] == "北京",
+            "Wrapping must split Chinese text at a complete UTF-8 boundary");
+    // PangoLayout, auto-direction, exposes this visual sequence for the
+    // same logical text. Reversing the entire string would scramble both runs.
+    require(PortableVisualOrderUTF8("שלום 123 Latin!") == "!Latin 123 םולש",
+            "Hebrew visual order must preserve number and Latin run order");
+    require(PortableVisualOrderUTF8("(שָלום)") == "(םולשָ)",
+            "The Hebrew combining mark must travel with its base and mirror brackets");
+    // Pango/Noto Sans Thai has the same advances for all three strings.
+    // Both marks lie over the base, with the tone above the vowel.
+    auto renderThai = [](std::string_view text) {
+        Canvas canvas(64, 36);
+        TextUTF8(canvas, TS1Size::S16, 10, 2, text, simapp::RGBA(255, 255, 255));
+        return canvas;
+    };
+    auto addedInk = [](const Canvas& before, const Canvas& after, int left = 0, int right = 64) {
+        int minX=after.Width, maxX=-1, minY=after.Height, maxY=-1;
+        for(int y=0;y<after.Height;++y) for(int x=left;x<std::min(right,after.Width);++x) {
+            const auto pixel = size_t(y)*after.Width+x;
+            if (after.Px[pixel]==before.Px[pixel]) continue;
+            minX=std::min(minX,x); maxX=std::max(maxX,x);
+            minY=std::min(minY,y); maxY=std::max(maxY,y);
+        }
+        return std::array<int,4>{minX,maxX,minY,maxY};
+    };
+    const auto thaiBase = renderThai("ก");
+    const auto thaiVowel = renderThai("กิ");
+    const auto thaiTone = renderThai("กิ่");
+    const int thaiAdvance = TextWidthUTF8(TS1Size::S16, "ก");
+    require(TextWidthUTF8(TS1Size::S16, "กิ่") == thaiAdvance, "Thai combining marks must have zero advance");
+    const auto vowel = addedInk(thaiBase, thaiVowel), tone = addedInk(thaiVowel, thaiTone);
+    require(vowel[0]>=10 && vowel[1]>=vowel[0] && vowel[1]<10+thaiAdvance &&
+            tone[0]>=10 && tone[1]>=tone[0] && tone[1]<10+thaiAdvance && tone[3]<vowel[2],
+            "The Thai upper vowel and tone must stack above the preceding base cell");
+    const auto thaiOtherTone = renderThai("ก่");
+    const auto saraAm = renderThai("ก่ำ");
+    const auto standaloneTone = addedInk(thaiBase, thaiOtherTone);
+    const auto saraDot = addedInk(thaiOtherTone, saraAm, 10, 10+thaiAdvance);
+    const auto saraVowel = addedInk(thaiOtherTone, saraAm, 10+thaiAdvance);
+    std::cout << "Thai base advance " << thaiAdvance << ", Sara Am distinct ink over base";
+    for (int edge : saraDot) std::cout << ' ' << edge;
+    std::cout << ", ink of following stroke";
+    for (int edge : saraVowel) std::cout << ' ' << edge;
+    std::cout << ", tone ink";
+    for (int edge : standaloneTone) std::cout << ' ' << edge;
+    std::cout << '\n';
+    require(saraDot[0]<=saraDot[1] && saraDot[2]>standaloneTone[3] &&
+            saraVowel[0]<=saraVowel[1] && saraVowel[2]>saraDot[3],
+            "Sara Am must place its dot under the tone over the base and keep its following stroke");
+    require(WrapUTF8(TS1Size::S16, "กิ่", 1)==std::vector<std::string>{"กิ่"} &&
+            WrapUTF8(TS1Size::S16, "ก่ำ", thaiAdvance)==std::vector<std::string>{"ก่ำ"},
+            "A narrow Thai line must keep a vowel or tone with its consonant");
     style.width=60;style.height=30;style.wrap_lines=true;style.first_line=999;
     const auto scrolled=backend.draw(frame,"Uma casa para a família e os amigos",14,style);
     require(scrolled.line_count>1&&scrolled.first_line==scrolled.max_first_line&&!scrolled.has_more,
             "wrapped text must stop on the last full page");
-    std::cout<<"Portable game-font labels, accents, viewport, pagination and missing-glyph reporting passed\n";
+    simapp::original::InstallTextBackendIfNeeded();
+    FrontDialog dialog;
+    Canvas desktop(800,600);
+    std::string longNotice;
+    for(int n=0;n<52;++n) longNotice += "Long notice paragraph " + std::to_string(n) + "\n";
+    bool dismissed=false;
+    dialog.Show("Scrollable notice",longNotice,{"OK"},[&](int){dismissed=true;});
+    require(dialog.Draw(desktop) && dialog.ReadingArea().H>0,
+            "A painted desktop modal with overflow must expose its reading body");
+    const auto firstPage=desktop.Px;
+    simapp::AppInput reading;
+    reading.DesktopPointer=true;reading.TouchX=reading.TouchY=0;reading.ReadingScroll=-1;
+    Canvas secondPage(800,600);
+    require(dialog.Update(reading) && dialog.Draw(secondPage) && secondPage.Px!=firstPage && !dismissed,
+            "Native reading input must move the modal even away from the controller cursor");
+    dialog.Show("Short notice","One line",{"OK"},{});
+    require(dialog.Draw(desktop) && dialog.ReadingArea().H==0,
+            "A modal with no overflow must not acquire a portable reading gesture");
+    std::cout<<"Portable game-font labels, Latin and fallback glyph masks, UTF-8 wrapping, viewport and pagination passed\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

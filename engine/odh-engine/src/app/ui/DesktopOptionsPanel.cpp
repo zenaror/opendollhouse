@@ -76,16 +76,10 @@ DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool
     out.capabilities[index(Id::auto_center)]=graphics_world!=nullptr;
     out.capabilities[index(Id::quick_tips)]=graphics_world!=nullptr;
     out.capabilities[index(Id::background_simulation)]=host_focus_events;
-    const auto* blueprint=graphics_world?graphics_world->GetBlueprint():nullptr;
+    const auto details=front::CaptureLotDetailCapabilities(st,graphics_world);
     out.capabilities[index(Id::export_html)]=true;
-    out.capabilities[index(Id::character_detail)]=graphics_world &&
-        (graphics_world->State.OriginalRoofLighting || (blueprint &&
-        std::any_of(blueprint->Avatars.begin(),blueprint->Avatars.end(),
-            [](const auto* component){return component && component->Avatar;})));
-    out.capabilities[index(Id::terrain_detail)]=blueprint &&
-        blueprint->TerrainFactor>0 && blueprint->Width<=64 && blueprint->Terrain &&
-        (st.HandheldGraphics?blueprint->Terrain->CanDrawOriginalTerrain(blueprint->Width):
-            blueprint->Terrain->HasOriginalDetailSource(blueprint->Width, true));
+    out.capabilities[index(Id::character_detail)]=details.Character;
+    out.capabilities[index(Id::terrain_detail)]=details.Terrain;
     // Other stored preferences remain visible but unavailable until their actual
     // native consumer is recovered; this does not classify them as C1 or accepted.
     return out;

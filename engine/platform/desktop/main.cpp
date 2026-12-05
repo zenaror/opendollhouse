@@ -60,9 +60,12 @@
 #if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
 #include "DesktopPaths.h"
 #endif
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
-#define ODH_DESKTOP_LANGUAGE_SETUP 1
+#ifdef ODH_DESKTOP_LANGUAGE_SETUP
+#ifndef _WIN32
 #include "linux_language_setup.hpp"
+#else
+#include "app/HandheldLanguage.h"
+#endif
 #include "app/ui/OriginalTextBackend.h"
 #endif
 #ifdef ODH_DESKTOP_PANGO
@@ -213,6 +216,8 @@ void Prepare(Options& o) {
     o.saves = odh::console::DevicePath(o.saves.generic_string(), mount);
     o.cache = odh::console::DevicePath(o.cache.generic_string(), mount);
     if (!o.patches.empty()) o.patches = odh::console::DevicePath(o.patches.generic_string(), mount);
+    if (!o.importPatches.empty()) o.importPatches = odh::console::DevicePath(o.importPatches.generic_string(), mount);
+    else if (o.patches.empty()) o.importPatches = odh_host::reference_patch_inbox(o.saves);
 #else
     o.data = fs::canonical(o.data);
     o.saves = fs::weakly_canonical(fs::absolute(o.saves));
@@ -478,12 +483,19 @@ int Run(Options options) {
     std::printf("resource patches: %s\n",resourcePatches.diagnostic.c_str());
     std::printf("\nOpenDollhouse desktop: single canvas %dx%d\n", options.width, options.height);
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
+#ifdef _WIN32
+    const auto saveRoot = options.saves.generic_string();
+    const auto savedLanguage = !options.languageExplicit
+        ? simapp::ReadHandheldLanguage(saveRoot) : std::optional<uint8_t>{};
+    if (savedLanguage) options.language = *savedLanguage;
+#else
     odh_host::LinuxLanguageSetup languageSetup;
     if(!options.languageExplicit){
         languageSetup.load();
         options.language=odh_host::game_language_or_english(languageSetup.config.language_code);
         if(!languageSetup.readable)std::fprintf(stderr,"language settings: %s\n",languageSetup.diagnostic.c_str());
     }
+#endif
 #endif
     SDL_SetMainReady();
 #if defined(ODH_PLATFORM_VITA)
@@ -581,15 +593,28 @@ int Run(Options options) {
     odh_host::LinuxTextRuntime textRuntime;
 #endif
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
-#if defined(__linux__) && !defined(__ANDROID__)
+#ifdef _WIN32
+    const bool needsLanguageChoice = !savedLanguage.has_value();
+    constexpr bool invalidSettings = false;
+#elif defined(__linux__) && !defined(__ANDROID__)
     const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice_for_save(options.saves);
+    const bool invalidSettings = !languageSetup.readable;
 #else
     const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice();
+    const bool invalidSettings = !languageSetup.readable;
 #endif
     if(!options.languageExplicit && (options.chooseLanguage || needsLanguageChoice)){
         const auto chosen=ChooseLanguage(window.get(),renderer.get(),texture.get(),options.width,options.height,
-            options.language,!languageSetup.readable);
+            options.language,invalidSettings);
         if(!chosen)return 0;
+#ifdef _WIN32
+        if(!simapp::WriteHandheldLanguage(saveRoot,*chosen)){
+            const auto error = "Could not save the selected language in " + saveRoot + "/language.txt";
+            std::fprintf(stderr,"OpenDollhouse: %s\n",error.c_str());
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"OpenDollhouse",error.c_str(),window.get());
+            return 1;
+        }
+#else
         fs::path backup;std::string error;
         if(!languageSetup.confirm(*chosen,backup,error)){
             const std::string message="Could not save the selected language. "+error+
@@ -601,12 +626,17 @@ int Run(Options options) {
             return 1;
         }
         if(!backup.empty())std::printf("language settings preserved at %s\n",backup.string().c_str());
+#endif
         options.language=*chosen;
         SDL_SetWindowTitle(window.get(),"OpenDollhouse");
         // No picker key/release can activate the next screen.
         SDL_FlushEvents(SDL_KEYDOWN,SDL_KEYUP);
         SDL_FlushEvents(SDL_MOUSEBUTTONDOWN,SDL_MOUSEBUTTONUP);
     }
+#ifdef _WIN32
+    std::printf("[language] selected=%s code=%u\n", odh_host::game_languages[options.language-1].tag,
+                unsigned(options.language));
+#endif
 #endif
     simapp::App app;
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
@@ -861,7 +891,8 @@ int Run(Options options) {
     constexpr uint32_t vitaAppStateVersion = 0x03600011;
     SceAppMgrAppState vitaAppState{};
     config.HostFocusEvents = _sceAppMgrGetAppState(&vitaAppState, sizeof(vitaAppState), vitaAppStateVersion) == 0;
-    bool vitaOverlay = config.HostFocusEvents && vitaAppState.isSystemUiOverlaid;
+    bool vitaHaveFocusState = config.HostFocusEvents;
+    bool vitaOverlay = vitaHaveFocusState && vitaAppState.isSystemUiOverlaid;
     double nextVitaAppState = 0;
 #else
     config.HostFocusEvents = true;
@@ -1005,10 +1036,16 @@ int Run(Options options) {
     while (!app.QuitRequested && !renderFailed) {
         const double begin = NowMs();
 #if defined(ODH_PLATFORM_VITA)
-        if (config.HostFocusEvents && begin >= nextVitaAppState) {
+        if (begin >= nextVitaAppState) {
             nextVitaAppState = begin + 100;
-            if (_sceAppMgrGetAppState(&vitaAppState, sizeof(vitaAppState), vitaAppStateVersion) == 0)
+            if (_sceAppMgrGetAppState(&vitaAppState, sizeof(vitaAppState), vitaAppStateVersion) == 0) {
                 vitaOverlay = vitaAppState.isSystemUiOverlaid;
+                if (!vitaHaveFocusState) {
+                    vitaHaveFocusState = true;
+                    app.SetHostFocusEventsAvailable(true);
+                    std::printf("[vita-appmgr] focus state recovered after startup\n");
+                }
+            }
         }
 #endif
 #if defined(ODH_PLATFORM_VITA) || defined(__ANDROID__)
@@ -1088,7 +1125,7 @@ int Run(Options options) {
                 portable.LogGeometry("window-size");
 #endif
             if(portable.Handle(event,state,inputs,inputFocused(),app.WantsTextInput(),
-                app.Lot()&&app.Lot()->Holder&&app.Lot()->Holder->Holding))continue;
+                app.Lot()&&app.Lot()->Holder&&app.Lot()->Holder->Holding,app.PortableReadingArea()))continue;
 #if defined(__ANDROID__)
             if ((androidInBackground || androidNeedsFrame) && event.type != SDL_QUIT) continue;
 #endif
@@ -1313,6 +1350,12 @@ int Run(Options options) {
         app.SetHostFocused(SDL_GetKeyboardFocus()==window.get());
 #endif
         app.Frame(packet.Input, elapsed);
+#if defined(ODH_PORTABLE_DIAGNOSTICS)
+        if (!app.Log.empty()) {
+            if (auto* log = ActiveSessionLog()) log->Append(app.Log.data(), app.Log.size());
+            app.Log.clear();
+        }
+#else
         // Frame has rendered the canvas. Export before presentation so an SDL
         // failure still leaves the last player command in the existing log.
         if (!app.Log.empty() && !std::ferror(stdout)) {
@@ -1320,6 +1363,7 @@ int Run(Options options) {
             if (std::fflush(stdout) == 0) app.Log.erase(0, written);
             if (std::ferror(stdout)) std::fputs("Application log write failed; unexported messages retained.\n", stderr);
         }
+#endif
         const bool cursorActive=portable.Enabled()?inputFocused():SDL_GetMouseFocus()==window.get() && SDL_GetKeyboardFocus()==window.get();
         const auto cursorPath=!cursorActive?std::string{}:
             (!portable.Enabled() && app.CurrentMode()==simapp::App::Mode::Loading)?std::string("Shared/cursors/HOURGLASS.cur"):
@@ -1384,6 +1428,10 @@ int Run(Options options) {
             lastPresented = drawn;
             havePresented = true;
         }
+#if defined(ODH_PORTABLE_DIAGNOSTICS)
+        if (!renderFailed && havePresented && !app.QuitRequested && inputFocused())
+            if (auto* log = ActiveSessionLog()) odh::console::RecoverAfterFrame(*log, static_cast<uint64_t>(NowMs()));
+#endif
         ++frame;
         if (options.frames && frame >= options.frames) {
             std::printf("diagnostic: frame limit %d reached; exiting without an automatic save\n", frame);

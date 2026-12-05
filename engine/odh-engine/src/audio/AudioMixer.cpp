@@ -161,6 +161,7 @@ int AudioMixer::PlayStream(std::unique_ptr<AudioStream> stream, float volume, fl
                            GainCurve curve) {
     if (!stream) return 0;
     Guard g(*this);
+    if (_StreamWindowReserved) return 0;
     for (auto& vp : _Voices) {
         Voice* v = vp.get();
         if (v->Active) continue;
@@ -337,10 +338,18 @@ int AudioMixer::ActiveVoices() const {
     return n;
 }
 
-bool AudioMixer::HasStreams() const {
+bool AudioMixer::ReserveStreamWindow() {
+    Guard g(*this, true);
+    if (!g.Acquired()) return false;
+    if (_StreamWindowReserved) return false;
+    for (const auto& voice : _Voices) if (voice->Stream) return false;
+    _StreamWindowReserved = true;
+    return true;
+}
+
+void AudioMixer::ReleaseStreamWindow() {
     Guard g(*this);
-    for (const auto& voice : _Voices) if (voice->Stream) return true;
-    return false;
+    _StreamWindowReserved = false;
 }
 
 // 4-point Catmull-Rom interpolation, t in Q15. Cheap on the ARM11 (SMULL) and much cleaner than linear for the

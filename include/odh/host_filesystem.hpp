@@ -4,7 +4,7 @@
 #include <cerrno>
 #include <filesystem>
 #include <system_error>
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
 #include <sys/stat.h>
 #endif
 
@@ -14,9 +14,9 @@ namespace fs = std::filesystem;
 // PC callers retain physical canonicalization and symlink checks. The selected
 // console mounts expose files/directories without symlinks, but their names
 // are not POSIX absolute paths. Normalize those names without consulting cwd.
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
 inline const char* device_mount() {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__3DS__)
     return "sdmc";
 #else
     return "ux0";
@@ -36,7 +36,7 @@ inline fs::path absolute(const fs::path& input, std::error_code& error) {
 }
 #endif
 inline fs::path absolute(const fs::path& input) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     std::error_code error;auto result=odh::hostfs::absolute(input,error);
     if(error)throw fs::filesystem_error("cannot resolve absolute resource path",input,error);
     return result;
@@ -45,7 +45,7 @@ inline fs::path absolute(const fs::path& input) {
 #endif
 }
 inline bool is_absolute(const fs::path& input) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     const auto text=input.generic_string();const auto prefix=std::string(device_mount())+":/";
     return text.compare(0,prefix.size(),prefix)==0;
 #else
@@ -53,7 +53,7 @@ inline bool is_absolute(const fs::path& input) {
 #endif
 }
 inline fs::file_status symlink_status(const fs::path& input,std::error_code& error) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     const auto path=odh::hostfs::absolute(input,error);
     if(error)return fs::file_status(fs::file_type::none);
     struct stat info{};
@@ -68,7 +68,7 @@ inline fs::file_status symlink_status(const fs::path& input,std::error_code& err
 #endif
 }
 inline fs::file_status symlink_status(const fs::path& input) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     std::error_code error;const auto result=odh::hostfs::symlink_status(input,error);
     if(error&&result.type()!=fs::file_type::not_found)
         throw fs::filesystem_error("cannot inspect native resource",input,error);
@@ -78,7 +78,7 @@ inline fs::file_status symlink_status(const fs::path& input) {
 #endif
 }
 inline fs::path canonical(const fs::path& input,std::error_code& error) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     const auto result=odh::hostfs::absolute(input,error);if(error)return {};
     const auto status=odh::hostfs::symlink_status(result,error);
     if(error||!fs::exists(status))return {};
@@ -88,7 +88,7 @@ inline fs::path canonical(const fs::path& input,std::error_code& error) {
 #endif
 }
 inline fs::path canonical(const fs::path& input) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     std::error_code error;auto result=odh::hostfs::canonical(input,error);
     if(error)throw fs::filesystem_error("cannot resolve native resource",input,error);
     return result;
@@ -97,7 +97,7 @@ inline fs::path canonical(const fs::path& input) {
 #endif
 }
 inline fs::path weakly_canonical(const fs::path& input,std::error_code& error) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     // Missing private save/cache descendants are permitted here. The same
     // device parser rejects wrong mounts, backslashes, NUL and root traversal.
     return odh::hostfs::absolute(input,error);
@@ -106,7 +106,7 @@ inline fs::path weakly_canonical(const fs::path& input,std::error_code& error) {
 #endif
 }
 inline fs::path weakly_canonical(const fs::path& input) {
-#if defined(__SWITCH__) || defined(__vita__)
+#if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
     return odh::hostfs::absolute(input);
 #else
     return fs::weakly_canonical(input);

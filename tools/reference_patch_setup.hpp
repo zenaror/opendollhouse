@@ -13,6 +13,9 @@ const ReferencePatchIdentities& reference_patch_identities();
 std::filesystem::path validate_reference_patch_source(const std::filesystem::path& save_root,
     const std::filesystem::path& source,
     const ReferencePatchIdentities& identities=reference_patch_identities());
+// File-managed ports use this inbox for the initial import. Once a profile
+// has selected a pack it always verifies that pack, independently of the inbox.
+std::filesystem::path reference_patch_inbox(const std::filesystem::path& save_root);
 struct ReferencePatchSelection { std::filesystem::path root; std::string diagnostic; };
 // Explicit override is read-only and does not consult/change persisted choice.
 // Import + override is an error. No selection is a valid explicit unpatched state.

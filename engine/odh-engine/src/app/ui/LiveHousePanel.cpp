@@ -169,7 +169,7 @@ std::optional<odh_host::LiveHouseInfo> LiveHouseSnapshot(LotSession& session){
         odh_host::GameUiStrings labels(content->SimsCompleteDir,odh_host::GameUiStringResource::live_panels);
         const auto text=labels.get(138,*classification,TextLanguage(),"");if(!text.empty())out.lot_name=text;
 #else
-        const auto text = GameText::Get().Live(138, int(*classification), "");
+        const auto text = GameText::Get().LiveUTF8(138, int(*classification), "");
         if (!text.empty()) out.lot_name = text;
 #endif
     }

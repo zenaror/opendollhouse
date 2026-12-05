@@ -19,8 +19,9 @@
 #include "original_live_help.hpp"
 #include "original_control_panel.hpp"
 #include "app/ui/OriginalSelectedCrystal.h"
-#include "app/ui/OriginalTextEncoding.h"
 #endif
+#include "app/ui/OriginalTextEncoding.h"
+#include "app/front/CompactText.h"
 #include <cstring>
 #include "files/formats/iff/chunks/STR.h"
 #include "app/cas/CASFamilyWriter.h"
@@ -77,12 +78,6 @@
 #include <map>
 
 namespace simapp {
-
-#if defined(__3DS__) || defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
-static constexpr bool PCOptionsNavigation = false;
-#else
-static constexpr bool PCOptionsNavigation = true;
-#endif
 
 using namespace FSO::SimAntics;
 
@@ -216,6 +211,22 @@ void LotScreen::SetDesktopHoverModal(bool modal){
     (void)modal;
 #endif
 }
+bool LotScreen::CompactWorldPointerOwned() const {
+    return !Desktop && !_CompactFrontCaptured && CurrentMode == Mode::Live &&
+        !HasModalSimDialog() && !Pie.IsOpen && Live->_CompactDetailTitle.empty() &&
+        Live->_CompactInterestTopic < 0 && !Holder->Holding;
+}
+
+void LotScreen::SetCompactObjectHover(bool hit) {
+    _CompactHoveredObject = hit;
+    if (hit) _CompactHoverScroll = S->PlayerScrollRevision;
+}
+
+void LotScreen::ClearCompactObjectHover() {
+    _CompactHoveredObject = false;
+    Live->_HoverCheckX = Live->_HoverCheckY = -1;
+}
+
 void LotScreen::OfferDesktopHover(const std::string& name,const std::string& identity,
         const std::string& context,uint64_t selection,const Rect& bounds,uint32_t foreground){
 #ifndef __3DS__
@@ -505,7 +516,7 @@ Rect LotScreen::DesktopModePane() const {
 }
 
 void LotScreen::DrawDesktopModeFade(Canvas& c) {
-    if (!PCOptionsNavigation || !DesktopHover) return;
+    if (!DesktopHover) return;
     auto& desktop = *DesktopHover;
     desktop.mode_pane_drawn = true;
     if(desktop.mode_fade_start>=0&&!BlendPreviousModePane(c,desktop.previous_mode_pane,DesktopModePane(),
@@ -517,7 +528,7 @@ void LotScreen::SetMode(Mode m) {
     if (m == Mode::Live && !S->CanEnterLive()) return;
     if ((m == Mode::Buy || m == Mode::Build) && !S->CanEditLot()) return;
 #ifndef __3DS__
-    if (m != CurrentMode && PCOptionsNavigation && Desktop && DesktopHover) {
+    if (m != CurrentMode && Desktop && DesktopHover) {
         auto& desktop = *DesktopHover;
         desktop.mode_fade_start = -1;
         const auto frontend = front::GameOptions::Get().FE;
@@ -533,6 +544,7 @@ void LotScreen::SetMode(Mode m) {
     if (m == Mode::Live) TutorialLivePanelOpen = true;
     if (m == CurrentMode) return;
     if(!Desktop){
+        ClearCompactObjectHover();
         auto* frontend=front::GameOptions::Get().FE;
         if(_CompactPaneDrawn&&frontend&&frontend->Settings().InterfaceEffects&&
             !HasModalSimDialog()&&!Pie.IsOpen&&PanelRect.Right()<=Bottom->Width&&PanelRect.Bottom()<=Bottom->Height){
@@ -557,7 +569,7 @@ void LotScreen::SetMode(Mode m) {
     bool wasBuildBuy = CurrentMode == Mode::Buy || CurrentMode == Mode::Build;
     CurrentMode = m;
     if (m == Mode::Live && S->VM() && S->VM()->TS1) S->Context()->InvalidateTS1LiveRoutes();
-    if (PCOptionsNavigation && Desktop && m == Mode::Options) CutReproject = true;
+    if (Desktop && m == Mode::Options) CutReproject = true;
     if (Desktop && !S->CanEnterLive())
         _EditorPauseLabelUntil = Time + EditorPauseLabelDurationMs;
     if (S && S->World()) S->World()->State.BuildMode(m==Mode::Build?2:m==Mode::Buy?1:0);
@@ -571,8 +583,7 @@ void LotScreen::SetMode(Mode m) {
 void LotScreen::SelectSpeedPreset(int speed) {
     speed = std::max(0, std::min(3, speed));
     if (speed == 0) {
-        if (!Desktop) Speed = 0;
-        else if (CurrentMode == Mode::Live) {
+        if (CurrentMode == Mode::Live) {
             if (Speed != 0) { LastSpeed = Speed; Speed = 0; }
             else Speed = std::max(1, LastSpeed);
         }
@@ -580,7 +591,7 @@ void LotScreen::SelectSpeedPreset(int speed) {
     }
     LastSpeed = speed;
     // The editor changes the remembered speed without clearing manual pause.
-    if (!Desktop || CurrentMode == Mode::Live || Speed != 0) Speed = speed;
+    if (CurrentMode == Mode::Live || Speed != 0) Speed = speed;
     if (S && S->VM() && S->VM()->TS1) {
         // DVD selectors1/2/3:4425e2/46d380/46d386. Publish even when
         // reselecting the highlighted preset after a sim_speed command.
@@ -884,21 +895,21 @@ void LotScreen::OpenPieAt(int tx, int ty) {
     auto target = S->PieTargetAt(tx, ty, pie, isGoto, picked);
     PickMsLast = NowMs ? NowMs() - t0 : 0;
     if (target == nullptr) { if (Log) *Log += "tap: nothing\n"; return; }
-    std::string title = isGoto ? std::string("") : ToLatin1(target->ToString());
-    bool titleUTF8 = false;
-#ifndef __3DS__
-    if (Desktop && !isGoto) if (auto* avatar = dynamic_cast<VMAvatar*>(target)) {
+    std::string title = isGoto ? std::string("") :
+        (Desktop ? ToLatin1(target->ToString()) : original::UIString(target->ToString()));
+    bool titleUTF8 = !Desktop;
+    if (!isGoto) if (auto* avatar = dynamic_cast<VMAvatar*>(target)) {
         title = original::PersonalLabelUTF8(avatar->Name(), avatar->PersonalTextLanguage, avatar->PersonalTextUTF8, avatar->PersonalTextAmbiguous);
         titleUTF8 = true;
     }
-#endif
     // FIX(sims) REL: object names that end in a line break (D.I.Y. Bookshelf) showed "??" after the pie title
     while (!title.empty() && (unsigned char)title.back() <= 32) title.pop_back();
     // a family member: offer selecting it first (TS1 selects Sims from their portraits; here also from the lot)
     int fam = S->IndexOfFamily(target);
     if (!Desktop && fam >= 0 && fam != S->Selected) {
         PieChoice sel;
-        sel.Name = "Select " + FirstName(ToLatin1(target->ToString()));
+        sel.Name = "Select " + FirstName(title);
+        sel.NameUTF8 = true;
         sel.ID = 255; sel.Param0 = SELECT_SIM_PARAM;
         pie.insert(pie.begin(), sel);
     }
@@ -973,17 +984,13 @@ void LotScreen::HandleTap(const std::string& id) {
             else SetMode(Mode::Buy);
         }
         else if (id == "mode_build") SetMode(Mode::Build);
-        else if (id == "mode_options") {
-            const bool closeOptions = !(PCOptionsNavigation && Desktop) && CurrentMode == Mode::Options;
-            SetMode(closeOptions ? DefaultMode() : Mode::Options);
-        }
+        else if (id == "mode_options") SetMode(Mode::Options);
         return;
     }
     if (id.rfind("speed", 0) == 0) {
         if (!S->CanEnterLive()) return;
         int sp = id[5] - '0';
         SelectSpeedPreset(sp);
-        if (!Desktop && CurrentMode != Mode::Live) SetMode(Mode::Live);
         return;
     }
     if (id == "funds" || id == "clock") return;
@@ -997,7 +1004,7 @@ void LotScreen::HandleTap(const std::string& id) {
     if (id == "walls_up") { S->SetWallsMode(2); return; }
     if (id == "walls_down") { S->SetWallsMode(1); return; }
     if (id == "walls_cut") { S->SetWallsMode(0); return; }
-    if (PCOptionsNavigation && Desktop && CurrentMode == Mode::Options && id == "pcopt_3") CutReproject = true;
+    if (Desktop && CurrentMode == Mode::Options && id == "pcopt_3") CutReproject = true;
     PanelOf(this)->Tap(id);
 }
 
@@ -1010,10 +1017,12 @@ void LotScreen::ConstrainCamera() {
 }
 
 void LotScreen::RotateCamera(int dir) {
+    if (!Desktop) ClearCompactObjectHover();
     S->Rotate(dir, CameraViewport());
 }
 
 void LotScreen::ZoomCamera(int dir) {
+    if (!Desktop) ClearCompactObjectHover();
     S->Zoom(dir, CameraViewport());
 }
 
@@ -1083,26 +1092,54 @@ void LotScreen::HandleButtons(const AppInput& in) {
         case C::None: break;
         }
     }
-    const bool pcOptions = PCOptionsNavigation && Desktop;
-    if (pcOptions && in.DesktopAction == DesktopCommand::Options) SetMode(Mode::Options);
-    else if (in.Down & BTN_START) SetMode(CurrentMode == Mode::Options ? DefaultMode() : Mode::Options);
+    if ((Desktop && in.DesktopAction == DesktopCommand::Options) || (in.Down & BTN_START)) SetMode(Mode::Options);
     if (!(Desktop && Holder->Holding)) {
         if (in.Down & BTN_L) RotateCamera(-1);
         if (in.Down & BTN_R) RotateCamera(+1);
     }
     if (in.Down & BTN_UP) ZoomCamera(+1);
     if (in.Down & BTN_DOWN) ZoomCamera(-1);
+    if (!Desktop && (in.Down & (BTN_ZL | BTN_ZR | BTN_SELECT))) ClearCompactObjectHover();
     if (in.Down & BTN_ZL) S->ChangeLevel(-1, CurrentMode == Mode::Build);
     if (in.Down & BTN_ZR) S->ChangeLevel(+1, CurrentMode == Mode::Build);
     if (in.Down & BTN_SELECT) S->SetWallsMode(S->WallsMode + 1);
-    if ((in.Down & BTN_X) && CurrentMode == Mode::Live) {
-        if (Speed == 0) Speed = std::max(1, LastSpeed); else { LastSpeed = Speed; Speed = 0; }
-    }
+    if ((in.Down & BTN_X) && CurrentMode == Mode::Live) SelectSpeedPreset(0);
     if ((in.Down & BTN_B) && !consumed && CurrentMode == Mode::Options &&
-        !(pcOptions && in.DesktopEscape)) SetMode(DefaultMode());
+        !(Desktop && in.DesktopEscape)) SetMode(DefaultMode());
+}
+
+Rect LotScreen::PortableReadingArea() const {
+#ifndef __3DS__
+    if (!Desktop || !PortableControls || Pie.IsOpen || HasModalSimDialog()) return {};
+    if (CurrentMode == Mode::Live) {
+        const auto area = [](const original::DesktopExpansionPopupViewport& popup) -> Rect {
+            if (!popup.open || !popup.visible || popup.layout.max_scroll <= 0) return {};
+            const auto& body = popup.layout.body;
+            return {body.x, body.y, body.width, body.height};
+        };
+        if (Live->CurrentTab == UILiveMode::Tab::Inventory)
+            return area(Live->_DesktopInventory.popup);
+        if (Live->CurrentTab == UILiveMode::Tab::Job) {
+            const auto fame = area(Live->_DesktopFame.popup);
+            return fame.W > 0 ? fame : area(Live->_DesktopCareer.popup);
+        }
+    }
+    if ((CurrentMode == Mode::Buy || CurrentMode == Mode::Build) && Buy->DesktopQueryVisible &&
+        !(CurrentMode == Mode::Build && Build->Control))
+        return OriginalPCUI::Get().CatalogReadingArea();
+#endif
+    return {};
 }
 
 void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_unused]] bool frontInputCaptured) {
+    _CompactFrontCaptured = frontInputCaptured;
+    if (!Desktop && (frontInputCaptured || HasModalSimDialog() || Pie.IsOpen)) {
+        ClearCompactObjectHover();
+        if (frontInputCaptured && CurrentMode == Mode::Live) {
+            P = {};
+            _ViewTouch = _ViewDragging = _ABtnHeld = false;
+        }
+    }
     CutReproject = false;
     CutBorderBlocked = false;
     if (!S->CanEnterLive()) {
@@ -1137,6 +1174,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     }
 #endif
     if (!Desktop && in.PointerCancelled) {
+        ClearCompactObjectHover();
         P = {};
         _ViewTouch = _ViewDragging = _ABtnHeld = false;
         CutFollow = false;
@@ -1189,12 +1227,16 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
                 if (Log) *Log += "selected " + (alive ? PieTarget->ToString() : std::string("?")) + "\n";
             } else if (alive) {
                 auto caller = s.SelectedSim();
+                const auto firstNewUID = !Desktop && caller && caller->Thread ? caller->Thread->NextActionUID() : uint16_t(0);
+#ifndef __3DS__
                 std::vector<std::shared_ptr<Engine::VMQueuedAction>> before;
                 if (Desktop && Log && caller && caller->Thread) before = caller->Thread->Queue;
+#endif
                 bool ok = s.PushInteraction(PieTarget, PieGoto, choice);
                 simaudio::GameAudio::Get().PlayUI(ok ? "ui_queued" : "ui_error"); // FreeSims UIPieMenu: QueueAdd
                 if (Log) {
                     *Log += std::string(ok ? "queued '" : "could not queue '") + choice.Name + "' on " + (PieGoto ? std::string("tile") : PieTarget->ToString()) + "\n";
+#ifndef __3DS__
                     if (Desktop) {
                         auto identity = [](const VMEntity* e) {
                             char text[64];
@@ -1210,6 +1252,37 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
                             *Log += "[player-action] added uid=" + std::to_string(q->UID) + " callee{" + identity(q->Callee) +
                                 "} tree=" + std::to_string(q->ActionRoutine ? q->ActionRoutine->ID : 0) +
                                 " interaction=" + std::to_string(q->InteractionNumber) + "\n";
+                        }
+                    } else
+#endif
+                    {
+                        const auto guid = [](const VMEntity* e) {
+                            return e && e->Object && e->Object->OBJ ? unsigned(e->Object->OBJ->GUID) : 0u;
+                        };
+                        char line[196];
+                        std::snprintf(line, sizeof line,
+                            "[player-action] caller{oid=%d guid=%08x} target{oid=%d guid=%08x} choice=%u param0=%d goto=%d result=%s\n",
+                            caller ? int(caller->ObjectID) : 0, guid(caller), int(PieTarget->ObjectID), guid(PieTarget),
+                            unsigned(choice.ID), int(choice.Param0), int(PieGoto), ok ? "queued" : "rejected");
+                        *Log += line;
+                        if (caller && caller->Thread) {
+                            // UIDs form a wrapping interval. The console can identify
+                            // newly queued actions without copying entries on this path.
+                            const auto span = uint16_t(caller->Thread->NextActionUID() - firstNewUID);
+                            unsigned added = 0;
+                            for (const auto& q : caller->Thread->Queue) {
+                                if (!q || uint16_t(q->UID - firstNewUID) >= span) continue;
+                                if (++added > 16) {
+                                    *Log += "[player-action] more than 16 new queue entries\n";
+                                    break;
+                                }
+                                const auto* callee = q->Callee;
+                                std::snprintf(line, sizeof line,
+                                    "[player-action] added uid=%u callee{oid=%d guid=%08x} tree=%d interaction=%d\n",
+                                    unsigned(q->UID), callee ? int(callee->ObjectID) : 0, guid(callee),
+                                    q->ActionRoutine ? int(q->ActionRoutine->ID) : 0, int(q->InteractionNumber));
+                                *Log += line;
+                            }
                         }
                     }
                 }
@@ -1230,6 +1303,20 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
 #endif
         HandleButtons(in);
 #ifndef __3DS__
+        if (in.ReadingScroll) {
+            const auto area = PortableReadingArea();
+            if (area.W <= 0 || area.H <= 0) return; // A stale gesture is never a world command.
+            const int x = area.X + area.W / 2, y = area.Y + area.H / 2;
+            const auto scroll = [&](original::DesktopExpansionPopupViewport& popup) {
+                return original::ScrollDesktopExpansionPopup(popup, in.ReadingScroll, x, y);
+            };
+            if (CurrentMode == Mode::Live && Live->CurrentTab == UILiveMode::Tab::Inventory)
+                scroll(Live->_DesktopInventory.popup);
+            else if (CurrentMode == Mode::Live && Live->CurrentTab == UILiveMode::Tab::Job) {
+                if (!scroll(Live->_DesktopFame.popup)) scroll(Live->_DesktopCareer.popup);
+            } else OriginalPCUI::Get().ScrollCatalogInfo(in.ReadingScroll, x, y);
+            return;
+        }
         if(CurrentMode==Mode::Live) {
             if(Live->CurrentTab==UILiveMode::Tab::Inventory&&
                original::ScrollDesktopExpansionPopup(Live->_DesktopInventory.popup,in.WheelY,in.TouchX,in.TouchY))return;
@@ -1311,7 +1398,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         cameraModal=modal;
         // The editor may move the local reveal under the panel, but only
         // the scene hit area can select a new room or edit the lot.
-        if (PCOptionsNavigation && (CurrentMode == Mode::Buy || CurrentMode == Mode::Build) &&
+        if ((CurrentMode == Mode::Buy || CurrentMode == Mode::Build) &&
             pointerMoved && !P.Active && !modal && !secondary &&
             !in.TouchDown && !in.Touching && !Holder->Holding)
             CutReproject = true;
@@ -1421,6 +1508,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     if (in.TouchDown) {
         std::string id = HitAt(in.TouchX, in.TouchY);
         if (id == "view") {
+            if (CurrentMode == Mode::Live && !CompactWorldPointerOwned()) return;
             _ViewTouch = true; _ViewDragging = false;
             _TouchStartX = _TouchLastX = in.TouchX; _TouchStartY = _TouchLastY = in.TouchY;
         } else if (!id.empty()) {
@@ -1460,6 +1548,12 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         }
     } else if (!P.Click) {
         // the cursor: A is the mouse button
+        if (CurrentMode == Mode::Live && !CompactWorldPointerOwned()) {
+            P = {};
+            _ABtnHeld = false;
+            panel->PointerUpdate();
+            return;
+        }
         bool aHeld = (in.Held & BTN_A) != 0 || (in.Down & BTN_A) != 0;
         P.Active = true; P.FromTouch = false; P.X = CursorX; P.Y = CursorY;
         P.Down = (in.Down & BTN_A) != 0;
@@ -1579,10 +1673,10 @@ void LotScreen::Draw() {
         // popup. Quick Tips does not disable clicks or unrelated tooltips.
         const bool settingsHelp=!h.help_title.empty()&&h.context.rfind("settings:",0)==0;
         const auto fe=front::GameOptions::Get().FE;
-        const bool optionsTooltip=PCOptionsNavigation && fe && h.context=="options" &&
+        const bool optionsTooltip=fe && h.context=="options" &&
             h.identity.rfind("options-action:",0)==0;
         const auto modePane = DesktopModePane();
-        const bool keepUnderlay = PCOptionsNavigation && fe && fe->Settings().InterfaceEffects;
+        const bool keepUnderlay = fe && fe->Settings().InterfaceEffects;
         const bool dismissed=settingsHelp&&h.dismissed_help_identity==h.identity&&h.dismissed_help_context==h.context;
         const bool helpEnabled=(!settingsHelp||((fe&&fe->Settings().QuickTips)&&!dismissed)) &&
             h.tutorial_click_help!=h.context;
@@ -1707,8 +1801,9 @@ void LotScreen::DrawQueueTop(VMAvatar* sim) {
         DrawCompactQueueIcon(*Top, Rect(x, 4, size, size), action->IconOwner(), shown == 0,
                              Cancelled.count(action->UID) != 0);
         if (shown == 0) {
-            std::string name = ToLatin1(action->Name);
-            DrawTextShadow(*Top, FontId::Bold, 4, 41, Ellipsize(FontId::Bold, name, 190), RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
+            const auto name = original::UIString(action->Name);
+            front::TextUTF8(*Top, FontId::Bold, 4, 41, front::FitUTF8(FontId::Bold, name, 190),
+                            RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
         }
         x += size + 3;
         ++shown;
@@ -1872,6 +1967,16 @@ void LotScreen::DrawTop() {
         ExpandLotScene2x(scene.Px.data(),scene.Px.data(),scene.Width,scene.Height);
     } else {
         DrawLotScene(*Top);
+    }
+    // The compact cursor uses a small marker at the visible pick, so it
+    // needs no second sprite pass or expandable silhouette buffer.
+    const int hoverAlpha = _CompactHoveredObject ? PointerAlpha() : 0;
+    if (hoverAlpha > 0 && _CompactHoveredObject && _CompactHoverScroll == s.PlayerScrollRevision &&
+        CompactWorldPointerOwned() && P.Active && !P.FromTouch) {
+        const auto bright = RGBA(255, 218, 94, hoverAlpha);
+        const auto dark = RGBA(18, 22, 38, hoverAlpha);
+        Top->StrokeRect(CursorX - 8, CursorY - 8, 17, 17, dark);
+        Top->StrokeRect(CursorX - 7, CursorY - 7, 15, 15, bright);
     }
     if (CurrentMode == Mode::Live) DrawQueueTop(s.SelectedSim());
     DrawMoneyHeadlines();

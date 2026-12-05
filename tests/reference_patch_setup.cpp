@@ -42,6 +42,23 @@ int main(int argc,char** argv){try{
     need(prepare_reference_patches(save,{}, {},ids).root==selection.root,"reopen needs no source/import argument");
     const auto persisted=tree(save);
     need(prepare_reference_patches(save,source,{},ids).root==selection.root && tree(save)==persisted,"reimport is idempotent");
+    const auto portableSave=base/"device"/"saves";
+    const auto inbox=portableSave.parent_path()/"reference-patches-import";
+    fs::create_directories(portableSave);
+    need(reference_patch_inbox(portableSave).empty(),"an untouched portable profile does not request an import");
+    fs::create_directory(inbox);
+    need(reference_patch_inbox(portableSave)==inbox,"a staged portable pack requests import");
+    rejects([&]{prepare_reference_patches(portableSave,reference_patch_inbox(portableSave),{},ids);},
+        "an incomplete portable inbox refuses the first import");
+    need(tree(portableSave).empty(),"invalid portable input didn't create profile metadata");
+    for(size_t i=0;i<ids.size();++i)write(inbox/ids[i].name,payload[i]);
+    const auto portableSelection=prepare_reference_patches(portableSave,reference_patch_inbox(portableSave),{},ids);
+    need(tree(inbox)==before,"portable import leaves the input untouched");
+    need(reference_patch_inbox(portableSave).empty(),"a persisted selection takes precedence over the inbox");
+    fs::rename(inbox,base/"retired-inbox");
+    need(prepare_reference_patches(portableSave,reference_patch_inbox(portableSave),{},ids).root==portableSelection.root,
+        "portable reboot reopens the persistent pack after removal of the inbox");
+    std::cout<<"PASS portable PIFF inbox import and reopen\n";
     const auto relocated=base/"moved-profile";fs::copy(save,relocated,fs::copy_options::recursive);
     need(prepare_reference_patches(relocated,{}, {},ids).root==fs::canonical(relocated/".opendollhouse/resource-patches/reference-v1"),"relative selection survives profile relocation");
     const auto override=base/"external";fs::create_directory(override);

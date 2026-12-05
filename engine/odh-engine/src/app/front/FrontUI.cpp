@@ -133,11 +133,11 @@ void TextButton::Draw(Canvas& c, bool utf8) const {
         style.padding=2;style.font_size_px=15;style.centered=true;
         style.foreground={uint8_t(tc),uint8_t(tc>>8),uint8_t(tc>>16),uint8_t(tc>>24)};
         style.background={0,0,0,0};
-        (void)odh_host::draw_text_overlay(frame,original::UIString(Label),original::TextLanguage(),style);
+        (void)odh_host::draw_text_overlay(frame,utf8 ? Label : original::UIString(Label),original::TextLanguage(),style);
         original::Copy(frame,c);return;
     }
 #endif
-    if (utf8) TextCenteredUTF8(c, size, R, FitUTF8(size, Label, R.W - 10), tc, RGBA(0, 0, 40, 200));
+    if (utf8) TextCenteredUTF8(c, size, R, FitUTF8(size, original::UIString(Label), R.W - 10), tc, RGBA(0, 0, 40, 200));
     else TextCentered(c, size, R, Fit(size, Label, R.W - 10), tc, RGBA(0, 0, 40, 200));
 }
 
@@ -161,6 +161,8 @@ void FrontDialog::Show(const std::string& title, const std::string& message,
     Title = title; Message = message;
     _Confirmation = false;
     _LotDetails.reset();
+    _PagedText.Close();
+    _DetailsUp = _DetailsDown = {};
     _FirstLine=_MaxFirstLine=0;
     _ScrollUp = _ScrollDown = {};
     Choices.clear();SelectedChoice=0;
@@ -219,16 +221,155 @@ static size_t NextTextCharacter(const std::string& text, size_t offset) {
     return offset;
 }
 
+void PagedTextEdit::Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline) {
+    Close();
+    _Label = std::move(label);
+    _MaxBytes = maxBytes;
+    _Multiline = multiline;
+    for (size_t offset = 0; offset < value.size();) {
+        size_t end = std::min(value.size(), offset + PageBytes);
+        if (end < value.size() && (uint8_t(value[end]) & 0xc0) == 0x80) {
+            const auto boundary = PreviousTextCharacter(value, end);
+            if (boundary > offset) end = boundary;
+        }
+        _Pages.push_back(value.substr(offset, end - offset));
+        offset = end;
+    }
+    if (_Pages.empty()) _Pages.emplace_back();
+}
+
+void PagedTextEdit::Close() {
+    _Pages.clear();
+    _Buttons = {};
+    _Page = 0;
+    _Editing = _TooLong = false;
+}
+
+unsigned PagedTextEdit::RoomForPage() const {
+    size_t other = 0;
+    for (size_t i = 0; i < _Pages.size(); ++i)
+        if (i != _Page) other += _Pages[i].size();
+    return other >= _MaxBytes ? 0 : unsigned(_MaxBytes - other);
+}
+
+void PagedTextEdit::SetPage(std::string text) {
+    text.erase(std::remove_if(text.begin(), text.end(), [this](uint8_t byte) {
+        return byte < 32 && (!_Multiline || byte != '\n');
+    }), text.end());
+    _TooLong = text.size() > std::min(PageBytes, RoomForPage()) || !FSO::SimAntics::VM::IsTS1TextInputValid(text);
+    if (!_TooLong) _Pages[_Page] = std::move(text);
+}
+
+std::optional<ConsoleTextField> PagedTextEdit::ActiveConsoleTextField() const {
+    if (!IsOpen() || !_Editing) return {};
+    return ConsoleTextField{this, _Pages[_Page], std::min(PageBytes, RoomForPage()), _Multiline};
+}
+
+std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput& in, bool systemKeyboard) {
+    if (!IsOpen()) return {};
+    if (in.ConsoleText && _Editing) {
+        _Editing = false;
+        if (in.ConsoleText->Accepted) SetPage(in.ConsoleText->Value);
+        return {};
+    }
+    if (_Editing) return {};
+    enum Control { Previous, Next, Edit, Apply, Cancel };
+    int target = -1;
+    for (size_t i = 0; i < _Buttons.size(); ++i)
+        if (_Buttons[i].Update(in)) target = int(i);
+    if ((in.Down & BTN_LEFT) || in.DesktopAction == DesktopCommand::SpeedNormal) target = Previous;
+    if ((in.Down & BTN_RIGHT) || in.DesktopAction == DesktopCommand::SpeedFast) target = Next;
+    if ((in.Down & BTN_A) || in.DesktopAction == DesktopCommand::Live) target = Edit;
+    if ((in.Down & BTN_X) || in.DesktopAction == DesktopCommand::Buy) target = Apply;
+    if ((in.Down & BTN_B) || in.TextCancel) target = Cancel;
+    if (target == Previous && _Page) { --_Page; _TooLong = false; }
+    if (target == Next) {
+        if (_Page + 1 < _Pages.size()) ++_Page;
+        else if (!_Pages[_Page].empty() && RoomForPage() > _Pages[_Page].size()) {
+            _Pages.emplace_back();
+            ++_Page;
+        }
+        _TooLong = false;
+    }
+    if (target == Edit && RoomForPage()) {
+        if (!systemKeyboard) _Editing = true;
+        else {
+            cas::CASTextRequest request;
+            request.Hint = _Label;
+            request.Initial = _Pages[_Page];
+            request.MaxLength = std::min(PageBytes, RoomForPage());
+            request.Multiline = _Multiline;
+            request.AllowEmpty = request.UTF8 = true;
+            std::string value;
+            if (cas::CASSystemKeyboard(request, value)) SetPage(std::move(value));
+        }
+    }
+    if (target == Cancel) {
+        Close();
+        return AppInput::ConsoleTextResult{};
+    }
+    if (target == Apply && !_TooLong) {
+        AppInput::ConsoleTextResult result{true, {}};
+        for (const auto& page : _Pages) result.Value += page;
+        if (result.Value.size() <= _MaxBytes && FSO::SimAntics::VM::IsTS1TextInputValid(result.Value)) {
+            Close();
+            return result;
+        }
+        _TooLong = true;
+    }
+    return {};
+}
+
+void PagedTextEdit::Draw(Canvas& c) {
+    if (!IsOpen()) return;
+    const int w = std::min(c.Width - 16, 460), h = std::min(c.Height - 16, 228);
+    const Rect panel((c.Width - w) / 2, (c.Height - h) / 2, w, h);
+    c.Dim(0, 0, c.Width, c.Height, 90);
+    c.FillRoundRect(panel, 8, col::Navy);
+    c.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 8, col::TextBlue);
+    TextCenteredUTF8(c, TS1Size::S12, Rect(panel.X, panel.Y + 5, w, 18),
+                     FitUTF8(TS1Size::S12, _Label, w - 12), col::TextGold);
+    const auto& page = _Pages[_Page];
+    const auto lines = WrapUTF8(TS1Size::S10, page, w - 20);
+    const auto foot = panel.Bottom() - 42;
+    for (int y = panel.Y + 30, line = 0; y + 12 < foot && line < int(lines.size()); y += 12, ++line)
+        TextUTF8(c, TS1Size::S10, panel.X + 10, y, lines[size_t(line)], col::Text);
+    const auto position = _TooLong ? original::LegacyToUTF8(InterfaceText("Page exceeds its text limit", "Texto excede o limite da p\xe1gina"))
+        : std::to_string(_Page + 1) + "/" + std::to_string(_Pages.size());
+    TextCenteredUTF8(c, TS1Size::S10, Rect(panel.X, foot - 1, w, 15), position, col::TextBlue);
+    auto& labels = FrontStrings::Get();
+    const std::array<std::string,5> names{"<", ">", InterfaceText("Edit", "Editar"),
+        original::LegacyToUTF8(labels.Get(152,0,"OK")), original::LegacyToUTF8(labels.Get(152,1,"Cancel"))};
+    const int bw = (w - 20) / 5;
+    for (size_t i = 0; i < _Buttons.size(); ++i) {
+        auto& b = _Buttons[i];
+        b.Label = names[i];
+        b.R = Rect(panel.X + 10 + int(i) * bw, panel.Bottom() - 25, bw - 2, 20);
+        b.Disabled = (i == 0 && !_Page) || (i == 1 && _Page + 1 == _Pages.size() &&
+            (page.empty() || RoomForPage() <= page.size())) || (i == 2 && !RoomForPage()) || (i == 3 && _TooLong);
+        b.Draw(c, true);
+    }
+}
+
 std::optional<ConsoleTextField> FrontDialog::ActiveConsoleTextField() const {
+    if (_PagedText.IsOpen()) return _PagedText.ActiveConsoleTextField();
     if (!_Desktop || !WantsTextInput()) return {};
     const auto& details = *_LotDetails;
     const bool description = details.Focus == 1;
     const auto& value = details.Values[details.Focus];
-    return ConsoleTextField{&value, value, description ? 512u : 128u, description};
+    return ConsoleTextField{&value, value, description ? 4096u : 512u, description};
 }
 
 bool FrontDialog::UpdateLotDetails(const AppInput& in) {
     auto& details = *_LotDetails;
+    if (_PagedText.IsOpen()) {
+        const auto result = _PagedText.Update(in, !_Desktop);
+        if (result) {
+            if (result->Accepted) details.Values[details.Focus] = std::move(result->Value);
+            details.Focus = -1;
+        }
+        return true;
+    }
     if (in.ConsoleText && details.Focus >= 0) {
         const auto& result = *in.ConsoleText;
         const bool description = details.Focus == 1;
@@ -244,22 +385,37 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
         details.Focus = -1;
         return true;
     }
+    if (in.TouchDown &&
+        ((_DetailsUp.W && _DetailsUp.Contains(in.TouchX, in.TouchY)) ||
+         (_DetailsDown.W && _DetailsDown.Contains(in.TouchX, in.TouchY)))) {
+        details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine +
+            (_DetailsDown.Contains(in.TouchX, in.TouchY) ? 3 : -3), 0, details.MaxDescriptionLine);
+        return true;
+    }
+    if (!_Desktop && details.MaxDescriptionLine && (in.Down & (BTN_UP | BTN_DOWN))) {
+        details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine +
+            ((in.Down & BTN_DOWN) ? 3 : -3), 0, details.MaxDescriptionLine);
+    }
     if (in.TouchDown) {
         details.Focus = -1;
         for (size_t i = 0; i < details.Fields.size(); ++i) {
             if (!details.Fields[i].Contains(in.TouchX, in.TouchY)) continue;
+            if ((!_Desktop || PortableKeyboard) && i == 1) {
+                auto label = InterfaceTextUTF8("Description", "Descrição");
+                details.Focus = int(i);
+                _PagedText.Start(std::move(label), details.Values[i], 4096, true);
+                return true;
+            }
             if (!_Desktop) {
                 cas::CASTextRequest request;
-                request.Hint = original::LegacyToUTF8(i == 0
-                    ? InterfaceText("Lot name", "Nome do lote")
-                    : InterfaceText("Description", "Descri\xe7\xe3o"));
+                request.Hint = InterfaceText("Lot name", "Nome do lote");
                 request.Initial = details.Values[i];
-                request.MaxLength = i == 0 ? 128 : 512;
-                request.Multiline = i == 1;
+                request.MaxLength = 512;
                 request.AllowEmpty = true;
                 request.UTF8 = true;
                 std::string value;
-                if (cas::CASSystemKeyboard(request, value)) details.Values[i] = std::move(value);
+                if (cas::CASSystemKeyboard(request, value) && value.size() <= 512 &&
+                    FSO::SimAntics::VM::IsTS1TextInputValid(value)) details.Values[i] = std::move(value);
                 return true;
             }
             details.Focus = int(i);
@@ -268,8 +424,9 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
             break;
         }
     }
-    if (details.Fields[1].Contains(in.TouchX, in.TouchY) && in.WheelY)
-        details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine - in.WheelY * 3, 0, details.MaxDescriptionLine);
+    const int scroll = in.ReadingScroll + (details.Fields[1].Contains(in.TouchX, in.TouchY) ? in.WheelY : 0);
+    if (scroll)
+        details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine - scroll * 3, 0, details.MaxDescriptionLine);
     if (details.Focus < 0) return false;
 
     using Event = AppInput::TextEvent;
@@ -328,6 +485,14 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
 
 static const int DLG_W = 280;
 
+Rect FrontDialog::ReadingArea() const {
+    if (!Open || !_Desktop || _PagedText.IsOpen()) return {};
+    if (_LotDetails) {
+        return _LotDetails->MaxDescriptionLine > 0 && _LotDetails->Focus < 0 ? _LotDetails->Fields[1] : Rect{};
+    }
+    return _MaxFirstLine > 0 ? _ReadingArea : Rect{};
+}
+
 bool FrontDialog::Update(const AppInput& in) {
     if (!Open) return false;
     if(in.DesktopPointer||in.PointerCancelled)_Pointer=in.PointerCancelled||in.TouchX<0||in.TouchY<0?std::nullopt:std::optional<std::array<int,2>>{{in.TouchX,in.TouchY}};
@@ -337,14 +502,16 @@ bool FrontDialog::Update(const AppInput& in) {
         for(auto& b:Choices)b.Update(cancelled);
         return true;
     }
+    const bool editingPages = _PagedText.IsOpen();
     const bool acceptUsed = _LotDetails && UpdateLotDetails(in);
+    if (editingPages || _PagedText.IsOpen()) return true;
     for(std::size_t i=0;i<Choices.size();++i)if(Choices[i].Update(in))SelectedChoice=int(i);
     if(!Choices.empty()){
         if(in.Down&BTN_UP)SelectedChoice=std::max(0,SelectedChoice-1);
         if(in.Down&BTN_DOWN)SelectedChoice=std::min(int(Choices.size())-1,SelectedChoice+1);
     }
     if(_Desktop && Choices.empty()) {
-        _FirstLine=std::clamp(_FirstLine-in.WheelY*3+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0),0,_MaxFirstLine);
+        _FirstLine=std::clamp(_FirstLine-(in.WheelY+in.ReadingScroll)*3+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0),0,_MaxFirstLine);
     }
     if (!_Desktop && !_LotDetails && _MaxFirstLine) {
         const bool previous = (in.TouchDown && _ScrollUp.W && _ScrollUp.Contains(in.TouchX, in.TouchY)) ||
@@ -377,6 +544,7 @@ bool FrontDialog::Update(const AppInput& in) {
 }
 
 bool FrontDialog::Draw(Canvas& c) {
+    _ReadingArea = {};
     if (!Open) return false;
     _Desktop=c.Width>=640;
     if (_LotDetails) {
@@ -449,13 +617,16 @@ bool FrontDialog::Draw(Canvas& c) {
         }
         const auto result=original::PaintDialog(c,state,original::TextLanguage(),_FirstLine,appearance,*layout);
         _MaxFirstLine=int(result.max_first_line);_FirstLine=std::min(_FirstLine,_MaxFirstLine);
+        if (_MaxFirstLine > 0)
+            _ReadingArea = {layout->x + 12, layout->y + 26, std::max(0, layout->width - 24),
+                            std::max(0, layout->height - 78)};
         return true;
     }
 #endif
     c.Dim(0, 0, c.Width, c.Height, 120);
     const bool hasPicture = _CompactIllustration.Width > 0 && _CompactIllustration.Height > 0;
     const int pictureSpace = hasPicture ? 68 : 0;
-    const auto lines = Wrap(TS1Size::S10, ToLatin1(Message), DLG_W - 24 - pictureSpace);
+    const auto lines = WrapUTF8(TS1Size::S10, original::UIString(Message), DLG_W - 24 - pictureSpace);
     const int lh = TextH(TS1Size::S10) + 1;
     const int choiceHeight = 22 * int(Choices.size());
     const int maxLines = std::max(1, (c.Height - 80 - choiceHeight) / lh);
@@ -471,7 +642,8 @@ bool FrontDialog::Draw(Canvas& c) {
         NineSlice(c, art.DialogTiler, Rect(p.X + 4, p.Y + 4, p.W - 8, p.H - 8), 14);
     } else c.FillRoundRect(p, 10, RGBA(0, 10, 80, 235));
     c.StrokeRoundRect(p.X + 2, p.Y + 2, p.W - 4, p.H - 4, 10, RGBA(90, 120, 210, 200));
-    TextCentered(c, TS1Size::S12, Rect(p.X, p.Y + 7, p.W, 18), Fit(TS1Size::S12, ToLatin1(Title), p.W - 48), RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
+    TextCenteredUTF8(c, TS1Size::S12, Rect(p.X, p.Y + 7, p.W, 18),
+                     FitUTF8(TS1Size::S12, original::UIString(Title), p.W - 48), RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
     if (hasPicture) {
         const auto& pic = _CompactIllustration;
         const float scale = std::min(60.f / pic.Width, 60.f / pic.Height);
@@ -480,7 +652,7 @@ bool FrontDialog::Draw(Canvas& c) {
     }
     int y = p.Y + 30;
     for (int i = _FirstLine; i < endLine; ++i) {
-        Text(c, TS1Size::S10, p.X + 12 + pictureSpace, y, lines[size_t(i)], RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
+        TextUTF8(c, TS1Size::S10, p.X + 12 + pictureSpace, y, lines[size_t(i)], RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
         y += lh;
     }
     y = p.Y + 30 + bodyHeight;
@@ -497,8 +669,9 @@ bool FrontDialog::Draw(Canvas& c) {
             c.StrokeCircle(choice.R.X + 10, y + 10, 6, RGBA(190, 205, 245));
             if (selected) c.FillCircle(choice.R.X + 10, y + 10, 3, RGBA(255, 216, 96));
         }
-        Text(c, TS1Size::S10, choice.R.X + 24, y + 2, Fit(TS1Size::S10, ToLatin1(choice.Label), choice.R.W - 25),
-             RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
+        TextUTF8(c, TS1Size::S10, choice.R.X + 24, y + 2,
+                 FitUTF8(TS1Size::S10, original::UIString(choice.Label), choice.R.W - 25),
+                 RGBA(255, 255, 255), RGBA(0, 0, 30, 160));
         y += 22;
     }
     _ScrollUp = _ScrollDown = {};
@@ -519,7 +692,7 @@ bool FrontDialog::Draw(Canvas& c) {
     int bx = p.X + (p.W - n * (bw + 6) + 6) / 2;
     for (auto& b : Buttons) {
         b.R = Rect(bx, p.Bottom() - 30, bw, 22);
-        b.Draw(c);
+        b.Draw(c, true);
         bx += bw + 6;
     }
     return true;
@@ -607,16 +780,25 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
     } else
 #endif
     {
-        TextCentered(c, TS1Size::S10, question, Fit(TS1Size::S10, Message, question.W), col::Text, 0);
-        Text(c, TS1Size::S10, details.Fields[0].X + 5, details.Fields[0].Y + 4,
-            Fit(TS1Size::S10, ToLatin1(details.Values[0]), details.Fields[0].W - 10), col::Text, 0);
+        TextCenteredUTF8(c, TS1Size::S10, question, FitUTF8(TS1Size::S10, original::LegacyToUTF8(Message), question.W), col::Text, 0);
+        TextUTF8(c, TS1Size::S10, details.Fields[0].X + 5, details.Fields[0].Y + 4,
+            FitUTF8(TS1Size::S10, details.Values[0], details.Fields[0].W - 10), col::Text, 0);
         const auto& desc = details.Fields[1];
         const int lineHeight = TextH(TS1Size::S10) + 1;
-        int y = desc.Y + 4;
-        for (const auto& line : Wrap(TS1Size::S10, ToLatin1(details.Values[1]), desc.W - 10)) {
-            if (y + lineHeight > desc.Bottom()) break;
-            Text(c, TS1Size::S10, desc.X + 5, y, line, col::Text, 0);
-            y += lineHeight;
+        const auto rows = WrapUTF8(TS1Size::S10, details.Values[1], desc.W - 30);
+        const auto visible = std::max(1, (desc.H - 8) / lineHeight);
+        details.MaxDescriptionLine = std::max(0, int(rows.size()) - visible);
+        details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine, 0, details.MaxDescriptionLine);
+        for (int i = 0; i < visible && details.FirstDescriptionLine + i < int(rows.size()); ++i) {
+            TextUTF8(c, TS1Size::S10, desc.X + 5, desc.Y + 4 + i * lineHeight,
+                rows[size_t(details.FirstDescriptionLine + i)], col::Text, 0);
+        }
+        _DetailsUp = _DetailsDown = {};
+        if (details.MaxDescriptionLine) {
+            _DetailsUp = Rect(desc.Right() - 20, desc.Y + 2, 19, 21);
+            _DetailsDown = Rect(desc.Right() - 20, desc.Bottom() - 23, 19, 21);
+            TextCenteredUTF8(c, TS1Size::S10, _DetailsUp, "^", col::TextGold);
+            TextCenteredUTF8(c, TS1Size::S10, _DetailsDown, "v", col::TextGold);
         }
     }
     const int count = int(Buttons.size());
@@ -628,6 +810,7 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
         button.Draw(c);
         x += buttonWidth + gap;
     }
+    _PagedText.Draw(c);
 }
 
 bool FrontDialog::ButtonPos(int index, int& x, int& y) const {

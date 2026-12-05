@@ -5,6 +5,7 @@
  */
 // sims front end — see FrontStrings.h
 #include "app/front/FrontStrings.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include "app/front/SimoleonFormat.h"
 #include "app/Font.h"
 #include "app/front/TS1Font.h"
@@ -36,8 +37,14 @@ void FrontStrings::Load(const std::string& gameDataDir) {
             if (loadingText) length = std::max<int>(length, str->Length(STRLangCode::EnglishUS));
             for (int i = 0; i < std::min(length, 200); ++i) {
                 auto text = str->GetString(i);
-                if (loadingText && text.empty()) text = str->GetString(i, STRLangCode::EnglishUS);
-                _Strings[t * 10000 + i] = std::move(text);
+                const auto* languageSet = str->GetLanguageSet(STRLangCode::Default);
+                if (loadingText && text.empty()) {
+                    text = str->GetString(i, STRLangCode::EnglishUS);
+                    languageSet = str->GetLanguageSet(STRLangCode::EnglishUS);
+                }
+                const auto language = std::uint8_t(languageSet ? languageSet - str->LanguageSets.data() + 1 : 1);
+                _Strings[t * 10000 + i] = {std::move(text), language,
+                    str->SourceFormat == -1 || str->SourceFormat == -4, {}};
             }
         }
     } catch (std::exception& e) { printf("[front] UIText.iff not loaded: %s\n", e.what()); }
@@ -45,13 +52,28 @@ void FrontStrings::Load(const std::string& gameDataDir) {
 
 std::string FrontStrings::Get(int table, int index, const char* fallback) const {
     auto it = _Strings.find(table * 10000 + index);
-    if (it == _Strings.end() || it->second.empty()) return fallback;
-    return it->second;
+    if (it == _Strings.end() || it->second.Raw.empty()) return fallback;
+    return it->second.Raw;
+}
+
+std::string FrontStrings::GetUTF8(int table, int index, const char* fallback) const {
+    const auto it = _Strings.find(table * 10000 + index);
+    if (it == _Strings.end() || it->second.Raw.empty()) return fallback;
+    const auto& entry = it->second;
+    if (entry.UTF8 || std::all_of(entry.Raw.begin(), entry.Raw.end(), [](unsigned char ch) { return ch < 0x80; }))
+        return entry.Raw;
+    if (entry.Decoded.empty()) entry.Decoded = original::LegacyToUTF8(entry.Raw, entry.Language);
+    return entry.Decoded;
 }
 
 std::string InterfaceText(const char* english, const char* portuguese) {
     using namespace FSO::Files::Formats::IFF::Chunks;
     return STR::DefaultLangCode == STRLangCode::Portuguese ? ToLatin1(portuguese) : english;
+}
+
+std::string InterfaceTextUTF8(const char* english, const char* portuguese) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    return STR::DefaultLangCode == STRLangCode::Portuguese ? portuguese : english;
 }
 
 std::string Format(const std::string& fmt, const std::vector<std::string>& args) {

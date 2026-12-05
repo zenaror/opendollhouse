@@ -7,6 +7,18 @@ Notable changes for players and contributors, following
 
 ### Portable controls and saves
 
+- Portable interfaces support more scripts, including mixed Hebrew text and
+  Thai marks. Switch, Vita, and Android can scroll long help, catalog and
+  dialog text with their native controls.
+- New 3DS can change simulation speed without leaving Buy or Build Mode,
+  page through large action menus, and inspect family biographies,
+  relationships, inventory and fame details.
+- Console text entry preserves complete lot titles and descriptions and
+  long SimAntics responses. Downloads can include loose IFF objects, and
+  more ports can import and select patch profiles.
+- Windows remembers the selected language. Portable logs recover a bounded
+  tail from the last completed checkpoint after a crash.
+
 - New 3DS shows the original illustrations in SimAntics pop-ups and
   displays Unicode text in their titles, messages and buttons, and in
   Create a Family names and biographies.

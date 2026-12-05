@@ -27,7 +27,7 @@ void fill(odh::RasterFrame& frame,std::int32_t x,std::int32_t y,
 std::int32_t input_height(const VmMessageDialogLayout& layout){return layout.height<180?22:30;}
 std::int32_t input_y(const VmMessageDialogLayout& layout){return layout.ok_y-input_height(layout)-8;}
 void draw_scroll_status(odh::RasterFrame& frame,const VmMessageDialogLayout& layout,
-        const TextOverlayResult& page,std::uint8_t language,std::uint8_t type) {
+        const TextOverlayResult& page,std::uint8_t language,std::uint8_t type,bool portable) {
     if(page.line_count<=page.visible_lines)return;
     TextOverlayStyle style;style.x=layout.x+18;style.height=18;style.font_size_px=11;style.padding=1;
     style.foreground={246,244,231,255};style.background={68,72,75,0};
@@ -36,7 +36,8 @@ void draw_scroll_status(odh::RasterFrame& frame,const VmMessageDialogLayout& lay
     }else {style.y=layout.ok_y-24;style.width=layout.width-36;}
     if(style.width<40)return;
     const auto text=std::to_string(page.first_line+1)+"-"+
-        std::to_string(page.first_line+page.visible_lines)+"/"+std::to_string(page.line_count)+"  PgUp/PgDn";
+        std::to_string(page.first_line+page.visible_lines)+"/"+std::to_string(page.line_count)+
+        (portable ? "  D-pad / swipe" : "  PgUp/PgDn");
     (void)draw_text_overlay(frame,text,language,style);
 }
 }
@@ -625,7 +626,7 @@ TextOverlayResult draw_vm_message_dialog(odh::RasterFrame& frame,std::string_vie
     const auto page=draw_dialog_body(frame,title,message,language,first_line,text_input,body_bottom_limit,appearance,bounds,frame.height<240);
     const auto layout=*bounds;
     draw_response(frame,response_box(layout,1,0),ok_label,language,false,appearance);
-    if(!body_bottom_limit)draw_scroll_status(frame,layout,page,language,text_input?3:0);
+    if(!body_bottom_limit)draw_scroll_status(frame,layout,page,language,text_input?3:0,appearance.portable_scroll_hint);
     return page;
 }
 
@@ -726,7 +727,7 @@ static TextOverlayResult paint_vm_dialog(odh::RasterFrame& frame,const odh::Dial
         style.x=layout->x+20;style.y=y;style.width=layout->width-40;style.height=height;
         (void)draw_text_overlay(frame,state.input+"|",language,style);
     }
-    draw_scroll_status(frame,*layout,page,language,type);
+    draw_scroll_status(frame,*layout,page,language,type,appearance.portable_scroll_hint);
     return page;
 }
 

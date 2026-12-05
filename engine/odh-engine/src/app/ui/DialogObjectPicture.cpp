@@ -159,11 +159,11 @@ odh_host::CatalogObjectThumbnailResult BuildCatalogObjectThumbnail(std::uint32_t
         return BuildAuthoredThumbnail(guid, zoom, true, ThumbnailLayers::Catalog);
     });
 }
-odh_host::CatalogObjectThumbnailResult BuildHelpObjectThumbnail(std::uint32_t guid){
+odh_host::CatalogObjectThumbnailResult BuildHelpObjectThumbnail(std::uint32_t guid, bool desktop){
     // DVD0050fcbb has nominal168x127 picture slots;0043856d tests authored
     // zoom3→2→1 and requires >2px on each side. Never resize a near bitmap.
-    return FitAuthoredThumbnail(168, 127, [guid](std::uint8_t zoom) {
-        return BuildAuthoredThumbnail(guid, zoom, true, ThumbnailLayers::Help);
+    return FitAuthoredThumbnail(168, 127, [guid,desktop](std::uint8_t zoom) {
+        return BuildAuthoredThumbnail(guid, zoom, true, ThumbnailLayers::Help, !desktop);
     });
 }
 Canvas BuildDialogObjectPicture(std::uint32_t guid,bool desktop){

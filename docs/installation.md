@@ -145,8 +145,9 @@ Use the **Windows x86_64** package.
 3. Keep the DLLs and other files in `bin` together.
 4. Open `odl-launcher\OpenDollhouse.cmd` without parameters.
 
-To open in Brazilian Portuguese, run this from Command Prompt inside
-`odl-launcher`:
+Choose your game language on first launch. Run `ChooseLanguage.cmd` to change
+the saved choice. For a temporary language override, run this from Command
+Prompt inside `odl-launcher`:
 
 ```bat
 OpenDollhouse.cmd --language pt-BR

@@ -65,6 +65,29 @@ private:
     bool _Down = false, _Over = false;
 };
 
+// Edits a complete UTF-8 field through bounded native keyboard transactions.
+class PagedTextEdit {
+public:
+    void Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline);
+    bool IsOpen() const { return !_Pages.empty(); }
+    void Close();
+    void Draw(Canvas& c);
+    std::optional<ConsoleTextField> ActiveConsoleTextField() const;
+    std::optional<AppInput::ConsoleTextResult> Update(const AppInput& in, bool systemKeyboard);
+private:
+    static constexpr unsigned PageBytes = 512;
+    std::string _Label;
+    std::vector<std::string> _Pages;
+    std::array<TextButton,5> _Buttons;
+    size_t _Page = 0;
+    unsigned _MaxBytes = 0;
+    bool _Multiline = false;
+    bool _Editing = false;
+    bool _TooLong = false;
+    unsigned RoomForPage() const;
+    void SetPage(std::string text);
+};
+
 /// Modal message box (title, message, 1-3 buttons) drawn on the touch screen.
 class FrontDialog {
 public:
@@ -74,6 +97,7 @@ public:
     std::function<void(int)> OnResult;
     std::vector<TextButton> Choices;
     int SelectedChoice = 0;
+    bool PortableKeyboard = false;
 
     void Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons,
         std::function<void(int)> onResult, int cancelButton = -1, const std::string& illustration = {});
@@ -90,7 +114,8 @@ public:
     void SetIllustration(odh::BitmapImage image) { _Illustration = std::move(image); }
 #endif
     void SetCompactIllustration(Canvas image) { _CompactIllustration = std::move(image); }
-    bool WantsTextInput() const { return Open && _LotDetails && _LotDetails->Focus >= 0; }
+    bool WantsTextInput() const { return Open && _LotDetails && _LotDetails->Focus >= 0 && !_PagedText.IsOpen(); }
+    Rect ReadingArea() const;
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     /// Feeds input; returns true when the dialog consumed it.
     bool Update(const AppInput& in);
@@ -111,9 +136,12 @@ private:
     bool UpdateLotDetails(const AppInput& in);
     void DrawLotDetails(Canvas& c);
     std::optional<LotDetails> _LotDetails;
+    PagedTextEdit _PagedText;
+    Rect _DetailsUp, _DetailsDown;
     std::optional<std::array<int,2>> _Pointer;
     Canvas _CompactIllustration;
     Rect _ScrollUp{}, _ScrollDown{};
+    Rect _ReadingArea{};
 #ifndef __3DS__
     std::optional<odh::BitmapImage> _Illustration;
 #endif

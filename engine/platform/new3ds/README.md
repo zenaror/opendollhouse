@@ -34,6 +34,13 @@ Choose the game language on first launch. Use the D-pad or touch a language,
 then press A or tap OK. Hold L while starting the app to change this choice.
 The preference is stored in `3ds/OpenDollhouse/saves/language.txt`.
 
+To select the optional reference patches, place your four reference PIFF
+files in `3ds/OpenDollhouse/reference-patches-import` before starting the
+game. OpenDollhouse verifies and copies the pack into the save profile on
+first import. Subsequent launches verify and use the selected copy.
+The import directory may then be removed. Place loose object IFF files
+in `game/Downloads` or its subfolders.
+
 Open the `.3dsx` through the Homebrew Launcher. The memory limit depends on the
 process used by the launcher; the engine retains the Sims3DS adapter's limits
 and diagnostics. Building the package does not establish sufficient memory,

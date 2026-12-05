@@ -528,6 +528,11 @@ odh::UiBitmapRect OriginalPCUI::DrawCatalogInfo(Canvas& c,const odh_host::Catalo
 bool OriginalPCUI::ScrollCatalogInfo(int wheel,int x,int y){
     return P->catalog_open&&P->catalog_scroll.consume({-wheel,0},P->catalog_layout,x,y);
 }
+Rect OriginalPCUI::CatalogReadingArea() const {
+    if (!P->catalog_open || P->catalog_layout.max_scroll <= 0) return {};
+    const auto& body = P->catalog_layout.body;
+    return {body.x, body.y, body.width, body.height};
+}
 void OriginalPCUI::ClearCatalogInfo(){P->catalog_open=false;P->catalog_selection.clear();P->catalog_scroll.reset();}
 const std::string& OriginalPCUI::PortraitSource()const{return P->last_source;}
 }

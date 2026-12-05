@@ -9,6 +9,7 @@ export CTRULIB="$DEVKITPRO/libctru"
 export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
 [[ -f "$DEVKITARM/3ds_rules" && -f "$CTRULIB/lib/libctru.a" ]] || { echo 'Set DEVKITPRO/DEVKITARM to devkitARM + libctru.' >&2; exit 2; }
 [[ -f "$DEVKITPRO/portlibs/3ds/include/iconv.h" && -f "$DEVKITPRO/portlibs/3ds/lib/libiconv.a" ]] || { echo 'Install the devkitPro 3DS libiconv portlib.' >&2; exit 2; }
+[[ -f "$DEVKITPRO/portlibs/3ds/include/zlib.h" && -f "$DEVKITPRO/portlibs/3ds/lib/libz.a" ]] || { echo 'Install the devkitPro 3DS zlib portlib.' >&2; exit 2; }
 mkdir -p "$odh_build"
 python3 - "$odh_root" "$odh_build" <<'PY'
 import pathlib,sys,hashlib,json,shutil
@@ -35,6 +36,8 @@ shared_sources={'src/pose.cpp':'common/odh_pose.cpp',
                 'src/named_float_constants.cpp':'common/odh_named_float_constants.cpp',
                 'src/ts1_curve.cpp':'common/odh_ts1_curve.cpp',
                 'src/sha256.cpp':'common/odh_sha256.cpp',
+                'tools/reference_patch_setup.cpp':'common/odh_reference_patch_setup.cpp',
+                'tools/reference_patch_setup.hpp':'reference_patch_setup.hpp',
                 'tools/career_dialog_text.cpp':'common/odh_career_dialog_text.cpp',
                 'tools/career_dialog_text.hpp':'career_dialog_text.hpp',
                 'tools/catalog_object_thumbnail_prepared.cpp':'common/odh_popup_thumbnail.cpp',

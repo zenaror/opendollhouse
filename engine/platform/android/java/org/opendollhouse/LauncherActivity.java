@@ -22,13 +22,27 @@ public class LauncherActivity extends Activity {
         String saved=getPreferences(0).getString("language","en-US");
         for(int i=0;i<CODES.length;i++)if(CODES[i].equals(saved))language.setSelection(i);
         box.addView(language);
+        CheckBox importPatches=new CheckBox(this);
+        importPatches.setText("Import reference patches on this launch");
+        importPatches.setEnabled(external!=null);
+        File patchInbox=external==null ? null : new File(external,"reference-patches-import");
+        if(patchInbox!=null) {
+            TextView patchPath=new TextView(this);
+            patchPath.setText("Optional: copy your four reference PIFF files to " + patchInbox.getAbsolutePath());
+            box.addView(patchPath);
+        }
+        box.addView(importPatches);
         Button play=new Button(this);play.setText("Play");box.addView(play);
         play.setOnClickListener(v->{
             if(game==null || !new File(game,"GameData").isDirectory() || !new File(game,"UserData").isDirectory()) {
                 Toast.makeText(this,"Copy GameData and UserData into the displayed game folder first.",Toast.LENGTH_LONG).show();return;
             }
+            if(importPatches.isChecked() && (patchInbox==null || !patchInbox.isDirectory())) {
+                Toast.makeText(this,"Copy the reference patches into the displayed import directory first.",Toast.LENGTH_LONG).show();return;
+            }
             String code=CODES[language.getSelectedItemPosition()];getPreferences(0).edit().putString("language",code).apply();
             startActivity(new Intent(this, GameActivity.class).putExtra("language", code)
+                .putExtra("import_reference_patches", importPatches.isChecked())
                 .putExtra("canvas_bands", getIntent().getBooleanExtra("canvas_bands", false)));
         });
         ScrollView scroll=new ScrollView(this);scroll.addView(box);setContentView(scroll);

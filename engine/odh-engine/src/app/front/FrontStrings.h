@@ -10,6 +10,7 @@
 //   155 splashprogress   169/170/173/174 Downtown/Vacation/Studio Town/Magic Town screen tooltips
 //   212/213 Go Downtown / Vacation dialogs   225 change-button failure tooltips   260/261 visit mode
 #pragma once
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -21,15 +22,23 @@ public:
     void Load(const std::string& gameDataDir);
     /// The string, or `fallback` when the table/index is missing or empty.
     std::string Get(int table, int index, const char* fallback = "") const;
+    std::string GetUTF8(int table, int index, const char* fallback = "") const;
     bool Loaded() const { return !_Strings.empty(); }
     static FrontStrings& Get();
 
 private:
-    std::map<int, std::string> _Strings; // table * 10000 + index
+    struct Entry {
+        std::string Raw;
+        std::uint8_t Language;
+        bool UTF8;
+        mutable std::string Decoded;
+    };
+    std::map<int, Entry> _Strings; // table * 10000 + index
 };
 
 /// Project-authored interface text for bitmap fonts that take legacy bytes.
 std::string InterfaceText(const char* english, const char* portuguese);
+std::string InterfaceTextUTF8(const char* english, const char* portuguese);
 
 /// printf-style substitution of %s / %d in order (TS1 strings use both), Latin-1.
 std::string Format(const std::string& fmt, const std::vector<std::string>& args);

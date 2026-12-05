@@ -1,11 +1,146 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. https://mozilla.org/MPL/2.0/ */
 #include "app/PieMenu.h"
+#include "app/front/FrontUI.h"
+#include "app/front/FamilyPicker.h"
+#include "app/cas/CASTextInput.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace simapp;
 static void require(bool value,const char* why){if(!value)throw std::runtime_error(why);}
 static AppInput pointer(int x,int y,bool down=false,bool up=false){AppInput i;i.TouchX=x;i.TouchY=y;i.TouchDown=down;i.TouchUp=up;i.Touching=down;return i;}
+
+static void compact_menu_pages() {
+    std::vector<PieChoice> choices;
+    for (int id = 0; id < 145; ++id) {
+        PieChoice item;
+        item.Name = "Ира 東京 " + std::to_string(id + 1000);
+        item.NameUTF8 = true;
+        item.ID = uint8_t(id);
+        choices.push_back(std::move(item));
+    }
+    PieMenu menu;
+    PieChoice result;
+    Canvas canvas(320, 240), portrait(4, 4);
+    const auto sample = RGBA(195, 250, 145);
+    portrait.Clear(sample);
+    menu.Open(choices, "東京", Rect(0,0,320,240), -1, -1, true);
+    require(menu.VisibleLabels().size() == 8, "long compact menu did not limit the visible page");
+    menu.Draw(canvas, &portrait);
+    require(canvas.Px[126 * 320 + 160] == sample, "long menu omitted the central resident portrait");
+    require(menu.Tap(220,220,result) == PieMenu::Result::Navigated, "touch next did not open the second page");
+    int x=0,y=0;
+    require(menu.FindItem("1008",x,y), "the newly visible option did not receive a touch target");
+    require(menu.Tap(x,y,result)==PieMenu::Result::Chosen && result.ID==8, "touch selected the previous page index");
+    menu.Open(choices, "東京", Rect(0,0,320,240), -1, -1, true);
+    for (size_t i=0; i<choices.size(); ++i) menu.Button(1,0,false,false,result);
+    require(menu.VisibleLabels().size() == 1 && menu.FindItem("1144",x,y),
+            "145-action menu did not reach the last nonempty page");
+    require(menu.Button(0,0,true,false,result)==PieMenu::Result::Chosen && result.ID==144,
+            "control selection did not preserve the absolute interaction index");
+    std::puts("compact menu: 145 actions, central portrait, touch and directional page commits");
+}
+
+static void portable_text_pages() {
+    front::PagedTextEdit edit;
+    auto key = [&](uint32_t down) {
+        AppInput input;
+        input.Down = down;
+        return edit.Update(input,false);
+    };
+    auto applet = [&](bool accepted, std::string value) {
+        AppInput input;
+        input.ConsoleText = AppInput::ConsoleTextResult{accepted,std::move(value)};
+        return edit.Update(input,false);
+    };
+    edit.Start("Description", {}, 4096, true);
+    std::string expected;
+    for (int page=0; page<8; ++page) {
+        key(BTN_A);
+        const auto field = edit.ActiveConsoleTextField();
+        require(field && field->MaxLength==512 && field->Multiline,
+                "native edit exceeded its page capacity");
+        const std::string content(512,char('A'+page));
+        if (page==0) {
+            applet(true,std::string(513,'x'));
+            require(!key(BTN_X), "an oversized applet result was committed");
+            key(BTN_A);
+        }
+        applet(true,content);
+        expected += content;
+        if (page<7) key(BTN_RIGHT);
+    }
+    key(BTN_LEFT);
+    key(BTN_A);
+    require(edit.ActiveConsoleTextField()->Value==std::string(512,'G'), "reopening a page lost its previous contents");
+    applet(false,"uncommitted text");
+    const auto received = key(BTN_X);
+    require(received && received->Accepted && received->Value==expected,
+            "multi-page applet failed to submit the full 4,096-byte field");
+    const auto unicode = std::string(511,'x') + "東京 Ира";
+    edit.Start("Biografia",unicode,4096,true);
+    const auto kept = key(BTN_X);
+    require(kept && kept->Value==unicode, "UTF-8 was broken at a native keyboard page boundary");
+    std::puts("portable applet: 4,096 bytes, page overflow refused, cancellation and UTF-8 boundary preserved");
+}
+
+static void compact_details_reader() {
+    using namespace simapp::front;
+    std::string title;
+    std::string before;
+    for (int i=0; i<42; ++i) before += "Description " + std::to_string(i) + "\n";
+    std::string saved;
+    bool accepted=false;
+    Canvas screen(320,240);
+    FrontDialog dialog;
+    dialog.ShowLotDetails("Lot",before,"Lot details",{"Save","No","Cancel"},
+        [&](int choice,const std::string& name,const std::string& description) {
+            accepted=choice==0;title=name;saved=description;
+        });
+    require(dialog.Draw(screen), "compact lot details did not open");
+    const auto first=screen.Px;
+    AppInput down; down.Down=BTN_DOWN;
+    dialog.Update(down);
+    screen.Clear(RGBA(0,0,0));
+    dialog.Draw(screen);
+    require(first!=screen.Px, "compact lot reader could not scroll the existing description");
+    const std::string name(129,'C');
+    cas::CASQueueScriptedText(name);
+    dialog.Update(pointer(60,72,true));
+    dialog.Draw(screen);
+    dialog.Update(pointer(60,111,true));
+    AppInput confirm; confirm.Down=BTN_X;
+    dialog.Update(confirm);
+    confirm.Down=BTN_A;
+    dialog.Update(confirm);
+    require(accepted && title==name && saved==before && saved.size()>512,
+            "compact lot details truncated a 129-byte title or long existing description");
+
+    NhoodModel model;
+    FamilyPicker picker;
+    FamilyPicker::ImportEntry family;
+    family.Info.Name="東京"; family.Info.TextUTF8=true;
+    for (int i=0; i<8; ++i) {
+        SimInfo member;
+        member.FirstName="Ира "+std::to_string(i);
+        member.TextUTF8=true;
+        member.Bio=before;
+        member.Face.Resize(8,8);
+        member.Face.Clear(i==7?RGBA(197,222,105):RGBA(108,28,192));
+        family.Info.Members.push_back(std::move(member));
+    }
+    picker.ShowImport(&model,{std::move(family)});
+    Canvas top(400,240);
+    picker.DrawTop(top);
+    AppInput right;right.Down=BTN_RIGHT;
+    for (int i=0; i<7; ++i) {picker.Update(right);top.Clear(RGBA(0,0,0));picker.DrawTop(top);}
+    require(top.Px[79 * 400 + 31]==RGBA(197,222,105), "last adult was omitted from the compact family picker");
+    const auto biography=top.Px;
+    AppInput next;next.Down=BTN_ZR;
+    picker.Update(next);top.Clear(RGBA(0,0,0));picker.DrawTop(top);
+    require(top.Px!=biography, "the last family member's long biography could not be read");
+    std::puts("compact lot and family details: 129-byte title, 512+ byte description, eighth resident and biography");
+}
 int main(){try{
  for(auto size:{std::pair{800,600},std::pair{1024,768},std::pair{1280,720}}){
   PieMenu menu;menu.Desktop=true;PieChoice chosen;
@@ -25,5 +160,8 @@ int main(){try{
   require(menu.Pointer(right,chosen)==PieMenu::Result::Closed&&!menu.IsOpen,"right click did not close menu");
   std::printf("desktop pie pointer %dx%d: open/release, choose, submenu, outside, focus cancellation, right cancel pass\n",size.first,size.second);
  }
+ compact_menu_pages();
+ portable_text_pages();
+ compact_details_reader();
  return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"desktop pie pointer failed: %s\n",e.what());return 1;}}

@@ -33,6 +33,9 @@
 #define private public
 #include "app/LotSession.h"
 #undef private
+#include "app/LotScreen.h"
+#include "app/UIStrings.h"
+#include "app/buy/UIObjectHolder.h"
 using namespace FSO::SimAntics;
 using namespace FSO::SimAntics::Engine;
 using namespace FSO::Files::Formats::IFF;
@@ -111,6 +114,95 @@ static void instanceUseContract(){
  for(auto* e:{static_cast<VMEntity*>(&sleeper),static_cast<VMEntity*>(&awake),static_cast<VMEntity*>(&left),static_cast<VMEntity*>(&leftPart),static_cast<VMEntity*>(&right),static_cast<VMEntity*>(&rightPart)})vm.RemoveEntity(e);
  sleeper.Thread.reset();awake.Thread.reset();context.SetToNextCache->Avatars.clear();vm.Entities.clear();
 }
+
+static void inputAndTraceContract(simapp::LotSession& session, VMAvatar& actor, VMGameObject& target, simapp::PieChoice choice) {
+    using simapp::AppInput;
+    using simapp::LotScreen;
+    using Mode = LotScreen::Mode;
+    session._AllowsLive = true;
+    session.Selected = 0;
+    // Supply the standard TS1 globals without bootstrapping the asset registry.
+    session.VM()->GlobalState.assign(38, 0);
+    auto* context = session.Context();
+    context->Architecture(std::make_unique<VMArchitecture>(8, 8, nullptr, context));
+    session.VM()->AddEntity(&actor);
+    session.VM()->AddEntity(&target);
+    choice.Name = "A fixture action";
+    std::array<std::string, 2> commandTrace;
+    std::array<std::string, 2> queueTrace;
+    for (const bool desktop : {true, false}) {
+        simapp::Canvas top(desktop ? 800 : 400, desktop ? 600 : 240), bottom(320, 240);
+        simapp::UIStrings strings;
+        LotScreen screen(&session, &strings, &top, &bottom, desktop);
+        std::string log;
+        screen.Log = &log;
+        screen.Pie.Desktop = desktop;
+        actor.Thread->Queue.clear();
+
+        const auto firstNext = actor.Thread->NextActionUID();
+        const auto choose = [&](simapp::PieChoice item) {
+            screen.PieTarget = &target;
+            screen.Pie.Open({item}, "Fixture target", simapp::Rect(0, 0, 320, 240));
+            AppInput in;
+            require(screen.Pie.FindItem(item.Name, in.TouchX, in.TouchY), "the action has a live pointer target");
+            in.DesktopPointer = desktop;
+            in.TouchDown = in.Touching = true;
+            screen.Input(in, 16, 100);
+            if (desktop) {
+                in.TouchDown = in.Touching = false;
+                in.TouchUp = true;
+                screen.Input(in, 16, 116);
+            }
+        };
+        choose(choice);
+        require(!screen.Pie.IsOpen && actor.Thread->Queue.size() == 1, "choosing a real action closes the pie and enqueues once");
+        const auto added = actor.Thread->Queue.front();
+        require(added->UID == firstNext && added->Callee == &target, "the queued action has the exact target and generated UID");
+        const auto command = log.find("[player-action] caller{");
+        const auto queue = log.find("[player-action] added uid=");
+        require(command != std::string::npos && queue != std::string::npos, "each layout records the command and the new queue entry");
+        commandTrace[desktop] = log.substr(command, log.find('\n', command) - command);
+        queueTrace[desktop] = log.substr(queue, log.find('\n', queue) - queue);
+        require(commandTrace[desktop].find("choice=7 param0=19 goto=0 result=queued") != std::string::npos &&
+                queueTrace[desktop].find("tree=4096 interaction=7") != std::string::npos,
+                "the line preserves the choice arguments and the real BHAV");
+
+        auto missing = choice;
+        missing.ID = 8;
+        log.clear();
+        choose(missing);
+        require(actor.Thread->Queue.size() == 1 && actor.Thread->Queue.front() == added &&
+                log.find("result=rejected") != std::string::npos && log.find("[player-action] added") == std::string::npos,
+                "a rejected command records failure without inventing an added entry");
+
+        // Prepare a paused editor with an actual refund entry. The build
+        // catalog reads game art on activation, which is outside this fixture.
+        screen.CurrentMode = Mode::Build;
+        screen.Speed = 0;
+        screen.Holder->BoughtThisSession.insert(target.ObjectID);
+        screen.SelectSpeedPreset(2);
+        require(screen.CurrentMode == Mode::Build && screen.LastSpeed == 2 && screen.Speed == 0 &&
+                screen.EffectiveSpeed() == 0 && screen.Holder->BoughtThisSession.count(target.ObjectID),
+                "speed selection in a paused editor retains both the editor and the full-refund window");
+        screen.SetMode(Mode::Live);
+        require(!screen.Holder->BoughtThisSession.count(target.ObjectID),
+                "actually leaving the editor closes the full-refund window");
+        screen.SelectSpeedPreset(0);
+        require(screen.Speed == 2, "the live pause button resumes the speed chosen in the editor");
+        screen.SelectSpeedPreset(0);
+        require(screen.Speed == 0 && screen.LastSpeed == 2, "the live pause button pauses without discarding the selected speed");
+    }
+    require(commandTrace[0] == commandTrace[1], "the console records the same command identities as the desktop");
+    const auto withoutUID = [](const std::string& line) { return line.substr(line.find(" callee{")); };
+    require(withoutUID(queueTrace[0]) == withoutUID(queueTrace[1]),
+            "the compact queue trace records the same callee GUID, routine and interaction as the desktop");
+    std::printf("PC %s\nPC %s\ncompact %s\ncompact %s\n", commandTrace[1].c_str(), queueTrace[1].c_str(),
+        commandTrace[0].c_str(), queueTrace[0].c_str());
+    session.VM()->RemoveEntity(&target);
+    session.VM()->RemoveEntity(&actor);
+    actor.Thread->Queue.clear();
+}
+
 int main(){try{
  VMEntity::UseWorld=false;instanceUseContract();
  IffFile iff;FSO::Content::GameObjectResource resource(&iff,nullptr,nullptr,"player-action-fixture",true);
@@ -133,5 +225,6 @@ int main(){try{
  auto added=actor.Thread->Queue[1];require(added->UID==0&&added->UserQueued&&added->Callee==&target&&added->ActionRoutine&&added->ActionRoutine->ID==4096&&added->InteractionNumber==7&&added->Args==std::vector<int16_t>({19,0,0,0}),"new player action carries actual UID/callee/routine/arguments");
  require(added->Name==choice.Name,"queue keeps the selected scripted name, submenu and price");
  require(!session.PushInteraction(nullptr,false,choice),"null target rejected");session.Selected=-1;require(!session.PushInteraction(&target,true,choice),"missing selected actor rejects goto before allocation");
+ inputAndTraceContract(session,actor,target,choice);
  session.Family.clear();actor.Thread.reset();std::puts("player action contract complete; no game assets, simulation updates or saves");return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

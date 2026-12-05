@@ -10,6 +10,7 @@
 #include "files/TS1DirectoryOrder.h"
 #include "content/TS1GlobalDefinition.h"
 #include "content/WorldContentFiles.h"
+#include "odh/host_filesystem.hpp"
 #include "files/FilePool.h"
 #include "files/LoadProgress.h"
 #include "core/io.h"
@@ -28,9 +29,7 @@
 #include <stdexcept>
 #include <tuple>
 #include <sys/stat.h>
-#if defined(__linux__) && !defined(__ANDROID__)
 #include <filesystem>
-#endif
 // Directory scanning (Downloads/ folder). Plain arm-none-eabi newlib has no <dirent.h>; devkitARM+libctru does,
 // so 3DS builds enable it with -DST_HAVE_DIRENT.
 #if !defined(__3DS__) || defined(ST_HAVE_DIRENT)
@@ -130,17 +129,34 @@ GameObjectResource::GameObjectResource(IffFile* iff, IffFile* sprites, OTFFile* 
 
 // ---------------------------------------------------------------- WorldObjectProvider
 
-#if defined(__linux__) && !defined(__ANDROID__)
 // As in the PC install scan, inspect regular files only. Following directory
 // symlinks here would also allow cycles and paths outside the installation.
 static std::vector<std::string> DownloadObjectFiles(const std::string& root) {
     namespace fs = std::filesystem;
     std::vector<std::string> files;
     std::error_code error;
-    const auto rootStatus = fs::symlink_status(root, error);
+    const auto rootStatus = odh::hostfs::symlink_status(root, error);
     if (error == std::errc::no_such_file_or_directory) return files;
     if (error) throw std::runtime_error("Cannot inspect installed objects in " + root + ": " + error.message());
     if (!fs::is_directory(rootStatus)) return files;
+#if defined(__3DS__) || defined(__SWITCH__) || defined(__vita__)
+    // Device directory records have file types and no directory links. Make
+    // a fresh pass independent of the FAR cache so removals are visible.
+    std::vector<std::string> pending{root};
+    while (!pending.empty()) {
+        const auto current = std::move(pending.back());
+        pending.pop_back();
+        const auto add = [&](const std::string& name, bool directory) {
+            const auto path = current + "/" + name;
+            if (directory) pending.push_back(path);
+            else if (EndsWith(ToLowerInvariant(name), ".iff")) files.push_back(path);
+        };
+        bool complete = false;
+        const auto listing = FSO::Files::ListDirectory(current, &complete);
+        if (!complete) throw std::runtime_error("Cannot scan installed objects in " + current);
+        for (const auto& entry : listing) add(entry.Name, entry.IsDir);
+    }
+#else
     fs::recursive_directory_iterator it(root, error), end;
     while (!error && it != end) {
         const auto status = it->symlink_status(error);
@@ -150,13 +166,13 @@ static std::vector<std::string> DownloadObjectFiles(const std::string& root) {
         it.increment(error);
     }
     if (error) throw std::runtime_error("Cannot scan installed objects in " + root + ": " + error.message());
+#endif
     std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
         const auto lowerA = ToLowerInvariant(a), lowerB = ToLowerInvariant(b);
         return lowerA == lowerB ? a < b : lowerA < lowerB;
     });
     return files;
 }
-#endif
 
 void WorldObjectProvider::Init(bool withSprites) {
     WithSprites = withSprites;
@@ -267,9 +283,7 @@ void WorldObjectProvider::Init(bool withSprites) {
     }
     ArchiveObjectCount = Entries.size();
     ReplacedArchiveEntries.clear();
-#if defined(__linux__) && !defined(__ANDROID__)
     for (const auto& path : DownloadObjectFiles(base + "/Downloads")) AddStandaloneIff(path, true);
-#endif
     // Explicit standalone resources retain precedence over installed content.
     for (auto& entry : LooseIffPaths) AddStandaloneIff(entry, true);
     RebuildIndexes();

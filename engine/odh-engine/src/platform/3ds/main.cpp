@@ -34,6 +34,7 @@
 #include "app/front/FrontAudio.h"
 #include "app/Font.h"
 #include "app/HandheldLanguage.h"
+#include "reference_patch_setup.hpp"
 #include "odh/game_languages.hpp"
 #include "audio/GameAudio.h"
 #include "platform/3ds/AudioNdsp.h"
@@ -543,6 +544,34 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    std::string resourcePatchRoot;
+    try {
+        const auto patches = odh_host::prepare_reference_patches(
+            SAVE_ROOT, odh_host::reference_patch_inbox(SAVE_ROOT));
+        resourcePatchRoot = patches.root.generic_string();
+        std::printf("resource patches: %s\n", patches.diagnostic.c_str());
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        Canvas top(400, 240);
+        top.Clear(RGBA(12, 24, 68));
+        const auto white = RGBA(245, 248, 255);
+        DrawTextCentered(top, FontId::Bold, {0, 58, 400, 28}, "Could not load the selected reference patches.", white);
+        DrawTextCentered(top, FontId::Small, {0, 110, 400, 22}, "See cache/opendollhouse-session.log after closing.", white);
+        DrawTextCentered(top, FontId::Small, {0, 155, 400, 22}, "Press A or B to close.", white);
+        while (aptMainLoop()) {
+            hidScanInput();
+            if (hidKeysDown() & (KEY_A | KEY_B)) break;
+            BlitCanvas(top, GFX_TOP);
+            gfxFlushBuffers();
+            gfxSwapBuffers();
+            gspWaitForVBlank();
+        }
+        ExportSessionLog();
+        aptUnhook(&g_aptCookie);
+        gfxExit();
+        return 1;
+    }
+
     App* app = new App();
     App::Config cfg;
     cfg.HostFocusEvents = true;
@@ -557,6 +586,7 @@ int main(int argc, char** argv) {
     cfg.DataRoot = DATA_ROOT;
     cfg.SaveRoot = SAVE_ROOT;
     cfg.CacheDir = CACHE_DIR;
+    cfg.ResourcePatchRoot = std::move(resourcePatchRoot);
     cfg.ScrollBuffer = 64;      // 3 static layers x 464x304 x 8 bytes = 3.4 MB
     cfg.VMBudgetMs = 14.0;      // at most ~14 ms of SimAntics per frame; ultra speed degrades gracefully
     cfg.ThumbInterval = 2;      // touch-screen copy of the lot at half rate (saves ~1.5 M instructions/frame)
@@ -708,6 +738,8 @@ int main(int argc, char** argv) {
             frameCompleted ? app->Stats.World : 0.0,frameCompleted ? app->Stats.Ui : 0.0,
             frameCompleted ? static_cast<uint64_t>(std::max(app->Stats.Updates,0)) : 0);
         PresentFrame(*app, false, frameCompleted);
+        if (active && frameCompleted && !app->QuitRequested)
+            odh::console::RecoverAfterFrame(odh::console::CapturedLog(), static_cast<uint64_t>(NowMs()));
     }
     ReportPerformance(*app,"shutdown",true);
     delete app;

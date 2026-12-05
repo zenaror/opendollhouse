@@ -33,6 +33,7 @@ struct VmDialogAppearance {
     bool picture_popup=false;
     bool confirmation=false;
     const TextOverlayBackend* response_text=nullptr;
+    bool portable_scroll_hint=false;
 };
 
 struct VmMessageDialogLayout {

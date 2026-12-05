@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #ifndef __3DS__
 #include "app/ui/DesktopExpansionPanels.h"
+#include "app/ui/LivePanelAssets.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "app/ui/OriginalPCUI.h"
 #include "app/ui/OriginalPresentation.h"
@@ -47,16 +48,6 @@ struct FameArt {
 };
 // Sims.exe 0052b878, indexed by the current half-star rank. The small
 // resource keys pick UI art for sets without object thumbnail previews.
-constexpr std::array<std::array<std::uint32_t,2>,11> fame_activity_previews{{
-    {0x6a8594ad,0x5a91cee0}, {0x4450e4e0,0}, {0x1d772052,0}, {0xf4126cc4,0},
-    {0x4450e4e0,0}, {0xf4126cc4,0}, {0x1d772052,0}, {0x11,0}, {0x12,0},
-    {0x13,0}, {0x4b61d53e,0},
-}};
-constexpr std::array fame_set_bitmaps{
-    "cpanel/Catalog/SSFashionRunwayThumb.bmp",
-    "cpanel/Catalog/SSMovieSetThumb.bmp",
-    "cpanel/Catalog/SSMusicVideoThumb.bmp",
-};
 
 const odh::BitmapImage* FamePreview(DesktopFameSelection& state, std::uint32_t key) {
     if (!key) return nullptr;

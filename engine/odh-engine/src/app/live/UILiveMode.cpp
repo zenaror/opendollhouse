@@ -9,6 +9,10 @@
 #include "app/ui/LiveInventorySort.h"
 #include "app/ui/LiveHousePanel.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/ui/LivePanelAssets.h"
+#include "app/ui/DialogObjectPicture.h"
+#include "app/front/CompactText.h"
+#include "catalog_object_thumbnail_core.hpp"
 #include "original_live_help.hpp"
 #include "audio/GameAudio.h"
 #include "app/LotScreen.h"
@@ -24,6 +28,7 @@
 #include "files/FilePool.h"
 #include "app/front/ResGraphics.h"
 #include "content/TS1NeighbourProvider.h"
+#include "content/TS1PersonalText.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMEntity.h"
@@ -53,6 +58,47 @@ namespace simapp {
 using namespace FSO::SimAntics;
 using FSO::SimAntics::Model::VMMotive;
 using FSO::SimAntics::Model::VMPersonDataVariable;
+using front::FitUTF8;
+using front::TextUTF8;
+using front::TextCenteredUTF8;
+using front::WrapUTF8;
+using front::TextWidthUTF8;
+
+namespace {
+using namespace FSO::Files::Formats::IFF::Chunks;
+
+std::string LabelUTF8(STR& table, int index) {
+    const auto* set = table.GetLanguageSet(STRLangCode::Default);
+    if (!set) return {};
+    const auto language = uint8_t(set - table.LanguageSets.data() + 1);
+    return original::PersonalToUTF8(table.GetString(index), language,
+                                    table.SourceFormat == -1 || table.SourceFormat == -4);
+}
+
+Canvas CompactFameActivity(uint32_t key) {
+    if (key >= 0x11 && key <= 0x13) {
+        if (const auto* image = UIGraphics::Get().Image(original::fame_set_bitmaps[key - 0x11]))
+            return *image;
+    } else if (key) {
+        const auto thumbnail = original::BuildHelpObjectThumbnail(key, false);
+        const auto& image = thumbnail.image;
+        if (!image.width || !image.height) return {};
+        Canvas canvas(image.width, image.height);
+        for (size_t i = 0; i < image.pixels.size(); ++i) {
+            const auto& rgba = image.pixels[i];
+            canvas.Px[i] = RGBA(rgba[0],rgba[1],rgba[2],rgba[3]);
+        }
+        return canvas;
+    }
+    return {};
+}
+
+FSO::Content::TS1::TS1PersonalText NeighborText(FSO::Content::Content& content, uint32_t guid) {
+    const auto* object = content.WorldObjects ? content.WorldObjects->Get(guid,true) : nullptr;
+    if (!object || !object->Resource || !object->OBJ) return {};
+    return FSO::Content::TS1::ResolvePersonalText(object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID));
+}
+}
 
 static constexpr VMPersonDataVariable PersonalityTraits[] = {
     VMPersonDataVariable::NeatPersonality, VMPersonDataVariable::OutgoingPersonality,
@@ -64,10 +110,13 @@ UILiveMode::UILiveMode(LotScreen* owner) : UIModePanel(owner) {
     auto& gt = GameText::Get();
     // Live.iff STR# 130: Hunger 1, Energy 3, Comfort 5, Fun 7, Hygiene 9, Social 11, Bladder 13, Room 15
     static const int idx[8] = { 1, 5, 9, 13, 3, 7, 11, 15 };
-    for (int i = 0; i < 8; i++) Motives.MotiveNames[i] = gt.Live(130, idx[i], Motives.MotiveNames[i].c_str());
+    for (int i = 0; i < 8; i++) Motives.MotiveNames[i] = gt.LiveUTF8(130, idx[i], Motives.MotiveNames[i].c_str());
 }
 
-void UILiveMode::Activate() { Motives.Reset(); _MotiveSim = -1; _HouseSnapshotAt = -1; }
+void UILiveMode::Activate() {
+    Motives.Reset(); _MotiveSim = -1; _HouseSnapshotAt = -1;
+    _CompactInventoryIcons.clear();
+}
 
 std::string UILiveMode::CursorArt() const { return _CursorArt; }
 
@@ -218,12 +267,17 @@ bool UILiveMode::Buttons(const AppInput& in) {
 
 void UILiveMode::PointerUpdate() {
     auto& P = L->P;
+    if (!L->Desktop && (!P.Active || !L->CompactWorldPointerOwned())) {
+        L->ClearCompactObjectHover();
+        return;
+    }
     if (P.Click) { L->OpenPieAt(P.X, P.Y); return; }
     // The portable painted cursor retains its cheap motion-only path. Desktop
     // hover is queried separately, after camera/tool ownership is settled.
     if (!L->Desktop && !P.FromTouch && L->CursorShown && (P.X != _HoverCheckX || P.Y != _HoverCheckY)) {
         _HoverCheckX=P.X;_HoverCheckY=P.Y;
         const auto hit=L->S->PickDisplayObject(P.X,P.Y,1);
+        L->SetCompactObjectHover(hit.ObjectID != 0);
         _CursorArt=!hit.ObjectID?"Shared/cursors/LiveNothing.cur":
             hit.IsAvatar?"Shared/cursors/LivePerson.cur":"Shared/cursors/LiveObjectAvail.cur";
     }
@@ -283,7 +337,7 @@ void UILiveMode::DrawPortraits(Canvas& c, const Rect& r) {
     auto& s = *L->S;
     int n = (int)s.Family.size();
     if (n == 0) {
-        DrawText(c, FontId::Small, r.X + 4, r.Y + 9, GameText::Get().UI(133, 0, "No one lives here!"), theme::Text);
+        TextUTF8(c, FontId::Small, r.X + 4, r.Y + 9, GameText::Get().UIUTF8(133, 0, "No one lives here!"), theme::Text);
         return;
     }
     int w = std::min(30, (r.W - 2) / n);
@@ -304,7 +358,9 @@ void UILiveMode::DrawPortraits(Canvas& c, const Rect& r) {
             c.BlitScaled(face->Px.data(), face->Width, face->Height,
                 Rect(pr.X + (pr.W-fw)/2, pr.Y + (pr.H-fh)/2, fw, fh), true);
         } else {
-            DrawTextCentered(c, FontId::Small, pr, ToLatin1(sim->ToString()).substr(0, 2), theme::TextBright);
+            const auto name = original::PersonalLabelUTF8(sim->Name(), sim->PersonalTextLanguage,
+                sim->PersonalTextUTF8, sim->PersonalTextAmbiguous);
+            TextCenteredUTF8(c, FontId::Small, pr, FitUTF8(FontId::Small, name, pr.W - 2), theme::TextBright);
         }
         char id[16]; snprintf(id, sizeof id, "sim%d", i);
         L->Hit(pr, id);
@@ -385,9 +441,9 @@ void UILiveMode::DrawTabs(Canvas& c, const Rect& r) {
         Rect ir(tr.X + 3, tr.Y + 1, iw, ih);
         if (!UIGraphics::Get().DrawButton(c, art[i], enabled ? (sel ? ButtonState::Highlight : ButtonState::Normal) : ButtonState::Disabled, ir))
             c.FillCircle(ir.X + iw / 2, ir.Y + ih / 2, ih / 3, sel ? RGBA(0, 255, 255) : theme::Text);
-        std::string label = GameText::Get().Live(134, tipIdx[i], fallback[i]);
-        DrawText(c, FontId::Small, ir.Right() + 2, tr.Y + (tr.H - LineHeight(FontId::Small)) / 2,
-                 Ellipsize(FontId::Small, label, tr.W - iw - 6), sel ? RGBA(0, 255, 255) : theme::Text);
+        const auto label = GameText::Get().LiveUTF8(134, tipIdx[i], fallback[i]);
+        TextUTF8(c, FontId::Small, ir.Right() + 2, tr.Y + (tr.H - LineHeight(FontId::Small)) / 2,
+                 FitUTF8(FontId::Small, label, tr.W - iw - 6), sel ? RGBA(0, 255, 255) : theme::Text);
         if (enabled) L->Hit(Rect(tr.X - 1, r.Y - 3, w, r.H + 6), ids[i]); // FIX(sims) FB1: 24 px tall touch area (the art stays 18)
     }
 }
@@ -407,12 +463,12 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     auto& gt = GameText::Get();
     auto content = FSO::Content::Content::Get();
     if (!sim->IsPet() && sim->GetPersonData(VMPersonDataVariable::PersonsAge) < 18) {
-        DrawText(c, FontId::Bold, r.X + 4, r.Y + 2, gt.Live(139, 0, "Report Card"), RGBA(255, 230, 120));
+        TextUTF8(c, FontId::Bold, r.X + 4, r.Y + 2, gt.LiveUTF8(139, 0, "Report Card"), RGBA(255, 230, 120));
         const Rect grade(r.X + 4, r.Y + 2 + LineHeight(FontId::Bold), r.W - 8, 24);
         const int raw = sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
         auto* grades = content && content->Jobs ? content->Jobs->JobStrings(4097) : nullptr;
         if (grades && raw >= 0 && size_t(raw) < grades->Length())
-            DrawTextCentered(c, FontId::Bold, grade, ToLatin1(grades->GetString(raw)), theme::TextBright);
+            TextCenteredUTF8(c, FontId::Bold, grade, LabelUTF8(*grades,raw), theme::TextBright);
         L->Hit(grade, "compact_detail_career");
         return;
     }
@@ -431,18 +487,18 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     int y = r.Y + 2;
     L->Hit(Rect(r.X,y,splitX-r.X,lh+1),"compact_detail_career");
     if (!careerLevel) {
-        DrawText(c, FontId::Bold, r.X + 4, y, jobType > 0 ? job == nullptr ? std::string("Job #") + std::to_string(jobType) : ToLatin1(job->Name) : gt.Live(136, 7, "Unemployed"), RGBA(255, 230, 120));
+        TextUTF8(c, FontId::Bold, r.X + 4, y, jobType > 0 ? job == nullptr ? std::string("Job #") + std::to_string(jobType) : original::UIString(job->Name) : gt.LiveUTF8(136, 7, "Unemployed"), RGBA(255, 230, 120));
         y += lh + 2;
         if (jobType <= 0 && r.H > 60) {
-            for (auto& l : WrapText(FontId::Small, gt.Live(137, 13, ""), splitX - r.X - 8)) { if (y > r.Bottom() - lh) break; DrawText(c, FontId::Small, r.X + 4, y, l, theme::Text); y += lh; }
+            for (auto& l : WrapUTF8(FontId::Small, gt.LiveUTF8(137, 13, ""), splitX - r.X - 8)) { if (y > r.Bottom() - lh) break; TextUTF8(c, FontId::Small, r.X + 4, y, l, theme::Text); y += lh; }
         }
     } else {
         const auto& jl = *careerLevel;
-        DrawText(c, FontId::Bold, r.X + 4, y, Ellipsize(FontId::Bold, ToLatin1(jl.JobName), splitX - r.X - 6), RGBA(255, 230, 120));
+        TextUTF8(c, FontId::Bold, r.X + 4, y, FitUTF8(FontId::Bold, original::UIString(jl.JobName), splitX - r.X - 6), RGBA(255, 230, 120));
         y += lh + 1;
         char buf[96];
-        snprintf(buf, sizeof buf, "%s %s", gt.Live(137, 14, "Salary").c_str(), UIUCP::Money(jl.Salary).c_str());
-        DrawText(c, FontId::Small, r.X + 4, y, buf, RGBA(120, 255, 120)); y += lh;
+        const auto salary=gt.LiveUTF8(137, 14, "Salary") + " " + original::UIString(UIUCP::Money(jl.Salary));
+        TextUTF8(c, FontId::Small, r.X + 4, y, salary, RGBA(120, 255, 120)); y += lh;
         auto hr = [](int h) { char b[16]; int hh = h % 12; if (hh == 0) hh = 12; snprintf(b, sizeof b, "%d%s", hh, h < 12 ? "AM" : "PM"); return std::string(b); };
         snprintf(buf, sizeof buf, "%s-%s", hr(jl.StartTime).c_str(), hr(jl.EndTime).c_str());
         DrawText(c, FontId::Small, r.X + 4, y, buf, theme::Text);
@@ -496,7 +552,7 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     int colX[2] = { sx, sx + colW }, colLabelW[2] = { labelW, labelW };
     if (cols == 2) {
         int pipsW = (pipW + 1) * 10, lw[2] = { 0, 0 };
-        for (int i = 0; i < 6; i++) lw[i / rows] = std::max(lw[i / rows], TextWidth(FontId::Small, gt.Live(136, i + 1, names[i])));
+        for (int i = 0; i < 6; i++) lw[i / rows] = std::max(lw[i / rows], TextWidthUTF8(FontId::Small, gt.LiveUTF8(136, i + 1, names[i])));
         int spare = sw - (lw[0] + lw[1] + 2 * (pipsW + 2));
         if (spare < 0 && pipW > 1) { pipW = 1; pipsW = (pipW + 1) * 10; spare = sw - (lw[0] + lw[1] + 2 * (pipsW + 2)); }
         if (spare >= 0) {
@@ -507,7 +563,7 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     for (int i = 0; i < 6; i++) {
         int col = i / rows, row = i % rows;
         int xx = colX[col], yy = r.Y + row * rowH;
-        DrawText(c, FontId::Small, xx, yy + (rowH - lh) / 2, Ellipsize(FontId::Small, gt.Live(136, i + 1, names[i]), colLabelW[col]), theme::Text);
+        TextUTF8(c, FontId::Small, xx, yy + (rowH - lh) / 2, FitUTF8(FontId::Small, gt.LiveUTF8(136, i + 1, names[i]), colLabelW[col]), theme::Text);
         const int barX = xx + colLabelW[col] + 2;
         const int barY = yy + (rowH - 6) / 2;
         DrawPips(c, barX, barY, sim->GetPersonData(skills[i]), pipW, 6, RGBA(80, 230, 255), RGBA(30, 40, 90));
@@ -535,7 +591,8 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
         for (int i = 0; i < 5; i++) {
             int col = i / 3, row = i % 3;
             int x = r.X + 4 + col * colW, y = r.Y + row * rowH;
-            DrawText(c, FontId::Small, x, y + (rowH - lh) / 2, gt.Live(131, 1 + i * 7, names[i]), theme::Text);
+            TextUTF8(c, FontId::Small, x, y + (rowH - lh) / 2,
+                FitUTF8(FontId::Small, gt.LiveUTF8(131, 1 + i * 7, names[i]), 52), theme::Text);
             DrawPips(c, x + 54, y + (rowH - 7) / 2, sim->GetPersonData(PersonalityTraits[i]), 6, 7, RGBA(255, 210, 60), RGBA(40, 40, 90));
             L->Hit(Rect(x, y, colW - 4, rowH), "compact_detail_trait_" + std::to_string(i));
         }
@@ -545,14 +602,15 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
     for (int i = 0; i < 5; i++) {
         int y = r.Y + i * rowH;
         int v = sim->GetPersonData(PersonalityTraits[i]);
-        DrawText(c, FontId::Bold, r.X + 4, y + 1, gt.Live(131, 1 + i * 7, names[i]), RGBA(255, 230, 120));
+        TextUTF8(c, FontId::Bold, r.X + 4, y + 1,
+            FitUTF8(FontId::Bold, gt.LiveUTF8(131, 1 + i * 7, names[i]), 68), RGBA(255, 230, 120));
         DrawPips(c, r.X + 74, y + 3, v, 8, 9, RGBA(255, 210, 60), RGBA(40, 40, 90));
         // the description for the trait's level (low / medium / high: STR# 131 base + 4..6)
         int band = v < 340 ? 0 : (v < 670 ? 1 : 2);
-        std::string desc = gt.Live(131, 1 + i * 7 + 4 + band, "");
-        auto lines = WrapText(FontId::Small, desc, r.W - 10);
+        const auto desc = gt.LiveUTF8(131, 1 + i * 7 + 4 + band, "");
+        auto lines = WrapUTF8(FontId::Small, desc, r.W - 10);
         int yy = y + lh + 3;
-        for (auto& l : lines) { if (yy + lh > y + rowH) break; DrawText(c, FontId::Small, r.X + 6, yy, l, theme::TextDim); yy += lh; }
+        for (auto& l : lines) { if (yy + lh > y + rowH) break; TextUTF8(c, FontId::Small, r.X + 6, yy, l, theme::TextDim); yy += lh; }
         L->Hit(Rect(r.X, y, r.W, rowH), "compact_detail_trait_" + std::to_string(i));
     }
 }
@@ -567,12 +625,12 @@ void UILiveMode::DrawInterests(Canvas& c, const Rect& r, VMAvatar* sim) {
     const int line=LineHeight(FontId::Small);
     if (_CompactInterestTopic>=0 && _CompactInterestTopic<int(odh_host::live_interest_indices.size()) &&
         std::find(topics,topics+count,unsigned(_CompactInterestTopic))!=topics+count) {
-        const auto title=gt.Live(140,_CompactInterestTopic+1,"Interests");
-        DrawText(c,FontId::Bold,r.X+5,r.Y+3,title,theme::TextBright);
+        const auto title=gt.LiveUTF8(140,_CompactInterestTopic+1,"Interests");
+        TextUTF8(c, FontId::Bold, r.X + 5, r.Y + 3, FitUTF8(FontId::Bold, title, r.W - 30), theme::TextBright);
         int y=r.Y+line+6;
-        for (const auto& row:WrapText(FontId::Small,gt.Live(142,_CompactInterestTopic+1,""),r.W-10)) {
+        for (const auto& row:WrapUTF8(FontId::Small,gt.LiveUTF8(142,_CompactInterestTopic+1,""),r.W-10)) {
             if(y+line>r.Bottom())break;
-            DrawText(c,FontId::Small,r.X+5,y,row,theme::Text);
+            TextUTF8(c, FontId::Small, r.X + 5, y, row, theme::Text);
             y+=line;
         }
         const Rect close(r.Right()-22,r.Y+1,20,line+4);
@@ -594,9 +652,9 @@ void UILiveMode::DrawInterests(Canvas& c, const Rect& r, VMAvatar* sim) {
         const Rect bar(x+4,y+24,cellWidth-8,8);
         graphics.DrawImage(c,"cpanel/backgrounds/interestbarsbackground.bmp",bar);
         if(points)graphics.DrawImage(c,"cpanel/interestbars.bmp",Rect(bar.X,bar.Y,bar.W*points/10,bar.H),Rect(0,0,points*4,16));
-        const auto label=gt.Live(140,int(topic)+1,"");
-        if(y+43<=r.Bottom())DrawTextCentered(c,FontId::Small,Rect(x,y+32,cellWidth,line),
-            Ellipsize(FontId::Small,label,cellWidth-2),theme::Text);
+        const auto label=gt.LiveUTF8(140,int(topic)+1,"");
+        if (y + 43 <= r.Bottom()) TextCenteredUTF8(c, FontId::Small, Rect(x, y + 32, cellWidth, line),
+            FitUTF8(FontId::Small, label, cellWidth - 2), theme::Text);
         L->Hit(Rect(x,y,cellWidth,std::min(rowHeight,r.Bottom()-y)),"interest_topic_"+std::to_string(topic));
     }
     const int y=r.Y+(r.H-24)/2;
@@ -657,7 +715,7 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
         rels.push_back(id);
     }
     if(rels.empty()){
-        DrawTextCentered(c,FontId::Small,r,GameText::Get().Live(132,0,"Relationships"),theme::TextDim);
+        TextCenteredUTF8(c, FontId::Small, r, GameText::Get().LiveUTF8(132, 0, "Relationships"), theme::TextDim);
         return;
     }
     int cellW = 52;
@@ -672,13 +730,13 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
         const auto* nb = Neighborhood::GetNeighbor(other);
         if (!nb) continue;
         const auto& vals = mine->Relationships.at(other);
-        int daily = vals.size() > 0 ? vals[0] : 0;
-        int life = vals.size() > 2 ? vals[2] : 0;
+        int daily = std::clamp(int(vals[0]), -100, 100);
+        int life = vals.size() > 2 ? std::clamp(int(vals[2]), -100, 100) : 0;
         int col = k % cols, row = k / cols;
         Rect cell(r.X + 12 + col * cellW, r.Y + row * 60, cellW - 4, std::min(r.H, 58));
         // face on the relationship colour (character BMP_ 2003 "rel. images": 5 colours, red .. green)
         const int band = int(odh_host::live_relationship_frame(life));
-        int fs = std::min(cell.W - 14, cell.H - 14);
+        int fs = std::min(cell.W - 14, cell.H - 20);
         Rect fr(cell.X + (cell.W - fs) / 2, cell.Y, fs, fs);
         bool drawn = false;
         if (nb != nullptr && content) {
@@ -698,6 +756,19 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
                         frame.reset(new Canvas(fw, all.Height));
                         for (int yy = 0; yy < all.Height; yy++)
                             for (int xx = 0; xx < fw; xx++) frame->Px[(size_t)yy * fw + xx] = all.Px[(size_t)yy * all.Width + band * fw + xx] | 0xFF000000u;
+                    }
+                    if (!frame && obj->OBJ) {
+                        const uint32_t backgrounds[] = {
+                            RGBA(209,0,0), RGBA(136,46,47), RGBA(64,93,95), RGBA(32,147,76), RGBA(0,202,57)
+                        };
+                        if (auto* body = obj->Resource->Get<STR>(obj->OBJ->BodyStringID)) {
+                            auto portrait = cas::CASSimPreview::SavedHUDPortrait(*body);
+                            if (portrait.Width) {
+                                frame = std::make_unique<Canvas>(40,40);
+                                frame->Clear(backgrounds[band]);
+                                frame->BlitScaled(portrait.Px.data(), portrait.Width, portrait.Height, Rect(1,0,38,40), true);
+                            }
+                        }
                     }
                 }
                 if (relFaces.size() >= 32) relFaces.clear();
@@ -732,9 +803,18 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
             if (vv >= 0) c.FillRect(mid, b.Y, vv * b.W / 200, b.H, RGBA(40, 220, 60));
             else c.FillRect(mid + vv * b.W / 200, b.Y, -vv * b.W / 200, b.H, RGBA(230, 50, 40));
         };
-        bar(fr.Bottom() + 2, daily);
-        bar(fr.Bottom() + 7, life);
-        if (r.H > 80 && nb) DrawTextCentered(c, FontId::Small, Rect(cell.X - 2, fr.Bottom() + 10, cell.W + 4, lh), Ellipsize(FontId::Small, ToLatin1(nb->Name), cell.W + 4), theme::Text);
+        const auto score = [&](int y, int value) {
+            bar(y + 7, value);
+            TextCenteredUTF8(c, FontId::Small, Rect(cell.X, y, cell.W, 9), std::to_string(value), theme::Text);
+        };
+        score(fr.Bottom(), daily);
+        score(fr.Bottom() + 10, life);
+        if (r.H > 80) {
+            const auto text = NeighborText(*content, nb->GUID);
+            const auto name = original::PersonalLabelUTF8(text.Value(0), text.SourceLanguage, text.UTF8, text.Ambiguous);
+            TextCenteredUTF8(c, FontId::Small, Rect(cell.X, fr.Bottom() + 19, cell.W, lh),
+                FitUTF8(FontId::Small, name, cell.W), theme::Text);
+        }
         L->Hit(cell, "compact_detail_relationship_" + std::to_string(other));
         L->OfferTutorialRelationshipTarget(fr);
     }
@@ -743,7 +823,28 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
     if (start + perPage < (int)rels.size()) { c.FillTriangle(r.Right() - 2, r.Y + r.H / 2, r.Right() - 9, r.Y + r.H / 2 - 7, r.Right() - 9, r.Y + r.H / 2 + 7, RGBA(0, 255, 255)); L->Hit(Rect(r.Right() - 11, r.Y, 11, r.H), "rel_next"); }
 }
 
-// The compact UI consumes the same original wire-type groups as the PC.
+const Canvas* UILiveMode::CompactInventoryIcon(uint32_t guid) {
+    const auto cached = _CompactInventoryIcons.find(guid);
+    if (cached != _CompactInventoryIcons.end())
+        return cached->second.Width ? &cached->second : nullptr;
+    auto* content = FSO::Content::Content::Get();
+    auto* object = content && content->WorldObjects ? content->WorldObjects->Get(guid, true) : nullptr;
+    Canvas source, icon;
+    const auto* bitmap = original::InventoryCatalogBitmap(object);
+    const Canvas* plate = bitmap && UIGraphics::DecodeBMP(bitmap->GetData(), source) ? &source :
+        UIGraphics::Get().Image(std::string(original::InventoryUnknownBitmap));
+    if (plate && plate->Width >= 2 && plate->Height > 0) {
+        const int w = plate->Width / 2, h = plate->Height;
+        const auto scale = std::min(24.f / w, 24.f / h);
+        UIGraphics::Resample(*plate, Rect(0,0,w,h), icon,
+            std::max(1, int(w * scale)), std::max(1, int(h * scale)));
+    }
+    if (_CompactInventoryIcons.size() >= 64) _CompactInventoryIcons.clear();
+    const auto& saved = _CompactInventoryIcons.emplace(guid, std::move(icon)).first->second;
+    return saved.Width ? &saved : nullptr;
+}
+
+// The compact UI consumes the same original wire-type groups and catalog plates as the PC.
 void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
     static const char* sortArt[3] = { "cpanel/Buttons/InventoryGiftSort.bmp", "cpanel/Buttons/InventoryMagicSort.bmp", "cpanel/Buttons/InventoryOtherSort.bmp" };
     for (int i = 0; i < 3; i++) {
@@ -783,13 +884,9 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
         Rect cr(grid.X + (k % cols) * (cell + 2), grid.Y + (k / cols) * (cell + 2), cell, cell);
         c.FillRoundRect(cr, 3, RGBA(14, 22, 90));
         L->Hit(cr,"compact_detail_inventory_"+std::to_string(items[i].SourceIndex));
-        if (auto icon = L->IconForGUID(items[i].GUID)) {
-            float sc = std::min((cell - 2) / (float)icon->Width, (cell - 2) / (float)icon->Height);
-            int w = (int)(icon->Width * sc), h = (int)(icon->Height * sc);
-            c.BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect(cr.X + (cell - w) / 2, cr.Y + (cell - h) / 2, w, h), true);
-        } else {
-            DrawTextCentered(c, FontId::Small, cr, Ellipsize(FontId::Small, L->NameForGUID(items[i].GUID), cell), theme::Text);
-        }
+        if (const auto* icon = CompactInventoryIcon(items[i].GUID))
+            c.Blit(icon->Px.data(), icon->Width, icon->Height, cr.X + (cell - icon->Width) / 2,
+                   cr.Y + (cell - icon->Height) / 2, true);
         const auto rawCount=items[i].Count;
         const auto signedCount=rawCount<=32767?rawCount:rawCount-65536;
         const auto count=std::to_string(signedCount);
@@ -828,6 +925,7 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
     auto* content=FSO::Content::Content::Get();
     if(!sim||sim->Dead||!content)return false;
     std::string title, body;
+    _CompactDetailArt = {};
     auto kind = CompactDetailKind::Other;
     const auto indexFor = [&](std::string_view prefix) -> std::optional<unsigned> {
         if (id.rfind(prefix, 0) != 0) return {};
@@ -840,20 +938,20 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
     if (const auto need = indexFor("compact_detail_need_"); CurrentTab == Tab::Mood && need) {
         const auto help = odh_host::original_needs_help(*need, sim->IsPet());
         if (!help) return false;
-        title = gt.Live(help->table, help->title, Motives.MotiveNames[*need].c_str());
-        body = gt.Live(help->table, help->description, "");
+        title = gt.LiveUTF8(help->table, help->title, Motives.MotiveNames[*need].c_str());
+        body = gt.LiveUTF8(help->table, help->description, "");
         kind = CompactDetailKind::Need;
     } else if (const auto skill = indexFor("compact_detail_skill_"); CurrentTab == Tab::Job && skill && *skill < 6) {
-        title = gt.Live(137, int(*skill * 2), "");
-        body = gt.Live(137, int(*skill * 2 + 1), "");
+        title = gt.LiveUTF8(137, int(*skill * 2), "");
+        body = gt.LiveUTF8(137, int(*skill * 2 + 1), "");
         kind = CompactDetailKind::Skill;
     } else if (const auto trait = indexFor("compact_detail_trait_"); CurrentTab == Tab::Personality && trait) {
         if (*trait >= std::size(PersonalityTraits)) return false;
         const auto help = odh_host::original_personality_help(
             *trait, sim->GetPersonData(PersonalityTraits[*trait]), sim->IsPet());
         if (!help) return false;
-        title = gt.Live(help->table, help->title, "");
-        body = gt.Live(help->table, help->description, "");
+        title = gt.LiveUTF8(help->table, help->title, "");
+        body = gt.LiveUTF8(help->table, help->description, "");
         kind = CompactDetailKind::Trait;
     } else if (const auto neighbor = indexFor("compact_detail_relationship_");
                CurrentTab == Tab::Relationships && neighbor && *neighbor > 0 && *neighbor <= 32767) {
@@ -868,31 +966,41 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         const auto& words = relationship->second;
         const auto message = odh_host::original_relationship_help_title(
             words[0], words.size() > 1 && words[1] != 0, words.size() > 3 && words[3] != 0);
-        const auto name = ToLatin1(related->Name);
-        title = gt.Live(132, message, name.c_str());
-        body = gt.Live(132, message + 1, "");
+        const auto text = NeighborText(*content, related->GUID);
+        const auto name = original::PersonalLabelUTF8(text.Value(0), text.SourceLanguage, text.UTF8, text.Ambiguous);
+        title = gt.LiveUTF8(132, message, name.c_str());
+        body = gt.LiveUTF8(132, message + 1, "");
         if (!name.empty()) body += "\n\n" + name;
+        const int sign = related->PersonData.size() > 70 ? related->PersonData[70] : 0;
+        if (sign >= 1 && sign <= 12) {
+            const auto zodiac = gt.UIUTF8(164, sign - 1, "");
+            if (!zodiac.empty()) body += " (" + zodiac + ")";
+        }
+        if (!text.Ambiguous && (text.SourceLanguage || text.UTF8)) {
+            const auto biography = original::PersonalToUTF8(text.Value(1), text.SourceLanguage, text.UTF8);
+            if (!biography.empty()) body += "\n" + biography;
+        }
         kind = CompactDetailKind::Relationship;
     } else if(id=="compact_detail_career"&&CurrentTab==Tab::Job){
         kind = CompactDetailKind::Career;
         const auto age=sim->GetPersonData(VMPersonDataVariable::PersonsAge);
         if(!sim->IsPet()&&age<18){
-            title=gt.Live(139,1,"School");
-            body=gt.Live(139,2,"");
+            title=gt.LiveUTF8(139,1,"School");
+            body=gt.LiveUTF8(139,2,"");
         }else{
             const auto job=sim->GetPersonData(VMPersonDataVariable::JobType);
             const auto level=sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
             if(job>0&&content->Jobs&&level>=0&&level<10){
                 if(auto* work=content->Jobs->JobStrings(job)){
                     const bool alternate=(sim->GetPersonData(VMPersonDataVariable::Gender)&1)!=0;
-                    if(alternate)title=ToLatin1(work->GetString(23+level));
-                    if(title.empty())title=ToLatin1(work->GetString(3+2*level));
-                    body=ToLatin1(work->GetString(4+2*level));
+                    if(alternate)title=LabelUTF8(*work,23+level);
+                    if(title.empty())title=LabelUTF8(*work,3+2*level);
+                    body=LabelUTF8(*work,4+2*level);
                 }
                 if(title.empty())if(auto* definition=content->Jobs->GetJob(job);
-                    definition&&size_t(level)<definition->JobLevels.size())title=ToLatin1(definition->JobLevels[size_t(level)].JobName);
+                    definition&&size_t(level)<definition->JobLevels.size())title=original::UIString(definition->JobLevels[size_t(level)].JobName);
             }
-            if(title.empty()){title=gt.Live(137,12,"Unemployed");body=gt.Live(137,13,"");}
+            if(title.empty()){title=gt.LiveUTF8(137,12,"Unemployed");body=gt.LiveUTF8(137,13,"");}
         }
     }else if(id=="compact_detail_fame"&&CurrentTab==Tab::Job){
         const int level=sim->GetPersonData(VMPersonDataVariable(81));
@@ -900,21 +1008,23 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         if(!fame||level<0||level>10)return false;
         auto* labels=fame->Get<STR>(1);
         if(!labels)return false;
-        title=ToLatin1(labels->GetString(13+2*level));
-        body=ToLatin1(labels->GetString(14+2*level));
+        title=LabelUTF8(*labels,13+2*level);
+        body=LabelUTF8(*labels,14+2*level);
+        for (size_t i = 0; i < _CompactDetailArt.size(); ++i)
+            _CompactDetailArt[i] = CompactFameActivity(original::fame_activity_previews[size_t(level)][i]);
         if (content->Neighborhood) {
             const auto neighbor = sim->GetPersonData(VMPersonDataVariable::NeighborId);
             const int half = content->Neighborhood->GetFriendFameInHalfStars(neighbor);
             const auto value = half > 0 ? std::to_string(half / 2) + (half % 2 ? ".5" : ".0")
                                         : std::to_string(half) + ".0";
-            auto friends = ToLatin1(labels->GetString(37));
+            auto friends = LabelUTF8(*labels,37);
             if (!friends.empty()) {
                 auto* required = fame->Get<STR>(4);
                 const auto minimum = required ? required->GetString(level) : std::string();
                 int target = 0;
                 const auto parsed = std::from_chars(minimum.data(), minimum.data() + minimum.size(), target);
                 if (parsed.ec == std::errc() && parsed.ptr == minimum.data() + minimum.size() && half < 2LL * target) {
-                    auto format = odh_host::format_panel_value(ToLatin1(labels->GetString(12)), "%s", value);
+                    auto format = odh_host::format_panel_value(LabelUTF8(*labels,12), "%s", value);
                     friends += " " + odh_host::format_panel_value(std::move(format), "%d", minimum);
                 } else friends += " " + value;
                 body += "\n\n" + friends;
@@ -926,7 +1036,7 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
             for (size_t skill = 0; skill < std::min<size_t>(6, row.size()); ++skill) {
                 const auto points = row[skill];
                 if (points <= 0 || points > 10) continue;
-                const auto name = gt.Live(136, int(skill) + 1, "");
+                const auto name = gt.LiveUTF8(136, int(skill) + 1, "");
                 if (!name.empty()) body += "\n" + name + ": " + std::to_string(points);
             }
         }
@@ -937,11 +1047,10 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         if(!items||*index>=items->size())return false;
         const auto& item=(*items)[*index];
         if(!original::DesktopInventoryIncludes(static_cast<original::DesktopInventorySort>(_InvSort),item.Type))return false;
-        title=L->NameForGUID(item.GUID);
-        if(auto* object=content->WorldObjects->Get(item.GUID,true);object&&object->OBJ&&object->Resource){
-            if(auto* text=object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID))
-                body=ToLatin1(text->GetString(1));
-        }
+        auto catalog = original::ReadInventoryCatalogText(content->WorldObjects->Get(item.GUID,true));
+        title = catalog.name.empty() ? gt.LiveUTF8(141,0,"Inventory") : std::move(catalog.name);
+        body = std::move(catalog.description);
+        if (const auto* icon = CompactInventoryIcon(item.GUID)) _CompactDetailArt[0] = *icon;
     }
     if(title.empty())return false;
     _CompactDetailTitle=std::move(title);
@@ -955,16 +1064,29 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
 
 void UILiveMode::DrawCompactDetail(Canvas& c, const Rect& r) {
     const auto line=LineHeight(FontId::Small);
-    DrawText(c,FontId::Bold,r.X+4,r.Y+3,Ellipsize(FontId::Bold,_CompactDetailTitle,r.W-30),theme::TextBright);
+    TextUTF8(c,FontId::Bold,r.X+4,r.Y+3,FitUTF8(FontId::Bold,_CompactDetailTitle,r.W-30),theme::TextBright);
     const Rect close(r.Right()-24,r.Y+1,22,line+4);
     DrawTextCentered(c,FontId::Small,close,"X",theme::TextBright);
     L->Hit(close,"compact_detail_close");
-    const auto rows=WrapText(FontId::Small,_CompactDetailBody,r.W-12);
+    const auto images = std::count_if(_CompactDetailArt.begin(), _CompactDetailArt.end(),
+                                      [](const Canvas& image){return image.Width > 0;});
+    const int artWidth = images ? 66 : 0;
+    const auto rows=WrapUTF8(FontId::Small,_CompactDetailBody,r.W-12-artWidth);
     const int count=std::max(1,(r.H-line-29)/line);
     const int last=std::max(0,int(rows.size())-count);
     _CompactDetailScroll=std::clamp(_CompactDetailScroll,0,last);
     for(int i=0;i<count&&_CompactDetailScroll+i<int(rows.size());++i)
-        DrawText(c,FontId::Small,r.X+6,r.Y+line+7+i*line,rows[size_t(_CompactDetailScroll+i)],theme::Text);
+        TextUTF8(c,FontId::Small,r.X+6,r.Y+line+7+i*line,rows[size_t(_CompactDetailScroll+i)],theme::Text);
+    const int artHeight = std::max(1, (r.H - line - 26) / int(std::max<size_t>(1, images)));
+    int artY = r.Y + line + 6;
+    for (const auto& image : _CompactDetailArt) {
+        if (!image.Width || !image.Height) continue;
+        const auto scale = std::min(60.f / image.Width, float(artHeight) / image.Height);
+        const int w = std::max(1, int(image.Width * scale));
+        const int h = std::max(1, int(image.Height * scale));
+        c.BlitScaled(image.Px.data(), image.Width, image.Height, Rect(r.Right() - artWidth, artY, w, h), true);
+        artY += artHeight;
+    }
     auto& art=UIGraphics::Get();
     if(_CompactDetailScroll){
         const Rect prev(r.X+6,r.Bottom()-20,16,18);
@@ -985,7 +1107,7 @@ void UILiveMode::DrawHouse(Canvas& c, const Rect& r) {
     }
     const auto& gt = GameText::Get();
     if (!_HouseSnapshot) {
-        DrawTextCentered(c, FontId::Small, r, gt.Live(133, 0, "House"), theme::TextDim);
+        TextCenteredUTF8(c, FontId::Small, r, gt.LiveUTF8(133, 0, "House"), theme::TextDim);
         return;
     }
     const auto& house = *_HouseSnapshot;
@@ -995,8 +1117,8 @@ void UILiveMode::DrawHouse(Canvas& c, const Rect& r) {
     const int rows = (r.H - 4) / height;
     const int half = r.W / 2;
     const auto draw = [&](int column, int row, const std::string& label) {
-        DrawText(c, FontId::Small, r.X + 4 + column * half, r.Y + 2 + row * height,
-                 Ellipsize(FontId::Small, label, half - 8), theme::Text);
+        TextUTF8(c, FontId::Small, r.X + 4 + column * half, r.Y + 2 + row * height,
+                 FitUTF8(FontId::Small, label, half - 8), theme::Text);
     };
     const auto number = [](const auto& value) { return value ? std::to_string(*value) : "-"; };
     const std::array<std::optional<uint32_t>, 3> counts{
@@ -1005,13 +1127,13 @@ void UILiveMode::DrawHouse(Canvas& c, const Rect& r) {
         house.bedrooms, house.bathrooms};
     const char* formats[]{area, "Bedrooms: %d", "Bathrooms: %d"};
     for (int i = 0; i < std::min(rows, 3); ++i)
-        draw(0, i, odh_host::format_panel_value(gt.Live(133, 6 + i, formats[i]), "%d", number(counts[size_t(i)])));
+        draw(0, i, odh_host::format_panel_value(gt.LiveUTF8(133, 6 + i, formats[i]), "%d", number(counts[size_t(i)])));
     if (rows > 3)
-        draw(0, 3, odh_host::format_panel_value(gt.Live(133, 9, "Lot: %s"), "%s",
-            ToLatin1(house.lot_name.value_or("-"))));
+        draw(0, 3, odh_host::format_panel_value(gt.LiveUTF8(133, 9, "Lot: %s"), "%s",
+            original::UIString(house.lot_name.value_or("-"))));
     const char* ratings[]{"Size", "Furnishings", "Yard", "Upkeep", "Layout"};
     for (int i = 0; i < std::min(rows, 5); ++i)
-        draw(1, i, gt.Live(133, 1 + i, ratings[i]) + ": " + number(house.ratings[size_t(i)]));
+        draw(1, i, gt.LiveUTF8(133, 1 + i, ratings[i]) + ": " + number(house.ratings[size_t(i)]));
 }
 
 void UILiveMode::UpdateMotiveDisplay() {
@@ -1065,7 +1187,7 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
         info = Rect(a.X + 2, a.Y + 54, a.W - 4, a.H - 56);
     }
     c.FillRect(info, RGBA(4, 8, 50, 200));
-    if (sim == nullptr) { DrawTextCentered(c, FontId::Small, info, GameText::Get().UI(133, 1, "Select a Sim"), theme::TextDim); return; }
+    if (sim == nullptr) { TextCenteredUTF8(c, FontId::Small, info, GameText::Get().UIUTF8(133, 1, "Select a Sim"), theme::TextDim); return; }
     if (!_CompactDetailTitle.empty()) {
         DrawCompactDetail(c,info);
         _CompactDetailDrawn = true;

@@ -25,7 +25,7 @@ bool SdlAudio::Start(simaudio::AudioMixer& mixer) {
             Stop();
             return false;
         }
-        mixer.SetLock(Lock, Unlock, mutex_);
+        mixer.SetLock(Lock, Unlock, mutex_, TryLock);
         requested.callback = Callback;
         requested.userdata = this;
     }

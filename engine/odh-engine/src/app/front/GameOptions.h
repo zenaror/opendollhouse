@@ -21,7 +21,15 @@
 #include "app/Canvas.h"
 #include "app/front/FrontEnd.h"
 
+namespace FSO::LotView { class World; }
+
 namespace simapp { namespace front {
+
+struct LotDetailCapabilities {
+    bool Terrain = false;
+    bool Character = false;
+};
+LotDetailCapabilities CaptureLotDetailCapabilities(const FrontSettings&, const FSO::LotView::World*);
 
 class GameOptions {
 public:
@@ -39,15 +47,12 @@ public:
 
     /// Draws into r; hit(rect, id) registers the touch areas ("gopt_*").
     void Draw(Canvas& c, const Rect& r, const std::function<void(const Rect&, const std::string&)>& hit,
-              bool showSave);
+              bool showSave, const FSO::LotView::World*);
     /// A tap on a "gopt_*" id. Returns false for ids that are not ours.
-    bool Tap(const std::string& id, int touchX = -1);
-    /// Slider drags: the touch x within the last drawn slider of `id`.
+    bool Tap(const std::string& id, const FSO::LotView::World* world = nullptr);
     void DrawHelp(Canvas& top, double dtMs);
 
 private:
-    struct Slider { Rect R; std::string Id; };
-    std::vector<Slider> _Sliders;
     bool _ArtLoaded = false;
     void LoadArt();
     void Changed();

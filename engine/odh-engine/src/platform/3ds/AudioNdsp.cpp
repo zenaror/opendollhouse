@@ -25,6 +25,7 @@ int16_t* g_Pcm = nullptr;
 AudioMixer* g_Mixer = nullptr;
 
 void LockFn(void*) { LightLock_Lock(&g_Lock); }
+bool TryLockFn(void*) { return LightLock_TryLock(&g_Lock) == 0; }
 void UnlockFn(void*) { LightLock_Unlock(&g_Lock); }
 
 void DspCallback(void*) { LightEvent_Signal(&g_Wake); }
@@ -61,7 +62,7 @@ bool NdspBackend::Start(AudioMixer& mixer) {
     g_Mixer = &mixer;
     LightLock_Init(&g_Lock);
     LightEvent_Init(&g_Wake, RESET_ONESHOT);
-    mixer.SetLock(LockFn, UnlockFn, nullptr);
+    mixer.SetLock(LockFn, UnlockFn, nullptr, TryLockFn);
 
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspChnReset(0);

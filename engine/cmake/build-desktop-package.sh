@@ -84,6 +84,11 @@ if [[ $odh_target == windows-x86_64 ]]; then
 "%~dp0bin\opendollhouse.exe" %*
 exit /b %errorlevel%
 BAT
+  cat > "$odh_package/ChooseLanguage.cmd" <<'BAT'
+@echo off
+"%~dp0bin\opendollhouse.exe" --choose-language %*
+exit /b %errorlevel%
+BAT
 else
   cp "$odh_root/engine/platform/desktop/macos-launcher.sh" "$odh_package/OpenDollhouse.command"
   cp "$odh_root/engine/platform/desktop/macos-language-launcher.sh" "$odh_package/ChooseLanguage.command"
@@ -99,6 +104,7 @@ Windows uses odl-launcher; macOS uses odh-launcher:
     UIGraphics/
     <launcher-folder>/
       OpenDollhouse.cmd       (Windows)
+      ChooseLanguage.cmd     (Windows: choose another language)
       OpenDollhouse.command   (macOS)
       ChooseLanguage.command (macOS: choose another language)
       bin/  lib/  share/
@@ -114,11 +120,12 @@ For another layout, use --data-root DIR --save-root DIR --cache-dir DIR.
 ODH_SAVE_ROOT and ODH_CACHE_ROOT set defaults; explicit command flags win.
 Use --help for other options. Missing game data produces an explanatory error.
 
-On macOS, the first launch offers the game language selection and remembers
-your choice. Open ChooseLanguage.command to choose again. --language CODE is
-a temporary override; the launcher does not force a language. The preference
-is saved in ~/Library/Application Support/opendollhouse/config, unless
-XDG_CONFIG_HOME explicitly selects another configuration location.
+The first launch offers the game language selection and remembers your choice.
+Open ChooseLanguage.cmd on Windows or ChooseLanguage.command on macOS to
+choose again. --language CODE is a temporary override. Windows stores the
+choice in language.txt in the OpenDollhouse save root. macOS stores it in
+~/Library/Application Support/opendollhouse/config unless XDG_CONFIG_HOME
+selects another location.
 
 Keep bin, lib (when present), and share together. Windows DLLs stay beside the
 executable. The macOS launcher must retain its executable permission; run it

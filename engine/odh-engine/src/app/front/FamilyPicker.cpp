@@ -5,6 +5,8 @@
  */
 // sims front end — see FamilyPicker.h. TS1(sims).
 #include "app/front/FamilyPicker.h"
+#include "app/front/CompactText.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include "app/front/FrontStrings.h"
 #include "app/front/TS1Font.h"
 #include <algorithm>
@@ -15,7 +17,6 @@
 #include "original_ui_art.hpp"
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalInput.h"
-#include "app/ui/OriginalTextEncoding.h"
 #include "content/ContentManager.h"
 #endif
 
@@ -229,6 +230,7 @@ void FamilyPicker::Show(NhoodModel* model, int targetLot) {
     _Original.reset();
 #endif
     _Sel = Desktop && targetLot<0?-1:0; _Scroll = 0;
+    _InfoFamily = -1; _InfoMember = _BioLine = _BioLast = 0; _InfoControls = {};
     Open = true;
 }
 
@@ -260,6 +262,24 @@ void FamilyPicker::Update(const AppInput& input) {
     int n = (int)_List.size();
     if (_Sel >= n) _Sel = n - 1;
     if (_Sel < 0 && n > 0 && !Desktop) _Sel = 0;
+    if (!Desktop && _Sel >= 0) {
+        int memberDelta = int(bool(in.Down & BTN_RIGHT)) - int(bool(in.Down & BTN_LEFT));
+        int bioDelta = int(bool(in.Down & BTN_ZR)) - int(bool(in.Down & BTN_ZL));
+        if (in.TouchDown) {
+            if (_InfoControls[0].Contains(in.TouchX,in.TouchY)) memberDelta = -1;
+            if (_InfoControls[1].Contains(in.TouchX,in.TouchY)) memberDelta = 1;
+            if (_InfoControls[2].Contains(in.TouchX,in.TouchY)) bioDelta = -1;
+            if (_InfoControls[3].Contains(in.TouchX,in.TouchY)) bioDelta = 1;
+        }
+        if (memberDelta || bioDelta) {
+            const int count = int(_List[size_t(_Sel)]->Members.size()) + int(TargetLot >= 0 && _M->Lot(TargetLot));
+            if (count && memberDelta) {
+                _InfoMember = std::clamp(_InfoMember + memberDelta, 0, count - 1);
+                _BioLine = 0;
+            } else _BioLine = std::clamp(_BioLine + bioDelta, 0, _BioLast);
+            return;
+        }
+    }
     _MoveIn.Disabled = _Delete.Disabled = (n == 0 || _Sel<0);
     if (in.Down & BTN_DOWN) _Sel = std::min(n - 1, _Sel + 1);
     if (in.Down & BTN_UP) _Sel = std::max(0, _Sel - 1);
@@ -375,8 +395,8 @@ void FamilyPicker::DrawPanel(Canvas& c) {
             c.Blit(src, _Item.Width, fh, r.X, r.Y, true);
         } else c.FillRoundRect(r, 6, sel ? RGBA(60, 60, 140) : RGBA(0, 0, 60));
         auto f = _List[(size_t)i];
-        std::string name = f->Name;
-        Text(c, normal, r.X + px(8), r.Y + (r.H - TextH(normal)) / 2, Fit(normal, name, px(150)), sel ? RGBA(255, 255, 255) : RGBA(170, 200, 255), RGBA(0, 0, 30, 180));
+        const auto name = original::PersonalLabelUTF8(f->Name, f->SourceLanguage, f->TextUTF8, f->TextAmbiguous);
+        TextUTF8(c, normal, r.X + px(8), r.Y + (r.H - TextH(normal)) / 2, FitUTF8(normal, name, px(150)), sel ? RGBA(255, 255, 255) : RGBA(170, 200, 255), RGBA(0, 0, 30, 180));
         // Net Worth under the Simoleon head (x 598), Friends under the smiley (x 675)
         std::string nw = Simoleons(f->Budget);
         Text(c, small, (int)(640 * S) - TextW(small, nw), r.Y + (r.H - TextH(small)) / 2, nw, RGBA(255, 255, 255), RGBA(0, 0, 30, 180));
@@ -386,6 +406,20 @@ void FamilyPicker::DrawPanel(Canvas& c) {
     if (n > Rows) {
         c.FillTriangle(px(303), px(44), px(315), px(44), px(309), px(34), RGBA(150, 200, 255));
         c.FillTriangle(px(303), px(184), px(315), px(184), px(309), px(194), RGBA(150, 200, 255));
+    }
+    _InfoControls = {};
+    if (!Desktop && _Sel >= 0 && _Sel < n) {
+        const auto count = int(_List[size_t(_Sel)]->Members.size()) + int(TargetLot >= 0 && _M->Lot(TargetLot));
+        const std::array<Rect,4> controls{Rect(4,3,25,22), Rect(31,3,25,22),
+                                          Rect(c.Width-56,3,25,22), Rect(c.Width-29,3,25,22)};
+        const bool enabled[] = {_InfoMember > 0, _InfoMember + 1 < count, _BioLine > 0, _BioLine < _BioLast};
+        const char* labels[] = {"<", ">", "^", "v"};
+        for (size_t i=0; i<controls.size(); ++i) {
+            TextButton button;
+            button.R=controls[i]; button.Label=labels[i]; button.Disabled=!enabled[i];
+            if (enabled[i]) _InfoControls[i] = button.R;
+            button.Draw(c, true);
+        }
     }
     if (!ImportMode) { _Add.Draw(c); _Delete.Draw(c); }
     _MoveIn.Draw(c); _Cancel.Draw(c);
@@ -403,75 +437,88 @@ void FamilyPicker::DrawTop(Canvas& top) {
     else top.FillRoundRect(p, 10, RGBA(0, 10, 80, 230));
     int sel = _Sel;
     if (sel < 0 || sel >= (int)_List.size()) {
-        TextCentered(top, TS1Size::S16, Rect(p.X, p.Y + 20, p.W, 24), T.Get(128, 13, "Create a Family?"), RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
-        auto lines = Wrap(TS1Size::S12, T.Get(128, 14, "You can create a new family by clicking on the Create a Family button at the bottom of the screen"), p.W - 60);
+        const auto title = T.GetUTF8(128, 13, "Create a Family?");
+        TextCenteredUTF8(top, TS1Size::S16, Rect(p.X, p.Y + 20, p.W, 24),
+                         FitUTF8(TS1Size::S16, title, p.W - 24), RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
+        const auto hint = T.GetUTF8(128, 14, "You can create a new family by clicking on the Create a Family button at the bottom of the screen");
         int y = p.Y + 60;
-        for (auto& l : lines) { TextCentered(top, TS1Size::S12, Rect(p.X, y, p.W, 16), l, RGBA(255, 255, 255)); y += 17; }
+        for (const auto& line : WrapUTF8(TS1Size::S12, hint, p.W - 60)) {
+            TextCenteredUTF8(top, TS1Size::S12, Rect(p.X, y, p.W, 16), line, RGBA(255, 255, 255));
+            y += 17;
+        }
         return;
     }
-    auto f = _List[(size_t)sel];
-    std::string title = Format(T.Get(134, 0, "The %s Family"), { f->Name });
+    const auto* f = _List[(size_t)sel];
+    if (_InfoFamily != sel) { _InfoFamily=sel; _InfoMember=0; _BioLine=_BioLast=0; }
+    auto title = Format(T.GetUTF8(134,0,"The %s Family"),
+        {original::PersonalLabelUTF8(f->Name, f->SourceLanguage, f->TextUTF8, f->TextAmbiguous)});
     title = title.substr(0, title.find('\n'));
-    Text(top, TS1Size::S20, p.X + 14, p.Y + 10, title, RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
-    std::string money = T.Get(128, 10, "Net Worth") + ": " + Simoleons(f->Budget) + "     " + T.Get(128, 11, "Family Friends") + ": " + std::to_string(f->Friends);
-    Text(top, TS1Size::S11, p.X + 16, p.Y + 38, money, RGBA(170, 210, 255), RGBA(0, 0, 30, 200));
-    // FIX(sims) QA2: the lot text below the members ("If you buy this lot, the family will have $9,500 to spend to build
-    // a ...") was cut after 6 lines: wrap it first, keep up to 8 lines (ellipsis beyond) and leave the members that much room.
-    std::vector<std::string> lotLines;
+    TextUTF8(top, TS1Size::S20, p.X + 14, p.Y + 10, FitUTF8(TS1Size::S20,title,p.W-28), RGBA(255,216,96), RGBA(0,0,30,220));
+    const auto money = T.GetUTF8(128,10,"Net Worth") + ": " + original::UIString(Simoleons(f->Budget)) +
+        "     " + T.GetUTF8(128,11,"Family Friends") + ": " + std::to_string(f->Friends);
+    TextUTF8(top, TS1Size::S11, p.X + 16, p.Y + 38, money, RGBA(170,210,255), RGBA(0,0,30,200));
+    // Give each resident a readable card even when the lot needs several
+    // lines of information. Member selection and biography scrolling are independent.
     LotInfo* lotForText = TargetLot >= 0 ? _M->Lot(TargetLot) : nullptr;
-    if (lotForText) {
-        lotLines = Wrap(TS1Size::S10, _M->Rollover(*lotForText, f), p.W - 40 - (lotForText->Thumb.Width > 0 ? 90 : 0));
-        if (lotLines.size() > 8) { lotLines.resize(8); lotLines[7] = Fit(TS1Size::S10, lotLines[7] + "...", p.W - 130); }
-    }
-    int lotTextH = lotForText ? 10 + (int)lotLines.size() * 12 + 4 : 0;
-    // the members: a little figure (adult / child, blue / pink as the CAS buttons), first name, biography
-    int y = p.Y + 60;
-    int perRow = (int)f->Members.size() > 4 ? 2 : 1;
-    int colW = (p.W - 28) / perRow;
-    for (size_t i = 0; i < f->Members.size(); i++) {
-        auto& m = f->Members[i];
-        int col = (int)i % perRow, x = p.X + 14 + col * colW;
-        int yy = y + (int)(i / perRow) * 31;
-        if (yy > p.Bottom() - (lotForText ? lotTextH + 28 : 24)) break;
-        int fx = x + 20;
+    const int lotTop = p.Bottom() - (lotForText ? 62 : 0);
+    const int count = int(f->Members.size());
+    const bool showLot = lotForText && _InfoMember >= count;
+    if (!showLot && count) {
+        _InfoMember = std::clamp(_InfoMember, 0, count-1);
+        const auto& m = f->Members[size_t(_InfoMember)];
+        const int x=p.X+18, y=p.Y+64, textX=x+42;
         const auto& face = _M->FamilyFace(m);
-        if (face.Width > 0) {
-            // the portrait (Nbhd/PersonInfoBkg.bmp frames it in the original family view)
-            Canvas small;
-            Resample(face, small, 22, 26);
-            top.FillRect(x - 1, yy - 1, 24, 28, RGBA(0, 0, 40));
-            top.Blit(small.Px.data(), small.Width, small.Height, x, yy, true);
-            top.StrokeRect(x - 1, yy - 1, 24, 28, m.Female ? RGBA(240, 120, 170) : RGBA(90, 160, 255));
-            fx = x + 28;
-        } else {
-            uint32_t body = m.Female ? RGBA(240, 120, 170) : RGBA(90, 160, 255);
-            int hh = m.Child ? 9 : 13;
-            top.FillCircle(x + 7, yy + 16 - hh, 4, RGBA(250, 220, 180));
-            top.FillRoundRect(x + 2, yy + 20 - hh, 10, hh, 3, body);
-        }
-        Text(top, TS1Size::S12, fx, yy, m.FirstName, RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
-        int nx = fx + 4 + TextW(TS1Size::S12, m.FirstName);
-        Text(top, TS1Size::S9, nx, yy + 3, m.Child ? "(child)" : "(adult)", RGBA(140, 170, 220));
-        if (perRow == 1 && !m.Bio.empty())
-            Text(top, TS1Size::S9, fx, yy + 15, Fit(TS1Size::S9, m.Bio, colW - (fx - x) - 10), RGBA(180, 200, 235));
+        top.StrokeRect(x-1,y-1,34,40,m.Female ? RGBA(240,120,170) : RGBA(90,160,255));
+        if (face.Width > 0)
+            top.BlitScaled(face.Px.data(), face.Width, face.Height, Rect(x,y,32,38), true);
+        const auto name = original::PersonalLabelUTF8(m.FirstName,m.SourceLanguage,m.TextUTF8,m.TextAmbiguous);
+        const auto number = std::to_string(_InfoMember+1) + "/" + std::to_string(count);
+        const int textW = p.Right()-textX-18;
+        TextUTF8(top,TS1Size::S14,textX,y,FitUTF8(TS1Size::S14,name,textW-50),col::Text);
+        TextUTF8(top,TS1Size::S10,p.Right()-56,y+3,number,col::TextBlue);
+        const auto bio = m.TextAmbiguous ? std::string{} : original::PersonalToUTF8(m.Bio,m.SourceLanguage,m.TextUTF8);
+        const auto lines = WrapUTF8(TS1Size::S11,bio,textW);
+        const int bioY=y+24, lineHeight=14;
+        const int visible=std::max(1,(lotTop-bioY-12)/lineHeight);
+        _BioLast=std::max(0,int(lines.size())-visible);
+        _BioLine=std::clamp(_BioLine,0,_BioLast);
+        for (int i=0; i<visible && _BioLine+i<int(lines.size()); ++i)
+            TextUTF8(top,TS1Size::S11,textX,bioY+i*lineHeight,lines[size_t(_BioLine+i)],col::Text);
+        if (_BioLast)
+            TextUTF8(top,TS1Size::S9,p.Right()-56,lotTop-14,
+                std::to_string(_BioLine+1) + "/" + std::to_string(_BioLast+1),col::TextBlue);
     }
     if (lotForText) {
         auto lot = lotForText;
         {
-            auto& lines = lotLines;
-            int ly = p.Bottom() - 10 - (int)lines.size() * 12;
+            auto lines = WrapUTF8(TS1Size::S10,original::UIString(_M->Rollover(*lotForText,f)),
+                                  p.W-40-(lotForText->Thumb.Width>0?90:0));
+            int ly = showLot ? p.Y+65 : lotTop+5;
+            const int visible = showLot ? std::max(1,(p.Bottom()-ly-10)/12) : 4;
+            const auto first = showLot ? std::clamp(_BioLine, 0, std::max(0,int(lines.size())-visible)) : 0;
+            if (showLot) {
+                _BioLast=std::max(0,int(lines.size())-visible);
+                _BioLine=first;
+            }
             if (lot->Thumb.Width > 0) {
                 Canvas small;
                 float sc = std::min(80.0f / lot->Thumb.Width, 46.0f / lot->Thumb.Height);
                 Resample(lot->Thumb, small, (int)(lot->Thumb.Width * sc), (int)(lot->Thumb.Height * sc));
                 top.Blit(small.Px.data(), small.Width, small.Height, p.Right() - 14 - small.Width, p.Bottom() - 12 - small.Height, true);
             }
-            for (size_t i = 0; i < lines.size(); i++) { Text(top, TS1Size::S10, p.X + 16, ly, lines[i], i == 0 ? RGBA(255, 216, 96) : RGBA(255, 255, 255), RGBA(0, 0, 30, 200)); ly += 12; }
+            for (int i = first; i < first+visible && i < int(lines.size()); ++i) {
+                TextUTF8(top,TS1Size::S10,p.X+16,ly,lines[size_t(i)],i==0?col::TextGold:col::Text,RGBA(0,0,30,200));
+                ly += 12;
+            }
         }
     }
 }
 
 bool FamilyPicker::ButtonPos(const std::string& id, int& x, int& y) const {
+    const std::array<std::string_view,4> ids{"member_prev","member_next","bio_prev","bio_next"};
+    for (size_t i=0; i<ids.size(); ++i) if (id==ids[i] && _InfoControls[i].W) {
+        const auto& r=_InfoControls[i]; x=r.X+r.W/2; y=r.Y+r.H/2; return true;
+    }
     for (auto b : { &_Add, &_Delete, &_MoveIn, &_Cancel, &_Previous, &_Next }) {
         if (b->Id != id) continue;
         x = _OriginX + b->X + b->Width() / 2; y = _OriginY + b->Y + b->Height() / 2;

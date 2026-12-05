@@ -72,6 +72,7 @@ public:
         return dialog.Type != 4 || !dialog.Tutorial || dialog.Block;
     }
     bool CompactLivePanelOpen() const { return TutorialLivePanelOpen; }
+    Rect PortableReadingArea() const;
     void DrawDesktop();
     std::string DesktopCameraCursorPath() const;
 #ifndef __3DS__
@@ -87,6 +88,9 @@ public:
         const std::string& identity,const std::string& context,uint64_t selection,const Rect& bounds,
         const std::string& illustration={},const std::array<std::uint32_t,2>& objects={},bool selectedPortrait=false);
     void SetDesktopHoverModal(bool modal);
+    bool CompactWorldPointerOwned() const;
+    void SetCompactObjectHover(bool hit);
+    void ClearCompactObjectHover();
     void ToggleDesktopHelp(const std::string& title,const std::string& description,
         const std::string& identity,const std::string& context,const std::string& illustration,
         uint64_t selection=0,const std::array<std::uint32_t,2>& objects={},bool selectedPortrait=false);
@@ -216,6 +220,9 @@ public:
     static constexpr int CompactTutorialFooterHeight = 27;
 
 private:
+    bool _CompactFrontCaptured = false;
+    bool _CompactHoveredObject = false;
+    uint32_t _CompactHoverScroll = 0;
     Canvas _CompactPreviousPane;
     double _CompactModeFadeStart = -1;
     bool _CompactPaneDrawn = false;

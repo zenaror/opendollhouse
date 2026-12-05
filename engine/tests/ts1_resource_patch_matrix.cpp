@@ -70,6 +70,54 @@ Bytes boundedSprite(uint16_t width,uint16_t height,uint8_t index=1){
 template<class F>void rejects(F f,const std::string&message){bool rejected=false;try{f();}catch(const std::exception&e){rejected=true;std::cout<<"REJECT "<<message<<" "<<e.what()<<"\n";}require(rejected,message+" was accepted");}
 int main(int argc,char**argv){try{require(argc==2||argc==3,"usage: matrix NEW_PRIVATE_DIRECTORY [CASE_FILTER]");fs::path root=fs::absolute(argv[1]);require(!fs::exists(root),"output must be new");fs::create_directories(root);int cases=0;auto test=[&](const std::string&n,const std::function<void()>&f){if(argc==3&&n.find(argv[2])==std::string::npos)return;f();++cases;std::cout<<"PASS "<<n<<"\n";};
  const auto base=strings({"base","10","base description"}), selected=strings({"selected","23","selected description"});
+ test("nested-loose-download-index-and-catalog", [&] {
+  constexpr uint32_t guid=0xeebca031, outsideGuid=0xeebca032, archiveGuid=0xeebca033;
+  const auto install=root/"download-install", cache=root/"download-cache";
+  fs::create_directories(cache);
+  const auto definition=[](uint32_t id,const char* name){
+   OBJD object;
+   object.GUID=id;object.ObjectType=OBJDType::Normal;object.SubIndex=-1;
+   object.Price=51;object.FunctionFlags=1;object.StackSize=8;object.NumGraphics=1;
+   st::Writer payload(st::Endian::Little);object.Write(nullptr,payload);
+   auto iff=raw();iff.Set("OBJD",1,payload.ToArray(),name);
+   return iff.Write();
+  };
+  const auto nested=install/"Downloads"/"Fixture"/"Deep";
+  const auto objectPath=nested/"Unique.IFF";
+  bytes(objectPath,definition(guid,"Loose custom fixture"));
+  bytes(nested/"Not-an-object.bak",definition(outsideGuid,"Ignored extension"));
+  bytes(install/"outside.iff",definition(outsideGuid,"Outside Downloads"));
+  far(install/"Downloads"/"Fixture"/"Pack.far",{{"separate.iff",definition(archiveGuid,"Pack object")}});
+#if defined(__linux__) && !defined(__ANDROID__)
+  fs::create_symlink(install/"outside.iff",nested/"outside.IFF");
+  fs::create_directory_symlink(install/"Downloads",nested/"cycle");
+#endif
+  auto* content=Content::Get();
+  content->SimsCompleteDir=install.string();content->BasePath=install.string();content->CacheDir=cache.string();
+  auto& objects=*content->WorldObjects;
+  PIFFRegistry::Init("");
+  objects.Init(false);
+  const auto entry=objects.Entries.find(guid);
+  require(entry!=objects.Entries.end() && entry->second.Source==FSO::Content::GameObjectSource::Standalone &&
+          fs::path(entry->second.FileName)==objectPath,"nested loose IFF was not indexed");
+  require(!objects.Get(outsideGuid,true),"a false extension, link or outside resource entered the index");
+  require(objects.Entries.at(archiveGuid).Source==FSO::Content::GameObjectSource::Far,"the FAR route lost its separate definition");
+  simapp::UICatalog catalog;
+  catalog.Init(cache.string());
+  const auto* item=catalog.ByGUID(guid);
+  const auto* object=objects.Get(guid,true);
+  require(item && object && item->Price==51 && item->Price==object->OBJ->Price &&
+          item->FarIndex==-1,"catalog and lot object authority disagree for loose IFF");
+  const auto saved=cache/"objects.cache";
+  const auto cachedBytes=read(saved);
+  fs::rename(objectPath,root/"unique-fixture-preimage.iff");
+  objects.Init(false);
+  simapp::UICatalog reopened;
+  reopened.Init(cache.string());
+  require(!objects.Get(guid,true) && !reopened.ByGUID(guid) && reopened.ByGUID(archiveGuid),
+          "warm cache kept removed loose content or hid the FAR");
+  require(cachedBytes==read(saved),"loose definitions polluted the shared archive cache");
+ });
  test("IFF reuses its read prefix in loose files and FAR slices", [&] {
     using FSO::Files::FilePool;
     constexpr size_t prefix = 8 * 1024;

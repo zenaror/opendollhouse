@@ -13,6 +13,8 @@
 #include "app/front/FrontEnd.h"
 #include "app/front/FrontStrings.h"
 #include "app/front/TS1Font.h"
+#include "app/front/CompactText.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include "files/LoadProgress.h"
 #include <algorithm>
 #include <array>
@@ -35,25 +37,16 @@
 #include "original_ui_art.hpp"
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalInput.h"
-#include "app/ui/OriginalTextEncoding.h"
 #endif
 
 namespace simapp { namespace front {
 namespace {
 std::string PersonalFamilyLabel(const FamilyInfo& family) {
     if (family.TextAmbiguous) return "[name unavailable]";
-#ifndef __3DS__
     return original::PersonalToUTF8(family.Name, family.SourceLanguage, family.TextUTF8);
-#else
-    return family.Name;
-#endif
 }
 std::string InterfaceLabel(const std::string& raw) {
-#ifndef __3DS__
     return original::LegacyToUTF8(raw);
-#else
-    return raw;
-#endif
 }
 namespace fs = std::filesystem;
 namespace WCF = FSO::Content::WorldContentFiles;
@@ -1776,9 +1769,11 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
     std::string text = M.Rollover(lot, moving, _FE->IsDesktop());
     if (_Mode == Mode::Evict) {
         auto& T = FrontStrings::Get();
-        if (lot.Family >= 0) text += "\n" + T.Get(134, 9, "x\nx\nx\nClick to evict this family.").substr(T.Get(134, 9, "x\nx\nx\nClick to evict this family.").rfind('\n') + 1);
-        else if (!lot.EmptyLot) text += "\n" + T.Get(134, 10, "Click to demolish this house.");
-        else text += "\n" + T.Get(134, 11, "There is no one to evict and nothing to demolish.");
+        if (lot.Family >= 0) {
+            const auto hint = T.Get(134, 9, "x\nx\nx\nClick to evict this family.");
+            text += "\n" + InterfaceLabel(hint.substr(hint.rfind('\n')+1));
+        } else if (!lot.EmptyLot) text += "\n" + InterfaceLabel(T.Get(134, 10, "Click to demolish this house."));
+        else text += "\n" + InterfaceLabel(T.Get(134, 11, "There is no one to evict and nothing to demolish."));
     }
     if(_FE->IsDesktop()) {
         if(_Popup.Width>0) top.Blit(_Popup.Px.data(),_Popup.Width,_Popup.Height,sx,sy,true);
@@ -1806,7 +1801,7 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
         return;
     }
     int pw = _Popup.Width > 0 ? _Popup.Width : 200, ph = _Popup.Height > 0 ? _Popup.Height : 166;
-    auto lines = Wrap(TS1Size::S10, text, pw - 26);
+    auto lines = WrapUTF8(TS1Size::S10, text, pw - 26);
     // long descriptions (Magic Town, Vacation): keep the last lines (cost / instructions), shorten the middle
     if (lines.size() > 9) {
         std::vector<std::string> keep(lines.begin(), lines.begin() + 5);
@@ -1819,7 +1814,9 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
     }
     // occupied: TS1(sims) adds the members under the family line
     std::string members;
-    if (lot.Family >= 0) if (auto f = M.Family(lot.Family)) for (auto& m : f->Members) members += (members.empty() ? "" : ", ") + m.FirstName;
+    if (lot.Family >= 0) if (auto f = M.Family(lot.Family)) for (auto& m : f->Members)
+        members += (members.empty() ? "" : ", ") + original::PersonalLabelUTF8(
+            m.FirstName,m.SourceLanguage,m.TextUTF8,m.TextAmbiguous);
     int needH = 30 + (int)lines.size() * 13 + (members.empty() ? 0 : 60);
     ph = std::max(ph, needH);
     if (_Popup.Width > 0 && ph == _Popup.Height) top.Blit(_Popup.Px.data(), _Popup.Width, _Popup.Height, sx, sy, true);
@@ -1831,7 +1828,7 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
     int y = sy + 14;
     for (size_t i = 0; i < lines.size(); i++) {
         bool head = i == 0;
-        Text(top, head ? TS1Size::S11 : TS1Size::S10, sx + 13, y, lines[i], head ? RGBA(255, 216, 96) : RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
+        TextUTF8(top, head ? TS1Size::S11 : TS1Size::S10, sx + 13, y, lines[i], head ? RGBA(255, 216, 96) : RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
         y += head ? 16 : 13;
     }
     if (!members.empty()) {
@@ -1852,7 +1849,7 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
             }
             if (any) y += 28;
         }
-        for (auto& l : Wrap(TS1Size::S9, members, pw - 26)) { Text(top, TS1Size::S9, sx + 13, y, l, RGBA(150, 200, 255), RGBA(0, 0, 30, 180)); y += 12; }
+        for (auto& l : WrapUTF8(TS1Size::S9, members, pw - 26)) { TextUTF8(top, TS1Size::S9, sx + 13, y, l, RGBA(150, 200, 255), RGBA(0, 0, 30, 180)); y += 12; }
     }
 }
 

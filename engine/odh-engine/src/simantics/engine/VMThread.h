@@ -181,6 +181,7 @@ public:
     /// Queue the ordinary TS1 move-aside action for a newly created Destination.
     bool EnqueueTS1MoveAside(VMEntity* destination, int16_t requesterPriority);
     void CancelAction(uint16_t actionUID);
+    uint16_t NextActionUID() const { return ActionUID; }
 
     /// Returns null (nullptr) when the action is not allowed, otherwise the (possibly empty) list of action strings.
     /// TS1(sims): FreeSO `auto` — passes 1 in param 0 of the check tree (autonomous check).
