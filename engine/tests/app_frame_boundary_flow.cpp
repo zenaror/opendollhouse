@@ -1746,8 +1746,8 @@ static int compactLiveAssets(App& app, LotSession& session) {
     }
     require(live.Tap(relative), "The selected contact did not open a detail card");
     const int line = LineHeight(FontId::Small);
-    const auto hasBodyLine = [&](const Canvas& canvas, const std::string& label, int available = 304) {
-        const int width = std::min(available, front::TextWidthUTF8(FontId::Small, label) + 1);
+    const auto hasBodyLine = [&](const Canvas& canvas, const front::UTF8Line& label, int available = 304) {
+        const int width = std::min(available, front::TextWidthUTF8(FontId::Small, label.Visual) + 1);
         if (width <= 1) return false;
         for (int y = info.Y + line + 7; y + line <= info.Bottom() - 18; y += line) {
             const auto base = background(Rect(info.X + 6, y, width, line));
@@ -1763,8 +1763,8 @@ static int compactLiveAssets(App& app, LotSession& session) {
     bool hasBio = false, hasSign = false;
     for (int step = 0; step < 32; ++step) {
         const auto detail = draw();
-        hasBio |= hasBodyLine(detail, "BIOCHECK");
-        hasSign |= hasBodyLine(detail, "Fixture (" + zodiac + ")");
+        hasBio |= hasBodyLine(detail, {"BIOCHECK"});
+        hasSign |= hasBodyLine(detail, {front::PortableVisualOrderUTF8("Fixture (" + zodiac + ")")});
         if ((hasBio && hasSign) || !hit("compact_detail_next").W) break;
         require(live.Tap("compact_detail_next"), "Could not scroll the contact detail");
     }
