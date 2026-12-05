@@ -509,22 +509,8 @@ static void OnAptEvent(APT_HookType hook, void*) {
     }
 }
 
-int main(int argc, char** argv) {
+static int RunGame(bool isNew3DS, int argc, char** argv) {
     (void)argc; (void)argv;
-    osSetSpeedupEnable(true); // New 3DS: 804 MHz + L2 cache (no effect on the old 3DS)
-    gfxInit(GSP_BGR8_OES, GSP_BGR8_OES, false);
-    gfxSet3D(false);
-    bool isNew3DS = false;
-    APT_CheckNew3DS(&isNew3DS);
-    aptHook(&g_aptCookie, OnAptEvent, nullptr);
-    // New 3DS ZL/ZR/C-stick: libctru's hidInit starts ir:rst itself and merges ZL/ZR into hidKeysHeld()
-
-    sdhook::Install(); // TS1(sims) hardware pass: SD operations counted + timed for log.txt
-    mkdir(APP_ROOT, 0777);
-    mkdir(SAVE_ROOT, 0777);
-    mkdir(CACHE_DIR, 0777);
-    CaptureSessionLog();
-    odh::console::CapturedLog().StartRecovery(CACHE_DIR);
     g_performance.Reset(NowMs());
     // The optional debug file enables detailed load steps; quiet performance logs are always active.
     bool logSteps = false;
@@ -542,9 +528,6 @@ int main(int argc, char** argv) {
     std::printf("[ui] Thai word wrapping: %s\n", thaiDictionary ? "TLWG dictionary loaded" : "built-in ICU dictionary");
     const auto language = StartupLanguage();
     if (!language) {
-        ExportSessionLog();
-        aptUnhook(&g_aptCookie);
-        gfxExit();
         return 0;
     }
 
@@ -570,13 +553,11 @@ int main(int argc, char** argv) {
             gfxSwapBuffers();
             gspWaitForVBlank();
         }
-        ExportSessionLog();
-        aptUnhook(&g_aptCookie);
-        gfxExit();
         return 1;
     }
 
-    App* app = new App();
+    auto hostApp = std::make_unique<App>();
+    App* app = hostApp.get();
     App::Config cfg;
     cfg.HostFocusEvents = true;
     cfg.InitAudio = [](bool loading, int musicVolume) {
@@ -743,19 +724,46 @@ int main(int argc, char** argv) {
         }
         if (!frameCompleted) { failed = true; break; }
         const double frameMs=NowMs()-frameBegin;
-        diagnostics.Window.Frame(frameMs,frameMs,frameCompleted ? app->Stats.Vm : 0.0,
-            frameCompleted ? app->Stats.World : 0.0,frameCompleted ? app->Stats.Ui : 0.0,
-            frameCompleted ? static_cast<uint64_t>(std::max(app->Stats.Updates,0)) : 0);
-        PresentFrame(*app, false, frameCompleted);
-        if (active && frameCompleted && !app->QuitRequested)
+        diagnostics.Window.Frame(frameMs,frameMs,app->Stats.Vm,
+            app->Stats.World,app->Stats.Ui,
+            static_cast<uint64_t>(std::max(app->Stats.Updates,0)));
+        PresentFrame(*app, false, true);
+        if (active && !app->QuitRequested)
             odh::console::RecoverAfterFrame(odh::console::CapturedLog(), static_cast<uint64_t>(NowMs()));
     }
     ReportPerformance(*app,"shutdown",true);
-    delete app;
+    return failed ? 1 : 0;
+}
+
+int main(int argc, char** argv) {
+    osSetSpeedupEnable(true); // New 3DS: 804 MHz + L2 cache (no effect on the old 3DS)
+    gfxInit(GSP_BGR8_OES, GSP_BGR8_OES, false);
+    gfxSet3D(false);
+    bool isNew3DS = false;
+    APT_CheckNew3DS(&isNew3DS);
+    aptHook(&g_aptCookie, OnAptEvent, nullptr);
+    // New 3DS ZL/ZR/C-stick: libctru's hidInit starts ir:rst itself and merges ZL/ZR into hidKeysHeld()
+
+    sdhook::Install(); // TS1(sims) hardware pass: SD operations counted + timed for log.txt
+    mkdir(APP_ROOT, 0777);
+    mkdir(SAVE_ROOT, 0777);
+    mkdir(CACHE_DIR, 0777);
+    CaptureSessionLog();
+    odh::console::CapturedLog().StartRecovery(CACHE_DIR);
+    int status = 1;
+    try {
+        status = RunGame(isNew3DS, argc, argv);
+    } catch (const std::bad_alloc&) {
+        odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 1, "out of memory");
+        std::fprintf(stderr, "3DS: out of memory\n");
+    } catch (const std::exception& error) {
+        odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 0, error.what());
+        std::fprintf(stderr, "3DS: %s\n", error.what());
+    }
     simaudio::GameAudio::Get().Shutdown();
     FSO::Files::FilePool::CloseAll();
     ExportSessionLog();
     aptUnhook(&g_aptCookie);
     gfxExit();
-    return failed ? 1 : 0;
+    return status;
 }
