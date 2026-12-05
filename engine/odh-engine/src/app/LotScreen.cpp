@@ -1019,7 +1019,9 @@ void LotScreen::ZoomCamera(int dir) {
 
 void LotScreen::HandleButtons(const AppInput& in) {
     auto panel = PanelOf(this);
-    bool consumed = panel->Buttons(in);
+    const bool catalogScroll = !Desktop &&
+        (CurrentMode == Mode::Buy || CurrentMode == Mode::Build) && Buy->ScrollCompactQuery(in);
+    bool consumed = catalogScroll || panel->Buttons(in);
     const bool cancelTutorial = Desktop ? in.TextCancel && !in.MouseRightDown : CurrentMode == Mode::Live;
     if (!consumed && cancelTutorial && (in.Down & BTN_B) && S->VM() && S->VM()->HasTS1Tutorial()) {
         try {
@@ -1088,10 +1090,8 @@ void LotScreen::HandleButtons(const AppInput& in) {
         if (in.Down & BTN_L) RotateCamera(-1);
         if (in.Down & BTN_R) RotateCamera(+1);
     }
-    const bool compactQueryScroll = !Desktop &&
-        (CurrentMode == Mode::Buy || CurrentMode == Mode::Build) && Buy->ScrollCompactQuery(in);
-    if (!compactQueryScroll && (in.Down & BTN_UP)) ZoomCamera(+1);
-    if (!compactQueryScroll && (in.Down & BTN_DOWN)) ZoomCamera(-1);
+    if (in.Down & BTN_UP) ZoomCamera(+1);
+    if (in.Down & BTN_DOWN) ZoomCamera(-1);
     if (in.Down & BTN_ZL) S->ChangeLevel(-1, CurrentMode == Mode::Build);
     if (in.Down & BTN_ZR) S->ChangeLevel(+1, CurrentMode == Mode::Build);
     if (in.Down & BTN_SELECT) S->SetWallsMode(S->WallsMode + 1);

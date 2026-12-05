@@ -421,9 +421,9 @@ bool UIBuyMode::ScrollCompactQuery(const AppInput& input) {
         _CompactQueryLines.clear();
         return false;
     }
-    if (!_CompactQueryLastPage || !(input.Down & (BTN_UP | BTN_DOWN))) return false;
-    _CompactQueryPage = std::clamp(_CompactQueryPage + int(bool(input.Down & BTN_DOWN)) -
-                                   int(bool(input.Down & BTN_UP)), 0, _CompactQueryLastPage);
+    if (!_CompactQueryLastPage || !(input.Down & (BTN_LEFT | BTN_RIGHT))) return false;
+    _CompactQueryPage = std::clamp(_CompactQueryPage + int(bool(input.Down & BTN_RIGHT)) -
+                                   int(bool(input.Down & BTN_LEFT)), 0, _CompactQueryLastPage);
     return true;
 }
 
@@ -512,7 +512,7 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
         front::TextUTF8(top, bodySize, tx, p.Y + 21 + row * lineHeight, lines[size_t(first + row)], color);
     }
     if (buy._CompactQueryLastPage) {
-        const auto indicator = "^/v   " + std::to_string(buy._CompactQueryPage + 1) + " / " +
+        const auto indicator = "</>   " + std::to_string(buy._CompactQueryPage + 1) + " / " +
                                std::to_string(buy._CompactQueryLastPage + 1);
         front::TextUTF8(top, front::TS1Size::S9, tx, p.Bottom() - 15, indicator, theme::TextYellow);
     }

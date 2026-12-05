@@ -1290,10 +1290,13 @@ static int catalogDetailsParity(App& app, LotSession& session) {
                     }
                 require(description ? (!mask || matches * 100 >= mask * 95) : matches > 8,
                         "Catalog omitted a description line or a rating/skill");
-                if (index % 4 == 3 && index + 1 < total) button16(app, BTN_DOWN);
+                if (index % 4 == 3 && index + 1 < total) button16(app, BTN_RIGHT);
             }
             require(before == session.DisplayZoom(), "Reading the catalog changed the camera zoom");
-            for (int page = 0; page < (total - 1) / 4; ++page) button16(app, BTN_UP);
+            for (int page = 0; page < (total - 1) / 4; ++page) button16(app, BTN_LEFT);
+            button16(app, BTN_UP);
+            if (session.DisplayZoom() == before) button16(app, BTN_DOWN);
+            require(session.DisplayZoom() != before, "The item card removed the camera zoom controls");
             std::cout << "COMPACT_CATALOG_LINES description=" << lines.size() << " effects=" << effects << '\n';
         }
         std::cout << "CATALOG_DETAILS mode=" << mode << " guid=" << item->GUID
