@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
+#include "app/ui/LiveInventorySort.h"
 #ifndef __3DS__
 #include "app/Canvas.h"
 #include "catalog_info_view.hpp"
@@ -15,9 +16,6 @@ namespace simapp {
 class LotSession;
 class LotScreen;
 namespace original {
-// Original PC 6e598c executable,0051e3b5: buttons4112/4113/4114
-// select token types{0,4,5}/{7}/{8}. These are not OBJD categories.
-enum class DesktopInventorySort { gifts,magic,other };
 struct DesktopExpansionPopupViewport {
     std::string root,identity;
     std::shared_ptr<odh_host::CatalogInfoView> view;
@@ -27,14 +25,6 @@ struct DesktopExpansionPopupViewport {
     bool visible=false; // Set only by a successful paint in the current frame.
     void Close()noexcept{open=false;visible=false;}
 };
-inline bool DesktopInventoryIncludes(DesktopInventorySort sort,std::int32_t type) noexcept {
-    switch(sort){
-    case DesktopInventorySort::gifts:return type==0||type==4||type==5;
-    case DesktopInventorySort::magic:return type==7;
-    case DesktopInventorySort::other:return type==8;
-    }
-    return false;
-}
 struct DesktopInventoryItem {
     std::size_t source_index=0;
     std::int32_t type=0;

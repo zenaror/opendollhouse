@@ -127,7 +127,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         check(r.X + 6, py, T.Get(145, 14, "Anti-alias"), desktop && st.AntiAlias, "gopt_aa", true);
         check(col2, py, T.Get(145, 17, "Shadows"), st.Shadows, "gopt_shadows", false);
         check(r.X + 6, py + 18, T.Get(145, 20, "Lighting"), st.Lighting, "gopt_lighting", false);
-        check(col2, py + 18, T.Get(145, 23, "Interface Effects"), st.InterfaceEffects, "gopt_effects", !desktop);
+        check(col2, py + 18, T.Get(145, 23, "Interface Effects"), st.InterfaceEffects, "gopt_effects", false);
         radios(r.X + 6, py + 42, T.Get(145, 28, "Terrain Detail"), st.TerrainDetail, 3, "gopt_terrain", lmh);
         radios(r.X + 6, py + 60, T.Get(145, 31, "Character Detail"), st.CharacterDetail, 3, "gopt_chardetail", lmh);
     } else if (Current == Page::Sound) {
@@ -168,7 +168,6 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
 bool GameOptions::Tap(const std::string& id, int) {
     if (id.rfind("gopt_", 0) != 0) return false;
     if (id == "gopt_snapshot" || id == "gopt_pip") return false;
-    if (id == "gopt_effects" && (!FE || !FE->IsDesktop())) return false;
     if (id == "gopt_tutorial_reset" && (!FE || !FE->Model().CanResetTutorial())) return false;
     auto& T = FrontStrings::Get();
     FrontSettings dummy;

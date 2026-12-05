@@ -6,9 +6,8 @@
 // sims app — see UILiveMode.h (FreeSims UI/Panels/UILiveMode.cs, UIInteractionQueue.cs, UIPersonGrid.cs,
 // UIPersonPage.cs, UIJobInfo.cs)
 #include "app/live/UILiveMode.h"
-#ifndef __3DS__
+#include "app/ui/LiveInventorySort.h"
 #include "app/ui/OriginalTextEncoding.h"
-#endif
 #include "audio/GameAudio.h"
 #include "app/LotScreen.h"
 #include "app/Font.h"
@@ -37,12 +36,14 @@
 #include "simantics/model/VMPersonDataVariable.h"
 #include "files/formats/iff/chunks/BMP.h"
 #include "files/formats/iff/chunks/CARR.h"
+#include "files/formats/iff/chunks/CTSS.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #include "world/World.h"
 #include "world/model/FloorTile.h"
 #include <algorithm>
 #include <cstdio>
+#include <charconv>
 #include <map>
 #include <memory>
 #include <set>
@@ -142,6 +143,7 @@ bool UILiveMode::Tap(const std::string& id) {
         _RelScroll = 0;
         _InterestScroll = 0;
         _CompactInterestTopic = -1;
+        _CompactDetailTitle.clear();
         return true;
     }
     constexpr std::string_view relationshipFilter="rel_filter_";
@@ -164,7 +166,15 @@ bool UILiveMode::Tap(const std::string& id) {
         return original::HandleDesktopInventoryInput(s,_DesktopInventory,id,layout?layout->cells.size():0);
     }
 #endif
-    if (id.rfind("inv_sort", 0) == 0) { _InvSort = atoi(id.c_str() + 8); _InvScroll = 0; return true; }
+    if (!L->Desktop && id.rfind("compact_detail_",0)==0) {
+        if (id=="compact_detail_close") { _CompactDetailTitle.clear(); return true; }
+        if (id=="compact_detail_prev") { _CompactDetailScroll=std::max(0,_CompactDetailScroll-1); return true; }
+        if (id=="compact_detail_next") { ++_CompactDetailScroll; return true; }
+        return OpenCompactDetail(id);
+    }
+    if (id.rfind("inv_sort", 0) == 0) {
+        _InvSort = std::clamp(atoi(id.c_str() + 8),0,2); _InvScroll = 0; return true;
+    }
     if (id == "inv_prev") { _InvScroll = std::max(0, _InvScroll - 1); return true; }
     if (id == "inv_next") { _InvScroll++; return true; }
     if (id == "interest_close") { _CompactInterestTopic = -1; return true; }
@@ -192,6 +202,7 @@ bool UILiveMode::Buttons(const AppInput& in) {
         if (in.Down & BTN_LEFT) s.Select((s.Selected + n - 1) % n);
     }
     if (in.Down & BTN_Y) s.CenterOn(s.SelectedSim());
+    if ((in.Down & BTN_B) && !_CompactDetailTitle.empty()) { _CompactDetailTitle.clear(); return true; }
     if ((in.Down & BTN_B) && _CompactInterestTopic >= 0) { _CompactInterestTopic = -1; return true; }
     if ((in.Down & BTN_B) && Expanded) { Expanded = false; return true; }
     return false;
@@ -403,6 +414,7 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     FSO::Files::Formats::IFF::Chunks::CARR* job = (content && content->Jobs && jobType > 0) ? content->Jobs->GetJob((int16_t)jobType) : nullptr;
     int lh = LineHeight(FontId::Small);
     int y = r.Y + 2;
+    L->Hit(Rect(r.X,y,splitX-r.X,lh+1),"compact_detail_career");
     if (job == nullptr || level < 0 || level >= (int)job->JobLevels.size()) {
         DrawText(c, FontId::Bold, r.X + 4, y, jobType > 0 ? job == nullptr ? std::string("Job #") + std::to_string(jobType) : ToLatin1(job->Name) : gt.Live(136, 7, "Unemployed"), RGBA(255, 230, 120));
         y += lh + 2;
@@ -446,6 +458,7 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
         if (top + barH > r.Bottom()) { top = r.Y + 2; left = splitX - 4 - barW; }
         if (level > 0 || score != 0) {
             Rect dst(left, top, barW, barH);
+            L->Hit(dst,"compact_detail_fame");
             if (!UIGraphics::Get().DrawImage(c, "cpanel/Backgrounds/FameSubBarsOff.bmp", dst)) c.FillRect(dst, RGBA(0, 0, 60));
             if (level > 0) {
                 Rect on(dst.X, dst.Y, barW * level / 10, barH);
@@ -691,12 +704,7 @@ void UILiveMode::DrawRelationships(Canvas& c, const Rect& area, VMAvatar* sim) {
     if (start + perPage < (int)rels.size()) { c.FillTriangle(r.Right() - 2, r.Y + r.H / 2, r.Right() - 9, r.Y + r.H / 2 - 7, r.Right() - 9, r.Y + r.H / 2 + 7, RGBA(0, 255, 255)); L->Hit(Rect(r.Right() - 11, r.Y, 11, r.H), "rel_next"); }
 }
 
-// TS1(sims): the inventory panel (Hot Date+): the selected Sim's tokens from the neighbourhood (NGBH inventory,
-// FreeSO TS1NeighborhoodProvider.GetInventoryByNID, filled by primitive 51 Manage Inventory): gifts (Hot Date),
-// souvenirs (Vacation), spell ingredients / MagiCoins (Makin' Magic) ... sorted by the three TS1 buttons
-// (cpanel\Buttons\InventoryGiftSort / MagicSort / OtherSort.bmp). Token types (FreeSO): 2 = system tokens (dates,
-// autofollow; hidden), 4 = Magic Town purchasables, 6 = vacation purchasables; ASSUMED: 4/5 and MagiCoins are "magic",
-// other non-system objects that are gift tokens (OBJD type 12) or type 1 are "gifts", the rest "other".
+// The compact UI consumes the same original wire-type groups as the PC.
 void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
     static const char* sortArt[3] = { "cpanel/Buttons/InventoryGiftSort.bmp", "cpanel/Buttons/InventoryMagicSort.bmp", "cpanel/Buttons/InventoryOtherSort.bmp" };
     for (int i = 0; i < 3; i++) {
@@ -710,18 +718,14 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
     auto prov = content ? content->Neighborhood.get() : nullptr;
     int nid = sim->GetPersonData(VMPersonDataVariable::NeighborId);
     auto inv = prov ? prov->GetInventoryByNID((int16_t)nid) : nullptr;
-    struct Entry { uint32_t GUID; int Count; };
+    struct Entry { uint32_t GUID; int Count; size_t SourceIndex; };
     std::vector<Entry> items;
     if (inv != nullptr) {
-        for (auto& it : *inv) {
-            if (it.Type == 2 || it.GUID < 0x100 || it.Count == 0) continue; // system tokens (follow home, autofollow ...)
-            int16_t companionNID = 0;
-            if ((it.Type == 1 || it.Type == 3) && prov->GetNeighborIDForGUID(it.GUID, companionNID)) continue;
-            auto obj = content->WorldObjects->Get(it.GUID, true);
-            bool magic = it.Type == 4 || it.Type == 5 || it.GUID == 0x99E81BEC; // 0x99E81BEC: MagiCoins (FreeSO)
-            bool gift = !magic && (it.Type == 1 || (obj && obj->OBJ && obj->OBJ->ObjectType == FSO::Files::Formats::IFF::Chunks::OBJDType::GiftToken));
-            int sort = magic ? 1 : (gift ? 0 : 2);
-            if (sort == _InvSort) items.push_back({ it.GUID, it.Count });
+        const auto sort=static_cast<original::DesktopInventorySort>(_InvSort);
+        for(size_t i=0;i<inv->size();++i) {
+            const auto& item=(*inv)[i];
+            if(original::DesktopInventoryIncludes(sort,item.Type))
+                items.push_back({item.GUID,item.Count,i});
         }
     }
     int x0 = (r.H < 50) ? r.X + 56 : r.X + 22;
@@ -739,6 +743,7 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
         if (i >= items.size()) break;
         Rect cr(grid.X + (k % cols) * (cell + 2), grid.Y + (k / cols) * (cell + 2), cell, cell);
         c.FillRoundRect(cr, 3, RGBA(14, 22, 90));
+        L->Hit(cr,"compact_detail_inventory_"+std::to_string(items[i].SourceIndex));
         if (auto icon = L->IconForGUID(items[i].GUID)) {
             float sc = std::min((cell - 2) / (float)icon->Width, (cell - 2) / (float)icon->Height);
             int w = (int)(icon->Width * sc), h = (int)(icon->Height * sc);
@@ -746,16 +751,101 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
         } else {
             DrawTextCentered(c, FontId::Small, cr, Ellipsize(FontId::Small, L->NameForGUID(items[i].GUID), cell), theme::Text);
         }
-        if (items[i].Count > 1) {
-            std::string n = std::to_string(items[i].Count);
-            DrawText(c, FontId::Small, cr.Right() - TextWidth(FontId::Small, n) - 1, cr.Bottom() - LineHeight(FontId::Small), n, RGBA(255, 230, 120));
-        }
+        const auto rawCount=items[i].Count;
+        const auto signedCount=rawCount<=32767?rawCount:rawCount-65536;
+        const auto count=std::to_string(signedCount);
+        DrawText(c,FontId::Small,cr.Right()-TextWidth(FontId::Small,count)-1,
+            cr.Bottom()-LineHeight(FontId::Small),count,RGBA(255,230,120));
     }
     if (pages > 1) {
         Rect pn(r.Right() - 12, r.Y + 2, 11, r.H / 2 - 2), pp(r.Right() - 12, r.Y + r.H / 2, 11, r.H / 2 - 2);
         c.FillTriangle(pn.X + 2, pn.Bottom() - 2, pn.Right() - 2, pn.Bottom() - 2, pn.X + pn.W / 2, pn.Y + 2, _InvScroll > 0 ? RGBA(0, 255, 255) : RGBA(50, 60, 100));
         c.FillTriangle(pp.X + 2, pp.Y + 2, pp.Right() - 2, pp.Y + 2, pp.X + pp.W / 2, pp.Bottom() - 2, _InvScroll + 1 < pages ? RGBA(0, 255, 255) : RGBA(50, 60, 100));
         L->Hit(pn, "inv_prev"); L->Hit(pp, "inv_next");
+    }
+}
+
+bool UILiveMode::OpenCompactDetail(const std::string& id) {
+    const auto& gt=GameText::Get();
+    auto* sim=L->S->SelectedSim();
+    auto* content=FSO::Content::Content::Get();
+    if(!sim||sim->Dead||!content)return false;
+    std::string title, body;
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    if(id=="compact_detail_career"&&CurrentTab==Tab::Job){
+        const auto age=sim->GetPersonData(VMPersonDataVariable::PersonsAge);
+        if(!sim->IsPet()&&age<18){
+            title=gt.Live(139,1,"School");
+            body=gt.Live(139,2,"");
+        }else{
+            const auto job=sim->GetPersonData(VMPersonDataVariable::JobType);
+            const auto level=sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
+            if(job>0&&content->Jobs&&level>=0&&level<10){
+                if(auto* work=content->Jobs->JobStrings(job)){
+                    const bool alternate=(sim->GetPersonData(VMPersonDataVariable::Gender)&1)!=0;
+                    if(alternate)title=ToLatin1(work->GetString(23+level));
+                    if(title.empty())title=ToLatin1(work->GetString(3+2*level));
+                    body=ToLatin1(work->GetString(4+2*level));
+                }
+                if(title.empty())if(auto* definition=content->Jobs->GetJob(job);
+                    definition&&size_t(level)<definition->JobLevels.size())title=ToLatin1(definition->JobLevels[size_t(level)].JobName);
+            }
+            if(title.empty()){title=gt.Live(137,12,"Unemployed");body=gt.Live(137,13,"");}
+        }
+    }else if(id=="compact_detail_fame"&&CurrentTab==Tab::Job){
+        const int level=sim->GetPersonData(VMPersonDataVariable(81));
+        auto* fame=content->GetFameResource();
+        if(!fame||level<0||level>10)return false;
+        auto* labels=fame->Get<STR>(1);
+        if(!labels)return false;
+        title=ToLatin1(labels->GetString(13+2*level));
+        body=ToLatin1(labels->GetString(14+2*level));
+    }else{
+        constexpr std::string_view prefix="compact_detail_inventory_";
+        if(CurrentTab!=Tab::Inventory||id.rfind(prefix,0)!=0||!content->Neighborhood)return false;
+        size_t index=0;
+        const auto end=id.data()+id.size();
+        const auto parsed=std::from_chars(id.data()+prefix.size(),end,index);
+        const auto* items=content->Neighborhood->GetInventoryByNID(sim->GetPersonData(VMPersonDataVariable::NeighborId));
+        if(parsed.ec!=std::errc{}||parsed.ptr!=end||!items||index>=items->size())return false;
+        const auto& item=(*items)[index];
+        if(!original::DesktopInventoryIncludes(static_cast<original::DesktopInventorySort>(_InvSort),item.Type))return false;
+        title=L->NameForGUID(item.GUID);
+        if(auto* object=content->WorldObjects->Get(item.GUID,true);object&&object->OBJ&&object->Resource){
+            if(auto* text=object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID))
+                body=ToLatin1(text->GetString(1));
+        }
+    }
+    if(title.empty())return false;
+    _CompactDetailTitle=std::move(title);
+    _CompactDetailBody=std::move(body);
+    _CompactDetailScroll=0;
+    Expanded=true;
+    return true;
+}
+
+void UILiveMode::DrawCompactDetail(Canvas& c, const Rect& r) {
+    const auto line=LineHeight(FontId::Small);
+    DrawText(c,FontId::Bold,r.X+4,r.Y+3,Ellipsize(FontId::Bold,_CompactDetailTitle,r.W-30),theme::TextBright);
+    const Rect close(r.Right()-24,r.Y+1,22,line+4);
+    DrawTextCentered(c,FontId::Small,close,"X",theme::TextBright);
+    L->Hit(close,"compact_detail_close");
+    const auto rows=WrapText(FontId::Small,_CompactDetailBody,r.W-12);
+    const int count=std::max(1,(r.H-line-29)/line);
+    const int last=std::max(0,int(rows.size())-count);
+    _CompactDetailScroll=std::clamp(_CompactDetailScroll,0,last);
+    for(int i=0;i<count&&_CompactDetailScroll+i<int(rows.size());++i)
+        DrawText(c,FontId::Small,r.X+6,r.Y+line+7+i*line,rows[size_t(_CompactDetailScroll+i)],theme::Text);
+    auto& art=UIGraphics::Get();
+    if(_CompactDetailScroll){
+        const Rect prev(r.X+6,r.Bottom()-20,16,18);
+        art.DrawButton(c,"cpanel/buttons/scrollleft.bmp",ButtonState::Normal,prev);
+        L->Hit(prev,"compact_detail_prev");
+    }
+    if(_CompactDetailScroll<last){
+        const Rect next(r.Right()-22,r.Bottom()-20,16,18);
+        art.DrawButton(c,"cpanel/buttons/scrollright.bmp",ButtonState::Normal,next);
+        L->Hit(next,"compact_detail_next");
     }
 }
 
@@ -806,7 +896,12 @@ void UILiveMode::UpdateMotiveDisplay() {
     auto& s = *L->S;
     auto sim = s.SelectedSim();
     // motive history follows the selected Sim
-    if (s.Selected != _MotiveSim) { Motives.Reset(); _MotiveSim = s.Selected; }
+    if (s.Selected != _MotiveSim) {
+        Motives.Reset();
+        _MotiveSim = s.Selected;
+        _CompactDetailTitle.clear();
+        _CompactInterestTopic = -1;
+    }
     if (sim != nullptr) {
         static const VMMotive order[8] = { VMMotive::Hunger, VMMotive::Comfort, VMMotive::Hygiene, VMMotive::Bladder,
                                            VMMotive::Energy, VMMotive::Fun, VMMotive::Social, VMMotive::Room };
@@ -840,6 +935,7 @@ void UILiveMode::Draw(Canvas& c, const Rect& a) {
     }
     c.FillRect(info, RGBA(4, 8, 50, 200));
     if (sim == nullptr) { DrawTextCentered(c, FontId::Small, info, GameText::Get().UI(133, 1, "Select a Sim"), theme::TextDim); return; }
+    if (!_CompactDetailTitle.empty()) { DrawCompactDetail(c,info); return; }
     switch (CurrentTab) {
         case Tab::Mood: DrawMood(c, Rect(info.X, info.Y + 1, info.W, info.H - 2), sim); break;
         case Tab::Job: DrawJob(c, info, sim); break;

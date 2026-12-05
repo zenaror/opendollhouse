@@ -206,6 +206,9 @@ public:
     static const Rect PanelRect;    // right part (mode panel)
 
 private:
+    Canvas _CompactPreviousPane;
+    double _CompactModeFadeStart = -1;
+    bool _CompactPaneDrawn = false;
     // Vacant and public PC editors briefly show Paused when entering a mode.
     static constexpr double EditorPauseLabelDurationMs = 3000.0;
     double _EditorPauseLabelUntil = -1;

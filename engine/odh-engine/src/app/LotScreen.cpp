@@ -481,6 +481,21 @@ static UIModePanel* PanelOf(LotScreen* l) {
     }
 }
 
+namespace {
+bool BlendPreviousModePane(Canvas& canvas,const Canvas& previous,const Rect& pane,double elapsed) {
+    constexpr double durationMs=333;
+    if(elapsed>=durationMs||previous.Width!=pane.W||previous.Height!=pane.H||
+        pane.X<0||pane.Y<0||pane.Right()>canvas.Width||pane.Bottom()>canvas.Height)return false;
+    const auto opacity=uint32_t(255*(1-std::max(elapsed,0.0)/durationMs))<<24;
+    for(int y=0;y<pane.H;++y){
+        auto* dest=canvas.Px.data()+size_t(pane.Y+y)*canvas.Width+pane.X;
+        const auto* source=previous.Px.data()+size_t(y)*pane.W;
+        for(int x=0;x<pane.W;++x)Canvas::BlendPx(dest[x],(source[x]&0x00ffffffu)|opacity);
+    }
+    return true;
+}
+}
+
 #ifndef __3DS__
 Rect LotScreen::DesktopModePane() const {
     // Leave the shared controls and upper trim in their current frame.
@@ -491,23 +506,8 @@ void LotScreen::DrawDesktopModeFade(Canvas& c) {
     if (!PCOptionsNavigation || !DesktopHover) return;
     auto& desktop = *DesktopHover;
     desktop.mode_pane_drawn = true;
-    if (desktop.mode_fade_start >= 0) {
-        constexpr double durationMs = 333;
-        const auto pane = DesktopModePane();
-        const auto& previous = desktop.previous_mode_pane;
-        const auto elapsed = Time - desktop.mode_fade_start;
-        if (elapsed >= durationMs || previous.Width != pane.W || previous.Height != pane.H)
-            desktop.mode_fade_start = -1;
-        else {
-            const auto opacity = uint32_t(255 * (1 - std::max(elapsed, 0.0) / durationMs)) << 24;
-            for (int y = 0; y < pane.H; ++y) {
-                auto* dest = c.Px.data() + size_t(pane.Y + y) * c.Width + pane.X;
-                const auto* source = previous.Px.data() + size_t(y) * pane.W;
-                for (int x = 0; x < pane.W; ++x)
-                    Canvas::BlendPx(dest[x], (source[x] & 0x00ffffffu) | opacity);
-            }
-        }
-    }
+    if(desktop.mode_fade_start>=0&&!BlendPreviousModePane(c,desktop.previous_mode_pane,DesktopModePane(),
+        Time-desktop.mode_fade_start))desktop.mode_fade_start=-1;
 }
 #endif
 
@@ -530,6 +530,21 @@ void LotScreen::SetMode(Mode m) {
     DesktopBuyCollapsed = false;
     if (m == Mode::Live) TutorialLivePanelOpen = true;
     if (m == CurrentMode) return;
+    if(!Desktop){
+        auto* frontend=front::GameOptions::Get().FE;
+        if(_CompactPaneDrawn&&frontend&&frontend->Settings().InterfaceEffects&&
+            !HasModalSimDialog()&&!Pie.IsOpen&&PanelRect.Right()<=Bottom->Width&&PanelRect.Bottom()<=Bottom->Height){
+            if(_CompactPreviousPane.Width!=PanelRect.W||_CompactPreviousPane.Height!=PanelRect.H)
+                _CompactPreviousPane.Resize(PanelRect.W,PanelRect.H);
+            for(int row=0;row<PanelRect.H;++row)
+                std::copy_n(Bottom->Px.data()+size_t(PanelRect.Y+row)*Bottom->Width+PanelRect.X,
+                    PanelRect.W,_CompactPreviousPane.Px.data()+size_t(row)*PanelRect.W);
+            _CompactModeFadeStart=Time;
+        } else {
+            _CompactPreviousPane={};
+            _CompactModeFadeStart=-1;
+        }
+    }
     PanelOf(this)->Deactivate();
 #ifndef __3DS__
     if(DesktopHover){DesktopHover->sale_press_target=0;DesktopHover->pressed_control.clear();DesktopHover->press_origin.reset();}
@@ -1932,6 +1947,11 @@ void LotScreen::DrawBottom() {
     Hits.clear();
     UIUCP::Draw(*this, *Bottom, GadgetRect);
     PanelOf(this)->Draw(*Bottom, PanelRect);
+    _CompactPaneDrawn=true;
+    if(_CompactModeFadeStart>=0&&(!BlendPreviousModePane(*Bottom,_CompactPreviousPane,PanelRect,Time-_CompactModeFadeStart))){
+        _CompactPreviousPane={};
+        _CompactModeFadeStart=-1;
+    }
     // TS1: the active Sim's head in the middle of the pie (C# UIPieMenu draws the avatar head)
     if (Pie.IsOpen) Pie.Draw(*Bottom, S->SelectedSim() ? FaceFor(S->SelectedSim(), 0) : nullptr);
     if (!S->Dialogs.empty() && S->Dialogs.front().Type != 9 && S->Dialogs.front().Type != 10)

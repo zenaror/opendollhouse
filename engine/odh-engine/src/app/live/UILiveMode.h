@@ -49,6 +49,10 @@ private:
     int _InterestScroll = 0;
     int _CompactInterestTopic = -1;
     std::optional<bool> _CompactRelationshipStars;
+    std::string _CompactDetailTitle, _CompactDetailBody;
+    int _CompactDetailScroll = 0;
+    bool OpenCompactDetail(const std::string& id);
+    void DrawCompactDetail(Canvas& c, const Rect& r);
     odh_host::LiveRelationshipFilter _RelationshipFilter=odh_host::LiveRelationshipFilter::all;
     int _MotiveSim = -1;
     void UpdateMotiveDisplay();
