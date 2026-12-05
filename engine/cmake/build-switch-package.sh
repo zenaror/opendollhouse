@@ -28,5 +28,6 @@ cmake -S "$odh_root/engine/platform/switch" -B "$odh_build/app" -G Ninja \
   "-DODH_SWITCH_ICONV_ROOT=$odh_build/deps" \
   "-DZLIB_LIBRARY=$odh_deps/lib/libz.a" "-DZLIB_INCLUDE_DIR=$odh_deps/include"
 cmake --build "$odh_build/app" --parallel "${ODH_BUILD_JOBS:-2}"
+cp "$odh_root/engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "$odh_build/app/thai-breaks.bin"
 python3 "$odh_root/engine/platform/switch/create-relink-kit.py" "$odh_build" "$DEVKITPRO" "$odh_deps"
 printf 'Experimental package: %s\n' "$odh_build/app/opendollhouse.nro"

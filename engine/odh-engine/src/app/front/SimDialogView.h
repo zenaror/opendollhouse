@@ -17,6 +17,7 @@
 #include <array>
 #include <vector>
 #include "app/Canvas.h"
+#include "app/front/CompactText.h"
 #include "app/Input.h"
 #include "app/front/FrontUI.h"
 
@@ -111,7 +112,7 @@ private:
     int _SpellDescriptionWidth = 0;
     std::string _CompactBookIdentity;
     std::array<Canvas, 3> _SpellIcons;
-    std::vector<std::string> _SpellDescription;
+    std::vector<UTF8Line> _SpellDescription;
     bool UpdateSpellbook(LotSession& s, const AppInput& in);
     void DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom);
 };

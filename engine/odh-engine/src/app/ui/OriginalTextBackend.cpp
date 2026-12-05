@@ -36,23 +36,29 @@ front::TS1Size Font(int pixels) {
         if(delta<distance){best=size;distance=delta;}}
     return best;
 }
-std::vector<std::string> Lines(front::TS1Size font, const EncodedText& text, int width) {
-    const int available = width > 0 ? width : std::numeric_limits<int>::max() / 2;
-    if (text.utf8) return front::WrapUTF8(font, text.bytes, available);
-    return front::Wrap(font, text.bytes, available);
-}
-
-int LineWidth(front::TS1Size font, const std::string& line, bool utf8) {
-    return utf8 ? front::TextWidthUTF8(font, line) : front::TextW(font, line);
-}
-
 odh_host::TextOverlayExtent Measure(std::string_view text,uint8_t,int pixels,int wrap) {
     const auto font = Font(pixels);
     const auto encoded = Encode(text);
-    const auto lines = Lines(font, encoded, wrap);
+    const int available = wrap > 0 ? wrap : std::numeric_limits<int>::max() / 2;
+    const int lineHeight = std::max(1, front::TextH(font));
     int width = 0;
-    for (const auto& line : lines) width = std::max(width, LineWidth(font, line, encoded.utf8));
-    return {width, int(lines.size()) * std::max(1, front::TextH(font))};
+    if (encoded.utf8) {
+        const auto lines = front::WrapUTF8(font, encoded.bytes, available);
+        for (const auto& line : lines) width = std::max(width, front::TextWidthUTF8(font, line.Visual));
+        return {width, int(lines.size()) * lineHeight};
+    }
+    const auto lines = front::Wrap(font, encoded.bytes, available);
+    for (const auto& line : lines) width = std::max(width, front::TextW(font, line));
+    return {width, int(lines.size()) * lineHeight};
+}
+std::vector<odh_host::TextOverlayLineRange> MeasureLines(std::string_view text, uint8_t language, int pixels, int width) {
+    const int lineHeight = std::max(1, front::TextH(Font(pixels)));
+    const auto extent = Measure(text, language, pixels, width);
+    std::vector<odh_host::TextOverlayLineRange> ranges;
+    ranges.reserve(size_t(extent.height / lineHeight));
+    for (int y = 0; y < extent.height; y += lineHeight)
+        ranges.push_back({y, y + lineHeight});
+    return ranges;
 }
 std::string TutorialBytes(std::string_view text, uint8_t language) {
     auto bytes = odh_host::utf8_to_legacy_text(text, language);
@@ -75,7 +81,7 @@ odh_host::TextOverlayExtent MeasureAuthored(std::string_view text,uint8_t langua
 }
 
 odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedText& encoded,
-        odh_host::TextOverlayStyle style,const front::TS1Font* authored=nullptr) {
+        odh_host::TextOverlayStyle style,const front::TS1Font* authored=nullptr, uint8_t language=1) {
     odh_host::TextOverlayResult result;
     if(style.width<=0 || style.height<=0 || style.width>3840 || style.height>2160 ||
        frame.pixels.size()!=uint64_t(frame.width)*frame.height)return result;
@@ -84,17 +90,25 @@ odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedTex
     const int height=authored?authored->LineHeight():std::max(1,front::TextH(font));
     const int padding=std::clamp(style.padding,0,std::min(style.width,style.height)/2);
     const int innerWidth=std::max(1,style.width-2*padding),innerHeight=std::max(0,style.height-2*padding);
-    auto singleLine=encoded.bytes;
-    if(!style.wrap_lines)for(auto& ch:singleLine)if(ch=='\r'||ch=='\n')ch=' ';
-    auto lines=authored?front::Wrap(*authored,encoded.bytes,innerWidth):style.wrap_lines?Lines(font,encoded,innerWidth):
-        std::vector<std::string>{encoded.utf8?front::FitUTF8(font,singleLine,innerWidth):front::Fit(font,singleLine,innerWidth)};
-    result.line_count=lines.size();
-    const size_t rows=std::max<size_t>(1,innerHeight/height);
-    result.max_first_line=lines.size()>rows?lines.size()-rows:0;
-    result.first_line=std::min(style.first_line,result.max_first_line);
-    int offset=int(result.first_line)*height;
-    if(style.pixel_scroll_y){offset=std::clamp(*style.pixel_scroll_y,0,
-        std::max(0,int(lines.size())*height-innerHeight));result.first_line=size_t(offset/height);}
+    std::vector<std::string> lines;
+    std::vector<front::UTF8Line> unicode;
+    if (authored) lines = front::Wrap(*authored, encoded.bytes, innerWidth);
+    else if (style.wrap_lines && encoded.utf8) unicode = front::WrapUTF8(font, encoded.bytes, innerWidth);
+    else if (style.wrap_lines) lines = front::Wrap(font, encoded.bytes, innerWidth);
+    else {
+        auto singleLine = encoded.bytes;
+        for (auto& ch : singleLine) if (ch == '\r' || ch == '\n') ch = ' ';
+        lines.push_back(encoded.utf8 ? front::FitUTF8(font, singleLine, innerWidth) : front::Fit(font, singleLine, innerWidth));
+    }
+    result.line_count = lines.size() + unicode.size();
+    const size_t rows = std::max<size_t>(1, innerHeight / height);
+    result.max_first_line = result.line_count > rows ? result.line_count - rows : 0;
+    result.first_line = std::min(style.first_line, result.max_first_line);
+    int offset = int(result.first_line) * height;
+    if (style.pixel_scroll_y) {
+        offset = std::clamp(*style.pixel_scroll_y, 0, std::max(0, int(result.line_count) * height - innerHeight));
+        result.first_line = size_t(offset / height);
+    }
     Canvas canvas(style.width,style.height);
     for(int y=0;y<style.height;++y)for(int x=0;x<style.width;++x) {
         const int sx=style.x+x,sy=style.y+y;
@@ -105,20 +119,27 @@ odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedTex
     const auto& bg=style.background;canvas.FillRect(0,0,style.width,style.height,RGBA(bg[0],bg[1],bg[2],bg[3]));
     const auto background=canvas.Px;const auto& fg=style.foreground;
     result.visible_lines=0;
-    for(size_t line=result.first_line;line<lines.size();++line) {
-        const int y=style.wrap_lines?padding+int(line)*height-offset:(style.height-height)/2;
-        if(y>=style.height-padding)break;
-        if(y+height<=padding)continue;
-        int x=padding;const int width=authored?authored->Width(lines[line]):LineWidth(font,lines[line],encoded.utf8);
-        if(style.centered)x+=(innerWidth-width)/2;
-        else if(style.right_aligned)x+=innerWidth-width;
-        const auto color=RGBA(fg[0],fg[1],fg[2],fg[3]);
-        if(authored)authored->Draw(canvas,x,y,lines[line],color);
-        else if(encoded.utf8) front::TextUTF8(canvas,font,x,y,lines[line],color);
-        else front::Text(canvas,font,x,y,lines[line],color);
+    for (size_t index = result.first_line; index < result.line_count; ++index) {
+        const int y = style.wrap_lines ? padding + int(index) * height - offset : (style.height - height) / 2;
+        if (y >= style.height - padding) break;
+        if (y + height <= padding) continue;
+        const auto& line = unicode.empty() ? lines[index] : unicode[index].Visual;
+        const int width = authored ? authored->Width(line) :
+            (encoded.utf8 ? front::TextWidthUTF8(font, line) : front::TextW(font, line));
+        int x = padding;
+        if (style.centered) x += (innerWidth - width) / 2;
+        else if (!unicode.empty()) {
+            const bool right = style.right_aligned || language == 12;
+            if (right != unicode[index].RightToLeft) x += innerWidth - width;
+        } else if (style.right_aligned) x += innerWidth - width;
+        const auto color = RGBA(fg[0], fg[1], fg[2], fg[3]);
+        if (authored) authored->Draw(canvas, x, y, line, color);
+        else if (!unicode.empty()) front::TextUTF8(canvas, font, x, y, unicode[index], color);
+        else if (encoded.utf8) front::TextUTF8(canvas, font, x, y, line, color);
+        else front::Text(canvas, font, x, y, line, color);
         ++result.visible_lines;
     }
-    result.has_more=style.wrap_lines && offset+innerHeight<int(lines.size())*height;
+    result.has_more = style.wrap_lines && offset + innerHeight < int(result.line_count) * height;
     for(int y=0;y<style.height;++y)for(int x=0;x<style.width;++x) {
         const int sx=style.x+x,sy=style.y+y;if(sx<0||sy<0||sx>=int(frame.width)||sy>=int(frame.height))continue;
         const size_t local=size_t(y)*style.width+x;
@@ -129,8 +150,8 @@ odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedTex
     return result;
 }
 odh_host::TextOverlayResult Draw(odh::RasterFrame& frame,std::string_view text,
-                               uint8_t,odh_host::TextOverlayStyle style) {
-    return DrawEncoded(frame,Encode(text),style);
+                               uint8_t language,odh_host::TextOverlayStyle style) {
+    return DrawEncoded(frame,Encode(text),style,nullptr,language);
 }
 template<const front::TS1Font* (*face_provider)()>
 odh_host::TextOverlayResult DrawAuthored(odh::RasterFrame& frame,std::string_view text,
@@ -157,7 +178,7 @@ const odh_host::TextOverlayBackend* AuthoredTextBackend(std::string_view text,ui
     return &backend;
 }
 }
-odh_host::TextOverlayBackend GameFontTextBackend() { return {Measure,Draw}; }
+odh_host::TextOverlayBackend GameFontTextBackend() { return {Measure,Draw,MeasureLines}; }
 const odh_host::TextOverlayBackend* TutorialBodyTextBackend(std::string_view text,uint8_t language) {
     return AuthoredTextBackend<front::TutorialBodyFont>(text,language);
 }

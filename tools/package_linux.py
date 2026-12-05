@@ -16,6 +16,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = ('engine', 'include', 'src', 'tools', 'native', 'cmake', 'tests')
+THAI_DICTIONARY = 'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin'
 SOURCE_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.inc', '.in', '.cmake', '.py', '.sh', '.s', '.S', '.rc', '.vert', '.frag', '.java', '.xml', '.txt', '.inl', '.patch'}
 NOTICE_FILES = (
     'LICENSE', 'NOTICE.md',
@@ -24,6 +25,8 @@ NOTICE_FILES = (
     'engine/odh-engine/LICENSES/OFL-1.1-Inter.txt',
     'engine/odh-engine/LICENSES/OFL-1.1-OpenDollhouseFallback.txt',
     'engine/odh-engine/LICENSES/Apache-2.0-SheenBidi.txt',
+    'engine/odh-engine/LICENSES/Unicode-3.0-ThaiWordList.txt',
+    'engine/odh-engine/LICENSES/LGPL-2.1-TLWG-ThaiDictionary.txt',
     'engine/odh-engine/src/third_party/minimp3/LICENSE',
     'engine/odh-engine/LICENSES/MIT-stb-image-write.txt',
 )
@@ -175,7 +178,7 @@ def source_snapshot(repo, epoch):
         selected.append((str(rel), source_bytes(repo, rel), 0o644))
     for name in ('CMakeLists.txt', 'README.md', 'docs/references.md', 'docs/ai_agents/README.md',
                  'docs/ai_agents/building.md', 'engine/README.md', 'engine/odh-engine/UPSTREAM.json',
-                 'engine/odh-engine/Makefile.port', 'docs/linux-package.md'):
+                 'engine/odh-engine/Makefile.port', 'docs/linux-package.md', THAI_DICTIONARY):
         selected.append((name, source_bytes(repo, name), 0o644))
     for name in NOTICE_FILES:
         selected.append((name, source_bytes(repo, name), 0o644))
@@ -300,7 +303,8 @@ def main():
         files = [('odl-launcher/bin/opendollhouse', staged.read_bytes(), 0o755),
                  ('odl-launcher/opendollhouse', LAUNCHER.encode(), 0o755),
                  ('odl-launcher/README.md', source_bytes(repo, 'docs/linux-package.md'), 0o644),
-                 ('odl-launcher/source-snapshot.tar.gz', sources, 0o644)]
+                 ('odl-launcher/source-snapshot.tar.gz', sources, 0o644),
+                 ('odl-launcher/share/opendollhouse/thai-breaks.bin', source_bytes(repo, THAI_DICTIONARY), 0o644)]
         for name in NOTICE_FILES:
             dest = notice_destination(name)
             files.append(('odl-launcher/' + dest, source_bytes(repo, name), 0o644))

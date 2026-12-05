@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/front/CompactText.h"
 #include "app/front/ResGraphics.h"
+#include "app/front/ThaiLineBreaks.h"
 #include "linux_text_codec.hpp"
 #include <SheenBidi/SheenBidi.h>
 #include <algorithm>
@@ -123,30 +124,42 @@ void AppendRTLRun(std::string& visual, std::string_view run) {
     }
 }
 
-std::string ReorderUTF8(std::string_view text) {
+using BidiAlgorithm = std::unique_ptr<std::remove_pointer_t<SBAlgorithmRef>, decltype(&SBAlgorithmRelease)>;
+using BidiParagraph = std::unique_ptr<std::remove_pointer_t<SBParagraphRef>, decltype(&SBParagraphRelease)>;
+using BidiLine = std::unique_ptr<std::remove_pointer_t<SBLineRef>, decltype(&SBLineRelease)>;
+
+BidiAlgorithm MakeBidiAlgorithm(std::string_view text) {
     SBCodepointSequence input{SBStringEncodingUTF8, const_cast<char*>(text.data()), text.size()};
-    const std::unique_ptr<std::remove_pointer_t<SBAlgorithmRef>, decltype(&SBAlgorithmRelease)>
-        algorithm(SBAlgorithmCreate(&input), SBAlgorithmRelease);
+    return BidiAlgorithm(SBAlgorithmCreate(&input), SBAlgorithmRelease);
+}
+
+void AppendVisualLine(std::string& visual, std::string_view text, SBParagraphRef paragraph, size_t start, size_t length) {
+    if (!length) return;
+    const BidiLine line(paragraph ? SBParagraphCreateLine(paragraph, start, length) : nullptr, SBLineRelease);
+    if (!line) {
+        visual += text.substr(start, length);
+        return;
+    }
+    const auto* runs = SBLineGetRunsPtr(line.get());
+    const auto count = SBLineGetRunCount(line.get());
+    for (size_t i = 0; i < count; ++i) {
+        const auto part = text.substr(runs[i].offset, runs[i].length);
+        if (runs[i].level & 1) AppendRTLRun(visual, part);
+        else visual += part;
+    }
+}
+
+std::string ReorderUTF8(std::string_view text) {
+    const auto algorithm = MakeBidiAlgorithm(text);
     if (!algorithm) return std::string(text);
     std::string visual;
     visual.reserve(text.size());
     for (size_t start = 0; start < text.size();) {
-        const std::unique_ptr<std::remove_pointer_t<SBParagraphRef>, decltype(&SBParagraphRelease)>
-            paragraph(SBAlgorithmCreateParagraph(algorithm.get(), start, text.size() - start, SBLevelDefaultLTR),
-                      SBParagraphRelease);
-        if (!paragraph) return std::string(text);
-        const auto length = SBParagraphGetLength(paragraph.get());
+        const BidiParagraph paragraph(SBAlgorithmCreateParagraph(algorithm.get(), start, text.size() - start, SBLevelDefaultLTR),
+                                      SBParagraphRelease);
+        const auto length = paragraph ? SBParagraphGetLength(paragraph.get()) : 0;
         if (!length) return std::string(text);
-        const std::unique_ptr<std::remove_pointer_t<SBLineRef>, decltype(&SBLineRelease)>
-            line(SBParagraphCreateLine(paragraph.get(), start, length), SBLineRelease);
-        if (!line) return std::string(text);
-        const auto* runs = SBLineGetRunsPtr(line.get());
-        const auto count = SBLineGetRunCount(line.get());
-        for (size_t i = 0; i < count; ++i) {
-            const auto part = text.substr(runs[i].offset, runs[i].length);
-            if (runs[i].level & 1) AppendRTLRun(visual, part);
-            else visual += part;
-        }
+        AppendVisualLine(visual, text, paragraph.get(), start, length);
         start += length;
     }
     return visual;
@@ -406,34 +419,53 @@ std::string Clip(Face face, std::string_view text, int maxWidth) {
 }
 
 template <typename Face>
-std::vector<std::string> WrapLines(Face face, std::string_view text, int maxWidth) {
-    std::vector<std::string> result;
-    const auto lineBreak = [](char c) { return c == '\n' || c == '\r'; };
-    while (!text.empty()) {
-        size_t position = 0, lastSpace = std::string_view::npos;
+void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view text, int maxWidth) {
+    const auto algorithm = NeedsBidi(text) ? MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
+    const BidiParagraph paragraph(algorithm ? SBAlgorithmCreateParagraph(algorithm.get(), 0, text.size(), SBLevelDefaultLTR)
+                                             : nullptr, SBParagraphRelease);
+    const bool rtl = paragraph && (SBParagraphGetBaseLevel(paragraph.get()) & 1);
+    const auto thaiBreaks = ThaiLineBreaks(text);
+    for (size_t start = 0; start < text.size();) {
+        size_t position = start, lastBreak = std::string_view::npos;
         int width = 0;
         bool thaiBase = false;
-        while (position < text.size() && !lineBreak(text[position])) {
+        while (position < text.size()) {
             const auto scalar = ReadScalar(text.substr(position));
-            if ((scalar.value == U' ' || scalar.value == U'\t') && position) lastSpace = position;
+            if (position > start && ((scalar.value == U' ' || scalar.value == U'\t') ||
+                std::binary_search(thaiBreaks.begin(), thaiBreaks.end(), position))) lastBreak = position;
             const int advance = Glyph(nullptr, face, 0, 0, 0, scalar, text.substr(position, scalar.length), 0);
-            if (advance && width + advance > maxWidth && position && !(thaiBase && scalar.value == 0x0E33)) break;
+            if (advance && width + advance > maxWidth && position > start && !(thaiBase && scalar.value == 0x0E33)) break;
             width += advance;
             if (advance) thaiBase = scalar.value >= 0x0E01 && scalar.value <= 0x0E2E;
             position += scalar.length;
         }
-        const bool soft = position < text.size() && !lineBreak(text[position]);
-        if (soft && lastSpace != std::string_view::npos) position = lastSpace;
-        result.emplace_back(text.substr(0, position));
-        text.remove_prefix(position);
-        if (!text.empty() && lineBreak(text.front())) {
-            const bool crlf = text.size() > 1 && text[0] == '\r' && text[1] == '\n';
-            text.remove_prefix(crlf ? 2 : 1);
-        } else if (soft) {
-            while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
-        }
+        if (position < text.size() && lastBreak != std::string_view::npos) position = lastBreak;
+        auto& line = result.emplace_back();
+        line.RightToLeft = rtl;
+        AppendVisualLine(line.Visual, text, paragraph.get(), start, position - start);
+        start = position;
+        while (start < text.size() && (text[start] == ' ' || text[start] == '\t')) ++start;
+    }
+    if (text.empty()) result.emplace_back();
+}
+
+template <typename Face>
+std::vector<UTF8Line> WrapLines(Face face, std::string_view text, int maxWidth) {
+    std::vector<UTF8Line> result;
+    while (!text.empty()) {
+        const auto end = text.find_first_of("\r\n");
+        WrapParagraph(result, face, text.substr(0, end), maxWidth);
+        if (end == std::string_view::npos) break;
+        const bool crlf = end + 1 < text.size() && text[end] == '\r' && text[end + 1] == '\n';
+        text.remove_prefix(end + (crlf ? 2 : 1));
     }
     return result;
+}
+
+template <typename Face>
+int DrawLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow) {
+    if (shadow >> 24) PaintVisual(canvas, face, x + 1, y + 1, line.Visual, shadow);
+    return PaintVisual(canvas, face, x, y, line.Visual, color);
 }
 
 }
@@ -469,8 +501,19 @@ int TextWidthUTF8(TS1Size size, std::string_view text) { return Width(size, text
 int TextWidthUTF8(FontId font, std::string_view text) { return Width(font, text); }
 std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth) { return Clip(size, text, maxWidth); }
 std::string FitUTF8(FontId font, std::string_view text, int maxWidth) { return Clip(font, text, maxWidth); }
-std::vector<std::string> WrapUTF8(TS1Size size, std::string_view text, int maxWidth) { return WrapLines(size, text, maxWidth); }
-std::vector<std::string> WrapUTF8(FontId font, std::string_view text, int maxWidth) { return WrapLines(font, text, maxWidth); }
+std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth) { return WrapLines(size, text, maxWidth); }
+std::vector<UTF8Line> WrapUTF8(FontId font, std::string_view text, int maxWidth) { return WrapLines(font, text, maxWidth); }
+int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow) {
+    return DrawLine(canvas, size, x, y, line, color, shadow);
+}
+int TextUTF8(Canvas& canvas, FontId font, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow) {
+    return DrawLine(canvas, font, x, y, line, color, shadow);
+}
+void TextCenteredUTF8(Canvas& canvas, TS1Size size, const Rect& rect, const UTF8Line& line, uint32_t color, uint32_t shadow) {
+    const int x = rect.X + std::max(0, (rect.W - Width(size, line.Visual)) / 2);
+    const int y = rect.Y + (rect.H - LegacyHeight(size)) / 2;
+    DrawLine(canvas, size, x, y, line, color, shadow);
+}
 int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, std::string_view text, uint32_t color, uint32_t shadow) {
     return Draw(canvas, size, x, y, text, color, shadow);
 }

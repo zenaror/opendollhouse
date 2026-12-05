@@ -36,7 +36,7 @@ import hashlib,json,pathlib,sys
 root=pathlib.Path(sys.argv[1])
 # The recovered PC services live outside engine/ too. Record their readers,
 # headers and presentation sources so this package cannot silently mix revisions.
-files=[root/'CMakeLists.txt']+[p for directory in ('engine','src','include','tools')
+files=[root/'CMakeLists.txt',root/'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin']+[p for directory in ('engine','src','include','tools')
     for p in (root/directory).rglob('*')
     if p.is_file() and (p.suffix in ('.cpp','.c','.h','.hpp','.inl','.inc','.cmake','.sh') or p.name=='CMakeLists.txt')]
 print(json.dumps({str(p.relative_to(root)):

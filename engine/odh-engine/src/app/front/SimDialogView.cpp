@@ -394,7 +394,7 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
         const auto nameLines = WrapUTF8(TS1Size::S9, original::UIString(name), rect.W - 4);
         for (size_t i = 0; i < nameLines.size() && i < 2; ++i) {
             const Rect label(rect.X + 2, rect.Y + 57 + int(i) * 11, rect.W - 4, 11);
-            TextCenteredUTF8(bottom, TS1Size::S9, label, FitUTF8(TS1Size::S9, nameLines[i], label.W), RGBA(220, 230, 255));
+            TextCenteredUTF8(bottom, TS1Size::S9, label, nameLines[i], RGBA(220, 230, 255));
         }
     }
     if (page > 0) bottom.FillTriangle(8, 120, 20, 104, 20, 136, RGBA(150, 200, 255));

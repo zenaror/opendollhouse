@@ -28,7 +28,7 @@ import hashlib,json,pathlib,sys
 root=pathlib.Path(sys.argv[1]); files=[]
 for directory in ('engine','src','include','tools'):
  files += [p for p in (root/directory).rglob('*') if p.is_file() and not any(part in {'bin','obj','__pycache__','CMakeFiles','.git','node_modules'} for part in p.relative_to(root).parts) and p.suffix in ('.c','.cpp','.h','.hpp','.inl','.inc','.cmake','.txt','.java','.xml','.sh')]
-files += [root/'CMakeLists.txt',root/'src/pie_menu.cpp']
+files += [root/'CMakeLists.txt',root/'src/pie_menu.cpp',root/'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin']
 result={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(set(files))}
 dep=pathlib.Path(sys.argv[2])
 for name in ('include/iconv.h','lib/libiconv.so','share/source/libiconv-1.18.tar.gz','share/source/prepare-android-iconv.sh'):
@@ -56,6 +56,7 @@ jar cf "$odh_build/classes.jar" -C "$odh_build/classes" .
 "$odh_bt/d8" --lib "$odh_platform/android.jar" --min-api 26 --output "$odh_build/dex" "$odh_build/classes.jar"
 "$odh_bt/aapt2" link -I "$odh_platform/android.jar" --manifest "$odh_root/engine/platform/android/AndroidManifest.xml" -o "$odh_build/unsigned.apk"
 cp "$odh_build/dex/classes.dex" "$odh_build/apk/"
+cp "$odh_root/engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "$odh_build/apk/assets/thai-breaks.bin"
 cp "$odh_root/engine/odh-engine/LICENSE" "$odh_build/apk/assets/licenses/Sims3DS-MPL-2.0.txt"
 cp "$odh_root/engine/odh-engine/CREDITS.md" "$odh_build/apk/assets/licenses/Sims3DS-CREDITS.md"
 cp "$odh_iconv/share/licenses/"* "$odh_build/apk/assets/licenses/"

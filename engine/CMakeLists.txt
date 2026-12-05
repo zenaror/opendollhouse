@@ -267,6 +267,7 @@ set(ODH_ENGINE_SOURCES
   odh-engine/src/app/front/SaveOverlay.cpp
   odh-engine/src/app/front/SimDialogView.cpp
   odh-engine/src/app/front/CompactText.cpp
+  odh-engine/src/app/front/ThaiLineBreaks.cpp
   odh-engine/src/common/PortableBidiLibrary.c
   odh-engine/src/app/front/Spellbook.cpp
   odh-engine/src/app/front/TS1Font.cpp
@@ -535,6 +536,10 @@ if(BUILD_TESTING)
   add_executable(odh-game-font-text-backend tests/game_font_text_backend.cpp)
   target_link_libraries(odh-game-font-text-backend PRIVATE odh_engine)
   add_test(NAME game-font-text-backend COMMAND odh-game-font-text-backend)
+  add_executable(odh-thai-line-breaks tests/thai_line_breaks.cpp)
+  target_link_libraries(odh-thai-line-breaks PRIVATE odh_engine)
+  add_test(NAME thai-line-breaks COMMAND odh-thai-line-breaks
+    ${CMAKE_CURRENT_SOURCE_DIR}/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin)
   add_executable(odh-save-import-policy-contract tests/save_import_policy_contract.cpp)
   target_link_libraries(odh-save-import-policy-contract PRIVATE odh_engine)
   add_test(NAME save-import-policy-contract COMMAND odh-save-import-policy-contract)

@@ -21,8 +21,18 @@ int TextWidthUTF8(TS1Size size, std::string_view text);
 int TextWidthUTF8(FontId font, std::string_view text);
 std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth);
 std::string FitUTF8(FontId font, std::string_view text, int maxWidth);
-std::vector<std::string> WrapUTF8(TS1Size size, std::string_view text, int maxWidth);
-std::vector<std::string> WrapUTF8(FontId font, std::string_view text, int maxWidth);
+// Wrapped lines are already in visual order. The source text stays logical
+// so editing and serialization never depend on the presentation.
+struct UTF8Line {
+    std::string Visual;
+    bool RightToLeft = false;
+};
+std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth);
+std::vector<UTF8Line> WrapUTF8(FontId font, std::string_view text, int maxWidth);
+int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow = 0);
+int TextUTF8(Canvas& canvas, FontId font, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow = 0);
+void TextCenteredUTF8(Canvas& canvas, TS1Size size, const Rect& rect, const UTF8Line& line,
+                      uint32_t color, uint32_t shadow = 0);
 int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, std::string_view text, uint32_t color, uint32_t shadow = 0);
 int TextUTF8(Canvas& canvas, FontId font, int x, int y, std::string_view text,
              uint32_t color, uint32_t shadow = 0);

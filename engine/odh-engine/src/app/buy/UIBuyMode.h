@@ -12,6 +12,7 @@
 // description, motive ratings) goes to the top screen next to the ghost; the hand tool picks objects up from the
 // touch view or with the cursor + A.
 #pragma once
+#include "app/front/CompactText.h"
 #include <array>
 #include <optional>
 #include <string>
@@ -73,7 +74,7 @@ private:
     int _CompactQueryPage = 0, _CompactQueryLastPage = 0;
     int _CompactQueryTextWidth = 0, _CompactQueryDescriptionLines = 0;
     uint8_t _CompactQueryLanguage = 0;
-    std::vector<std::string> _CompactQueryLines;
+    std::vector<front::UTF8Line> _CompactQueryLines;
     Rect _GridRect;
     int _Pages = 1;
     // touch placement: second tap on the ghost's tile buys

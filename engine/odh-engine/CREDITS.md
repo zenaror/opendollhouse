@@ -29,6 +29,8 @@ marked in the code (`TS1(sims)`, `FIX(sims)`, `STUB(3ds)`) and listed in `src/*/
 | **Inter** typeface by The Inter Project Authors — <https://github.com/rsms/inter> | glyph bitmaps generated into `src/app/FontData.h` by `src/app/tools/genfont.py` | SIL Open Font License 1.1, see [LICENSES/OFL-1.1-Inter.txt](LICENSES/OFL-1.1-Inter.txt) |
 | **OpenDollhouse fallback glyph atlas**, derived from [GNU Unifont 16.0.04](https://unifoundry.com/pub/unifont/unifont-16.0.04/) | `src/third_party/odh_fallback_font/` | SIL Open Font License 1.1, see [LICENSES/OFL-1.1-OpenDollhouseFallback.txt](LICENSES/OFL-1.1-OpenDollhouseFallback.txt) |
 | **SheenBidi 2.9.0** by Muhammad Tayyab Akram — [upstream](https://github.com/Tehreer/SheenBidi/tree/v2.9.0) | `src/third_party/sheenbidi/` | Apache License 2.0, see [LICENSES/Apache-2.0-SheenBidi.txt](LICENSES/Apache-2.0-SheenBidi.txt) |
+| **ICU 77.1 Thai word list** by Unicode, Inc. and contributors | `src/third_party/thai_dictionary/` | Unicode License V3, see [LICENSES/Unicode-3.0-ThaiWordList.txt](LICENSES/Unicode-3.0-ThaiWordList.txt) |
+| **TLWG Thai word list** from [LibThai 0.1.29](https://github.com/tlwg/libthai/tree/v0.1.29/data) | Replaceable file `thai-breaks.bin` | LGPL 2.1 or later, see [LICENSES/LGPL-2.1-TLWG-ThaiDictionary.txt](LICENSES/LGPL-2.1-TLWG-ThaiDictionary.txt) |
 
 ## Assets included
 

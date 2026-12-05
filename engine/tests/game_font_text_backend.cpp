@@ -69,7 +69,7 @@ int main(){try{
             "The built-in Latin alphabet must preserve its authored advances");
     const auto compactLine = TextWidthUTF8(TS1Size::S10, "東京");
     const auto chineseLines = WrapUTF8(TS1Size::S10, "東京北京", compactLine);
-    require(chineseLines.size() == 2 && chineseLines[0] == "東京" && chineseLines[1] == "北京",
+    require(chineseLines.size() == 2 && chineseLines[0].Visual == "東京" && chineseLines[1].Visual == "北京",
             "Wrapping must split Chinese text at a complete UTF-8 boundary");
     // PangoLayout, auto-direction, exposes this visual sequence for the
     // same logical text. Reversing the entire string would scramble both runs.
@@ -77,6 +77,22 @@ int main(){try{
             "Hebrew visual order must preserve number and Latin run order");
     require(PortableVisualOrderUTF8("(שָלום)") == "(םולשָ)",
             "The Hebrew combining mark must travel with its base and mirror brackets");
+    const auto mixedParagraph = std::string("שלום 123 LATIN! אבג\nIndependent paragraph.");
+    const int paragraphWidth = TextWidthUTF8(TS1Size::S10, "LATIN! אבג");
+    const auto mixedLines = WrapUTF8(TS1Size::S10, mixedParagraph, paragraphWidth);
+    require(mixedLines.size() >= 3 && mixedLines[0].RightToLeft && mixedLines[1].RightToLeft &&
+            mixedLines[0].Visual == "123 םולש" && mixedLines[1].Visual == "גבא !LATIN" &&
+            !mixedLines[2].RightToLeft, "A soft break must preserve the paragraph base and the next paragraph must reset it");
+    require(PortableVisualOrderUTF8("LATIN! אבג") != mixedLines[1].Visual,
+            "The comparison must detect the previous isolated-line algorithm");
+    Canvas wrappedHebrew(210, 32), isolatedHebrew(210, 32);
+    TextUTF8(wrappedHebrew, TS1Size::S10, 0, 0, mixedLines[1], simapp::RGBA(255, 255, 255));
+    TextUTF8(isolatedHebrew, TS1Size::S10, 0, 0, "LATIN! אבג", simapp::RGBA(255, 255, 255));
+    require(wrappedHebrew.Px != isolatedHebrew.Px, "The draw path must not resolve a wrapped line for a second time");
+    auto ranges = backend.lines(mixedParagraph, 12, 10, paragraphWidth);
+    require(ranges.size() == mixedLines.size() && ranges[1].top == ranges[0].bottom,
+            "The editing viewport must use actual wrapped line ranges");
+    std::cout << "Hebrew mixed paragraph preserved after a soft break, including punctuation and number order\n";
     // Pango/Noto Sans Thai has the same advances for all three strings.
     // Both marks lie over the base, with the tone above the vowel.
     auto renderThai = [](std::string_view text) {
@@ -118,14 +134,58 @@ int main(){try{
     require(saraDot[0]<=saraDot[1] && saraDot[2]>standaloneTone[3] &&
             saraVowel[0]<=saraVowel[1] && saraVowel[2]>saraDot[3],
             "Sara Am must place its dot under the tone over the base and keep its following stroke");
-    require(WrapUTF8(TS1Size::S16, "กิ่", 1)==std::vector<std::string>{"กิ่"} &&
-            WrapUTF8(TS1Size::S16, "ก่ำ", thaiAdvance)==std::vector<std::string>{"ก่ำ"},
+    const auto vowelLine = WrapUTF8(TS1Size::S16, "กิ่", 1);
+    const auto saraLine = WrapUTF8(TS1Size::S16, "ก่ำ", thaiAdvance);
+    require(vowelLine.size() == 1 && vowelLine[0].Visual == "กิ่" &&
+            saraLine.size() == 1 && saraLine[0].Visual == "ก่ำ",
             "A narrow Thai line must keep a vowel or tone with its consonant");
     style.width=60;style.height=30;style.wrap_lines=true;style.first_line=999;
     const auto scrolled=backend.draw(frame,"Uma casa para a família e os amigos",14,style);
     require(scrolled.line_count>1&&scrolled.first_line==scrolled.max_first_line&&!scrolled.has_more,
             "wrapped text must stop on the last full page");
     simapp::original::InstallTextBackendIfNeeded();
+    const auto editLongDescription = [&] {
+        FrontDialog details;
+        Canvas field(800, 600);
+        std::string initial;
+        for (int row = 0; row < 14; ++row) initial += mixedParagraph + "\n";
+        initial += "LATIN! אבג";
+        std::string accepted;
+        details.ShowLotDetails("Mixed text", initial, "Lot details", {"Save", "Cancel"},
+            [&](int choice, const std::string&, const std::string& description) {
+                if (choice == 0) accepted = description;
+            });
+        require(details.Draw(field), "Lot editor did not open");
+        simapp::AppInput focus;
+        focus.TouchDown = true;
+        focus.TouchX = 260;
+        focus.TouchY = 270;
+        require(details.Update(focus) && details.WantsTextInput(), "Long description could not take focus");
+        details.Draw(field);
+        const auto last = field.Px;
+        simapp::AppInput home;
+        using Edit = simapp::AppInput::TextEvent;
+        home.TextEvents = {{Edit::Type::Home, {}}};
+        details.Update(home);
+        field.Clear(simapp::RGBA(0,0,0));
+        details.Draw(field);
+        require(field.Px != last, "The focused viewport did not follow Home on the long wrapped description");
+        simapp::AppInput edit;
+        edit.TextEvents = {{Edit::Type::End, {}}, {Edit::Type::Left, {}}, {Edit::Type::Delete, {}},
+                           {Edit::Type::Insert, "ת"}};
+        details.Update(edit);
+        simapp::AppInput save;
+        save.Down = simapp::BTN_A;
+        details.Update(save);
+        const std::string expected = initial.substr(0, initial.size() - std::string("ג").size()) + "ת";
+        require(accepted == expected, "Moving the caret in mixed text must preserve logical UTF-8 in the saved field");
+        return accepted;
+    };
+    const auto referenceEdit = editLongDescription();
+    const auto defaultBackend = odh_host::set_text_overlay_backend(backend);
+    require(editLongDescription() == referenceEdit, "The portable fallback and PC must commit the same mixed text edit");
+    odh_host::set_text_overlay_backend(defaultBackend);
+    std::cout << "Hebrew long edit: Home/End viewport and logical Left/Delete/Insert round-trip\n";
     FrontDialog dialog;
     Canvas desktop(800,600);
     std::string longNotice;

@@ -44,4 +44,5 @@ foreach(odh_notice IN LISTS odh_engine_notices)
   get_filename_component(odh_leaf "${odh_notice}" NAME)
   list(APPEND odh_notices FILE "${odh_notice}" "licenses/${odh_leaf}")
 endforeach()
-vita_create_vpk(OpenDollhouse.vpk ODH000001 eboot.bin VERSION 00.01 NAME "OpenDollhouse" ${odh_notices})
+vita_create_vpk(OpenDollhouse.vpk ODH000001 eboot.bin VERSION 00.01 NAME "OpenDollhouse" ${odh_notices}
+  FILE "${CMAKE_CURRENT_LIST_DIR}/../../../engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "thai-breaks.bin")

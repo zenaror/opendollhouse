@@ -1804,10 +1804,10 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
     auto lines = WrapUTF8(TS1Size::S10, text, pw - 26);
     // long descriptions (Magic Town, Vacation): keep the last lines (cost / instructions), shorten the middle
     if (lines.size() > 9) {
-        std::vector<std::string> keep(lines.begin(), lines.begin() + 5);
-        keep.back() += "...";
+        std::vector<UTF8Line> keep(lines.begin(), lines.begin() + 5);
+        keep.back().Visual += "...";
         size_t tail = 0;
-        for (size_t i = 0; i < lines.size(); i++) if (lines[i].rfind("Cost:", 0) == 0 || lines[i].rfind("This is", 0) == 0 || lines[i].rfind("Please", 0) == 0 || lines[i].rfind("Pick or", 0) == 0) { tail = i; break; }
+        for (size_t i = 0; i < lines.size(); i++) if (lines[i].Visual.rfind("Cost:", 0) == 0 || lines[i].Visual.rfind("This is", 0) == 0 || lines[i].Visual.rfind("Please", 0) == 0 || lines[i].Visual.rfind("Pick or", 0) == 0) { tail = i; break; }
         if (tail > 5) keep.insert(keep.end(), lines.begin() + tail, lines.end());
         if (keep.size() > 10) keep.resize(10);
         lines = keep;

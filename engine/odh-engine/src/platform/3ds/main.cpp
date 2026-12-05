@@ -33,6 +33,7 @@
 #include "app/App.h"
 #include "app/front/FrontAudio.h"
 #include "app/Font.h"
+#include "app/front/ThaiLineBreaks.h"
 #include "app/HandheldLanguage.h"
 #include "reference_patch_setup.hpp"
 #include "odh/game_languages.hpp"
@@ -536,6 +537,9 @@ int main(int argc, char** argv) {
            osGetMemRegionFree(MEMREGION_APPLICATION) / 1048576.0, __ctru_heap_size / 1048576.0,
            __ctru_linear_heap_size / 1048576.0, linearSpaceFree() / 1048576.0);
 
+    const bool thaiDictionary = simapp::front::LoadThaiLineBreakDictionary(
+        "sdmc:/3ds/OpenDollhouse/thai-breaks.bin");
+    std::printf("[ui] Thai word wrapping: %s\n", thaiDictionary ? "TLWG dictionary loaded" : "built-in ICU dictionary");
     const auto language = StartupLanguage();
     if (!language) {
         ExportSessionLog();

@@ -7,8 +7,8 @@ Notable changes for players and contributors, following
 
 ### Portable controls and saves
 
-- Portable interfaces support more scripts, including mixed Hebrew text and
-  Thai marks. Switch, Vita, and Android can scroll long help, catalog and
+- Portable interfaces support more scripts, including wrapped Hebrew text
+  with mixed directions and Thai marks and dictionary-based line breaks. Switch, Vita, and Android can scroll long help, catalog and
   dialog text with their native controls.
 - New 3DS can change simulation speed without leaving Buy or Build Mode,
   page through large action menus, and inspect family biographies,

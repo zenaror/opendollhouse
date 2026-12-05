@@ -53,6 +53,7 @@
 #include "../android/AndroidDiagnostics.h"
 #endif
 #include "app/buy/UIObjectHolder.h"
+#include "app/front/ThaiLineBreaks.h"
 #include "DesktopHotkeys.h"
 #include "SdlOriginalCursor.h"
 #include "language_picker.hpp"
@@ -470,6 +471,34 @@ void ConsoleStage(const char* stage) {
 }
 #endif
 
+#if !defined(ODH_DESKTOP_PANGO)
+bool LoadStartupThaiDictionary() {
+    using namespace simapp::front;
+#if defined(ODH_PLATFORM_SWITCH)
+    return LoadThaiLineBreakDictionary("sdmc:/switch/OpenDollhouse/thai-breaks.bin");
+#elif defined(ODH_PLATFORM_VITA)
+    return LoadThaiLineBreakDictionary("ux0:/data/OpenDollhouse/thai-breaks.bin") ||
+           LoadThaiLineBreakDictionary("app0:/thai-breaks.bin");
+#elif defined(__ANDROID__)
+    // SDL resolves this name against the APK assets. Nothing is copied to disk,
+    // and the renderer never opens the asset during gameplay.
+    const auto close = [](SDL_RWops* file) { SDL_RWclose(file); };
+    std::unique_ptr<SDL_RWops, decltype(close)> file(SDL_RWFromFile("thai-breaks.bin", "rb"), close);
+    if (!file) return false;
+    const auto size = SDL_RWsize(file.get());
+    if (size <= 0 || size > static_cast<Sint64>(ThaiLineBreakDictionaryMaxBytes)) return false;
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    return SDL_RWread(file.get(), bytes.data(), 1, bytes.size()) == bytes.size() &&
+           SetThaiLineBreakDictionary(std::move(bytes));
+#else
+    std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(), SDL_free);
+    if (!base) return false;
+    const auto path = (fs::u8path(base.get()) / "../share/opendollhouse/thai-breaks.bin").lexically_normal().u8string();
+    return LoadThaiLineBreakDictionary(std::string_view(reinterpret_cast<const char*>(path.data()), path.size()));
+#endif
+}
+#endif
+
 int Run(Options options) {
     Prepare(options);
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
@@ -518,6 +547,10 @@ int Run(Options options) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_EVENTS | controllerFlags) != 0)
         throw std::runtime_error(std::string("SDL initialization failed: ") + SDL_GetError());
     SdlLifetime sdlLifetime;
+#if !defined(ODH_DESKTOP_PANGO)
+    std::printf("[ui] Thai word wrapping: %s\n",
+        LoadStartupThaiDictionary() ? "TLWG dictionary loaded" : "built-in ICU dictionary");
+#endif
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
     const SDL_Point* fixedDisplay=nullptr;
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)

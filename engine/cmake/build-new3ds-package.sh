@@ -83,6 +83,7 @@ cp "$odh_root/engine/odh-engine/LICENSE" "$odh_root/engine/odh-engine/CREDITS.md
 cp "$odh_root/engine/odh-engine/src/third_party/minimp3/LICENSE" "$odh_build/package/3ds/OpenDollhouse/licenses/minimp3.txt"
 cp "$odh_root/engine/platform/new3ds/licenses/"* "$odh_build/package/3ds/OpenDollhouse/licenses/"
 cp "$odh_root/engine/platform/new3ds/README.md" "$odh_build/package/3ds/OpenDollhouse/README.md"
+cp "$odh_root/engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "$odh_build/package/3ds/OpenDollhouse/thai-breaks.bin"
 python3 - "$odh_root" "$odh_build" <<'PY'
 import pathlib,sys,json,hashlib
 root,out=map(pathlib.Path,sys.argv[1:])

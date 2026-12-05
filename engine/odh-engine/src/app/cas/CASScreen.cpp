@@ -752,7 +752,16 @@ static void WrappedBiography(Canvas& canvas, const Rect& bounds, std::string_vie
     const int count = std::min(int(lines.size()), bounds.H / height);
     for (int line = 0; line < count; ++line) {
         auto value = lines[size_t(line)];
-        if (line + 1 == count && count < int(lines.size())) value = front::FitUTF8(size, value + " ...", bounds.W);
+        if (line + 1 == count && count < int(lines.size())) {
+            if (value.RightToLeft) {
+                while (!value.Visual.empty() && front::TextWidthUTF8(size, "... " + value.Visual) > bounds.W) {
+                    size_t next = 1;
+                    while (next < value.Visual.size() && (uint8_t(value.Visual[next]) & 0xC0) == 0x80) ++next;
+                    value.Visual.erase(0, next);
+                }
+                value.Visual.insert(0, "... ");
+            } else value.Visual = front::FitUTF8(size, value.Visual + " ...", bounds.W);
+        }
         front::TextUTF8(canvas, size, bounds.X, bounds.Y + line * height, value, color);
     }
 }

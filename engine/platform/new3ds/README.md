@@ -40,6 +40,7 @@ game. OpenDollhouse verifies and copies the pack into the save profile on
 first import. Subsequent launches verify and use the selected copy.
 The import directory may then be removed. Place loose object IFF files
 in `game/Downloads` or its subfolders.
+Keep the supplied `thai-breaks.bin` beside `opendollhouse.3dsx` for Thai word wrapping.
 
 Open the `.3dsx` through the Homebrew Launcher. The memory limit depends on the
 process used by the launcher; the engine retains the Sims3DS adapter's limits
