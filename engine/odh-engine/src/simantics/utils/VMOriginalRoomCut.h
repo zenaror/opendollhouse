@@ -130,10 +130,10 @@ inline std::optional<st::Point> PickOriginalWallTile(LotView::WorldState& world,
             const int farRise = 2 * halfHeight - (heights[3] - heights[1]) * heightScale;
             if (farRise == 0) return canonical;
             const double nearFraction = (cursor.Y - vertex.Y - diagonal * sideRise) / farRise;
-            const int near = int(nearFraction * 16) & 15;
-            const int far = int((nearFraction + diagonal) * 16) & 15;
-            *cameraAnchor = Rotate({selected.X * 16 + (right ? far : near),
-                                    selected.Y * 16 + (right ? near : far)},
+            const int nearOffset = int(nearFraction * 16) & 15;
+            const int farOffset = int((nearFraction + diagonal) * 16) & 15;
+            *cameraAnchor = Rotate({selected.X * 16 + (right ? farOffset : nearOffset),
+                                    selected.Y * 16 + (right ? nearOffset : farOffset)},
                                     inverseTurn, SourceStride * 16 - 1);
         }
         return canonical;
@@ -168,9 +168,9 @@ inline st::Point ProjectOriginalCameraAnchor(const LotView::WorldState& world,
     const int diagonal = (heights[1] - heights[3] + 4) * heightScale;
     int down = diagonal * x / 16;
     if (x != y) {
-        const int far = std::max(x, y), near = std::min(x, y);
-        const int step = (heights[1] - heights[x > y ? 2 : 0] + 2) * heightScale * far / 16;
-        down = step + (diagonal * far / 16 - step) * near / far;
+        const int farOffset = std::max(x, y), nearOffset = std::min(x, y);
+        const int step = (heights[1] - heights[x > y ? 2 : 0] + 2) * heightScale * farOffset / 16;
+        down = step + (diagonal * farOffset / 16 - step) * nearOffset / farOffset;
     }
     const int halfWidth = (8 << zoom) * scale;
     const int halfHeight = (4 << zoom) * scale;
