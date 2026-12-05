@@ -9,7 +9,6 @@
 #include "app/ui/OriginalPCUI.h"
 #else
 #include "app/cas/SavedCASFaces.h"
-#include "app/ui/UIGraphics.h"
 #include "linux_cas_preview.hpp"
 #endif
 #include "app/cas/CASFamilyWriter.h"
@@ -604,7 +603,8 @@ bool CASSimPreview::DrawPieHead(Canvas& canvas,int cx,int cy,float yaw,float pit
     return result.Pixels != 0;
 }
 
-void CASSimPreview::RenderPortraits(CASPortraits& out, bool frontFacing, odh_host::LinuxCasPreview* savedRenderer) {
+void CASSimPreview::RenderPortraits(CASPortraits& out, bool frontFacing,
+                                   odh_host::LinuxCasPreview* savedRenderer, const odh::BitmapImage* backdrop) {
     if (!_Avatar) return;
     // neutral pose
     auto savedAnim = _Anim; double savedMs = _AnimMs;
@@ -645,16 +645,7 @@ void CASSimPreview::RenderPortraits(CASPortraits& out, bool frontFacing, odh_hos
         if (!savedRenderer) throw std::logic_error("Missing CAS portrait renderer");
         const auto* head = savedRenderer->hud_portrait(body);
         if (!head) throw odh::FormatError(savedRenderer->diagnostic());
-        odh::BitmapImage background{};
-        const auto* sheet = UIGraphics::Get().Image("CPanel/People/PeopleTemplate.bmp");
-        if (sheet) {
-            background.width = sheet->Width; background.height = sheet->Height;
-            background.bit_count = 32; background.top_down = true;
-            background.pixels.reserve(sheet->Px.size());
-            for (const uint32_t pixel : sheet->Px)
-                background.pixels.push_back({uint8_t(pixel),uint8_t(pixel >> 8),uint8_t(pixel >> 16),uint8_t(pixel >> 24)});
-        }
-        ComposeSavedFaces(*head,sheet ? &background : nullptr,out.Faces);
+        ComposeSavedFaces(*head, backdrop, out.Faces);
 #else
         OriginalPCUI::Get().GenerateFaces(body,out.Faces);
 #endif

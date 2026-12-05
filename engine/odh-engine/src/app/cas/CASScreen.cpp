@@ -11,7 +11,10 @@
 // personality traits with 25 points, the astrological sign, the bio; Done with points left -> "More Personality!").
 #include "app/cas/CASScreen.h"
 #ifdef __3DS__
+#include "app/front/ResGraphics.h"
 #include "linux_cas_preview.hpp"
+#include "odh/bitmap.hpp"
+#include <optional>
 #endif
 #include "files/LoadProgress.h"
 #include "app/Font.h"
@@ -354,7 +357,15 @@ void CASScreen::SaveFamily() {
         // Retain the small portrait cache only for this household save.
         odh_host::LinuxCasPreview renderer(_Cfg.DataRoot,FSO::Content::Content::Get()->CacheDir,
                                            FSO::Files::VisitLiveInstallDirectory);
-        for (size_t i = 0; i < portraits.size(); ++i) _Lineup[i]->RenderPortraits(portraits[i],true,&renderer);
+        // The front end already opened this archive, even before a lot was visited.
+        std::optional<odh::BitmapImage> peopleTemplate;
+        {
+            const auto bytes = front::ResGraphics::Get().Raw("CPanel/People/PeopleTemplate.bmp");
+            if (!bytes.empty()) peopleTemplate = odh::read_bmp(odh::View(bytes.data(), bytes.size()));
+        }
+        const auto* backdrop = peopleTemplate ? &*peopleTemplate : nullptr;
+        for (size_t i = 0; i < portraits.size(); ++i)
+            _Lineup[i]->RenderPortraits(portraits[i], true, &renderer, backdrop);
 #else
         for (size_t i = 0; i < portraits.size(); ++i) _Lineup[i]->RenderPortraits(portraits[i],true);
 #endif

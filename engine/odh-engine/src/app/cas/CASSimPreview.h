@@ -23,6 +23,7 @@
 namespace FSO { namespace Vitaboy { class SimAvatar; class Outfit; class Animation; class Skeleton; } }
 namespace FSO::Files::Formats::IFF::Chunks { class STR; }
 
+namespace odh { struct BitmapImage; }
 namespace odh_host { class LinuxCasPreview; }
 
 namespace simapp { namespace cas {
@@ -68,7 +69,9 @@ public:
     bool DrawPieHead(Canvas& canvas, int cx, int cy, float yaw, float pitch, float scaleFactor = 1.f);
 
     /// Renders the five portrait images of a character file, in the neutral standing pose.
-    void RenderPortraits(CASPortraits& out, bool frontFacing = false, odh_host::LinuxCasPreview* savedRenderer = nullptr);
+    void RenderPortraits(CASPortraits& out, bool frontFacing = false,
+                         odh_host::LinuxCasPreview* savedRenderer = nullptr,
+                         const odh::BitmapImage* backdrop = nullptr);
 
     /// Pitch towards the camera (radians, 0 = the game's 30-degree view; 0.52 = level). Default 0.3.
     void SetTilt(float radians) { _TiltAngle = radians; }
