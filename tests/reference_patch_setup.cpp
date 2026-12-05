@@ -6,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <stdexcept>
+#include <vector>
 using namespace odh_host;
 namespace fs=std::filesystem;
 void need(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -30,6 +31,19 @@ int main(int argc,char** argv){try{
             fs::remove_all(root, error);
         }
     } cleanup{base};
+    auto args=[](std::initializer_list<std::string> arguments){
+        std::vector<std::string> values(arguments);
+        std::vector<char*> argv;
+        for(auto& value:values)argv.push_back(value.data());
+        return reference_patch_arguments(int(argv.size()), argv.data());
+    };
+    need(args({"game","--language","pt-BR"}).ImportSource.empty(),"normal portable boot doesn't request an import");
+    need(args({"game","--resource-patches","sdmc:/patch path"}).OverrideRoot=="sdmc:/patch path","portable argv has an independent temporary override");
+    need(args({"game","--import-reference-patches","reference-patches-import"}).ImportSource=="reference-patches-import",
+        "portable argv specifies a verified import");
+    rejects([&]{args({"game","--resource-patches","--language"});},"portable override with missing path refuses");
+    rejects([&]{args({"game","--resource-patches","one","--resource-patches","two"});},"duplicate portable overrides refuse");
+    rejects([&]{args({"game","--resource-patches","one","--import-reference-patches","two"});},"portable routes remain mutually exclusive");
     const auto save=base/"profile";const auto source=base/"source";
     fs::create_directory(save);fs::create_directory(source);
     auto ids=reference_patch_identities();std::array<std::string,4> payload;

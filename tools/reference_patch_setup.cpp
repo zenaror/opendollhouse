@@ -5,6 +5,7 @@
 #include <fstream>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 namespace odh_host {
 namespace {
@@ -94,6 +95,23 @@ fs::path reference_patch_inbox(const fs::path& save_root){
         fail("expected an import directory: "+inbox.string());
     return inbox;
 }
+ReferencePatchRequest reference_patch_arguments(int argc, char* const* argv) {
+    ReferencePatchRequest result;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view flag(argv[i] ? argv[i] : "");
+        fs::path* target = flag == "--resource-patches" ? &result.OverrideRoot :
+            flag == "--import-reference-patches" ? &result.ImportSource : nullptr;
+        if (!target) continue;
+        if (++i == argc || !argv[i] || !*argv[i] || std::string_view(argv[i]).substr(0, 2) == "--")
+            fail("missing path for " + std::string(flag));
+        if (!target->empty()) fail("duplicate " + std::string(flag));
+        *target = argv[i];
+    }
+    if (!result.ImportSource.empty() && !result.OverrideRoot.empty())
+        fail("use either import or --resource-patches, not both");
+    return result;
+}
+
 ReferencePatchSelection prepare_reference_patches(const fs::path& save_root,const fs::path& source,
         const fs::path& override_root,const ReferencePatchIdentities& ids){
     if(!source.empty() && !override_root.empty())fail("use either import or --resource-patches, not both");

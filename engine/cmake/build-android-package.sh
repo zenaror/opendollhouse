@@ -28,7 +28,7 @@ import hashlib,json,pathlib,sys
 root=pathlib.Path(sys.argv[1]); files=[]
 for directory in ('engine','src','include','tools'):
  files += [p for p in (root/directory).rglob('*') if p.is_file() and not any(part in {'bin','obj','__pycache__','CMakeFiles','.git','node_modules'} for part in p.relative_to(root).parts) and p.suffix in ('.c','.cpp','.h','.hpp','.inl','.inc','.cmake','.txt','.java','.xml','.sh')]
-files += [root/'CMakeLists.txt',root/'src/pie_menu.cpp',root/'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin']
+files += [root/'CMakeLists.txt',root/'src/pie_menu.cpp',root/'engine/cmake/generate-android-languages.py',root/'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin']
 result={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(set(files))}
 dep=pathlib.Path(sys.argv[2])
 for name in ('include/iconv.h','lib/libiconv.so','share/source/libiconv-1.18.tar.gz','share/source/prepare-android-iconv.sh'):
@@ -51,7 +51,9 @@ cp "$odh_build/native/libmain.so" "$odh_build/apk/lib/arm64-v8a/"
 cp "$odh_build/native/SDL2/libSDL2.so" "$odh_build/apk/lib/arm64-v8a/"
 "$odh_ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$odh_build/apk/lib/arm64-v8a/"*.so
 mapfile -t odh_java < <(find "$odh_sdl/android-project/app/src/main/java" "$odh_root/engine/platform/android/java" -name '*.java' -type f | sort)
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$odh_platform/android.jar:$odh_bt/core-lambda-stubs.jar" -d "$odh_build/classes" "${odh_java[@]}"
+odh_languages="$odh_build/generated/org/opendollhouse/GameLanguages.java"
+python3 "$odh_root/engine/cmake/generate-android-languages.py" "$odh_root/include/odh/game_languages.hpp" "$odh_languages"
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$odh_platform/android.jar:$odh_bt/core-lambda-stubs.jar" -d "$odh_build/classes" "${odh_java[@]}" "$odh_languages"
 jar cf "$odh_build/classes.jar" -C "$odh_build/classes" .
 "$odh_bt/d8" --lib "$odh_platform/android.jar" --min-api 26 --output "$odh_build/dex" "$odh_build/classes.jar"
 "$odh_bt/aapt2" link -I "$odh_platform/android.jar" --manifest "$odh_root/engine/platform/android/AndroidManifest.xml" -o "$odh_build/unsigned.apk"

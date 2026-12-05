@@ -214,7 +214,6 @@ void Prepare(Options& o) {
     o.cache = odh::console::DevicePath(o.cache.generic_string(), mount);
     if (!o.patches.empty()) o.patches = odh::console::DevicePath(o.patches.generic_string(), mount);
     if (!o.importPatches.empty()) o.importPatches = odh::console::DevicePath(o.importPatches.generic_string(), mount);
-    else if (o.patches.empty()) o.importPatches = odh_host::reference_patch_inbox(o.saves);
 #else
     o.data = fs::canonical(o.data);
     o.saves = fs::weakly_canonical(fs::absolute(o.saves));
@@ -518,9 +517,14 @@ int Run(Options options) {
 #else
     OpenLog(options.cache / "opendollhouse.log");
 #endif
-    const auto resourcePatches=odh_host::prepare_reference_patches(options.saves,options.importPatches,options.patches);
-    options.patches=resourcePatches.root;
-    std::printf("resource patches: %s\n",resourcePatches.diagnostic.c_str());
+    const auto preparePatches = [&](const fs::path& importSource) {
+        const auto selection = odh_host::prepare_reference_patches(options.saves, importSource, options.patches);
+        options.patches = selection.root;
+        std::printf("resource patches: %s\n", selection.diagnostic.c_str());
+    };
+#if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
+    preparePatches(options.importPatches);
+#endif
     std::printf("\nOpenDollhouse desktop: single canvas %dx%d\n", options.width, options.height);
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
 #ifdef _WIN32
@@ -620,6 +624,24 @@ int Run(Options options) {
     const odh::CursorImage* softwareCursor=nullptr;
     std::string softwareCursorKey;
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+    bool importAtStartup = false;
+    if (options.importPatches.empty() && options.patches.empty()) {
+        SDL_GameControllerUpdate();
+        const auto pad = SDL_GameControllerFromInstanceID(portable.ControllerId());
+        importAtStartup = pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK);
+    }
+    if (importAtStartup) {
+        try {
+            const auto inbox = options.saves.parent_path() / "reference-patches-import";
+            odh_host::validate_reference_patch_source(options.cache, inbox);
+            if (!options.screenshot.empty()) odh_host::validate_reference_patch_source(options.screenshot, inbox);
+            preparePatches(inbox);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "Reference patch import: %s\n", error.what());
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Reference patch import", error.what(), window.get());
+            preparePatches({});
+        }
+    } else preparePatches(options.importPatches);
     if (!options.languageExplicit) {
         const auto saveRoot = options.saves.generic_string();
         const auto saved = simapp::ReadHandheldLanguage(saveRoot);

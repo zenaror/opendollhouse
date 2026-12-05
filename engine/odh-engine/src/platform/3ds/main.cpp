@@ -27,6 +27,9 @@
 #include <cerrno>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
 #include <malloc.h>
 #include <new>
 #include <string>
@@ -38,10 +41,10 @@
 #include "app/front/CompactText.h"
 #include "reference_patch_setup.hpp"
 #include "odh/game_languages.hpp"
+#include "odh/profile_startup.hpp"
 #include "audio/GameAudio.h"
 #include "platform/3ds/AudioNdsp.h"
 #include "files/FilePool.h"
-#include "odh/profile_startup.hpp"
 #include "odh/ConsoleDiagnostics.h"
 #include "platform/common/NewlibSessionLog.h"
 #include "platform/common/SessionLogHooks.h"
@@ -509,8 +512,83 @@ static void OnAptEvent(APT_HookType hook, void*) {
     }
 }
 
+static std::optional<std::filesystem::path> ChoosePatchOverride() {
+    SwkbdState keyboard;
+    swkbdInit(&keyboard, SWKBD_TYPE_NORMAL, 2, 200);
+    swkbdSetHintText(&keyboard, "Folder containing .piff files on the SD card");
+    swkbdSetInitialText(&keyboard, "sdmc:/");
+    swkbdSetValidation(&keyboard, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    swkbdSetButton(&keyboard, SWKBD_BUTTON_LEFT, "Cancel", false);
+    swkbdSetButton(&keyboard, SWKBD_BUTTON_RIGHT, "Use folder", true);
+    std::array<char, 804> path{};
+    if (swkbdInputText(&keyboard, path.data(), path.size()) != SWKBD_BUTTON_RIGHT) return {};
+    return path.data();
+}
+
+static std::filesystem::path PatchPathOnSD(const std::filesystem::path& selected) {
+    const auto path = selected.generic_string();
+    const bool absolute = path.compare(0, 6, "sdmc:/") == 0;
+    if (path.empty() || path.find('\\') != std::string::npos ||
+            path.find(':', absolute ? 6 : 0) != std::string::npos || (!absolute && selected.is_absolute()))
+        throw std::runtime_error("A PIFF folder must be on the SD card.");
+    return absolute ? selected : std::filesystem::path(APP_ROOT) / selected;
+}
+
+static std::optional<std::filesystem::path> StartupResourcePatches(int argc, char** argv) {
+    namespace fs = std::filesystem;
+    const fs::path inbox = fs::path(APP_ROOT) / "reference-patches-import";
+    const auto activate = [&](const fs::path& importSource, const fs::path& overrideRoot) {
+        const auto selection = odh_host::prepare_reference_patches(SAVE_ROOT, importSource, overrideRoot);
+        std::printf("resource patches: %s\n", selection.diagnostic.c_str());
+        return selection.root;
+    };
+    hidScanInput();
+    const bool menu = (hidKeysHeld() & KEY_SELECT) != 0;
+    bool failed = false;
+    try {
+        auto request = odh_host::reference_patch_arguments(argc, argv);
+        if (!request.ImportSource.empty() || !request.OverrideRoot.empty())
+            return activate(request.ImportSource.empty() ? fs::path{} : PatchPathOnSD(request.ImportSource),
+                            request.OverrideRoot.empty() ? fs::path{} : PatchPathOnSD(request.OverrideRoot));
+        if (!menu) return activate({}, {});
+    } catch (const std::exception& exception) {
+        std::fprintf(stderr, "%s\n", exception.what());
+        failed = true;
+    }
+
+    Canvas top(400, 240);
+    while (aptMainLoop()) {
+        hidScanInput();
+        const auto pressed = hidKeysDown();
+        if (pressed & KEY_B) return {};
+        try {
+            if (pressed & KEY_A) return activate({}, {});
+            if (pressed & KEY_X) return activate(inbox, {});
+            if (pressed & KEY_Y) {
+                if (const auto path = ChoosePatchOverride()) return activate({}, PatchPathOnSD(*path));
+            }
+        } catch (const std::exception& exception) {
+            std::fprintf(stderr, "%s\n", exception.what());
+            failed = true;
+        }
+        top.Clear(RGBA(12, 24, 68));
+        const auto white = RGBA(245, 248, 255);
+        DrawTextCentered(top, FontId::Bold, {0, 23, 400, 28}, "Resource patches", white);
+        DrawTextCentered(top, FontId::Small, {0, 68, 400, 18}, "A: Continue with the saved selection", white);
+        DrawTextCentered(top, FontId::Small, {0, 92, 400, 18}, "X: Verify and import reference-patches-import", white);
+        DrawTextCentered(top, FontId::Small, {0, 116, 400, 18}, "Y: Choose a PIFF folder for this launch", white);
+        DrawTextCentered(top, FontId::Small, {0, 140, 400, 18}, "B: Close OpenDollhouse", white);
+        if (failed)
+            DrawTextCentered(top, FontId::Small, {0, 185, 400, 22}, "Could not load patches. See the session log.", white);
+        BlitCanvas(top, GFX_TOP);
+        gfxFlushBuffers();
+        gfxSwapBuffers();
+        gspWaitForVBlank();
+    }
+    return {};
+}
+
 static int RunGame(bool isNew3DS, int argc, char** argv) {
-    (void)argc; (void)argv;
     g_performance.Reset(NowMs());
     // The optional debug file enables detailed load steps; quiet performance logs are always active.
     bool logSteps = false;
@@ -531,30 +609,8 @@ static int RunGame(bool isNew3DS, int argc, char** argv) {
         return 0;
     }
 
-    std::string resourcePatchRoot;
-    try {
-        const auto patches = odh_host::prepare_reference_patches(
-            SAVE_ROOT, odh_host::reference_patch_inbox(SAVE_ROOT));
-        resourcePatchRoot = patches.root.generic_string();
-        std::printf("resource patches: %s\n", patches.diagnostic.c_str());
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "%s\n", error.what());
-        Canvas top(400, 240);
-        top.Clear(RGBA(12, 24, 68));
-        const auto white = RGBA(245, 248, 255);
-        DrawTextCentered(top, FontId::Bold, {0, 58, 400, 28}, "Could not load the selected reference patches.", white);
-        DrawTextCentered(top, FontId::Small, {0, 110, 400, 22}, "See cache/opendollhouse-session.log after closing.", white);
-        DrawTextCentered(top, FontId::Small, {0, 155, 400, 22}, "Press A or B to close.", white);
-        while (aptMainLoop()) {
-            hidScanInput();
-            if (hidKeysDown() & (KEY_A | KEY_B)) break;
-            BlitCanvas(top, GFX_TOP);
-            gfxFlushBuffers();
-            gfxSwapBuffers();
-            gspWaitForVBlank();
-        }
-        return 1;
-    }
+    const auto resourcePatches = StartupResourcePatches(argc, argv);
+    if (!resourcePatches) return 0;
 
     auto hostApp = std::make_unique<App>();
     App* app = hostApp.get();
@@ -571,7 +627,7 @@ static int RunGame(bool isNew3DS, int argc, char** argv) {
     cfg.DataRoot = DATA_ROOT;
     cfg.SaveRoot = SAVE_ROOT;
     cfg.CacheDir = CACHE_DIR;
-    cfg.ResourcePatchRoot = std::move(resourcePatchRoot);
+    cfg.ResourcePatchRoot = resourcePatches->generic_string();
     cfg.ScrollBuffer = 64;      // 3 static layers x 464x304 x 8 bytes = 3.4 MB
     cfg.VMBudgetMs = 14.0;      // at most ~14 ms of SimAntics per frame; ultra speed degrades gracefully
     cfg.ThumbInterval = 2;      // touch-screen copy of the lot at half rate (saves ~1.5 M instructions/frame)

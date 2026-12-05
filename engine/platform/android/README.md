@@ -37,8 +37,10 @@ adb shell am start -n org.opendollhouse/.LauncherActivity
 ```
 
 Open the application once to create its directory and see its path. Copy your
-installation's contents into the `game` subdirectory, keeping `GameData`,
-`UserData` and expansion directories at the same level. For example, if the
+installation's contents into the `game` subdirectory. Keep `GameData` and
+expansion directories at the same level, with `UserData` when a new profile
+needs neighbourhood seeds. A profile with its own neighbourhood can launch
+with `GameData` and no installation `UserData`. For example, if the
 screen shows the usual primary-storage path:
 
 ```sh
@@ -51,12 +53,33 @@ application does not request broad storage access and does not save progress to
 the commercial data copy. Saves use the application's internal storage, with
 cache kept separately. Uninstalling removes these areas; back up saves first.
 
-The launcher displays a `reference-patches-import` directory beside the game
-directory. To select the optional reference patches, copy your four reference
-PIFF files there and check **Import reference patches on this launch**.
-OpenDollhouse verifies and copies all four files into the save profile.
-Subsequent launches use the selected copy without the checkbox. Loose object
-IFF files belong in `game/Downloads` or its subfolders.
+The launcher provides all 20 game languages and shows the last confirmed choice.
+
+Use **Export selected profile ZIP** to make a portable copy or **Import
+profile ZIP** to add a separate selectable save slot. A ZIP contains the
+contents of a save root, with its `UserData` directories at the top level.
+The default profile continues to use `files/saves`. Use **Import a family
+or lot file** to copy a `.fam`, `.mtf`, `.rdt`, `.cmt`, `.dtl`, `.vil`,
+`.stl` or `.mtl` into the selected profile's `UserData/Import`. Select
+the destination neighbourhood in the game before opening Import. The
+launcher's queue belongs to the whole selected profile, so the active
+neighbourhood and map determine where the file is applied. **Export a family or
+lot file** presents the files produced by the game's save workflow.
+
+**Import verified reference PIFFs** copies the selected four reference
+files into the private profile after native verification. Subsequent
+launches use the verified selection. **Use a PIFF folder for one launch**
+opens the system folder picker. The engine uses its PIFF files and their
+subfolders for that launch, keeping the profile's saved selection.
+The previous `reference-patches-import` folder is also available as an
+explicit import source when present. Loose object IFF files belong in
+`game/Downloads` or its subfolders.
+
+Use **Choose intro.stv** and optionally **Choose intro.wav** to supply
+the intro converted in the engine's formats. The selected files go into
+the engine's cache and play on startup when the profile enables the intro.
+Android's cache-clearing operation removes these optional files. The intro
+uses a 64 MiB input limit for PCM audio, which the engine decodes into memory.
 
 The debug package lets you copy saves to the computer without uninstalling:
 

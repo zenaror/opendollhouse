@@ -67,9 +67,9 @@ desktop options, including `--language` for a single session. The normal launch
 offers a first-run language chooser and remembers the choice in
 `saves/language.txt`. Hold L at startup to choose again.
 
-Put your four reference PIFF files in
-`sdmc:/switch/OpenDollhouse/reference-patches-import` before launch to select
-the optional pack. The game verifies the files and saves a verified copy in
+To select the optional pack, put your four reference PIFF files in
+`sdmc:/switch/OpenDollhouse/reference-patches-import` and hold Minus while
+starting OpenDollhouse. The game verifies the files and saves a verified copy in
 the profile. Once selected, the copy works without the import directory. Put
 loose object IFF files in `game/Downloads` or its subfolders.
 Keep the supplied `thai-breaks.bin` beside `opendollhouse.nro` for Thai word wrapping.
