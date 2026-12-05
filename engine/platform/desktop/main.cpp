@@ -588,6 +588,14 @@ int Run(Options options) {
     };
     std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture(createTexture(), SDL_DestroyTexture);
     if (!texture) throw std::runtime_error(std::string("Cannot create screen texture: ") + SDL_GetError());
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+    const auto recreateScreenTexture = [&]() -> SDL_Texture* {
+        texture.reset();
+        texture.reset(createTexture());
+        if (!texture) throw std::runtime_error(std::string("Cannot restore screen texture: ") + SDL_GetError());
+        return texture.get();
+    };
+#endif
 
     odh::desktop::SdlPortableInput portable(window.get(),renderer.get(),options.width,options.height,portableProfile);
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
@@ -606,7 +614,7 @@ int Run(Options options) {
         const auto saved = simapp::ReadHandheldLanguage(saveRoot);
         if (!saved || options.chooseLanguage || portable.LanguageSelectionRequested()) {
             const auto chosen = odh::desktop::ChoosePortableLanguage(window.get(), renderer.get(), texture.get(),
-                portable, options.width, options.height, saved.value_or(options.language), false);
+                portable, options.width, options.height, saved.value_or(options.language), false, recreateScreenTexture);
             if (!chosen && (!saved || SDL_HasEvent(SDL_QUIT))) return 0;
             if (chosen && !simapp::WriteHandheldLanguage(saveRoot, *chosen))
                 throw std::runtime_error("Could not save the language in " + saveRoot + "/language.txt");
@@ -1106,6 +1114,7 @@ int Run(Options options) {
                 syncSwitchController();
 #endif
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+            if (event.type == SDL_RENDER_DEVICE_RESET) recreateScreenTexture();
             if(event.type==SDL_RENDER_DEVICE_RESET || event.type==SDL_RENDER_TARGETS_RESET)
                 canvasUpload.Invalidate();
 #elif defined(__ANDROID__)

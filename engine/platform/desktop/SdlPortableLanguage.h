@@ -10,8 +10,9 @@
 namespace odh::desktop {
 
 // The picker uses the same canvas (and front-touch coordinates) as the game.
+template<class RecreateTexture>
 inline std::optional<uint8_t> ChoosePortableLanguage(SDL_Window* window,SDL_Renderer* renderer,SDL_Texture* texture,
-        SdlPortableInput& portable,int width,int height,uint8_t initial,bool invalidSettings){
+        SdlPortableInput& portable,int width,int height,uint8_t initial,bool invalidSettings, const RecreateTexture& recreateTexture){
     simapp::original::InstallTextBackendIfNeeded();
     odh_host::LanguagePicker picker(initial);
     const bool vita=portable.Profile()==PortableInputProfile::Vita;
@@ -44,6 +45,11 @@ inline std::optional<uint8_t> ChoosePortableLanguage(SDL_Window* window,SDL_Rend
            e.window.event==SDL_WINDOWEVENT_CLOSE)){
             SDL_Event quit{};quit.type=SDL_QUIT;SDL_PushEvent(&quit);
             return {};
+        }
+        if (e.type == SDL_RENDER_DEVICE_RESET || e.type == SDL_RENDER_TARGETS_RESET) {
+            if (e.type == SDL_RENDER_DEVICE_RESET) texture = recreateTexture();
+            dirty = true;
+            continue;
         }
         const bool focused=portable.Focused();
         inputs.BeginPoll();inputs.SetFocused(focused);
