@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
         // Reject existing paths so cleanup owns only this new fixture.
         require(!fs::exists(root), "fixture output already exists");
         const auto game = root / "The Sims install";
-        const auto base = game / "odl-launcher/bin";
+        const auto base = game / odh_host::DesktopLauncherFolder / "bin";
         fs::create_directories(base);
         rejects([&] { odh_host::desktop_installed_data_root(base); });
         for (const char* name : {"GameData/Global/Global.far", "GameData/Objects/Objects.far", "UIGraphics/UIGraphics.far"}) {
@@ -30,7 +30,11 @@ int main(int argc, char** argv) {
         const auto cwd = fs::current_path();
         fs::current_path(root);
         require(odh_host::desktop_installed_data_root(base) == fs::canonical(game), "bin layout detection failed");
-        require(odh_host::desktop_installed_data_root(game / "odl-launcher") == fs::canonical(game), "flat layout detection failed");
+        require(odh_host::desktop_installed_data_root(base.parent_path()) == fs::canonical(game), "flat layout detection failed");
+        const auto mac = game / "odh-launcher/bin";
+        fs::create_directories(mac);
+        require(odh_host::desktop_installed_data_root(mac, "odh-launcher") == fs::canonical(game),
+                "packaged macOS bin layout detection failed");
         fs::current_path(cwd);
         rejects([&] { odh_host::desktop_installed_data_root(root); });
         rejects([&] { odh_host::desktop_installed_data_root("relative/odl-launcher/bin"); });

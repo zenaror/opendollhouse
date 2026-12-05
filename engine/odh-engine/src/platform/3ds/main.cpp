@@ -619,8 +619,11 @@ int main(int argc, char** argv) {
     };
     app->Present = [app]() { PresentFrame(*app, true); };
     ReportPerformance(*app,"startup",true);
+    bool initialized = false;
     try {
-        app->Init(cfg);
+        initialized = app->Init(cfg);
+        if (!initialized)
+            odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 0, "initialization failed");
     } catch (std::bad_alloc&) {
         odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 1, "init out of memory");
         printf("init: out of memory\n");
@@ -636,7 +639,8 @@ int main(int argc, char** argv) {
     bool wasTouching = false;
     u32 suppressedKeys = 0;
     bool wasActive = aptIsActive();
-    while (aptMainLoop() && !app->QuitRequested) {
+    bool failed = !initialized;
+    while (!failed && aptMainLoop() && !app->QuitRequested) {
         const double poll=NowMs();
         auto& diagnostics=g_performance;
         if(diagnostics.LastPoll>0)diagnostics.MaxPollGap=std::max(diagnostics.MaxPollGap,poll-diagnostics.LastPoll);
@@ -724,7 +728,7 @@ int main(int argc, char** argv) {
         } catch (std::bad_alloc&) {
             ++diagnostics.FrameErrors;
             odh::console::CapturedLog().Note(odh::console::SessionLog::Event::RuntimeError, -1, 1, "frame out of memory");
-            printf("frame: out of memory | %s\n", cfg.MemInfo().c_str());
+            printf("frame: out of memory\n");
             fflush(stdout);
         } catch (std::exception& e) {
             ++diagnostics.FrameErrors;
@@ -737,6 +741,7 @@ int main(int argc, char** argv) {
             odh::console::CapturedLog().Append(app->Log.data(), app->Log.size());
             app->Log.clear();
         }
+        if (!frameCompleted) { failed = true; break; }
         const double frameMs=NowMs()-frameBegin;
         diagnostics.Window.Frame(frameMs,frameMs,frameCompleted ? app->Stats.Vm : 0.0,
             frameCompleted ? app->Stats.World : 0.0,frameCompleted ? app->Stats.Ui : 0.0,
@@ -752,5 +757,5 @@ int main(int argc, char** argv) {
     ExportSessionLog();
     aptUnhook(&g_aptCookie);
     gfxExit();
-    return 0;
+    return failed ? 1 : 0;
 }

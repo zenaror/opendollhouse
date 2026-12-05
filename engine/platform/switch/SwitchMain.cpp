@@ -3,8 +3,10 @@
 #include "../desktop/main.cpp"
 #undef main
 int main(int argc, char** argv) {
-    if (argc > 1) return OdhDesktopMain(argc, argv);
     const char* args[] = {"OpenDollhouse", "--data-root", "sdmc:/switch/OpenDollhouse/game",
         "--save-root", "sdmc:/switch/OpenDollhouse/saves", "--cache-dir", "sdmc:/switch/OpenDollhouse/cache"};
-    return OdhDesktopMain(sizeof(args)/sizeof(args[0]), const_cast<char**>(args));
+    std::vector<const char*> launchArgs(std::begin(args), std::end(args));
+    for (int i = 1; i < argc; ++i) launchArgs.push_back(argv[i]);
+    launchArgs.push_back(nullptr);
+    return OdhDesktopMain(int(launchArgs.size()) - 1, const_cast<char**>(launchArgs.data()));
 }

@@ -81,7 +81,7 @@ static bool PublishInstallerHouse(const std::string& userDir, const TS1FamFile& 
     const auto name = "House" + Pad2(house) + ".iff";
     const auto path = userDir + "/Houses/" + name;
     struct stat info;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     const auto inspect = [](const std::string& p, struct stat& st) { return lstat(p.c_str(), &st); };
 #else
     const auto inspect = [](const std::string& p, struct stat& st) { return stat(p.c_str(), &st); };
@@ -1714,7 +1714,7 @@ std::vector<TS1FamilyImport::Result> TS1FamilyImport::ApplyPendingPatches(const 
     struct stat info;
     // The caller admits only a private save. Its queue must remain inside it;
     // never rename a file through a symlink back into commercial installation.
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     const auto inspect = [](const std::string& path, struct stat& st) { return lstat(path.c_str(), &st); };
 #else
     const auto inspect = [](const std::string& path, struct stat& st) { return stat(path.c_str(), &st); };
