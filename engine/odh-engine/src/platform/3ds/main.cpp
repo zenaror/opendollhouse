@@ -737,10 +737,10 @@ static int RunGame(bool isNew3DS, int argc, char** argv) {
         in.TouchDown = touching && !wasTouching;
         in.TouchUp = !touching && wasTouching; // TouchX/Y keep the last position
         wasTouching = touching;
-        if (!active || lostCapture) {
-            in = AppInput{};
-            in.PointerCancelled = lostCapture;
-        }
+        if (!active || lostCapture) in = AppInput{};
+        // The input packet retains the last touch coordinates across polls.
+        // Cancellation applies only to the frame that lost capture.
+        in.PointerCancelled = lostCapture;
         if(down & ~KEY_TOUCH)++diagnostics.ButtonPolls;
         if(in.TouchDown)++diagnostics.TouchDowns;
         if(in.TouchUp)++diagnostics.TouchUps;
