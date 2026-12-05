@@ -39,6 +39,11 @@ void append(std::string& output,const char* data,std::size_t size,std::size_t li
     output.append(data,size);
 }
 constexpr char replacement[]="\xEF\xBF\xBD";
+#ifdef __3DS__
+constexpr size_t conversionChunk = 256; // Small chunks keep the ARM11 UI call stack shallow.
+#else
+constexpr size_t conversionChunk = 4096;
+#endif
 }
 
 #if defined(_WIN32)
@@ -97,7 +102,7 @@ std::string legacy_text_to_utf8(std::string_view bytes,std::uint8_t language,std
     const char* source=bytes.data();
     std::size_t remaining=bytes.size();
     while(remaining) {
-        char buffer[4096];char* destination=buffer;std::size_t available=sizeof(buffer);
+        char buffer[conversionChunk];char* destination=buffer;std::size_t available=sizeof(buffer);
         char* mutable_source=const_cast<char*>(source);
         errno=0;
         const auto converted=iconv(converter,&mutable_source,&remaining,&destination,&available);
@@ -126,7 +131,7 @@ std::string utf8_to_legacy_text(std::string_view text,std::uint8_t language,std:
     const char* source=text.data();
     std::size_t remaining=text.size();
     while(remaining) {
-        char buffer[4096];char* destination=buffer;std::size_t available=sizeof(buffer);
+        char buffer[conversionChunk];char* destination=buffer;std::size_t available=sizeof(buffer);
         char* mutable_source=const_cast<char*>(source);
         errno=0;
         const auto converted=iconv(converter,&mutable_source,&remaining,&destination,&available);

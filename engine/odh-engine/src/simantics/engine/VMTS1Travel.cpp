@@ -427,49 +427,6 @@ bool VMTS1Travel::SpellbookRecipeKnown(const std::vector<int16_t>& attributes, b
     return bank < attributes.size() && (uint16_t(attributes[bank]) & (uint16_t(1u) << bit)) != 0;
 }
 
-std::vector<VMTS1Travel::SpellbookEntry> VMTS1Travel::Spellbook(VM* vm)
-{
-    std::vector<SpellbookEntry> out;
-    auto content = FSO::Content::Content::Get();
-    auto obj = content ? content->WorldObjects->Get(MAGIC_CONTROLLER_GUID, true) : nullptr;
-    if (obj == nullptr || obj->Resource == nullptr) return out;
-    auto recipes = obj->Resource->Get<FSO::Files::Formats::IFF::Chunks::STR>(3);
-    auto ingredients = obj->Resource->Get<FSO::Files::Formats::IFF::Chunks::STR>(2);
-    if (recipes == nullptr) return out;
-    VMEntity* controller = nullptr;
-    if (vm != nullptr) for (auto e : vm->Entities) if (!e->Dead && e->Object && e->Object->OBJ->GUID == MAGIC_CONTROLLER_GUID) { controller = e; break; }
-    for (int32_t i = 1; i < recipes->Length(); i++) {
-        auto item = recipes->GetStringEntry(i);
-        if (item == nullptr || item->Value.empty()) continue;
-        SpellbookEntry e;
-        bool valid = true;
-        size_t p = 0;
-        while (p < item->Value.size()) {
-            auto c = item->Value.find(',', p);
-            int n = atoi(item->Value.substr(p, c == std::string::npos ? std::string::npos : c - p).c_str());
-            if (n <= 0 || n > 31) { valid = false; break; } // 50/51: "TBD" placeholders
-            e.Ingredients.push_back(ingredients ? ingredients->GetString(n) : std::to_string(n));
-            if (c == std::string::npos) break;
-            p = c + 1;
-        }
-        if (!valid || e.Ingredients.empty()) continue;
-        // "!DoDishes : Gold Thread ..." / "!Turn To Frog? Butter-11 ..." -> "Do Dishes" / "Turn To Frog"
-        std::string c = item->Comment;
-        if (!c.empty() && c[0] == '!') c.erase(0, 1);
-        size_t end = c.find_first_of(":?(");
-        size_t dbl = c.find("  ");
-        if (dbl != std::string::npos && dbl < end) end = dbl;
-        c = c.substr(0, end);
-        while (!c.empty() && c.back() == ' ') c.pop_back();
-        for (size_t k = 1; k < c.size(); k++)
-            if (isupper((unsigned char)c[k]) && islower((unsigned char)c[k - 1])) c.insert(k++, " ");
-        e.Name = c.empty() ? ("Spell " + std::to_string(i)) : c;
-        if (controller != nullptr) e.Made = SpellbookRecipeKnown(controller->AttributeData(), false, i);
-        out.push_back(e);
-    }
-    return out;
-}
-
 void VMTS1Travel::SaveFamilySpells(VM* vm)
 {
     auto prov = VMTS1Neighbourhood::Provider();

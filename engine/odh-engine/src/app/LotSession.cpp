@@ -443,7 +443,10 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
                 if (so) d.AvatarID = so->ObjectID;
             }
         }
-        if(d.Type==10)original::PreparePhonebook(*this,d);
+        if (d.Type == 10) {
+            const auto* front = front::GameOptions::Get().FE;
+            original::PreparePhonebook(*this, d, front && front->IsDesktop());
+        }
         // Fresh native restore already owns its validated wait before emitting
         // the UI. Bind choice identity now: modal UI prevents a first tick.
         if ((d.Type == 9 || d.Type == 10) && d.Block && info.Caller && info.Caller->Thread) {

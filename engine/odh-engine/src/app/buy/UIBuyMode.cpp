@@ -5,10 +5,11 @@
  */
 // sims app — see UIBuyMode.h (FreeSims UI/Panels/UIBuyMode.cs, UI/Controls/Catalog/UICatalogItem.cs)
 #include "app/buy/UIBuyMode.h"
+#include "app/front/CompactText.h"
+#include "app/ui/OriginalTextEncoding.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
 #include "app/ui/OriginalPresentation.h"
-#include "app/ui/OriginalTextEncoding.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/GameOptions.h"
 #endif
@@ -396,6 +397,36 @@ void UIBuyMode::DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool can
     DrawText(c, FontId::Small, r.X + 6, r.Y + 51, "Y / buttons: rotate   B: cancel   X: sell", RGBA(120, 130, 200));
 }
 
+static std::vector<std::string> CatalogEffects(const UICatalogElement& item) {
+    std::vector<std::string> effects;
+    static const char* formats[7]={"Hunger: %d","Comfort: %d","Hygiene: %d","Bladder: %d","Energy: %d","Fun: %d","Room: %d"};
+    for(int i=0;i<7;++i)if(item.Ratings[i]) {
+        auto line=GameText::Get().UI(160,i,formats[i],false);
+        bool replaced=false;
+        for(const std::string marker:{"%d","%i","%s","{0}"}) {
+            const auto at=line.find(marker);
+            if(at!=std::string::npos){line.replace(at,marker.size(),std::to_string(item.Ratings[i]));replaced=true;break;}
+        }
+        if(!replaced)line+=' '+std::to_string(item.Ratings[i]);
+        effects.push_back(std::move(line));
+    }
+    static const char* skills[7]={"Cooking","Mechanical","Logic","Body","Creativity","Charisma","Study"};
+    for(int i=0;i<7;++i)if(item.SkillFlags&(1<<i))effects.push_back(GameText::Get().UI(160,7+i,skills[i],false));
+    return effects;
+}
+
+bool UIBuyMode::ScrollCompactQuery(const AppInput& input) {
+    if (!_CompactQueryDrawn) {
+        _CompactQueryItem = nullptr;
+        _CompactQueryLines.clear();
+        return false;
+    }
+    if (!_CompactQueryLastPage || !(input.Down & (BTN_UP | BTN_DOWN))) return false;
+    _CompactQueryPage = std::clamp(_CompactQueryPage + int(bool(input.Down & BTN_DOWN)) -
+                                   int(bool(input.Down & BTN_UP)), 0, _CompactQueryLastPage);
+    return true;
+}
+
 void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement* e, int price, bool sell, bool unaffordable) {
     // TS1 query panel (cpanel\Backgrounds\PopupInfo.BMP is its frame): icon, name, price, description, ratings
     if (e == nullptr) return;
@@ -410,20 +441,10 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
         content.unaffordable=unaffordable;
         content.name=d.NameUTF8;content.description=d.DescriptionUTF8;
         content.price=original::LegacyToUTF8(UIUCP::Money(price),1);
-        static const char* formats[7]={"Hunger: %d","Comfort: %d","Hygiene: %d","Bladder: %d","Energy: %d","Fun: %d","Room: %d"};
-        const auto append=[&](std::string line){if(!content.effects.empty())content.effects+='\n';content.effects+=original::LegacyToUTF8(line,1);};
-        for(int i=0;i<7;++i)if(e->Ratings[i]) {
-            auto line=GameText::Get().UI(160,i,formats[i],false);
-            bool replaced=false;
-            for(const std::string marker:{"%d","%i","%s","{0}"}) {
-                const auto at=line.find(marker);
-                if(at!=std::string::npos){line.replace(at,marker.size(),std::to_string(e->Ratings[i]));replaced=true;break;}
-            }
-            if(!replaced)line+=' '+std::to_string(e->Ratings[i]);
-            append(std::move(line));
+        for (const auto& effect : CatalogEffects(*e)) {
+            if (!content.effects.empty()) content.effects += '\n';
+            content.effects += original::LegacyToUTF8(effect, 1);
         }
-        static const char* skills[7]={"Cooking","Mechanical","Logic","Body","Creativity","Charisma","Study"};
-        for(int i=0;i<7;++i)if(e->SkillFlags&(1<<i))append(GameText::Get().UI(160,7+i,skills[i],false));
         // The current loader already splits the catalog strip. Preserve this
         // exact RGBA cell instead of applying a second strip heuristic.
         auto icon=original::Bitmap(d.Icon);
@@ -439,39 +460,62 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
         return;
     }
 #endif
-    // bottom of the top screen, or its top while the cursor / ghost is down there
-    Rect p(4, L->CursorY > 150 ? 4 : 240 - 66, 392, 62);
-    top.FillRoundRect(p, 6, RGBA(8, 12, 70, 225));
+    auto& buy = *L->Buy;
+    buy._CompactQueryDrawn = true;
+    if (buy._CompactQueryItem != e || buy._CompactQuerySale != sell) {
+        buy._CompactQueryItem = e;
+        buy._CompactQuerySale = sell;
+        buy._CompactQueryPage = 0;
+        buy._CompactQueryTextWidth = 0;
+    }
+    constexpr auto bodySize = front::TS1Size::S10;
+    constexpr int linesPerPage = 4;
+    const int lineHeight = front::TextH(bodySize) + 1;
+    const int panelHeight = 39 + linesPerPage * lineHeight;
+    const Rect p(4, L->CursorY > top.Height * 5 / 8 ? 4 : top.Height - panelHeight - 4,
+                 top.Width - 8, panelHeight);
+    top.FillRoundRect(p, 6, RGBA(8, 12, 70, 235));
     top.StrokeRoundRect(p.X, p.Y, p.W, p.H, 6,
         unaffordable ? RGBA(230, 75, 65) : RGBA(140, 150, 230));
     int tx = p.X + 6;
-    if (d.Icon.Width > 0) {
+    if (d.Icon.Width > 0 && d.Icon.Height > 0) {
         top.FillRect(p.X + 5, p.Y + 5, 40, 40, RGBA(0, 0, 30));
-        float sc = std::min(36.0f / d.Icon.Width, 36.0f / d.Icon.Height);
-        if (sc > 1.0f && e->Special == UICatalogElement::SpecialType::None) sc = 1.0f;
-        int w = (int)(d.Icon.Width * sc), h = (int)(d.Icon.Height * sc);
-        top.BlitScaled(d.Icon.Px.data(), d.Icon.Width, d.Icon.Height, Rect(p.X + 5 + (40 - w) / 2, p.Y + 5 + (40 - h) / 2, w, h), true);
+        const float scale = std::min({36.f / d.Icon.Width, 36.f / d.Icon.Height,
+            e->Special == UICatalogElement::SpecialType::None ? 1.f : 36.f});
+        const int width = std::max(1, int(d.Icon.Width * scale));
+        const int height = std::max(1, int(d.Icon.Height * scale));
+        top.BlitScaled(d.Icon.Px.data(), d.Icon.Width, d.Icon.Height,
+                       Rect(p.X + 5 + (40 - width) / 2, p.Y + 5 + (40 - height) / 2, width, height), true);
         tx = p.X + 50;
     }
-    std::string head = d.Name + "   " + (sell ? "Sells for " : "") + UIUCP::Money(price);
-    DrawText(top, FontId::Bold, tx, p.Y + 3, Ellipsize(FontId::Bold, head, p.Right() - tx - 6), RGBA(255, 230, 120));
-    int lh = LineHeight(FontId::Small);
-    auto lines = WrapText(FontId::Small, d.Description, p.Right() - tx - 6);
-    int y = p.Y + 18;
-    for (size_t i = 0; i < lines.size() && i < 2; i++) { DrawText(top, FontId::Small, tx, y, lines[i], theme::TextBright); y += lh; }
-    // motive ratings (UIText STR# 160 "Hunger: %d" ...), skill flags
-    std::string rat;
-    auto& gt = GameText::Get();
-    static const char* fmts[7] = { "Hunger: %d", "Comfort: %d", "Hygiene: %d", "Bladder: %d", "Energy: %d", "Fun: %d", "Room: %d" };
-    for (int i = 0; i < 7; i++) {
-        if (e->Ratings[i] == 0) continue;
-        char b[48]; snprintf(b, sizeof b, gt.UI(160, i, fmts[i], false).c_str(), e->Ratings[i]);
-        if (!rat.empty()) rat += "  ";
-        rat += b;
+    const int width = p.Right() - tx - 6;
+    const auto heading = d.NameUTF8 + "   " + (sell ? "Sells for " : "") + original::LegacyToUTF8(UIUCP::Money(price), 1);
+    front::TextUTF8(top, front::TS1Size::S12, tx, p.Y + 3,
+                    front::FitUTF8(front::TS1Size::S12, heading, width), theme::TextYellow);
+    auto& lines = buy._CompactQueryLines;
+    const auto language = original::TextLanguage();
+    if (buy._CompactQueryTextWidth != width || buy._CompactQueryLanguage != language) {
+        buy._CompactQueryTextWidth = width;
+        buy._CompactQueryLanguage = language;
+        lines = front::WrapUTF8(bodySize, d.DescriptionUTF8, width);
+        buy._CompactQueryDescriptionLines = int(lines.size());
+        for (const auto& effect : CatalogEffects(*e)) {
+            auto wrapped = front::WrapUTF8(bodySize, original::LegacyToUTF8(effect), width);
+            for (auto& line : wrapped) lines.push_back(std::move(line));
+        }
     }
-    static const char* skills[7] = { "+ Cooking", "+ Mechanical", "+ Logic", "+ Body", "+ Creativity", "+ Charisma", "+ Study" };
-    for (int i = 0; i < 7; i++) if (e->SkillFlags & (1 << i)) { if (!rat.empty()) rat += "  "; rat += gt.UI(160, 7 + i, skills[i], false); }
-    if (!rat.empty()) DrawText(top, FontId::Small, tx, p.Bottom() - lh - 2, Ellipsize(FontId::Small, rat, p.Right() - tx - 6), RGBA(120, 255, 120));
+    buy._CompactQueryLastPage = lines.empty() ? 0 : (int(lines.size()) - 1) / linesPerPage;
+    buy._CompactQueryPage = std::clamp(buy._CompactQueryPage, 0, buy._CompactQueryLastPage);
+    const int first = buy._CompactQueryPage * linesPerPage;
+    for (int row = 0; row < linesPerPage && first + row < int(lines.size()); ++row) {
+        const auto color = first + row < buy._CompactQueryDescriptionLines ? theme::TextBright : RGBA(160, 255, 170);
+        front::TextUTF8(top, bodySize, tx, p.Y + 21 + row * lineHeight, lines[size_t(first + row)], color);
+    }
+    if (buy._CompactQueryLastPage) {
+        const auto indicator = "^/v   " + std::to_string(buy._CompactQueryPage + 1) + " / " +
+                               std::to_string(buy._CompactQueryLastPage + 1);
+        front::TextUTF8(top, front::TS1Size::S9, tx, p.Bottom() - 15, indicator, theme::TextYellow);
+    }
 }
 
 bool UIBuyMode::DrawDesktopHeldSalePanel(LotScreen* L, Canvas& canvas, const Rect& panel, bool build) {

@@ -56,6 +56,8 @@ public:
     static void DrawHoldToolbar(LotScreen* L, Canvas& c, const Rect& r, bool canPlace);
     /// TS1-style query panel on the top screen (name, price, description, ratings).
     static void DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement* e, int price, bool sell, bool unaffordable = false);
+    void BeginCompactQueryFrame() { _CompactQueryDrawn = false; }
+    bool ScrollCompactQuery(const AppInput& input);
 
     std::vector<const UICatalogElement*> Current;
     int Selection = -1;
@@ -66,6 +68,12 @@ public:
     static std::array<Rect, 2> DrawDesktopPages(LotScreen* L, Canvas& c, const Rect& grid, int page, int pages);
 
 private:
+    const UICatalogElement* _CompactQueryItem = nullptr;
+    bool _CompactQueryDrawn = false, _CompactQuerySale = false;
+    int _CompactQueryPage = 0, _CompactQueryLastPage = 0;
+    int _CompactQueryTextWidth = 0, _CompactQueryDescriptionLines = 0;
+    uint8_t _CompactQueryLanguage = 0;
+    std::vector<std::string> _CompactQueryLines;
     Rect _GridRect;
     int _Pages = 1;
     // touch placement: second tap on the ghost's tile buys

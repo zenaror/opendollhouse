@@ -7,11 +7,15 @@
 #include "app/front/SimDialogView.h"
 #include "app/ui/OriginalDialogButtons.h"
 #include "app/front/FrontAudio.h"
+#include "app/front/CompactText.h"
 #include "app/front/FrontStrings.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/TS1Font.h"
+#include "app/front/Spellbook.h"
 #include "app/Font.h"
 #include "app/Theme.h"
+#include "app/ui/OriginalTextEncoding.h"
+#include "app/ui/OriginalPhonebook.h"
 #include "app/cas/CASSimPreview.h"
 #include "app/cas/CASTextInput.h"
 #include "simantics/engine/VMSuitProvider.h"
@@ -32,7 +36,6 @@
 #include "app/ui/OriginalHover.h"
 #endif
 #include "simantics/engine/VMTS1Outfits.h"
-#include "simantics/engine/VMTS1Travel.h"
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "vitaboy/AvatarRenderer.h"
 #include "vitaboy/Outfit.h"
@@ -48,7 +51,6 @@
 #include "app/ui/OriginalPCUI.h"
 #include "app/ui/OriginalDialogArt.h"
 #include "app/ui/DesktopLivePanels.h"
-#include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/OriginalDialogText.h"
 #include "app/ui/OriginalTextBackend.h"
 #endif
@@ -397,104 +399,27 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
 }
 
 // ---- FIX(sims): the spellbook (dialog type 12)
-static const int kSpellRowY = 50, kSpellRowH = 22;
+static const int kSpellRowY = 33, kSpellRowH = 24, kSpellRows = 6;
 
-#ifndef __3DS__
 namespace {
-struct BookIngredient { Canvas icon; std::string name; uint32_t guid=0; };
-struct BookRecipe { int recipe=0; std::array<BookIngredient,3> ingredients; std::string title,description,art; };
-struct DesktopBook {
-    std::string key,caption,back,next,page;
-    std::vector<BookRecipe> rows;
+const Rect spellBack(8, 203, 86, 28), spellClose(108, 203, 104, 28), spellNext(226, 203, 86, 28);
+const Rect spellReadUp(218, 180, 44, 20), spellReadDown(268, 180, 44, 20);
+#ifndef __3DS__
+Rect BookPanel(const Canvas& canvas) { return Rect((canvas.Width-600)/2,std::max(0,(canvas.Height-600)/2+10),600,380); }
+struct {
     AppInput pointer;
     OriginalHover hover;
-};
-Rect BookPanel(const Canvas& canvas) { return Rect((canvas.Width-600)/2,std::max(0,(canvas.Height-600)/2+10),600,380); }
-int BookNumber(const std::string& value,int base=10) {
-    unsigned number=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),number,base);
-    return parsed.ec==std::errc{}&&parsed.ptr==value.data()+value.size()&&number<=0x7fffffffU?int(number):-1;
-}
-std::string BookText(FSO::Files::Formats::IFF::Chunks::STR* table,int index) {
-    if(!table||index<0)return {};
-    size_t language=original::TextLanguage()-1;
-    if(language>=table->LanguageSets.size()||table->LanguageSets[language].Strings.empty())language=0;
-    if(language>=table->LanguageSets.size()||size_t(index)>=table->LanguageSets[language].Strings.size())return {};
-    return original::PersonalToUTF8(table->LanguageSets[language].Strings[size_t(index)].Value,uint8_t(language+1),table->SourceFormat==-1||table->SourceFormat==-4);
-}
-DesktopBook& BookData(LotSession& session,int avatarID) {
-    using namespace FSO::Files::Formats::IFF::Chunks;
-    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
-    static DesktopBook data;
-    auto content=FSO::Content::Content::Get();
-    auto vm=session.VM();
-    auto avatar=vm?dynamic_cast<FSO::SimAntics::VMAvatar*>(vm->GetObjectById(avatarID)):nullptr;
-    const bool child=avatar&&avatar->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::PersonsAge)<18;
-    FSO::SimAntics::VMEntity* controller=nullptr;
-    if(vm)for(auto entity:vm->Entities)if(entity&&!entity->Dead&&entity->Object&&entity->Object->OBJ&&entity->Object->OBJ->GUID==VMTS1Travel::MAGIC_CONTROLLER_GUID){controller=entity;break;}
-    std::array<uint16_t,6> bits{};
-    if(controller){const auto& attributes=controller->AttributeData();for(size_t i=0;i<bits.size()&&i<attributes.size();++i)bits[i]=uint16_t(attributes[i]);}
-    std::string key=(content?content->SimsCompleteDir:"")+":"+std::to_string(original::TextLanguage())+":"+std::to_string(reinterpret_cast<uintptr_t>(content?content->WorldObjects.get():nullptr))+":"+std::to_string(child)+":"+std::to_string(avatarID)+":"+session.FamilyName;
-    for(auto value:bits)key+=":"+std::to_string(value);
-    if(data.key==key)return data;
-    data.key=key;data.rows.clear();data.caption.clear();data.back.clear();data.next.clear();data.page.clear();data.hover.Clear();
-    if(!content||!avatar||avatar->IsPet()||!controller)return data;
-    try {
-        FSO::Files::Formats::IFF::IffFile text(content->SimsCompleteDir+"/GameData/magic.iff");
-        auto label=[&](int table,int index){return BookText(text.Get<STR>(uint16_t(table)),index);};
-        data.caption=Format(label(1,0),{original::PersonalLabelUTF8(session.FamilyName,session.FamilyNameSourceLanguage,session.FamilyNameUTF8,session.FamilyNameAmbiguous)});
-        data.back=label(1,2);data.next=label(1,3);data.page=label(1,4);
-        auto definition=content->WorldObjects->Get(VMTS1Travel::MAGIC_CONTROLLER_GUID,true);
-        if(!definition||!definition->Resource)return data;
-        auto recipes=definition->Resource->Get<STR>(child?4:3);
-        auto order=definition->Resource->Get<STR>(child?16:15);
-        auto lookup=definition->Resource->Get<STR>(7);
-        if(!recipes||!order||!lookup||order->LanguageSets.empty())return data;
-        // Original UI order is the canonical numeric set, independent of UI
-        // language. Recipe formulas retain the selected resource set, like GSC38.
-        for(size_t position=1;position<order->LanguageSets[0].Strings.size()&&position<=128;++position) {
-            const int id=BookNumber(order->GetString(int(position),STRLangCode::EnglishUS));
-            if(id<1||id>31)continue;
-            const auto recipe=recipes->GetString(id);std::array<int,3> ingredients{};size_t start=0;bool valid=true;
-            for(int n=0;n<3;++n){const auto end=recipe.find(',',start);const auto piece=recipe.substr(start,end==std::string::npos?std::string::npos:end-start);ingredients[n]=BookNumber(piece);if(ingredients[n]<1||ingredients[n]>31||(n<2&&end==std::string::npos)||(n==2&&end!=std::string::npos)){valid=false;break;}start=end+1;}
-            if(!valid)continue; // Explicit TBD50/51 rows are not recipes.
-            BookRecipe row;row.recipe=id;
-            // MagicMasterSpells Has Made Spell/Recipe4101: adult boundary15,
-            // child bank2, one-based flag operands. Never write progress here.
-            const bool known=VMTS1Travel::SpellbookRecipeKnown(controller->AttributeData(),child,id);
-            const bool spell=!child&&id>=13;
-            row.title=label(child?13:12,known?id:(spell?24:0));
-            row.description=label(child?9:8,known?id:(spell?24:0));
-            row.art=child?"cpanel/Backgrounds/SPELLBOOK_CharmMakerKid.bmp":spell?"cpanel/Backgrounds/SPELLBOOK_WandCharger.bmp":"cpanel/Backgrounds/SPELLBOOK_CharmMakerAdult.bmp";
-            for(int n=0;n<3;++n) {
-                const auto raw=lookup->GetString(ingredients[n],STRLangCode::EnglishUS);uint32_t guid=0;
-                const auto parsed=std::from_chars(raw.data(),raw.data()+raw.size(),guid,16);
-                if(parsed.ec!=std::errc{}||parsed.ptr!=raw.data()+raw.size())continue;
-                auto object=content->WorldObjects->Get(guid,true);if(!object||!object->OBJ||!object->Resource)continue;
-                auto& ingredient=row.ingredients[n];ingredient.guid=guid;
-                if(auto strings=object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID)) {
-                    const auto personal=FSO::Content::TS1::ResolvePersonalText(strings);
-                    if(!personal.Ambiguous&&(personal.SourceLanguage||personal.UTF8))ingredient.name=original::PersonalToUTF8(personal.Value(0),personal.SourceLanguage,personal.UTF8);
-                }
-                if(auto bitmap=object->Resource->Get<BMP>(object->OBJ->CatalogStringsID)) {
-                    Canvas strip;
-                    if(UIGraphics::DecodeBMP(bitmap->GetData(),strip)&&strip.Width>=2&&strip.Height>0)Crop(strip,ingredient.icon,0,0,strip.Width/2,strip.Height);
-                }
-            }
-            data.rows.push_back(std::move(row));
-        }
-    } catch(const std::exception& error) { std::fprintf(stderr,"[ui] original spellbook resources: %s\n",error.what()); }
-    return data;
-}
-}
+} desktopSpellbook;
 #endif
+}
 
 bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
 #ifndef __3DS__
     if (_DesktopWidth) {
         if (_DesktopType != 12 || _Btns.size() != 3) return true;
-        auto& book=BookData(s,s.Dialogs.front().AvatarID);book.pointer=in;
+        const auto& book=ReadSpellbook(s,s.Dialogs.front().AvatarID,true);desktopSpellbook.pointer=in;
         const int pages=std::max(1,(int(book.rows.size())+3)/4);
-        const auto page=[&](int value){value=std::clamp(value,0,pages-1);if(value!=_SpellPage){_SpellPage=value;_SpellSel=0;_DesktopFirstLine=0;book.hover.Clear();}};
+        const auto page=[&](int value){value=std::clamp(value,0,pages-1);if(value!=_SpellPage){_SpellPage=value;_SpellSel=0;_DesktopFirstLine=0;desktopSpellbook.hover.Clear();}};
         if(in.Down&BTN_LEFT)page(_SpellPage-1);
         if(in.Down&BTN_RIGHT)page(_SpellPage+1);
         if(in.Down&BTN_UP){_SpellSel=std::max(0,_SpellSel-1);_DesktopFirstLine=0;}
@@ -510,49 +435,55 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
         if(in.TextCancel||(in.Down&BTN_B))choice=2;
         if(choice==0)page(_SpellPage-1);
         else if(choice==1)page(_SpellPage+1);
-        else if(choice>=10){_SpellSel=choice-10;_DesktopFirstLine=0;book.hover.Clear();}
+        else if(choice>=10){_SpellSel=choice-10;_DesktopFirstLine=0;desktopSpellbook.hover.Clear();}
         else if(choice==2){
             FrontSound("ui_click");s.RespondDialog(0);_SpellPage=_SpellSel=0;_DesktopFirstLine=_DesktopMaxFirstLine=0;
-            _DesktopWidth=0;_DesktopType=0;_DesktopPressed=-1;_DesktopMessageIdentity.clear();_Btns.clear();_DesktopChoiceRects.clear();book.hover.Clear();
+            _DesktopWidth=0;_DesktopType=0;_DesktopPressed=-1;_DesktopMessageIdentity.clear();_Btns.clear();_DesktopChoiceRects.clear();desktopSpellbook.hover.Clear();
         }
         return true;
     }
 #endif
-    int n = (int)FSO::SimAntics::Engine::Utils::VMTS1Travel::Spellbook(s.VM()).size();
-    int pages = std::max(1, (n + 5) / 6);
-    auto setPage = [&](int p) { p = std::max(0, std::min(pages - 1, p)); if (p != _SpellPage) { _SpellPage = p; _SpellSel = 0; } };
-    if ((in.Down & (BTN_RIGHT | BTN_R)) || (in.TouchDown && Rect(276, 200, 40, 32).Contains(in.TouchX, in.TouchY))) setPage(_SpellPage + 1);
-    if ((in.Down & (BTN_LEFT | BTN_L)) || (in.TouchDown && Rect(4, 200, 40, 32).Contains(in.TouchX, in.TouchY))) setPage(_SpellPage - 1);
-    int onPage = std::max(1, std::min(6, n - _SpellPage * 6));
-    if (in.Down & BTN_DOWN) _SpellSel = std::min(onPage - 1, _SpellSel + 1);
-    if (in.Down & BTN_UP) _SpellSel = std::max(0, _SpellSel - 1);
-    if (in.TouchDown) for (int k = 0; k < onPage; k++)
-        if (Rect(12, kSpellRowY + k * kSpellRowH, 146, kSpellRowH - 2).Contains(in.TouchX, in.TouchY)) _SpellSel = k;
-    if ((in.Down & (BTN_A | BTN_B)) || (in.TouchDown && Rect(120, 202, 80, 28).Contains(in.TouchX, in.TouchY))) {
+    if (_CompactBookIdentity.empty() || in.PointerCancelled) return true;
+    const auto& book = ReadSpellbook(s, s.Dialogs.front().AvatarID, false);
+    const int count = int(book.rows.size());
+    const int pages = std::max(1, (count + kSpellRows - 1) / kSpellRows);
+    const auto tap = [&](Rect bounds) { return in.TouchDown && bounds.Contains(in.TouchX, in.TouchY); };
+    const auto select = [&](int row) {
+        const int visible = std::clamp(count - _SpellPage * kSpellRows, 0, kSpellRows);
+        row = std::clamp(row, 0, std::max(0, visible - 1));
+        if (row != _SpellSel) { _SpellSel = row; _SpellDetailLine = 0; }
+    };
+    const int nextPage = std::clamp(_SpellPage + int((in.Down & (BTN_RIGHT | BTN_R)) || tap(spellNext)) -
+                                    int((in.Down & (BTN_LEFT | BTN_L)) || tap(spellBack)), 0, pages - 1);
+    if (nextPage != _SpellPage) {
+        _SpellPage = nextPage;
+        _SpellSel = _SpellDetailLine = 0;
+    }
+    if (in.Down & BTN_DOWN) select(_SpellSel + 1);
+    if (in.Down & BTN_UP) select(_SpellSel - 1);
+    if (in.TouchDown && Rect(12, kSpellRowY, 296, kSpellRows * kSpellRowH - 2).Contains(in.TouchX, in.TouchY)) {
+        const int row = (in.TouchY - kSpellRowY) / kSpellRowH;
+        if (_SpellPage * kSpellRows + row < count) select(row);
+    }
+    _SpellDetailLine = std::clamp(_SpellDetailLine + int((in.Down & BTN_Y) || tap(spellReadDown)) -
+                                   int((in.Down & BTN_X) || tap(spellReadUp)), 0, _SpellDetailLast);
+    if ((in.Down & (BTN_A | BTN_B)) || tap(spellClose)) {
         FrontSound("ui_click");
-        _SpellPage = 0; _SpellSel = 0;
+        _CompactBookIdentity.clear();
+        _SpellIcons = {};
+        _SpellDescription.clear();
+        _SpellPage = _SpellSel = _SpellDetailLine = _SpellDetailLast = 0;
         s.RespondDialog(0);
     }
     return true;
 }
 
-// FIX(sims) QA2: "Gold Thread, Gold Thread, Llama Spit" -> "Gold Thread x2, Llama Spit" (the top list was cut off)
-static std::vector<std::string> GroupIngredients(const std::vector<std::string>& in) {
-    std::vector<std::string> names; std::vector<int> counts;
-    for (auto& i : in) {
-        auto it = std::find(names.begin(), names.end(), i);
-        if (it == names.end()) { names.push_back(i); counts.push_back(1); } else counts[(size_t)(it - names.begin())]++;
-    }
-    for (size_t k = 0; k < names.size(); k++) if (counts[k] > 1) names[k] += " x" + std::to_string(counts[k]);
-    return names;
-}
-
 void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
 #ifndef __3DS__
     if (&top == &bottom) {
-        auto& book=BookData(s,s.Dialogs.front().AvatarID);
+        auto& book=ReadSpellbook(s,s.Dialogs.front().AvatarID,true);
         const auto identity="book:"+std::to_string(s.Dialogs.front().CallerID)+":"+book.key;
-        if(_DesktopMessageIdentity!=identity){_SpellPage=_SpellSel=0;_DesktopFirstLine=0;_DesktopPressed=-1;_DesktopMessageIdentity=identity;book.hover.Clear();}
+        if(_DesktopMessageIdentity!=identity){_SpellPage=_SpellSel=0;_DesktopFirstLine=0;_DesktopPressed=-1;_DesktopMessageIdentity=identity;desktopSpellbook.hover.Clear();}
         _DesktopWidth=top.Width;_DesktopType=12;
         const auto panel=BookPanel(top);auto& graphics=UIGraphics::Get();
         graphics.DrawImage(top,"cpanel/Backgrounds/magicbookbkg.bmp",panel);
@@ -567,7 +498,7 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
             const Rect bounds(panel.X+48,panel.Y+52+row*68,240,68);
             _DesktopChoiceRects.push_back({size_t(index),bounds});
             if(rowArt&&rowArt->Width==240&&rowArt->Height==204){
-                const int state=row==_SpellSel?2:bounds.Contains(book.pointer.TouchX,book.pointer.TouchY)?1:0;
+                const int state=row==_SpellSel?2:bounds.Contains(desktopSpellbook.pointer.TouchX,desktopSpellbook.pointer.TouchY)?1:0;
                 Canvas tile;Crop(*rowArt,tile,0,state*68,240,68);top.Blit(tile.Px.data(),tile.Width,tile.Height,bounds.X,bounds.Y,true);
             }
             for(int ingredient=0;ingredient<3;++ingredient){
@@ -579,7 +510,7 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
                     const int width=std::max(1,int(source.icon.Width*scale)),height=std::max(1,int(source.icon.Height*scale));
                     top.BlitScaled(source.icon.Px.data(),source.icon.Width,source.icon.Height,Rect(cell.X+(cell.W-width)/2,cell.Y+(cell.H-height)/2,width,height),true);
                 }
-                if(cell.Contains(book.pointer.TouchX,book.pointer.TouchY)){hoverName=source.name;hoverTarget=(uint64_t(recipe.recipe)<<32)|uint64_t(ingredient+1);hoverRect=cell;}
+                if(cell.Contains(desktopSpellbook.pointer.TouchX,desktopSpellbook.pointer.TouchY)){hoverName=source.name;hoverTarget=(uint64_t(recipe.recipe)<<32)|uint64_t(ingredient+1);hoverRect=cell;}
             }
         }
         auto frame=original::Raster(top);
@@ -604,84 +535,102 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
         _Btns[0].Label=book.back;_Btns[1].Label=book.next;_Btns[2].Label=FrontStrings::Get().Get(152,1,"Cancel");
         _Btns[0].R=Rect(panel.X+52,panel.Y+330,100,33);_Btns[1].R=Rect(panel.X+324,panel.Y+330,104,33);_Btns[2].R=Rect(panel.X+470,panel.Y+330,110,33);
         for(int i=0;i<3;++i){_Btns[i].Disabled=false;_Btns[i].Selected=_DesktopPressed==i;_Btns[i].Draw(top);}
-        book.hover.Draw(top,book.pointer,hoverName,hoverTarget,uint64_t(reinterpret_cast<uintptr_t>(s.VM())),uint64_t(_SpellPage*4+_SpellSel),hoverRect);
+        desktopSpellbook.hover.Draw(top,desktopSpellbook.pointer,hoverName,hoverTarget,uint64_t(reinterpret_cast<uintptr_t>(s.VM())),uint64_t(_SpellPage*4+_SpellSel),hoverRect);
         return;
     }
 #endif
-    auto book = FSO::SimAntics::Engine::Utils::VMTS1Travel::Spellbook(s.VM());
-    auto& T = FrontStrings::Get();
-    int n = (int)book.size(), pages = std::max(1, (n + 5) / 6);
-    _SpellPage = std::max(0, std::min(_SpellPage, pages - 1));
-    int onPage = std::max(0, std::min(6, n - _SpellPage * 6));
-    _SpellSel = std::max(0, std::min(_SpellSel, std::max(0, onPage - 1)));
-    int made = 0;
-    for (auto& e : book) if (e.Made) made++;
-    // the title is the book's, not the dialog operand's (that can be a stale string of the caller)
-    std::string title = "Spellbook";
-    auto artFor = [&](int idx) { // STR#3 order: charms (EverAfter Crafter) first, then the wand spells from "Mood Up"
-        bool wand = false;
-        for (int i = 0; i <= idx && i < n; i++) if (book[(size_t)i].Name == "Mood Up") wand = true;
-        return std::string(wand ? "cpanel/Backgrounds/SPELLBOOK_WandCharger.bmp" : "cpanel/Backgrounds/SPELLBOOK_CharmMakerAdult.bmp");
-    };
-    char buf[64];
-    // top: the book (cpanel\Backgrounds\magicbookbkg.bmp): the page's recipes, the made ones ticked
+    const auto& dialog = s.Dialogs.front();
+    const auto& book = ReadSpellbook(s, dialog.AvatarID, false);
+    const auto identity = std::to_string(dialog.CallerID) + ":" + book.key;
+    if (_CompactBookIdentity != identity) {
+        _CompactBookIdentity = identity;
+        _SpellPage = _SpellSel = _SpellDetailLine = 0;
+        _SpellIconRecipe = -1;
+    }
+    const int count = int(book.rows.size());
+    const int pages = std::max(1, (count + kSpellRows - 1) / kSpellRows);
+    _SpellPage = std::clamp(_SpellPage, 0, pages - 1);
+    const int visible = std::clamp(count - _SpellPage * kSpellRows, 0, kSpellRows);
+    _SpellSel = std::clamp(_SpellSel, 0, std::max(0, visible - 1));
+    auto& graphics = UIGraphics::Get();
     top.Dim(0, 0, top.Width, top.Height, 150);
-    Rect p(6, 6, top.Width - 12, top.Height - 12);
-    if (!UIGraphics::Get().DrawImage(top, "cpanel/Backgrounds/magicbookbkg.bmp", p)) top.FillRoundRect(p, 8, RGBA(0, 0, 80));
-    TextCentered(top, TS1Size::S14, Rect(p.X, p.Y + 4, p.W, 18), title, RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
-    UIGraphics::Get().DrawImage(top, artFor(_SpellPage * 6 + _SpellSel), Rect(p.X + 8, p.Y + 30, 104, 72));
-    snprintf(buf, sizeof buf, "%d / %d made", made, n);
-    TextCentered(top, TS1Size::S10, Rect(p.X + 8, p.Y + 106, 104, 14), buf, RGBA(200, 220, 255));
-    int y = p.Y + 28;
-    for (int k = 0; k < onPage; k++) {
-        auto& e = book[(size_t)(_SpellPage * 6 + k)];
-        int x = p.X + 120, w = p.Right() - x - 8;
-        if (k == _SpellSel) top.FillRoundRect(Rect(x - 4, y - 2, w + 6, 32), 4, RGBA(40, 70, 170, 200));
-        Text(top, TS1Size::S12, x, y, Fit(TS1Size::S12, (e.Made ? "* " : "  ") + e.Name, w), e.Made ? RGBA(120, 255, 140) : RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
-        std::string ing;
-        auto grouped = GroupIngredients(e.Ingredients);
-        for (size_t i = 0; i < grouped.size(); i++) ing += (i ? ", " : "") + grouped[i];
-        // FIX(sims) QA3: a long ingredient list ("..., Pegasu...") drops to the smaller font before it is cut
-        // FIX(sims) QA3: a long ingredient list drops to the smaller font before it is cut (two lines do not fit the
-        // 33-pixel row); the touch screen shows the selected recipe in full.
-        TS1Size ingSize = TextW(TS1Size::S10, ing) <= w - 10 ? TS1Size::S10 : TS1Size::S9;
-        Text(top, ingSize, x + 10, y + 15, Fit(ingSize, ing, w - 4), RGBA(190, 210, 255), RGBA(0, 0, 30, 180));
-        y += 33;
+    const Rect panel(6, 6, top.Width - 12, top.Height - 12);
+    if (!graphics.DrawImage(top, "cpanel/Backgrounds/magicbookbkg.bmp", panel))
+        top.FillRoundRect(panel, 8, RGBA(0, 0, 80));
+    top.FillRoundRect(Rect(16, 16, top.Width - 32, top.Height - 32), 8, RGBA(0, 8, 49, 205));
+    const auto caption = book.caption.empty() ? std::string("Spellbook") : book.caption;
+    TextCenteredUTF8(top, TS1Size::S14, Rect(21, 20, top.Width - 42, 22),
+                     FitUTF8(TS1Size::S14, caption, top.Width - 42), theme::TextYellow);
+
+    _SpellDetailLast = 0;
+    if (visible) {
+        const int index = _SpellPage * kSpellRows + _SpellSel;
+        const auto& recipe = book.rows[size_t(index)];
+        const int descriptionWidth = top.Width - 174;
+        if (_SpellIconRecipe != index) {
+            _SpellIconRecipe = index;
+            _SpellDescriptionWidth = 0;
+            for (size_t slot = 0; slot < recipe.ingredients.size(); ++slot)
+                _SpellIcons[slot] = SpellbookIngredientImage(recipe.ingredients[slot].guid);
+        }
+        if (_SpellDescriptionWidth != descriptionWidth) {
+            _SpellDescriptionWidth = descriptionWidth;
+            _SpellDescription = WrapUTF8(TS1Size::S10, recipe.description, descriptionWidth);
+        }
+        graphics.DrawImage(top, recipe.art, Rect(top.Width - 143, 52, 119, 82));
+        TextUTF8(top, TS1Size::S12, 23, 48, FitUTF8(TS1Size::S12, recipe.title, top.Width - 174),
+             recipe.known ? RGBA(160, 255, 180) : theme::TextYellow);
+        const auto& lines = _SpellDescription;
+        const int lineHeight = TextH(TS1Size::S10) + 2;
+        const int linesVisible = std::max(1, (top.Height - 92) / lineHeight);
+        _SpellDetailLast = std::max(0, int(lines.size()) - linesVisible);
+        _SpellDetailLine = std::clamp(_SpellDetailLine, 0, _SpellDetailLast);
+        for (int line = _SpellDetailLine; line < int(lines.size()) && line < _SpellDetailLine + linesVisible; ++line)
+            TextUTF8(top, TS1Size::S10, 23, 72 + (line - _SpellDetailLine) * lineHeight, lines[size_t(line)], theme::TextBright);
+        for (size_t slot = 0; slot < recipe.ingredients.size(); ++slot) {
+            const int y = 142 + int(slot) * 24;
+            const auto& ingredient = recipe.ingredients[slot];
+            const auto& icon = _SpellIcons[slot];
+            if (icon.Width && icon.Height) {
+                const float scale = std::min(18.f / icon.Width, 18.f / icon.Height);
+                const int width = std::max(1, int(scale * icon.Width));
+                const int height = std::max(1, int(scale * icon.Height));
+                top.BlitScaled(icon.Px.data(), icon.Width, icon.Height, Rect(top.Width - 145, y, width, height), true);
+            }
+            TextUTF8(top, TS1Size::S9, top.Width - 124, y + 3,
+                     FitUTF8(TS1Size::S9, ingredient.name, 102), theme::TextBright);
+        }
     }
-    // touch screen: the page's names (tap to select) and the selected recipe in full
+
     bottom.Dim(0, 0, bottom.Width, bottom.Height, 170);
-    Rect bp(4, 4, bottom.Width - 8, 232);
-    bottom.FillRoundRect(bp, 10, RGBA(14, 22, 96, 255));
-    snprintf(buf, sizeof buf, "%s  %d / %d", title.c_str(), _SpellPage + 1, pages);
-    TextCentered(bottom, TS1Size::S12, Rect(bp.X, bp.Y + 6, bp.W, 18), buf, RGBA(255, 216, 96), RGBA(0, 0, 30, 220));
-    for (int k = 0; k < onPage; k++) {
-        auto& e = book[(size_t)(_SpellPage * 6 + k)];
-        Rect r(12, kSpellRowY + k * kSpellRowH, 146, kSpellRowH - 2);
-        bottom.FillRoundRect(r, 4, k == _SpellSel ? RGBA(40, 90, 190) : RGBA(0, 0, 50));
-        if (k == _SpellSel) bottom.StrokeRoundRect(r.X, r.Y, r.W, r.H, 4, RGBA(0, 255, 255));
-        Text(bottom, TS1Size::S10, r.X + 4, r.Y + 4, Fit(TS1Size::S10, (e.Made ? "* " : "") + e.Name, r.W - 8), e.Made ? RGBA(120, 255, 140) : RGBA(230, 235, 255));
+    bottom.FillRoundRect(Rect(4, 4, bottom.Width - 8, bottom.Height - 8), 10, RGBA(14, 22, 96));
+    const auto page = book.page.empty() ? "%s / %s" : book.page;
+    TextCenteredUTF8(bottom, TS1Size::S12, Rect(12, 10, 296, 18),
+                     Format(page, {std::to_string(_SpellPage + 1), std::to_string(pages)}), theme::TextYellow);
+    for (int row = 0; row < visible; ++row) {
+        const auto& recipe = book.rows[size_t(_SpellPage * kSpellRows + row)];
+        const Rect line(12, kSpellRowY + row * kSpellRowH, 296, kSpellRowH - 2);
+        const bool selected = row == _SpellSel;
+        bottom.FillRoundRect(line, 4, selected ? RGBA(40, 90, 190) : RGBA(0, 0, 50));
+        if (selected) bottom.StrokeRoundRect(line.X, line.Y, line.W, line.H, 4, RGBA(0, 255, 255));
+        TextUTF8(bottom, TS1Size::S10, line.X + 6, line.Y + 5,
+                 FitUTF8(TS1Size::S10, recipe.title, line.W - 12),
+             recipe.known ? RGBA(160, 255, 180) : theme::TextBright);
     }
-    if (onPage > 0) {
-        auto& e = book[(size_t)(_SpellPage * 6 + _SpellSel)];
-        Rect dr(164, 28, 148, 168);
-        bottom.FillRoundRect(dr, 6, RGBA(0, 0, 40));
-        // FIX(sims) QA2: a long name ("Send Doppelganger To Work", 3 lines) pushed the ingredients over "Not made yet":
-        // the picture shrinks to leave room for the text, and equal ingredients are counted ("Gold Thread x2").
-        auto nameLines = Wrap(TS1Size::S12, e.Name, dr.W - 8);
-        auto ings = GroupIngredients(e.Ingredients);
-        int textH = (int)nameLines.size() * 15 + (int)ings.size() * 12;
-        int artH = std::max(30, std::min(90, dr.H - 4 - 16 - textH - 2));
-        int artW = 130 * artH / 90;
-        UIGraphics::Get().DrawImage(bottom, artFor(_SpellPage * 6 + _SpellSel), Rect(dr.X + (dr.W - artW) / 2, dr.Y + 4, artW, artH));
-        int dy = dr.Y + 6 + artH;
-        for (auto& l : nameLines) { TextCentered(bottom, TS1Size::S12, Rect(dr.X, dy, dr.W, 15), l, RGBA(255, 216, 96)); dy += 15; }
-        for (auto& ing : ings) { if (dy + 12 > dr.Bottom() - 14) break; TextCentered(bottom, TS1Size::S10, Rect(dr.X, dy, dr.W, 12), Fit(TS1Size::S10, ing, dr.W - 8), RGBA(200, 220, 255)); dy += 12; }
-        TextCentered(bottom, TS1Size::S10, Rect(dr.X, dr.Bottom() - 14, dr.W, 12), e.Made ? "Made by the family" : "Not made yet", e.Made ? RGBA(120, 255, 140) : RGBA(255, 180, 120));
+    const auto button = [&](Rect rect, const std::string& label, bool enabled) {
+        TextButton control;
+        control.R = rect;
+        control.Label = label;
+        control.Disabled = !enabled;
+        control.Draw(bottom);
+    };
+    if (_SpellDetailLast) {
+        button(spellReadUp, "X ^", _SpellDetailLine > 0);
+        button(spellReadDown, "Y v", _SpellDetailLine < _SpellDetailLast);
     }
-    if (_SpellPage > 0) bottom.FillTriangle(10, 216, 30, 204, 30, 228, RGBA(150, 200, 255));
-    if (_SpellPage + 1 < pages) bottom.FillTriangle(310, 216, 290, 204, 290, 228, RGBA(150, 200, 255));
-    TextButton ok; ok.Label = T.Get(152, 0, "OK"); ok.R = Rect(120, 202, 80, 28);
-    ok.Draw(bottom);
+    button(spellBack, book.back.empty() ? "<" : ToLatin1(book.back), _SpellPage > 0);
+    button(spellNext, book.next.empty() ? ">" : ToLatin1(book.next), _SpellPage + 1 < pages);
+    button(spellClose, FrontStrings::Get().Get(152, 1, "Cancel"), true);
 }
 
 bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInput& in, bool modal) {
@@ -703,6 +652,15 @@ bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInpu
 }
 
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
+    if (!_CompactBookIdentity.empty() && (s.Dialogs.empty() || s.Dialogs.front().Type != 12)) {
+        _CompactBookIdentity.clear();
+        _SpellIcons = {};
+        _SpellDescription.clear();
+    }
+    if (_PhonePortraitGUID && (s.Dialogs.empty() || s.Dialogs.front().Type != 10)) {
+        _PhonePortraitGUID = 0;
+        _PhonePortrait = {};
+    }
     if (_CompactClothesOpen && (s.Dialogs.empty() || s.Dialogs.front().Type != 6)) {
         ResetClothes();
         _Btns.clear();
@@ -859,6 +817,8 @@ bool SimDialogView::DrawCompactPhonebook(LotSession& session, Canvas& canvas) {
         _PhoneSelected = -1;
         _PhoneFirst = 0;
         _DesktopPressed = -1;
+        _PhonePortraitGUID = 0;
+        _PhonePortrait = {};
     }
     _DesktopWidth = 0;
     _DesktopType = 10;
@@ -872,11 +832,28 @@ bool SimDialogView::DrawCompactPhonebook(LotSession& session, Canvas& canvas) {
     _DesktopChoiceRects.clear();
     for (int i = 0; i < CompactContacts && _PhoneFirst + i < count; ++i) {
         const int index = _PhoneFirst + i;
-        const Rect row(panel.X + 10, 40 + i * CompactContactHeight, panel.W - 20, 19);
+        const Rect row(panel.X + 10, 40 + i * CompactContactHeight, panel.W - 94, 19);
         canvas.FillRoundRect(row, 3, index == _PhoneSelected ? theme::ButtonHi : theme::ButtonBg);
-        DrawText(canvas, FontId::Small, row.X + 6, row.Y + 4,
-            Ellipsize(FontId::Small, ToLatin1(dialog.Choices[size_t(index)].Label), row.W - 12), theme::TextBright);
+        TextUTF8(canvas, TS1Size::S10, row.X + 6, row.Y + 3,
+            FitUTF8(TS1Size::S10, dialog.Choices[size_t(index)].Label, row.W - 12), theme::TextBright);
         _DesktopChoiceRects.emplace_back(size_t(index), row);
+    }
+    if (_PhoneSelected >= 0 && _PhoneSelected < count) {
+        const auto& choice = dialog.Choices[size_t(_PhoneSelected)];
+        if (_PhonePortraitGUID != choice.GUID) {
+            _PhonePortraitGUID = choice.GUID;
+            _PhonePortrait = original::PhonebookPortrait(choice.GUID, false);
+        }
+        const Rect box(panel.Right() - 78, 68, 68, 73);
+        canvas.FillRoundRect(box, 6, RGBA(4, 8, 40));
+        canvas.StrokeRoundRect(box.X, box.Y, box.W, box.H, 6, theme::PanelEdge);
+        if (_PhonePortrait.Width && _PhonePortrait.Height) {
+            const float scale = std::min(58.f / _PhonePortrait.Width, 63.f / _PhonePortrait.Height);
+            const int width = std::max(1, int(_PhonePortrait.Width * scale));
+            const int height = std::max(1, int(_PhonePortrait.Height * scale));
+            canvas.BlitScaled(_PhonePortrait.Px.data(), _PhonePortrait.Width, _PhonePortrait.Height,
+                              Rect(box.X + (box.W - width) / 2, box.Y + (box.H - height) / 2, width, height), true);
+        }
     }
     if (count == 0)
         DrawTextCentered(canvas, FontId::Small, Rect(panel.X, 76, panel.W, 20),
@@ -938,6 +915,8 @@ bool SimDialogView::UpdateCompactPhonebook(LotSession& session, const AppInput& 
             FrontSound("ui_click");
             _DesktopType = 0;
             _PhoneWait.reset();
+            _PhonePortraitGUID = 0;
+            _PhonePortrait = {};
             _Btns.clear();
             _DesktopChoiceRects.clear();
         }

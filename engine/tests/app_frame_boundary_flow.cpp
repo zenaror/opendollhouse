@@ -9,6 +9,11 @@
 #include "app/buy/UIObjectHolder.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/FrontUI.h"
+#include "app/front/CompactText.h"
+#include "app/front/Spellbook.h"
+#include "app/ui/OriginalPhonebook.h"
+#include "app/ui/OriginalTextEncoding.h"
+#include "app/ui/GameText.h"
 #include "app/front/GameOptions.h"
 #include "app/front/ResGraphics.h"
 #include "audio/GameAudio.h"
@@ -16,6 +21,7 @@
 #include "content/TS1NeighbourProvider.h"
 #include "content/TS1JobProvider.h"
 #include "files/formats/iff/chunks/CARR.h"
+#include "files/formats/iff/chunks/BMP.h"
 #include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "odh/loading_label.hpp"
@@ -578,8 +584,12 @@ static int compactCatalog(App& app, LotSession& session) {
             lot->Buy->DesktopQueryItem == *item && !lot->Holder->Holding,
             "unaffordable item did not open a quote without materializing a purchase");
     frame16(app);
-    const int y = lot->CursorY > 150 ? 4 : 174;
-    require(app.Top.Px[size_t(y) * app.Top.Width + 20] == RGBA(230, 75, 65) &&
+    const auto quoteVisible = [&] {
+        for (int y = 0; y < app.Top.Height; ++y)
+            if (app.Top.Px[size_t(y) * app.Top.Width + 20] == RGBA(230, 75, 65)) return true;
+        return false;
+    };
+    require(quoteVisible() &&
             session.Budget() == 0 && session.VM()->Entities.size() == entities,
             "unaffordable compact quote was not painted or changed the household");
     button16(app, BTN_B);
@@ -593,7 +603,7 @@ static int compactCatalog(App& app, LotSession& session) {
     require(!lot->Build->Select(int(door - doors.begin())) && !lot->Holder->Holding &&
             !lot->Build->Control && lot->Buy->DesktopQueryVisible, "unaffordable door did not show a quote");
     frame16(app);
-    require(app.Top.Px[size_t(y) * app.Top.Width + 20] == RGBA(230, 75, 65) &&
+    require(quoteVisible() &&
             session.Budget() == 0 && session.VM()->Entities.size() == entities,
             "compact door quote was not painted or changed the household");
     button16(app, BTN_B);
@@ -1042,6 +1052,280 @@ static int visitArt(App& app, LotSession& home) {
     return 0;
 }
 
+static FSO::SimAntics::VMAvatar& fixtureAdult(LotSession& lot) {
+    const auto actor = std::find_if(lot.Family.begin(), lot.Family.end(), [](auto* candidate) {
+        return candidate && !candidate->IsPet();
+    });
+    require(actor != lot.Family.end(), "Fixture needs a resident Sim");
+    return **actor;
+}
+
+static int spellbookParity(App& app, LotSession& lot) {
+    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
+    using FSO::SimAntics::Model::VMPersonDataVariable;
+    using namespace FSO::SimAntics::Primitives;
+    using namespace FSO::LotView::Model;
+    app.Speed = 0;
+    auto& actor = fixtureAdult(lot);
+    const auto findController = [&]() {
+        for (auto* entity : lot.VM()->Entities)
+            if (entity && !entity->Dead && entity->Object && entity->Object->OBJ &&
+                entity->Object->OBJ->GUID == VMTS1Travel::MAGIC_CONTROLLER_GUID) return entity;
+        return static_cast<FSO::SimAntics::VMEntity*>(nullptr);
+    };
+    auto* magic = findController();
+    if (!magic) {
+        lot.Context()->CreateObjectInstance(VMTS1Travel::MAGIC_CONTROLLER_GUID,
+                                            LotTilePos::OUT_OF_WORLD, Direction::NORTH, true);
+        magic = findController();
+    }
+    require(magic, "Fixture could not load MagicMasterSpells");
+    for (int bank = 0; bank < 3; ++bank) magic->SetAttribute(bank, 0);
+    const auto checkSources = [&](size_t count) {
+        const auto desktop = front::ReadSpellbook(lot, actor.ObjectID, true);
+        const auto& compact = front::ReadSpellbook(lot, actor.ObjectID, false);
+        require(compact.rows.size() == count && desktop.rows.size() == count, "Age selection returned the wrong recipe count");
+        require(!compact.caption.empty() && !compact.page.empty() && compact.caption == desktop.caption,
+                "Book captions did not use the same localized resources");
+        for (size_t i = 0; i < count; ++i) {
+            const auto& pc = desktop.rows[i];
+            const auto& small = compact.rows[i];
+            require(pc.recipe == small.recipe && pc.title == small.title && pc.description == small.description &&
+                    pc.known == small.known && pc.art == small.art, "Book order, art or text diverged");
+            require(!small.title.empty() && !small.description.empty(), "Book entry is missing localized text");
+            for (size_t slot = 0; slot < 3; ++slot)
+                require(pc.ingredients[slot].guid && pc.ingredients[slot].guid == small.ingredients[slot].guid &&
+                        pc.ingredients[slot].name == small.ingredients[slot].name, "Book ingredient order diverged");
+        }
+        return compact.rows;
+    };
+    require(actor.SetPersonData(VMPersonDataVariable::PersonsAge, 27), "Could not prepare adult");
+    const auto adult = checkSources(21);
+    require(!adult.front().known, "Adult discovery leaked from other progress");
+    const int firstAdult = adult.front().recipe;
+    const auto open = [&] {
+        auto answer = std::make_shared<VMDialogResult>();
+        answer->Type = VMDialogType::TS1Spellbook;
+        actor.Thread->BlockingState = answer;
+        PendingDialog prompt;
+        prompt.Block = true;
+        prompt.Type = uint8_t(answer->Type);
+        prompt.CallerID = prompt.AvatarID = actor.ObjectID;
+        lot.Dialogs.push_back(std::move(prompt));
+        frame16(app);
+        require(app.DrawnFrame().modal && lot.Dialogs.size() == 1, "Spellbook did not open");
+        return answer;
+    };
+    auto answer = open();
+    const auto unknownAdult = app.Top.Px;
+    magic->SetAttribute(firstAdult > 15 ? 1 : 0, int16_t(1u << (firstAdult > 15 ? firstAdult - 16 : firstAdult - 1)));
+    frame16(app);
+    const auto adultKnown = checkSources(21);
+    require(adultKnown.front().known && adultKnown.front().title != adult.front().title &&
+            adultKnown.front().description != adult.front().description && app.Top.Px != unknownAdult,
+            "The adult recipe did not reveal its original text");
+    button16(app, BTN_B);
+    require(answer->Responded && lot.Dialogs.empty(), "Could not close the adult book");
+
+    require(actor.SetPersonData(VMPersonDataVariable::PersonsAge, 12), "Could not prepare child");
+    const auto child = checkSources(9);
+    require(std::none_of(child.begin(), child.end(), [](const auto& row) { return row.known; }) &&
+            child.front().art != adult.front().art, "Child book used adult art or discovery flags");
+    answer = open();
+    const auto unknownChild = app.Top.Px;
+    const int firstChild = child.front().recipe;
+    magic->SetAttribute(2, int16_t(1u << (firstChild - 1)));
+    frame16(app);
+    const auto childKnown = checkSources(9);
+    require(childKnown.front().known && childKnown.front().title != child.front().title &&
+            childKnown.front().description != child.front().description && app.Top.Px != unknownChild,
+            "The child recipe did not reveal its original text");
+    const auto firstPage = app.Top.Px;
+    button16(app, BTN_RIGHT);
+    require(!answer->Responded && app.Top.Px != firstPage, "The child book did not page through recipes");
+    button16(app, BTN_B);
+    require(answer->Responded && lot.Dialogs.empty(), "Could not close the child book");
+    std::cout << "PASS spellbook adult=21 child=9 first_adult=" << firstAdult << " first_child=" << firstChild
+              << " disclosure=separate localized_art_order_and_ingredients=equal\n";
+    return 0;
+}
+
+static int phonebookParity(App& app, LotSession& lot) {
+    using FSO::SimAntics::Model::VMPersonDataVariable;
+    using FSO::Files::Formats::IFF::Chunks::BMP;
+    using namespace FSO::SimAntics::Primitives;
+    app.Speed = 0;
+    auto& actor = fixtureAdult(lot);
+    auto* content = FSO::Content::Content::Get();
+    auto* provider = content->Neighborhood.get();
+    const auto nid = actor.GetPersonData(VMPersonDataVariable::NeighborId);
+    auto* owner = provider->GetNeighborByID(nid);
+    require(owner, "Phonebook fixture needs the current neighbor record");
+    const auto familyId = owner->PersonData[61];
+    for (const auto* family : provider->ListFamilies()) {
+        if (!family->ChunkID || family->ChunkID == familyId || (!family->HouseNumber && family->ChunkID < 2000)) continue;
+        for (const auto guid : family->FamilyGUIDs) {
+            int16_t contact = 0;
+            if (!provider->GetNeighborIDForGUID(guid, contact) || contact == nid) continue;
+            if (!owner->Relationships.count(contact)) {
+                owner->RelationshipOrder.push_back(contact);
+                owner->Relationships.emplace(contact, std::vector<int16_t>{0});
+            }
+        }
+    }
+    auto answer = std::make_shared<VMDialogResult>();
+    answer->Type = VMDialogType::TS1PhoneBook;
+    actor.Thread->BlockingState = answer;
+    PendingDialog prompt;
+    prompt.Type = uint8_t(answer->Type);
+    prompt.CallerID = actor.ObjectID;
+    prompt.Block = true;
+    original::PreparePhonebook(lot, prompt, app.IsDesktop());
+    require(prompt.ChoicesReady && prompt.Choices.size() >= 3, "Original phonebook needs three eligible contacts");
+    prompt.ResolveChoiceSourceAfterUpdate(answer);
+    require(prompt.ChoiceSourceResolved, "Could not bind the real phonebook wait");
+    prompt.Choices.resize(3);
+    const std::array<std::string, 3> names{"João", "Ира", "東京"};
+    for (size_t i = 0; i < names.size(); ++i) prompt.Choices[i].Label = names[i];
+    const auto expected = prompt.Choices[2];
+    const auto firstGuid = prompt.Choices[0].GUID;
+    const auto fallbackGuid = prompt.Choices[1].GUID;
+    const auto firstPortrait = original::PhonebookPortrait(firstGuid, app.IsDesktop());
+    require(firstPortrait.Width > 0, "Original portrait missing for the first contact");
+    auto object = content->WorldObjects->Get(fallbackGuid, true);
+    require(object && object->OBJ && object->Resource, "Fallback contact has no character resource");
+    auto* character = object->Resource->MainIff();
+    for (auto id : {2002, 2004}) if (auto* bmp = character->Get<BMP>(id)) character->RemoveChunk(bmp);
+    const auto fallback = original::PhonebookPortrait(fallbackGuid, app.IsDesktop());
+    require(fallback.Width > 0 && fallback.Px != firstPortrait.Px, "Body strings did not generate a distinct portrait");
+    if (app.IsDesktop()) prompt.Choices[1].Portrait = fallback;
+
+    lot.Dialogs.push_back(std::move(prompt));
+    frame16(app);
+    require(app.DrawnFrame().modal, "Phonebook was not drawn");
+    if (!app.IsDesktop()) {
+        const auto pixelsIn = [&](Rect rect) {
+            std::vector<uint32_t> output;
+            for (int y = rect.Y; y < rect.Bottom(); ++y)
+                for (int x = rect.X; x < rect.Right(); ++x)
+                    output.push_back(app.UI().Px[size_t(y) * app.UI().Width + x]);
+            return output;
+        };
+        for (size_t i = 0; i < names.size(); ++i) {
+            Canvas glyphs(200, 18), questionMarks(200, 18);
+            const int advance = front::TextUTF8(glyphs, front::TS1Size::S10, 0, 1, names[i], RGBA(255, 255, 255));
+            front::TextUTF8(questionMarks, front::TS1Size::S10, 0, 1,
+                            std::string(i == 0 ? 4 : i == 1 ? 3 : 2, '?'), RGBA(255, 255, 255));
+            require(glyphs.Px != questionMarks.Px, "Unicode name reduced to replacement glyphs");
+            if (i) {
+                const int glyphWidth = std::min(12, front::TextH(front::TS1Size::S10)) + 1;
+                require(advance == glyphWidth * (i == 1 ? 3 : 2), "The Unicode row did not advance by full-width glyphs");
+            }
+            int visiblePixels = 0;
+            const auto row = pixelsIn(Rect(28, 42 + int(i) * 21, 200, 18));
+            for (size_t pixel = 0; pixel < row.size(); ++pixel)
+                visiblePixels += glyphs.Px[pixel] == RGBA(255, 255, 255) && row[pixel] == glyphs.Px[pixel];
+            require(visiblePixels >= 5, "Phonebook did not use Unicode glyphs in the drawn row");
+        }
+        touch16(app, 75, 49);
+        const auto first = pixelsIn(Rect(238, 81, 60, 46));
+        touch16(app, 75, 70);
+        require(first != pixelsIn(Rect(238, 81, 60, 46)), "Portrait did not follow touch selection");
+        button16(app, BTN_DOWN);
+        button16(app, BTN_A);
+    } else {
+        // The PC uses the retained dialog's own row and button geometry.
+        for (int step = 0; step < 3; ++step) button16(app, BTN_DOWN);
+        int x = 0, y = 0;
+        require(app.ScriptButtonPos("simdlg0", x, y), "Desktop Call button missing");
+        click16(app, x, y);
+    }
+    require(answer->Responded && answer->ResponseCode == 1 &&
+            answer->ResponseText == std::to_string(expected.Value), "Rendered contact did not confirm its original neighbor ID");
+    std::cout << "PASS phonebook names=João,Ира,東京 portraits=original+generated neighbor=" << expected.Value
+              << " guid=" << expected.GUID << '\n';
+    return 0;
+}
+
+static int catalogDetailsParity(App& app, LotSession& session) {
+    using Tool = UIBuildMode::Tool;
+    auto& lot = *app.Lot();
+    auto& catalog = UICatalog::Get();
+    app.Speed = 0;
+    session.SetBudget(100000);
+    const auto longDescriptions = [&](const UICatalogElement* item) {
+        return item->Price > 0 && catalog.GetDetails(*item).DescriptionUTF8.size() >= 220;
+    };
+    const auto comparePages = [&](const UICatalogElement* item, const char* mode) {
+        frame16(app);
+        if (!app.IsDesktop()) {
+            const auto& details = catalog.GetDetails(*item);
+            constexpr auto size = front::TS1Size::S10;
+            const int lineHeight = front::TextH(size) + 1;
+            const int height = 39 + 4 * lineHeight;
+            const int y = lot.CursorY > app.Top.Height * 5 / 8 ? 4 : app.Top.Height - height - 4;
+            const int x = details.Icon.Width ? 54 : 10;
+            const int width = app.Top.Width - x - 10;
+            const auto lines = front::WrapUTF8(size, details.DescriptionUTF8, width);
+            int effects = std::count_if(std::begin(item->Ratings), std::end(item->Ratings),
+                [](auto rating) { return rating != 0; });
+            for (int bit = 0; bit < 7; ++bit) effects += bool(item->SkillFlags & (1 << bit));
+            const int total = int(lines.size()) + effects;
+            require(total > 4, "Fixture needs more than one page of catalog text");
+            const int before = session.DisplayZoom();
+            for (int index = 0; index < total; ++index) {
+                const auto bodyY = y + 21 + index % 4 * lineHeight;
+                const bool description = index < int(lines.size());
+                const auto expected = description ? RGBA(255, 255, 255) : RGBA(160, 255, 170);
+                Canvas text(width, lineHeight);
+                if (description) front::TextUTF8(text, size, 0, 0, lines[size_t(index)], expected);
+                int matches = 0, mask = 0;
+                for (int row = 0; row < lineHeight; ++row)
+                    for (int column = 0; column < width; ++column) {
+                        const auto pixel = app.Top.Px[size_t(bodyY + row) * app.Top.Width + x + column];
+                        if (!description || text.Px[size_t(row) * width + column] == expected) {
+                            ++mask;
+                            matches += pixel == expected;
+                        }
+                    }
+                require(description ? (!mask || matches * 100 >= mask * 95) : matches > 8,
+                        "Catalog omitted a description line or a rating/skill");
+                if (index % 4 == 3 && index + 1 < total) button16(app, BTN_DOWN);
+            }
+            require(before == session.DisplayZoom(), "Reading the catalog changed the camera zoom");
+            for (int page = 0; page < (total - 1) / 4; ++page) button16(app, BTN_UP);
+            std::cout << "COMPACT_CATALOG_LINES description=" << lines.size() << " effects=" << effects << '\n';
+        }
+        std::cout << "CATALOG_DETAILS mode=" << mode << " guid=" << item->GUID
+                  << " description_bytes=" << catalog.GetDetails(*item).DescriptionUTF8.size() << '\n';
+    };
+    lot.SetMode(LotScreen::Mode::Buy);
+    auto items = catalog.ByFunction(0, -1);
+    const auto buy = std::find_if(items.begin(), items.end(), [&](const auto* item) {
+        return longDescriptions(item) && (item->SkillFlags ||
+            std::count_if(std::begin(item->Ratings), std::end(item->Ratings), [](auto rating) { return rating != 0; }) >= 2);
+    });
+    require(buy != items.end(), "Buy fixture needs a long description and effects");
+    lot.Buy->Current = {*buy};
+    require(lot.Buy->Select(0), "Could not select the Buy catalog entry");
+    comparePages(*buy, "buy");
+    lot.Holder->ClearSelected();
+
+    lot.SetMode(LotScreen::Mode::Build);
+    const UICatalogElement* build = nullptr;
+    for (const auto tool : {Tool::Fireplace, Tool::Door, Tool::Window}) {
+        lot.Build->SetTool(tool);
+        const auto& entries = lot.Build->Current;
+        const auto item = std::find_if(entries.begin(), entries.end(), longDescriptions);
+        if (item != entries.end() && lot.Build->Select(int(item - entries.begin()))) { build = *item; break; }
+    }
+    require(build, "Could not select the long Build catalog entry");
+    comparePages(build, "build");
+    require(session.Budget() == 100000, "Reading an item card modified the household's budget");
+    std::cout << "PASS catalog reached full Buy and Build item cards\n";
+    return 0;
+}
+
 static int oldTownArt(App& app) {
     constexpr int home = 69;
     int x=0,y=0;
@@ -1091,7 +1375,7 @@ static int oldTownArt(App& app) {
 }
 
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
  const bool compact = mode.rfind("compact-",0)==0;
@@ -1130,7 +1414,10 @@ int main(int argc,char**argv){try{
  const bool crossSave = mode=="compact-save" || mode=="desktop-reopen";
  const bool newLotChecks = mode=="desktop-wardrobe" || mode=="compact-wardrobe" ||
                            mode=="desktop-build-repeat" || mode=="compact-build-repeat" ||
-                           mode=="desktop-visit-art" || mode=="compact-visit-art";
+                           mode=="desktop-visit-art" || mode=="compact-visit-art" ||
+                           mode=="desktop-spellbook" || mode=="compact-spellbook" ||
+                           mode=="desktop-phonebook" || mode=="compact-phonebook" ||
+                           mode=="desktop-details" || mode=="compact-details";
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -1147,6 +1434,9 @@ int main(int argc,char**argv){try{
  if(mode=="desktop-wardrobe" || mode=="compact-wardrobe")return wardrobe(a,*s);
  if(mode=="desktop-build-repeat" || mode=="compact-build-repeat")return buildRepeat(a,*s);
  if(mode=="desktop-visit-art" || mode=="compact-visit-art")return visitArt(a,*s);
+ if(mode=="desktop-spellbook" || mode=="compact-spellbook")return spellbookParity(a,*s);
+ if(mode=="desktop-phonebook" || mode=="compact-phonebook")return phonebookParity(a,*s);
+ if(mode=="desktop-details" || mode=="compact-details")return catalogDetailsParity(a,*s);
  if(mode=="compact-save")return compactSave(a,*s);
  if(mode=="desktop-reopen")return desktopReopen(*s);
  if(lighting)return worldLighting(a,*s);

@@ -266,6 +266,8 @@ set(ODH_ENGINE_SOURCES
   odh-engine/src/app/front/ResGraphics.cpp
   odh-engine/src/app/front/SaveOverlay.cpp
   odh-engine/src/app/front/SimDialogView.cpp
+  odh-engine/src/app/front/CompactText.cpp
+  odh-engine/src/app/front/Spellbook.cpp
   odh-engine/src/app/front/TS1Font.cpp
   odh-engine/src/app/front/UserDataSetup.cpp
   odh-engine/src/app/live/UIHeadlineRenderer.cpp

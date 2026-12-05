@@ -70,6 +70,8 @@ private:
     uint8_t _DesktopType=0;
     int _PhoneSelected = -1;
     int _PhoneFirst = 0;
+    uint32_t _PhonePortraitGUID = 0;
+    Canvas _PhonePortrait;
     std::weak_ptr<FSO::SimAntics::Model::TSOPlatform::VMAsyncState> _PhoneWait;
     bool DrawCompactPhonebook(LotSession& s, Canvas& canvas);
     bool UpdateCompactPhonebook(LotSession& s, const AppInput& in);
@@ -95,10 +97,12 @@ private:
     void LoadOutfits(LotSession& s);
     bool UpdateClothes(LotSession& s, const AppInput& in);
     void DrawClothes(LotSession& s, Canvas& top, Canvas& bottom);
-    // FIX(sims): the Makin' Magic spellbook (dialog type 12, 'Look Up Spells' on the Start Here Spell Book): was a
-    // bare "OK" message. Recipes (VMTS1Travel::Spellbook) 6 per page, the made ones ticked; L/R or the arrows page, up/down or a tap on the
-    // touch screen list selects; the touch screen shows the selected recipe.
     int _SpellPage = 0, _SpellSel = 0;
+    int _SpellDetailLine = 0, _SpellDetailLast = 0, _SpellIconRecipe = -1;
+    int _SpellDescriptionWidth = 0;
+    std::string _CompactBookIdentity;
+    std::array<Canvas, 3> _SpellIcons;
+    std::vector<std::string> _SpellDescription;
     bool UpdateSpellbook(LotSession& s, const AppInput& in);
     void DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom);
 };

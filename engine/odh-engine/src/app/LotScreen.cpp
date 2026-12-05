@@ -1088,8 +1088,10 @@ void LotScreen::HandleButtons(const AppInput& in) {
         if (in.Down & BTN_L) RotateCamera(-1);
         if (in.Down & BTN_R) RotateCamera(+1);
     }
-    if (in.Down & BTN_UP) ZoomCamera(+1);
-    if (in.Down & BTN_DOWN) ZoomCamera(-1);
+    const bool compactQueryScroll = !Desktop &&
+        (CurrentMode == Mode::Buy || CurrentMode == Mode::Build) && Buy->ScrollCompactQuery(in);
+    if (!compactQueryScroll && (in.Down & BTN_UP)) ZoomCamera(+1);
+    if (!compactQueryScroll && (in.Down & BTN_DOWN)) ZoomCamera(-1);
     if (in.Down & BTN_ZL) S->ChangeLevel(-1, CurrentMode == Mode::Build);
     if (in.Down & BTN_ZR) S->ChangeLevel(+1, CurrentMode == Mode::Build);
     if (in.Down & BTN_SELECT) S->SetWallsMode(S->WallsMode + 1);
@@ -1874,6 +1876,7 @@ void LotScreen::DrawTop() {
     if (CurrentMode == Mode::Live) DrawQueueTop(s.SelectedSim());
     DrawMoneyHeadlines();
     DrawPopups();
+    Buy->BeginCompactQueryFrame();
     PanelOf(this)->DrawTop(*Top);
     if (!TopTip.empty() && Time < TopTipUntil) {
         int w = TextWidth(FontId::Bold, TopTip) + 10;

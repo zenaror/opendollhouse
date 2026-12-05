@@ -140,12 +140,6 @@ public:
     static const uint32_t MAGIC_CONTROLLER_GUID = 0xB6C90029;
     static void LoadFamilySpells(VM* vm, VMEntity* controller);
     static void SaveFamilySpells(VM* vm);
-    /// FIX(sims): the Makin' Magic spellbook (dialog type 12, 'Look Up Spells'): the adult spells/charms of
-    /// MagicMasterSpells.iff STR#3 (ingredients "13,13,14" -> STR#2 names; the name from the entry's comment, the only
-    /// English name the table has) and whether the family has made each one (Magic Controller attribute bits, spell n
-    /// uses the shared original flag-bank decoder below).
-    struct SpellbookEntry { std::string Name; std::vector<std::string> Ingredients; bool Made = false; };
-    static std::vector<SpellbookEntry> Spellbook(VM* vm);
     /// Shared read-only decoder of the original Made Spell/Recipe flag banks.
     /// Adult1..15 use bank0, adult16..31 bank1; children use bank2.
     static bool SpellbookRecipeKnown(const std::vector<int16_t>& attributes, bool child, int recipe);

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/ui/OriginalPhonebook.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/cas/CASSimPreview.h"
+#include "app/front/ResGraphics.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
-#include "app/front/ResGraphics.h"
 #include "odh/avatar_body.hpp"
 #endif
 #include "app/LotSession.h"
@@ -23,7 +24,39 @@ namespace simapp { namespace original {
 using namespace FSO::SimAntics;
 using namespace FSO::SimAntics::Model;
 using namespace FSO::Files::Formats::IFF::Chunks;
-void PreparePhonebook(LotSession& session,PendingDialog& dialog){
+Canvas PhonebookPortrait(uint32_t guid, [[maybe_unused]] bool desktop) {
+    auto* content = FSO::Content::Content::Get();
+    auto object = content && guid ? content->WorldObjects->Get(guid, true) : nullptr;
+    if (!object || !object->OBJ || !object->Resource) return {};
+    Canvas portrait;
+    if (auto bmp = object->Resource->Get<BMP>(2002)) {
+        Canvas faces;
+        if (front::DecodeImage(bmp->GetData(), faces, true) && faces.Width >= 3)
+            front::Crop(faces, portrait, 0, 0, faces.Width / 3, faces.Height);
+    } else if (auto bmp = object->Resource->Get<BMP>(2004)) {
+        front::DecodeImage(bmp->GetData(), portrait, true);
+    }
+    if (portrait.Width) return portrait;
+    auto strings = object->Resource->Get<STR>(object->OBJ->BodyStringID);
+    if (!strings) return {};
+#ifndef __3DS__
+    if (desktop) {
+        odh::AvatarBodyStrings body;
+        body.avatar_type = strings->GetString(0);
+        body.body = strings->GetString(1);
+        body.body = body.body.substr(0, body.body.find(';'));
+        body.head = strings->GetString(2);
+        for (size_t i = 0; i < body.hands.size(); ++i) body.hands[i] = strings->GetString(int(i + 17));
+        Canvas faces;
+        if (OriginalPCUI::Get().GenerateFaces(body, faces))
+            front::Crop(faces, portrait, 0, 0, faces.Width / 3, faces.Height);
+        return portrait;
+    }
+#endif
+    return cas::CASSimPreview::SavedHUDPortrait(*strings);
+}
+
+void PreparePhonebook(LotSession& session,PendingDialog& dialog,bool desktop){
     odh_host::PhonebookSnapshot snapshot;
     auto content=FSO::Content::Content::Get();
     auto provider=content?content->Neighborhood.get():nullptr;
@@ -77,19 +110,7 @@ void PreparePhonebook(LotSession& session,PendingDialog& dialog){
     for(const auto& choice:result.choices){
         PendingDialogChoice entry;entry.Label=choice.label;entry.Value=choice.value;
         auto neighbor=provider->GetNeighborByID(int16_t(choice.value));entry.GUID=neighbor->GUID;
-#ifndef __3DS__
-        auto object=content->WorldObjects->Get(entry.GUID,true);
-        if(auto bmp=object->Resource->Get<BMP>(2002)){
-            Canvas faces;if(front::DecodeImage(bmp->GetData(),faces,true)&&faces.Width>=3)front::Crop(faces,entry.Portrait,0,0,faces.Width/3,faces.Height);
-        }else if(auto bmp=object->Resource->Get<BMP>(2004))front::DecodeImage(bmp->GetData(),entry.Portrait,true);
-        if(entry.Portrait.Width==0){
-            if(auto strings=object->Resource->Get<STR>(object->OBJ->BodyStringID)){
-                odh::AvatarBodyStrings body;body.avatar_type=strings->GetString(0);body.body=strings->GetString(1);body.body=body.body.substr(0,body.body.find(';'));body.head=strings->GetString(2);
-                for(size_t i=0;i<6;++i)body.hands[i]=strings->GetString(int(i+17));
-                Canvas faces;if(OriginalPCUI::Get().GenerateFaces(body,faces))front::Crop(faces,entry.Portrait,0,0,faces.Width/3,faces.Height);
-            }
-        }
-#endif
+        if (desktop) entry.Portrait = PhonebookPortrait(entry.GUID, true);
         dialog.Choices.push_back(std::move(entry));
     }
 }

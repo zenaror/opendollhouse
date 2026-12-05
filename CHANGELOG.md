@@ -7,6 +7,11 @@ Notable changes for players and contributors, following
 
 ### Portable controls and saves
 
+- New 3DS shows the adult or child spellbook with the original recipe order,
+  illustrations, and discoveries. The phonebook shows the selected Sim's
+  portrait and supports names in Latin, Cyrillic, and Japanese script.
+- New 3DS lets players page through complete item descriptions, ratings
+  and skills in Buy and Build Mode.
 - New 3DS previews clothing on the selected Sim and lets players choose by
   touch or directional buttons before confirming the outfit.
 - New 3DS keeps doors, windows and fireplaces ready for another placement
