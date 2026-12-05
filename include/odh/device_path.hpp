@@ -34,6 +34,11 @@ inline std::string DevicePath(const std::string& input, const std::string& mount
     }
     return output;
 }
+// The packaged FAT paths use ASCII names. Preserve the spelling passed to I/O.
+inline std::string DeviceComparisonName(std::string name) {
+    for (char& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    return name;
+}
 // Device filesystems have no directory symlinks. Admit only a private child
 // of the normalized save tree, with install and saves on disjoint branches.
 // All inputs must use the caller's expected device, not POSIX cwd resolution.
@@ -45,9 +50,9 @@ inline bool IsPrivateDeviceNeighbourhood(const std::string& install,
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
         return false;
     try {
-        const auto data = DevicePath(install, mount);
-        const auto root = DevicePath(saves, mount);
-        const auto target = DevicePath(directory, mount);
+        const auto data = DeviceComparisonName(DevicePath(install, mount));
+        const auto root = DeviceComparisonName(DevicePath(saves, mount));
+        const auto target = DeviceComparisonName(DevicePath(directory, mount));
         const auto below = [](const std::string& parent, const std::string& child) {
             return child.size() > parent.size() &&
                 child.compare(0, parent.size(), parent) == 0 && child[parent.size()] == '/';

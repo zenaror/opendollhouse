@@ -120,11 +120,8 @@ inline bool contains_path(const fs::path& parent, const fs::path& child) {
 #if defined(__SWITCH__) || defined(__vita__) || defined(__3DS__)
         // FAT device mounts cannot be compared by inode. Fold ASCII names,
         // including the standard GameData, UserData, saves and cache folders.
-        const auto fold = [](std::string name) {
-            for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-            return name;
-        };
-        if (fold(p->generic_string()) != fold(c->generic_string())) break;
+        if (odh::paths::DeviceComparisonName(p->generic_string()) !=
+            odh::paths::DeviceComparisonName(c->generic_string())) break;
 #else
         if (*p != *c) break;
 #endif

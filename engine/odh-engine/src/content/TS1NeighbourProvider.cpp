@@ -15,10 +15,10 @@
 #include "files/formats/iff/chunks/FCNS.h"
 #include <algorithm>
 #include <limits>
-#if defined(__vita__) || defined(__SWITCH__)
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__)
 #include "core/DevicePath.h"
-#elif !defined(__3DS__)
-#include <filesystem>
+#else
+#include "odh/host_filesystem.hpp"
 #endif
 #include <cstdio>
 #include <cstdlib>
@@ -41,16 +41,9 @@ using namespace FSO::Files::Formats::IFF::Chunks;
 
 bool IsPrivateNeighbourhood(const std::string& install, const std::string& saves, const std::string& directory) {
     if (saves.empty() || install.empty() || directory.empty()) return false;
-#ifdef __3DS__
-    // The device routes have no directory symlinks.
-    auto below = [](const std::string& root, const std::string& target) {
-        const auto prefix = root.back() == '/' ? root : root + "/";
-        return target.size() > prefix.size() && target.compare(0, prefix.size(), prefix) == 0;
-    };
-    return saves != install && !below(install, saves) && !below(saves, install) && below(saves, directory);
-#elif defined(__vita__)
+#if defined(__vita__)
     return odh::paths::IsPrivateDeviceNeighbourhood(install, saves, directory, "ux0");
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(__3DS__)
     return odh::paths::IsPrivateDeviceNeighbourhood(install, saves, directory, "sdmc");
 #else
     namespace fs = std::filesystem;
@@ -64,14 +57,12 @@ bool IsPrivateNeighbourhood(const std::string& install, const std::string& saves
         const auto real = fs::weakly_canonical(absolute, ec);
         return ec ? fs::path{} : real;
     };
-    auto contains = [](const fs::path& root, const fs::path& target) {
-        return std::mismatch(root.begin(), root.end(), target.begin(), target.end()).first == root.end();
-    };
     const auto root = resolve(saves), data = resolve(install);
-    if (root.empty() || data.empty() || contains(root, data) || contains(data, root)) return false;
+    if (root.empty() || data.empty() || odh::hostfs::contains_path(root, data) ||
+        odh::hostfs::contains_path(data, root)) return false;
     for (const auto& dir : {fs::path(directory), fs::path(directory) / "Houses", fs::path(directory) / "Characters"}) {
         const auto real = resolve(dir);
-        if (real.empty() || real == root || !contains(root, real)) return false;
+        if (real.empty() || real == real.root_path() || !odh::hostfs::contains_path(root, real.parent_path())) return false;
     }
     return true;
 #endif

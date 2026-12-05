@@ -30,6 +30,10 @@ int main() {
                 ++admissionCases;
             };
             check(data, saves, dir, true);
+            check(data, saves, base + "/SAVES/UserData", true);
+            check(data, base + "/GAME", base + "/GAME/UserData", false);
+            check(data, base + "/GAME/saves", base + "/GAME/saves/UserData", false);
+            check(data, saves, base + "/SAVES", false);
             check(base + "/./game//", base + "/tmp/../saves", dir + "/./", true);
             check(data, data + "-copy", data + "-copy/UserData", true); // components, not raw prefixes
             check(data, saves, saves + "/nested/UserData", true);
