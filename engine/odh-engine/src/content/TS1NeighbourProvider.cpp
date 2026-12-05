@@ -16,7 +16,7 @@
 #include <algorithm>
 #include <limits>
 #if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__)
-#include "core/DevicePath.h"
+#include "odh/device_path.hpp"
 #else
 #include "odh/host_filesystem.hpp"
 #endif
