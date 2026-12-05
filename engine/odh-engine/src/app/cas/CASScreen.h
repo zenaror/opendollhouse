@@ -60,6 +60,7 @@ public:
     void Draw(Canvas& top, Canvas& bottom);
 
     bool WantsTextInput() const { return _Ready && _State == State::Editing && _Cfg.Desktop && !_Dialog.Open && !_TextField.empty(); }
+    Rect DialogReadingArea() const { return _Dialog.Open ? _DialogReadingArea : Rect{}; }
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool Ready() const { return _Ready; }          // catalogue + avatar data available (else Error says why)
     std::string Error;
@@ -134,6 +135,7 @@ private:
 
     int _DesktopX = 0, _DesktopY = 0, _MouseX = -1, _MouseY = -1;
     int _DesktopWidth=800, _DesktopHeight=600, _DialogFirstLine=0;
+    Rect _DialogReadingArea{};
     std::string _TextField, _TextBefore;
     size_t _TextCursor = 0;
     std::vector<Canvas> _DesktopFaces;

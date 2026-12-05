@@ -12,11 +12,13 @@
 #include "app/buy/UIBuyMode.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/front/FrontEnd.h"
+#include "app/front/CASBridge.h"
 #include "app/WorldPicking.h"
 #include "app/front/FrontUI.h"
 #include "app/front/CompactText.h"
 #include "app/front/Spellbook.h"
 #include "app/ui/OriginalPhonebook.h"
+#include "app/ui/OriginalPCUI.h"
 #include "app/ui/DialogObjectPicture.h"
 #include "app/ui/LivePanelAssets.h"
 #include "app/ui/UIGraphics.h"
@@ -55,6 +57,8 @@
 #include "world/model/Blueprint.h"
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <set>
 #include <iostream>
 #include <cmath>
 #include <stdexcept>
@@ -533,6 +537,31 @@ static int compactTutorial(App& app, LotSession& session) {
             "closing the compact panel answered the lesson instead");
     require(session.VM()->UnregisterTS1Tutorial(controller), "tutorial fixture could not unregister");
     std::cout << "PASS compact tutorial leaves the touch controls live and opens the authored live-panel details\n";
+    return 0;
+}
+
+static int cancelTutorialFromOptions(App& app, LotSession& session) {
+    using namespace FSO::LotView::Model;
+    // Tutorial.iff, OBJD 16807. Exercise its authored cancel tree, with no
+    // dialog or held object competing for the input.
+    auto* tutorial = session.Context()->CreateObjectInstance(0xC3249A1D, LotTilePos::OUT_OF_WORLD,
+                                                             Direction::NORTH, true);
+    require(tutorial && tutorial->BaseObject(), "missing authored tutorial controller");
+    auto* controller = tutorial->BaseObject();
+    require(session.VM()->IsTS1TutorialController(controller) || session.VM()->RegisterTS1Tutorial(controller),
+            "could not register the authored tutorial controller");
+    session.Dialogs.clear();
+    app.Speed = 0;
+    app.Lot()->SetMode(LotScreen::Mode::Options);
+    frame16(app);
+    require(!app.Lot()->HasModalSimDialog(), "a modal obscured Options");
+    AppInput escape;
+    escape.Down = BTN_B;
+    escape.TextCancel = escape.DesktopEscape = app.IsDesktop();
+    frame16(app, escape);
+    require(!session.VM()->HasTS1Tutorial() && app.Lot()->CurrentMode == LotScreen::Mode::Options,
+            "one cancel in Options failed to stop the tutorial without leaving the panel");
+    std::cout << "PASS cancel in Options executed the original tutorial cancel tree on the first input\n";
     return 0;
 }
 
@@ -1133,6 +1162,65 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
     return 0;
 }
 
+static int casModalReading(App& app, const std::string& data, const std::string& save, const std::string& cache) {
+    namespace fs = std::filesystem;
+    for (int i = 0; i < 240 && app.Front()->CurrentState() != front::FrontEnd::State::Neighbourhood; ++i)
+        app.Frame(AppInput{}, 16);
+    require(app.CurrentMode() == App::Mode::Front &&
+            app.Front()->CurrentState() == front::FrontEnd::State::Neighbourhood, "CAS fixture did not reach the neighborhood");
+    auto overlay = fs::path(cache) / "cas-missing-template";
+    // The real save error includes the archive path. A long isolated install
+    // view reproduces an overflowing modal without altering a game asset.
+    for (int i = 0; i < 19; ++i) overlay /= std::string(175, char('a' + i)) + std::to_string(i);
+    fs::create_directories(overlay / "UIGraphics");
+    const auto ui = fs::path("UIGraphics") / "UIGraphics.far";
+    fs::copy_file(fs::path(data) / ui, overlay / ui);
+    app.Front()->ShowSubScreen(front::MakeCASScreen(overlay.string(), save + "/UserData", 0));
+    const auto frame = [&](const AppInput& input = {}) { app.Frame(input, 0); };
+    const auto press = [&](uint32_t button) { AppInput input; input.Down = button; frame(input); };
+    const auto name = [&](const char* value) {
+        if (!app.WantsTextInput()) std::cerr << app.Front()->Describe() << '\n';
+        require(app.WantsTextInput(), "CAS did not open a name field");
+        AppInput input;
+        input.TextEvents = {{AppInput::TextEvent::Type::Insert, value}, {AppInput::TextEvent::Type::Accept, {}}};
+        frame(input);
+    };
+    frame(); frame();
+    name("Test");
+    press(BTN_X);
+    name("Avery");
+    press(BTN_A); press(BTN_A);
+    press(BTN_START); press(BTN_A);
+    frame();
+    const auto area = app.PortableReadingArea();
+    require(area.W > 0 && area.H > 0, "CAS did not publish a reading area for the long save error");
+    const auto body = [&] {
+        std::vector<uint32_t> pixels;
+        const auto& canvas = app.DesktopCanvas();
+        for (int y = area.Y; y < area.Bottom(); ++y)
+            pixels.insert(pixels.end(), canvas.Px.begin() + y * canvas.Width + area.X,
+                          canvas.Px.begin() + y * canvas.Width + area.Right());
+        return pixels;
+    };
+    const auto first = body();
+    AppInput scroll;
+    scroll.ReadingScroll = -1000;
+    frame(scroll);
+    const auto last = body();
+    require(last != first && app.PortableReadingArea().W > 0, "portable CAS scroll closed the modal or left the same text");
+    scroll.ReadingScroll = 1000;
+    frame(scroll);
+    require(body() == first, "portable CAS scroll could not return to the beginning");
+    scroll.ReadingScroll = 0;
+    scroll.WheelY = -1000;
+    frame(scroll);
+    require(body() == last, "PC mouse wheel and portable input showed different final text");
+    press(BTN_A);
+    require(app.PortableReadingArea().W == 0, "closing the CAS modal left a stale scroll target");
+    std::cout << "PASS body of a long CAS save error at both ends using mouse wheel and portable input\n";
+    return 0;
+}
+
 static void checkGlyphs(const Canvas& screen, const Canvas& glyphs, uint32_t color, int offsetX=0, int offsetY=0) {
     int expected = 0, matching = 0;
     for (int y = 0; y < glyphs.Height; ++y) {
@@ -1249,6 +1337,69 @@ static std::vector<uint8_t> popupBitmap(uint32_t color) {
 }
 
 static FSO::SimAntics::VMAvatar& fixtureAdult(LotSession& lot);
+
+static int popupDefinitionPortrait(App& app, LotSession& lot) {
+    using FSO::Files::Formats::IFF::Chunks::BMP;
+    using FSO::SimAntics::Model::VMDialogInfo;
+    using namespace FSO::SimAntics::Primitives;
+    app.Speed = 0;
+    auto& actor = fixtureAdult(lot);
+    auto* content = FSO::Content::Content::Get();
+    std::set<uint32_t> tested;
+    for (int route = 0; route < 3; ++route) {
+        bool verified = false;
+        for (const auto* family : content->Neighborhood->ListFamilies()) {
+            for (const auto guid : family->FamilyGUIDs) {
+                if (tested.count(guid) || std::any_of(lot.VM()->Entities.begin(), lot.VM()->Entities.end(),
+                    [guid](const auto* e) { return e && e->Object && e->Object->GUID == guid; })) continue;
+                auto* definition = content->WorldObjects->Get(guid, true);
+                if (!definition || !definition->OBJ || !definition->Resource ||
+                    definition->OBJ->ObjectType != FSO::Files::Formats::IFF::Chunks::OBJDType::Person) continue;
+                auto* resource = definition->Resource->MainIff();
+                if (!resource) continue;
+                auto* strip = resource->Get<BMP>(2002);
+                auto* icon = resource->Get<BMP>(2004);
+                if (!strip || (route && !icon)) continue;
+                tested.insert(guid);
+                if (route) resource->RemoveChunk(strip);
+                if (route == 2) resource->RemoveChunk(icon);
+
+                VMDialogInfo info;
+                info.Operand.Type = VMDialogType::YesNo;
+                info.Block = true;
+                info.Caller = &actor;
+                info.IconNeighborGUID = guid;
+                info.Title = "Portrait from a definition";
+                info.Message = "The neighbor has no live avatar on this lot.";
+                const auto show = [&](int mode) {
+                    lot.Dialogs.clear();
+                    info.Operand.Flags = VMDialogFlags(mode << 1);
+                    lot.VM()->SignalDialog(info);
+                    app.Frame(AppInput{}, 0);
+                    return app.DesktopCanvas().Px;
+                };
+                const auto blank = show(1);
+                const auto withFace = show(2);
+                auto& ui = OriginalPCUI::Get();
+                const auto* face = ui.DefinitionFace(definition);
+                const auto source = ui.PortraitSource();
+                if (route && source.rfind("generated HUD cell v2", 0) != 0) continue;
+                require(face && face->Width > 0 && withFace != blank &&
+                        (route || source.rfind("authored BMP2002", 0) == 0), "GUID-only popup omitted its portrait");
+                uint64_t pixels = 14695981039346656037ULL;
+                for (const auto pixel : face->Px) { pixels ^= pixel; pixels *= 1099511628211ULL; }
+                std::cout << "PASS GUID-only portrait BMP2002=" << (route == 0) << " BMP2004=" << (route != 2)
+                          << " guid=" << guid << " size=" << face->Width << 'x' << face->Height
+                          << " pixels=" << pixels << " source=" << source << '\n';
+                verified = true;
+                break;
+            }
+            if (verified) break;
+        }
+        require(verified, "no valid definition portrait met the authored/generated route");
+    }
+    return 0;
+}
 
 static int ordinaryPopup(App& app, LotSession& lot) {
     using FSO::Files::Formats::IFF::Chunks::BMP;
@@ -1538,7 +1689,7 @@ static int spellbookParity(App& app, LotSession& lot) {
     return 0;
 }
 
-static int phonebookParity(App& app, LotSession& lot) {
+static int phonebookParity(App& app, LotSession& lot, std::string_view pages = {}) {
     using FSO::SimAntics::Model::VMPersonDataVariable;
     using FSO::Files::Formats::IFF::Chunks::BMP;
     using namespace FSO::SimAntics::Primitives;
@@ -1572,6 +1723,46 @@ static int phonebookParity(App& app, LotSession& lot) {
     require(prompt.ChoicesReady && prompt.Choices.size() >= 3, "Original phonebook needs three eligible contacts");
     prompt.ResolveChoiceSourceAfterUpdate(answer);
     require(prompt.ChoiceSourceResolved, "Could not bind the real phonebook wait");
+    if (!pages.empty()) {
+        require(prompt.Choices.size() > 12, "phonebook fixture needs multiple rows and pages");
+        const auto count = prompt.Choices.size();
+        const auto last = prompt.Choices.back();
+        lot.Dialogs.push_back(std::move(prompt));
+        frame16(app);
+        const auto firstPage = app.DesktopCanvas().Px;
+        const auto area = app.PortableReadingArea();
+        if (pages == "wheel") require(area.W == 0, "PC pointer used portable reading regions");
+        else require(area.W > 0 && area.H > 0, "portable phonebook did not publish its overflowing list");
+        for (size_t i = 0; i < count; ++i) {
+            AppInput down;
+            if (pages == "wheel") down.WheelY = -1;
+            else down.ReadingScroll = -1;
+            frame16(app, down);
+        }
+        require(app.DesktopCanvas().Px != firstPage && !answer->Responded,
+                "the phonebook did not reach the final page, or scrolling dialed a number");
+        if (pages == "touch") {
+            // Locate the highlighted row in the rendered list, including the
+            // layout changes caused by painting the selected Sim's portrait.
+            const auto visibleRows = app.PortableReadingArea();
+            const auto& canvas = app.DesktopCanvas();
+            const int x = visibleRows.X + 1;
+            int y = visibleRows.Y;
+            const auto selection = RGBA(102, 76, 43);
+            while (y < visibleRows.Bottom() && canvas.Px[size_t(y) * canvas.Width + x] != selection) ++y;
+            require(y < visibleRows.Bottom(), "final contact is not highlighted on the drawn last page");
+            click16(app, x + 6, y + 8);
+            require(!answer->Responded, "touch selection called the number without confirmation");
+        }
+        int x = 0, y = 0;
+        require(app.ScriptButtonPos("simdlg0", x, y), "Call button missing on the last page");
+        click16(app, x, y);
+        require(answer->Responded && answer->ResponseCode == 1 &&
+                answer->ResponseText == std::to_string(last.Value), "the waiting VM did not receive the last contact");
+        std::cout << "PASS phonebook pages input=" << pages << " contacts=" << count
+                  << " neighbor=" << last.Value << " guid=" << last.GUID << '\n';
+        return 0;
+    }
     prompt.Choices.resize(3);
     const std::array<std::string, 3> names{"João", "Ира", "東京"};
     for (size_t i = 0; i < names.size(); ++i) prompt.Choices[i].Label = names[i];
@@ -1999,12 +2190,17 @@ int main(int argc,char**argv){try{
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
  const bool compact = mode.rfind("compact-",0)==0;
+ const bool phonebookPages = mode.rfind("phonebook-pages-",0)==0;
+ const bool casReading = mode=="portable-cas-reading";
+ const bool popupPortrait = mode=="desktop-popup-definition-portrait";
+ const bool cancelTutorial = mode=="compact-tutorial-options" || mode=="desktop-tutorial-options";
  const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
  // Compact fixtures exercise presentation and input without independent
  // lot scripts introducing dialogs at the same frame boundary.
  if(compact || mode=="desktop-visit-art" || mode=="desktop-old-town-art")CheatState::Get().Sweep=false;
  bool titleMusicRequested = false;
  App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=!compact;c.SkipIntro=true;c.VMBudgetMs=0;
+ c.PortableControls=casReading || (phonebookPages && mode!="phonebook-pages-wheel");
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
  if (audioTest) {
@@ -2018,6 +2214,7 @@ int main(int argc,char**argv){try{
      };
  }
  require(a.Init(c),"init failed");
+ if(casReading)return casModalReading(a,c.DataRoot,c.SaveRoot,c.CacheDir);
  if (mode=="desktop-cas-default" || mode=="compact-cas-default" ||
      mode=="desktop-cas-text" || mode=="compact-cas-text") {
   int x=0,y=0;
@@ -2041,7 +2238,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-spellbook" || mode=="compact-spellbook" ||
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
-                           mode=="desktop-popup" || mode=="compact-popup";
+                           mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -2052,6 +2249,7 @@ int main(int argc,char**argv){try{
  auto vm=s->VM();
  if(mode=="vacation-picker")return vacationPicker(a,*s);
  if(mode=="compact-tutorial")return compactTutorial(a,*s);
+ if(cancelTutorial)return cancelTutorialFromOptions(a,*s);
  if(mode=="compact-focus")return compactFocus(a,*s);
  if(mode=="compact-object-hover")return compactObjectHover(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
@@ -2062,8 +2260,10 @@ int main(int argc,char**argv){try{
  if(mode=="desktop-visit-art" || mode=="compact-visit-art")return visitArt(a,*s);
  if(mode=="desktop-spellbook" || mode=="compact-spellbook")return spellbookParity(a,*s);
  if(mode=="desktop-phonebook" || mode=="compact-phonebook")return phonebookParity(a,*s);
+ if(phonebookPages)return phonebookParity(a,*s,std::string_view(mode).substr(16));
  if(mode=="desktop-details" || mode=="compact-details")return catalogDetailsParity(a,*s);
  if(mode=="desktop-popup" || mode=="compact-popup")return ordinaryPopup(a,*s);
+ if(popupPortrait)return popupDefinitionPortrait(a,*s);
  if(looseDownload)return looseDownloadRoundTrip(a,*s,mode);
  if(mode=="compact-save")return compactSave(a,*s);
  if(mode=="desktop-reopen")return desktopReopen(*s);

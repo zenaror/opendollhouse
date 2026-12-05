@@ -776,7 +776,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
             if(!choices.empty()){
                 auto found=std::find_if(choices.begin(),choices.end(),[&](const auto& choice){return std::to_string(choice.Value)==_DesktopInput;});
                 const int old=found==choices.end()?-1:int(found-choices.begin());
-                const int delta=-in.WheelY+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0);
+                const int delta=-in.WheelY-in.ReadingScroll+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0);
                 const int count=int(choices.size());if(delta)_DesktopInput=std::to_string(choices[size_t(((old<0&&delta<0?0:old)+delta%count+count)%count)].Value);
                 if(in.TouchDown)for(const auto& row:_DesktopChoiceRects)if(row.second.Contains(in.TouchX,in.TouchY))_DesktopInput=std::to_string(choices[row.first].Value);
             }
@@ -1440,7 +1440,16 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
     // Derive the input rectangles through the same original hit function used
     // by painting. Engine response codes remain attached to the existing ticket.
     _DesktopChoiceRects.clear();
-    if(_DesktopType==10)for(size_t i=0;i<state.prompt.choices.size();++i)if(const auto r=odh_host::vm_dialog_choice_rect(*layout,state,i))_DesktopChoiceRects.push_back({i,Rect(r->x,r->y,r->width,r->height)});
+    if (_DesktopType == 10) {
+        for (size_t i = 0; i < state.prompt.choices.size(); ++i)
+            if (const auto r = odh_host::vm_dialog_choice_rect(*layout, state, i))
+                _DesktopChoiceRects.push_back({i, Rect(r->x, r->y, r->width, r->height)});
+        if (_DesktopChoiceRects.size() < state.prompt.choices.size() && !_DesktopChoiceRects.empty()) {
+            const auto& first = _DesktopChoiceRects.front().second;
+            // Keep the same gesture bounds on a partially filled last page.
+            _ReadingArea = {first.X, first.Y, first.W, std::max(first.H, layout->ok_y - first.Y)};
+        }
+    }
     const auto count=layout->response_count;
     _Btns.resize(count);_Codes.resize(count);
     for(size_t i=0;i<count;++i){

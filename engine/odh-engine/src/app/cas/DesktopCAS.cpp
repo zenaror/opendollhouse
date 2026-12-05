@@ -221,6 +221,7 @@ void CASScreen::DrawDesktop(Canvas& c) {
     auto frame=view.draw(*p.Art,original::TextLanguage());Canvas surface(800,600);original::Copy(frame,surface);c.Blit(surface.Px.data(),800,600,_DesktopX,_DesktopY,false);
 #endif
 #ifndef __3DS__
+    _DialogReadingArea = {};
     if(_Dialog.Open){
         OriginalCASDialog presentation(_Dialog.Title,_Dialog.Text,_Dialog.Buttons);
         if(_MouseX>=0&&_MouseY>=0)presentation.Appearance.response_pointer=std::array<int,2>{{_MouseX,_MouseY}};
@@ -229,6 +230,9 @@ void CASScreen::DrawDesktop(Canvas& c) {
         if(layout){
             const auto result=original::PaintDialog(c,presentation.State,original::TextLanguage(),_DialogFirstLine,presentation.Appearance,*layout);
             _DialogFirstLine=std::min(_DialogFirstLine,int(result.max_first_line));
+            if (result.max_first_line > 0)
+                _DialogReadingArea = {layout->x + 12, layout->y + 26, std::max(0, layout->width - 24),
+                                      std::max(0, layout->ok_y - layout->y - 26)};
         }
     }
 #endif

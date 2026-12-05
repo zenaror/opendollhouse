@@ -297,6 +297,7 @@ void CASScreen::EditText(const std::string& what) {
 void CASScreen::OpenDialog(const std::string& title, const std::string& text, std::vector<std::string> buttons, std::function<void(int)> onClose) {
     EndDesktopText(false);
     _DialogFirstLine=0;
+    _DialogReadingArea = {};
     _Dialog.Open = true;
     _Dialog.Title = title;
     _Dialog.Text = text;
@@ -566,7 +567,8 @@ void CASScreen::Update(const AppInput& in, double dtMs) {
     if (!_Ready || _State == State::Finished || _State == State::Cancelled) return;
     if (_State == State::Saving) { SaveFamily(); return; }
 
-    if(_Cfg.Desktop && _Dialog.Open && in.WheelY) ScrollDesktopDialog(in.WheelY);
+    if (_Cfg.Desktop && _Dialog.Open && (in.WheelY || in.ReadingScroll))
+        ScrollDesktopDialog(in.WheelY + in.ReadingScroll);
     Layout();
     const bool wasEditingText=_Cfg.Desktop && !_TextField.empty();
     _MouseX=in.TouchX; _MouseY=in.TouchY;

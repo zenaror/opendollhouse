@@ -996,7 +996,7 @@ void LotScreen::HandleButtons(const AppInput& in) {
     const bool catalogScroll = !Desktop &&
         (CurrentMode == Mode::Buy || CurrentMode == Mode::Build) && Buy->ScrollCompactQuery(in);
     bool consumed = catalogScroll || panel->Buttons(in);
-    const bool cancelTutorial = Desktop ? in.TextCancel && !in.MouseRightDown : CurrentMode == Mode::Live;
+    const bool cancelTutorial = !Desktop || (in.TextCancel && !in.MouseRightDown);
     if (!consumed && cancelTutorial && (in.Down & BTN_B) && S->VM() && S->VM()->HasTS1Tutorial()) {
         try {
             if (!S->CancelTutorial() && Log) *Log += "tutorial: cancel routine did not finish\n";

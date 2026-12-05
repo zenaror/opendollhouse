@@ -93,7 +93,8 @@ struct OriginalPCUI::Impl {
         unsigned last_frame=4;
 #endif
     };
-    std::map<uint32_t,Faces> characters;
+    // A definition-only popup and a live resident may have different outfits.
+    std::map<std::pair<uint32_t,bool>,Faces> characters;
     std::map<uint32_t,std::optional<odh::BitmapImage>> icons;
     struct AvatarIcon {std::vector<uint8_t> bytes;std::optional<odh::BitmapImage> image;};
     std::map<uint32_t,AvatarIcon> avatar_icons;
@@ -124,9 +125,11 @@ struct OriginalPCUI::Impl {
         const auto body=body_input(object->Resource->Get<STR>(object->OBJ->BodyStringID));
         std::string input="hud-cell-v2:"+object->Resource->Name;
         const bool resident = UseResidentHudPortraits && avatar && avatar->Avatar;
+        const bool definitionOnly = UseResidentHudPortraits && !avatar;
+        const auto key = std::make_pair(guid, definitionOnly);
         input+='\0';input+=body.avatar_type;
         for(const auto* part:{&body.body,&body.head,&body.hands[0],&body.hands[1],&body.hands[2],&body.hands[3],&body.hands[4],&body.hands[5]}){input+='\0';input+=*part;}
-        auto found=characters.find(guid);
+        auto found=characters.find(key);
         if(found!=characters.end()){
             auto& cached = found->second;
             if (cached.input == input && (!resident || cached.triedResident || !cached.images.faces.empty())) {
@@ -163,7 +166,7 @@ struct OriginalPCUI::Impl {
                     f.canvases.push_back(std::move(portrait));
                     last_source = "generated resident HUD cell guid="+std::to_string(guid);
                 }
-            } else if (!UseResidentHudPortraits) {
+            } else if (!UseResidentHudPortraits || definitionOnly) {
                 if (const auto* portrait = preview().hud_portrait(body)) {
                     f.generated = *portrait;
                     f.canvases.push_back(canvas(*portrait));
@@ -179,7 +182,7 @@ struct OriginalPCUI::Impl {
         }
         if (UseResidentHudPortraits && !last_source.empty())
             std::printf("[portable-portrait] %s\n", last_source.c_str());
-        f.source=last_source;return characters.emplace(guid,std::move(f)).first->second;
+        f.source=last_source;return characters.emplace(key,std::move(f)).first->second;
     }
     const odh::BitmapImage* authored_avatar_icon(FSO::Content::GameObject* object){
         // This small portrait has its own background and border.

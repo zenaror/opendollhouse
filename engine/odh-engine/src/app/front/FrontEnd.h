@@ -75,6 +75,7 @@ public:
     /// TS1(sims) host scripting: screen position of a button id (CAS: CASScreen::ScriptButtonPos), state text.
     virtual bool ScriptButtonPos(const std::string&, int&, int&) { return false; }
     virtual bool WantsTextInput() const { return false; }
+    virtual Rect PortableReadingArea() const { return {}; }
     virtual std::optional<ConsoleTextField> ActiveConsoleTextField() const { return {}; }
     virtual std::string Describe() const { return std::string(); }
     /// TS1(sims) hardware pass: redraw a "loading" state during a blocking step of this screen (App::LoadProgressFrame).

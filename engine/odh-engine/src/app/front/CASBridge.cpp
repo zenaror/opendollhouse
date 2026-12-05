@@ -73,6 +73,7 @@ public:
     }
     bool ScriptButtonPos(const std::string& id, int& x, int& y) override { return _Cas && _Cas->ScriptButtonPos(id, x, y); }
     bool WantsTextInput() const override { return _Cas && _Cas->WantsTextInput(); }
+    Rect PortableReadingArea() const override { return _Cas ? _Cas->DialogReadingArea() : Rect{}; }
     std::optional<ConsoleTextField> ActiveConsoleTextField() const override {
         return _Cas ? _Cas->ActiveConsoleTextField() : std::nullopt;
     }

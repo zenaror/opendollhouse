@@ -318,6 +318,7 @@ bool FrontEnd::WantsTextInput() const {
 }
 
 Rect FrontEnd::PortableReadingArea() const {
+    if (_State == State::SubScreen && _Sub) return _Sub->PortableReadingArea();
     return _State == State::Neighbourhood && _Nhood ? _Nhood->Dialog.ReadingArea() : Rect{};
 }
 
