@@ -51,7 +51,8 @@ struct SimInfo {
     bool TextUTF8 = false, TextAmbiguous = false;
     bool Child = false, Female = false;
     bool Pet = false; // FIX(sims) FB1: STR# 200 bodystring[0] dog / cat / kat
-    Canvas Face;   // authored BMP_ 2002/2004, or an in-memory desktop HUD-service fallback when both are absent
+    mutable Canvas Face; // authored BMP_ 2002/2004, or a generated face when both are absent
+    mutable bool FacePending = false;
     Canvas Thumbnail; // authored BMP_ 2004: neighbourhood miniature, distinct from the 35x41 face strip
 };
 
@@ -102,6 +103,8 @@ public:
     std::vector<FamilyInfo> Families;
     const FamilyInfo* Family(int16_t chunkId) const;
     const FamilyInfo* FamilyInHouse(int house) const;
+    void DeferGeneratedFaces(bool defer) { _DeferGeneratedFaces = defer; }
+    const Canvas& FamilyFace(const SimInfo& member) const;
     std::vector<const FamilyInfo*> Bin() const; // families not living in a house
 
     /// Lots of an area, with their pictures (loaded here: ~100 KB read per lot).
@@ -163,6 +166,7 @@ public:
     bool OpenPicture(const LotInfo& lot, Canvas& out) const;
 
 private:
+    bool _DeferGeneratedFaces = false;
     std::vector<uint32_t> _RegisteredCharacters;
     std::map<int, std::pair<int, int>> _Positions; // house -> map position, for the current area's table
     struct PendingHomePurchase {

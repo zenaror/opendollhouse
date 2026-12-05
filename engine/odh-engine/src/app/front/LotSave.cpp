@@ -456,7 +456,8 @@ static bool ExportFamilyHtml(NhoodModel& model, int house, const SavedLotChunks&
         const auto simName = EscapeHtml(original::PersonalLabelUTF8(sim.Name, sim.SourceLanguage,
             sim.TextUTF8, sim.TextAmbiguous));
         html += "<article><h3>" + simName + "</h3>\n";
-        if (!sim.Face.Px.empty()) AppendHtmlCanvas(html, sim.Face, pt ? "Retrato" : "Portrait");
+        const auto& face = model.FamilyFace(sim);
+        if (!face.Px.empty()) AppendHtmlCanvas(html, face, pt ? "Retrato" : "Portrait");
         if (!sim.Bio.empty()) {
             html += "<p class=\"bio\">" + EscapeHtml(original::PersonalLabelUTF8(sim.Bio, sim.SourceLanguage,
                 sim.TextUTF8, sim.TextAmbiguous)) + "</p>\n";

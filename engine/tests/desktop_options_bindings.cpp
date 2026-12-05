@@ -422,6 +422,17 @@ int main(){try{
          "compact hosts can lower graphics settings on an open lot");
     auto& options=front::GameOptions::Get();auto* previous=options.FE;const auto pending=options.Pending;
     struct Restore{front::GameOptions& o;front::FrontEnd* fe;front::GameOptions::Action a;~Restore(){o.FE=fe;o.Pending=a;}}restore{options,previous,pending};
+    options.FE=app._Front.get();
+    options.FE->_Cfg.HostFocusEvents=false;
+    need(!options.Tap("gopt_background"),"compact hosts without focus cannot change the option");
+    options.FE->_Cfg.HostFocusEvents=true;
+    app.SetHostFocused(false);
+    need(options.Tap("gopt_background") && graphics.BackgroundSimulation && !app.HostPausesSimulation(),
+        "compact background setting permits simulation while the host is unfocused");
+    front::FrontSettings compactReopened;compactReopened.Load((dir/"sims_options.txt").string());
+    need(compactReopened.BackgroundSimulation,"compact background setting persists");
+    need(options.Tap("gopt_background") && app.HostPausesSimulation(),"turning the compact option off pauses background simulation");
+    app.SetHostFocused(true);
     options.FE=&fe;DesktopOptionsPanel controller;
     need(!controller.Page(),"first native Options page starts empty");
     need(controller.Tap("pcopt_4",0)&&controller.Page()==odh_host::OriginalSettingsPage::sound,"Sound opens observed original page");

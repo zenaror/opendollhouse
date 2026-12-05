@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <type_traits>
 #include <cstdio>
 #include <cerrno>
@@ -467,11 +468,13 @@ static void PresentFrame(App& app, bool progress=false, bool frameCompleted=fals
 // FIX(sims): HOME menu / sleep. Pause the game's own sound mixing while the app is suspended (HOME menu, sleep, power
 // menu) so audio I/O does not compete with the system applets.
 static aptHookCookie g_aptCookie;
+static std::atomic<bool> g_aptResumed{false};
 static void OnAptEvent(APT_HookType hook, void*) {
     switch (hook) {
     case APTHOOK_ONSUSPEND: case APTHOOK_ONSLEEP:
         simaudio::GameAudio::Get().SetSuspended(true); break;
     case APTHOOK_ONRESTORE: case APTHOOK_ONWAKEUP:
+        g_aptResumed.store(true, std::memory_order_relaxed);
         simaudio::GameAudio::Get().SetSuspended(false); break;
     default: break;
     }
@@ -515,6 +518,7 @@ int main(int argc, char** argv) {
 
     App* app = new App();
     App::Config cfg;
+    cfg.HostFocusEvents = true;
     cfg.InitAudio = [](bool loading, int musicVolume) {
         simaudio::GameAudio::Config audio;
         audio.DataRoot = DATA_ROOT;
@@ -569,6 +573,8 @@ int main(int argc, char** argv) {
     AppInput in;
     double last = NowMs();
     bool wasTouching = false;
+    bool suppressTouch = false;
+    bool wasActive = aptIsActive();
     while (aptMainLoop() && !app->QuitRequested) {
         const double poll=NowMs();
         auto& diagnostics=g_performance;
@@ -577,6 +583,11 @@ int main(int argc, char** argv) {
         hidScanInput(); // also scans ir:rst on the New 3DS
         u32 down = hidKeysDown();
         u32 held = hidKeysHeld();
+        const bool active = aptIsActive();
+        const bool resumed = g_aptResumed.exchange(false, std::memory_order_relaxed);
+        const bool lostCapture = resumed || active != wasActive;
+        wasActive = active;
+        if (lostCapture) suppressTouch = (held & KEY_TOUCH) != 0;
         auto map = [](u32 k) {
             uint32_t r = 0;
             if (k & KEY_A) r |= BTN_A;
@@ -608,7 +619,8 @@ int main(int argc, char** argv) {
             in.CStickX = cs.dx / 156.0f;
             in.CStickY = cs.dy / 156.0f;
         }
-        bool touching = (held & KEY_TOUCH) != 0;
+        if (!(held & KEY_TOUCH)) suppressTouch = false;
+        bool touching = (held & KEY_TOUCH) && !suppressTouch;
         if (touching) {
             touchPosition tp;
             hidTouchRead(&tp);
@@ -619,6 +631,10 @@ int main(int argc, char** argv) {
         in.TouchDown = touching && !wasTouching;
         in.TouchUp = !touching && wasTouching; // TouchX/Y keep the last position
         wasTouching = touching;
+        if (!active || lostCapture) {
+            in = AppInput{};
+            in.PointerCancelled = lostCapture;
+        }
         if(down & ~KEY_TOUCH)++diagnostics.ButtonPolls;
         if(in.TouchDown)++diagnostics.TouchDowns;
         if(in.TouchUp)++diagnostics.TouchUps;
@@ -631,7 +647,9 @@ int main(int argc, char** argv) {
         double now = NowMs();
         double dt = now - last;
         last = now;
-        if (dt > 250) dt = 250; // after a suspend (HOME menu / sleep)
+        if (resumed) dt = 0; // APT suspended the process. Do not replay elapsed time.
+        else if (dt > 250) dt = 250;
+        app->SetHostFocused(active);
         const double frameBegin=NowMs();
         diagnostics.InApp=true;diagnostics.AppBegin=frameBegin;
         bool frameCompleted=false;

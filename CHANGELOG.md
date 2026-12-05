@@ -7,6 +7,10 @@ Notable changes for players and contributors, following
 
 ### Added
 
+- Play Options can control background simulation on New 3DS and on Switch or
+  Vita while the system leaves the game running behind an overlay.
+- Android honors Background Simulation while the Activity remains running in
+  the background and draws the updated lot when its surface returns.
 - Play Options on PC, Android, Switch and Vita can export an offline HTML
   report when saving an occupied home. It includes household members and lot
   pictures under `Web Pages` in the active neighborhood.
@@ -15,6 +19,10 @@ Notable changes for players and contributors, following
 
 ### Changed
 
+- New 3DS fills missing family portraits from the saved Sim or pet appearance
+  when that portrait is requested. Authored portraits are preserved.
+- Switch and Vita refresh object and Sim hover feedback on the same schedule
+  as the PC interface.
 - Portable session reports preserve early errors and save and lot milestones
   when a long session fills the log. An incomplete session leaves a recovery
   report in the cache.

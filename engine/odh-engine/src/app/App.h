@@ -45,7 +45,7 @@ public:
 
     struct Config {
         bool Desktop = false;
-        bool HostFocusEvents = false; // PC host supplies focus; portable defaults remain unchanged.
+        bool HostFocusEvents = false; // Host reports focus whenever its process can run.
         bool HalfResolutionLot = false; // authored smaller sprites for a single-screen handheld
         uint8_t LanguageCode = 1;      // TS1 STR language; fixed before loading localized resources
         int DesktopWidth = 800, DesktopHeight = 600;
@@ -78,6 +78,7 @@ public:
     /// One frame: input -> simulation -> both canvases.
     void Frame(const AppInput& in, double dtMs);
     void SetHostFocused(bool focused) { _HostFocused = focused; }
+    void SetHostSurfaceAvailable(bool available) { _HostSurfaceAvailable = available; }
     bool HostPausesSimulation() const;
 
     Canvas Top, Bottom;
@@ -222,6 +223,7 @@ private:
     bool _AudioPie = false;
     bool _AudioLotPaused = false;
     bool _HostFocused = true;
+    bool _HostSurfaceAvailable = true;
     double _UpdateAccum = 0;
     FSO::Common::TS1::DispatchCadence _TS1Cadence;
     uint64_t _TS1AppliedRawSpeedRevision = 0;

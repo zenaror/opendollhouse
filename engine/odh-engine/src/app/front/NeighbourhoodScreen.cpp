@@ -1830,9 +1830,11 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
             int fx = sx + 13;
             bool any = false;
             for (auto& m : f->Members) {
-                if (m.Face.Width == 0 || fx + 22 > sx + pw - 10) continue;
+                if (fx + 22 > sx + pw - 10) break;
+                const auto& face = M.FamilyFace(m);
+                if (face.Width == 0) continue;
                 Canvas small;
-                Resample(m.Face, small, 20, 24);
+                Resample(face, small, 20, 24);
                 top.FillRect(fx - 1, y - 1, 22, 26, RGBA(0, 0, 40));
                 top.Blit(small.Px.data(), small.Width, small.Height, fx, y, true);
                 fx += 24; any = true;

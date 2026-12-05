@@ -381,6 +381,10 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     // tutorial write so the player can still close without changing the save.
     if (!s.VM()->Departure.caller) FlushTutorialCompletion();
 
+    // Android can advance the lot behind Home while SDL owns no surface.
+    // Its next visible frame renders from the same up-to-date world state.
+    if (!_HostSurfaceAvailable) return;
+
     // ---------------- render
     double t1 = Now();
     lot.ConstrainDesktopCamera();
@@ -701,7 +705,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             LiveFrame(in, dtMs);
             break;
     }
-    if (Cheats.Open && (_Mode == Mode::Live || _Mode == Mode::Front)) {
+    if (_HostSurfaceAvailable && Cheats.Open && (_Mode == Mode::Live || _Mode == Mode::Front)) {
         Cheats.Draw(Top, _Time);
         _DrawnFrame.cheats = true;
     }

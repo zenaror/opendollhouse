@@ -9,6 +9,8 @@
 #include "app/ui/OriginalPCUI.h"
 #endif
 #include "app/cas/CASFamilyWriter.h"
+#include "content/ContentManager.h"
+#include "files/formats/iff/chunks/STR.h"
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/Outfit.h"
 #include "vitaboy/Animator.h"
@@ -555,6 +557,34 @@ Canvas CASSimPreview::ResidentHUDPortrait(const SimAvatar& sim, bool pet) {
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x)
         cell.Px[(destY+y)*width+destX+x] = rendered.Px[(top+y*sourceH/h)*extent+left+x*sourceW/w];
     return cell;
+}
+
+Canvas CASSimPreview::SavedHUDPortrait(FSO::Files::Formats::IFF::Chunks::STR& bodyStrings) {
+    const auto type = bodyStrings.GetString(0);
+    const bool cat = type == "kat" || type == "cat";
+    const bool pet = cat || type == "dog";
+    auto* content = FSO::Content::Content::Get();
+    if (!content || !content->AvatarSkeletons) return {};
+    // The map may request a head before any lot has initialized Vitaboy.
+    auto& skeletons = *content->AvatarSkeletons;
+    auto* skeleton = skeletons.Get(cat ? "kat.skel" : pet ? "dog.skel" :
+        type == "child" ? "child.skel" : "adult.skel");
+    if (cat && (!skeleton || skeleton->Bones.empty())) skeleton = skeletons.Get("cat.skel");
+    if (!skeleton || skeleton->Bones.empty()) return {};
+
+    // Use the game's loaded appearance provider and the compact F1 renderer.
+    // A portrait needs no VM, animations, or human body and hand bindings.
+    Outfit head, body;
+    SimAvatar avatar(skeleton);
+    if (!bodyStrings.GetString(2).empty()) {
+        head.ReadHead(&bodyStrings);
+        avatar.Head = &head;
+    }
+    if (pet && !bodyStrings.GetString(1).empty()) {
+        body.Read(&bodyStrings);
+        avatar.Body = &body;
+    }
+    return ResidentHUDPortrait(avatar, pet);
 }
 
 bool CASSimPreview::DrawPieHead(Canvas& canvas,int cx,int cy,float yaw,float pitch,float scaleFactor) {

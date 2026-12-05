@@ -21,6 +21,7 @@
 #include "vitaboy/AvatarRenderer.h"
 
 namespace FSO { namespace Vitaboy { class SimAvatar; class Outfit; class Animation; class Skeleton; } }
+namespace FSO::Files::Formats::IFF::Chunks { class STR; }
 
 namespace simapp { namespace cas {
 
@@ -61,6 +62,7 @@ public:
     void KeepHeadOnly();
     void SetResidentHead(const FSO::Vitaboy::SimAvatar& sim, bool pet);
     static Canvas ResidentHUDPortrait(const FSO::Vitaboy::SimAvatar& sim, bool pet);
+    static Canvas SavedHUDPortrait(FSO::Files::Formats::IFF::Chunks::STR& bodyStrings);
     bool DrawPieHead(Canvas& canvas, int cx, int cy, float yaw, float pitch, float scaleFactor = 1.f);
 
     /// Renders the five portrait images of a character file, in the neutral standing pose.

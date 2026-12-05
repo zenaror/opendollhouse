@@ -42,6 +42,7 @@
 #endif
 #endif
 #if defined(ODH_PLATFORM_VITA)
+#include <psp2/appmgr.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
 #include "../vita/StdioCapture.h"
@@ -495,6 +496,11 @@ int Run(Options options) {
 #endif
     constexpr bool portableEnabled=portableProfile!=odh::desktop::PortableInputProfile::Disabled;
     odh::desktop::SdlPortableInput::Configure(portableProfile);
+#if defined(__ANDROID__)
+    // Let the engine honor Background Simulation when an Activity is hidden.
+    // SDL still owns the surface, audio device and resume events.
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+#endif
     const auto controllerFlags=portableEnabled?(SDL_INIT_JOYSTICK|SDL_INIT_GAMECONTROLLER):0u;
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_EVENTS | controllerFlags) != 0)
         throw std::runtime_error(std::string("SDL initialization failed: ") + SDL_GetError());
@@ -834,7 +840,15 @@ int Run(Options options) {
         if (auto* log = ActiveSessionLog()) odh::console::NotePlayerSave(*log, house, saved, error);
     };
 #endif
-#if !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
+#if defined(ODH_PLATFORM_VITA)
+    // AppMgr's firmware 3.60 ABI exposes a system UI overlay while the
+    // application is still running. Poll at most ten times per second.
+    constexpr uint32_t vitaAppStateVersion = 0x03600011;
+    SceAppMgrAppState vitaAppState{};
+    config.HostFocusEvents = _sceAppMgrGetAppState(&vitaAppState, sizeof(vitaAppState), vitaAppStateVersion) == 0;
+    bool vitaOverlay = config.HostFocusEvents && vitaAppState.isSystemUiOverlaid;
+    double nextVitaAppState = 0;
+#else
     config.HostFocusEvents = true;
 #endif
     config.DesktopWidth = options.width;
@@ -904,9 +918,28 @@ int Run(Options options) {
         inputs.Cancel();keyboard.fill(false);portable.Reset(state);
         state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;
     };
+#if defined(ODH_PLATFORM_SWITCH) || defined(ODH_PLATFORM_VITA)
+    const auto nativeFocused = [&] {
+#if defined(ODH_PLATFORM_SWITCH)
+        const auto focus = appletGetFocusState();
+        return focus != AppletFocusState_OutOfFocus && focus != AppletFocusState_Background;
+#else
+        return !vitaOverlay;
+#endif
+    };
+    bool wasNativeFocused = true;
+    const auto syncNativeFocus = [&] {
+        const bool focused = nativeFocused();
+        if (wasNativeFocused && !focused) resetCapture("console system focus lost");
+        wasNativeFocused = focused;
+        app.SetHostFocused(focused);
+    };
+#endif
     const auto inputFocused = [&] {
 #if defined(__ANDROID__)
         if (androidInBackground || androidNeedsFrame) return false;
+#elif defined(ODH_PLATFORM_SWITCH) || defined(ODH_PLATFORM_VITA)
+        if (!nativeFocused()) return false;
 #endif
         return portable.Enabled() ? portable.Focused() : SDL_GetKeyboardFocus() == window.get();
     };
@@ -921,21 +954,40 @@ int Run(Options options) {
     bool havePresented = false;
     while (!app.QuitRequested && !renderFailed) {
         const double begin = NowMs();
+#if defined(ODH_PLATFORM_VITA)
+        if (config.HostFocusEvents && begin >= nextVitaAppState) {
+            nextVitaAppState = begin + 100;
+            if (_sceAppMgrGetAppState(&vitaAppState, sizeof(vitaAppState), vitaAppStateVersion) == 0)
+                vitaOverlay = vitaAppState.isSystemUiOverlaid;
+        }
+#endif
 #if defined(ODH_PLATFORM_VITA) || defined(__ANDROID__)
         if(inputDiagnostics.LastPoll>0)
             inputDiagnostics.MaxPollGap=std::max(inputDiagnostics.MaxPollGap,begin-inputDiagnostics.LastPoll);
         inputDiagnostics.LastPoll=begin;++inputDiagnostics.Polls;
 #endif
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+        inputs.BeginPoll();
+        syncNativeFocus();
+        inputs.SetFocused(inputFocused());
+#else
         inputs.SetFocused(inputFocused());
         inputs.BeginPoll();
+#endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
             if(event.type==SDL_RENDER_DEVICE_RESET || event.type==SDL_RENDER_TARGETS_RESET)
                 canvasUpload.Invalidate();
 #elif defined(__ANDROID__)
-            if (event.type == SDL_APP_WILLENTERBACKGROUND) androidInBackground = true;
-            if (event.type == SDL_APP_DIDENTERFOREGROUND) androidInBackground = false;
+            if (event.type == SDL_APP_WILLENTERBACKGROUND) {
+                androidInBackground = true;
+                app.SetHostSurfaceAvailable(false);
+            }
+            if (event.type == SDL_APP_DIDENTERFOREGROUND) {
+                androidInBackground = false;
+                app.SetHostSurfaceAvailable(true);
+            }
             if (event.type == SDL_RENDER_DEVICE_RESET) rebuildAndroidTexture = true;
             if (event.type == SDL_APP_DIDENTERFOREGROUND || event.type == SDL_RENDER_DEVICE_RESET ||
                 event.type == SDL_RENDER_TARGETS_RESET) {
@@ -1081,6 +1133,10 @@ int Run(Options options) {
             default: break;
             }
         }
+#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+        // SDL's Switch event pump refreshes the libnx state.
+        syncNativeFocus();
+#endif
         inputs.SetFocused(inputFocused());
         if(inputs.TakeOverflow()) {
             std::fprintf(stderr,"desktop: input queue limit reached; stale input discarded and pointer capture cancelled\n");
@@ -1135,7 +1191,7 @@ int Run(Options options) {
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
         // On a slow frame, show stick motion on the last completed scene before
         // simulation or drawing can block again. Clicks keep their ordered position.
-        if(havePresented && elapsed>=32 && app.Stats.Total>=32 && portable.Focused() && softwareCursor &&
+        if(havePresented && elapsed>=32 && app.Stats.Total>=32 && inputFocused() && softwareCursor &&
            packet.Type==InputKind::State && !packet.Input.Touching && !packet.Input.MouseRightHeld &&
            (cursorInput.TouchX!=packet.Input.TouchX || cursorInput.TouchY!=packet.Input.TouchY)){
             const auto& previous=app.DesktopCanvas();
@@ -1178,7 +1234,7 @@ int Run(Options options) {
             if (std::fflush(stdout) == 0) app.Log.erase(0, written);
             if (std::ferror(stdout)) std::fputs("Application log write failed; unexported messages retained.\n", stderr);
         }
-        const bool cursorActive=portable.Enabled()?portable.Focused():SDL_GetMouseFocus()==window.get() && SDL_GetKeyboardFocus()==window.get();
+        const bool cursorActive=portable.Enabled()?inputFocused():SDL_GetMouseFocus()==window.get() && SDL_GetKeyboardFocus()==window.get();
         const auto cursorPath=!cursorActive?std::string{}:
             (!portable.Enabled() && app.CurrentMode()==simapp::App::Mode::Loading)?std::string("Shared/cursors/HOURGLASS.cur"):
             app.Lot()?app.Lot()->DesktopCameraCursorPath():
@@ -1241,7 +1297,11 @@ int Run(Options options) {
             std::printf("diagnostic: frame limit %d reached; exiting without an automatic save\n", frame);
             break;
         }
-        const double remaining = 1000.0 / 60.0 - (NowMs() - begin);
+        double frameInterval = 1000.0 / 60.0;
+#if defined(__ANDROID__)
+        if (androidInBackground) frameInterval = app.HostPausesSimulation() ? 100.0 : 1000.0 / 30.0;
+#endif
+        const double remaining = frameInterval - (NowMs() - begin);
         if (remaining >= 1.0) SDL_Delay(static_cast<Uint32>(remaining));
     }
 #if defined(ODH_PORTABLE_DIAGNOSTICS)

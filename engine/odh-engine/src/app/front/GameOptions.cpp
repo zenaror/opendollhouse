@@ -154,10 +154,12 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         // Keep these legacy profile values visible as disabled controls.
         check(r.X + 6, py + 36, T.Get(145, 75, "Auto Snapshot"), st.AutoSnapshot, "gopt_snapshot", true);
         check(col2, py + 36, T.Get(145, 78, "Live PIP"), st.LivePIP, "gopt_pip", true);
-        check(col2, py + 62, T.Get(145, 81, "Export HTML"), st.ExportHTML, "gopt_html", false);
+        check(r.X + 6, py + 54, Fit(TS1Size::S10, T.Get(145, 65, "Background Simulation"), col2 - r.X - 26),
+            st.BackgroundSimulation, "gopt_background", !FE || !FE->HasHostFocusEvents());
+        check(col2, py + 54, T.Get(145, 81, "Export HTML"), st.ExportHTML, "gopt_html", false);
         const bool reset = FE && FE->Model().CanResetTutorial();
         const auto label = T.Get(153, 7, "Reset Tutorial");
-        const Rect box(r.X + 6, py + 56, std::min(r.W - 12, TextW(TS1Size::S10, label) + 30), 30);
+        const Rect box(r.X + 6, py + 73, std::min(r.W - 12, TextW(TS1Size::S10, label) + 30), 24);
         DrawFrame(c, g_TutorialReset, 4, reset ? 0 : 3, box.X, box.Y);
         Text(c, TS1Size::S10, box.X + 26, box.Y + 8, label,
             reset ? RGBA(255, 255, 255) : RGBA(120, 130, 170));
@@ -168,6 +170,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
 bool GameOptions::Tap(const std::string& id, int) {
     if (id.rfind("gopt_", 0) != 0) return false;
     if (id == "gopt_snapshot" || id == "gopt_pip") return false;
+    if (id == "gopt_background" && (!FE || !FE->HasHostFocusEvents())) return false;
     if (id == "gopt_tutorial_reset" && (!FE || !FE->Model().CanResetTutorial())) return false;
     auto& T = FrontStrings::Get();
     FrontSettings dummy;
@@ -210,6 +213,7 @@ bool GameOptions::Tap(const std::string& id, int) {
         Changed();
     }
     else if (id == "gopt_edgescroll") { st.EdgeScrolling = !st.EdgeScrolling; help(62); Changed(); }
+    else if (id == "gopt_background") { st.BackgroundSimulation = !st.BackgroundSimulation; help(65); Changed(); }
     else if (id == "gopt_html") { st.ExportHTML = !st.ExportHTML; help(81); Changed(); }
     else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; help(72); Changed(); }
     else if (id == "gopt_aa") help(14);

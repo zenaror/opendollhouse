@@ -40,6 +40,7 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "core/io.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/cas/CASSimPreview.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
 #endif
@@ -347,22 +348,24 @@ void NhoodModel::RefreshFamilies() {
                     Canvas all;
                     if (DecodeImage(faces->GetData(), all, true) && all.Width >= 3) Crop(all, s.Face, 0, 0, all.Width / 3, all.Height);
                 } else if (thumbnail) DecodeImage(thumbnail->GetData(), s.Face, true);
-#ifndef __3DS__
                 else {
                     // MakeNewCharacter deliberately omits template portraits.
                     // Preserve every authored resource (even a failed decode);
                     // only an absent pair may use the existing HUD/CAS service.
-                    try {
-                        Canvas generated;
-                        if (OriginalPCUI::Get().GenerateFaces(obj, generated) && generated.Width >= 3 && generated.Height > 0)
-                            Crop(generated, s.Face, 0, 0, generated.Width / 3, generated.Height);
-                    } catch (const std::exception& error) {
-                        // One missing appearance must not lose the family
-                        // member/name/GUID or prevent the map from opening.
-                        printf("[nhood] missing portrait for neighbour %d GUID %08X: %s\n", nid, g, error.what());
-                    }
-                }
+#ifndef __3DS__
+                    if (!_DeferGeneratedFaces) {
+                        try {
+                            Canvas generated;
+                            if (OriginalPCUI::Get().GenerateFaces(obj, generated) && generated.Width >= 3 && generated.Height > 0)
+                                Crop(generated, s.Face, 0, 0, generated.Width / 3, generated.Height);
+                        } catch (const std::exception& error) {
+                            // A missing appearance cannot block the map.
+                            printf("[nhood] missing portrait for neighbour %d GUID %08X: %s\n", nid, g, error.what());
+                        }
+                    } else
 #endif
+                        s.FacePending = true;
+                }
                 auto body = obj->Resource->Get<STR>(200);
                 if (body != nullptr) {
                     s.Child = body->GetString(0) == "child";
@@ -376,6 +379,22 @@ void NhoodModel::RefreshFamilies() {
         }
         Families.push_back(f);
     }
+}
+
+const Canvas& NhoodModel::FamilyFace(const SimInfo& member) const {
+    if (!member.FacePending) return member.Face;
+    member.FacePending = false; // Attempt only once until families are refreshed.
+    try {
+        auto* content = FSO::Content::Content::Get();
+        if (!content || !content->WorldObjects) return member.Face;
+        auto* object = content->WorldObjects->Get(member.GUID, true);
+        if (!object || !object->Resource || !object->OBJ) return member.Face;
+        auto* strings = object->Resource->Get<STR>(object->OBJ->BodyStringID);
+        if (strings) member.Face = cas::CASSimPreview::SavedHUDPortrait(*strings);
+    } catch (const std::exception& error) {
+        printf("[nhood] missing portrait for neighbour %d GUID %08X: %s\n", member.NeighbourID, member.GUID, error.what());
+    }
+    return member.Face;
 }
 
 const FamilyInfo* NhoodModel::Family(int16_t id) const {

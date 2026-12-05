@@ -434,10 +434,11 @@ void FamilyPicker::DrawTop(Canvas& top) {
         int yy = y + (int)(i / perRow) * 31;
         if (yy > p.Bottom() - (lotForText ? lotTextH + 28 : 24)) break;
         int fx = x + 20;
-        if (m.Face.Width > 0) {
+        const auto& face = _M->FamilyFace(m);
+        if (face.Width > 0) {
             // the portrait (Nbhd/PersonInfoBkg.bmp frames it in the original family view)
             Canvas small;
-            Resample(m.Face, small, 22, 26);
+            Resample(face, small, 22, 26);
             top.FillRect(x - 1, yy - 1, 24, 28, RGBA(0, 0, 40));
             top.Blit(small.Px.data(), small.Width, small.Height, x, yy, true);
             top.StrokeRect(x - 1, yy - 1, 24, 28, m.Female ? RGBA(240, 120, 170) : RGBA(90, 160, 255));

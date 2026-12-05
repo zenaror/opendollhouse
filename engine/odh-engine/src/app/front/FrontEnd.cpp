@@ -148,6 +148,7 @@ FrontEnd::~FrontEnd() { EndIntro(); } // ADDED(sims): the intro's sound stops wi
 
 bool FrontEnd::Init(const Config& cfg) {
     _Cfg = cfg;
+    _Model.DeferGeneratedFaces(!_Cfg.Desktop);
     if (_Cfg.SaveRoot.empty()) _Cfg.SaveRoot = _Cfg.DataRoot + "/Saves";
     UserDataSetup::MakeDirs(_Cfg.SaveRoot);
     auto& ui = ResGraphics::Get();
