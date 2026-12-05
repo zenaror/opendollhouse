@@ -290,7 +290,7 @@ bool UIBuildMode::Select(int index, bool automatic) {
     if (L->Holder->Holding) L->Holder->ClearSelected();
     Selection = index;
     _ActiveElement = e;
-    L->Buy->DesktopQueryVisible = (L->Desktop || quoteOnly) && !automatic;
+    L->Buy->DesktopQueryVisible = !automatic;
     switch (e->Special) {
         case UICatalogElement::SpecialType::WallStyle:
             Control.reset(new UIWallPlacer(L->S, { (int)e->Pattern, (int)e->ResID }));
@@ -375,7 +375,7 @@ bool UIBuildMode::Tap(const std::string& id) {
         if (t == CurrentTool && (DesktopTerrainTool() || DesktopCatalogTool())) {
             if (!L->Holder->Holding && !Control && !_ArmCatalogSelection) RestoreDesktopSelection();
         } else {
-            const bool staysOpen = t == Tool::Hand || (L->Desktop && t == Tool::Roof);
+            const bool staysOpen = t == Tool::Hand || t == Tool::Roof;
             SetTool(t == CurrentTool && !staysOpen ? Tool::None : t);
         }
         return true;
@@ -944,9 +944,9 @@ void UIBuildMode::DrawTerrainMarkers(Canvas& top) {
 
 void UIBuildMode::DrawTop(Canvas& top) {
     if (L->Holder->Holding) { L->Buy->DrawTop(top); return; }
-    if (_ActiveElement && (L->Buy->DesktopQueryVisible || (!L->Desktop && Control))) {
+    if (_ActiveElement && L->Buy->DesktopQueryVisible) {
         const int price = int(_ActiveElement->Price);
-        const bool unaffordable = (L->Desktop || !Control) && !L->S->CanAfford(price);
+        const bool unaffordable = !L->S->CanAfford(price);
         UIBuyMode::DrawQueryPanel(L, top, _ActiveElement, price, false, unaffordable);
     }
     if (Control) {

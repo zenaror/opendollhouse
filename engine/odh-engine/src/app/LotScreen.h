@@ -67,7 +67,8 @@ public:
     bool DesktopPendingHelpOnly = false;
     bool HasModalSimDialog() const {
         if (S->Dialogs.empty()) return false;
-        if (Desktop) return !DesktopPendingHelpOnly;
+        if (DesktopPendingHelpOnly) return false;
+        if (Desktop) return true;
         const auto& dialog = S->Dialogs.front();
         return dialog.Type != 4 || !dialog.Tutorial || dialog.Block;
     }

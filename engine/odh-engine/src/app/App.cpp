@@ -252,7 +252,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     if (TravelFlow(in, dtMs, flowConsumed)) return;
     if (!flowConsumed && _SimDialog->Update(s, in)) flowConsumed = true; // TS1 dialogs, both screens
     if (_PendingLeave) { int p = _PendingLeave; _PendingLeave = 0; FinishLeave(p == 1 || p == 3, p >= 3); return; }
-    lot.DesktopPendingHelpOnly = _Cfg.Desktop && !s.Dialogs.empty() &&
+    lot.DesktopPendingHelpOnly = !s.Dialogs.empty() &&
         s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block &&
         (s.Dialogs.front().Tutorial || _SimDialog->PendingHelpOnly());
     lot.Speed = s.CanEnterLive() ? Speed : 0;

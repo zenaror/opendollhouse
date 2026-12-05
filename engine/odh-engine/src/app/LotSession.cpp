@@ -9,6 +9,7 @@
 #include "files/LoadProgress.h"
 #include <algorithm>
 #include "app/LotSession.h"
+#include "app/build/PackedBuildField.h"
 #include "app/front/GameOptions.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/FrontAudio.h"
@@ -168,16 +169,40 @@ struct LotSession::BuildEdit {
     std::function<bool(bool)> ChangeObject;
     std::function<void()> FinalizeObject;
 
-    size_t RetainedBytes() const {
-        const auto bytes = [](const auto& entries) {
-            return entries.capacity() * sizeof(typename std::decay_t<decltype(entries)>::value_type);
+    std::vector<PackedBuildField> Packed;
+    template<class Visit>
+    void VisitDeltas(Visit visit) {
+        visit(Floors); visit(Terrain); visit(TerrainGrass); visit(PoolRim);
+        visit(BeforePoolShape); visit(AfterPoolShape); visit(BeforePond); visit(AfterPond);
+        for (auto& wall : Walls) {
+            visit(wall.Cells); visit(wall.BeforeOrder); visit(wall.AfterOrder);
+        }
+    }
+    void Compact() {
+        if (!Packed.empty()) return;
+        size_t index = 0;
+        VisitDeltas([&](auto& values) { PackedBuildField::Pack(index++,values,Packed); });
+    }
+    bool Expand() {
+        if (Packed.empty()) return true;
+        auto visitPacked = [&](auto action) {
+            size_t index = 0;
+            auto field = Packed.begin();
+            VisitDeltas([&](auto& values) {
+                if (field != Packed.end() && field->Index == index) action(*field++,values);
+                ++index;
+            });
         };
-        size_t result = sizeof(*this) + bytes(Floors) + bytes(Terrain) + bytes(TerrainGrass) +
-            bytes(Walls) + bytes(PoolRim) + bytes(BeforePoolShape) + bytes(AfterPoolShape) +
-            bytes(BeforePond) + bytes(AfterPond);
-        for (const auto& wall : Walls)
-            result += bytes(wall.Cells) + bytes(wall.BeforeOrder) + bytes(wall.AfterOrder);
-        return result;
+        try {
+            visitPacked([](const auto& field,auto& values) { field.Restore(values); });
+        } catch (const std::exception&) {
+            // The encoded entries remain intact for a later retry. No cursor,
+            // VM object, purse or architecture mutation has happened yet.
+            visitPacked([](const auto&,auto& values) { std::decay_t<decltype(values)>().swap(values); });
+            return false;
+        }
+        Packed.clear();
+        return true;
     }
 
     void ApplyFloors(VMArchitecture& arch, bool redo) const {
@@ -1085,29 +1110,10 @@ bool LotSession::RecordBuildEdit(BuildEdit edit) {
     _BuildHistory.push_back(std::move(edit));
     _BuildCursor = _BuildHistory.size();
     _BuildRevision = _Ctx->Architecture()->CommittedRevision();
-    TrimCompactBuildHistory();
+    // Keep the active gesture directly editable. Older entries retain all
+    // callbacks and exact data, including the original grass for undo/redo.
+    if (_CompactBuildHistory && _BuildCursor > 1) _BuildHistory[_BuildCursor - 2].Compact();
     return true;
-}
-
-void LotSession::TrimCompactBuildHistory() {
-    if (!_CompactBuildHistory || _BuildHistory.size() < 2) return;
-    // Keep the newest whole gesture and bound the older deltas on compact hosts.
-    constexpr size_t retainedBytes = 1024 * 1024;
-    constexpr size_t retainedEdits = 24;
-    size_t used = 0;
-    for (const auto& edit : _BuildHistory) used += edit.RetainedBytes();
-    while (_BuildHistory.size() > 1 && (_BuildHistory.size() > retainedEdits || used > retainedBytes)) {
-        auto& first = _BuildHistory.front();
-        try {
-            if (first.FinalizeObject) first.FinalizeObject();
-        } catch (const std::exception&) {
-            _BuildHistoryFinalizePending = true;
-            return;
-        }
-        used -= first.RetainedBytes();
-        _BuildHistory.erase(_BuildHistory.begin());
-        --_BuildCursor;
-    }
 }
 
 bool LotSession::SetBuildRoof(float pitch, uint32_t style) {
@@ -1198,8 +1204,10 @@ bool LotSession::ChangeBuildHistory(bool redo) {
         ClearBuildHistory();
         return false;
     }
+    if (!edit.Expand()) return false;
     auto* arch = _Ctx->Architecture();
     const auto finish = [&] {
+        if (_CompactBuildHistory && &edit != &_BuildHistory.back()) edit.Compact();
         if (redo) ++_BuildCursor;
         else --_BuildCursor;
         _BuildRevision = arch->CommittedRevision();
@@ -1481,7 +1489,6 @@ bool LotSession::RunArchitecture(std::vector<Model::VMArchitectureCommand>& comm
                     stroke.AfterBudget = edit.AfterBudget;
                     stroke.AfterSpent = edit.AfterSpent;
                     _BuildRevision = arch->CommittedRevision();
-                    TrimCompactBuildHistory();
                 } else {
                     RecordBuildEdit(std::move(edit));
                 }

@@ -229,7 +229,6 @@ private:
     bool FinalizeBuildRange(size_t first, std::string* error = nullptr);
     bool RecordBuildEdit(BuildEdit edit);
     bool FinalizeBuildHistory(std::string* error);
-    void TrimCompactBuildHistory();
     bool _BuildHistoryEnabled = false;
     bool _CompactBuildHistory = false;
     bool _BuildHistoryFinalizePending = false;

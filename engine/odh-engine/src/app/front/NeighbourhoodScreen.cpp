@@ -1,3 +1,4 @@
+#include "odh/neighborhood_tutorial_arrow.hpp"
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
  * If a copy of the MPL was not distributed with this file, You can obtain one at
@@ -1566,7 +1567,7 @@ void NeighbourhoodScreen::OnButton(const std::string& id) {
         SetToolMode(_Mode==Mode::Evict?Mode::Normal:Mode::Evict);return;
     }
     // Another banner action leaves the tool before navigating/replacing UI.
-    if (_Mode == Mode::Rezone || (_FE->IsDesktop() && _Mode == Mode::Evict))
+    if (_Mode == Mode::Rezone || _Mode == Mode::Evict)
         SetToolMode(Mode::Normal);
     Sound("ui_click");
     if (id == "credits") { _FE->ShowSubScreen(MakeCreditsScreen()); return; }
@@ -1913,6 +1914,14 @@ void NeighbourhoodScreen::DrawTop(Canvas& top) {
         sy = std::max(2, std::min(top.Height - ph - 2, sy));
         if (_FE->IsDesktop()) { sx = std::max(2, std::min(top.Width-pw-2,lx+(l.Thumb.Width-pw)/2)); sy = std::max(54,ly-ph-6); }
         if (!Picker.Open && !_FE->IsDesktop()) DrawPopup(top, l, sx, sy);
+    }
+    if (_Area == Area::Neighbourhood && _Mode == Mode::Normal && !_PickDone && M.ShowTutorialGuide()) {
+        for (const auto& lot : M.Lots) {
+            if (!lot.Exists || !lot.Tutorial) continue;
+            odh_host::paint_tutorial_arrow(lot.CX - cx,lot.CY - cy,[&](int x,int y,bool rim) {
+                top.Blend(x,y,rim ? RGBA(85,24,27) : RGBA(229,50,44));
+            });
+        }
     }
     // mode line (top-left), tooltip (bottom)
     auto& T = FrontStrings::Get();

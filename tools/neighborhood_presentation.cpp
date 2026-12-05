@@ -1,3 +1,4 @@
+#include "odh/neighborhood_tutorial_arrow.hpp"
 #include "original_win_button.hpp"
 // SPDX-License-Identifier: MPL-2.0
 // Presentation moved from neighborhood_screen.cpp; no LinuxWindow or player store.
@@ -431,20 +432,12 @@ static void draw_tutorial_guide(odh::RasterFrame& frame, const PreparedNeighborh
     for (const auto& marker : map.markers) {
         if (!marker.file_exists || std::find(map.tutorial_houses.begin(), map.tutorial_houses.end(),
             marker.location.house) == map.tutorial_houses.end()) continue;
-        const int center = marker.location.x;
-        const int top = marker.location.y - 32;
-        for (int row = 0; row < 22; ++row) {
-            const int y = top + row;
-            if (y < 52 || y >= int(frame.height)) continue;
-            const int half_width = row < 10 ? 4 : (21 - row) * 10 / 11;
-            for (int x = std::max(0, center - half_width);
-                 x <= std::min(int(frame.width) - 1, center + half_width); ++x) {
-                const bool rim = row == 0 || std::abs(x - center) == half_width;
-                frame.pixels[std::size_t(y) * frame.width + x] =
-                    rim ? std::array<std::uint8_t,4>{85, 24, 27, 255}
-                        : std::array<std::uint8_t,4>{229, 50, 44, 255};
-            }
-        }
+        paint_tutorial_arrow(marker.location.x,marker.location.y,[&](int x,int y,bool rim) {
+            if (x < 0 || x >= int(frame.width) || y < 52 || y >= int(frame.height)) return;
+            frame.pixels[std::size_t(y) * frame.width + x] = rim
+                ? std::array<std::uint8_t,4>{85,24,27,255}
+                : std::array<std::uint8_t,4>{229,50,44,255};
+        });
     }
 }
 

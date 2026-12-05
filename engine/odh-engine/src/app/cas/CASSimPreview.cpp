@@ -7,6 +7,10 @@
 #include "app/cas/CASSimPreview.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
+#else
+#include "app/cas/SavedCASFaces.h"
+#include "app/ui/UIGraphics.h"
+#include "linux_cas_preview.hpp"
 #endif
 #include "app/cas/CASFamilyWriter.h"
 #include "content/ContentManager.h"
@@ -600,7 +604,7 @@ bool CASSimPreview::DrawPieHead(Canvas& canvas,int cx,int cy,float yaw,float pit
     return result.Pixels != 0;
 }
 
-void CASSimPreview::RenderPortraits(CASPortraits& out, bool frontFacing) {
+void CASSimPreview::RenderPortraits(CASPortraits& out, bool frontFacing, odh_host::LinuxCasPreview* savedRenderer) {
     if (!_Avatar) return;
     // neutral pose
     auto savedAnim = _Anim; double savedMs = _AnimMs;
@@ -614,7 +618,7 @@ void CASSimPreview::RenderPortraits(CASPortraits& out, bool frontFacing) {
     // faces: three 35x41 views (turned right, front, turned left) on dark blue (0,0,80)
     fill(out.Faces, 105, 41, RGBA(0, 0, 80));
     const float views[3] = { -0.55f, 0.0f, 0.55f };
-    for (int i = 0; i < 3; i++) DrawHead(out.Faces, Rect(i * 35, 0, 35, 41), i * 35 + 17.5f, 22.0f, 38.0f, frontFacing ? 0.0f : views[i], true);
+    if (!frontFacing) for (int i = 0; i < 3; i++) DrawHead(out.Faces, Rect(i * 35, 0, 35, 41), i * 35 + 17.5f, 22.0f, 38.0f, views[i], true);
     // relationship images: the face on the five relationship colours (enemy .. best friend)
     fill(out.RelImages, 200, 40, RGBA(0, 0, 0));
     const uint32_t relCol[5] = { RGBA(208, 0, 0), RGBA(136, 44, 40), RGBA(64, 92, 88), RGBA(32, 144, 72), RGBA(0, 200, 56) };
@@ -629,21 +633,32 @@ void CASSimPreview::RenderPortraits(CASPortraits& out, bool frontFacing) {
     fill(out.SpeechLarge, 32, 32, RGBA(248, 252, 248));
     DrawHead(out.SpeechLarge, Rect(0, 0, 32, 32), 16.0f, 17.0f, 32.0f, -0.4f, true);
 
-    #ifndef __3DS__
-    if(frontFacing) {
-        // Generate new PC character faces through the SAME preserved provider
-        // and frame-fitting consumer used by live HUD missing-face portraits.
-        // Large body previews, action-menu heads and other authored resources
-        // keep their own services; no existing character file is rewritten.
-        odh::AvatarBodyStrings body;body.avatar_type=_Child?"child":"adult";body.head=_HeadKey;
-        size_t start=0;
-        for(size_t i=0;i<7;++i){const auto end=_BodyKey.find('|',start);const auto part=_BodyKey.substr(start,end-start);if(i==0)body.body=part;else body.hands[i-1]=part;if(end==std::string::npos)break;start=end+1;}
-        OriginalPCUI::Get().GenerateFaces(body,out.Faces);
-    }
-    #endif
     _TiltAngle = savedTilt;
     _Anim = savedAnim; _AnimMs = savedMs;
     Pose();
+
+    if (frontFacing) {
+        odh::AvatarBodyStrings body;body.avatar_type=_Child?"child":"adult";body.head=_HeadKey;
+        size_t start=0;
+        for(size_t i=0;i<7;++i){const auto end=_BodyKey.find('|',start);const auto part=_BodyKey.substr(start,end-start);if(i==0)body.body=part;else body.hands[i-1]=part;if(end==std::string::npos)break;start=end+1;}
+#ifdef __3DS__
+        if (!savedRenderer) throw std::logic_error("Missing CAS portrait renderer");
+        const auto* head = savedRenderer->hud_portrait(body);
+        if (!head) throw odh::FormatError(savedRenderer->diagnostic());
+        odh::BitmapImage background{};
+        const auto* sheet = UIGraphics::Get().Image("CPanel/People/PeopleTemplate.bmp");
+        if (sheet) {
+            background.width = sheet->Width; background.height = sheet->Height;
+            background.bit_count = 32; background.top_down = true;
+            background.pixels.reserve(sheet->Px.size());
+            for (const uint32_t pixel : sheet->Px)
+                background.pixels.push_back({uint8_t(pixel),uint8_t(pixel >> 8),uint8_t(pixel >> 16),uint8_t(pixel >> 24)});
+        }
+        ComposeSavedFaces(*head,sheet ? &background : nullptr,out.Faces);
+#else
+        OriginalPCUI::Get().GenerateFaces(body,out.Faces);
+#endif
+    }
 }
 
 }}

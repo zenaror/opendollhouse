@@ -8,7 +8,7 @@
 #include <set>
 #include <vector>
 #include <memory>
-#if defined(__vita__) || defined(__SWITCH__) || defined(__linux__)
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__) || defined(__linux__)
 #include <dirent.h>
 #endif
 
@@ -44,7 +44,7 @@ inline ArchiveInventory discover_archives(const std::filesystem::path& root,
 }
 }
 
-#if defined(__vita__) || defined(__SWITCH__) || defined(__linux__)
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__) || defined(__linux__)
 namespace odh_host::preview_detail {
 using SkinPaths = std::vector<std::vector<std::filesystem::path>>;
 

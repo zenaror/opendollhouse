@@ -10,6 +10,9 @@
 // each member (first name, adult/child, female/male, light/medium/dark skin, previous/next head and body, the five
 // personality traits with 25 points, the astrological sign, the bio; Done with points left -> "More Personality!").
 #include "app/cas/CASScreen.h"
+#ifdef __3DS__
+#include "linux_cas_preview.hpp"
+#endif
 #include "files/LoadProgress.h"
 #include "app/Font.h"
 #include "app/front/CompactText.h"
@@ -149,8 +152,8 @@ void CASScreen::BeginEdit(int memberIndex) {
     _InfoTrait = -1;
     _Rot = 0;
     _PreviewTurnTime = 0;
-    _SinceManualRot = 0;
-    _Preview.SetOriginalBodyPreview(_Cfg.Desktop);
+    _SinceManualRot = 2500;
+    _Preview.SetOriginalBodyPreview(true);
     ApplyLook(true);
     if (_Cfg.Desktop) EditText("firstname");
 }
@@ -345,7 +348,23 @@ void CASScreen::RequestCancel() {
 void CASScreen::SaveFamily() {
     SyncLineup();
     std::vector<CASPortraits> portraits(_Family.Members.size());
-    for (size_t i = 0; i < _Family.Members.size(); i++) _Lineup[i]->RenderPortraits(portraits[i], _Cfg.Desktop);
+    try {
+#ifdef __3DS__
+        // Retain the small portrait cache only for this household save.
+        odh_host::LinuxCasPreview renderer(_Cfg.DataRoot,FSO::Content::Content::Get()->CacheDir,
+                                           FSO::Files::VisitLiveInstallDirectory);
+        for (size_t i = 0; i < portraits.size(); ++i) _Lineup[i]->RenderPortraits(portraits[i],true,&renderer);
+#else
+        for (size_t i = 0; i < portraits.size(); ++i) _Lineup[i]->RenderPortraits(portraits[i],true);
+#endif
+    } catch (const std::exception& error) {
+        _State = State::Editing;
+        _SaveResult = {};
+        _SaveResult.Error = error.what();
+        Log += "[cas] portrait generation failed: " + _SaveResult.Error + "\n";
+        OpenDialog(_Art.Str(132,18,"Error!"),_SaveResult.Error,{_Art.Str(152,0,"OK")},nullptr);
+        return;
+    }
     FSO::Files::LoadProgress::Step("cas: saving the family"); // TS1(sims) hardware pass
     CASFamilyWriter w(_Cfg.UserDataDir, _Cfg.DataRoot + "/GameData/Objects/Objects.far");
     w.GUIDInUse = GUIDInUse;
@@ -594,31 +613,21 @@ void CASScreen::Update(const AppInput& in, double dtMs) {
     }
     if (!_Cfg.Desktop || (!wasEditingText && _TextField.empty())) OnButtons(in);
 
-    if (_Cfg.Desktop) {
-        // The DVD preview stores amplitude PI/4 and frequency 2*PI/10000ms;
-        // its model transform adds PI/4 to this sinusoid. DrawOriginalBody
-        // applies the native facing convention separately. The measured turn
-        // constants do not establish exact idle-controller or pose equivalence.
-        _PreviewTurnTime = std::fmod(_PreviewTurnTime + std::max(0.0, dtMs), 10000.0);
-        _Rot = float((M_PI / 4) * std::sin(_PreviewTurnTime * (2 * M_PI / 10000.0)));
+    // Use the authored turntable and personality controller on both layouts.
+    _PreviewTurnTime = std::fmod(_PreviewTurnTime + std::max(0.0, dtMs), 10000.0);
+    const float automaticTurn = float((M_PI / 4) * std::sin(_PreviewTurnTime * (2 * M_PI / 10000.0)));
+    float turn = _Cfg.Desktop ? 0.f : in.CircleX + in.CStickX;
+    if (!_Cfg.Desktop && (in.Held & BTN_L)) turn -= 1;
+    if (!_Cfg.Desktop && (in.Held & BTN_R)) turn += 1;
+    if (std::fabs(turn) > 0.15f) {
+        _Rot += turn * float(dtMs * 0.0035);
+        _SinceManualRot = 0;
     } else {
-    // Portable adaptation: retain the manual turntable controls.
-    float turn = in.CircleX + in.CStickX;
-    if (in.Held & BTN_L) turn -= 1;
-    if (in.Held & BTN_R) turn += 1;
-    if (std::fabs(turn) > 0.15f) { _Rot += turn * (float)(dtMs * 0.0035); _SinceManualRot = 0; }
-    else {
         _SinceManualRot += dtMs;
-        if (_SinceManualRot > 2500) _Rot += (float)(dtMs * 0.00045);
+        if (_Cfg.Desktop || _SinceManualRot >= 2500) _Rot = automaticTurn;
     }
-    if (_Rot > (float)M_PI * 2) _Rot -= (float)M_PI * 2;
-    if (_Rot < 0) _Rot += (float)M_PI * 2;
-    }
-
-    if (_Cfg.Desktop) {
-        _Preview.SetOriginalBodyPreview(_Page == Page::Sim);
-        if (_Page == Page::Sim) _Preview.SetIdleInputs(_Edit);
-    }
+    _Preview.SetOriginalBodyPreview(_Page == Page::Sim);
+    if (_Page == Page::Sim) _Preview.SetIdleInputs(_Edit);
     if (_Page == Page::Sim) _Preview.Update(dtMs);
     else for (auto& p : _Lineup) p->Update(dtMs);
 }
@@ -786,8 +795,7 @@ void CASScreen::DrawSimTop(Canvas& c) {
             c.FillRect((int)footX - w, (int)footY + y + 1, 2 * w, 1, RGBA(0, 0, 30, 40));
         }
     }
-    float heightPx = 200.0f * (_Preview.StandingHeight() / 5.6f);
-    _Preview.Draw(c, Rect(panel.X + 7, panel.Y + 7, panel.W - 14, panel.H - 14), footX, footY, heightPx, _Rot, _Cfg.Bilinear);
+    _Preview.DrawOriginalBody(c, Rect(panel.X + 7, panel.Y + 7, panel.W - 14, panel.H - 14), _Rot, _Cfg.Bilinear);
 
     // right: title, name, sign, personality / bio
     Rect title(176, 4, 220, 22);

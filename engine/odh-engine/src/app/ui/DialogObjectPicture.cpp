@@ -148,8 +148,8 @@ odh_host::CatalogObjectThumbnailResult FitAuthoredThumbnail(int width, int heigh
 
 } // namespace
 
-odh_host::CatalogObjectThumbnailResult BuildCatalogSelectionPicture(std::uint32_t guid){
-    return BuildAuthoredThumbnail(guid,3,false,ThumbnailLayers::Catalog);
+odh_host::CatalogObjectThumbnailResult BuildCatalogSelectionPicture(std::uint32_t guid, bool compact){
+    return BuildAuthoredThumbnail(guid,3,false,ThumbnailLayers::Catalog,compact);
 }
 
 odh_host::CatalogObjectThumbnailResult BuildCatalogObjectThumbnail(std::uint32_t guid){

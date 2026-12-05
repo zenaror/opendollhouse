@@ -243,7 +243,7 @@ inline std::shared_ptr<const std::vector<odh::FarEntry>> shared_far_manifest(
     static std::map<std::string,Cached> cache;
     static std::mutex mutex;
     std::error_code error;
-#if defined(__vita__) || defined(__SWITCH__)
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__)
     // The mount has no symlinks. Opening the stream already verified the
     // source's existence, type, size and timestamps before and after fopen.
     const auto canonical=odh::hostfs::absolute(source.path(),error);

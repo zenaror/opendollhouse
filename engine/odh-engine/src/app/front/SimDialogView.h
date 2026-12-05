@@ -39,7 +39,7 @@ public:
     bool Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bottom);
     static bool IsLotSelection(uint8_t type) { return type == 5 || type == 7 || type == 8 || type == 11 || type == 13; }
     bool ButtonPos(int index, int& x, int& y) const;
-    bool PendingHelpOnly() const { return _DesktopType == 4 && _DesktopWidth > 0 && !_DesktopHelpOpen && _DesktopHelpButton.Width > 0; }
+    bool PendingHelpOnly() const { return _DesktopWidth ? _DesktopType == 4 && !_DesktopHelpOpen && _DesktopHelpButton.Width > 0 : _CompactDialog && _CompactHelpButton.Width && !_CompactHelpOpen; }
     bool UsesPagedTextInput() const { return _UsePagedText; }
     Rect ReadingArea() const { return _ReadingArea; }
 
@@ -65,6 +65,11 @@ private:
     int _CompactFirstLine = 0, _CompactLastPage = 0, _CompactPageLines = 0;
     Rect _CompactPrevious{}, _CompactNext{}, _CompactLessonToggle{};
     bool _CompactLessonOpen = true;
+    Canvas _CompactHelpButton;
+    Rect _CompactHelpRect{};
+    bool _CompactHelpOpen = false, _CompactHelpPressed = false, _CompactHelpArtPending = false;
+    int _CompactCaller = -1, _CompactType = -1;
+    bool _CompactBlocking = false, _CompactTutorial = false;
     bool UpdateCompactPage(const PendingDialog&, const AppInput&, bool modal);
     bool _DesktopHelpOpen = false;
     Rect _DesktopTutorialToggle{}, _DesktopTutorialCard{};

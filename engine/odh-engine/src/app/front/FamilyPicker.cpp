@@ -229,7 +229,7 @@ void FamilyPicker::Show(NhoodModel* model, int targetLot) {
 #ifndef __3DS__
     _Original.reset();
 #endif
-    _Sel = Desktop && targetLot<0?-1:0; _Scroll = 0;
+    _Sel = targetLot<0?-1:0; _Scroll = 0;
     _InfoFamily = -1; _InfoMember = _BioLine = _BioLast = 0; _InfoControls = {};
     Open = true;
 }
@@ -261,7 +261,6 @@ void FamilyPicker::Update(const AppInput& input) {
     _List = Families();
     int n = (int)_List.size();
     if (_Sel >= n) _Sel = n - 1;
-    if (_Sel < 0 && n > 0 && !Desktop) _Sel = 0;
     if (!Desktop && _Sel >= 0) {
         int memberDelta = int(bool(in.Down & BTN_RIGHT)) - int(bool(in.Down & BTN_LEFT));
         int bioDelta = int(bool(in.Down & BTN_ZR)) - int(bool(in.Down & BTN_ZL));
@@ -280,9 +279,8 @@ void FamilyPicker::Update(const AppInput& input) {
             return;
         }
     }
-    _MoveIn.Disabled = _Delete.Disabled = (n == 0 || _Sel<0);
     if (in.Down & BTN_DOWN) _Sel = std::min(n - 1, _Sel + 1);
-    if (in.Down & BTN_UP) _Sel = std::max(0, _Sel - 1);
+    if (n && (in.Down & BTN_UP)) _Sel = _Sel < 0 ? n - 1 : std::max(0, _Sel - 1);
     if(!Desktop || (in.Down&(BTN_UP|BTN_DOWN))) {
         if (_Sel < _Scroll) _Scroll = _Sel;
         if (_Sel >= _Scroll + Rows) _Scroll = _Sel - Rows + 1;
@@ -297,22 +295,24 @@ void FamilyPicker::Update(const AppInput& input) {
     if (in.TouchDown) {
         for (int i = _Scroll; i < std::min(n, _Scroll + Rows); i++)
             if (RowRect(i).Contains(in.TouchX, in.TouchY)) {
-                if (!Desktop && i == _Sel && ImportMode) { if (OnImport) OnImport(Imports[(size_t)i].Path); return; }
-                if (!Desktop && i == _Sel && OnMoveIn) { OnMoveIn(_List[(size_t)i]->ChunkID); return; } // second tap: move in
                 _Sel = i;
             }
         // scroll arrows (right of the list)
         if (!Desktop && n > Rows && Rect(int(300*factor), int(28*factor), int(18*factor), int(40*factor)).Contains(in.TouchX, in.TouchY)) _Scroll = std::max(0, _Scroll - 1);
         if (!Desktop && n > Rows && Rect(int(300*factor), int(160*factor), int(18*factor), int(40*factor)).Contains(in.TouchX, in.TouchY)) _Scroll = std::min(n - Rows, _Scroll + 1);
     }
+    const auto* selected = _Sel >= 0 && _Sel < n ? _List[size_t(_Sel)] : nullptr;
+    _MoveIn.Disabled = !selected || (!ImportMode && TargetLot >= 0 &&
+        _M->CanMoveIn(selected->ChunkID,TargetLot) != NhoodModel::MoveResult::Ok);
+    _Delete.Disabled = !selected || selected->House != 0 || _M->FamilyAway(selected->ChunkID);
     if (ImportMode) {
-        if ((_MoveIn.Update(in) || (in.Down & BTN_A)) && OnImport && _Sel >= 0 && _Sel < (int)Imports.size()) { OnImport(Imports[(size_t)_Sel].Path); return; }
+        if ((_MoveIn.Update(in) || (!_MoveIn.Disabled && (in.Down & BTN_A))) && OnImport && _Sel >= 0 && _Sel < (int)Imports.size()) { OnImport(Imports[(size_t)_Sel].Path); return; }
         if ((_Cancel.Update(in) || (in.Down & BTN_B)) && OnCancel) { OnCancel(); return; }
         return;
     }
     if (_Add.Update(in) && OnCreate) { OnCreate(); return; }
     if (_Delete.Update(in) && OnDelete && SelectedFamily() >= 0) { OnDelete(SelectedFamily()); return; }
-    if ((_MoveIn.Update(in) || (in.Down & BTN_A)) && OnMoveIn && SelectedFamily() >= 0) { OnMoveIn(SelectedFamily()); return; }
+    if ((_MoveIn.Update(in) || (!_MoveIn.Disabled && (in.Down & BTN_A))) && OnMoveIn && SelectedFamily() >= 0) { OnMoveIn(SelectedFamily()); return; }
     if ((_Cancel.Update(in) || (in.Down & BTN_B)) && OnCancel) { OnCancel(); return; }
 }
 
@@ -398,10 +398,16 @@ void FamilyPicker::DrawPanel(Canvas& c) {
         const auto name = original::PersonalLabelUTF8(f->Name, f->SourceLanguage, f->TextUTF8, f->TextAmbiguous);
         TextUTF8(c, normal, r.X + px(8), r.Y + (r.H - TextH(normal)) / 2, FitUTF8(normal, name, px(150)), sel ? RGBA(255, 255, 255) : RGBA(170, 200, 255), RGBA(0, 0, 30, 180));
         // Net Worth under the Simoleon head (x 598), Friends under the smiley (x 675)
-        std::string nw = Simoleons(f->Budget);
-        Text(c, small, (int)(640 * S) - TextW(small, nw), r.Y + (r.H - TextH(small)) / 2, nw, RGBA(255, 255, 255), RGBA(0, 0, 30, 180));
+        const bool magicTown = !ImportMode && _M->CurrentArea == Area::MagicTown;
+        std::string nw = Simoleons(int64_t(f->Budget) + f->NetWorth);
+        Text(c, small, (int)((magicTown ? 604 : 640) * S) - TextW(small, nw), r.Y + (r.H - TextH(small)) / 2, nw, RGBA(255, 255, 255), RGBA(0, 0, 30, 180));
         std::string fr = std::to_string(f->Friends);
-        Text(c, small, (int)(681 * S) - TextW(small, fr) / 2, r.Y + (r.H - TextH(small)) / 2, fr, RGBA(255, 255, 255), RGBA(0, 0, 30, 180));
+        Text(c, small, (int)((magicTown ? 641 : 681) * S) - TextW(small, fr) / 2, r.Y + (r.H - TextH(small)) / 2, fr, RGBA(255, 255, 255), RGBA(0, 0, 30, 180));
+        if (magicTown) {
+            const auto coins = std::to_string(f->MagiCoins);
+            Text(c, small, int(700*S) - TextW(small,coins)/2, r.Y+(r.H-TextH(small))/2,
+                 coins, RGBA(255,255,255), RGBA(0,0,30,180));
+        }
     }
     if (n > Rows) {
         c.FillTriangle(px(303), px(44), px(315), px(44), px(309), px(34), RGBA(150, 200, 255));
@@ -454,8 +460,9 @@ void FamilyPicker::DrawTop(Canvas& top) {
         {original::PersonalLabelUTF8(f->Name, f->SourceLanguage, f->TextUTF8, f->TextAmbiguous)});
     title = title.substr(0, title.find('\n'));
     TextUTF8(top, TS1Size::S20, p.X + 14, p.Y + 10, FitUTF8(TS1Size::S20,title,p.W-28), RGBA(255,216,96), RGBA(0,0,30,220));
-    const auto money = T.GetUTF8(128,10,"Net Worth") + ": " + original::UIString(Simoleons(f->Budget)) +
+    auto money = T.GetUTF8(128,10,"Net Worth") + ": " + original::UIString(Simoleons(int64_t(f->Budget) + f->NetWorth)) +
         "     " + T.GetUTF8(128,11,"Family Friends") + ": " + std::to_string(f->Friends);
+    if (!ImportMode && _M->CurrentArea == Area::MagicTown) money += "    MagiCoins: " + std::to_string(f->MagiCoins);
     TextUTF8(top, TS1Size::S11, p.X + 16, p.Y + 38, money, RGBA(170,210,255), RGBA(0,0,30,200));
     // Give each resident a readable card even when the lot needs several
     // lines of information. Member selection and biography scrolling are independent.

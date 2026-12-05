@@ -6,6 +6,9 @@
 // sims app — see UIBuyMode.h (FreeSims UI/Panels/UIBuyMode.cs, UI/Controls/Catalog/UICatalogItem.cs)
 #include "app/buy/UIBuyMode.h"
 #include "app/front/CompactText.h"
+#include "app/front/ResGraphics.h"
+#include "app/ui/DialogObjectPicture.h"
+#include "catalog_object_thumbnail.hpp"
 #include "app/front/CompactControlText.h"
 #include "app/front/FrontStrings.h"
 #include "app/ui/OriginalTextEncoding.h"
@@ -422,6 +425,7 @@ static std::vector<std::string> CatalogEffects(const UICatalogElement& item) {
 bool UIBuyMode::ScrollCompactQuery(const AppInput& input) {
     if (!_CompactQueryDrawn) {
         _CompactQueryItem = nullptr;
+        _CompactQueryPicture = {};
         _CompactQueryLines.clear();
         return false;
     }
@@ -467,6 +471,21 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
     auto& buy = *L->Buy;
     buy._CompactQueryDrawn = true;
     if (buy._CompactQueryItem != e || buy._CompactQuerySale != sell) {
+        buy._CompactQueryPicture = {};
+        if (e->Special == UICatalogElement::SpecialType::PoolTool) {
+            front::ResGraphics::Get().Load(e->ResID == 65535 ? "CPanel/Build/PopupPool.BMP" :
+                                           "CPanel/HDBuild/PopupWaterTool.bmp", buy._CompactQueryPicture);
+        } else if (e->GUID) {
+            auto prepared = original::BuildCatalogSelectionPicture(e->GUID, true);
+            if (prepared.status == odh_host::CatalogObjectThumbnailStatus::ready) {
+                auto& picture = buy._CompactQueryPicture;
+                picture.Resize(prepared.image.width,prepared.image.height);
+                for (size_t i = 0; i < picture.Px.size(); ++i) {
+                    const auto& pixel = prepared.image.pixels[i];
+                    picture.Px[i] = RGBA(pixel[0],pixel[1],pixel[2],pixel[3]);
+                }
+            }
+        }
         buy._CompactQueryItem = e;
         buy._CompactQuerySale = sell;
         buy._CompactQueryPage = 0;
@@ -482,13 +501,14 @@ void UIBuyMode::DrawQueryPanel(LotScreen* L, Canvas& top, const UICatalogElement
     top.StrokeRoundRect(p.X, p.Y, p.W, p.H, 6,
         unaffordable ? RGBA(230, 75, 65) : RGBA(140, 150, 230));
     int tx = p.X + 6;
-    if (d.Icon.Width > 0 && d.Icon.Height > 0) {
+    const auto& icon = buy._CompactQueryPicture.Width ? buy._CompactQueryPicture : d.Icon;
+    if (icon.Width > 0 && icon.Height > 0) {
         top.FillRect(p.X + 5, p.Y + 5, 40, 40, RGBA(0, 0, 30));
-        const float scale = std::min({36.f / d.Icon.Width, 36.f / d.Icon.Height,
+        const float scale = std::min({36.f / icon.Width, 36.f / icon.Height,
             e->Special == UICatalogElement::SpecialType::None ? 1.f : 36.f});
-        const int width = std::max(1, int(d.Icon.Width * scale));
-        const int height = std::max(1, int(d.Icon.Height * scale));
-        top.BlitScaled(d.Icon.Px.data(), d.Icon.Width, d.Icon.Height,
+        const int width = std::max(1, int(icon.Width * scale));
+        const int height = std::max(1, int(icon.Height * scale));
+        top.BlitScaled(icon.Px.data(), icon.Width, icon.Height,
                        Rect(p.X + 5 + (40 - width) / 2, p.Y + 5 + (40 - height) / 2, width, height), true);
         tx = p.X + 50;
     }
@@ -802,10 +822,10 @@ bool UIBuyMode::SelectItem(const UICatalogElement* item, int index, bool describ
         L->Holder->Holding->CatalogAutoRepeat = definition->TS1CatalogAutoRepeat();
     }
     Selection = index;
-    DesktopQueryVisible = L->Desktop && describe;
+    DesktopQueryVisible = describe;
     DesktopQueryUnaffordable=false;DesktopQueryItem=item;
 #ifndef __3DS__
-    if(DesktopQueryVisible){const auto diagnostic=OriginalPCUI::Get().PrepareCatalogThumbnail(item->GUID);if(L->Log&&!diagnostic.empty())*L->Log+="catalog thumbnail: "+diagnostic+"\n";}
+    if(L->Desktop && DesktopQueryVisible){const auto diagnostic=OriginalPCUI::Get().PrepareCatalogThumbnail(item->GUID);if(L->Log&&!diagnostic.empty())*L->Log+="catalog thumbnail: "+diagnostic+"\n";}
 #endif
     _TapPlaceArmed = false; _LastTileX = _LastTileY = -9999;
     // start where the cursor is (centre of the view if it was never moved)
@@ -896,14 +916,13 @@ bool UIBuyMode::Tap(const std::string& id) {
     if (id.rfind("item", 0) == 0) { Select(atoi(id.c_str() + 4)); return true; }
     if (id == "hand") {
         HandView = !HandView;
-        if (!L->Desktop) DesktopQueryVisible = false;
         return true;
     }
     if (id == "hold_rotl") { H.Rotate(-1); return true; }
     if (id == "hold_rotr") { H.Rotate(+1); return true; }
     if (id == "hold_place") {
         if (!H.PutDown()) {
-            if (!L->Desktop || !H.Holding)
+            if (!H.Holding)
                 L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), L->CursorX, L->CursorY - 30, RGBA(170, 0, 0));
         }
         else { Selection = -1; if (L->Log) *L->Log += "placed\n"; }
@@ -972,7 +991,7 @@ void UIBuyMode::PointerUpdate() {
         }
         return;
     }
-    if (L->Desktop && P.Down) DesktopQueryVisible=false;
+    if (P.Down) DesktopQueryVisible=false;
     if (H.Holding) {
         if (P.FromTouch) {
             // ADDED(sims): the stylus is the hover; a second tap on the ghost's tile is the click
@@ -992,8 +1011,6 @@ void UIBuyMode::PointerUpdate() {
             const auto release = [&] {
                 H.MouseUp(P.X, P.Y);
                 if (!H.Holding) Selection = -1;
-                else if (!L->Desktop)
-                    L->ShowTopTip(GameText::Get().PlacementError((int)H.LastError), P.X, P.Y - 30, RGBA(170,0,0));
             };
             if (_DesktopPickupPress) {
                 auto& press = *_DesktopPickupPress;
@@ -1063,8 +1080,8 @@ void UIBuyMode::DrawTop(Canvas& top) {
         auto e = UICatalog::Get().ByGUID(H.Holding->GUID);
         bool sell = H.Holding->IsBought();
         int price = sell ? H.SaleValue(L->S->VM()->GetObjectById(H.Holding->MoveTarget)) : H.Holding->Price;
-        if (!L->Desktop || DesktopQueryVisible) DrawQueryPanel(L, top, e, price, sell);
-        const bool upperStoryPlant = L->Desktop && !sell && L->CurrentMode == LotScreen::Mode::Build &&
+        if (DesktopQueryVisible) DrawQueryPanel(L, top, e, price, sell);
+        const bool upperStoryPlant = !sell && L->CurrentMode == LotScreen::Mode::Build &&
                                      L->Build->CurrentTool == UIBuildMode::Tool::Plant &&
                                      L->S->World()->State.Level() > 1;
         // The plant tool explains a rejected upper-story position during the press.
@@ -1072,16 +1089,16 @@ void UIBuyMode::DrawTop(Canvas& top) {
         if (upperStoryPlant && error != VMPlacementError::Success)
             error = VMPlacementError::MustBeOnFirstLevel;
         const bool unsupported = error == VMPlacementError::HeightNotAllowed;
-        const bool pressing = _DesktopPressStarted && (L->P.Down || L->P.Held) && !L->P.Up;
+        const bool pressing = (L->P.FromTouch || _DesktopPressStarted) && (L->P.Down || L->P.Held) && !L->P.Up;
         const bool collision = error == VMPlacementError::CantIntersectOtherObjects;
         const bool pressOnly = unsupported || upperStoryPlant;
         // The desktop DVD shows these placement explanations only while pressed.
         // A furniture collision keeps the red preview and footprint without scene text.
         if (error != VMPlacementError::Success &&
-            (!L->Desktop || (L->P.Active && !collision && (!pressOnly || pressing)))) {
+            L->P.Active && !collision && (!pressOnly || pressing)) {
             std::string err = GameText::Get().PlacementError((int)error);
             int w = TextWidth(FontId::Bold, err) + 10;
-            const bool besidePointer = L->Desktop && unsupported;
+            const bool besidePointer = unsupported;
             const int offsetX = upperStoryPlant ? 17 : (besidePointer ? 12 : -w / 2);
             const int offsetY = upperStoryPlant ? -5 : (besidePointer ? 12 : -40);
             int x = std::max(2, std::min(top.Width - w - 2, L->CursorX + offsetX));

@@ -72,7 +72,7 @@ static std::size_t blit_bitmap(UiBitmapSurface destination,const BitmapImage& so
     if(box.width<=0||box.height<=0)return 0;
     const auto right=std::min<std::int64_t>(destination.width,std::int64_t(box.x)+box.width);
     const auto bottom=std::min<std::int64_t>(destination.height,std::int64_t(box.y)+box.height);
-    const auto left=std::max(0,box.x),top=std::max(0,box.y);
+    const auto left=std::max<std::int32_t>(0,box.x),top=std::max<std::int32_t>(0,box.y);
     if(left>=right||top>=bottom)return 0;
     std::size_t copied=0;
     const bool rgba=source.bit_count==32;

@@ -739,6 +739,18 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
             return true;
         return false; // The lesson advances through the lot controls, including Escape.
     }
+    if (!_DesktopWidth && s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block &&
+        !_CompactHelpOpen && _CompactHelpButton.Width) {
+        if (in.PointerCancelled) _CompactHelpPressed = false;
+        const bool hit = _CompactHelpRect.Contains(in.TouchX,in.TouchY);
+        if (in.TouchDown) _CompactHelpPressed = hit;
+        const bool consumed = _CompactHelpPressed;
+        if (in.TouchUp) {
+            _CompactHelpPressed = false;
+            if (hit && consumed) { _CompactHelpOpen = true; FrontSound("ui_click"); }
+        }
+        return consumed;
+    }
     if (_DesktopWidth && s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block && !_DesktopHelpOpen && _DesktopHelpButton.Width) {
         const Rect button(_DesktopWidth - _DesktopHelpButton.Width, 0, _DesktopHelpButton.Width, _DesktopHelpButton.Height);
         if (in.PointerCancelled) _DesktopPressed = -1;
@@ -1458,6 +1470,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     const bool desktop = &top == &bottom;
     const Rect footer(4, bottom.Height - LotScreen::CompactTutorialFooterHeight,
                       LotScreen::GadgetRect.W - 8, LotScreen::CompactTutorialFooterHeight - 3);
+    _CompactHelpRect = {};
     _CompactPrevious = _CompactNext = _CompactLessonToggle = {};
     const auto drawControl = [](Canvas& c, const Rect& rect, const char* label) {
         TextButton button;
@@ -1528,12 +1541,41 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         else c.FillRoundRect(r, 10, RGBA(14, 22, 96, 245));
     };
     // ---- top: the whole dialog, large
-    if (!compactLesson) top.Dim(0, 0, top.Width, top.Height, 150);
+
     const auto title = original::DialogStringUTF8(d.Title, d.TextUTF8);
     const auto msg = original::DialogStringUTF8(d.Message, d.TextUTF8);
-    const bool newDialog = _CompactDialog != &d || _CompactMessage != msg;
+    const bool newDialog = _CompactDialog != &d || _CompactMessage != msg ||
+        _CompactType != d.Type || _CompactCaller != d.CallerID ||
+        _CompactBlocking != d.Block || _CompactTutorial != d.Tutorial;
+    if (newDialog) {
+        _CompactHelpButton = {};
+        _CompactHelpPressed = false;
+        if (d.Type == 4 && !d.Block && !d.Tutorial && s.VM())
+            LoadHelpButton(s.VM()->GetObjectById(d.CallerID),500,_CompactHelpButton);
+        _CompactHelpOpen = !_CompactHelpButton.Width;
+        _CompactHelpArtPending = !_CompactHelpOpen;
+        _CompactType = d.Type;
+        _CompactCaller = d.CallerID;
+        _CompactBlocking = d.Block;
+        _CompactTutorial = d.Tutorial;
+        _CompactDialog = &d;
+        _CompactMessage = msg;
+        _CompactFirstLine = 0;
+        _CompactLessonOpen = true;
+    }
+    if (!_CompactHelpOpen && _CompactHelpButton.Width) {
+        if (lot.Pie.IsOpen) return false;
+        const auto& icon = _CompactHelpButton;
+        const float scale = std::min(float(footer.W)/icon.Width,float(footer.H)/icon.Height);
+        const int w = std::max(1,int(icon.Width*scale)), h = std::max(1,int(icon.Height*scale));
+        _CompactHelpRect = Rect(footer.X+(footer.W-w)/2,footer.Y+(footer.H-h)/2,w,h);
+        bottom.BlitScaled(icon.Px.data(),icon.Width,icon.Height,_CompactHelpRect,true);
+        return false;
+    }
+    if (!compactLesson) top.Dim(0, 0, top.Width, top.Height, 150);
     bool face = false;
-    const auto* pic = SelectPopupArt(s, lot, d, false, newDialog, face);
+    const auto* pic = SelectPopupArt(s, lot, d, false, newDialog || _CompactHelpArtPending, face);
+    _CompactHelpArtPending = false;
     int dialogWidth = desktop ? 500 : top.Width;
     int textX = 18, textW = dialogWidth - 36;
     if (pic) { textX = 82; textW = dialogWidth - 100; }
@@ -1544,12 +1586,6 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
                                        : (bottomTextLimit - bottomTextTop) / bottomRowHeight;
     const int wrapWidth = (desktop || compactLesson) ? textW : std::min(textW, bottom.Width - 40);
     const auto lines = WrapUTF8(messageSize, msg, wrapWidth);
-    if (newDialog) {
-        _CompactDialog = &d;
-        _CompactMessage = msg;
-        _CompactFirstLine = 0;
-        _CompactLessonOpen = true;
-    }
     _CompactPageLines = maxLines;
     _CompactLastPage = std::max(0, (int(lines.size()) - 1) / maxLines);
     _CompactFirstLine = std::min(_CompactFirstLine, _CompactLastPage * maxLines);

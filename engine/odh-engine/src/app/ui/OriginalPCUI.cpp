@@ -1,6 +1,7 @@
 #ifndef __3DS__
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/ui/OriginalPCUI.h"
+#include "app/cas/SavedCASFaces.h"
 #include "app/live/VisibleQueue.h"
 #include "app/ui/DialogObjectPicture.h"
 #include "app/ui/OriginalPresentation.h"
@@ -428,13 +429,7 @@ std::vector<odh::BitmapImage> OriginalPCUI::GenerateRelationshipPortraits(FSO::C
 }
 bool OriginalPCUI::GenerateFaces(const odh::AvatarBodyStrings& body,Canvas& faces){
     const auto* raw=P->generated(body);if(!raw)return false;
-    odh::RasterFrame frame{};frame.width=frame.height=45;frame.pixels.assign(45*45,{0,0,80,255});
-    P->panel.draw_portrait(frame,{0,0,45,45},false,raw,true);
-    faces.Resize(105,41);
-    // The character format is three 35x41 cells. The provider already owns
-    // composition; use the same full-canvas path as live generated portraits.
-    // These generated cells do not replace any existing BMP2002 resource.
-    for(int i=0;i<3;++i)for(int y=0;y<41;++y)for(int x=0;x<35;++x){const auto& p=frame.pixels[size_t(y+2)*45+x+5];faces.Px[size_t(y)*105+i*35+x]=RGBA(p[0],p[1],p[2],p[3]);}
+    cas::ComposeSavedFaces(*raw,P->panel.find("cpanel\\people\\peopletemplate.bmp"),faces);
     return true;
 }
 std::string OriginalPCUI::ControlAt(int x,int y)const{

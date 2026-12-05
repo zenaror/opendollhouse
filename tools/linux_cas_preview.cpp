@@ -90,7 +90,7 @@ struct LinuxCasPreview::Impl {
                     if(std::filesystem::is_directory(entry.path()/leaf))extra_skins.push_back(admit(entry.path()/leaf));
             }
         }
-#if defined(__vita__) || defined(__SWITCH__)
+#if defined(__vita__) || defined(__SWITCH__) || defined(__3DS__)
         std::vector<std::string> roots{skins};
         roots.insert(roots.end(), extra_skins.begin(), extra_skins.end());
         auto inventory = preview_detail::discover_device_archives(root, roots, installed_skins.emplace(), cached_directory);

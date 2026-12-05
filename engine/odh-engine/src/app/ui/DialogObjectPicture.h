@@ -12,5 +12,5 @@ namespace simapp::original {
 Canvas BuildDialogObjectPicture(std::uint32_t guid,bool desktop);
 odh_host::CatalogObjectThumbnailResult BuildCatalogObjectThumbnail(std::uint32_t guid);
 odh_host::CatalogObjectThumbnailResult BuildHelpObjectThumbnail(std::uint32_t guid, bool desktop = true);
-odh_host::CatalogObjectThumbnailResult BuildCatalogSelectionPicture(std::uint32_t guid);
+odh_host::CatalogObjectThumbnailResult BuildCatalogSelectionPicture(std::uint32_t guid, bool compact = false);
 }

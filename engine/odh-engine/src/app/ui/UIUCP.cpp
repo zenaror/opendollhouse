@@ -59,7 +59,7 @@ void UIUCP::Draw(LotScreen& L, Canvas& c, const Rect& r) {
     const auto& dialogs = L.S->Dialogs;
     const bool tutorialFooter = !L.Pie.IsOpen && (dialogs.empty()
         ? L.S->VM()->TS1TutorialHelpTarget() != nullptr
-        : dialogs.front().Type == 4 && dialogs.front().Tutorial && !dialogs.front().Block);
+        : dialogs.front().Type == 4 && !dialogs.front().Block && (dialogs.front().Tutorial || L.DesktopPendingHelpOnly));
     Rect meter(r.X + 10, r.Y + 191, 27, tutorialFooter ? 20 : 46);
     const int half = (meter.H - 2) / 2;
     c.FillRect(meter, RGBA(0, 0, 30));

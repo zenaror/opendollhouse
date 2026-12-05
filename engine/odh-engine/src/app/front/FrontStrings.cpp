@@ -88,11 +88,11 @@ std::string Format(const std::string& fmt, const std::vector<std::string>& args)
     return out;
 }
 
-std::string FormatSimoleons(int v, char symbol) {
+std::string FormatSimoleons(int64_t v, char symbol) {
     using namespace FSO::Files::Formats::IFF::Chunks;
     const char grouping = STR::DefaultLangCode == STRLangCode::Portuguese ? '.' : ',';
-    const std::int64_t amount=v; // INT32_MIN is a valid signed saved balance.
-    const auto digits = std::to_string(amount < 0 ? -amount : amount);
+    const uint64_t magnitude = v < 0 ? uint64_t(-(v + 1)) + 1 : uint64_t(v);
+    const auto digits = std::to_string(magnitude);
     std::string out = v < 0 ? "-" : "";
     out += symbol;
     for (std::size_t i = 0; i < digits.size(); ++i) {
@@ -102,7 +102,7 @@ std::string FormatSimoleons(int v, char symbol) {
     return out;
 }
 
-std::string Simoleons(int v) {
+std::string Simoleons(int64_t v) {
     // the original font draws its Simoleon sign for '$'; the fallback font has the Latin-1 section sign
     return FormatSimoleons(v, TS1FontsLoaded() ? '$' : '\xA7');
 }

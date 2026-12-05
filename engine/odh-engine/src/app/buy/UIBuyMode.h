@@ -69,6 +69,7 @@ public:
     static std::array<Rect, 2> DrawDesktopPages(LotScreen* L, Canvas& c, const Rect& grid, int page, int pages);
 
 private:
+    Canvas _CompactQueryPicture;
     const UICatalogElement* _CompactQueryItem = nullptr;
     bool _CompactQueryDrawn = false, _CompactQuerySale = false;
     int _CompactQueryPage = 0, _CompactQueryLastPage = 0;

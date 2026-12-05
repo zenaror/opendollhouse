@@ -43,6 +43,6 @@ std::string InterfaceTextUTF8(const char* english, const char* portuguese);
 /// printf-style substitution of %s / %d in order (TS1 strings use both), Latin-1.
 std::string Format(const std::string& fmt, const std::vector<std::string>& args);
 /// "§1,234": '$' with the original font (its Simoleon glyph), the Latin-1 section sign otherwise.
-std::string Simoleons(int v);
+std::string Simoleons(int64_t v);
 
 }}
