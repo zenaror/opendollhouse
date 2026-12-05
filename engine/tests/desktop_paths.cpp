@@ -35,6 +35,10 @@ int main(int argc, char** argv) {
         fs::create_directories(mac);
         require(odh_host::desktop_installed_data_root(mac, "odh-launcher") == fs::canonical(game),
                 "packaged macOS bin layout detection failed");
+        const auto legacyMac = game / "odl-launcher/bin";
+        fs::create_directories(legacyMac);
+        require(odh_host::desktop_installed_data_root(legacyMac, "odh-launcher") == fs::canonical(game),
+                "legacy macOS installation layout stopped resolving");
         fs::current_path(cwd);
         rejects([&] { odh_host::desktop_installed_data_root(root); });
         rejects([&] { odh_host::desktop_installed_data_root("relative/odl-launcher/bin"); });

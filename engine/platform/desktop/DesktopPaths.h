@@ -21,7 +21,8 @@ inline desktop_fs::path desktop_installed_data_root(const desktop_fs::path& exec
         throw std::runtime_error("Cannot locate the application directory; use --data-root DIR.");
     auto current = desktop_fs::weakly_canonical(executableDirectory);
     for (;;) {
-        if (current.filename() == launcherFolder) {
+        // Legacy Mac installs used the same directory spelling as Linux.
+        if (current.filename() == launcherFolder || current.filename() == "odl-launcher") {
             const auto data = current.parent_path();
             if (desktop_fs::is_directory(data / "GameData") &&
                 desktop_fs::is_regular_file(data / "GameData/Global/Global.far") &&
