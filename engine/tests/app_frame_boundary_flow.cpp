@@ -2539,6 +2539,44 @@ static int phonebookParity(App& app, LotSession& lot, std::string_view pages = {
             answer->ResponseText == std::to_string(expected.Value), "Rendered contact did not confirm its original neighbor ID");
     std::cout << "PASS phonebook names=João,Ира,東京 portraits=original+generated neighbor=" << expected.Value
               << " guid=" << expected.GUID << '\n';
+
+    struct DirectionalCall { std::vector<uint32_t> keys; std::optional<size_t> target; uint32_t accept = BTN_A; };
+    for (const auto& call : std::initializer_list<DirectionalCall>{
+             {{BTN_UP},2}, {{BTN_DOWN},0}, {{BTN_DOWN,BTN_UP},2},
+             {{BTN_DOWN,BTN_DOWN,BTN_DOWN,BTN_DOWN},0}, {{BTN_UP|BTN_DOWN,BTN_DOWN},0},
+             {{BTN_DOWN},1,BTN_DOWN|BTN_A}, {{BTN_UP|BTN_DOWN},std::nullopt}}) {
+        auto wait = std::make_shared<VMDialogResult>();
+        wait->Type = VMDialogType::TS1PhoneBook;
+        actor.Thread->BlockingState = wait;
+        PendingDialog book;
+        book.Type = uint8_t(wait->Type);
+        book.CallerID = actor.ObjectID;
+        book.Block = true;
+        original::PreparePhonebook(lot,book,app.IsDesktop());
+        require(book.ChoicesReady && book.Choices.size() >= 3, "Reopened phonebook lost the real contact list");
+        book.Choices.resize(3);
+        book.ResolveChoiceSourceAfterUpdate(wait);
+        const auto chosen = call.target ? std::to_string(book.Choices[*call.target].Value) : std::string();
+        lot.Dialogs.push_back(std::move(book));
+        app.Frame({},0);
+        button16(app,BTN_A);
+        require(!wait->Responded && lot.Dialogs.size() == 1, "Reopened phonebook retained the previous selection");
+        for (const auto key : call.keys) {
+            button16(app,key);
+            require(!wait->Responded && lot.Dialogs.size() == 1, "Directional input must not place a call");
+        }
+        button16(app,call.accept);
+        if (call.target) {
+            require(wait->Responded && wait->ResponseCode == 1 && wait->ResponseText == chosen,
+                    "Navigation across contact boundaries called the wrong neighbor");
+        } else {
+            require(!wait->Responded && lot.Dialogs.size() == 1, "Opposing direction bits selected a contact");
+            button16(app,BTN_B);
+            require(wait->Responded && wait->ResponseCode == 0 && wait->ResponseText == "-1",
+                    "Cancel must release the phonebook wait without dialing");
+        }
+    }
+    std::cout << "PASS phonebook directional endpoints, simultaneous keys and clean reopen\n";
     return 0;
 }
 
@@ -3048,7 +3086,7 @@ static int mapPointerGesture(App& app) {
     std::cout << "PASS Vacation filter retains its original selection on aborted gestures\n";
 
     front::NhoodModel model;
-    for (int ending : {0, 1, 2}) {
+    for (int ending : {0, 1, 2, 3}) {
         front::FamilyPicker family;
         family.Desktop = desktop;
         std::vector<front::FamilyPicker::ImportEntry> entries;
@@ -3071,6 +3109,15 @@ static int mapPointerGesture(App& app) {
         require(family.SelectedFamily() == 0, "Native navigation did not select the first family");
         std::string imported;
         family.OnImport = [&](const std::string& path) { imported = path; };
+        if (ending == 3) {
+            AppInput simultaneous;
+            simultaneous.Down = BTN_UP | BTN_DOWN;
+            family.Update(simultaneous);
+            simultaneous.Down = BTN_A;
+            family.Update(simultaneous);
+            require(imported == second, "Opposing direction bits must keep the PC's Down precedence");
+            continue;
+        }
         AppInput touch;
         touch.DesktopPointer = desktop;
         require(family.RowPos(row,touch.TouchX,touch.TouchY), "Could not find the second rendered family row");

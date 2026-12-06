@@ -709,6 +709,12 @@ bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInpu
     return true;
 }
 
+static int StepPhonebookContact(int selected, int count, int delta) {
+    if (!count || !delta) return selected;
+    if (selected < 0 && delta < 0) selected = 0;
+    return (selected + delta % count + count) % count;
+}
+
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     if (_PagedInput.IsOpen()) {
         if (s.Dialogs.empty() || _PagedInputOwner != &s.Dialogs.front()) {
@@ -822,7 +828,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
                 auto found=std::find_if(choices.begin(),choices.end(),[&](const auto& choice){return std::to_string(choice.Value)==_DesktopInput;});
                 const int old=found==choices.end()?-1:int(found-choices.begin());
                 const int delta=-in.WheelY-in.ReadingScroll+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0);
-                const int count=int(choices.size());if(delta)_DesktopInput=std::to_string(choices[size_t(((old<0&&delta<0?0:old)+delta%count+count)%count)].Value);
+                if(delta)_DesktopInput=std::to_string(choices[size_t(StepPhonebookContact(old,int(choices.size()),delta))].Value);
                 if(in.TouchDown)for(const auto& row:_DesktopChoiceRects)if(row.second.Contains(in.TouchX,in.TouchY))_DesktopInput=std::to_string(choices[row.first].Value);
             }
         }else _DesktopFirstLine=std::clamp(_DesktopFirstLine-(in.WheelY+in.ReadingScroll)*3+((in.Down&BTN_DOWN)?1:0)-((in.Down&BTN_UP)?1:0),0,_DesktopMaxFirstLine);
@@ -986,6 +992,11 @@ bool SimDialogView::UpdateCompactPhonebook(LotSession& session, const AppInput& 
     if (_DesktopType != 10 || _Btns.size() != 4 || _PhoneWait.lock() != dialog.ChoiceCallerState.lock())
         return true;
     const int count = int(dialog.Choices.size());
+    const int delta = int(bool(input.Down & BTN_DOWN)) - int(bool(input.Down & BTN_UP));
+    if (count && delta) {
+        _PhoneSelected = StepPhonebookContact(_PhoneSelected, count, delta);
+        _PhoneFirst = std::clamp(_PhoneFirst, std::max(0, _PhoneSelected - CompactContacts + 1), _PhoneSelected);
+    }
     int hit = -1;
     for (int i = 0; i < int(_Btns.size()); ++i)
         if (!_Btns[size_t(i)].Disabled && _Btns[size_t(i)].R.Contains(input.TouchX, input.TouchY)) hit = i;
@@ -1023,10 +1034,6 @@ bool SimDialogView::UpdateCompactPhonebook(LotSession& session, const AppInput& 
             _Btns.clear();
             _DesktopChoiceRects.clear();
         }
-    } else if (count && (input.Down & (BTN_UP | BTN_DOWN))) {
-        const int delta = (input.Down & BTN_UP) ? -1 : 1;
-        _PhoneSelected = std::clamp(_PhoneSelected + delta, 0, count - 1);
-        _PhoneFirst = std::clamp(_PhoneFirst, std::max(0, _PhoneSelected - CompactContacts + 1), _PhoneSelected);
     }
     return true;
 }

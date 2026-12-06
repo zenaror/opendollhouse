@@ -22,7 +22,12 @@
 
 namespace simapp { namespace front {
 
-
+static int StepFamilySelection(int selected, int size, uint32_t buttons) {
+    if (!size) return -1;
+    const bool down = (buttons & BTN_DOWN) != 0;
+    if (selected < 0) return down ? 0 : size - 1;
+    return std::clamp(selected + (down ? 1 : -1), 0, size - 1);
+}
 
 #ifndef __3DS__
 // Only retain the visible rows. Exported families can reuse a resident's GUID,
@@ -118,7 +123,8 @@ void FamilyPicker::UpdateDesktop(const AppInput& in){
     auto input=original::PointerInput(in,_OriginX,_OriginY);
     v.pointer=input.pointer_position;
     if(in.Down&(BTN_UP|BTN_DOWN)){
-        int n=int(_List.size());if(n){_Sel=_Sel<0?(in.Down&BTN_DOWN?0:n-1):std::clamp(_Sel+(in.Down&BTN_DOWN?1:-1),0,n-1);_Scroll=_Sel/int(v.page_size)*int(v.page_size);}
+        _Sel = StepFamilySelection(_Sel, int(_List.size()), in.Down);
+        if (_Sel >= 0) _Scroll = _Sel / int(v.page_size) * int(v.page_size);
     }
     if(in.WheelY)_Scroll=std::clamp(_Scroll-in.WheelY,0,std::max(0,int(_List.size())-int(v.page_size)));
     auto click=v.activation.click(input,[&](int x,int y){return v.target_at(x,y);});
@@ -285,11 +291,13 @@ void FamilyPicker::Update(const AppInput& input) {
             return;
         }
     }
-    if (in.Down & BTN_DOWN) _Sel = std::min(n - 1, _Sel + 1);
-    if (n && (in.Down & BTN_UP)) _Sel = _Sel < 0 ? n - 1 : std::max(0, _Sel - 1);
-    if (_Sel >= 0 && (in.Down & (BTN_UP | BTN_DOWN))) {
-        if (_Sel < _Scroll) _Scroll = _Sel;
-        if (_Sel >= _Scroll + Rows) _Scroll = _Sel - Rows + 1;
+    if (in.Down & (BTN_UP | BTN_DOWN)) {
+        _CompactPressedFamily.reset();
+        _Sel = StepFamilySelection(_Sel, n, in.Down);
+        if (_Sel >= 0) {
+            if (_Sel < _Scroll) _Scroll = _Sel;
+            if (_Sel >= _Scroll + Rows) _Scroll = _Sel - Rows + 1;
+        }
     }
     _Scroll = std::clamp(_Scroll, 0, std::max(0, n - Rows));
     if(Desktop && n>Rows) {
@@ -298,7 +306,6 @@ void FamilyPicker::Update(const AppInput& input) {
         if(_Next.Update(in)) _Scroll=std::min(n-Rows,_Scroll+Rows);
         if(in.WheelY) _Scroll=std::max(0,std::min(n-Rows,_Scroll-in.WheelY));
     }
-    if (in.Down & (BTN_UP | BTN_DOWN)) _CompactPressedFamily.reset();
     if (in.TouchDown || in.TouchUp) {
         int row = -1;
         std::optional<std::string> hit;
