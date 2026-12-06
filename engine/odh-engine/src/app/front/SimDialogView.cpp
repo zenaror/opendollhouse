@@ -498,15 +498,21 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
         row = std::clamp(row, 0, std::max(0, visible - 1));
         if (row != _SpellSel) { _SpellSel = row; _SpellDetailLine = 0; }
     };
-    const int nextPage = std::clamp(_SpellPage + int((in.Down & (BTN_RIGHT | BTN_R)) || touched == SpellNext) -
-                                    int((in.Down & (BTN_LEFT | BTN_L)) || touched == SpellBack), 0, pages - 1);
-    if (nextPage != _SpellPage) {
-        _SpellPage = nextPage;
-        _SpellSel = _SpellDetailLine = 0;
-    }
-    if (in.Down & BTN_DOWN) select(_SpellSel + 1);
+    const auto turnPage = [&](int direction) {
+        const int page = std::clamp(_SpellPage + direction, 0, pages - 1);
+        if (page != _SpellPage) {
+            _SpellPage = page;
+            _SpellSel = _SpellDetailLine = 0;
+        }
+    };
+    if (in.Down & (BTN_LEFT | BTN_L)) turnPage(-1);
+    if (in.Down & (BTN_RIGHT | BTN_R)) turnPage(1);
     if (in.Down & BTN_UP) select(_SpellSel - 1);
-    if (touched >= SpellFirstRow) select(touched - SpellFirstRow);
+    if (in.Down & BTN_DOWN) select(_SpellSel + 1);
+    // As on PC, a completed tap is independent of controller navigation.
+    if (touched == SpellBack) turnPage(-1);
+    else if (touched == SpellNext) turnPage(1);
+    else if (touched >= SpellFirstRow) select(touched - SpellFirstRow);
     _SpellDetailLine = std::clamp(_SpellDetailLine + int((in.Down & BTN_Y) || touched == SpellReadDown) -
                                    int((in.Down & BTN_X) || touched == SpellReadUp), 0, _SpellDetailLast);
     if (in.TextCancel || (in.Down & BTN_B) || touched == SpellClose) {
@@ -697,7 +703,6 @@ bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInpu
     const int hit = (in.TouchDown || in.TouchUp) ? target() : None;
     if (in.TouchDown) _CompactPagePressed = hit;
     const bool captured = _CompactPagePressed != None;
-    if (modal && (in.Down & (BTN_UP | BTN_DOWN))) _CompactPagePressed = None;
     const int clicked = in.TouchUp && std::exchange(_CompactPagePressed, None) == hit ? hit : None;
     if (clicked == LessonToggle) {
         _CompactLessonOpen = !_CompactLessonOpen;
@@ -706,10 +711,11 @@ bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInpu
     if (!_CompactLastPage) return captured;
     const bool previous = clicked == PreviousPage || (modal && (in.Down & BTN_UP));
     const bool next = clicked == NextPage || (modal && (in.Down & BTN_DOWN));
-    if (!previous && !next) return captured;
-    const int page = _CompactFirstLine / _CompactPageLines + int(next) - int(previous);
-    _CompactFirstLine = std::clamp(page, 0, _CompactLastPage) * _CompactPageLines;
-    return true;
+    if (previous || next) {
+        const int page = _CompactFirstLine / _CompactPageLines + int(next) - int(previous);
+        _CompactFirstLine = std::clamp(page, 0, _CompactLastPage) * _CompactPageLines;
+    }
+    return captured;
 }
 
 static int StepPhonebookContact(int selected, int count, int delta) {
@@ -821,7 +827,9 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     if (s.Dialogs.front().Type == 10 && !_DesktopWidth) return UpdateCompactPhonebook(s, in);
     if (s.Dialogs.front().Type == 6) return UpdateClothes(s, in); // TS1(sims)
     if (s.Dialogs.front().Type == 12) return UpdateSpellbook(s, in); // FIX(sims)
-    if (!_DesktopWidth && UpdateCompactPage(s.Dialogs.front(), in, true)) return true;
+    // Scrolling and answering are independent. Only a pointer gesture
+    // captured by the page controls is withheld from the response buttons.
+    const bool pagePointer = !_DesktopWidth && UpdateCompactPage(s.Dialogs.front(), in, true);
     if(!_DesktopWidth)Layout(s);
     if(_DesktopWidth) {
         if(in.PointerCancelled)_DesktopPressed=-1;
@@ -856,7 +864,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         if(in.TouchDown)_DesktopPressed=hit;
         if(in.TouchUp){if(hit>=0 && hit==_DesktopPressed)chosen=hit;_DesktopPressed=-1;}
     } else {
-        const bool canceled = in.PointerCancelled || _CompactDialog != &s.Dialogs.front();
+        const bool canceled = pagePointer || in.PointerCancelled || _CompactDialog != &s.Dialogs.front();
         if (canceled || in.TouchDown) {
             for (auto& button : _Btns) button.Update(AppInput{});
         }

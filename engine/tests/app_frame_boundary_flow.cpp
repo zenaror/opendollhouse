@@ -1924,6 +1924,48 @@ static int ordinaryPopup(App& app, LotSession& lot) {
     }
     require(answer->Responded && answer->ResponseCode == 0 && lot.Dialogs.empty(), "Unicode label changed the VM response");
     std::cout << "PASS popup Unicode title=message=responses mixed CP932/UTF-8; response code=0\n";
+    const auto longPrompt = [&] {
+        auto pending = std::make_shared<VMDialogResult>();
+        pending->Type = info.Operand.Type;
+        actor.Thread->BlockingState = pending;
+        show(1);
+        return pending;
+    };
+    std::string longText;
+    for (int line = 1; line <= 46; ++line) {
+        longText += "\r\nEntry " + std::to_string(line);
+    }
+    info.TextParts[VMDialogInfo::MessageText].Append(longText, 0, true);
+    const auto scrolling = longPrompt();
+    button16(app, BTN_DOWN);
+    require(!scrolling->Responded && lot.Dialogs.size() == 1, "Scrolling alone must not answer the VM");
+    button16(app, BTN_B);
+    require(scrolling->Responded && scrolling->ResponseCode == 1, "Could not cancel the scrolled notice");
+    struct ScrollResponse { uint32_t buttons; int code; };
+    for (const auto& test : {ScrollResponse{BTN_DOWN | BTN_A, 0}, ScrollResponse{BTN_DOWN | BTN_B, 1},
+                             ScrollResponse{BTN_UP | BTN_B, 1}}) {
+        const auto pending = longPrompt();
+        button16(app, test.buttons);
+        require(pending->Responded && pending->ResponseCode == test.code && lot.Dialogs.empty(),
+                "Scrolling must not consume the response issued in the same input");
+    }
+    for (int choice : {0,1}) {
+        const auto released = longPrompt();
+        AppInput scrollAndRelease;
+        scrollAndRelease.DesktopPointer = app.IsDesktop();
+        require(app.ScriptButtonPos(choice == 0 ? "simdlg0" : "simdlg1", scrollAndRelease.TouchX, scrollAndRelease.TouchY),
+                "The long notice's reply button is missing");
+        scrollAndRelease.TouchDown = scrollAndRelease.Touching = true;
+        app.Frame(scrollAndRelease,0);
+        require(!released->Responded, "The long notice answered on press");
+        scrollAndRelease.TouchDown = scrollAndRelease.Touching = false;
+        scrollAndRelease.TouchUp = true;
+        scrollAndRelease.Down = BTN_DOWN;
+        app.Frame(scrollAndRelease,0);
+        require(released->Responded && released->ResponseCode == choice && lot.Dialogs.empty(),
+                "Scrolling must preserve a completed touch response");
+    }
+    std::cout << "PASS popup pagination preserves simultaneous VM replies\n";
     // Confirmations consume a complete gesture just like the PC mouse path.
     enum class Gesture { OutsideRelease, Canceled, ArriveOnRelease, ReleaseOnButton };
     for (auto gesture : {Gesture::OutsideRelease, Gesture::Canceled, Gesture::ArriveOnRelease, Gesture::ReleaseOnButton}) {
@@ -2351,6 +2393,20 @@ static int spellbookParity(App& app, LotSession& lot) {
         require(app.DrawnFrame().modal && lot.Dialogs.size() == 1, "Spellbook did not open");
         return answer;
     };
+    const int panelX = (app.Top.Width - 600) / 2;
+    const int panelY = std::max(0, (app.Top.Height - 600) / 2 + 10);
+    const int closeX = app.IsDesktop() ? panelX + 525 : 160;
+    const int closeY = app.IsDesktop() ? panelY + 345 : 217;
+    const auto pageLabel = [&] {
+        const Canvas& canvas = app.IsDesktop() ? app.Top : app.Bottom;
+        const Rect box = app.IsDesktop() ? Rect(panelX+208,panelY+330,114,33) : Rect(120,10,80,18);
+        std::vector<uint32_t> pixels;
+        for (int y = box.Y; y < box.Bottom(); ++y) {
+            const auto row = canvas.Px.begin() + y * canvas.Width;
+            pixels.insert(pixels.end(),row+box.X,row+box.Right());
+        }
+        return pixels;
+    };
     auto answer = open();
     const auto unknownAdult = app.Top.Px;
     magic->SetAttribute(firstAdult > 15 ? 1 : 0, int16_t(1u << (firstAdult > 15 ? firstAdult - 16 : firstAdult - 1)));
@@ -2359,6 +2415,39 @@ static int spellbookParity(App& app, LotSession& lot) {
     require(adultKnown.front().known && adultKnown.front().title != adult.front().title &&
             adultKnown.front().description != adult.front().description && app.Top.Px != unknownAdult,
             "The adult recipe did not reveal its original text");
+    const auto firstAdultPage = pageLabel();
+    button16(app, BTN_RIGHT);
+    const auto secondAdultPage = pageLabel();
+    button16(app, BTN_RIGHT);
+    const auto thirdAdultPage = pageLabel();
+    require(firstAdultPage != secondAdultPage && secondAdultPage != thirdAdultPage,
+            "The first three spellbook pages need distinct numbers");
+    button16(app, BTN_LEFT);
+    button16(app, BTN_LEFT);
+    const auto turnWithTap = [&](int x, uint32_t direction) {
+        const auto before = pageLabel();
+        AppInput tap;
+        tap.DesktopPointer = app.IsDesktop();
+        tap.TouchX = x;
+        tap.TouchY = closeY;
+        tap.TouchDown = tap.Touching = true;
+        app.Frame(tap,0);
+        require(pageLabel() == before, "The spellbook moved before the tap was released");
+        tap.TouchDown = tap.Touching = false;
+        tap.TouchUp = true;
+        tap.Down = direction;
+        app.Frame(tap,0);
+        require(!answer->Responded && lot.Dialogs.size() == 1, "Page navigation responded to the VM");
+    };
+    turnWithTap(app.IsDesktop() ? panelX+370 : 265, BTN_RIGHT);
+    require(pageLabel() == thirdAdultPage, "Right and a completed Next tap must each advance once");
+    turnWithTap(app.IsDesktop() ? panelX+100 : 50, BTN_LEFT);
+    require(pageLabel() == firstAdultPage, "Left and a completed Back tap must each go back once");
+    turnWithTap(app.IsDesktop() ? panelX+370 : 265, BTN_LEFT);
+    require(pageLabel() == secondAdultPage, "Left must clamp at page one before the completed Next tap");
+    button16(app, BTN_LEFT);
+    button16(app, BTN_LEFT | BTN_RIGHT);
+    require(pageLabel() == secondAdultPage, "Left at the first page must clamp before processing Right");
     button16(app, BTN_B);
     require(answer->Responded && lot.Dialogs.empty(), "Could not close the adult book");
 
@@ -2378,20 +2467,6 @@ static int spellbookParity(App& app, LotSession& lot) {
     const auto firstPage = app.Top.Px;
     button16(app, BTN_RIGHT);
     require(!answer->Responded && app.Top.Px != firstPage, "The child book did not page through recipes");
-    const int panelX = (app.Top.Width - 600) / 2;
-    const int panelY = std::max(0, (app.Top.Height - 600) / 2 + 10);
-    const int closeX = app.IsDesktop() ? panelX + 525 : 160;
-    const int closeY = app.IsDesktop() ? panelY + 345 : 217;
-    const auto pageLabel = [&] {
-        const Canvas& canvas = app.IsDesktop() ? app.Top : app.Bottom;
-        const Rect box = app.IsDesktop() ? Rect(panelX+208,panelY+330,114,33) : Rect(120,10,80,18);
-        std::vector<uint32_t> pixels;
-        for (int y = box.Y; y < box.Bottom(); ++y) {
-            const auto row = canvas.Px.begin() + y * canvas.Width;
-            pixels.insert(pixels.end(),row+box.X,row+box.Right());
-        }
-        return pixels;
-    };
     const auto secondPage = pageLabel();
     button16(app, BTN_A);
     require(!answer->Responded && lot.Dialogs.size() == 1 && pageLabel() == secondPage,
