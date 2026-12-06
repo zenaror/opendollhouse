@@ -13,6 +13,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -72,10 +73,12 @@ final class LauncherDocuments {
         case INTRO_AUDIO:
             String filename = request == INTRO_VIDEO ? "intro.stv" : "intro.wav";
             Path engineCache = ProfileFiles.directory(cacheRoot, "engine");
-            try (InputStream in = openInput(uri)) {
-                long limit = request == INTRO_AUDIO ? 64L * 1024 * 1024 : ProfileFiles.DOCUMENT_LIMIT;
-                ProfileFiles.copyDocument(in, engineCache, filename, limit, true);
-            }
+            long limit = request == INTRO_AUDIO ? 64L * 1024 * 1024 : ProfileFiles.DOCUMENT_LIMIT;
+            ProfileFiles.stageDocument(privateRoot, stage -> {
+                try (InputStream in = openInput(uri)) {
+                    return ProfileFiles.copyDocument(in, engineCache, filename, limit, true, stage);
+                }
+            });
             detail = filename + " is ready for the next launch.";
             break;
         default:
@@ -89,9 +92,12 @@ final class LauncherDocuments {
             throw new IOException("Open the game once to prepare the selected profile.");
         String name = documentName(uri);
         if (!ProfileFiles.exchangeName(name)) throw new IOException("Choose a family or lot export file.");
-        try (InputStream in = openInput(uri)) {
-            ProfileFiles.copyDocument(in, ProfileFiles.exchangeInbox(profile), name, ProfileFiles.DOCUMENT_LIMIT, false);
-        }
+        ProfileFiles.stageDocument(privateRoot, stage -> {
+            try (InputStream in = openInput(uri)) {
+                return ProfileFiles.copyDocument(in, ProfileFiles.exchangeInbox(profile), name,
+                        ProfileFiles.DOCUMENT_LIMIT, false, stage);
+            }
+        });
     }
 
     private String exportProfile(Path profile, Uri tree) throws IOException {
@@ -215,9 +221,8 @@ final class LauncherDocuments {
     private String stagePatches(List<Uri> selected, boolean tree) throws IOException {
         if (selected.size() > 256) throw new IOException("Select at most 256 PIFF files at once.");
         Path base = ProfileFiles.directory(cacheRoot, "startup-patches");
-        Path stage = Files.createDirectory(base.resolve("patch-" + java.util.UUID.randomUUID()));
-        boolean complete = false;
-        try {
+        return ProfileFiles.stageDocument(privateRoot, workspace -> {
+            Path stage = Files.createDirectory(workspace.resolve("patches"));
             PatchBudget budget = new PatchBudget();
             if (tree) {
                 Uri root = selected.get(0);
@@ -227,11 +232,10 @@ final class LauncherDocuments {
                 for (Uri uri : selected) writePatch(uri, stage, documentName(uri), budget);
             }
             if (budget.files == 0) throw new IOException("No .piff files were selected.");
-            complete = true;
-            return stage.getFileName().toString();
-        } finally {
-            if (!complete) ProfileFiles.deleteStage(stage);
-        }
+            Path published = base.resolve("patch-" + java.util.UUID.randomUUID());
+            Files.move(stage, published, StandardCopyOption.ATOMIC_MOVE);
+            return published.getFileName().toString();
+        });
     }
 
     private static final class PatchBudget {

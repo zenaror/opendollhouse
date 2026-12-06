@@ -44,6 +44,8 @@ final class ProfileFiles {
     private static final int ENTRY_LIMIT = 50000;
     private static final int NEIGHBOURHOOD_COUNT = 10; // UserDataSetup::MaxNeighbourhoods
     private static final AtomicBoolean EXPORT_BUSY = new AtomicBoolean();
+    private static final AtomicBoolean DOCUMENT_BUSY = new AtomicBoolean();
+    private static final String DOCUMENT_STAGES = ".document-transfers";
 
     static Path profile(Path privateRoot, String id) throws IOException {
         if (id == null || DEFAULT.equals(id)) return privateRoot.resolve("saves");
@@ -170,10 +172,15 @@ final class ProfileFiles {
 
     static long copyDocument(InputStream source, Path directory, String name, long limit, boolean replace)
             throws IOException {
+        return copyDocument(source, directory, name, limit, replace, directory);
+    }
+
+    static long copyDocument(InputStream source, Path directory, String name, long limit, boolean replace, Path stage)
+            throws IOException {
         Path target = directory.resolve(safeName(name));
         if (replace && Files.exists(target, NO_LINKS) && !Files.isRegularFile(target, NO_LINKS))
             throw new IOException("The destination is unavailable.");
-        Path temp = Files.createTempFile(directory, ".incoming-", null);
+        Path temp = Files.createTempFile(stage, ".incoming-", null);
         try {
             long count;
             try (OutputStream out = Files.newOutputStream(temp)) {
@@ -185,6 +192,50 @@ final class ProfileFiles {
             return count;
         } finally {
             Files.deleteIfExists(temp);
+        }
+    }
+
+    interface DocumentStage<T> {
+        T use(Path workspace) throws IOException;
+    }
+
+    static <T> T stageDocument(Path privateRoot, DocumentStage<T> action) throws IOException {
+        if (!DOCUMENT_BUSY.compareAndSet(false, true)) throw new IOException("A document transfer is already in progress.");
+        try (FileChannel channel = openLock(privateRoot.resolve(".document-transfer.lock"));
+             FileLock lock = tryLock(channel)) {
+            if (lock == null) throw new IOException("A document transfer is already in progress.");
+            // Under the app's files directory, outside all save roots and on
+            // the same internal volume as the save and cache destinations.
+            Path base = directory(privateRoot, DOCUMENT_STAGES);
+            recoverDocumentStagesLocked(base);
+            Path stage = Files.createTempDirectory(base, "copy-");
+            try {
+                return action.use(stage);
+            } finally {
+                deleteStage(stage);
+            }
+        } finally {
+            DOCUMENT_BUSY.set(false);
+        }
+    }
+
+    static void recoverDocumentStages(Path privateRoot) throws IOException {
+        Path base = privateRoot.resolve(DOCUMENT_STAGES);
+        if (!Files.isDirectory(base, NO_LINKS) || !DOCUMENT_BUSY.compareAndSet(false, true)) return;
+        try (FileChannel channel = openLock(privateRoot.resolve(".document-transfer.lock"));
+             FileLock lock = tryLock(channel)) {
+            if (lock != null) recoverDocumentStagesLocked(base);
+        } finally {
+            DOCUMENT_BUSY.set(false);
+        }
+    }
+
+    private static void recoverDocumentStagesLocked(Path base) throws IOException {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(base, "copy-*")) {
+            for (Path entry : entries) {
+                if (entry.getFileName().toString().matches("copy-[0-9]+") && Files.isDirectory(entry, NO_LINKS))
+                    deleteStage(entry);
+            }
         }
     }
 
@@ -404,6 +455,18 @@ final class ProfileFiles {
         }
     }
 
+    private static boolean legacyExchangeStage(Path relative) {
+        // Older launchers staged a partial copy next to the inbox target.
+        // Keep ambiguous files on disk, but do not move this reserved
+        // intermediate format into another save profile.
+        if (relative.getNameCount() != 3) return false;
+        String name = relative.getFileName().toString();
+        return name.startsWith(".incoming-") &&
+                relative.getName(0).toString().toLowerCase(Locale.ROOT).matches("userdata([2-9]|10)?") &&
+                relative.getName(1).toString().equalsIgnoreCase("Import") &&
+                name.matches("\\.incoming-[0-9]+\\.tmp");
+    }
+
     static void exportProfile(Path profile, OutputStream destination) throws IOException {
         if (!hasNeighbourhood(profile)) throw new IOException("No saved neighbourhood in this profile.");
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(destination))) {
@@ -417,7 +480,7 @@ final class ProfileFiles {
                     return FileVisitResult.CONTINUE;
                 }
                 @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException {
-                    if (attrs.isRegularFile()) {
+                    if (attrs.isRegularFile() && !legacyExchangeStage(profile.relativize(path))) {
                         entry(path, false);
                         try (InputStream input = Files.newInputStream(path)) {
                             remaining -= copy(input, zip, remaining);

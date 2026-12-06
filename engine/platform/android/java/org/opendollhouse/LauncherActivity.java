@@ -142,6 +142,11 @@ public class LauncherActivity extends Activity {
             } catch (IOException error) {
                 android.util.Log.w("OpenDollhouse", "Could not clean abandoned profile exports", error);
             }
+            try {
+                ProfileFiles.recoverDocumentStages(root);
+            } catch (IOException error) {
+                android.util.Log.w("OpenDollhouse", "Could not clean abandoned document transfers", error);
+            }
         }, "ODH profile recovery").start();
     }
 
