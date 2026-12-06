@@ -3,15 +3,23 @@ package org.opendollhouse;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,6 +39,7 @@ final class ProfileFiles {
     static final long DOCUMENT_LIMIT = 512L * 1024 * 1024;
     private static final LinkOption NO_LINKS = LinkOption.NOFOLLOW_LINKS;
     private static final int ENTRY_LIMIT = 50000;
+    private static final int NEIGHBOURHOOD_COUNT = 10; // UserDataSetup::MaxNeighbourhoods
 
     static Path profile(Path privateRoot, String id) throws IOException {
         if (id == null || DEFAULT.equals(id)) return privateRoot.resolve("saves");
@@ -67,6 +76,35 @@ final class ProfileFiles {
         return path;
     }
 
+    private static Path existingExchangeDirectory(Path parent, String name) throws IOException {
+        Path exact = parent.resolve(name);
+        if (Files.exists(exact, NO_LINKS)) return exact;
+        Path first = null;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(parent)) {
+            for (Path entry : entries) {
+                String candidate = entry.getFileName().toString();
+                if (candidate.toLowerCase(Locale.ROOT).equals(name.toLowerCase(Locale.ROOT)) &&
+                        (first == null || candidate.compareTo(first.getFileName().toString()) < 0))
+                    first = entry;
+            }
+        }
+        return first;
+    }
+
+    static Path exchangeInbox(Path profile) throws IOException {
+        Path user = existingExchangeDirectory(profile, "UserData");
+        if (user == null) user = directory(profile, "UserData");
+        if (!Files.isDirectory(user, NO_LINKS)) throw new IOException("Unsafe directory: UserData");
+        Path inbox = existingExchangeDirectory(user, "Import");
+        if (inbox == null) return directory(user, "Import");
+        if (!Files.isDirectory(inbox, NO_LINKS)) throw new IOException("Unsafe directory: Import");
+        return inbox;
+    }
+
+    private static String userDataName(int neighbourhood) {
+        return neighbourhood == 1 ? "UserData" : "UserData" + neighbourhood;
+    }
+
     static String safeName(String name) throws IOException {
         if (name == null || name.isEmpty() || name.equals(".") || name.equals("..") ||
                 name.length() > 255 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0 ||
@@ -81,8 +119,8 @@ final class ProfileFiles {
 
     static boolean hasNeighbourhood(Path root) {
         if (!Files.isDirectory(root, NO_LINKS)) return false;
-        for (int i = 1; i <= 8; i++) {
-            Path dir = root.resolve(i == 1 ? "UserData" : "UserData" + i);
+        for (int i = 1; i <= NEIGHBOURHOOD_COUNT; i++) {
+            Path dir = root.resolve(userDataName(i));
             if (!Files.isDirectory(dir, NO_LINKS)) continue;
             for (String name : new String[]{"Neighborhood.iff", "Neighborhood.iff.new", "Neighborhood.iff.tmp", "Neighborhood.iff.bak"}) {
                 if (Files.isRegularFile(dir.resolve(name), NO_LINKS)) return true;
@@ -99,10 +137,11 @@ final class ProfileFiles {
     static List<Path> exports(Path profile) throws IOException {
         List<Path> result = new ArrayList<>();
         if (!Files.isDirectory(profile, NO_LINKS)) return result;
-        for (int i = 0; i <= 8; i++) {
-            Path group = i == 0 ? profile : profile.resolve(i == 1 ? "UserData" : "UserData" + i);
-            Path folder = group.resolve("Export");
-            if (!Files.isDirectory(group, NO_LINKS) || !Files.isDirectory(folder, NO_LINKS)) continue;
+        for (int i = 0; i <= NEIGHBOURHOOD_COUNT; i++) {
+            Path group = i == 0 ? profile : existingExchangeDirectory(profile, userDataName(i));
+            if (group == null || !Files.isDirectory(group, NO_LINKS)) continue;
+            Path folder = existingExchangeDirectory(group, "Export");
+            if (folder == null || !Files.isDirectory(folder, NO_LINKS)) continue;
             try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(folder)) {
                 for (Path child : stream) {
                     if (Files.isRegularFile(child, NO_LINKS) && exchangeName(child.getFileName().toString()))
@@ -145,11 +184,50 @@ final class ProfileFiles {
         }
     }
 
-    static String importProfile(Path privateRoot, InputStream source) throws IOException {
+    static synchronized String importProfile(Path privateRoot, InputStream source) throws IOException {
         Path profiles = directory(privateRoot, "profiles");
+        try (FileChannel channel = openImportLock(profiles); FileLock lock = tryImportLock(channel)) {
+            if (lock == null) throw new IOException("A profile import is already in progress.");
+            recoverImportsLocked(profiles);
+            return importProfileLocked(profiles, source);
+        }
+    }
+
+    static synchronized void recoverImports(Path privateRoot) throws IOException {
+        Path profiles = privateRoot.resolve("profiles");
+        if (!Files.isDirectory(profiles, NO_LINKS)) return;
+        try (FileChannel channel = openImportLock(profiles); FileLock lock = tryImportLock(channel)) {
+            if (lock != null) recoverImportsLocked(profiles);
+        }
+    }
+
+    private static FileChannel openImportLock(Path profiles) throws IOException {
+        return FileChannel.open(profiles.resolve(".import.lock"), StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, NO_LINKS);
+    }
+
+    private static FileLock tryImportLock(FileChannel channel) throws IOException {
+        try {
+            return channel.tryLock();
+        } catch (OverlappingFileLockException busy) {
+            return null;
+        }
+    }
+
+    private static void recoverImportsLocked(Path profiles) throws IOException {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(profiles, ".incoming-*")) {
+            for (Path entry : entries) {
+                if (entry.getFileName().toString().matches("\\.incoming-[0-9]+") && Files.isDirectory(entry, NO_LINKS))
+                    deleteStage(entry);
+            }
+        }
+    }
+
+    private static String importProfileLocked(Path profiles, InputStream source) throws IOException {
         Path stage = Files.createTempDirectory(profiles, ".incoming-");
         try {
-            try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(source))) {
+            ZipEndInput bytes = new ZipEndInput(new BufferedInputStream(source));
+            try (ZipInputStream zip = new ZipInputStream(bytes)) {
                 Set<String> names = new HashSet<>();
                 long remaining = PROFILE_LIMIT;
                 for (ZipEntry entry; (entry = zip.getNextEntry()) != null; zip.closeEntry()) {
@@ -171,6 +249,7 @@ final class ProfileFiles {
                         }
                     }
                 }
+                bytes.requireCompleteArchive(names.size());
             }
             if (!hasNeighbourhood(stage))
                 throw new IOException("Profile ZIP must contain its UserData folders at the top level.");
@@ -182,12 +261,90 @@ final class ProfileFiles {
         }
     }
 
+    /** ZipInputStream validates local entries, but EOF between two entries is also a normal end. */
+    private static final class ZipEndInput extends FilterInputStream {
+        private static final int END = 22, LOCATOR = 20, ZIP64_END = 56;
+        private final byte[] tail = new byte[0xffff + END + LOCATOR + ZIP64_END];
+        private int next;
+        private long length;
+
+        ZipEndInput(InputStream source) {
+            super(source);
+        }
+
+        @Override public int read() throws IOException {
+            int value = in.read();
+            if (value >= 0) {
+                tail[next] = (byte) value;
+                next = (next + 1) % tail.length;
+                length++;
+            }
+            return value;
+        }
+
+        @Override public int read(byte[] bytes, int offset, int size) throws IOException {
+            int read = in.read(bytes, offset, size);
+            if (read <= 0) return read;
+            int keep = Math.min(read, tail.length);
+            int first = Math.min(keep, tail.length - next);
+            System.arraycopy(bytes, offset + read - keep, tail, next, first);
+            System.arraycopy(bytes, offset + read - keep + first, tail, 0, keep - first);
+            next = (next + keep) % tail.length;
+            length += read;
+            return read;
+        }
+
+        void requireCompleteArchive(int entries) throws IOException {
+            byte[] block = new byte[8192];
+            long remaining = (46L + 3L * 0xffff) * entries + tail.length;
+            for (int read; (read = read(block, 0, block.length)) != -1;) {
+                if ((remaining -= read) < 0) throw new IOException("Profile ZIP directory is too large.");
+            }
+            int size = (int) Math.min(tail.length, length);
+            ByteBuffer ordered = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
+            int start = (next + tail.length - size) % tail.length;
+            int first = Math.min(size, tail.length - start);
+            ordered.put(tail, start, first).put(tail, 0, size - first);
+            for (int end = size - END; end >= Math.max(0, size - END - 0xffff); --end) {
+                if (ordered.getInt(end) == 0x06054b50 &&
+                        Short.toUnsignedInt(ordered.getShort(end + 20)) == size - end - END &&
+                        completeDirectory(ordered, length - size, end, entries)) return;
+            }
+            throw new IOException("Profile ZIP has an incomplete or invalid central directory.");
+        }
+
+        private static boolean completeDirectory(ByteBuffer tail, long base, int end, int entries) {
+            if (tail.getInt(end + 4) != 0) return false; // multi-volume archives
+            int diskCount = Short.toUnsignedInt(tail.getShort(end + 8));
+            int count = Short.toUnsignedInt(tail.getShort(end + 10));
+            long size = Integer.toUnsignedLong(tail.getInt(end + 12));
+            long offset = Integer.toUnsignedLong(tail.getInt(end + 16));
+            long directoryEnd = base + end;
+            if (diskCount == 0xffff || count == 0xffff || size == 0xffffffffL || offset == 0xffffffffL) {
+                int locator = end - LOCATOR;
+                if (locator < 0 || tail.getInt(locator) != 0x07064b50 || tail.getInt(locator + 4) != 0 ||
+                        tail.getInt(locator + 16) != 1) return false;
+                long record = tail.getLong(locator + 8) - base;
+                if (record < 0 || record > locator - ZIP64_END) return false;
+                int start = (int) record;
+                if (tail.getInt(start) != 0x06064b50 || tail.getLong(start + 4) != locator - start - 12L ||
+                        tail.getLong(start + 16) != 0 || tail.getLong(start + 24) != entries ||
+                        tail.getLong(start + 32) != entries) return false;
+                size = tail.getLong(start + 40);
+                offset = tail.getLong(start + 48);
+                directoryEnd = base + start;
+            } else if (diskCount != entries || count != entries) return false;
+            return offset >= 0 && offset <= directoryEnd && size >= 46L * entries && size == directoryEnd - offset;
+        }
+    }
+
     static void exportProfile(Path profile, OutputStream destination) throws IOException {
         if (!hasNeighbourhood(profile)) throw new IOException("No saved neighbourhood in this profile.");
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(destination))) {
             Files.walkFileTree(profile, new SimpleFileVisitor<Path>() {
                 long remaining = PROFILE_LIMIT;
                 int entries = 0;
+                final Set<String> names = new HashSet<>();
                 @Override public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attrs)
                         throws IOException {
                     if (!path.equals(profile)) entry(path, true);
@@ -208,7 +365,10 @@ final class ProfileFiles {
                     if (++entries > ENTRY_LIMIT || relative.getNameCount() > 32)
                         throw new IOException("Profile exceeds the ZIP compatibility limits.");
                     for (Path part : relative) safeName(part.toString());
-                    zip.putNextEntry(new ZipEntry(relative.toString() + (directory ? "/" : "")));
+                    String name = relative.toString();
+                    if (!names.add(name.toLowerCase(Locale.ROOT)))
+                        throw new IOException("Profile contains paths that differ only in case: " + name);
+                    zip.putNextEntry(new ZipEntry(name + (directory ? "/" : "")));
                     if (directory) zip.closeEntry();
                 }
             });

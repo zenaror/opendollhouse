@@ -58,6 +58,9 @@ The launcher provides all 20 game languages and shows the last confirmed choice.
 Use **Export selected profile ZIP** to make a portable copy or **Import
 profile ZIP** to add a separate selectable save slot. A ZIP contains the
 contents of a save root, with its `UserData` directories at the top level.
+For exports, choose a directory that can create and reopen documents. The
+launcher verifies a newly named copy before reporting success. If the system
+picker makes Downloads unavailable, select a writable subfolder instead.
 The default profile continues to use `files/saves`. Use **Import a family
 or lot file** to copy a `.fam`, `.mtf`, `.rdt`, `.cmt`, `.dtl`, `.vil`,
 `.stl` or `.mtl` into the selected profile's `UserData/Import`. Select

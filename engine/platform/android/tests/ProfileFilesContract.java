@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -90,6 +91,69 @@ public final class ProfileFilesContract {
         check(ProfileFiles.profiles(root).size() == 2 && Files.readAllBytes(house)[0] == 42,
             "negative cases must leave selected profiles untouched");
         System.out.println("PASS document collision, traversal, malformed ZIP, duplicate and incomplete recovery");
+
+        Path late = ProfileFiles.directory(root, "late-neighbourhoods");
+        for (int hood : new int[]{9, 10}) {
+            Path group = ProfileFiles.directory(late, "UserData" + hood);
+            Files.write(group.resolve("Neighborhood.iff"), new byte[]{(byte) hood});
+            Path export = ProfileFiles.directory(group, "EXPORT");
+            Files.write(export.resolve("Family.fam"), new byte[]{(byte) (hood + 1)});
+            Files.write(export.resolve("Lot.rdt"), new byte[]{(byte) (hood + 2)});
+        }
+        check(ProfileFiles.hasNeighbourhood(late) && ProfileFiles.exports(late).size() == 4,
+            "all ten neighbourhoods must be visible, including uppercase export directories");
+        snapshot.reset();
+        ProfileFiles.exportProfile(late, snapshot);
+        Path lateRestored = ProfileFiles.profile(root, ProfileFiles.importProfile(root,
+            new ByteArrayInputStream(snapshot.toByteArray())));
+        for (int hood : new int[]{9, 10}) {
+            check(Files.readAllBytes(lateRestored.resolve("UserData" + hood + "/Neighborhood.iff"))[0] == hood &&
+                Files.readAllBytes(lateRestored.resolve("UserData" + hood + "/EXPORT/Lot.rdt"))[0] == hood + 2,
+                "neighbourhood and exchange bytes must survive a profile round trip");
+        }
+        Path uppercase = ProfileFiles.directory(ProfileFiles.directory(late, "USERDATA"), "IMPORT");
+        Files.write(uppercase.resolve("Previous.fam"), new byte[]{63});
+        ProfileFiles.copyDocument(new ByteArrayInputStream(new byte[]{64}), ProfileFiles.exchangeInbox(late),
+            "New.fam", 10, false);
+        check(Files.readAllBytes(uppercase.resolve("Previous.fam"))[0] == 63 &&
+            Files.readAllBytes(uppercase.resolve("New.fam"))[0] == 64 && !Files.exists(late.resolve("UserData")),
+            "import must reuse the directory consumed by the engine");
+
+        Path album = ProfileFiles.directory(user, "PhotoAlbum");
+        Files.write(album.resolve("Front.jpg"), new byte[]{11});
+        Files.write(album.resolve("front.jpg"), new byte[]{12});
+        rejects(() -> ProfileFiles.exportProfile(original, new ByteArrayOutputStream()),
+            "export must reject a profile that its own restore cannot read");
+        byte[] archive = zip("UserData/Neighborhood.iff", "UserData/Houses/House05.iff");
+        byte[] prefix = null;
+        for (int i = 4; i + 4 < archive.length; ++i) {
+            if (archive[i] == 'P' && archive[i+1] == 'K' && archive[i+2] == 3 && archive[i+3] == 4) {
+                prefix = Arrays.copyOf(archive, i);
+                break;
+            }
+        }
+        check(prefix != null, "fixture ZIP has two entries");
+        try (ZipInputStream old = new ZipInputStream(new ByteArrayInputStream(prefix))) {
+            check(old.getNextEntry().getName().equals("UserData/Neighborhood.iff") && old.read() == 37 &&
+                old.getNextEntry() == null, "the cut ZIP can look complete to ZipInputStream");
+        }
+        byte[] incomplete = prefix;
+        rejects(() -> ProfileFiles.importProfile(root, new ByteArrayInputStream(incomplete)),
+            "a prefix without a central directory must never become a profile");
+        Path profiles = root.resolve("profiles");
+        Path abandoned = Files.createTempDirectory(profiles, ".incoming-");
+        Files.write(abandoned.resolve("data"), new byte[]{1});
+        Path unrelated = ProfileFiles.directory(profiles, ".incoming-do-not-remove");
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                 profiles.resolve(".import.lock"), java.nio.file.StandardOpenOption.WRITE);
+             java.nio.channels.FileLock active = channel.lock()) {
+            ProfileFiles.recoverImports(root);
+            check(Files.exists(abandoned), "cleanup must leave an active stage in place");
+        }
+        ProfileFiles.recoverImports(root);
+        check(!Files.exists(abandoned) && Files.isDirectory(unrelated) && Files.isDirectory(lateRestored),
+            "cleanup must remove only abandoned owned stages");
+        System.out.println("PASS ten neighbourhoods, case-compatible exchange and ZIPs, interrupted import recovery");
 
         Path data = ProfileFiles.directory(root, "game");
         check(!ProfileFiles.gameDataAvailable(data), "missing GameData must prevent startup");

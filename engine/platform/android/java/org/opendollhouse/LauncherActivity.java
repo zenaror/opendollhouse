@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -26,6 +27,8 @@ import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Startup and file exchange. The game surface and active profile stay in GameActivity. */
 public class LauncherActivity extends Activity {
@@ -38,6 +41,7 @@ public class LauncherActivity extends Activity {
     private TextView status, patchStatus;
     private List<String> profileIds = new ArrayList<>();
     private final List<Button> buttons = new ArrayList<>();
+    private final Map<TextView, String[]> launcherLabels = new LinkedHashMap<>();
     private String requestProfile = ProfileFiles.DEFAULT;
     private String requestedExport;
     private String patchToken;
@@ -60,55 +64,79 @@ public class LauncherActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(32,16,32,16);
         label("OpenDollhouse");
-        label(install == null ? "External app storage is unavailable." :
-            "Game data: " + install.getAbsolutePath() +
-            "\nGameData is required. UserData supplies neighbourhoods when a profile has no saves.");
-        label("Game language");
+        if (install == null) {
+            label("External app storage is unavailable.", "O armazenamento externo do aplicativo está indisponível.");
+        } else {
+            label("Game data: " + install.getAbsolutePath() +
+                    "\nGameData is required. UserData supplies neighbourhoods when a profile has no saves.",
+                "Dados do jogo: " + install.getAbsolutePath() +
+                    "\nGameData é obrigatório. UserData fornece bairros para perfis sem jogos salvos.");
+        }
+        label("Game language", "Idioma do jogo");
         languages = new Spinner(this);
         languages.setAdapter(adapter(GameLanguages.NAMES));
         String savedLanguage = getPreferences(0).getString("language", "en-US");
+        if (state != null) savedLanguage = state.getString("selected_language", savedLanguage);
         for (int i = 0; i < GameLanguages.CODES.length; i++)
             if (GameLanguages.CODES[i].equals(savedLanguage)) languages.setSelection(i);
         box.addView(languages);
 
-        label("Save profile");
+        label("Save profile", "Perfil de jogos salvos");
         profiles = new Spinner(this);
         box.addView(profiles);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        refreshProfiles(getPreferences(0).getString("profile", ProfileFiles.DEFAULT));
-        button("Import profile ZIP", () -> pick(IMPORT_PROFILE, "application/zip", false));
-        button("Export selected profile ZIP", () -> create(EXPORT_PROFILE, "application/zip", "OpenDollhouse-profile.zip"));
-        button("Import a family or lot file", () -> pick(IMPORT_EXCHANGE, "*/*", false));
-        button("Export a family or lot file", this::chooseExport);
+        String savedProfile = getPreferences(0).getString("profile", ProfileFiles.DEFAULT);
+        refreshProfiles(state == null ? savedProfile : state.getString("selected_profile", savedProfile));
+        button("Import profile ZIP", "Importar ZIP de perfil", () -> pick(IMPORT_PROFILE, "application/zip", false));
+        button("Export selected profile ZIP", "Exportar o perfil selecionado em ZIP", () -> chooseExportFolder(EXPORT_PROFILE));
+        button("Import a family or lot file", "Importar arquivo de família ou lote", () -> pick(IMPORT_EXCHANGE, "*/*", false));
+        button("Export a family or lot file", "Exportar arquivo de família ou lote", this::chooseExport);
 
-        label("Resource patches");
+        label("Resource patches", "Patches de recursos");
         patchStatus = label("");
         showPatchChoice();
-        button("Import verified reference PIFFs", () -> pick(PATCH_IMPORT, "*/*", true));
-        button("Use a PIFF folder for one launch", () ->
+        button("Import verified reference PIFFs", "Importar PIFFs de referência verificados", () -> pick(PATCH_IMPORT, "*/*", true));
+        button("Use a PIFF folder for one launch", "Usar pasta de PIFFs uma vez", () ->
             launchPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PATCH_OVERRIDE));
         if (external != null) {
             Path oldInbox = new File(external, "reference-patches-import").toPath();
             if (Files.isDirectory(oldInbox)) {
-                button("Import reference PIFFs from existing folder", () -> {
+                button("Import reference PIFFs from existing folder", "Importar PIFFs de referência de uma pasta existente", () -> {
                     clearPatchChoice();
                     legacyImport = true;
                     showPatchChoice();
                 });
             }
         }
-        button("Use the saved PIFF selection", this::clearPatchChoice);
+        button("Use the saved PIFF selection", "Usar a seleção de PIFFs salva", this::clearPatchChoice);
 
-        label("Optional introduction");
-        button("Choose intro.stv", () -> pick(INTRO_VIDEO, "*/*", false));
-        button("Choose intro.wav", () -> pick(INTRO_AUDIO, "*/*", false));
-        button("Play", () -> play(install));
+        label("Optional introduction", "Introdução opcional");
+        button("Choose intro.stv", "Escolher intro.stv", () -> pick(INTRO_VIDEO, "*/*", false));
+        button("Choose intro.wav", "Escolher intro.wav", () -> pick(INTRO_AUDIO, "*/*", false));
+        button("Play", "Jogar", () -> play(install));
         box.addView(status);
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         setContentView(scroll);
+        refreshLanguageLabels();
+        languages.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                refreshLanguageLabels();
+                refreshProfiles(selectedProfile());
+                if (TRANSFERS.isTransferring()) showTransferState();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        Path root = privateRoot();
+        new Thread(() -> {
+            try {
+                ProfileFiles.recoverImports(root);
+            } catch (IOException error) {
+                android.util.Log.w("OpenDollhouse", "Could not clean abandoned profile imports", error);
+            }
+        }, "ODH profile recovery").start();
     }
 
     @Override protected void onStart() {
@@ -144,7 +172,7 @@ public class LauncherActivity extends Activity {
             }
             message(result.message);
         } else if (TRANSFERS.isTransferring()) {
-            status.setText("Transferring selected files…");
+            status.setText(localized("Transferring selected files…", "Transferindo os arquivos selecionados…"));
         }
         boolean ready = !TRANSFERS.isTransferring() && !TRANSFERS.isGameActive();
         for (Button button : buttons) button.setEnabled(ready);
@@ -152,6 +180,8 @@ public class LauncherActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString("selected_profile", selectedProfile());
+        state.putString("selected_language", selectedLanguage());
         state.putString("request_profile", requestProfile);
         state.putString("requested_export", requestedExport);
         state.putString("patch_token", patchToken);
@@ -171,9 +201,28 @@ public class LauncherActivity extends Activity {
         return label;
     }
 
-    private void button(String text, Runnable action) {
+    private TextView label(String english, String portuguese) {
+        TextView view = label(english);
+        launcherLabels.put(view, new String[]{english, portuguese});
+        return view;
+    }
+
+    private String localized(String english, String portuguese) {
+        return languages != null && selectedLanguage().equals("pt-BR") ? portuguese : english;
+    }
+
+    private void refreshLanguageLabels() {
+        for (Map.Entry<TextView, String[]> entry : launcherLabels.entrySet()) {
+            String[] labels = entry.getValue();
+            entry.getKey().setText(localized(labels[0], labels[1]));
+        }
+        showPatchChoice();
+    }
+
+    private void button(String english, String portuguese, Runnable action) {
         Button button = new Button(this);
-        button.setText(text);
+        launcherLabels.put(button, new String[]{english, portuguese});
+        button.setText(localized(english, portuguese));
         button.setOnClickListener(view -> action.run());
         buttons.add(button);
         box.addView(button);
@@ -192,15 +241,19 @@ public class LauncherActivity extends Activity {
         return index >= 0 && index < profileIds.size() ? profileIds.get(index) : ProfileFiles.DEFAULT;
     }
 
+    private String selectedLanguage() {
+        return GameLanguages.CODES[Math.max(0, languages.getSelectedItemPosition())];
+    }
+
     private void refreshProfiles(String selected) {
         try {
             profileIds = ProfileFiles.profiles(privateRoot());
             String[] names = new String[profileIds.size()];
-            names[0] = "Default profile";
+            names[0] = localized("Default profile", "Perfil padrão");
             DateFormat format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT);
             for (int i = 1; i < names.length; i++) {
                 String id = profileIds.get(i);
-                names[i] = "Imported " + format.format(new Date(Long.parseLong(id.substring(0, 13)))) +
+                names[i] = localized("Imported ", "Importado ") + format.format(new Date(Long.parseLong(id.substring(0, 13)))) +
                     " (" + id.substring(14, 18) + ")";
             }
             profiles.setAdapter(adapter(names));
@@ -212,12 +265,13 @@ public class LauncherActivity extends Activity {
 
     private void play(File install) {
         if (!ProfileFiles.gameDataAvailable(install == null ? null : install.toPath())) {
-            message("Copy GameData into the displayed game folder before playing.");
+            message(localized("Copy GameData into the displayed game folder before playing.",
+                "Copie GameData para a pasta do jogo indicada antes de jogar."));
             return;
         }
         if (!TRANSFERS.reserveGame()) return;
         String profile = selectedProfile();
-        String language = GameLanguages.CODES[Math.max(0, languages.getSelectedItemPosition())];
+        String language = selectedLanguage();
         getPreferences(0).edit().putString("profile", profile).putString("language", language).apply();
         Intent game = new Intent(this, GameActivity.class).putExtra("profile", profile).putExtra("language", language)
             .putExtra("canvas_bands", getIntent().getBooleanExtra("canvas_bands", false));
@@ -231,7 +285,7 @@ public class LauncherActivity extends Activity {
             showTransferState();
         } catch (RuntimeException error) {
             TRANSFERS.finishGame();
-            message("Could not start the game: " + error.getMessage());
+            message(localized("Could not start the game: ", "Não foi possível iniciar o jogo: ") + error.getMessage());
         }
     }
 
@@ -242,18 +296,17 @@ public class LauncherActivity extends Activity {
         launchPicker(intent, request);
     }
 
-    private void create(int request, String mime, String name) {
+    private void chooseExportFolder(int request) {
         requestProfile = selectedProfile();
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(mime).putExtra(Intent.EXTRA_TITLE, name);
-        launchPicker(intent, request);
+        launchPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), request);
     }
 
     private void launchPicker(Intent intent, int request) {
         try {
             startActivityForResult(intent, request);
         } catch (android.content.ActivityNotFoundException error) {
-            message("This Android installation has no document picker.");
+            message(localized("This Android installation has no document picker.",
+                "Esta instalação do Android não tem um seletor de documentos."));
         }
     }
 
@@ -262,15 +315,17 @@ public class LauncherActivity extends Activity {
             Path profile = ProfileFiles.profile(privateRoot(), selectedProfile());
             List<Path> paths = ProfileFiles.exports(profile);
             if (paths.isEmpty()) {
-                message("Save a family or lot in the game to create an export.");
+                message(localized("Save a family or lot in the game to create an export.",
+                    "Salve uma família ou um lote no jogo para criar um arquivo de exportação."));
                 return;
             }
             String[] names = new String[paths.size()];
             for (int i = 0; i < names.length; i++) names[i] = profile.relativize(paths.get(i)).toString();
-            new AlertDialog.Builder(this).setTitle("Choose a family or lot export")
+            new AlertDialog.Builder(this).setTitle(localized("Choose a family or lot export",
+                "Escolher um arquivo de família ou lote"))
                 .setItems(names, (dialog, index) -> {
                     requestedExport = names[index];
-                    create(EXPORT_EXCHANGE, "application/octet-stream", paths.get(index).getFileName().toString());
+                    chooseExportFolder(EXPORT_EXCHANGE);
                 }).show();
         } catch (IOException error) {
             message(error.getMessage());
@@ -318,8 +373,11 @@ public class LauncherActivity extends Activity {
     }
 
     private void showPatchChoice() {
-        patchStatus.setText(legacyImport || (patchToken != null && verifyPatchSet) ? "Next launch: import and verify reference PIFFs." :
-            patchToken != null ? "Next launch: temporary PIFF override." : "Next launch: use this profile’s saved selection.");
+        patchStatus.setText(legacyImport || (patchToken != null && verifyPatchSet)
+            ? localized("Next launch: import and verify reference PIFFs.", "Ao jogar: importar e verificar os PIFFs de referência.")
+            : patchToken != null
+                ? localized("Next launch: temporary PIFF override.", "Ao jogar: usar os PIFFs temporários.")
+                : localized("Next launch: use this profile’s saved selection.", "Ao jogar: usar a seleção salva neste perfil."));
     }
 
     private void message(String text) {

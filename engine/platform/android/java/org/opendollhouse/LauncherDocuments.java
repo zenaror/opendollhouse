@@ -12,6 +12,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -42,10 +46,7 @@ final class LauncherDocuments {
             detail = "Profile imported into a separate save slot.";
             break;
         case EXPORT_PROFILE:
-            if (!ProfileFiles.hasNeighbourhood(profile)) throw new IOException("No saved neighbourhood in this profile.");
-            try (OutputStream out = openOutput(uri)) {
-                ProfileFiles.exportProfile(profile, out);
-            }
+            exportProfile(profile, uri);
             detail = "Profile exported.";
             break;
         case IMPORT_EXCHANGE:
@@ -58,9 +59,7 @@ final class LauncherDocuments {
                 if (profile.relativize(candidate).toString().equals(export)) source = candidate;
             }
             if (source == null) throw new IOException("The selected export is unavailable.");
-            try (InputStream in = Files.newInputStream(source); OutputStream out = openOutput(uri)) {
-                ProfileFiles.copy(in, out, ProfileFiles.DOCUMENT_LIMIT);
-            }
+            exportExchange(source, uri);
             detail = "Family or lot file exported.";
             break;
         case PATCH_IMPORT:
@@ -87,12 +86,85 @@ final class LauncherDocuments {
     private void importExchange(Path profile, Uri uri) throws IOException {
         if (!ProfileFiles.hasNeighbourhood(profile))
             throw new IOException("Open the game once to prepare the selected profile.");
-        Path userData = ProfileFiles.directory(profile, "UserData");
-        Path inbox = ProfileFiles.directory(userData, "Import");
         String name = documentName(uri);
         if (!ProfileFiles.exchangeName(name)) throw new IOException("Choose a family or lot export file.");
         try (InputStream in = openInput(uri)) {
-            ProfileFiles.copyDocument(in, inbox, name, ProfileFiles.DOCUMENT_LIMIT, false);
+            ProfileFiles.copyDocument(in, ProfileFiles.exchangeInbox(profile), name, ProfileFiles.DOCUMENT_LIMIT, false);
+        }
+    }
+
+    private void exportProfile(Path profile, Uri tree) throws IOException {
+        Path stage = Files.createTempFile(cacheRoot, "profile-export-", ".zip");
+        try {
+            try (OutputStream out = Files.newOutputStream(stage)) {
+                ProfileFiles.exportProfile(profile, out);
+            }
+            publishExport(tree, "application/zip", "OpenDollhouse-profile.zip", stage,
+                    Files.size(stage));
+        } finally {
+            Files.deleteIfExists(stage);
+        }
+    }
+
+    private void exportExchange(Path source, Uri tree) throws IOException {
+        long size = Files.size(source);
+        if (size == 0 || size > ProfileFiles.DOCUMENT_LIMIT)
+            throw new IOException("The selected export is empty or exceeds its size limit.");
+        publishExport(tree, "application/octet-stream", source.getFileName().toString(), source, size);
+    }
+
+    private void publishExport(Uri tree, String mime, String name, Path source, long size) throws IOException {
+        requireContentUri(tree);
+        Uri folder = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+        int extension = name.lastIndexOf('.');
+        String stem = name.substring(0, extension);
+        int end = stem.offsetByCodePoints(0, Math.min(stem.codePointCount(0, stem.length()), 50));
+        String unique = stem.substring(0, end) + "-" + java.util.UUID.randomUUID() + name.substring(extension);
+        // Create a new child. Never open a caller-selected file for overwrite.
+        Uri created = DocumentsContract.createDocument(resolver, folder, mime, unique);
+        if (created == null) throw new IOException("Cannot create an export in the selected folder.");
+        try {
+            MessageDigest written = sha256();
+            try (InputStream in = new DigestInputStream(Files.newInputStream(source), written);
+                 OutputStream out = openOutput(created)) {
+                if (ProfileFiles.copy(in, out, size) != size)
+                    throw new IOException("The export ended before all data was written.");
+            }
+            MessageDigest stored = sha256();
+            try (InputStream in = openInput(created)) {
+                byte[] bytes = new byte[64 * 1024];
+                long remaining = size;
+                for (int read; (read = in.read(bytes)) != -1;) {
+                    if (read > remaining) throw new IOException("The exported file has extra data.");
+                    stored.update(bytes, 0, read);
+                    remaining -= read;
+                }
+                if (remaining != 0 || !Arrays.equals(written.digest(), stored.digest()))
+                    throw new IOException("The provider did not preserve the exported file.");
+            }
+        } catch (IOException | RuntimeException error) {
+            try {
+                if (!DocumentsContract.deleteDocument(resolver, created))
+                    throw new IOException("The provider did not remove the incomplete file.");
+            } catch (IOException | RuntimeException cleanup) {
+                error.addSuppressed(cleanup);
+                String incompleteName = unique;
+                try {
+                    incompleteName = documentName(created);
+                } catch (IOException | RuntimeException lookup) {
+                    error.addSuppressed(lookup);
+                }
+                throw new IOException("Export failed. The provider may have left an incomplete new file: " + incompleteName, error);
+            }
+            throw error;
+        }
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new AssertionError(unavailable);
         }
     }
 
