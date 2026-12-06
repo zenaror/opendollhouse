@@ -222,11 +222,13 @@ static size_t NextTextCharacter(const std::string& text, size_t offset) {
     return offset;
 }
 
-void PagedTextEdit::Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline, unsigned pageBytes) {
+void PagedTextEdit::Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline,
+                          unsigned pageBytes, unsigned maxCharacters) {
     Close();
     _PageBytes = std::max(4u, pageBytes);
     _Label = std::move(label);
     _MaxBytes = maxBytes;
+    _MaxCharacters = maxCharacters;
     _Multiline = multiline;
     for (size_t offset = 0; offset < value.size();) {
         size_t end = std::min(value.size(), offset + _PageBytes);
@@ -254,11 +256,32 @@ unsigned PagedTextEdit::RoomForPage() const {
     return other >= _MaxBytes ? 0 : unsigned(_MaxBytes - other);
 }
 
+std::size_t PagedTextEdit::CharacterRoomForPage() const {
+    std::size_t other = 0;
+    for (size_t i = 0; i < _Pages.size(); ++i)
+        if (i != _Page) other += cas::UTF8Characters(_Pages[i]);
+    return other < _MaxCharacters ? _MaxCharacters-other : 0;
+}
+
+bool PagedTextEdit::CanAppendPage() const {
+    const auto& page = _Pages[_Page];
+    return !page.empty() && page.size() < RoomForPage() &&
+        (!_MaxCharacters || cas::UTF8Characters(page) < CharacterRoomForPage());
+}
+
 void PagedTextEdit::SetPage(std::string text) {
     text.erase(std::remove_if(text.begin(), text.end(), [this](uint8_t byte) {
         return byte < 32 && (!_Multiline || byte != '\n');
     }), text.end());
-    _TooLong = text.size() > std::min(_PageBytes, RoomForPage()) || !FSO::SimAntics::VM::IsTS1TextInputValid(text);
+    if (!FSO::SimAntics::VM::IsTS1TextInputValid(text)) {
+        _TooLong = true;
+        return;
+    }
+    if (_MaxCharacters)
+        text = cas::LimitEditedText(_Pages[_Page], std::move(text), CharacterRoomForPage());
+    const auto byteRoom = std::min(_PageBytes, RoomForPage());
+    text = cas::LimitEditedText(_Pages[_Page], std::move(text), byteRoom, cas::TextUnits::Bytes, true);
+    _TooLong = text.size() > byteRoom;
     if (!_TooLong) _Pages[_Page] = std::move(text);
 }
 
@@ -287,7 +310,7 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
     if (target == Previous && _Page) { --_Page; _TooLong = false; }
     if (target == Next) {
         if (_Page + 1 < _Pages.size()) ++_Page;
-        else if (!_Pages[_Page].empty() && RoomForPage() > _Pages[_Page].size()) {
+        else if (CanAppendPage()) {
             _Pages.emplace_back();
             ++_Page;
         }
@@ -349,8 +372,8 @@ void PagedTextEdit::Draw(Canvas& c) {
         auto& b = _Buttons[i];
         b.Label = names[i];
         b.R = Rect(panel.X + 10 + int(i) * bw, panel.Bottom() - 25, bw - 2, 20);
-        b.Disabled = (i == 0 && !_Page) || (i == 1 && _Page + 1 == _Pages.size() &&
-            (page.empty() || RoomForPage() <= page.size())) || (i == 2 && !RoomForPage()) || (i == 3 && _TooLong);
+        b.Disabled = (i == 0 && !_Page) || (i == 1 && _Page + 1 == _Pages.size() && !CanAppendPage()) ||
+            (i == 2 && !RoomForPage()) || (i == 3 && _TooLong);
         b.Draw(c, true);
     }
 }
@@ -382,9 +405,8 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
             text.erase(std::remove_if(text.begin(), text.end(), [description](uint8_t byte) {
                 return byte < 32 && (!description || byte != '\n');
             }), text.end());
-            if (text.size() > (description ? 4096u : 512u))
-                text.resize(PreviousTextCharacter(text, (description ? 4096u : 512u) + 1));
-            details.Values[details.Focus] = std::move(text);
+            auto& current = details.Values[details.Focus];
+            current = cas::LimitEditedText(current, std::move(text), description ? 4096 : 512, cas::TextUnits::Bytes);
         }
         details.Focus = -1;
         return true;
@@ -422,8 +444,8 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
                 request.AllowEmpty = true;
                 request.UTF8 = true;
                 std::string value;
-                if (cas::CASSystemKeyboard(request, value) && value.size() <= 512 &&
-                    FSO::SimAntics::VM::IsTS1TextInputValid(value)) details.Values[i] = std::move(value);
+                if (cas::CASSystemKeyboard(request, value) && FSO::SimAntics::VM::IsTS1TextInputValid(value))
+                    details.Values[i] = cas::LimitEditedText(details.Values[i], std::move(value), 512, cas::TextUnits::Bytes);
                 return true;
             }
             details.Focus = int(i);

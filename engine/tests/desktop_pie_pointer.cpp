@@ -217,6 +217,45 @@ static void portable_text_pages() {
     const auto acceptedSwitch = key(BTN_X);
     require(acceptedSwitch && acceptedSwitch->Accepted && acceptedSwitch->Value==longBio && reopened==longBio,
             "Switch lost bytes while confirming an existing supplementary biography");
+    const auto almostFull=std::string(506,'a')+"𠮷Z";
+    edit.Start("Lot title",almostFull,512,false,pageLimit);
+    key(BTN_RIGHT);
+    key(BTN_RIGHT);
+    key(BTN_A);
+    auto lastPage=std::string(edit.ActiveConsoleTextField()->Value);
+    lastPage.insert(lastPage.size()-1,"QR");
+    applet(true,lastPage);
+    const auto pageTitle = key(BTN_X);
+    require(pageTitle && pageTitle->Accepted && pageTitle->Value==std::string(506,'a')+"𠮷QZ",
+            "a paged title did not use the remaining byte of capacity before its suffix");
+
+    const std::string fullTitle=std::string(507,'a')+"𠮷Z";
+    require(cas::LimitEditedText(fullTitle,std::string(507,'a')+"Q𠮷Z",512,cas::TextUnits::Bytes)==fullTitle,
+            "native title edit displaced a suffix at the byte limit");
+    require(cas::LimitEditedText("a𠮷Z","a東京𠮷Z",10,cas::TextUnits::Bytes)=="a東𠮷Z",
+            "native title edit used a partial UTF-8 sequence or lost its suffix");
+    const std::string fullName="aaaaaaaaaaaaaaaaaa𠮷Z";
+    require(cas::LimitEditedText(fullName,"aaaaaaaaaQaaaaaaaaa𠮷Z",20)==fullName,
+            "native name editing displaced the unchanged suffix at the character limit");
+    require(cas::LimitEditedText("Joao𠮷Z","JoãoXYZ𠮷Z",8)=="JoãoXY𠮷Z",
+            "native replacement did not use the available scalars and retain the suffix");
+    require(cas::LimitEditedText(fullName,"aaaaaaaaaaaaaaaaaaZ",20)=="aaaaaaaaaaaaaaaaaaZ",
+            "native deletion of a supplementary character was blocked");
+    require(cas::LimitEditedText("𠮷𠮷Z","𠮷東京𠮷Z",4)=="𠮷東𠮷Z",
+            "native insertion split a supplementary scalar or displaced its suffix");
+
+    edit.Start("Biography", longBio, 800, true, pageLimit, 200);
+    key(BTN_A);
+    std::string beforeEdit(edit.ActiveConsoleTextField()->Value);
+    const std::string atStart=beforeEdit.substr(0,3) + "X" + beforeEdit.substr(3);
+    applet(true,atStart);
+    key(BTN_A);
+    require(edit.ActiveConsoleTextField()->Value==beforeEdit,
+            "character cap in one Switch page displaced a scalar belonging to the biography");
+    applet(true,beforeEdit);
+    const auto keptFull = key(BTN_X);
+    require(keptFull && keptFull->Accepted && keptFull->Value==longBio,
+            "an insertion at total capacity truncated the last page of the biography");
     using FSO::Files::Formats::IFF::Chunks::STR;
     const auto previousLanguage=STR::DefaultLangCode;
     STR::DefaultLangCode=decltype(STR::DefaultLangCode)(15);

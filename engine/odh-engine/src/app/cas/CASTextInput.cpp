@@ -13,6 +13,56 @@
 
 namespace simapp { namespace cas {
 
+std::size_t UTF8Characters(std::string_view text) {
+    std::size_t count = 0;
+    for (std::size_t offset = 0; offset < text.size(); offset = NextUTF8(text, offset)) ++count;
+    return count;
+}
+
+std::string LimitEditedText(std::string_view original, std::string edited, std::size_t limit,
+                            TextUnits units, bool requireUnchangedText) {
+    const bool byBytes = units == TextUnits::Bytes;
+    const auto fit = [byBytes](std::string_view text, std::size_t room) {
+        if (!byBytes) return PrefixBytes(text, room);
+        if (text.size() <= room) return text.size();
+        while (room && (static_cast<unsigned char>(text[room]) & 0xc0) == 0x80) --room;
+        return room;
+    };
+    if (edited == original || fit(edited, limit) == edited.size()) return edited;
+
+    std::size_t prefix = 0;
+    std::size_t unchanged = 0;
+    const std::string_view update = edited;
+    while (prefix < original.size() && prefix < update.size()) {
+        const auto end = NextUTF8(original, prefix);
+        if (original.substr(prefix, end-prefix) != update.substr(prefix, NextUTF8(update, prefix)-prefix)) break;
+        prefix = end;
+        ++unchanged;
+    }
+
+    auto previous = [](std::string_view text, std::size_t end) {
+        --end;
+        while (end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
+        return end;
+    };
+    std::size_t oldEnd = original.size();
+    std::size_t end = update.size();
+    while (oldEnd > prefix && end > prefix) {
+        const auto oldStart = previous(original, oldEnd);
+        const auto start = previous(update, end);
+        if (original.substr(oldStart, oldEnd-oldStart) != update.substr(start, end-start)) break;
+        oldEnd = oldStart;
+        end = start;
+        ++unchanged;
+    }
+    if (requireUnchangedText && !unchanged) return edited;
+    const auto consumed = byBytes ? prefix + update.size()-end : unchanged;
+    const auto room = consumed < limit ? limit-consumed : 0;
+    const auto keep = fit(update.substr(prefix, end-prefix), room);
+    edited.erase(prefix+keep, end-prefix-keep);
+    return edited;
+}
+
 #ifdef __3DS__
 // Latin-1 (the game's text) -> UTF-8 (swkbd)
 static std::string ToUTF8(const std::string& s) {

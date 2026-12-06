@@ -115,9 +115,14 @@ void CASScreen::UpdateDesktopText(const AppInput& in) {
     auto edits=in.TextEvents;
     if (in.ConsoleText) {
         if (!in.ConsoleText->Accepted) { EndDesktopText(true); return; }
-        if (auto* value = DesktopText()) value->clear();
-        _TextCursor = 0;
-        edits = {{Event::Type::Insert, in.ConsoleText->Value}};
+        if (auto* value = DesktopText()) {
+            const bool biography = _TextField == "bio";
+            auto edited = in.ConsoleText->Value;
+            if (!biography) edited.erase(std::remove(edited.begin(), edited.end(), '\n'), edited.end());
+            *value = LimitEditedText(*value, std::move(edited), biography ? BiographyCharacters : NameCharacters);
+        }
+        EndDesktopText(false);
+        return;
     } else if(edits.empty()) {
         if(!in.TextUTF8.empty()) edits.push_back({Event::Type::Insert,in.TextUTF8});
         if(in.TextBackspace) edits.push_back({Event::Type::Backspace,{}});
@@ -137,8 +142,7 @@ void CASScreen::UpdateDesktopText(const AppInput& in) {
             auto text=event.Text;
             if(_TextField!="bio") text.erase(std::remove(text.begin(),text.end(),'\n'),text.end());
             const auto limit = _TextField == "bio" ? BiographyCharacters : NameCharacters;
-            size_t characters = 0;
-            for (size_t at = 0; at < value->size(); at = NextUTF8(*value, at)) ++characters;
+            const auto characters = UTF8Characters(*value);
             if (characters < limit)
                 text.resize(PrefixBytes(text, limit - characters));
             else
@@ -158,7 +162,6 @@ void CASScreen::UpdateDesktopText(const AppInput& in) {
         case Event::Type::Cancel: EndDesktopText(true); break;
         }
     }
-    if (in.ConsoleText) EndDesktopText(false);
 }
 
 void CASScreen::ScrollDesktopDialog(int wheel) {

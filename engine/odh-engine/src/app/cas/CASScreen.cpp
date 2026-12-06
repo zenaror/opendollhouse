@@ -277,7 +277,8 @@ void CASScreen::EditText(const std::string& what) {
         EndDesktopText(false);
 #ifndef __3DS__
         if (what == "bio" && _Cfg.BiographyPageBytes) {
-            _PagedBio.Start(BioCaption(true), _Edit.Bio, 4 * BiographyCharacters, true, _Cfg.BiographyPageBytes);
+            _PagedBio.Start(BioCaption(true), _Edit.Bio, 4 * BiographyCharacters, true,
+                            _Cfg.BiographyPageBytes, BiographyCharacters);
             return;
         }
 #endif
@@ -304,7 +305,7 @@ void CASScreen::EditText(const std::string& what) {
     std::string out;
     if (TextInput(req, out)) {
         if (what != "bio") out.erase(std::remove(out.begin(), out.end(), '\n'), out.end());
-        out.resize(PrefixBytes(out, limit));
+        out = LimitEditedText(*target, std::move(out), limit);
         if (what == "bio") *target = out;
         else {
             const size_t first = out.find_first_not_of(" \t\r\n");
@@ -620,8 +621,8 @@ void CASScreen::Update(const AppInput& in, double dtMs) {
     if (_State == State::Saving) { SaveFamily(); return; }
 #ifndef __3DS__
     if (_PagedBio.IsOpen()) {
-        if (const auto result = _PagedBio.Update(in, false); result && result->Accepted)
-            _Edit.Bio = result->Value.substr(0, PrefixBytes(result->Value, BiographyCharacters));
+        if (auto result = _PagedBio.Update(in, false); result && result->Accepted)
+            _Edit.Bio = std::move(result->Value);
         return;
     }
 #endif

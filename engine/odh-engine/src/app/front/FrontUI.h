@@ -77,7 +77,7 @@ public:
     static constexpr unsigned NativePageBytes = DefaultPageBytes;
 #endif
     void Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline,
-               unsigned pageBytes = NativePageBytes);
+               unsigned pageBytes = NativePageBytes, unsigned maxCharacters = 0);
     bool IsOpen() const { return !_Pages.empty(); }
     void Close();
     void Draw(Canvas& c);
@@ -89,11 +89,13 @@ private:
     std::vector<std::string> _Pages;
     std::array<TextButton,5> _Buttons;
     size_t _Page = 0;
-    unsigned _MaxBytes = 0;
+    unsigned _MaxBytes = 0, _MaxCharacters = 0;
     bool _Multiline = false;
     bool _Editing = false;
     bool _TooLong = false;
     unsigned RoomForPage() const;
+    std::size_t CharacterRoomForPage() const;
+    bool CanAppendPage() const;
     void SetPage(std::string text);
 };
 

@@ -33,6 +33,15 @@ inline std::size_t PrefixBytes(std::string_view text, std::size_t characters) {
     return offset;
 }
 
+std::size_t UTF8Characters(std::string_view text);
+
+// A native keyboard delivers the whole field. Keep its unchanged head and
+// tail and limit the changed portion, as for an insertion over desktop input.
+// Page editors can keep their existing error for an oversized complete replacement.
+enum class TextUnits { Characters, Bytes };
+std::string LimitEditedText(std::string_view original, std::string edited, std::size_t limit,
+                            TextUnits units = TextUnits::Characters, bool requireUnchangedText = false);
+
 struct CASTextRequest {
     std::string Hint;      // "Enter First Name:"
     std::string Initial;   // current text (Latin-1)
