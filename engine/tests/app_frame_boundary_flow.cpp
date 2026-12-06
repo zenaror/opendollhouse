@@ -1974,6 +1974,166 @@ static FSO::SimAntics::VMAvatar& fixtureAdult(LotSession& lot) {
     return **actor;
 }
 
+static int pauseLabel(App& app, bool desktop) {
+    auto& lot = *app.Lot();
+    const auto& labels = GameText::Get();
+    const auto japanese = labels.UIUTF8(148, 0, "Paused");
+    require(japanese == "\xE3\x83\x9D\xE3\x83\xBC\xE3\x82\xBA", "fixture needs the Japanese pause caption");
+    const auto draw = [&] { app.Frame(AppInput{}, 0); };
+    auto& canvas = app.Top;
+    Canvas expected(canvas.Width, canvas.Height);
+    expected.Clear(RGBA(0, 0, 0));
+    if (desktop) OriginalPCUI::Get().DrawPauseLabel(expected, labels.UI(148, 0, "Paused"));
+    else {
+        constexpr auto font = front::TS1Size::S12;
+        const int width = front::TextWidthUTF8(font, japanese) + 8;
+        const Rect caption(expected.Width-width-4, 4, width, 21);
+        expected.FillRoundRect(caption, 4, RGBA(16,16,30,215));
+        front::TextCenteredUTF8(expected, font, caption, japanese, RGBA(255,76,68));
+    }
+    app.Speed = 1;
+    draw();
+    const auto running = canvas.Px;
+    app.Speed = 0;
+    draw();
+    std::vector<size_t> ink;
+    for (size_t i = 0; i < expected.Px.size(); ++i) {
+        const auto pixel = expected.Px[i];
+        if ((pixel&0xff) > 96 && (pixel&0xff) > 2*((pixel>>8)&0xff) && canvas.Px[i]!=running[i])
+            ink.push_back(i);
+    }
+    require(ink.size() >= 20, "paused lot needs visible Japanese glyphs in the caption region");
+    const auto paused = canvas.Px;
+    const auto matches = [&] {
+        return std::count_if(ink.begin(), ink.end(), [&](size_t i) { return canvas.Px[i]==paused[i]; });
+    };
+    if (!desktop) {
+        Rect pauseButton;
+        for (int speed : {1,2,3,0}) {
+            const auto id = "speed"+std::to_string(speed);
+            const auto it = std::find_if(lot.Hits.begin(),lot.Hits.end(),[&](const auto& hit){return hit.Id==id;});
+            require(it!=lot.Hits.end(), "all four speed controls must be visible");
+            const auto target = it->R;
+            require(target.X>=0 && target.Y>=0 && target.Right()<=app.Bottom.Width &&
+                    target.Bottom()<=app.Bottom.Height, "speed hit must be fully on the touch screen");
+            for (int x = target.X; x < target.Right(); ++x)
+                require(lot.HitAt(x,target.Y+target.H/2)==id, "speed controls must not overlap");
+            touch16(app,target.X+target.W/2,target.Y+target.H/2);
+            require(app.Speed==speed, "touch must select each visible speed");
+            if (speed==0) pauseButton=target;
+        }
+        touch16(app,pauseButton.X+pauseButton.W/2,pauseButton.Y+pauseButton.H/2);
+        require(app.Speed==3,"touching Pause again should resume the last speed");
+    }
+    app.Speed = 1;
+    for (auto mode : {LotScreen::Mode::Buy,LotScreen::Mode::Build,LotScreen::Mode::Options}) {
+        lot.SetMode(mode);
+        draw();
+        require(lot.ShowsPauseLabel() && lot.EffectiveSpeed()==0 && app.Speed==1,
+                "editing should show the pause caption without changing the selected speed");
+        require(matches() >= long(ink.size()/4), "edit mode did not draw the same Japanese caption");
+    }
+    lot.SetMode(LotScreen::Mode::Live);
+    draw();
+    require(!lot.ShowsPauseLabel() && matches() < long(ink.size()/4),
+            "resuming the occupied lot should hide the caption");
+    std::cout << "PASS live and editor pause caption, Japanese ink " << ink.size()
+              << (desktop ? ", PC" : ", compact touch speeds 0–3") << '\n';
+    return 0;
+}
+
+static int liveWorkDetail(App& app, LotSession& session, bool desktop) {
+    using PD = FSO::SimAntics::Model::VMPersonDataVariable;
+    auto& actor = fixtureAdult(session);
+    session.Select(session.IndexOfFamily(&actor));
+    app.Speed = 0;
+    actor.SetPersonData(PD::PersonsAge,27);
+    actor.SetPersonData(PD::JobType,1);
+    actor.SetPersonData(PD::JobPromotionLevel,1);
+    actor.SetPersonData(PD(80),0);
+    auto& lot = *app.Lot();
+    const auto draw = [&] { app.Frame(AppInput{},0); };
+    const auto hit = [&](const std::string& name) {
+        return std::find_if(lot.Hits.begin(),lot.Hits.end(),[&](const auto& item){return item.Id==name;});
+    };
+    const auto visible = [&](const char* id) { return hit(id)!=lot.Hits.end(); };
+    const auto tap = [&](const char* id) {
+        const auto button = hit(id);
+        require(button!=lot.Hits.end(),id);
+        const auto target = button->R;
+        if (desktop) click(app,target.X+target.W/2,target.Y+target.H/2);
+        else touch16(app,target.X+target.W/2,target.Y+target.H/2);
+        draw();
+    };
+    lot.Live->Expanded = true;
+    draw();
+    tap("tab_job");
+    const auto* career = desktop ? "pc_career_info0" : "compact_detail_career";
+    const auto* closeCareer = desktop ? "pc_career_close" : "compact_detail_close";
+    tap(career);
+    require(visible(closeCareer),"tap must present the initial career detail");
+    actor.SetPersonData(PD::JobPerformance,10);
+    draw();
+    require(visible(closeCareer),"performance change alone must leave career detail open");
+    actor.SetPersonData(PD::JobPromotionLevel,2);
+    draw();
+    require(!visible(closeCareer),"a change of career level must dismiss the old detail");
+    tap(career);
+    require(visible(closeCareer),"promoted career must reopen");
+    tap(closeCareer);
+    actor.SetPersonData(PD::JobType,0);
+    actor.SetPersonData(PD(80),50);
+    actor.SetPersonData(PD(81),2);
+    draw();
+    tap(desktop ? "pc_fame_level" : "compact_detail_fame");
+    const auto* closeFame = desktop ? "pc_fame_close" : "compact_detail_close";
+    require(visible(closeFame),"open Fame detail at rank two");
+    const auto& canvas = app.UI();
+    const auto before = canvas.Px;
+    actor.SetPersonData(PD(81),4);
+    draw();
+    require(visible(closeFame),"Fame detail should stay open on a change of rank");
+    size_t changed = 0;
+    for (size_t i = 0; i < before.size(); ++i) changed += before[i]!=canvas.Px[i];
+    require(changed > 100,"Fame detail must redraw the new content and art");
+    if (!desktop) {
+        const auto snapshot = original::CaptureDesktopFame(session);
+        require(snapshot.level_title && snapshot.level_title!=snapshot.level_name, "distinct Fame detail and grid labels");
+        const auto close = hit(closeFame)->R;
+        size_t artDelta = 0;
+        for (int y=close.Bottom();y<lot.PanelRect.Bottom()-22;++y) {
+            for (int x=lot.PanelRect.Right()-68;x<lot.PanelRect.Right()-8;++x) {
+                const auto i=size_t(y)*canvas.Width+x;
+                artDelta += before[i]!=canvas.Px[i];
+            }
+        }
+        require(artDelta>80,"rank change must update the preview independently of text");
+        Canvas label(app.Bottom.Width,app.Bottom.Height);
+        const int left = lot.PanelRect.X+6;
+        const auto heading = front::WrapUTF8(FontId::Bold,*snapshot.level_title,lot.PanelRect.W-34);
+        size_t ink = 0;
+        for (size_t row=0;row<heading.size();++row)
+            front::TextUTF8(label,FontId::Bold,left,close.Y+2+int(row)*LineHeight(FontId::Bold),
+                            heading[row],theme::TextBright);
+        for (size_t i=0;i<label.Px.size();++i) {
+            if (label.Px[i]!=theme::TextBright) continue;
+            ++ink;
+            require(canvas.Px[i]==theme::TextBright,"compact Fame heading must match the PC's detail title");
+        }
+        require(ink>=20,"expected the rendered Fame heading");
+        const auto after = canvas.Px;
+        tap(closeFame);
+        tap("compact_detail_fame");
+        require(after==canvas.Px,"refresh and reopening must produce the same rank, description and preview");
+        std::cout << "Fame preview changed pixels " << artDelta << '\n';
+    }
+    actor.SetPersonData(PD(80),0);
+    draw();
+    require(!visible(closeFame) && visible(career),"ineligible Sim must see Career without a stale Fame detail");
+    std::cout << "PASS career lifetime and live Fame update, changed pixels " << changed << '\n';
+    return 0;
+}
+
 static int spellbookParity(App& app, LotSession& lot) {
     using FSO::SimAntics::Engine::Utils::VMTS1Travel;
     using FSO::SimAntics::Model::VMPersonDataVariable;
@@ -2583,11 +2743,14 @@ int main(int argc,char**argv){try{
  const bool popupPortrait = mode=="desktop-popup-definition-portrait";
  const bool cancelTutorial = mode=="compact-tutorial-options" || mode=="desktop-tutorial-options";
  const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
+ const bool pause = mode=="compact-pause-label" || mode=="desktop-pause-label";
+ const bool workDetail = mode=="compact-live-work" || mode=="desktop-live-work";
  // Compact fixtures exercise presentation and input without independent
  // lot scripts introducing dialogs at the same frame boundary.
  if(compact || mode=="desktop-visit-art" || mode=="desktop-old-town-art")CheatState::Get().Sweep=false;
  bool titleMusicRequested = false;
  App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=!compact;c.SkipIntro=true;c.VMBudgetMs=0;
+ if (pause || workDetail) c.LanguageCode=pause ? 15 : 14;
  c.PortableControls=casReading || mode=="portable-desktop-touch" || (phonebookPages && mode!="phonebook-pages-wheel");
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
@@ -2628,7 +2791,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch";
+                           mode=="portable-desktop-touch" || pause || workDetail;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -2647,6 +2810,8 @@ int main(int argc,char**argv){try{
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);
  if(mode=="compact-live-assets")return compactLiveAssets(a,*s);
+ if(pause)return pauseLabel(a,c.Desktop);
+ if(workDetail)return liveWorkDetail(a,*s,c.Desktop);
  if(mode=="desktop-wardrobe" || mode=="compact-wardrobe")return wardrobe(a,*s);
  if(mode=="desktop-build-repeat" || mode=="compact-build-repeat")return buildRepeat(a,*s);
  if(mode=="desktop-visit-art" || mode=="compact-visit-art")return visitArt(a,*s);
