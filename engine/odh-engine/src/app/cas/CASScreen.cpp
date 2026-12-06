@@ -495,8 +495,8 @@ void CASScreen::OnTap(const std::string& id, int x, int y) {
             if (x >= lx - 4) {
                 int v = (int)std::ceil((x - lx) * 10.0 / L::LedW);
                 v = std::max(0, std::min(10, v));
-                if (v == _Edit.Traits[t] && v == 1) v = 0; // tapping the only lit LED clears it
-                SetTrait(t, v);
+                const int current = _Edit.Traits[t];
+                SetTrait(t, current + (v > current) - (v < current));
             }
         }
         else if (id == "male") SetGender(CASGender::Male);

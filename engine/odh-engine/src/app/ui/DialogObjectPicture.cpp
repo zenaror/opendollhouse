@@ -152,11 +152,11 @@ odh_host::CatalogObjectThumbnailResult BuildCatalogSelectionPicture(std::uint32_
     return BuildAuthoredThumbnail(guid,3,false,ThumbnailLayers::Catalog,compact);
 }
 
-odh_host::CatalogObjectThumbnailResult BuildCatalogObjectThumbnail(std::uint32_t guid){
+odh_host::CatalogObjectThumbnailResult BuildCatalogObjectThumbnail(std::uint32_t guid,bool compact){
     // The catalog renders the object on a larger surface before reducing it
     // to its grid cell. Fitting directly to the cell would select a tiny sprite.
-    return FitAuthoredThumbnail(200, 200, [guid](std::uint8_t zoom) {
-        return BuildAuthoredThumbnail(guid, zoom, true, ThumbnailLayers::Catalog);
+    return FitAuthoredThumbnail(200, 200, [guid,compact](std::uint8_t zoom) {
+        return BuildAuthoredThumbnail(guid, zoom, true, ThumbnailLayers::Catalog,compact);
     });
 }
 odh_host::CatalogObjectThumbnailResult BuildHelpObjectThumbnail(std::uint32_t guid, bool desktop){

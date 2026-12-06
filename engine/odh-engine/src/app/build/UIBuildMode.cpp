@@ -164,7 +164,7 @@ bool UIBuildMode::DesktopCatalogTool() const {
 void UIBuildMode::RestoreDesktopSelection() {
     _ArmCatalogSelection = false;
     _RevealCatalogSelection = false;
-    if (L->Desktop && DesktopTerrainTool() && !SubTools.empty()) {
+    if (DesktopTerrainTool() && !SubTools.empty()) {
         const auto found = std::find_if(SubTools.begin(), SubTools.end(), [&](const auto& tool) {
             return tool.Id == _DesktopTerrainSelection;
         });
@@ -224,11 +224,6 @@ void UIBuildMode::Refresh() {
                 if (a.Price != b.Price) return a.Price < b.Price;
                 return a.Name < b.Name;
             });
-        }
-        if (!L->Desktop) {
-            const auto found = std::find_if(SubTools.begin(), SubTools.end(),
-                [&](const auto& tool) { return tool.Id == _DesktopTerrainSelection; });
-            if (found != SubTools.end()) SubSelection = int(found - SubTools.begin());
         }
     } else if (CurrentTool == Tool::Hand && L->Desktop) {
         sub("cpanel/Build/HandIcon.bmp", "cpanel/Build/PopupHand.bmp",

@@ -281,11 +281,11 @@ void FamilyPicker::Update(const AppInput& input) {
     }
     if (in.Down & BTN_DOWN) _Sel = std::min(n - 1, _Sel + 1);
     if (n && (in.Down & BTN_UP)) _Sel = _Sel < 0 ? n - 1 : std::max(0, _Sel - 1);
-    if(!Desktop || (in.Down&(BTN_UP|BTN_DOWN))) {
+    if (_Sel >= 0 && (in.Down & (BTN_UP | BTN_DOWN))) {
         if (_Sel < _Scroll) _Scroll = _Sel;
         if (_Sel >= _Scroll + Rows) _Scroll = _Sel - Rows + 1;
     }
-    _Scroll = std::max(0, _Scroll);
+    _Scroll = std::clamp(_Scroll, 0, std::max(0, n - Rows));
     if(Desktop && n>Rows) {
         _Previous.Disabled=_Scroll==0; _Next.Disabled=_Scroll+Rows>=n;
         if(_Previous.Update(in)) _Scroll=std::max(0,_Scroll-Rows);

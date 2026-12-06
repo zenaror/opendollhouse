@@ -9,8 +9,9 @@
 #include "app/buy/OriginalCatalogObjects.h"
 #include "app/buy/OriginalCatalogPatterns.h"
 #include "app/ui/OriginalTextEncoding.h"
+#include "app/ui/DialogObjectPicture.h"
+#include "catalog_object_thumbnail_core.hpp"
 #ifndef __3DS__
-#include "app/ui/OriginalPCUI.h"
 #include "files/formats/iff/chunks/OBJD.h"
 #endif
 #include "app/Font.h"
@@ -836,9 +837,10 @@ static bool DecodeUniqueAuthoredCatalog(FSO::Files::Formats::IFF::IffFile* resou
     } catch (...) { return false; }
 }
 
-#else
-static void PreparedCatalogIcon(std::uint32_t guid, Canvas& icon) {
-    const auto result=OriginalPCUI::BuildCatalogThumbnail(guid);
+#endif
+
+static void PreparedCatalogIcon(std::uint32_t guid, Canvas& icon, bool compact = false) {
+    const auto result=original::BuildCatalogObjectThumbnail(guid,compact);
     if(result.status!=odh_host::CatalogObjectThumbnailStatus::ready)return;
     const auto& image=result.image;
     if(!image.width||!image.height||image.pixels.size()!=std::size_t(image.width)*image.height)return;
@@ -846,8 +848,8 @@ static void PreparedCatalogIcon(std::uint32_t guid, Canvas& icon) {
     // Small thumbnails keep their original pixel size.
     const unsigned side = std::max(image.width, image.height);
     const unsigned target = std::min(37U, side);
-    const unsigned w = std::max(1U, image.width * target / side);
-    const unsigned h = std::max(1U, image.height * target / side);
+    const unsigned w = std::max<unsigned>(1, image.width * target / side);
+    const unsigned h = std::max<unsigned>(1, image.height * target / side);
     icon.Resize(int(w), int(h));
     for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
         const unsigned sx = ((2 * x + 1) * image.width) / (2 * w);
@@ -856,7 +858,6 @@ static void PreparedCatalogIcon(std::uint32_t guid, Canvas& icon) {
         icon.Px[std::size_t(y) * w + x] = RGBA(p[0], p[1], p[2], p[3]);
     }
 }
-#endif
 
 const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
     const auto key = e.Key();
@@ -912,8 +913,9 @@ const UICatalog::Details& UICatalog::GetDetails(const UICatalogElement& e) {
             if (!DecodeCatalogArtwork(bmp, d.Icon, d.IconActive, true))
                 PreparedCatalogIcon(e.GUID, d.Icon);
 #else
-            if (bmp) DecodeCatalogArtwork(bmp, d.Icon, d.IconActive);
-            else DecodeUniqueAuthoredCatalog(resource->MainIff(), d.Icon, d.IconActive);
+            const bool authored=bmp ? DecodeCatalogArtwork(bmp,d.Icon,d.IconActive)
+                : DecodeUniqueAuthoredCatalog(resource->MainIff(),d.Icon,d.IconActive);
+            if (!authored) PreparedCatalogIcon(e.GUID,d.Icon,true);
 #endif
             break;
         }
