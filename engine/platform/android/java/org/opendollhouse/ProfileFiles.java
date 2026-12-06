@@ -320,21 +320,30 @@ final class ProfileFiles {
             long size = Integer.toUnsignedLong(tail.getInt(end + 12));
             long offset = Integer.toUnsignedLong(tail.getInt(end + 16));
             long directoryEnd = base + end;
-            if (diskCount == 0xffff || count == 0xffff || size == 0xffffffffL || offset == 0xffffffffL) {
-                int locator = end - LOCATOR;
-                if (locator < 0 || tail.getInt(locator) != 0x07064b50 || tail.getInt(locator + 4) != 0 ||
-                        tail.getInt(locator + 16) != 1) return false;
-                long record = tail.getLong(locator + 8) - base;
-                if (record < 0 || record > locator - ZIP64_END) return false;
-                int start = (int) record;
-                if (tail.getInt(start) != 0x06064b50 || tail.getLong(start + 4) != locator - start - 12L ||
-                        tail.getLong(start + 16) != 0 || tail.getLong(start + 24) != entries ||
-                        tail.getLong(start + 32) != entries) return false;
-                size = tail.getLong(start + 40);
-                offset = tail.getLong(start + 48);
-                directoryEnd = base + start;
-            } else if (diskCount != entries || count != entries) return false;
-            return offset >= 0 && offset <= directoryEnd && size >= 46L * entries && size == directoryEnd - offset;
+            if (diskCount == entries && count == entries && size != 0xffffffffL && offset != 0xffffffffL &&
+                    directoryExtent(offset, size, directoryEnd, entries)) return true;
+
+            // ZIP64 writers can leave the ordinary fields populated when the
+            // directory fits in them. Verify both records when both exist.
+            int locator = end - LOCATOR;
+            if (locator < 0 || tail.getInt(locator) != 0x07064b50 || tail.getInt(locator + 4) != 0 ||
+                    tail.getInt(locator + 16) != 1) return false;
+            long record = tail.getLong(locator + 8);
+            if (record < base || record - base > locator - ZIP64_END) return false;
+            int start = (int) (record - base);
+            if (tail.getInt(start) != 0x06064b50 || tail.getLong(start + 4) != locator - start - 12L ||
+                    tail.getLong(start + 16) != 0 || tail.getLong(start + 24) != entries ||
+                    tail.getLong(start + 32) != entries || (diskCount != 0xffff && diskCount != entries) ||
+                    (count != 0xffff && count != entries)) return false;
+            long zip64Size = tail.getLong(start + 40);
+            long zip64Offset = tail.getLong(start + 48);
+            return (size == 0xffffffffL || size == zip64Size) &&
+                    (offset == 0xffffffffL || offset == zip64Offset) &&
+                    directoryExtent(zip64Offset, zip64Size, record, entries);
+        }
+
+        private static boolean directoryExtent(long offset, long size, long end, int entries) {
+            return offset >= 0 && offset <= end && size >= 46L * entries && size == end - offset;
         }
     }
 

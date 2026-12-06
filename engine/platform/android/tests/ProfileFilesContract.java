@@ -4,6 +4,8 @@ package org.opendollhouse;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -29,6 +31,22 @@ public final class ProfileFilesContract {
             }
         }
         return bytes.toByteArray();
+    }
+
+    private static byte[] withZip64Directory(byte[] original) {
+        int end = original.length - 22; // zip() emits no archive comment.
+        ByteBuffer legacy = ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN);
+        check(legacy.getInt(end) == 0x06054b50, "test ZIP has an ordinary directory record");
+        int entries = Short.toUnsignedInt(legacy.getShort(end + 10));
+        long size = Integer.toUnsignedLong(legacy.getInt(end + 12));
+        long offset = Integer.toUnsignedLong(legacy.getInt(end + 16));
+        ByteBuffer archive = ByteBuffer.allocate(original.length + 76).order(ByteOrder.LITTLE_ENDIAN);
+        archive.put(original, 0, end);
+        archive.putInt(0x06064b50).putLong(44).putShort((short)45).putShort((short)45);
+        archive.putInt(0).putInt(0).putLong(entries).putLong(entries).putLong(size).putLong(offset);
+        archive.putInt(0x07064b50).putInt(0).putLong(end).putInt(1);
+        archive.put(original, end, 22);
+        return archive.array();
     }
 
     private interface Action { void run() throws IOException; }
@@ -140,6 +158,12 @@ public final class ProfileFilesContract {
         byte[] incomplete = prefix;
         rejects(() -> ProfileFiles.importProfile(root, new ByteArrayInputStream(incomplete)),
             "a prefix without a central directory must never become a profile");
+        byte[] zip64 = withZip64Directory(archive);
+        Path restoredZip64 = ProfileFiles.profile(root, ProfileFiles.importProfile(root, new ByteArrayInputStream(zip64)));
+        check(Files.readAllBytes(restoredZip64.resolve("UserData/Houses/House05.iff"))[0] == 37,
+            "accept ZIP64 with matching ordinary directory fields");
+        rejects(() -> ProfileFiles.importProfile(root, new ByteArrayInputStream(Arrays.copyOf(zip64, zip64.length - 22))),
+            "ZIP64 still requires the final ordinary directory record");
         Path profiles = root.resolve("profiles");
         Path abandoned = Files.createTempDirectory(profiles, ".incoming-");
         Files.write(abandoned.resolve("data"), new byte[]{1});
