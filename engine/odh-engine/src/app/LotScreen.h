@@ -136,6 +136,7 @@ public:
     void SetMode(Mode m);
     /// TS1: time stands still in buy, build and options mode, and while a blocking dialog waits.
     int EffectiveSpeed() const;
+    bool ShowsPauseLabel() const;
 
     // ---- shared widgets for the mode panels
     struct HitBox { Rect R; std::string Id; };

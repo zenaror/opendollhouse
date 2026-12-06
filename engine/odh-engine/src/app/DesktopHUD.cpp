@@ -150,10 +150,7 @@ void LotScreen::DrawDesktop() {
     else if(CurrentMode==Mode::Buy && !DesktopBuyCollapsed) Buy->Draw(c,Rect(220,500+dy,c.Width-220,100));
     else if(CurrentMode==Mode::Build) Build->Draw(c,Rect(220,500+dy,c.Width-220,100));
     DrawDesktopModeFade(c);
-    const bool showPaused = S->CanEnterLive()
-        ? state.paused || CurrentMode != Mode::Live
-        : CurrentMode == Mode::Options || Time < _EditorPauseLabelUntil;
-    if (showPaused)
+    if (ShowsPauseLabel())
         original.DrawPauseLabel(c,Str?Str->Get(148,0,"Paused"):"Paused");
     if (Pie.IsOpen) Pie.Draw(c,S->SelectedSim()?FaceFor(S->SelectedSim(),0):nullptr);
 }

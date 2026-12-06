@@ -529,7 +529,7 @@ void LotScreen::SetMode(Mode m) {
     CurrentMode = m;
     if (m == Mode::Live && S->VM() && S->VM()->TS1) S->Context()->InvalidateTS1LiveRoutes();
     if (Desktop && m == Mode::Options) CutReproject = true;
-    if (Desktop && !S->CanEnterLive())
+    if (!S->CanEnterLive())
         _EditorPauseLabelUntil = Time + EditorPauseLabelDurationMs;
     if (S && S->World()) S->World()->State.BuildMode(m==Mode::Build?2:m==Mode::Buy?1:0);
     bool isBuildBuy = m == Mode::Buy || m == Mode::Build;
@@ -572,6 +572,12 @@ int LotScreen::EffectiveSpeed() const {
     if (!S->Dialogs.empty() && S->Dialogs.front().Block) return 0;
     if (CurrentMode != Mode::Live) return 0;            // TS1: time stands still in buy/build/options
     return Speed;
+}
+
+bool LotScreen::ShowsPauseLabel() const {
+    return S->CanEnterLive()
+        ? Speed == 0 || DesktopHostPaused || CurrentMode != Mode::Live
+        : CurrentMode == Mode::Options || Time < _EditorPauseLabelUntil;
 }
 
 std::string LotScreen::HitAt(int x, int y) const {
@@ -1203,7 +1209,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     // texture lit that entry, our RoomColors leaves it transparent black - light it like the outside.
     if (S->Blueprint != nullptr && S->Blueprint->RoomColors.size() > 65534) S->Blueprint->RoomColors[65534] = st::Color::White();
     Time = timeMs;
-    if (Desktop && !S->CanEnterLive() && _EditorPauseLabelUntil < 0)
+    if (!S->CanEnterLive() && _EditorPauseLabelUntil < 0)
         _EditorPauseLabelUntil = Time + EditorPauseLabelDurationMs;
     if (PointerMovedAt < 0) PointerMovedAt = Time; // ADDED(sims): the idle time starts with the lot
     auto& s = *S;
@@ -2024,6 +2030,14 @@ void LotScreen::DrawTop() {
     }
     DrawCheatOverlays();
     DrawCursor();
+    if (ShowsPauseLabel()) {
+        constexpr auto font = front::TS1Size::S12;
+        const auto text = front::FitUTF8(font,GameText::Get().UIUTF8(148,0,"Paused"),112);
+        const int width = front::TextWidthUTF8(font,text) + 8;
+        const Rect caption(Top->Width-width-4,4,width,21);
+        Top->FillRoundRect(caption,4,RGBA(16,16,30,215));
+        front::TextCenteredUTF8(*Top,font,caption,text,RGBA(255,76,68));
+    }
     if (ShowStats && !StatsLine.empty()) {
         Top->FillRect(0, Top->Height - 14, Top->Width, 14, RGBA(0, 0, 0, 150));
         DrawText(*Top, FontId::Small, 4, Top->Height - 14, StatsLine, RGBA(200, 255, 200));

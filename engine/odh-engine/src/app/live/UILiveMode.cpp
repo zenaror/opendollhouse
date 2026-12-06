@@ -402,31 +402,34 @@ void UILiveMode::DrawPortraits(Canvas& c, const Rect& r) {
 }
 
 void UILiveMode::DrawSpeed(Canvas& c, const Rect& r) {
-    // TS1 speed buttons: pause, 1, 2, 3 (cpanel\Buttons\pause.bmp, Speed1/2/3.bmp)
-    auto& gt = GameText::Get();
-    static const char* art[4] = { "cpanel/Buttons/pause.bmp", "cpanel/Buttons/Speed1.bmp", "cpanel/Buttons/Speed2.bmp", "cpanel/Buttons/Speed3.bmp" };
-    static const int artW[4] = { 15, 11, 20, 32 };
-    static const int artH[4] = { 30, 15, 15, 15 };
-    int x = r.X;
-    for (int i = 0; i < 4; i++) {
-        int w = artW[i] * (i == 0 ? 1 : 3) / (i == 0 ? 1 : 2), h = (i == 0) ? 28 : artH[i] * 3 / 2;
-        Rect br(x, r.Y + (r.H - h) / 2, w, h);
-        bool on = L->Speed == i;
-        char id[8]; snprintf(id, sizeof id, "speed%d", i);
-        if (!UIGraphics::Get().DrawButton(c, art[i], on ? ButtonState::Highlight : ButtonState::Normal, br)) {
-            c.FillRoundRect(br, 4, on ? theme::ButtonOn : theme::ButtonBg);
-            uint32_t ic = on ? RGBA(30, 30, 30) : theme::TextBright;
-            int cx = br.X + br.W / 2, cy = br.Y + br.H / 2;
-            if (i == 0) { c.FillRect(cx - 4, cy - 5, 3, 10, ic); c.FillRect(cx + 1, cy - 5, 3, 10, ic); }
-            else for (int k = 0; k < i; k++) { int x0 = cx - i * 5 / 2 + k * 5; c.FillTriangle(x0, cy - 5, x0, cy + 5, x0 + 5, cy, ic); }
+    static constexpr const char* art[] = {
+        "cpanel/Buttons/pause.bmp", "cpanel/Buttons/Speed1.bmp",
+        "cpanel/Buttons/Speed2.bmp", "cpanel/Buttons/Speed3.bmp"
+    };
+    for (int i = 0; i < 4; ++i) {
+        const int left = r.X + r.W * i / 4;
+        const int right = r.X + r.W * (i + 1) / 4;
+        const Rect hit(left,r.Y,right-left,r.H);
+        const Rect button(hit.X+1,hit.Y+2,hit.W-2,hit.H-4);
+        const bool selected = L->Speed == i;
+        if (!UIGraphics::Get().DrawButtonFit(c,art[i],
+                selected ? ButtonState::Highlight : ButtonState::Normal,button)) {
+            c.FillRoundRect(button,4,selected ? theme::ButtonOn : theme::ButtonBg);
+            const auto ink = selected ? RGBA(30,30,30) : theme::TextBright;
+            const int cx=button.X+button.W/2, cy=button.Y+button.H/2;
+            if (i == 0) {
+                c.FillRect(cx-4,cy-5,3,10,ink);
+                c.FillRect(cx+1,cy-5,3,10,ink);
+            } else {
+                for (int k = 0; k < i; ++k) {
+                    const int x=cx-i*5/2+k*5;
+                    c.FillTriangle(x,cy-5,x,cy+5,x+5,cy,ink);
+                }
+            }
         }
-        if (on && i > 0) c.StrokeRect(br.X - 1, br.Y - 1, br.W + 2, br.H + 2, RGBA(0, 255, 255));
-        L->Hit(Rect(br.X - 1, r.Y, br.W + 3, r.H), id); // fat-finger: the whole row height
-        x += w + 3;
-    }
-    if (L->Speed == 0) {
-        // TS1 pauses with the speed label flashing
-        if (((int)(L->Time / 500)) % 2 == 0) DrawText(c, FontId::Small, x + 1, r.Y + 9, gt.UI(148, 0, "Paused"), RGBA(255, 230, 120));
+        if (selected && i > 0)
+            c.StrokeRect(button.X,button.Y,button.W,button.H,RGBA(0,255,255));
+        L->Hit(hit,"speed"+std::to_string(i));
     }
 }
 

@@ -730,7 +730,6 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
     int iy = grid.Bottom() + 2;
     if (a.Bottom() - iy > 14) {
         c.FillRect(a.X + 1, iy, a.W - 2, a.Bottom() - iy - 1, RGBA(4, 8, 50));
-        front::TextUTF8(c, FontId::Small, a.X + 6, iy + 2, gt.UIUTF8(138, 15, "Pause"), theme::TextDim);
     }
 }
 
