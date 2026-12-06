@@ -360,10 +360,10 @@ final class ProfileFiles {
     }
 
     interface ExportPublisher {
-        void publish(Path archive, long size) throws IOException;
+        String publish(Path archive, long size) throws IOException;
     }
 
-    static void stageExport(Path privateRoot, Path cacheRoot, Path profile, ExportPublisher publisher) throws IOException {
+    static String stageExport(Path privateRoot, Path cacheRoot, Path profile, ExportPublisher publisher) throws IOException {
         if (!EXPORT_BUSY.compareAndSet(false, true)) throw new IOException("A profile export is already in progress.");
         try (FileChannel channel = openLock(privateRoot.resolve(".profile-export.lock"));
              FileLock lock = tryLock(channel)) {
@@ -374,7 +374,7 @@ final class ProfileFiles {
                 try (OutputStream out = Files.newOutputStream(stage)) {
                     exportProfile(profile, out);
                 }
-                publisher.publish(stage, Files.size(stage));
+                return publisher.publish(stage, Files.size(stage));
             } finally {
                 Files.deleteIfExists(stage);
             }

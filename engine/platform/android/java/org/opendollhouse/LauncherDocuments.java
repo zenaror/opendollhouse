@@ -10,6 +10,7 @@ import android.provider.OpenableColumns;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
@@ -46,8 +47,8 @@ final class LauncherDocuments {
             detail = "Profile imported into a separate save slot.";
             break;
         case EXPORT_PROFILE:
-            exportProfile(profile, uri);
-            detail = "Profile exported.";
+            detail = exportProfile(profile, uri);
+            if (detail == null) detail = "Profile exported.";
             break;
         case IMPORT_EXCHANGE:
             importExchange(profile, uri);
@@ -59,8 +60,8 @@ final class LauncherDocuments {
                 if (profile.relativize(candidate).toString().equals(export)) source = candidate;
             }
             if (source == null) throw new IOException("The selected export is unavailable.");
-            exportExchange(source, uri);
-            detail = "Family or lot file exported.";
+            detail = exportExchange(source, uri);
+            if (detail == null) detail = "Family or lot file exported.";
             break;
         case PATCH_IMPORT:
         case PATCH_OVERRIDE:
@@ -93,35 +94,45 @@ final class LauncherDocuments {
         }
     }
 
-    private void exportProfile(Path profile, Uri tree) throws IOException {
-        ProfileFiles.stageExport(privateRoot, cacheRoot, profile, (stage, size) ->
+    private String exportProfile(Path profile, Uri tree) throws IOException {
+        return ProfileFiles.stageExport(privateRoot, cacheRoot, profile, (stage, size) ->
             publishExport(tree, "application/zip", "OpenDollhouse-profile.zip", stage, size));
     }
 
-    private void exportExchange(Path source, Uri tree) throws IOException {
+    private String exportExchange(Path source, Uri tree) throws IOException {
         long size = Files.size(source);
         if (size == 0 || size > ProfileFiles.DOCUMENT_LIMIT)
             throw new IOException("The selected export is empty or exceeds its size limit.");
-        publishExport(tree, "application/octet-stream", source.getFileName().toString(), source, size);
+        return publishExport(tree, "application/octet-stream", source.getFileName().toString(), source, size);
     }
 
-    private void publishExport(Uri tree, String mime, String name, Path source, long size) throws IOException {
+    private String publishExport(Uri tree, String mime, String name, Path source, long size) throws IOException {
         requireContentUri(tree);
         Uri folder = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
         int extension = name.lastIndexOf('.');
         String stem = name.substring(0, extension);
         int end = stem.offsetByCodePoints(0, Math.min(stem.codePointCount(0, stem.length()), 50));
-        String unique = stem.substring(0, end) + "-" + java.util.UUID.randomUUID() + name.substring(extension);
-        // Create a new child. Never open a caller-selected file for overwrite.
-        Uri created = DocumentsContract.createDocument(resolver, folder, mime, unique);
+        String id = java.util.UUID.randomUUID().toString();
+        String base = stem.substring(0, end) + "-" + id;
+        String suffix = name.substring(extension);
+        String provisional = base + ".incomplete" + suffix;
+        // The provider may persist a partial file even if this process dies.
+        // The final name is presented to the provider only after content readback.
+        Uri created = DocumentsContract.createDocument(resolver, folder, mime, provisional);
         if (created == null) throw new IOException("Cannot create an export in the selected folder.");
+        byte[] checksum;
+        String incompleteName = provisional;
         try {
+            incompleteName = documentName(created);
+            if (!incompleteName.toLowerCase(Locale.ROOT).contains(".incomplete"))
+                throw new IOException("The provider did not give the new file an incomplete name.");
             MessageDigest written = sha256();
             try (InputStream in = new DigestInputStream(Files.newInputStream(source), written);
                  OutputStream out = openOutput(created)) {
                 if (ProfileFiles.copy(in, out, size) != size)
                     throw new IOException("The export ended before all data was written.");
             }
+            checksum = written.digest();
             MessageDigest stored = sha256();
             try (InputStream in = openInput(created)) {
                 byte[] bytes = new byte[64 * 1024];
@@ -131,7 +142,7 @@ final class LauncherDocuments {
                     stored.update(bytes, 0, read);
                     remaining -= read;
                 }
-                if (remaining != 0 || !Arrays.equals(written.digest(), stored.digest()))
+                if (remaining != 0 || !Arrays.equals(checksum, stored.digest()))
                     throw new IOException("The provider did not preserve the exported file.");
             }
         } catch (IOException | RuntimeException error) {
@@ -140,13 +151,54 @@ final class LauncherDocuments {
                     throw new IOException("The provider did not remove the incomplete file.");
             } catch (IOException | RuntimeException cleanup) {
                 error.addSuppressed(cleanup);
-                String incompleteName = unique;
                 try {
                     incompleteName = documentName(created);
                 } catch (IOException | RuntimeException lookup) {
                     error.addSuppressed(lookup);
                 }
                 throw new IOException("Export failed. The provider may have left an incomplete new file: " + incompleteName, error);
+            }
+            throw error;
+        }
+        try {
+            if (DocumentsContract.renameDocument(resolver, created, base + suffix) != null) return null;
+        } catch (IOException | RuntimeException unsupported) {
+            // The verified bytes remain available through the original document.
+        }
+        String message = "Export verified as " + incompleteName +
+                ". This provider could not rename the verified file.";
+        try {
+            publishChecksum(folder, "OpenDollhouse-" + id + ".sha256", incompleteName, checksum);
+            return message + " Its SHA-256 receipt identifies the verified data.";
+        } catch (IOException | RuntimeException unavailable) {
+            return message + " The provider could not store its SHA-256 receipt.";
+        }
+    }
+
+    private void publishChecksum(Uri folder, String receiptName, String backupName, byte[] checksum) throws IOException {
+        final String hex = "0123456789abcdef";
+        StringBuilder record = new StringBuilder();
+        for (byte value : checksum)
+            record.append(hex.charAt((value & 0xff) >> 4)).append(hex.charAt(value & 15));
+        byte[] expected = record.append("  ").append(backupName).append('\n').toString()
+                .getBytes(StandardCharsets.UTF_8);
+        Uri receipt = DocumentsContract.createDocument(resolver, folder, "text/plain", receiptName);
+        if (receipt == null) throw new IOException("Cannot create the verification receipt.");
+        try {
+            try (OutputStream out = openOutput(receipt)) {
+                out.write(expected);
+            }
+            try (InputStream in = openInput(receipt)) {
+                for (byte value : expected) {
+                    if (in.read() != (value & 0xff)) throw new IOException("The verification receipt is incomplete.");
+                }
+                if (in.read() != -1) throw new IOException("The verification receipt has extra data.");
+            }
+        } catch (IOException | RuntimeException error) {
+            try {
+                DocumentsContract.deleteDocument(resolver, receipt);
+            } catch (IOException | RuntimeException cleanup) {
+                error.addSuppressed(cleanup);
             }
             throw error;
         }

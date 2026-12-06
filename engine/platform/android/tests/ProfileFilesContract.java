@@ -94,8 +94,9 @@ public final class ProfileFilesContract {
             check(size > 0 && !Files.exists(abandonedExport), "export must retire an abandoned private spool");
             ProfileFiles.recoverExports(root, launcherCache);
             check(Files.size(stage) == size, "recreated launcher must leave the active export spool intact");
-            rejects(() -> ProfileFiles.stageExport(root, launcherCache, original, (path, bytes) -> {}),
+            rejects(() -> ProfileFiles.stageExport(root, launcherCache, original, (path, bytes) -> null),
                     "a concurrent exporter must not replace the first spool");
+            return null;
         });
         Path startupOrphan = Files.createTempFile(launcherCache, "profile-export-", ".zip");
         ProfileFiles.recoverExports(root, launcherCache);
