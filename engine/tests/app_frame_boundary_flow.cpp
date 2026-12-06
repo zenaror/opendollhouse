@@ -1516,17 +1516,38 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
     };
     int x=0,y=0;
     require(screen.ScriptButtonPos("led0_9",x,y),"ninth trait LED must be reachable");
-    const auto clickTrait=[&]{
+    const int before=pointsLeft();
+    for (int gesture = 0; gesture < 4; ++gesture) {
         AppInput pointer;
         pointer.DesktopPointer=desktop;
         pointer.TouchX=x;pointer.TouchY=y;pointer.Touching=pointer.TouchDown=true;
         screen.Update(pointer,16);
-        pointer.Touching=pointer.TouchDown=false;pointer.TouchUp=true;
+        require(pointsLeft()==before,"Pressing an LED must not yet consume personality points");
+        pointer.TouchDown=false;
+        for (int led : {8, 7, 8, 9}) {
+            require(screen.ScriptButtonPos("led0_"+std::to_string(led),pointer.TouchX,pointer.TouchY),"Trait LED coverage");
+            screen.Update(pointer,16);
+            require(pointsLeft()==before,"Motion across personality LEDs must not consume points");
+        }
+        if (gesture == 0) {
+            pointer.TouchX = pointer.TouchY = 1;
+        } else if (gesture == 1) {
+            require(screen.ScriptButtonPos("led1_9",pointer.TouchX,pointer.TouchY),"Second trait row must be reachable");
+        } else if (gesture == 2) {
+            AppInput lost;
+            lost.DesktopPointer = desktop;
+            lost.PointerCancelled = lost.TouchUp = true;
+            lost.TouchX = lost.TouchY = -1;
+            screen.Update(lost,16);
+        }
+        pointer.Touching=false;pointer.TouchUp=true;
         screen.Update(pointer,16);
-    };
-    const int before=pointsLeft();
-    clickTrait();
-    require(pointsLeft()==before-1,"a faraway LED must apply one personality point");
+        require(pointsLeft()==before-(gesture==3),"Only release on the original row may spend one point");
+    }
+    press(BTN_RIGHT);
+    require(pointsLeft()==before-2,"Controller should increase the selected trait once");
+    press(BTN_LEFT);
+    require(pointsLeft()==before-1,"Controller should refund one point from the selected trait");
     press(BTN_A);
     if (screen.Family().Members.empty()) press(BTN_A);
     if (screen.Family().Members.empty()) std::cerr << screen.Describe() << screen.Log;
@@ -1534,7 +1555,7 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
     const auto& adult = screen.Family().Members.front();
     require(adult.Age == CASAge::Adult && adult.Gender == CASGender::Male,
             "The initial CAS draft was not a male adult");
-    std::cout << "PASS CAS first adult layout=" << (desktop ? "desktop" : "compact") << '\n';
+    std::cout << "PASS CAS first adult and personality gesture unit layout=" << (desktop ? "desktop" : "compact") << '\n';
     return 0;
 }
 
@@ -2326,10 +2347,61 @@ static int spellbookParity(App& app, LotSession& lot) {
     const auto firstPage = app.Top.Px;
     button16(app, BTN_RIGHT);
     require(!answer->Responded && app.Top.Px != firstPage, "The child book did not page through recipes");
-    button16(app, BTN_B);
-    require(answer->Responded && lot.Dialogs.empty(), "Could not close the child book");
+    const int panelX = (app.Top.Width - 600) / 2;
+    const int panelY = std::max(0, (app.Top.Height - 600) / 2 + 10);
+    const int closeX = app.IsDesktop() ? panelX + 525 : 160;
+    const int closeY = app.IsDesktop() ? panelY + 345 : 217;
+    const auto pageLabel = [&] {
+        const Canvas& canvas = app.IsDesktop() ? app.Top : app.Bottom;
+        const Rect box = app.IsDesktop() ? Rect(panelX+208,panelY+330,114,33) : Rect(120,10,80,18);
+        std::vector<uint32_t> pixels;
+        for (int y = box.Y; y < box.Bottom(); ++y) {
+            const auto row = canvas.Px.begin() + y * canvas.Width;
+            pixels.insert(pixels.end(),row+box.X,row+box.Right());
+        }
+        return pixels;
+    };
+    const auto secondPage = pageLabel();
+    AppInput back;
+    back.DesktopPointer = app.IsDesktop();
+    back.TouchX = app.IsDesktop() ? panelX + 100 : 50;
+    back.TouchY = closeY;
+    back.TouchDown = back.Touching = true;
+    app.Frame(back,0);
+    require(pageLabel() == secondPage, "Spellbook paged before the back button was released");
+    back.TouchDown = back.Touching = false;
+    back.TouchUp = true;
+    app.Frame(back,0);
+    require(pageLabel() != secondPage && !answer->Responded, "Completed back gesture should turn the page without closing");
+    for (int ending = 0; ending < 4; ++ending) {
+        AppInput touch;
+        touch.DesktopPointer = app.IsDesktop();
+        touch.TouchX = closeX;
+        touch.TouchY = closeY;
+        touch.TouchDown = touch.Touching = true;
+        app.Frame(touch, 0);
+        require(!answer->Responded && lot.Dialogs.size() == 1, "Spellbook responded to an unfinished press");
+        touch.TouchDown = false;
+        if (ending == 0) {
+            touch.TouchX = touch.TouchY = 1;
+            app.Frame(touch, 0);
+        } else if (ending == 1) {
+            AppInput canceled;
+            canceled.DesktopPointer = app.IsDesktop();
+            canceled.PointerCancelled = true;
+            app.Frame(canceled, 0);
+        } else if (ending == 2) {
+            touch.TouchX = app.IsDesktop() ? panelX + 100 : 50;
+        }
+        touch.Touching = false;
+        touch.TouchUp = true;
+        app.Frame(touch, 0);
+        require(answer->Responded == (ending == 3) && lot.Dialogs.empty() == (ending == 3),
+                "Only a completed click on the original Spellbook control should close the book");
+    }
+    require(answer->ResponseCode == 0, "Spellbook supplied the wrong VM response");
     std::cout << "PASS spellbook adult=21 child=9 first_adult=" << firstAdult << " first_child=" << firstChild
-              << " disclosure=separate localized_art_order_and_ingredients=equal\n";
+              << " disclosure=separate localized_art_order_and_ingredients=equal touch_waits_for_matching_release\n";
     return 0;
 }
 
@@ -2844,6 +2916,178 @@ static int oldTownArt(App& app) {
     return 0;
 }
 
+static int mapPointerGesture(App& app) {
+    const bool desktop = app.IsDesktop();
+    int x = 0, y = 0;
+    for (int i = 0; i < 240 && !app.ScriptHousePos(69, x, y); ++i) frame16(app);
+    require(app.ScriptHousePos(69, x, y), "Map gesture fixture did not reach the map");
+    auto* frontend = app.Front();
+    front::NeighbourhoodScreen map(frontend);
+    map.Enter(front::Area::Neighbourhood);
+    Canvas top(desktop ? 800 : 400, desktop ? 600 : 240), bottom(320, 240);
+    map.Frame({}, 16, top, bottom);
+
+    const auto testLot = [&](int house, int ending, bool activate, const auto& outcome) {
+        require(map.LotPos(house, x, y), "Map gesture lot is not reachable");
+        AppInput touch;
+        touch.DesktopPointer = desktop;
+        touch.TouchX = x;
+        touch.TouchY = y;
+        touch.TouchDown = touch.Touching = true;
+        map.Frame(touch, 16, top, bottom);
+        require(!outcome(), "Press alone must not open or visit a lot");
+        touch.TouchDown = false;
+        if (ending == 0) {
+            touch.TouchX = 1;
+            map.Frame(touch, 16, top, bottom);
+        } else if (ending == 1) {
+            AppInput canceled;
+            canceled.DesktopPointer = desktop;
+            canceled.PointerCancelled = true;
+            map.Frame(canceled, 16, top, bottom);
+        }
+        touch.TouchUp = true;
+        touch.Touching = false;
+        map.Frame(touch, 16, top, bottom);
+        require(outcome() == activate, "Lot activation must have a matching release on the selected lot");
+    };
+    const auto requested = [&] { return frontend->RequestedLot >= 0; };
+    if (!desktop) {
+        const auto& lots = frontend->Model().Lots;
+        const auto other = std::find_if(lots.begin(), lots.end(), [](const auto& lot) { return lot.House != 69; });
+        require(other != lots.end(), "First-touch control needs a second lot");
+        map.SelectHouse(other->House);
+        testLot(69, 2, false, requested);
+        require(map.SelectedHouse() == 69, "The first compact tap should select the lot");
+    }
+    for (int ending = 0; ending < 3; ++ending) {
+        map.SelectHouse(69);
+        testLot(69, ending, ending == 2, requested);
+    }
+    require(frontend->RequestedLot == 69, "Touch requested the wrong residential lot");
+    if (!desktop) {
+        frontend->RequestedLot = -1;
+        AppInput controller;
+        controller.Down = BTN_A;
+        map.Frame(controller, 16, top, bottom);
+        require(frontend->RequestedLot == 69, "The compact controller should still enter the selected lot");
+    }
+    frontend->RequestedLot = -1;
+
+    int destination = -1;
+    map.BeginPick(front::Area::Vacation, "Fixture destination", [&](int house) { destination = house; });
+    map.Frame({}, 16, top, bottom);
+    const auto& lots = frontend->Model().Lots;
+    const auto community = std::find_if(lots.begin(), lots.end(), [](const auto& lot) { return lot.Community; });
+    require(community != lots.end(), "Destination gesture needs a vacation community lot");
+    const int house = community->House;
+    for (int ending = 0; ending < 3; ++ending) {
+        map.SelectHouse(house);
+        testLot(house, ending, ending == 2, [&] { return destination >= 0; });
+    }
+    require(destination == house, "Touch requested the wrong vacation destination");
+    std::cout << "PASS map entry and vacation destination wait for release, aborted gestures never open either lot\n";
+    return 0;
+}
+
+static int lotActionGesture(App& app, LotSession& session) {
+    app.Speed = 0;
+    CheatState::Get().Sweep = false;
+    auto& lot = *app.Lot();
+    auto& holder = *lot.Holder;
+    auto* actor = session.SelectedSim();
+    require(actor && actor->Thread, "Gesture fixture needs a Sim with an action queue");
+    const size_t firstQueue = actor->Thread->Queue.size();
+    const int firstFunds = session.Budget();
+    int x = 0, y = 0, worldX = 0, worldY = 0;
+    std::string chair;
+    frame16(app);
+    const auto chairPosition = [&] {
+        require(lot.ScriptObjectPos("chair", x, y, &chair) && lot.ViewToTop(x, y, worldX, worldY),
+                "Gesture fixture could not find the original chair");
+    };
+    const auto start = [&] {
+        AppInput touch;
+        touch.DesktopPointer = app.IsDesktop();
+        touch.TouchX = x;
+        touch.TouchY = y;
+        touch.Touching = touch.TouchDown = true;
+        app.Frame(touch, 0);
+        return touch;
+    };
+    const auto finish = [&](AppInput touch, int gesture) {
+        touch.TouchDown = false;
+        if (gesture == 0) {
+            touch.TouchX = touch.TouchY = 1;
+            app.Frame(touch, 0);
+        } else if (gesture == 1) {
+            AppInput lost;
+            lost.DesktopPointer = app.IsDesktop();
+            lost.PointerCancelled = lost.TouchUp = true;
+            lost.TouchX = lost.TouchY = -1;
+            app.Frame(lost, 0);
+            // SDL suppresses the old mouse-up after loss of capture. Also
+            // inject an old release in the compact path as a boundary check.
+            if (app.IsDesktop()) return;
+        }
+        touch.Touching = false;
+        touch.TouchUp = true;
+        app.Frame(touch, 0);
+    };
+    chairPosition();
+    for (int gesture = 0; gesture < 3; ++gesture) {
+        lot.OpenPieAt(worldX, worldY);
+        require(lot.Pie.IsOpen && lot.Pie.FindItem("Sit", x, y), "Chair menu did not present Sit");
+        frame16(app);
+        const auto touch = start();
+        require(lot.Pie.IsOpen && actor->Thread->Queue.size() == firstQueue,
+                "Radial press alone must not queue a Sim interaction");
+        finish(touch, gesture);
+        require(lot.Pie.IsOpen == (gesture != 2) && actor->Thread->Queue.size() == firstQueue + (gesture == 2),
+                "Radial menu must queue exactly once after the click completes");
+    }
+
+    lot.SetMode(LotScreen::Mode::Buy);
+    frame16(app);
+    chairPosition();
+    require(holder.PickUpAt(worldX, worldY) && holder.Holding && holder.Holding->CanDelete,
+            "Sale fixture could not pick up a sellable chair");
+    const auto id = holder.Holding->MoveTarget;
+    const auto alive = [&] {
+        const auto* object = session.VM()->GetObjectById(id);
+        return object && !object->Dead;
+    };
+    const int value = holder.SaleValue(session.VM()->GetObjectById(id));
+    require(value > 0 && alive(), "Sale fixture needs a valid price and live object");
+    frame16(app);
+    require(lot.ScriptButtonPos("hold_sell", x, y), "Could not find the displayed sale target");
+    for (int gesture = 0; gesture < 3; ++gesture) {
+        const auto touch = start();
+        require(alive() && holder.Holding && session.Budget() == firstFunds,
+                "Press alone must never remove an object or change funds");
+        finish(touch, gesture);
+        const bool sold = gesture == 2;
+        require(alive() != sold && bool(holder.Holding) != sold && session.Budget() == firstFunds + (sold ? value : 0),
+                "Only a completed click on Sell may remove the selected object and credit its price");
+    }
+    if (!app.IsDesktop()) {
+        lot.Buy->Tap("cat0");
+        for (size_t i = 0; i < lot.Buy->Current.size(); ++i) {
+            if (lot.Buy->Select(int(i)) && holder.Holding) break;
+        }
+        require(holder.Holding && !holder.Holding->IsBought(), "Expected an unplaced buy preview");
+        lot.Buy->DesktopQueryVisible = false;
+        frame16(app);
+        require(lot.ScriptButtonPos("hold_sell", x, y), "Cancel should occupy the toolbar's sale position for a new preview");
+        const auto touch = start();
+        require(bool(holder.Holding), "Press alone dropped the new preview");
+        finish(touch, 2);
+        require(!holder.Holding && session.Budget() == firstFunds + value, "Unplaced preview should cancel without touching funds");
+    }
+    std::cout << "PASS radial queues once on release and sale waits for release; " << chair << " credit=" << value << '\n';
+    return 0;
+}
+
 int main(int argc,char**argv){try{
  require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-object-hover|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-live-assets|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details|compact-popup|desktop-popup|compact-cas-text|desktop-cas-text|compact-download-save|desktop-download-reopen|desktop-download-absent");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
@@ -2856,6 +3100,7 @@ int main(int argc,char**argv){try{
  const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
  const bool pause = mode=="compact-pause-label" || mode=="desktop-pause-label";
  const bool workDetail = mode=="compact-live-work" || mode=="desktop-live-work";
+ const bool lotAction = mode=="compact-lot-gesture" || mode=="desktop-lot-gesture";
  // Compact fixtures exercise presentation and input without independent
  // lot scripts introducing dialogs at the same frame boundary.
  if(compact || mode=="desktop-visit-art" || mode=="desktop-old-town-art")CheatState::Get().Sweep=false;
@@ -2889,6 +3134,7 @@ int main(int argc,char**argv){try{
  if(mode=="desktop-old-town-art" || mode=="compact-old-town-art")return oldTownArt(a);
  if(mode=="compact-rezone")return compactRezone(a);
  if(mode=="compact-retry-import" || mode=="desktop-retry-import")return retryableMapImports(a);
+ if(mode=="compact-map-gesture" || mode=="desktop-map-gesture")return mapPointerGesture(a);
  if(mode=="compact-parity"){
   a.Front()->Settings().AutonomyLevel=0;
   a.Front()->Settings().FreeWill=true;
@@ -2902,7 +3148,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch" || pause || workDetail;
+                           mode=="portable-desktop-touch" || pause || workDetail || lotAction;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -2920,6 +3166,7 @@ int main(int argc,char**argv){try{
  if(mode=="compact-object-hover")return compactObjectHover(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);
+ if(lotAction)return lotActionGesture(a,*s);
  if(mode=="compact-live-assets")return compactLiveAssets(a,*s);
  if(pause)return pauseLabel(a,c.Desktop);
  if(workDetail)return liveWorkDetail(a,*s,c.Desktop);

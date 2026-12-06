@@ -30,16 +30,42 @@ static void compact_menu_pages() {
     require(menu.VisibleLabels().size() == 8, "long compact menu did not limit the visible page");
     menu.Draw(canvas, &portrait);
     require(canvas.Px[126 * 320 + 160] == sample, "long menu omitted the central resident portrait");
-    require(menu.Tap(220,220,result) == PieMenu::Result::Navigated, "touch next did not open the second page");
     int x=0,y=0;
+    require(menu.CompactPointer(pointer(220,220,true),result)==PieMenu::Result::None && !menu.FindItem("1008",x,y),
+            "press alone changed the menu page");
+    require(menu.CompactPointer(pointer(160,126,false,true),result)==PieMenu::Result::None && !menu.FindItem("1008",x,y),
+            "release on a different control changed the page or closed the menu");
+    menu.CompactPointer(pointer(220,220,true),result);
+    require(menu.CompactPointer(pointer(220,220,false,true),result)==PieMenu::Result::Navigated,
+            "a completed touch on Next did not open the second page");
     require(menu.FindItem("1008",x,y), "the newly visible option did not receive a touch target");
-    require(menu.Tap(x,y,result)==PieMenu::Result::Chosen && result.ID==8, "touch selected the previous page index");
+    menu.CompactPointer(pointer(x,y,true),result);
+    menu.CancelCompactPointer();
+    require(menu.CompactPointer(pointer(x,y,false,true),result)==PieMenu::Result::None && menu.IsOpen,
+            "an old release after cancellation activated a pie choice");
+    menu.CompactPointer(pointer(x,y,true),result);
+    require(menu.CompactPointer(pointer(x,y,false,true),result)==PieMenu::Result::Chosen && result.ID==8,
+            "touch selected the previous page index");
     menu.Open(choices, "東京", Rect(0,0,320,240), -1, -1, true);
     for (size_t i=0; i<choices.size(); ++i) menu.Button(1,0,false,false,result);
     require(menu.VisibleLabels().size() == 1 && menu.FindItem("1144",x,y),
             "145-action menu did not reach the last nonempty page");
     require(menu.Button(0,0,true,false,result)==PieMenu::Result::Chosen && result.ID==144,
             "control selection did not preserve the absolute interaction index");
+
+    choices.resize(2);
+    choices[0].Name = "Talk/Chat";
+    choices[1].Name = "Talk/Story";
+    menu.Open(choices, "Nested actions", Rect(0,0,320,240), -1, -1, true);
+    require(menu.FindItem("Talk",x,y), "nested action category is absent");
+    require(menu.CompactPointer(pointer(x,y,true),result)==PieMenu::Result::None && !menu.FindItem("Chat",x,y),
+            "press alone opened a nested action category");
+    require(menu.CompactPointer(pointer(x,y,false,true),result)==PieMenu::Result::Navigated && menu.FindItem("Chat",x,y),
+            "completed click did not open the nested action category");
+    menu.CompactPointer(pointer(x,y,true),result);
+    require(menu.Button(0,0,false,true,result)==PieMenu::Result::Navigated, "native back did not leave the submenu");
+    require(menu.CompactPointer(pointer(x,y,false,true),result)==PieMenu::Result::None && menu.FindItem("Talk",x,y),
+            "a release armed in the submenu activated the replacement menu");
     std::puts("compact menu: 145 actions, central portrait, touch and directional page commits");
 }
 
