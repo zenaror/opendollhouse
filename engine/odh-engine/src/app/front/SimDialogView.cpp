@@ -482,8 +482,10 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
     const auto hitControl = [&]() -> int {
         const auto hit = [&](Rect bounds) { return bounds.Contains(in.TouchX, in.TouchY); };
         if (hit(spellClose)) return SpellClose;
-        if (_SpellPage > 0 && hit(spellBack)) return SpellBack;
-        if (_SpellPage + 1 < pages && hit(spellNext)) return SpellNext;
+        // Page controls can change availability while a touch is held.
+        // Keep the target and let turnPage clamp when the action is applied.
+        if (hit(spellBack)) return SpellBack;
+        if (hit(spellNext)) return SpellNext;
         if (_SpellDetailLine > 0 && hit(spellReadUp)) return SpellReadUp;
         if (_SpellDetailLine < _SpellDetailLast && hit(spellReadDown)) return SpellReadDown;
         for (int row = 0; row < visible; ++row)
@@ -495,8 +497,8 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
     const int touched = in.TouchUp && std::exchange(_CompactBookPressed, SpellNone) == hit ? hit : SpellNone;
     const auto select = [&](int row) {
         const int visible = std::clamp(count - _SpellPage * kSpellRows, 0, kSpellRows);
-        row = std::clamp(row, 0, std::max(0, visible - 1));
-        if (row != _SpellSel) { _SpellSel = row; _SpellDetailLine = 0; }
+        _SpellSel = std::clamp(row, 0, std::max(0, visible - 1));
+        _SpellDetailLine = 0;
     };
     const auto turnPage = [&](int direction) {
         const int page = std::clamp(_SpellPage + direction, 0, pages - 1);
@@ -522,6 +524,7 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
         _CompactBookPressed = SpellNone;
         _SpellIcons = {};
         _SpellDescription.clear();
+        _SpellIngredientNames = {};
         _SpellPage = _SpellSel = _SpellDetailLine = _SpellDetailLast = 0;
         s.RespondDialog(0);
     }
@@ -621,15 +624,30 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
         const int index = _SpellPage * kSpellRows + _SpellSel;
         const auto& recipe = book.rows[size_t(index)];
         const int descriptionWidth = top.Width - 174;
+        constexpr int ingredientTop = 134;
+        constexpr int ingredientWidth = 102;
+        const int ingredientRowHeight = std::max(1, (top.Height - 16 - ingredientTop) / int(recipe.ingredients.size()));
+        const int ingredientLineHeight = TextH(TS1Size::S9) + 1;
+        const int ingredientLinesVisible = std::max(1, ingredientRowHeight / ingredientLineHeight);
         if (_SpellIconRecipe != index) {
             _SpellIconRecipe = index;
             _SpellDescriptionWidth = 0;
-            for (size_t slot = 0; slot < recipe.ingredients.size(); ++slot)
-                _SpellIcons[slot] = SpellbookIngredientImage(recipe.ingredients[slot].guid);
+            for (size_t slot = 0; slot < recipe.ingredients.size(); ++slot) {
+                const auto& ingredient = recipe.ingredients[slot];
+                _SpellIcons[slot] = SpellbookIngredientImage(ingredient.guid);
+                _SpellIngredientNames[slot] = WrapUTF8(TS1Size::S9, ingredient.name, ingredientWidth);
+            }
         }
         if (_SpellDescriptionWidth != descriptionWidth) {
             _SpellDescriptionWidth = descriptionWidth;
             _SpellDescription = WrapUTF8(TS1Size::S10, recipe.description, descriptionWidth);
+            for (size_t slot = 0; slot < recipe.ingredients.size(); ++slot) {
+                if (int(_SpellIngredientNames[slot].size()) <= ingredientLinesVisible) continue;
+                // Keep longer localizations readable through the existing detail scroll.
+                auto fullName = WrapUTF8(TS1Size::S10, recipe.ingredients[slot].name, descriptionWidth);
+                _SpellDescription.emplace_back();
+                for (auto& line : fullName) _SpellDescription.push_back(std::move(line));
+            }
         }
         graphics.DrawImage(top, recipe.art, Rect(top.Width - 143, 52, 119, 82));
         TextUTF8(top, TS1Size::S12, 23, 48, FitUTF8(TS1Size::S12, recipe.title, top.Width - 174),
@@ -642,8 +660,7 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
         for (int line = _SpellDetailLine; line < int(lines.size()) && line < _SpellDetailLine + linesVisible; ++line)
             TextUTF8(top, TS1Size::S10, 23, 72 + (line - _SpellDetailLine) * lineHeight, lines[size_t(line)], theme::TextBright);
         for (size_t slot = 0; slot < recipe.ingredients.size(); ++slot) {
-            const int y = 142 + int(slot) * 24;
-            const auto& ingredient = recipe.ingredients[slot];
+            const int y = ingredientTop + int(slot) * ingredientRowHeight;
             const auto& icon = _SpellIcons[slot];
             if (icon.Width && icon.Height) {
                 const float scale = std::min(18.f / icon.Width, 18.f / icon.Height);
@@ -651,8 +668,12 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
                 const int height = std::max(1, int(scale * icon.Height));
                 top.BlitScaled(icon.Px.data(), icon.Width, icon.Height, Rect(top.Width - 145, y, width, height), true);
             }
-            TextUTF8(top, TS1Size::S9, top.Width - 124, y + 3,
-                     FitUTF8(TS1Size::S9, ingredient.name, 102), theme::TextBright);
+            const auto& name = _SpellIngredientNames[slot];
+            const int visibleLines = std::min(ingredientLinesVisible, int(name.size()));
+            for (int line = 0; line < visibleLines; ++line) {
+                TextUTF8(top, TS1Size::S9, top.Width - 124, y + 1 + line * ingredientLineHeight,
+                         name[size_t(line)], theme::TextBright);
+            }
         }
     }
 
@@ -752,6 +773,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         _CompactBookPressed = SpellNone;
         _SpellIcons = {};
         _SpellDescription.clear();
+        _SpellIngredientNames = {};
     }
     if (_PhonePortraitGUID && (s.Dialogs.empty() || s.Dialogs.front().Type != 10)) {
         _PhonePortraitGUID = 0;
@@ -1009,8 +1031,12 @@ bool SimDialogView::UpdateCompactPhonebook(LotSession& session, const AppInput& 
         _PhoneFirst = std::clamp(_PhoneFirst, std::max(0, _PhoneSelected - CompactContacts + 1), _PhoneSelected);
     }
     int hit = -1;
-    for (int i = 0; i < int(_Btns.size()); ++i)
-        if (!_Btns[size_t(i)].Disabled && _Btns[size_t(i)].R.Contains(input.TouchX, input.TouchY)) hit = i;
+    for (int i = 0; i < int(_Btns.size()); ++i) {
+        const auto& button = _Btns[size_t(i)];
+        // The contact can become selected between press and release.
+        // Calling still requires a valid selection when the action completes.
+        if ((i < 2 || !button.Disabled) && button.R.Contains(input.TouchX, input.TouchY)) hit = i;
+    }
     if (input.PointerCancelled) _DesktopPressed = -1;
     if (input.TouchDown) {
         _DesktopPressed = hit;

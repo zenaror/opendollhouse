@@ -120,6 +120,7 @@ private:
     std::weak_ptr<FSO::SimAntics::Model::TSOPlatform::VMAsyncState> _CompactBookWait;
     int _CompactBookPressed = -1;
     std::array<Canvas, 3> _SpellIcons;
+    std::array<std::vector<UTF8Line>, 3> _SpellIngredientNames;
     std::vector<UTF8Line> _SpellDescription;
     bool UpdateSpellbook(LotSession& s, const AppInput& in);
     void DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom);

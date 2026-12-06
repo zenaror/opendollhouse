@@ -2448,8 +2448,117 @@ static int spellbookParity(App& app, LotSession& lot) {
     button16(app, BTN_LEFT);
     button16(app, BTN_LEFT | BTN_RIGHT);
     require(pageLabel() == secondAdultPage, "Left at the first page must clamp before processing Right");
+
+    AppInput heldBack;
+    heldBack.DesktopPointer = app.IsDesktop();
+    heldBack.TouchX = app.IsDesktop() ? panelX+100 : 50;
+    heldBack.TouchY = closeY;
+    heldBack.TouchDown = heldBack.Touching = true;
+    app.Frame(heldBack,0);
+    heldBack.TouchDown = false;
+    heldBack.Down = BTN_LEFT;
+    app.Frame(heldBack,0);
+    require(pageLabel() == firstAdultPage, "Holding Back must still allow navigation to the start");
+    heldBack.Touching = false;
+    heldBack.TouchUp = true;
+    heldBack.Down = BTN_RIGHT;
+    app.Frame(heldBack,0);
+    require(pageLabel() == firstAdultPage && !answer->Responded,
+            "A held Back tap must still apply after the same-frame key re-enables it");
+    turnWithTap(heldBack.TouchX, BTN_RIGHT);
+    require(pageLabel() == firstAdultPage && !answer->Responded,
+            "Back must clamp when applied, even if it was disabled at the start of the touch");
+
+    for (int step=0; step<12; ++step) button16(app, BTN_RIGHT);
+    const auto lastAdultPage = pageLabel();
+    turnWithTap(app.IsDesktop() ? panelX+370 : 265, BTN_LEFT);
+    require(pageLabel() == lastAdultPage && !answer->Responded,
+            "Next at the end must run after Left and restore the last page");
     button16(app, BTN_B);
     require(answer->Responded && lot.Dialogs.empty(), "Could not close the adult book");
+
+    constexpr int detailedRecipe = 21;
+    magic->SetAttribute(1, int16_t(1u << (detailedRecipe - 16)));
+    answer = open();
+    const auto& detailed = front::ReadSpellbook(lot, actor.ObjectID, app.IsDesktop());
+    auto recipe = std::find_if(detailed.rows.begin(), detailed.rows.end(),
+        [&](const auto& value) { return value.recipe == detailedRecipe && value.known; });
+    require(recipe != detailed.rows.end(), "Expected the discovered adult recipe with a long description");
+    const int recipeIndex = int(recipe - detailed.rows.begin());
+    const int rowsPerPage = app.IsDesktop() ? 4 : 6;
+    const int recipeRow = recipeIndex % rowsPerPage;
+    for (int page = 0; page < recipeIndex / rowsPerPage; ++page) button16(app, BTN_RIGHT);
+    const int recipeX = app.IsDesktop() ? panelX+115 : 100;
+    const int recipeY = app.IsDesktop() ? panelY+52+recipeRow*68+30 : 33+recipeRow*24+10;
+    const auto description = [&] {
+        app.Frame({},0);
+        const Rect area = app.IsDesktop() ? Rect(panelX+336,panelY+54,256,175)
+                                          : Rect(23,72,app.Top.Width-174,app.Top.Height-92);
+        std::vector<uint32_t> pixels;
+        for (int y = area.Y; y < area.Bottom(); ++y) {
+            const auto row = app.Top.Px.begin() + y * app.Top.Width;
+            pixels.insert(pixels.end(),row+area.X,row+area.Right());
+        }
+        return pixels;
+    };
+    const auto tapRecipe = [&] {
+        if (app.IsDesktop()) click16(app,recipeX,recipeY);
+        else touch16(app,recipeX,recipeY);
+    };
+    tapRecipe();
+    const auto beginning = description();
+    AppInput scroll;
+    if (app.IsDesktop()) scroll.WheelY = -4;
+    else scroll.Down = BTN_Y;
+    app.Frame(scroll,0);
+    require(description() != beginning && !answer->Responded, "The discovered recipe should scroll independently");
+    tapRecipe();
+    require(description() == beginning && !answer->Responded,
+            "Selecting the same recipe must reopen its description at the beginning");
+    button16(app,BTN_B);
+    require(answer->Responded && lot.Dialogs.empty(), "Could not close the detailed recipe");
+
+    if (!app.IsDesktop()) {
+        using namespace simapp::front;
+        answer = open();
+        const std::string ingredientName = "Four-Leaf Clover";
+        const auto hasIngredient = [&](const auto& value) {
+            return std::any_of(value.ingredients.begin(), value.ingredients.end(),
+                               [&](const auto& ingredient) { return ingredient.name == ingredientName; });
+        };
+        const auto containing = std::find_if(adult.begin(), adult.end(), hasIngredient);
+        require(containing != adult.end(), "The book fixture must provide Four-Leaf Clover");
+        const int index = int(containing - adult.begin());
+        for (int page = 0; page < index / rowsPerPage; ++page) button16(app, BTN_RIGHT);
+        for (int row = 0; row < index % rowsPerPage; ++row) button16(app, BTN_DOWN);
+        const auto ingredient = std::find_if(containing->ingredients.begin(), containing->ingredients.end(),
+            [&](const auto& value) { return value.name == ingredientName; });
+        const int slot = int(ingredient - containing->ingredients.begin());
+        const int y = 135 + slot * ((app.Top.Height - 150) / int(containing->ingredients.size()));
+        const int x = app.Top.Width - 124;
+        const auto wrapped = WrapUTF8(TS1Size::S9, ingredientName, 102);
+        require(wrapped.size() == 2, "The name fixture must exercise wrapping");
+        const int lineHeight = TextH(TS1Size::S9) + 1;
+        for (size_t line = 0; line < wrapped.size(); ++line) {
+            Canvas expected;
+            expected.Resize(102, lineHeight);
+            TextUTF8(expected, TS1Size::S9, 0, 0, wrapped[line], theme::TextBright);
+            int visibleInk = 0;
+            for (int row = 0; row < expected.Height; ++row) {
+                for (int column = 0; column < expected.Width; ++column) {
+                    const bool isInk = expected.Px[row * expected.Width + column] == theme::TextBright;
+                    const int target = (y + int(line) * lineHeight + row) * app.Top.Width + x + column;
+                    require(isInk == (app.Top.Px[target] == theme::TextBright),
+                            "The compact book did not draw the complete ingredient name");
+                    visibleInk += isInk;
+                }
+            }
+            require(visibleInk > 0, "The ingredient line comparison needs visible glyphs");
+        }
+        std::cout << "PASS compact-spellbook two complete ingredient lines match the rendered canvas\n";
+        button16(app, BTN_B);
+        require(answer->Responded && lot.Dialogs.empty(), "Could not close the ingredient fixture");
+    }
 
     require(actor.SetPersonData(VMPersonDataVariable::PersonsAge, 12), "Could not prepare child");
     const auto child = checkSources(9);
@@ -2728,6 +2837,49 @@ static int phonebookParity(App& app, LotSession& lot, std::string_view pages = {
         }
     }
     std::cout << "PASS phonebook directional endpoints, simultaneous keys and clean reopen\n";
+    enum class CallSelection { None, OnPress, WhileHeld, BeforePress };
+    for (auto selection : {CallSelection::None, CallSelection::OnPress, CallSelection::WhileHeld,
+                           CallSelection::BeforePress}) {
+        auto wait = std::make_shared<VMDialogResult>();
+        wait->Type = VMDialogType::TS1PhoneBook;
+        actor.Thread->BlockingState = wait;
+        PendingDialog book;
+        book.Type = uint8_t(wait->Type);
+        book.CallerID = actor.ObjectID;
+        book.Block = true;
+        original::PreparePhonebook(lot,book,app.IsDesktop());
+        require(book.ChoicesReady && !book.Choices.empty(), "The phonebook needs a first contact");
+        const auto firstNeighbor = std::to_string(book.Choices.front().Value);
+        book.ResolveChoiceSourceAfterUpdate(wait);
+        lot.Dialogs.push_back(std::move(book));
+        app.Frame({},0);
+        if (selection == CallSelection::BeforePress) button16(app,BTN_DOWN);
+        AppInput call;
+        call.DesktopPointer = app.IsDesktop();
+        require(app.ScriptButtonPos("simdlg0",call.TouchX,call.TouchY), "The phonebook Call control is unavailable");
+        call.TouchDown = call.Touching = true;
+        if (selection == CallSelection::OnPress) call.Down = BTN_DOWN;
+        app.Frame(call,0);
+        require(!wait->Responded, "Pressing Call must not commit the phonebook response");
+        call.TouchDown = false;
+        if (selection == CallSelection::WhileHeld) {
+            call.Down = BTN_DOWN;
+            app.Frame(call,0);
+        }
+        call.Down = 0;
+        call.Touching = false;
+        call.TouchUp = true;
+        app.Frame(call,0);
+        if (selection == CallSelection::None) {
+            require(!wait->Responded, "Call without a selection must keep the phonebook open");
+            button16(app,BTN_B);
+            require(wait->Responded && wait->ResponseCode == 0, "Could not cancel with no contact selected");
+        } else {
+            require(wait->Responded && wait->ResponseCode == 1 && wait->ResponseText == firstNeighbor,
+                    "A completed Call must use the neighbor selected before its release");
+        }
+        require(lot.Dialogs.empty(), "The phonebook wait should be removed once");
+    }
     {
         auto wait = std::make_shared<VMDialogResult>();
         wait->Type = VMDialogType::TS1PhoneBook;
