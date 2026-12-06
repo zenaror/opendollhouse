@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -126,30 +127,35 @@ final class ProfileFiles {
     static String copyExchangeDocument(InputStream source, Path inbox, String name, Path stage) throws IOException {
         Set<String> occupied = new HashSet<>();
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(inbox)) {
-            for (Path entry : entries) {
-                String folded = entry.getFileName().toString().toLowerCase(Locale.ROOT);
-                occupied.add(folded);
-                // The engine can keep a claimed import for retry in <archive>.importing[-N].
-                int claim = folded.lastIndexOf(".importing");
-                if (claim > 0 && Files.isDirectory(entry, NO_LINKS) &&
-                        folded.substring(claim).matches("\\.importing(-[0-9]+)?"))
-                    occupied.add(folded.substring(0, claim));
-            }
+            for (Path entry : entries) reserveExchangeName(occupied, entry);
         }
-        // Keep distinct imports without creating names the portable ZIP cannot represent together.
-        String queued = name;
-        if (occupied.contains(name.toLowerCase(Locale.ROOT))) {
-            int extension = name.lastIndexOf('.');
-            int stemEnd = name.offsetByCodePoints(0, Math.min(50, name.codePointCount(0, extension)));
-            String stem = name.substring(0, stemEnd);
-            String suffix = name.substring(extension);
-            int copy = 2;
-            do {
-                queued = stem + "-" + copy++ + suffix;
-            } while (occupied.contains(queued.toLowerCase(Locale.ROOT)));
-        }
+        String queued = availableExchangeName(name, occupied);
         copyDocument(source, inbox, queued, DOCUMENT_LIMIT, false, stage);
         return queued;
+    }
+
+    private static void reserveExchangeName(Set<String> occupied, Path entry) {
+        String folded = entry.getFileName().toString().toLowerCase(Locale.ROOT);
+        occupied.add(folded);
+        // The engine can keep a claimed import for retry in <archive>.importing[-N].
+        int claim = folded.lastIndexOf(".importing");
+        if (claim > 0 && Files.isDirectory(entry, NO_LINKS) &&
+                folded.substring(claim).matches("\\.importing(-[0-9]+)?"))
+            occupied.add(folded.substring(0, claim));
+    }
+
+    private static String availableExchangeName(String name, Set<String> occupied) {
+        if (!occupied.contains(name.toLowerCase(Locale.ROOT))) return name;
+        int extension = name.lastIndexOf('.');
+        int stemEnd = name.offsetByCodePoints(0, Math.min(50, name.codePointCount(0, extension)));
+        String stem = name.substring(0, stemEnd);
+        String suffix = name.substring(extension);
+        int copy = 2;
+        String candidate;
+        do {
+            candidate = stem + "-" + copy++ + suffix;
+        } while (occupied.contains(candidate.toLowerCase(Locale.ROOT)));
+        return candidate;
     }
 
     static boolean hasNeighbourhood(Path root) {
@@ -309,6 +315,7 @@ final class ProfileFiles {
     private static String importProfileLocked(Path profiles, InputStream source) throws IOException {
         Path stage = Files.createTempDirectory(profiles, ".incoming-");
         try {
+            Map<Path, Path> exchangeAliases = new LinkedHashMap<>();
             ZipEndInput bytes = new ZipEndInput(new BufferedInputStream(source));
             try (ZipInputStream zip = new ZipInputStream(bytes)) {
                 Set<String> names = new HashSet<>();
@@ -318,22 +325,37 @@ final class ProfileFiles {
                     String name = entry.getName();
                     if (entry.isDirectory() && name.endsWith("/")) name = name.substring(0, name.length() - 1);
                     String[] parts = name.split("/", -1);
-                    if (parts.length > 32 || names.size() >= ENTRY_LIMIT || !names.add(name.toLowerCase(Locale.ROOT)))
+                    if (parts.length > 32 || names.size() >= ENTRY_LIMIT || !names.add(name))
                         throw new IOException("Too many paths or duplicate paths in profile ZIP.");
                     Path output = stage;
+                    boolean alias = false;
                     StringBuilder relative = new StringBuilder();
                     for (int i = 0; i < parts.length; i++) {
                         String part = safeName(parts[i]);
                         if (i != 0) relative.append('/');
                         String spelling = relative.append(part).toString();
                         String previous = spellings.putIfAbsent(spelling.toLowerCase(Locale.ROOT), spelling);
-                        if ((previous != null && !previous.equals(spelling)) || spellings.size() > ENTRY_LIMIT)
+                        if (previous != null && !previous.equals(spelling)) {
+                            alias = i == parts.length - 1 && !entry.isDirectory() && exchangeName(part) &&
+                                    managedExchangeInbox(stage.relativize(output)) &&
+                                    Files.isRegularFile(stage.resolve(previous), NO_LINKS);
+                            if (!alias) throw new IOException("Too many paths or case-ambiguous paths in profile ZIP.");
+                        }
+                        if (spellings.size() > ENTRY_LIMIT)
                             throw new IOException("Too many paths or case-ambiguous paths in profile ZIP.");
                         if (i + 1 < parts.length || entry.isDirectory()) output = directory(output, part);
                         else output = output.resolve(part);
                     }
                     if (entry.isDirectory()) {
                         if (zip.read() != -1) throw new IOException("Directory contains unexpected data.");
+                    } else if (alias) {
+                        // Wait for the complete archive before reserving a suffix. A later
+                        // entry may already own that name even if the staged inbox does not.
+                        Path temp = Files.createTempFile(stage, ".exchange-alias-", ".tmp");
+                        exchangeAliases.put(output, temp);
+                        try (OutputStream out = Files.newOutputStream(temp, StandardOpenOption.WRITE)) {
+                            remaining -= copy(zip, out, remaining);
+                        }
                     } else {
                         try (OutputStream out = Files.newOutputStream(output,
                                 java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)) {
@@ -345,11 +367,31 @@ final class ProfileFiles {
             }
             if (!hasNeighbourhood(stage))
                 throw new IOException("Profile ZIP must contain its UserData folders at the top level.");
+            restoreExchangeAliases(exchangeAliases);
             String id = System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 8);
             Files.move(stage, profiles.resolve(id));
             return id;
         } finally {
             deleteStage(stage);
+        }
+    }
+
+    private static void restoreExchangeAliases(Map<Path, Path> aliases) throws IOException {
+        Map<Path, Set<String>> inboxNames = new HashMap<>();
+        for (Map.Entry<Path, Path> alias : aliases.entrySet()) {
+            Path original = alias.getKey();
+            Path inbox = original.getParent();
+            Set<String> occupied = inboxNames.get(inbox);
+            if (occupied == null) {
+                occupied = new HashSet<>();
+                try (DirectoryStream<Path> entries = Files.newDirectoryStream(inbox)) {
+                    for (Path entry : entries) reserveExchangeName(occupied, entry);
+                }
+                inboxNames.put(inbox, occupied);
+            }
+            String name = availableExchangeName(original.getFileName().toString(), occupied);
+            Files.move(alias.getValue(), inbox.resolve(name));
+            occupied.add(name.toLowerCase(Locale.ROOT));
         }
     }
 
@@ -484,16 +526,49 @@ final class ProfileFiles {
         }
     }
 
+    private static boolean managedExchangeInbox(Path relative) {
+        return relative.getNameCount() == 2 &&
+                relative.getName(0).toString().toLowerCase(Locale.ROOT).matches("userdata([2-9]|10)?") &&
+                relative.getName(1).toString().equalsIgnoreCase("Import");
+    }
+
     private static boolean legacyExchangeStage(Path relative) {
         // Older launchers staged a partial copy next to the inbox target.
         // Keep ambiguous files on disk, but do not move this reserved
         // intermediate format into another save profile.
         if (relative.getNameCount() != 3) return false;
         String name = relative.getFileName().toString();
-        return name.startsWith(".incoming-") &&
-                relative.getName(0).toString().toLowerCase(Locale.ROOT).matches("userdata([2-9]|10)?") &&
-                relative.getName(1).toString().equalsIgnoreCase("Import") &&
+        return name.startsWith(".incoming-") && managedExchangeInbox(relative.getParent()) &&
                 name.matches("\\.incoming-[0-9]+\\.tmp");
+    }
+
+    private static Map<String, String> exchangeArchiveAliases(Path directory) throws IOException {
+        // Older launchers could queue names that differ only by case. Give only
+        // those direct exchange files distinct names inside the ZIP.
+        Set<String> occupied = new HashSet<>();
+        Set<String> otherEntries = new HashSet<>();
+        List<String> imports = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+            int count = 0;
+            for (Path entry : entries) {
+                if (++count > ENTRY_LIMIT) throw new IOException("Profile exceeds the ZIP compatibility limits.");
+                String name = entry.getFileName().toString();
+                reserveExchangeName(occupied, entry);
+                if (Files.isRegularFile(entry, NO_LINKS) && exchangeName(name)) imports.add(safeName(name));
+                else otherEntries.add(name.toLowerCase(Locale.ROOT));
+            }
+        }
+        Collections.sort(imports);
+        Map<String, String> aliases = new HashMap<>();
+        Set<String> seen = new HashSet<>();
+        for (String name : imports) {
+            String folded = name.toLowerCase(Locale.ROOT);
+            if (otherEntries.contains(folded) || seen.add(folded)) continue;
+            String alias = availableExchangeName(name, occupied);
+            occupied.add(alias.toLowerCase(Locale.ROOT));
+            aliases.put(name, alias);
+        }
+        return aliases;
     }
 
     static void exportProfile(Path profile, OutputStream destination) throws IOException {
@@ -503,14 +578,28 @@ final class ProfileFiles {
                 long remaining = PROFILE_LIMIT;
                 int entries = 0;
                 final Set<String> names = new HashSet<>();
+                Path inbox;
+                Map<String, String> aliases = Collections.emptyMap();
                 @Override public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attrs)
                         throws IOException {
-                    if (!path.equals(profile)) entry(path, true);
+                    if (!path.equals(profile)) {
+                        Path relative = profile.relativize(path);
+                        entry(relative, true);
+                        if (managedExchangeInbox(relative)) {
+                            inbox = path;
+                            aliases = exchangeArchiveAliases(path);
+                        }
+                    }
                     return FileVisitResult.CONTINUE;
                 }
                 @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException {
-                    if (attrs.isRegularFile() && !legacyExchangeStage(profile.relativize(path))) {
-                        entry(path, false);
+                    Path relative = profile.relativize(path);
+                    if (attrs.isRegularFile() && !legacyExchangeStage(relative)) {
+                        if (path.getParent().equals(inbox)) {
+                            String alias = aliases.get(path.getFileName().toString());
+                            if (alias != null) relative = relative.resolveSibling(alias);
+                        }
+                        entry(relative, false);
                         try (InputStream input = Files.newInputStream(path)) {
                             remaining -= copy(input, zip, remaining);
                         }
@@ -518,8 +607,15 @@ final class ProfileFiles {
                     }
                     return FileVisitResult.CONTINUE;
                 }
-                private void entry(Path path, boolean directory) throws IOException {
-                    Path relative = profile.relativize(path);
+                @Override public FileVisitResult postVisitDirectory(Path path, IOException error) throws IOException {
+                    if (error != null) throw error;
+                    if (path.equals(inbox)) {
+                        inbox = null;
+                        aliases = Collections.emptyMap();
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+                private void entry(Path relative, boolean directory) throws IOException {
                     if (++entries > ENTRY_LIMIT || relative.getNameCount() > 32)
                         throw new IOException("Profile exceeds the ZIP compatibility limits.");
                     for (Path part : relative) safeName(part.toString());
