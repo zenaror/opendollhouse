@@ -1872,6 +1872,45 @@ static int ordinaryPopup(App& app, LotSession& lot) {
     }
     require(answer->Responded && answer->ResponseCode == 0 && lot.Dialogs.empty(), "Unicode label changed the VM response");
     std::cout << "PASS popup Unicode title=message=responses mixed CP932/UTF-8; response code=0\n";
+    // Confirmations consume a complete gesture just like the PC mouse path.
+    enum class Gesture { OutsideRelease, Canceled, ArriveOnRelease, ReleaseOnButton };
+    for (auto gesture : {Gesture::OutsideRelease, Gesture::Canceled, Gesture::ArriveOnRelease, Gesture::ReleaseOnButton}) {
+        const auto pending = std::make_shared<VMDialogResult>();
+        pending->Type = info.Operand.Type;
+        actor.Thread->BlockingState = pending;
+        show(1);
+        require(app.ScriptButtonPos("simdlg0",x,y),"the first confirmation button must be present");
+        AppInput pointer;
+        pointer.DesktopPointer=app.IsDesktop();
+        pointer.TouchX=gesture==Gesture::ArriveOnRelease ? 1 : x;
+        pointer.TouchY=gesture==Gesture::ArriveOnRelease ? 1 : y;
+        pointer.TouchDown=pointer.Touching=true;
+        app.Frame(pointer,0);
+        require(!pending->Responded && lot.Dialogs.size()==1,"pressing a confirmation must leave its VM request pending");
+        pointer.TouchDown=false;
+        if (gesture==Gesture::OutsideRelease || gesture==Gesture::ReleaseOnButton) {
+            pointer.TouchX=1; pointer.TouchY=1;
+            app.Frame(pointer,0);
+        }
+        if (gesture!=Gesture::OutsideRelease) {
+            pointer.TouchX=x; pointer.TouchY=y;
+        }
+        if (gesture==Gesture::Canceled) {
+            AppInput lost;
+            lost.DesktopPointer=app.IsDesktop();
+            lost.PointerCancelled=true;
+            app.Frame(lost,0);
+        }
+        pointer.Touching=false; pointer.TouchUp=true;
+        app.Frame(pointer,0);
+        if (gesture==Gesture::ReleaseOnButton)
+            require(pending->Responded && pending->ResponseCode==0 && lot.Dialogs.empty(),
+                    "releasing over the pressed confirmation must reply exactly once");
+        else require(!pending->Responded && lot.Dialogs.size()==1,
+                     "a canceled, retargeted or outside release must not reply");
+    }
+    std::cout<<"PASS confirmation commits only on release over the pressed button; drag and lost capture contained\n";
+
 
     if (!app.IsDesktop()) {
         VMDialogInfo textEntry;

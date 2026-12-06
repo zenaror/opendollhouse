@@ -801,9 +801,17 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         int hit=-1;for(size_t i=0;i<_Btns.size();++i)if(_Btns[i].R.Contains(in.TouchX,in.TouchY))hit=int(i);
         if(in.TouchDown)_DesktopPressed=hit;
         if(in.TouchUp){if(hit>=0 && hit==_DesktopPressed)chosen=hit;_DesktopPressed=-1;}
-    } else for (size_t i = 0; i < _Btns.size(); i++) if (_Btns[i].Update(in)) chosen = (int)i;
-    // the buttons are rebuilt every frame: a tap is a touch-down inside a button
-    if (!_DesktopWidth && chosen < 0 && in.TouchDown) for (size_t i = 0; i < _Btns.size(); i++) if (_Btns[i].R.Contains(in.TouchX, in.TouchY)) chosen = (int)i;
+    } else {
+        const bool canceled = in.PointerCancelled || _CompactDialog != &s.Dialogs.front();
+        if (canceled || in.TouchDown) {
+            for (auto& button : _Btns) button.Update(AppInput{});
+        }
+        if (!canceled) {
+            for (size_t i = 0; i < _Btns.size(); ++i) {
+                if (_Btns[i].Update(in)) chosen = int(i);
+            }
+        }
+    }
     const bool openPagedEditor = _UsePagedText && in.DesktopAction == DesktopCommand::Live &&
         s.Dialogs.front().Type == uint8_t(FSO::SimAntics::Primitives::VMDialogType::TextEntry);
     if (chosen < 0 && ((in.Down & BTN_A) || (_DesktopWidth && in.TextAccept) || openPagedEditor)) chosen = 0;
@@ -1557,6 +1565,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         _CompactType != d.Type || _CompactCaller != d.CallerID ||
         _CompactBlocking != d.Block || _CompactTutorial != d.Tutorial;
     if (newDialog) {
+        for (auto& button : _Btns) button.Update(AppInput{});
         _CompactHelpButton = {};
         _CompactHelpPressed = false;
         if (d.Type == 4 && !d.Block && !d.Tutorial && s.VM())
