@@ -18,9 +18,9 @@ namespace simapp { namespace front {
 class SaveOverlay {
 public:
     /// Takes the screens as they are now (the lot and its panel) and composes everything that does not change:
-    /// both screens dimmed, the top screen's panel with "Saving..." and `lotName` (may be empty), the touch screen's
+    /// both screens dimmed, the top screen's panel with "Saving..." and `lotNameUTF8` (may be empty), the touch screen's
     /// panel. Redraws then only copy these and draw the percentage, the step and the bar (cheap on the 3DS).
-    void Begin(const Canvas& top, const Canvas& bottom, const std::string& lotName);
+    void Begin(const Canvas& top, const Canvas& bottom, const std::string& lotNameUTF8);
     /// Both screens: "Saving house: 45%", `step` ("Drawing house picture"), the bar at `fraction`.
     void Draw(Canvas& top, Canvas& bottom, const std::string& step, float fraction) const;
     /// Frees the composed screens.

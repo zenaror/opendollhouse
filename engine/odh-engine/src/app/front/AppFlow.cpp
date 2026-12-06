@@ -21,6 +21,7 @@
 #include "app/front/LotSave.h"
 #include "app/front/SimDialogView.h"
 #include "app/front/SaveOverlay.h"
+#include "app/ui/OriginalTextEncoding.h"
 #include "simantics/VM.h"
 #include "simantics/primitives/VMSpecialEffect.h"
 #include "simantics/VMContext.h"
@@ -654,7 +655,13 @@ double App::SaveClock() const {
 void App::BeginSaveOverlay() {
     if (_Saving) return;
     std::string lotName;
-    if (_Session && _Front) if (auto lot = _Front->Model().Lot(_Session->HouseNumber)) lotName = lot->Name.empty() ? lot->Address : lot->Name;
+    if (!_Cfg.Desktop && _Session && _Front) {
+        auto& model = _Front->Model();
+        if (const auto* lot = model.Lot(_Session->HouseNumber)) {
+            lotName = model.LotDetails(lot->House).first;
+            if (lotName.empty()) lotName = original::LegacyToUTF8(lot->Name.empty() ? lot->Address : lot->Name);
+        }
+    }
     if (!_SaveView) _SaveView.reset(new front::SaveOverlay());
     _SaveView->Begin(Top, UI(), lotName);
     _Saving = true;
