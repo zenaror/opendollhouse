@@ -89,6 +89,31 @@ int main(){try{
     compactGraphics.Save(compactPreferences.string());
     compactGraphics.Load(compactPreferences.string(),false,true);
     need(compactGraphics.AntiAlias,"explicit compact antialiasing survives restart");
+    const auto savedPC=dir/"saved-pc.txt";
+    front::FrontSettings pcOptions;
+    pcOptions.SoundVolume=37;
+    pcOptions.Save(savedPC.string());
+    const auto previousPC=dir/"previous-pc.txt";
+    auto previousOptions=read(savedPC);
+    const std::string version="OptionsVersion=1\n";
+    const auto versionAt=previousOptions.find(version);
+    need(versionAt!=std::string::npos,"writer identifies portable preferences");
+    previousOptions.erase(versionAt,version.size());
+    {std::ofstream previous(previousPC);previous<<previousOptions;}
+    for (const auto& path : {savedPC,previousPC}) {
+        for (const bool handheld : {false,true}) {
+            front::FrontSettings moved;
+            moved.Load(path.string(),handheld,!handheld);
+            need(moved.AntiAlias && moved.Shadows && moved.Lighting && moved.InterfaceEffects &&
+                 moved.ExportHTML && moved.TerrainDetail==2 && moved.CharacterDetail==2 && moved.SoundVolume==37,
+                 "move complete PC settings into the target without changing explicit preferences");
+            moved.Save((dir/"moved.txt").string());
+            front::FrontSettings back;
+            back.Load((dir/"moved.txt").string());
+            need(back.AntiAlias && back.ExportHTML && back.TerrainDetail==2 && back.SoundVolume==37,
+                 "transfer settings back to PC");
+        }
+    }
     const auto malformed=dir/"malformed.txt";
     {std::ofstream f(malformed);f<<"SoundVolume=-12\nMusicVolume=777\nVoxVolume=60\nTerrainDetail=-2\nCharacterDetail=99\nAutonomyLevel=7\n";}
     front::FrontSettings bounded;bounded.Load(malformed.string());

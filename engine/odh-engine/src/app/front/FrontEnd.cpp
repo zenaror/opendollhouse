@@ -62,15 +62,28 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
         f = fopen(path.c_str(), "r");
     }
     if (!f) return;
+    int sharedOptionsVersion = 0;
     int handheldGraphicsVersion = 0;
+    bool hasBackgroundSimulation = false;
+    bool hasHeader = false;
+    bool hasLastNeighbourhood = false;
+    bool hasHandheldVersion = false;
     bool compactAntialiasPreference = false;
+    bool hasCompactPreference = false;
     char line[256];
     while (fgets(line, sizeof line, f)) {
+        if (std::string_view(line) == OptionsHeader) hasHeader = true;
         char key[64]; int v;
         if (sscanf(line, "%63[^=]=%d", key, &v) != 2) continue;
         std::string k = key;
-        if (k == "HandheldGraphicsVersion") handheldGraphicsVersion = v;
-        else if (k == "CompactAntialiasPreference") compactAntialiasPreference = v == 1;
+        if (k == "OptionsVersion") sharedOptionsVersion = v;
+        else if (k == "HandheldGraphicsVersion") {
+            hasHandheldVersion = true;
+            handheldGraphicsVersion = v;
+        } else if (k == "CompactAntialiasPreference") {
+            hasCompactPreference = true;
+            compactAntialiasPreference = v == 1;
+        }
 #ifdef __3DS__
         else if (k == "CompactHtmlPreference") compactHtmlPreference = v == 1;
 #endif
@@ -86,21 +99,31 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
         else if (k == "AutoCentering") AutoCentering = v != 0;
         else if (k == "FreeWill") FreeWill = v != 0;
         else if (k == "EdgeScrolling") EdgeScrolling = v != 0;
-        else if (k == "BackgroundSimulation") BackgroundSimulation = v != 0;
+        else if (k == "BackgroundSimulation") {
+            hasBackgroundSimulation = true;
+            BackgroundSimulation = v != 0;
+        }
         else if (k == "QuickTips") QuickTips = v != 0;
         else if (k == "AutoSnapshot") AutoSnapshot = v != 0;
         else if (k == "LivePIP") LivePIP = v != 0;
         else if (k == "ExportHTML") ExportHTML = v != 0;
         else if (k == "AutonomyLevel") AutonomyLevel = v;
         else if (k == "PlayIntro") PlayIntro = v != 0;
-        else if (k == "LastNeighbourhood") LastNeighbourhood = v;
+        else if (k == "LastNeighbourhood") {
+            hasLastNeighbourhood = true;
+            LastNeighbourhood = v;
+        }
     }
     fclose(f);
-    // These profiles formerly stored an inert PC value or omitted it entirely.
-    if ((CompactGraphics && !compactAntialiasPreference) ||
-        (HandheldGraphics && handheldGraphicsVersion < 4)) AntiAlias = false;
+    // The previous PC writer had no portable marker. An older complete file
+    // with the same schema has no provenance, so keep the player's values.
+    // Continue migrating explicitly versioned handheld and compact profiles.
+    const bool sharedOptions = sharedOptionsVersion >= 1 ||
+        (hasHeader && hasBackgroundSimulation && hasLastNeighbourhood && !hasHandheldVersion && !hasCompactPreference);
+    if (!sharedOptions && ((CompactGraphics && !compactAntialiasPreference) ||
+        (HandheldGraphics && handheldGraphicsVersion < 4))) AntiAlias = false;
 #ifdef __3DS__
-    if (!compactHtmlPreference) ExportHTML = false;
+    if (!sharedOptions && !compactHtmlPreference) ExportHTML = false;
 #endif
     SoundVolume=std::clamp(SoundVolume,0,100);
     MusicVolume=std::clamp(MusicVolume,0,100);
@@ -108,7 +131,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
     TerrainDetail=std::clamp(TerrainDetail,0,2);
     CharacterDetail=std::clamp(CharacterDetail,0,2);
     AutonomyLevel=std::clamp(AutonomyLevel,0,3);
-    if (HandheldGraphics) {
+    if (HandheldGraphics && !sharedOptions) {
         // Old profiles recorded PC values before handhelds exposed those controls.
         if (handheldGraphicsVersion < 1) {
             Shadows = Lighting = false;
@@ -127,6 +150,7 @@ void FrontSettings::Save(const std::string& path) const {
     FILE* f = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: the crash-safe writer
     if (!f) return;
     fputs(OptionsHeader, f);
+    fprintf(f, "OptionsVersion=1\n");
     if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=4\n");
     if (CompactGraphics) fprintf(f, "CompactAntialiasPreference=1\n");
     fprintf(f, "AntiAlias=%d\n", AntiAlias);
