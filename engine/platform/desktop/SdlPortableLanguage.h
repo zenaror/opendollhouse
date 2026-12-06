@@ -20,8 +20,6 @@ inline std::optional<uint8_t> ChoosePortableLanguage(SDL_Window* window,SDL_Rend
     // SDL is configured for physical positions: south is Cross on Vita, east is A on Switch.
     const auto confirm=vita?SDL_CONTROLLER_BUTTON_A:SDL_CONTROLLER_BUTTON_B;
     const auto cancel=vita?SDL_CONTROLLER_BUTTON_B:SDL_CONTROLLER_BUTTON_A;
-    const auto instructions=vita?"Choose language - X/Enter: confirm, O/Esc: cancel, or tap."
-                                :"Choose language - A/Enter: confirm, B/Esc: cancel, or tap.";
     simapp::AppInput state;
     portable.InitialState(state);
     InputSequence inputs;
@@ -32,8 +30,16 @@ inline std::optional<uint8_t> ChoosePortableLanguage(SDL_Window* window,SDL_Rend
     std::printf("[language-picker] open selected=%u\n",unsigned(picker.language()));std::fflush(stdout);
     for(;;){
         if(dirty){
-            const auto frame=picker.draw(width,height,false,true,
-                invalidSettings?"Saved language could not be read. Choose a language to continue.":"",instructions,true);
+            const bool portuguese=picker.language()==14;
+            const std::string_view instructions=portuguese
+                ? (vita ? "Idioma do jogo. X/Enter: confirmar, O/Esc: cancelar, ou toque."
+                        : "Idioma do jogo. A/Enter: confirmar, B/Esc: cancelar, ou toque.")
+                : (vita ? "Choose language - X/Enter: confirm, O/Esc: cancel, or tap."
+                        : "Choose language - A/Enter: confirm, B/Esc: cancel, or tap.");
+            const std::string_view notice=!invalidSettings ? "" : portuguese
+                ? "Não foi possível ler o idioma salvo. Escolha um idioma para continuar."
+                : "Saved language could not be read. Choose a language to continue.";
+            const auto frame=picker.draw(width,height,false,true,notice,instructions,true);
             const auto box=portable.Canvas().Box;
             if(SDL_UpdateTexture(texture,nullptr,frame.pixels.data(),width*4)!=0 ||
                SDL_RenderClear(renderer)!=0 || SDL_RenderCopy(renderer,texture,nullptr,&box)!=0)

@@ -4,6 +4,7 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // sims front end — see FrontUI.h. TS1(sims).
+#include "app/front/CompactControlText.h"
 #include "app/front/FrontUI.h"
 #include "app/front/CompactText.h"
 #include "app/cas/CASTextInput.h"
@@ -334,12 +335,14 @@ void PagedTextEdit::Draw(Canvas& c) {
     const auto foot = panel.Bottom() - 42;
     for (int y = panel.Y + 30, line = 0; y + 12 < foot && line < int(lines.size()); y += 12, ++line)
         TextUTF8(c, TS1Size::S10, panel.X + 10, y, lines[size_t(line)], col::Text);
-    const auto position = _TooLong ? original::LegacyToUTF8(InterfaceText("Page exceeds its text limit", "Texto excede o limite da p\xe1gina"))
+    const auto& controls=CompactSupplementalControls();
+    const auto position = _TooLong ? controls.pageTooLong
         : std::to_string(_Page + 1) + "/" + std::to_string(_Pages.size());
-    TextCenteredUTF8(c, TS1Size::S10, Rect(panel.X, foot - 1, w, 15), position, col::TextBlue);
-    auto& labels = FrontStrings::Get();
-    const std::array<std::string,5> names{"<", ">", InterfaceText("Edit", "Editar"),
-        original::LegacyToUTF8(labels.Get(152,0,"OK")), original::LegacyToUTF8(labels.Get(152,1,"Cancel"))};
+    TextCenteredUTF8(c,TS1Size::S10,Rect(panel.X,foot-1,w,15),
+        FitUTF8(TS1Size::S10,position,w-12),col::TextBlue);
+    auto& labels=FrontStrings::Get();
+    const std::array<std::string,5> names{"<",">",controls.edit,
+        labels.GetUTF8(152,0,"OK"),labels.GetUTF8(152,1,"Cancel")};
     const int bw = (w - 20) / 5;
     for (size_t i = 0; i < _Buttons.size(); ++i) {
         auto& b = _Buttons[i];
@@ -401,7 +404,7 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
         for (size_t i = 0; i < details.Fields.size(); ++i) {
             if (!details.Fields[i].Contains(in.TouchX, in.TouchY)) continue;
             if ((!_Desktop || PortableKeyboard) && i == 1) {
-                auto label = InterfaceTextUTF8("Description", "Descrição");
+                std::string label=CompactSupplementalControls().description;
                 details.Focus = int(i);
                 _PagedText.Start(std::move(label), details.Values[i], 4096, true);
                 return true;

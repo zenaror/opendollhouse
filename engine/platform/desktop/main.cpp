@@ -371,11 +371,6 @@ std::optional<uint8_t> ChooseLanguage(SDL_Window* window,SDL_Renderer* renderer,
         int width,int height,uint8_t initial,bool invalidSettings) {
     simapp::original::InstallTextBackendIfNeeded();
     odh_host::LanguagePicker picker(initial);
-#ifdef ODH_DESKTOP_PANGO
-    constexpr bool ascii=false;
-#else
-    constexpr bool ascii=true;
-#endif
     const auto windowID=SDL_GetWindowID(window);
     bool dirty=true;std::optional<std::pair<int,int>> pressed;
     for(;;){
@@ -383,12 +378,11 @@ std::optional<uint8_t> ChooseLanguage(SDL_Window* window,SDL_Renderer* renderer,
             std::string_view notice;
             if(invalidSettings){
                 notice=picker.language()==14 ?
-                    (ascii ? "Configuracoes ilegiveis. Confirme para guardar uma copia e criar novas configuracoes."
-                           : "Configurações ilegíveis. Confirme para guardar uma cópia e criar novas configurações.") :
+                    "Configurações ilegíveis. Confirme para guardar uma cópia e criar novas configurações." :
                     "Unreadable settings: confirm to preserve a backup and create new settings.";
             }
-            const auto frame=picker.draw(width,height,ascii,true,notice);
-            SDL_SetWindowTitle(window,picker.title(ascii).c_str());
+            const auto frame=picker.draw(width,height,false,true,notice,{},true);
+            SDL_SetWindowTitle(window,picker.title(false).c_str());
             if(SDL_UpdateTexture(texture,nullptr,frame.pixels.data(),width*4)!=0 ||
                SDL_RenderClear(renderer)!=0 || SDL_RenderCopy(renderer,texture,nullptr,nullptr)!=0)
                 throw std::runtime_error(std::string("Language picker presentation failed: ")+SDL_GetError());

@@ -3,6 +3,8 @@
  * If a copy of the MPL was not distributed with this file, You can obtain one at
  * http://mozilla.org/MPL/2.0/.
  */
+#include "app/front/CompactControlText.h"
+#include "app/front/CompactText.h"
 #include <algorithm>
 // sims app — see UIOptionsPanel.h
 #include "app/ui/UIOptionsPanel.h"
@@ -56,7 +58,7 @@ void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
 
     // ---- view controls (TS1 camera panel)
     int x0 = a.X + 8, y = a.Y + 24;
-    DrawText(c, FontId::Small, x0, y, "View", RGBA(150, 170, 255));
+    front::TextUTF8(c,FontId::Small,x0,y,front::CompactSupplementalControls().view,RGBA(150,170,255));
     y += 14;
     L->DrawArtButton(c, Rect(x0, y, 30, 30), "cpanel/Buttons/rotleft.bmp", 4, false, false, "<", "opt_rotl");
     L->DrawArtButton(c, Rect(x0 + 34, y, 30, 30), "cpanel/Buttons/rotright.bmp", 4, false, false, ">", "opt_rotr");
