@@ -147,12 +147,13 @@ static void inputAndTraceContract(simapp::LotSession& session, VMAvatar& actor, 
             require(screen.Pie.FindItem(item.Name, in.TouchX, in.TouchY), "the action has a live pointer target");
             in.DesktopPointer = desktop;
             in.TouchDown = in.Touching = true;
+            const auto before = actor.Thread->Queue.size();
             screen.Input(in, 16, 100);
-            if (desktop) {
-                in.TouchDown = in.Touching = false;
-                in.TouchUp = true;
-                screen.Input(in, 16, 116);
-            }
+            require(screen.Pie.IsOpen && actor.Thread->Queue.size() == before,
+                    "pressing a menu action must leave the queue untouched until release");
+            in.TouchDown = in.Touching = false;
+            in.TouchUp = true;
+            screen.Input(in, 16, 116);
         };
         choose(choice);
         require(!screen.Pie.IsOpen && actor.Thread->Queue.size() == 1, "choosing a real action closes the pie and enqueues once");

@@ -2987,6 +2987,108 @@ static int mapPointerGesture(App& app) {
     }
     require(destination == house, "Touch requested the wrong vacation destination");
     std::cout << "PASS map entry and vacation destination wait for release, aborted gestures never open either lot\n";
+
+    const auto filterPixels = [&] {
+        const Canvas& canvas = desktop ? top : bottom;
+        const Rect box = desktop ? Rect(18,26,757,23) : Rect(212,5,99,15);
+        std::vector<uint32_t> pixels;
+        for (int y = box.Y; y < box.Bottom(); ++y) {
+            const auto row = canvas.Px.begin() + y * canvas.Width;
+            pixels.insert(pixels.end(),row+box.X,row+box.Right());
+        }
+        return pixels;
+    };
+    std::vector<uint32_t> filtered;
+    for (int ending : {2, 0, 1}) {
+        destination = -1;
+        map.BeginPick(front::Area::Vacation, "Fixture destinations", [&](int picked) { destination = picked; });
+        AppInput neutral;
+        neutral.DesktopPointer = desktop;
+        map.Frame(neutral,16,top,bottom);
+        const auto original = filterPixels();
+        if (!desktop) {
+            AppInput open;
+            open.Down = BTN_X;
+            map.Frame(open,16,top,bottom);
+        }
+        const auto opened = filterPixels();
+        AppInput touch;
+        touch.DesktopPointer = desktop;
+        touch.TouchX = desktop ? 134 : 100;
+        touch.TouchY = desktop ? 35 : 56;
+        touch.TouchDown = touch.Touching = true;
+        map.Frame(touch,16,top,bottom);
+        const auto pressed = filterPixels();
+        touch.TouchDown = false;
+        if (ending == 0) {
+            touch.TouchX = touch.TouchY = 1;
+            map.Frame(touch,16,top,bottom);
+        } else if (ending == 1) {
+            AppInput canceled = neutral;
+            canceled.PointerCancelled = true;
+            map.Frame(canceled,16,top,bottom);
+        }
+        touch.Touching = false;
+        touch.TouchUp = true;
+        map.Frame(touch,16,top,bottom);
+        if (!desktop && ending != 2) {
+            AppInput close;
+            close.Down = BTN_X;
+            map.Frame(close,16,top,bottom);
+        }
+        map.Frame(neutral,16,top,bottom);
+        const auto after = filterPixels();
+        if (ending == 2) {
+            filtered = after;
+            require(after != original, "A completed click must change the selected destination filter");
+        } else require(after == original, "Aborted filter click changed the destination filter");
+        require(pressed != filtered && (!desktop ? pressed == opened : true) &&
+                map.Picking() && destination < 0, "Filter press changed the active results or selected a lot");
+    }
+    std::cout << "PASS Vacation filter retains its original selection on aborted gestures\n";
+
+    front::NhoodModel model;
+    for (int ending : {0, 1, 2}) {
+        front::FamilyPicker family;
+        family.Desktop = desktop;
+        std::vector<front::FamilyPicker::ImportEntry> entries;
+        for (const auto& filename : {"Hick_10.FAM", "Kat_6.FAM"}) {
+            front::FamilyPicker::ImportEntry entry;
+            entry.Path = FSO::Content::Content::Get()->SimsCompleteDir + "/UserData/Patch/" + filename;
+            FSO::Content::TS1::TS1FamFile data;
+            require(FSO::Content::TS1::TS1FamilyImport::Read(entry.Path,data), "Expected a real family archive");
+            entry.Info.Name = data.Name;
+            entries.push_back(std::move(entry));
+        }
+        const auto first = entries[0].Path, second = entries[1].Path, row = entries[1].Info.Name;
+        family.ShowImport(&model,std::move(entries));
+        Canvas& canvas = desktop ? top : bottom;
+        family.DrawBottom(canvas);
+        AppInput down;
+        down.Down = BTN_DOWN;
+        family.Update(down);
+        family.DrawBottom(canvas);
+        require(family.SelectedFamily() == 0, "Native navigation did not select the first family");
+        std::string imported;
+        family.OnImport = [&](const std::string& path) { imported = path; };
+        AppInput touch;
+        touch.DesktopPointer = desktop;
+        require(family.RowPos(row,touch.TouchX,touch.TouchY), "Could not find the second rendered family row");
+        touch.TouchDown = touch.Touching = true;
+        family.Update(touch);
+        require(family.SelectedFamily() == 0 && imported.empty(), "Pressing a family row changed the next import");
+        touch.TouchDown = false;
+        if (ending == 0) { touch.TouchX = touch.TouchY = 1; family.Update(touch); }
+        if (ending == 1) { AppInput canceled; canceled.PointerCancelled = true; family.Update(canceled); }
+        touch.TouchUp = true;
+        touch.Touching = false;
+        family.Update(touch);
+        AppInput confirm;
+        confirm.Down = BTN_A;
+        family.Update(confirm);
+        require(imported == (ending == 2 ? second : first), "Family import received the wrong selected archive");
+    }
+    std::cout << "PASS family selector imports the previous family after drag-off or cancellation and the new family after release\n";
     return 0;
 }
 
@@ -3088,6 +3190,47 @@ static int lotActionGesture(App& app, LotSession& session) {
     return 0;
 }
 
+static int tutorialGesture(App& app, LotSession& session) {
+    app.Speed = 0;
+    CheatState::Get().Sweep = false;
+    auto* avatar = session.SelectedSim();
+    require(avatar && session.VM()->RegisterTS1Tutorial(avatar), "Expected an adult to anchor the tutorial");
+    PendingDialog lesson;
+    lesson.Type = 4;
+    lesson.Tutorial = true;
+    lesson.Message = "Read the lesson before returning to the lot.";
+    session.Dialogs.push_back(std::move(lesson));
+    app.Frame({},0);
+    require(app.DrawnFrame().modal && session.Dialogs.size() == 1, "The tutorial did not appear");
+    for (int ending : {0,1,2,3}) {
+        AppInput touch;
+        touch.DesktopPointer = app.IsDesktop();
+        touch.TouchX = app.IsDesktop() ? app.Top.Width-13 : 24;
+        touch.TouchY = app.IsDesktop() ? 10 : 224;
+        touch.TouchDown = touch.Touching = true;
+        app.Frame(touch,0);
+        require(app.DrawnFrame().modal == (ending < 3) && session.Dialogs.size() == 1,
+                "Pressing the tutorial toggle must keep the current disclosure");
+        touch.TouchDown = false;
+        if (ending == 0) { touch.TouchX = touch.TouchY = 1; app.Frame(touch,0); }
+        if (ending == 1) {
+            AppInput canceled;
+            canceled.DesktopPointer = app.IsDesktop();
+            canceled.PointerCancelled = true;
+            app.Frame(canceled,0);
+        }
+        touch.TouchUp = true;
+        touch.Touching = false;
+        app.Frame(touch,0);
+        std::cout << "Tutorial gesture " << ending << " visible=" << app.DrawnFrame().modal
+                  << " queued=" << session.Dialogs.size() << '\n';
+        require(app.DrawnFrame().modal == (ending != 2) && session.Dialogs.size() == 1,
+                "Tutorial toggle should follow a matched touch while leaving its VM notice pending");
+    }
+    std::cout << "PASS tutorial can collapse and reopen after a completed gesture, with its VM notice still pending\n";
+    return 0;
+}
+
 int main(int argc,char**argv){try{
  require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-object-hover|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-live-assets|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details|compact-popup|desktop-popup|compact-cas-text|desktop-cas-text|compact-download-save|desktop-download-reopen|desktop-download-absent");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
@@ -3101,6 +3244,7 @@ int main(int argc,char**argv){try{
  const bool pause = mode=="compact-pause-label" || mode=="desktop-pause-label";
  const bool workDetail = mode=="compact-live-work" || mode=="desktop-live-work";
  const bool lotAction = mode=="compact-lot-gesture" || mode=="desktop-lot-gesture";
+ const bool tutorialTouch = mode=="compact-tutorial-gesture" || mode=="desktop-tutorial-gesture";
  // Compact fixtures exercise presentation and input without independent
  // lot scripts introducing dialogs at the same frame boundary.
  if(compact || mode=="desktop-visit-art" || mode=="desktop-old-town-art")CheatState::Get().Sweep=false;
@@ -3148,7 +3292,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch" || pause || workDetail || lotAction;
+                           mode=="portable-desktop-touch" || pause || workDetail || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -3167,6 +3311,7 @@ int main(int argc,char**argv){try{
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);
  if(lotAction)return lotActionGesture(a,*s);
+ if(tutorialTouch)return tutorialGesture(a,*s);
  if(mode=="compact-live-assets")return compactLiveAssets(a,*s);
  if(pause)return pauseLabel(a,c.Desktop);
  if(workDetail)return liveWorkDetail(a,*s,c.Desktop);

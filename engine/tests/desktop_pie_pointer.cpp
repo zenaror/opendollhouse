@@ -228,6 +228,7 @@ static void compact_details_reader() {
     rowTouch.TouchX=70;
     rowTouch.TouchY=39;
     picker.Update(rowTouch);
+    picker.Update(pointer(rowTouch.TouchX,rowTouch.TouchY,false,true));
     AppInput confirmFamily;
     confirmFamily.Down=BTN_A;
     picker.Update(confirmFamily);
