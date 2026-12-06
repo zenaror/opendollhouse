@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include "odh/ui_bitmap.hpp"
+#include "odh/cas_controls.hpp"
 #include "window_input.hpp"
 #include <algorithm>
 #include <array>
@@ -20,17 +21,6 @@ inline CasQuestionText cas_question_text(CasQuestion question){
     throw odh::FormatError("unknown CAS confirmation");
 }
 inline bool cas_question_uses_ok_cancel(CasQuestion question){return question==CasQuestion::discard_family;}
-enum class CasControl {
-    family_name,add,remove,edit,done,cancel,member,name,bio,adult,child,female,male,dark,medium,light,
-    body_previous,body_next,head_previous,head_next,trait
-};
-inline bool cas_control_enabled(CasControl control,bool character,bool family_named,bool sim_named,
-                                std::size_t members,bool member_selected){
-    if(control==CasControl::add)return family_named&&members<8;
-    if(control==CasControl::edit||control==CasControl::remove)return member_selected;
-    if(control==CasControl::done)return character?sim_named:family_named&&members>0;
-    return true;
-}
 inline void step_cas_trait(std::array<std::uint8_t,5>& traits,std::size_t index,int target){
     auto& points=traits.at(index);
     if(target<points&&points>0)--points;

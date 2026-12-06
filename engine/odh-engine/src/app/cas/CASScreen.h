@@ -29,6 +29,7 @@
 #include "app/cas/CASSimDesc.h"
 #include "app/cas/CASSimPreview.h"
 #include "app/cas/CASTextInput.h"
+#include "odh/cas_controls.hpp"
 
 #ifndef __3DS__
 #include "app/front/FrontUI.h"
@@ -161,6 +162,7 @@ private:
     void EndDesktopText(bool cancel);
 
     // ---- logic ----
+    bool ControlEnabled(odh_host::CasControl control) const;
     void Layout();
     const Control* Hit(int x, int y) const;
     void OnTap(const std::string& id, int x, int y);

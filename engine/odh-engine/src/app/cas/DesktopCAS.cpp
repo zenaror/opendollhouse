@@ -188,8 +188,7 @@ void CASScreen::LayoutDesktop() {
     bool character=_Page==Page::Sim;
     for(const auto& widget:odh_host::cas_layout(character,_Family.Members.size())){
         const auto& r=widget.box;
-        bool enabled=odh_host::cas_control_enabled(widget.control,character,!_Family.LastName.empty(),!_Edit.FirstName.empty(),
-            _Family.Members.size(),_Selected>=0&&_Selected<int(_Family.Members.size()));
+        const bool enabled=ControlEnabled(widget.control);
         add(r.x,r.y,r.width,r.height,CasID(widget),enabled);
     }
 #endif
@@ -213,7 +212,7 @@ void CASScreen::DrawDesktop(Canvas& c) {
     view.selected=_Selected>=0?std::optional<size_t>{size_t(_Selected)}:std::nullopt;
     if(!_Dialog.Open&&_MouseX>=0&&_MouseY>=0)view.hovered=odh_host::cas_widget_at(view.controls,_MouseX-_DesktopX,_MouseY-_DesktopY);
     for(size_t i=0;i<view.controls.size();++i){auto id=CasID(view.controls[i]);if(_TextField==id)view.focus=i;if(_Touching&&_Pressed==id)view.pressed=i;}
-    view.enabled=[&](odh_host::CasControl control){return odh_host::cas_control_enabled(control,sim,!_Family.LastName.empty(),!_Edit.FirstName.empty(),_Family.Members.size(),_Selected>=0&&_Selected<int(_Family.Members.size()));};
+    view.enabled=[this](odh_host::CasControl control){return ControlEnabled(control);};
     view.on=[&](odh_host::CasControl control){using C=odh_host::CasControl;return (control==C::male&&_Edit.Gender==CASGender::Male)||(control==C::female&&_Edit.Gender==CASGender::Female)||
         (control==C::adult&&_Edit.Age==CASAge::Adult)||(control==C::child&&_Edit.Age==CASAge::Child)||(control==C::light&&_Edit.Skin==CASSkin::Light)||
         (control==C::medium&&_Edit.Skin==CASSkin::Medium)||(control==C::dark&&_Edit.Skin==CASSkin::Dark);};

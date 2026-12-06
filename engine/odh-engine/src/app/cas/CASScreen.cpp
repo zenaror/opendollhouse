@@ -296,11 +296,12 @@ void CASScreen::EditText(const std::string& what) {
         req.Hint = BioCaption(true);
         req.Initial = _Edit.Bio;
         req.Multiline = true;
-        req.AllowEmpty = true;
         target = &_Edit.Bio;
     }
     if (!target) return;
     req.MaxLength = KeyboardUnits(limit);
+    // Allow clearing the draft. RequestDone still requires a name to save.
+    req.AllowEmpty = true;
     req.UTF8 = true;
     std::string out;
     if (TextInput(req, out)) {
@@ -439,7 +440,14 @@ bool CASScreen::ReloadEngineNeighbourhood(const std::string& userDataDir) {
 
 // ------------------------------------------------------------------------------------------- input
 
+bool CASScreen::ControlEnabled(odh_host::CasControl control) const {
+    return odh_host::cas_control_enabled(control, _Page == Page::Sim, !_Family.LastName.empty(),
+        !_Edit.FirstName.empty(), _Family.Members.size(),
+        _Selected >= 0 && _Selected < int(_Family.Members.size()));
+}
+
 void CASScreen::Layout() {
+    using odh_host::CasControl;
     if (_Cfg.Desktop) { LayoutDesktop(); return; }
     _Controls.clear();
     auto add = [this](const Rect& r, const std::string& id, bool en = true) { _Controls.push_back({ r, id, en }); };
@@ -470,7 +478,7 @@ void CASScreen::Layout() {
         add(L::Bio, "bio");
         add(L::Random, "random");
         add(L::Cancel, "cancel");
-        add(L::Done, "done", !_Edit.FirstName.empty());
+        add(L::Done, "done", ControlEnabled(CasControl::done));
         return;
     }
     add(F::Name, "familyname");
@@ -478,11 +486,11 @@ void CASScreen::Layout() {
         int col = i % 4, row = i / 4;
         add(Rect(F::Members.X + 3 + col * 50, F::Members.Y + 3 + row * 60, 48, 58), "member" + std::to_string(i), i < (int)_Family.Members.size());
     }
-    add(_Art.FamilyBtnPos[0], "add", (int)_Family.Members.size() < CASFamilyDesc::MaxMembers);
+    add(_Art.FamilyBtnPos[0], "add", ControlEnabled(CasControl::add));
     add(_Art.FamilyBtnPos[1], "delete", _Selected >= 0 && _Selected < (int)_Family.Members.size());
     add(_Art.FamilyBtnPos[2], "edit", _Selected >= 0 && _Selected < (int)_Family.Members.size());
     add(F::Cancel, "cancel");
-    add(F::Done, "done", _Family.CanFinish());
+    add(F::Done, "done", ControlEnabled(CasControl::done));
 }
 
 const CASScreen::Control* CASScreen::Hit(int x, int y) const {
@@ -1002,7 +1010,7 @@ void CASScreen::DrawSimBottom(Canvas& c) {
     }
     // done / cancel
     DrawArtButton(c, _Art.SimCancel, L::Cancel, "cancel", false, true, _Art.StrUTF8(130, 12, "Cancel"), 6);
-    DrawArtButton(c, _Art.SimDone, L::Done, "done", false, !_Edit.FirstName.empty(), _Art.StrUTF8(130, 11, "Done"), 6);
+    DrawArtButton(c, _Art.SimDone, L::Done, "done", false, ControlEnabled(odh_host::CasControl::done), _Art.StrUTF8(130, 11, "Done"), 6);
 }
 
 // ------------------------------------------------------------------------------------------- Create A Family
@@ -1019,9 +1027,13 @@ void CASScreen::DrawFamilyTop(Canvas& c) {
     DrawText(c, FontId::Bold, 392 - TextWidth(FontId::Bold, funds) - 8, 12, funds, RGBA(150, 230, 120));
     int n = (int)_Family.Members.size();
     if (n == 0) {
+        const bool named = !_Family.LastName.empty();
+        const auto hint = named ? _Art.StrUTF8(129, 0, "Add a New Sim")
+                                : _Art.StrUTF8(129, 12, "Enter Last Name:");
         front::TextCenteredUTF8(c, FontId::Bold, Rect(0, 100, 400, 20),
-                                front::FitUTF8(FontId::Bold, _Art.StrUTF8(129, 0, "Add a New Sim"), 392), TextCyan);
-        DrawTextCentered(c, FontId::Small, Rect(0, 122, 400, 16), "Tap the  +  button on the touch screen", TextHint);
+                                front::FitUTF8(FontId::Bold, hint, 392), TextCyan);
+        if (named)
+            DrawTextCentered(c, FontId::Small, Rect(0, 122, 400, 16), "Tap the  +  button on the touch screen", TextHint);
         return;
     }
     SyncLineup();
@@ -1079,7 +1091,7 @@ void CASScreen::DrawFamilyBottom(Canvas& c) {
     }
     // Add / Delete / Edit
     bool haveSel = _Selected >= 0 && _Selected < (int)_Family.Members.size();
-    DrawArtButton(c, _Art.Add, _Art.FamilyBtnPos[0], "add", false, (int)_Family.Members.size() < CASFamilyDesc::MaxMembers, "+");
+    DrawArtButton(c, _Art.Add, _Art.FamilyBtnPos[0], "add", false, ControlEnabled(odh_host::CasControl::add), "+");
     DrawArtButton(c, _Art.Delete, _Art.FamilyBtnPos[1], "delete", false, haveSel, "Del");
     DrawArtButton(c, _Art.Edit, _Art.FamilyBtnPos[2], "edit", false, haveSel, "Edit");
     // the selected Sim's summary
@@ -1109,7 +1121,7 @@ void CASScreen::DrawFamilyBottom(Canvas& c) {
     }
     // funds + Done / Cancel
     DrawArtButton(c, _Art.FamCancel, F::Cancel, "cancel", false, true, _Art.StrUTF8(129, 4, "Cancel"), 6);
-    DrawArtButton(c, _Art.FamDone, F::Done, "done", false, _Family.CanFinish(), _Art.StrUTF8(129, 3, "Done"), 6);
+    DrawArtButton(c, _Art.FamDone, F::Done, "done", false, ControlEnabled(odh_host::CasControl::done), _Art.StrUTF8(129, 3, "Done"), 6);
     std::string funds = Money(_Family.Budget);
     DrawTextCentered(c, FontId::Bold, Rect(114, 216, 92, 16), funds, RGBA(150, 230, 120));
 }
