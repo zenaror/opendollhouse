@@ -3143,10 +3143,42 @@ static int mapPointerGesture(App& app) {
         }
         touch.TouchUp = true;
         touch.Touching = false;
+        if (ending == 3) touch.Down = BTN_A | BTN_B;
+        if (ending == 4) touch.Down = BTN_B;
         map.Frame(touch, 16, top, bottom);
         require(outcome() == activate, "Lot activation must have a matching release on the selected lot");
     };
     const auto requested = [&] { return frontend->RequestedLot >= 0; };
+    AppInput mapCancelAndConfirm;
+    mapCancelAndConfirm.DesktopPointer = desktop;
+    mapCancelAndConfirm.Down = BTN_A | BTN_B;
+    require(map.LotPos(69,mapCancelAndConfirm.TouchX,mapCancelAndConfirm.TouchY), "Map fixture needs House 69");
+    map.SelectHouse(69);
+    map.Frame(mapCancelAndConfirm,16,top,bottom);
+    require(!requested(), "Cancel plus Confirm without a release must not enter a lot");
+    AppInput manage;
+    manage.DesktopPointer = desktop;
+    require(map.ButtonPos("bulldoze",manage.TouchX,manage.TouchY), "Expected the actual property management button");
+    manage.TouchDown = manage.Touching = true;
+    map.Frame(manage,16,top,bottom);
+    manage.TouchDown = manage.Touching = false;
+    manage.TouchUp = true;
+    map.Frame(manage,16,top,bottom);
+    map.SelectHouse(69);
+    map.Frame(mapCancelAndConfirm,16,top,bottom);
+    require(!requested() && !map.Dialog.Open, "Cancel plus Confirm must not open an eviction notice");
+    manage.Touching = manage.TouchDown = true;
+    manage.TouchUp = false;
+    map.Frame(manage,16,top,bottom);
+    manage.Touching = manage.TouchDown = false;
+    manage.TouchUp = true;
+    map.Frame(manage,16,top,bottom);
+    map.SelectHouse(69);
+    testLot(69, 4, true, [&] { return map.Dialog.Open; });
+    AppInput dismiss;
+    dismiss.Down = BTN_B;
+    map.Frame(dismiss,16,top,bottom);
+    require(!map.Dialog.Open && !requested(), "Eviction should await confirmation and cancel without entering");
     if (!desktop) {
         const auto& lots = frontend->Model().Lots;
         const auto other = std::find_if(lots.begin(), lots.end(), [](const auto& lot) { return lot.House != 69; });
@@ -3155,9 +3187,10 @@ static int mapPointerGesture(App& app) {
         testLot(69, 2, false, requested);
         require(map.SelectedHouse() == 69, "The first compact tap should select the lot");
     }
-    for (int ending = 0; ending < 3; ++ending) {
+    for (int ending : {0,1,2,3,4}) {
+        frontend->RequestedLot = -1;
         map.SelectHouse(69);
-        testLot(69, ending, ending == 2, requested);
+        testLot(69, ending, ending >= 2, requested);
     }
     require(frontend->RequestedLot == 69, "Touch requested the wrong residential lot");
     if (!desktop) {
@@ -3169,18 +3202,30 @@ static int mapPointerGesture(App& app) {
     }
     frontend->RequestedLot = -1;
 
-    int destination = -1;
-    map.BeginPick(front::Area::Vacation, "Fixture destination", [&](int house) { destination = house; });
-    map.Frame({}, 16, top, bottom);
+    int destination = -2, destinationCalls = 0;
+    const auto beginPick = [&] {
+        map.BeginPick(front::Area::Vacation, "Fixture destination", [&](int house) {
+            destination = house;
+            ++destinationCalls;
+        });
+        map.Frame({},16,top,bottom);
+    };
+    beginPick();
     const auto& lots = frontend->Model().Lots;
     const auto community = std::find_if(lots.begin(), lots.end(), [](const auto& lot) { return lot.Community; });
     require(community != lots.end(), "Destination gesture needs a vacation community lot");
     const int house = community->House;
-    for (int ending = 0; ending < 3; ++ending) {
+    require(map.LotPos(house,mapCancelAndConfirm.TouchX,mapCancelAndConfirm.TouchY), "Expected a reachable Vacation lot");
+    map.SelectHouse(house);
+    map.Frame(mapCancelAndConfirm,16,top,bottom);
+    require(destination == -1 && destinationCalls == 1, "Cancel plus Confirm must only cancel destination selection");
+    for (int ending : {0,1,2,3,4}) {
+        if (!map.Picking()) beginPick();
+        destination = -2;
         map.SelectHouse(house);
-        testLot(house, ending, ending == 2, [&] { return destination >= 0; });
+        testLot(house, ending, ending >= 2, [&] { return destination >= 0; });
     }
-    require(destination == house, "Touch requested the wrong vacation destination");
+    require(destination == house && destinationCalls == 4, "Touch requested the wrong vacation destination");
     std::cout << "PASS map entry and vacation destination wait for release, aborted gestures never open either lot\n";
 
     const auto filterPixels = [&] {

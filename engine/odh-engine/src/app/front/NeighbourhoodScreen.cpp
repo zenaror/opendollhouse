@@ -1762,7 +1762,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
     if(_FE->IsDesktop()){FrameDesktop(in,top,dtMs);return;}
 #endif
     // ---------------- input (dialog > picker > banner > map)
-    if (in.TouchDown || in.PointerCancelled || (in.Down & BTN_B)) _CompactPressedHouse = -1;
+    if (in.TouchDown || in.PointerCancelled) _CompactPressedHouse = -1;
     if (Dialog.Open || Picker.Open) _CompactFilterPressed = -1;
     if (Dialog.Open) { _CompactPressedHouse = -1; Dialog.Update(in); }
     else if (Picker.Open) { _CompactPressedHouse = -1; Picker.Update(in); }
@@ -1820,7 +1820,8 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
             }
             if (best >= 0) { _Sel = best; _CompactPressedHouse = -1; _ManualCam = false; Sound("ui_nhood_rollover"); }
         }
-        if ((in.Down & BTN_A) && _Sel >= 0) { _CompactPressedHouse = -1; Activate(_Sel); }
+        if (in.Down & BTN_B) _CompactPressedHouse = -1;
+        else if ((in.Down & BTN_A) && _Sel >= 0) { _CompactPressedHouse = -1; Activate(_Sel); }
         if (_PickDone) { if (in.Down & (BTN_B | BTN_START)) FinishPick(-1); }
         else {
         if (in.Down & BTN_B) { SetToolMode(Mode::Normal); _MovingFamily = -1; }
