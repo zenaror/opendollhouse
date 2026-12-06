@@ -2515,6 +2515,20 @@ static int spellbookParity(App& app, LotSession& lot) {
     tapRecipe();
     require(description() == beginning && !answer->Responded,
             "Selecting the same recipe must reopen its description at the beginning");
+
+    AppInput reselect;
+    reselect.DesktopPointer = app.IsDesktop();
+    reselect.TouchX = recipeX;
+    reselect.TouchY = recipeY;
+    reselect.TouchDown = reselect.Touching = true;
+    app.Frame(reselect,0);
+    reselect.TouchDown = reselect.Touching = false;
+    reselect.TouchUp = true;
+    if (app.IsDesktop()) reselect.WheelY = -1;
+    else reselect.Down = BTN_Y;
+    app.Frame(reselect,0);
+    require(description() == beginning && !answer->Responded,
+            "Reselecting the recipe must return to its start after same-frame scrolling");
     button16(app,BTN_B);
     require(answer->Responded && lot.Dialogs.empty(), "Could not close the detailed recipe");
 

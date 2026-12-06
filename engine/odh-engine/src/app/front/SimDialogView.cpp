@@ -511,12 +511,12 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
     if (in.Down & (BTN_RIGHT | BTN_R)) turnPage(1);
     if (in.Down & BTN_UP) select(_SpellSel - 1);
     if (in.Down & BTN_DOWN) select(_SpellSel + 1);
+    _SpellDetailLine = std::clamp(_SpellDetailLine + int((in.Down & BTN_Y) || touched == SpellReadDown) -
+                                   int((in.Down & BTN_X) || touched == SpellReadUp), 0, _SpellDetailLast);
     // As on PC, a completed tap is independent of controller navigation.
     if (touched == SpellBack) turnPage(-1);
     else if (touched == SpellNext) turnPage(1);
     else if (touched >= SpellFirstRow) select(touched - SpellFirstRow);
-    _SpellDetailLine = std::clamp(_SpellDetailLine + int((in.Down & BTN_Y) || touched == SpellReadDown) -
-                                   int((in.Down & BTN_X) || touched == SpellReadUp), 0, _SpellDetailLast);
     if (in.TextCancel || (in.Down & BTN_B) || touched == SpellClose) {
         FrontSound("ui_click");
         _CompactBookIdentity.clear();
