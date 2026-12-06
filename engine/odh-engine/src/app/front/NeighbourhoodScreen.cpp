@@ -633,6 +633,7 @@ void NeighbourhoodScreen::Enter(Area a) {
     _MovingFamily = -1;
     _Sel = -1;
     _CompactPressedHouse = -1;
+    _CompactFilterPressed = -1;
     _ManualCam = false;
 #ifndef __3DS__
     if(!_FE->IsDesktop())
@@ -797,6 +798,7 @@ void NeighbourhoodScreen::FinishPick(int house) {
     _PickTitle.clear();
     _CompactFiltersOpen = false;
     _CompactPressedHouse = -1;
+    _CompactFilterPressed = -1;
     BuildButtons();
     if (cb) cb(house);
 }
@@ -1657,23 +1659,44 @@ bool NeighbourhoodScreen::CompactDestinationInput(const AppInput& input) {
     if (!_PickDone) return false;
     const auto filters = DestinationFilters(_Area);
     if (filters.Count == 0) return false;
+    constexpr int launcher = -2;
+    if (input.PointerCancelled) {
+        const bool captured = _CompactFiltersOpen || _CompactFilterPressed != -1;
+        _CompactFilterPressed = -1;
+        return captured;
+    }
     if (!_CompactFiltersOpen) {
-        if (!(input.Down & BTN_X) && !(input.TouchDown && compactFilterButton.Contains(input.TouchX, input.TouchY)))
-            return false;
-        _CompactFilterCursor = std::max(0, _CompactDestinationFilter);
-        _CompactFiltersOpen = true;
-        return true;
+        const bool hit = compactFilterButton.Contains(input.TouchX, input.TouchY);
+        if (input.TouchDown) _CompactFilterPressed = hit ? launcher : -1;
+        const bool captured = _CompactFilterPressed == launcher;
+        if ((input.Down & BTN_X) || (captured && input.TouchUp && hit)) {
+            _CompactFilterPressed = -1;
+            _CompactFilterCursor = std::max(0, _CompactDestinationFilter);
+            _CompactFiltersOpen = true;
+            return true;
+        }
+        if (input.TouchUp) _CompactFilterPressed = -1;
+        return captured;
     }
     if (input.Down & (BTN_B | BTN_X)) {
         _CompactFiltersOpen = false;
+        _CompactFilterPressed = -1;
         return true;
     }
     if (input.Down & BTN_UP) _CompactFilterCursor = std::max(0, _CompactFilterCursor - 1);
     if (input.Down & BTN_DOWN) _CompactFilterCursor = std::min(filters.Count - 1, _CompactFilterCursor + 1);
     int picked = input.Down & BTN_A ? _CompactFilterCursor : -1;
-    if (input.TouchDown)
-        for (int i = 0; i < filters.Count; ++i)
-            if (CompactFilterRow(i).Contains(input.TouchX, input.TouchY)) picked = i;
+    if (input.TouchDown || input.TouchUp) {
+        int hit = -1;
+        for (int i = 0; i < filters.Count; ++i) {
+            if (CompactFilterRow(i).Contains(input.TouchX, input.TouchY)) { hit = i; break; }
+        }
+        if (input.TouchDown) _CompactFilterPressed = hit;
+        if (input.TouchUp) {
+            if (hit >= 0 && hit == _CompactFilterPressed) picked = hit;
+            _CompactFilterPressed = -1;
+        }
+    }
     if (picked >= 0) {
         const auto feature = filters.Options[picked].feature;
         const auto& lots = _FE->Model().Lots;
@@ -1682,6 +1705,7 @@ bool NeighbourhoodScreen::CompactDestinationInput(const AppInput& input) {
             })) {
             _CompactDestinationFilter = picked;
             _CompactFiltersOpen = false;
+            _CompactFilterPressed = -1;
             Sound("ui_click");
         }
     }
@@ -1739,6 +1763,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
 #endif
     // ---------------- input (dialog > picker > banner > map)
     if (in.TouchDown || in.PointerCancelled || (in.Down & BTN_B)) _CompactPressedHouse = -1;
+    if (Dialog.Open || Picker.Open) _CompactFilterPressed = -1;
     if (Dialog.Open) { _CompactPressedHouse = -1; Dialog.Update(in); }
     else if (Picker.Open) { _CompactPressedHouse = -1; Picker.Update(in); }
     else if (CompactDestinationInput(in)) _CompactPressedHouse = -1;

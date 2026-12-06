@@ -230,6 +230,7 @@ void FamilyPicker::Show(NhoodModel* model, int targetLot) {
     _Original.reset();
 #endif
     _Sel = targetLot<0?-1:0; _Scroll = 0;
+    _CompactPressedFamily.reset();
     _InfoFamily = -1; _InfoMember = _BioLine = _BioLast = 0; _InfoControls = {};
     Open = true;
 }
@@ -258,6 +259,11 @@ void FamilyPicker::Update(const AppInput& input) {
     in.TouchX-=_OriginX; in.TouchY-=_OriginY;
     const float factor=Desktop?2.5f:1.0f;
     if (!Open) return;
+    if (in.PointerCancelled) {
+        _CompactPressedFamily.reset();
+        for (auto* button : {&_Add, &_Delete, &_MoveIn, &_Cancel, &_Previous, &_Next}) button->Update({});
+        return;
+    }
     _List = Families();
     int n = (int)_List.size();
     if (_Sel >= n) _Sel = n - 1;
@@ -292,11 +298,23 @@ void FamilyPicker::Update(const AppInput& input) {
         if(_Next.Update(in)) _Scroll=std::min(n-Rows,_Scroll+Rows);
         if(in.WheelY) _Scroll=std::max(0,std::min(n-Rows,_Scroll-in.WheelY));
     }
+    if (in.Down & (BTN_UP | BTN_DOWN)) _CompactPressedFamily.reset();
+    if (in.TouchDown || in.TouchUp) {
+        int row = -1;
+        std::optional<std::string> hit;
+        for (int i = _Scroll; i < std::min(n, _Scroll + Rows); ++i) {
+            if (!RowRect(i).Contains(in.TouchX, in.TouchY)) continue;
+            row = i;
+            hit = ImportMode ? Imports[size_t(i)].Path : std::to_string(_List[size_t(i)]->ChunkID);
+            break;
+        }
+        if (in.TouchDown) _CompactPressedFamily = hit;
+        if (in.TouchUp) {
+            if (hit && hit == _CompactPressedFamily) _Sel = row;
+            _CompactPressedFamily.reset();
+        }
+    }
     if (in.TouchDown) {
-        for (int i = _Scroll; i < std::min(n, _Scroll + Rows); i++)
-            if (RowRect(i).Contains(in.TouchX, in.TouchY)) {
-                _Sel = i;
-            }
         // scroll arrows (right of the list)
         if (!Desktop && n > Rows && Rect(int(300*factor), int(28*factor), int(18*factor), int(40*factor)).Contains(in.TouchX, in.TouchY)) _Scroll = std::max(0, _Scroll - 1);
         if (!Desktop && n > Rows && Rect(int(300*factor), int(160*factor), int(18*factor), int(40*factor)).Contains(in.TouchX, in.TouchY)) _Scroll = std::min(n - Rows, _Scroll + 1);

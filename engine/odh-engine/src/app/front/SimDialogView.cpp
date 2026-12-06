@@ -679,18 +679,31 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
 }
 
 bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInput& in, bool modal) {
-    if (_CompactDialog != &dialog || in.PointerCancelled) return false;
-    const auto pressed = [&](const Rect& rect) {
-        return in.TouchDown && rect.W && rect.Contains(in.TouchX, in.TouchY);
+    if (_CompactDialog != &dialog || in.PointerCancelled) {
+        _CompactPagePressed = -1;
+        return false;
+    }
+    enum PageControl { None = -1, LessonToggle, PreviousPage, NextPage };
+    const auto target = [&]() -> int {
+        const auto hit = [&](const Rect& rect) { return rect.W && rect.Contains(in.TouchX, in.TouchY); };
+        if (hit(_CompactLessonToggle)) return LessonToggle;
+        if (_CompactLastPage && hit(_CompactPrevious)) return PreviousPage;
+        if (_CompactLastPage && hit(_CompactNext)) return NextPage;
+        return None;
     };
-    if (pressed(_CompactLessonToggle)) {
+    const int hit = (in.TouchDown || in.TouchUp) ? target() : None;
+    if (in.TouchDown) _CompactPagePressed = hit;
+    const bool captured = _CompactPagePressed != None;
+    if (modal && (in.Down & (BTN_UP | BTN_DOWN))) _CompactPagePressed = None;
+    const int clicked = in.TouchUp && std::exchange(_CompactPagePressed, None) == hit ? hit : None;
+    if (clicked == LessonToggle) {
         _CompactLessonOpen = !_CompactLessonOpen;
         return true;
     }
-    if (!_CompactLastPage) return false;
-    const bool previous = pressed(_CompactPrevious) || (modal && (in.Down & BTN_UP));
-    const bool next = pressed(_CompactNext) || (modal && (in.Down & BTN_DOWN));
-    if (!previous && !next) return false;
+    if (!_CompactLastPage) return captured;
+    const bool previous = clicked == PreviousPage || (modal && (in.Down & BTN_UP));
+    const bool next = clicked == NextPage || (modal && (in.Down & BTN_DOWN));
+    if (!previous && !next) return captured;
     const int page = _CompactFirstLine / _CompactPageLines + int(next) - int(previous);
     _CompactFirstLine = std::clamp(page, 0, _CompactLastPage) * _CompactPageLines;
     return true;
@@ -1612,6 +1625,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         _CompactMessage = msg;
         _CompactFirstLine = 0;
         _CompactLessonOpen = true;
+        _CompactPagePressed = -1;
     }
     if (!_CompactHelpOpen && _CompactHelpButton.Width) {
         if (lot.Pie.IsOpen) return false;

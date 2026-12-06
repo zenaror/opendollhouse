@@ -157,6 +157,7 @@ private:
     std::string _PickTitle;
     int _CompactDestinationFilter = -1;
     int _CompactFilterCursor = 0;
+    int _CompactFilterPressed = -1;
     bool _CompactFiltersOpen = false;
     bool CompactDestinationInput(const AppInput& in);
     void DrawCompactDestinationFilters(Canvas& canvas);

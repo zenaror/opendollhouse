@@ -64,6 +64,7 @@ private:
     std::string _CompactMessage;
     int _CompactFirstLine = 0, _CompactLastPage = 0, _CompactPageLines = 0;
     Rect _CompactPrevious{}, _CompactNext{}, _CompactLessonToggle{};
+    int _CompactPagePressed = -1;
     bool _CompactLessonOpen = true;
     Canvas _CompactHelpButton;
     Rect _CompactHelpRect{};
