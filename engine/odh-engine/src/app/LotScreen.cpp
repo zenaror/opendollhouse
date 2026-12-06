@@ -2038,8 +2038,16 @@ void LotScreen::DrawTop() {
     }
     // level indicator when not on the ground floor (TS1 shows the story in the view controls)
     if (s.World()->State.Level() > 1) {
-        char lv[32]; snprintf(lv, sizeof lv, "%s", GameText::Get().UI(138, s.World()->State.Level() - 1, "Second Story").c_str());
-        DrawTextShadow(*Top, FontId::Small, Top->Width - 4 - TextWidth(FontId::Small, lv), Top->Height - 16, lv, RGBA(255, 255, 255), RGBA(0, 0, 0, 180));
+        const int story = s.World()->State.Level() - 1;
+        if (Desktop) {
+            char lv[32]; snprintf(lv, sizeof lv, "%s", GameText::Get().UI(138, story, "Second Story").c_str());
+            DrawTextShadow(*Top, FontId::Small, Top->Width - 4 - TextWidth(FontId::Small, lv), Top->Height - 16, lv, RGBA(255, 255, 255), RGBA(0, 0, 0, 180));
+        } else {
+            constexpr auto font = FontId::Small;
+            const auto label = front::FitUTF8(font, GameText::Get().UIUTF8(138, story, "Second Story"), Top->Width - 8);
+            front::TextUTF8(*Top, font, Top->Width - 4 - front::TextWidthUTF8(font, label),
+                            Top->Height - 16, label, RGBA(255, 255, 255), RGBA(0, 0, 0, 180));
+        }
     }
     DrawCheatOverlays();
     DrawCursor();
