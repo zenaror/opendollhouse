@@ -147,6 +147,7 @@ private:
     void GoToNeighbourhood(int n); // FIX(sims) SAVE: Switch + the broken-file offer
     void DrawTop(Canvas& top);
     bool DrawBottom(Canvas& bottom);
+    std::string LotRollover(const LotInfo& lot,bool desktop,bool picking);
     void DrawPopup(Canvas& top, const LotInfo& lot, int sx, int sy);
     void Tip(const std::string& t) { _Tip = t; _TipTime = 2500; }
     void Sound(const char* name);

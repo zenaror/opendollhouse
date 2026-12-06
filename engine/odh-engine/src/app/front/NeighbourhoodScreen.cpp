@@ -61,14 +61,50 @@ bool IsPrivateImportDirectory(const std::string& queue, const std::string& saveR
         fs::symlink_status(fs::path(queue).parent_path(), error).type() == fs::file_type::directory && !error;
 }
 
+bool ReadyImportClaim(const fs::path& archive) {
+    const auto directory = archive.parent_path();
+    const std::string prefix = archive.filename().string() + ".importing";
+    const std::string name = directory.filename().string();
+    if (name != prefix && (name.compare(0, prefix.size() + 1, prefix + "-") != 0 ||
+        name.size() == prefix.size() + 1 || name.find_first_not_of("0123456789", prefix.size() + 1) != std::string::npos))
+        return false;
+    std::error_code error;
+    return fs::symlink_status(directory, error).type() == fs::file_type::directory && !error &&
+        fs::symlink_status(directory / ".retry", error).type() == fs::file_type::directory && !error;
+}
+
+bool IsQueuedImportPath(const fs::path& path, const fs::path& queue) {
+    const auto parent = path.parent_path();
+    return parent == queue || (parent.parent_path() == queue && ReadyImportClaim(path));
+}
+
 bool IsPrivateImportFile(const std::string& path, const std::string& saveRoot, const std::string& dataRoot,
                          const char* extension) {
     const auto queue = WCF::Find(saveRoot, "UserData/Import");
-    if (fs::path(path).parent_path() != fs::path(queue) ||
+    if (!IsQueuedImportPath(fs::path(path), fs::path(queue)) ||
         WCF::Lower(fs::path(path).extension().string()) != extension ||
         !IsPrivateImportDirectory(queue, saveRoot, dataRoot)) return false;
     std::error_code error;
     return fs::symlink_status(path, error).type() == fs::file_type::regular && !error;
+}
+
+std::vector<std::string> ListPrivateImports(const std::string& queue, const char* extension) {
+    auto result = WCF::FilesWithExt(queue, extension, false);
+    constexpr const char* claim = ".importing";
+    for (const auto& entry : FSO::Files::ListDirectory(queue)) {
+        if (!entry.IsDir) continue;
+        const size_t suffix = entry.Name.rfind(claim);
+        if (suffix == std::string::npos) continue;
+        const auto path = fs::path(queue) / entry.Name / entry.Name.substr(0, suffix);
+        if (WCF::Lower(path.extension().string()) == extension && ReadyImportClaim(path))
+            result.push_back(path.string());
+    }
+    result.erase(std::remove_if(result.begin(), result.end(), [](const std::string& path) {
+        std::error_code error;
+        return fs::symlink_status(path, error).type() != fs::file_type::regular || error;
+    }), result.end());
+    std::sort(result.begin(), result.end());
+    return result;
 }
 
 }
@@ -85,13 +121,7 @@ static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std:
     const auto* extension = magic ? ".mtf" : ".fam";
     const auto queue = WCF::Find(saveRoot, "UserData/Import");
     std::vector<std::string> files;
-    if (IsPrivateImportDirectory(queue, saveRoot, dataRoot)) {
-        for (auto& path : WCF::FilesWithExt(queue, extension, false)) {
-            std::error_code error;
-            if (fs::symlink_status(path, error).type() == fs::file_type::regular && !error)
-                files.push_back(std::move(path));
-        }
-    }
+    if (IsPrivateImportDirectory(queue, saveRoot, dataRoot)) files = ListPrivateImports(queue, extension);
     if (!magic && (!classicInbox || queue.empty())) {
         for (const auto& dir : {WCF::Find(userDir, "Export"), WCF::Find(saveRoot, "Export"),
                                WCF::Find(dataRoot, "Export")}) {
@@ -157,14 +187,7 @@ std::vector<std::string> EditorLotImportQueue(Area area, const std::string& save
     if (!extension) return {};
     const auto folder = WCF::Find(saveRoot, "UserData/Import");
     if (!IsPrivateImportDirectory(folder, saveRoot, dataRoot)) return {};
-    const auto read = [&](const char* suffix) {
-        auto paths = WCF::FilesWithExt(folder, suffix, false);
-        paths.erase(std::remove_if(paths.begin(), paths.end(), [&](const std::string& path) {
-            return !IsPrivateImportFile(path, saveRoot, dataRoot, suffix);
-        }), paths.end());
-        std::sort(paths.begin(), paths.end());
-        return paths;
-    };
+    const auto read = [&](const char* suffix) { return ListPrivateImports(folder, suffix); };
     auto lots = read(extension);
     if (area == Area::Neighbourhood) {
         auto residential = read(".rdt");
@@ -185,12 +208,24 @@ bool MissingImportPath(const fs::path& path) {
 // The claim survives an interruption without putting the import back in the queue.
 class ImportArchiveClaim {
 public:
-    explicit ImportArchiveClaim(const std::string& source)
-        : _Source(source), _Directory(source + ".importing"), _Archive(_Directory / _Source.filename()) {}
+    explicit ImportArchiveClaim(const std::string& source) : _Source(source), _Retry(ReadyImportClaim(_Source)) {
+        if (_Retry) {
+            _Archive = _Source;
+            _Directory = _Archive.parent_path();
+            _Source = _Directory.parent_path() / _Archive.filename();
+        }
+    }
 
     bool Take() {
         std::error_code error;
-        if (!fs::create_directory(_Directory, error)) return false;
+        if (_Retry) return fs::remove(_Directory / ".retry", error) && !error;
+        const auto base = _Source.string() + ".importing";
+        _Directory = base;
+        for (unsigned attempt = 1; !fs::create_directory(_Directory, error); ++attempt) {
+            if (attempt > 100 || (error && error != std::errc::file_exists)) return false;
+            _Directory = base + "-" + std::to_string(attempt);
+        }
+        _Archive = _Directory / _Source.filename();
         FSO::Files::SafeFile::ReleaseHandles(_Source.string());
         fs::rename(_Source, _Archive, error);
         if (!error) return true;
@@ -208,10 +243,10 @@ public:
 
     bool Restore() const {
         std::error_code error;
-        // A hard link fails if a producer has staged another file at the old
-        // name. Where links aren't available, keep the original claim intact.
+        // Publish without replacing another producer's file. On volumes without
+        // hard links, the same queue can show the intact, explicitly retryable claim.
         fs::create_hard_link(_Archive, _Source, error);
-        if (error) return false;
+        if (error) return fs::create_directory(_Directory / ".retry", error) && !error;
         Discard();
         return true;
     }
@@ -225,6 +260,7 @@ public:
 
 private:
     fs::path _Source, _Directory, _Archive;
+    bool _Retry;
 };
 
 std::string FormatImportText(const std::string& format, const std::string& family, int house) {
@@ -467,12 +503,14 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
         return;
     }
     auto frame=view.draw(map,p.Art.get(),original::LegacyToUTF8(FrontStrings::Get().Get(152,1,"Cancel")),original::TextLanguage(),M.Current+1,
-        [&](uint16_t house){odh_host::NeighborhoodHoverText text;auto* lot=M.Lot(house);if(lot){text.address=original::LegacyToUTF8(lot->Address);auto* moving=_Mode==Mode::MoveIn?M.Family(_MovingFamily):nullptr;text.family_summary=M.Rollover(*lot,moving,true,view.picking_destination && _Area==Area::Neighbourhood);
-                if(_Mode==Mode::Rezone){
-                    auto& strings=FrontStrings::Get();
-                    if(lot->Family>=0){const auto hint=strings.Get(134,9);text.family_summary+="\n"+InterfaceLabel(hint.substr(hint.rfind('\n')+1));}
-                    else text.family_summary=InterfaceLabel(Format(strings.Get(134,19),{lot->Name,lot->Desc}));
-                }}return text;},
+        [&](uint16_t house){
+            odh_host::NeighborhoodHoverText text;
+            if (const auto* lot=M.Lot(house)) {
+                text.address=original::LegacyToUTF8(lot->Address);
+                text.family_summary=LotRollover(*lot,true,view.picking_destination);
+            }
+            return text;
+        },
         [&](uint32_t guid)->const odh::BitmapImage*{auto it=p.Faces.find(guid);return it==p.Faces.end()?nullptr:&it->second;},
         [&](uint32_t guid)->const odh::BitmapImage*{
             auto miniature=p.Thumbnails.find(guid);if(miniature!=p.Thumbnails.end())return &miniature->second;
@@ -1769,10 +1807,20 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
 
 // ======================================================================= drawing
 
+std::string NeighbourhoodScreen::LotRollover(const LotInfo& lot,bool desktop,bool picking) {
+    auto& model=_FE->Model();
+    const auto* moving=_Mode==Mode::MoveIn ? model.Family(_MovingFamily) : nullptr;
+    auto text=model.Rollover(lot,moving,desktop,picking && _Area==Area::Neighbourhood);
+    if (_Mode!=Mode::Rezone) return text;
+    auto& strings=FrontStrings::Get();
+    if (lot.Family<0) return InterfaceLabel(Format(strings.Get(134,19),{lot.Name,lot.Desc}));
+    const auto hint=strings.Get(134,9);
+    return text+"\n"+InterfaceLabel(hint.substr(hint.rfind('\n')+1));
+}
+
 void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int sy) {
     auto& M = _FE->Model();
-    const FamilyInfo* moving = (_Mode == Mode::MoveIn) ? M.Family(_MovingFamily) : nullptr;
-    std::string text = M.Rollover(lot, moving, _FE->IsDesktop(), _PickDone && _Area == Area::Neighbourhood);
+    std::string text = LotRollover(lot,_FE->IsDesktop(),bool(_PickDone));
     if (_Mode == Mode::Evict) {
         auto& T = FrontStrings::Get();
         if (lot.Family >= 0) {
