@@ -33,7 +33,7 @@ bool Equal(const TS1RouteRect& a,const TS1RouteRect& b){return a.X1==b.X1&&a.Y1=
 BHAVInstruction Expression(Scope lhs,int16_t li,Scope rhs,int16_t ri,VMExpressionOperator op=VMExpressionOperator::Assign){
  BHAVInstruction i;i.Opcode=2;VMExpressionOperand p;p.LhsOwner=lhs;p.LhsData=li;p.RhsOwner=rhs;p.RhsData=ri;p.Operator=op;p.Write(i.Operand.data());return i;
 }
-enum class Mutation{None,Contain,OutOfWorld,Penalty};
+enum class Mutation{None,Contain,OutOfWorld,Penalty,MoveNextOutOfWorld};
 struct Fixture {
  VMContext Context{nullptr};VM Machine{&Context,nullptr};IffFile Iff;
  FSO::Content::GameObjectResource Resource{&Iff,nullptr,nullptr,"route-callback-contract",true};
@@ -101,8 +101,11 @@ struct Fixture {
   if(mutation==Mutation::Contain){
    tree->Instructions.push_back(Expression(Scope::StackObjectID,0,Scope::Literal,Support->ObjectID));
    BHAVInstruction i;i.Opcode=46;VMSnapOperand p;p.Mode=VMSnapSlotScope::BeContained;p.Write(i.Operand.data());tree->Instructions.push_back(i);
-  }else if(mutation==Mutation::OutOfWorld){
-   tree->Instructions.push_back(Expression(Scope::StackObjectID,0,Scope::MyObject,int16_t(VMStackObjectVariable::ObjectId)));
+  }else if(mutation==Mutation::OutOfWorld||mutation==Mutation::MoveNextOutOfWorld){
+   if(mutation==Mutation::MoveNextOutOfWorld){
+    tree->Instructions.push_back(Expression(Scope::MyObject,int16_t(VMStackObjectVariable::RoutePenalty),Scope::Literal,1));
+    tree->Instructions.push_back(Expression(Scope::StackObjectID,0,Scope::Literal,Candidate->ObjectID));
+   }else tree->Instructions.push_back(Expression(Scope::StackObjectID,0,Scope::MyObject,int16_t(VMStackObjectVariable::ObjectId)));
    BHAVInstruction i;i.Opcode=16;VMFindLocationForOperand p;p.Mode=1;p.Write(i.Operand.data());tree->Instructions.push_back(i);
   }else if(mutation==Mutation::Penalty){
    tree->Instructions.push_back(Expression(Scope::MyObject,int16_t(VMStackObjectVariable::RoutePenalty),Scope::Literal,1));
@@ -149,7 +152,41 @@ void PostCallbackPenalty(){Fixture f;f.Callback(*f.Candidate,4096,Mutation::Pena
  f.Expected(f.Collect(),{61,61,83,83,10});Check(f.Candidate->GetValue(VMStackObjectVariable::RoutePenalty)==1,"authored penalty assignment did not commit");}
 void TrueCallback(){Fixture f;f.Callback(*f.Candidate,4096,Mutation::None,true);auto got=f.Collect();
  Check(got.size()==1&&Equal(got[0],{85,37,107,59,INT32_MAX}),"TRUE allow-intersection callback still emitted an obstacle");}
+void OverlappingSuccessor(){
+ Fixture baseline;
+ baseline.Position(*baseline.Candidate,96,48);
+ baseline.Callback(*baseline.Tail,4097,Mutation::None,false);
+ baseline.Callback(*baseline.Candidate,4096,Mutation::None,false);
+ const auto both=TS1CollectRouteObjectObstacles(*baseline.Caller);
+ Check(baseline.CallbackOrder==std::vector<int16_t>{baseline.Tail->ObjectID,baseline.Candidate->ObjectID},
+       "overlapping occupants were not both visited in manager order");
+ Check(both.size()==2&&Equal(both[0],both[1]),
+       "overlapping occupants did not contribute the same rectangle independently");
+
+ Fixture changed;
+ changed.Position(*changed.Candidate,96,48);
+ changed.Callback(*changed.Tail,4097,Mutation::MoveNextOutOfWorld,false);
+ changed.Callback(*changed.Candidate,4096,Mutation::None,false);
+ const auto after=TS1CollectRouteObjectObstacles(*changed.Caller);
+ Check(changed.Candidate->Position()==LotTilePos::OUT_OF_WORLD&&!changed.Candidate->Footprint,
+       "entry 5 did not move the next obstacle out of the room");
+ Check(changed.CallbackOrder==std::vector<int16_t>{changed.Tail->ObjectID}&&changed.OutOfWorldCalls==1,
+       "enumeration still checked the next obstacle after its live removal");
+ Check(changed.Tail->GetAttribute(3)==77&&changed.Candidate->GetAttribute(0)==0&&!changed.Exceptions&&!changed.Dialogs,
+       "the surviving callback did not finish normally or the removed occupant executed");
+ Check(after.size()==1&&Equal(after[0],{85,37,107,59,10}),
+       "the last overlapping contributor or its post-callback penalty was lost");
+
+ // A true result still moves the next object but excludes the current one.
+ Fixture allowed;
+ allowed.Position(*allowed.Candidate,96,48);
+ allowed.Callback(*allowed.Tail,4097,Mutation::MoveNextOutOfWorld,true);
+ allowed.Callback(*allowed.Candidate,4096,Mutation::None,false);
+ Check(TS1CollectRouteObjectObstacles(*allowed.Caller).empty()&&
+       allowed.CallbackOrder==std::vector<int16_t>{allowed.Tail->ObjectID}&&allowed.Tail->GetAttribute(3)==77,
+       "true callback lost its mutation or left a rectangle");
 }
-int main(){try{VM::UseWorld(false);NumericCaller();ContainedFalse();OutOfWorldFalse();ZeroExtentPenalty();PostCallbackPenalty();TrueCallback();
+}
+int main(){try{VM::UseWorld(false);NumericCaller();ContainedFalse();OutOfWorldFalse();ZeroExtentPenalty();PostCallbackPenalty();TrueCallback();OverlappingSuccessor();
  std::cout<<"PASS TS1 route entry5 callback numeric integration: "<<Checks<<" checks\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
