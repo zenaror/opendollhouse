@@ -123,6 +123,23 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     Check(rotate.size()==2 && rotate[0].TouchDown && rotate[1].Touching && !rotate[1].TouchCamera,
           "one-finger drag still starts the ordinary object gesture");
     send(SDL_FINGERUP,4,.56f,.5f,3800);
+    // Android reuses finger IDs after both contacts lift. When a motion
+    // cancels a pan, either contact can be the first to release.
+    for (const bool secondaryFirst : {true,false}) {
+        send(SDL_FINGERDOWN,1,.42f,.47f,4000);
+        auto begin=send(SDL_FINGERDOWN,2,.48f,.53f,4020);
+        Check(begin.size()==1 && begin[0].TouchCamera && begin[0].MouseRightDown,
+              "two fingers must work after cancelled capture and reversed release order");
+        const auto border=send(SDL_FINGERMOTION,1,.01f,.47f,4070);
+        Check(border.size()==1 && border[0].TouchCamera && border[0].MouseRightUp,
+              "outside motion releases only the camera");
+        Check(send(SDL_FINGERUP,secondaryFirst?2:1,.48f,.53f,4100).empty(), "first release must not place");
+        Check(send(SDL_FINGERUP,secondaryFirst?1:2,.48f,.53f,4130).empty(), "second release must not place");
+        send(SDL_FINGERDOWN,2,.47f,.53f,4200);
+        const auto fresh=send(SDL_FINGERUP,2,.47f,.53f,4250);
+        Check(fresh.size()==2 && fresh[0].TouchDown && fresh[1].TouchUp,
+              "both cancelled finger IDs must be reusable on their next touch");
+    }
 }
 static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile) {
     const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,

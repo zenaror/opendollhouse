@@ -182,12 +182,13 @@ public:
                 RearTouch(event,state,inputs,focused,textOwner);return true;
             }
             if(profile_==PortableInputProfile::Vita&&e.touchId!=0)return true;
-            if(blockedFinger_){
-                if(event.type==SDL_FINGERUP && Same(*blockedFinger_,e))blockedFinger_.reset();
-                return true;
-            }
+            // A cancelled two-finger pan can receive either release first.
             if(blockedCameraFinger_&&Same(*blockedCameraFinger_,e)){
                 if(event.type==SDL_FINGERUP)blockedCameraFinger_.reset();
+                return true;
+            }
+            if(blockedFinger_){
+                if(event.type==SDL_FINGERUP && Same(*blockedFinger_,e))blockedFinger_.reset();
                 return true;
             }
             if(!focused||inputs.Discarding())return true;
