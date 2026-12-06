@@ -273,6 +273,14 @@ void FamilyPicker::Update(const AppInput& input) {
     _List = Families();
     int n = (int)_List.size();
     if (_Sel >= n) _Sel = n - 1;
+    if (_Cancel.Update(in) || (in.Down & BTN_B)) {
+        if (OnCancel) OnCancel();
+        return;
+    }
+    const auto canActivate = [&](const FamilyInfo* family) {
+        return family && (ImportMode || TargetLot < 0 ||
+            _M->CanMoveIn(family->ChunkID, TargetLot) == NhoodModel::MoveResult::Ok);
+    };
     if (!Desktop && _Sel >= 0) {
         int memberDelta = int(bool(in.Down & BTN_RIGHT)) - int(bool(in.Down & BTN_LEFT));
         int bioDelta = int(bool(in.Down & BTN_ZR)) - int(bool(in.Down & BTN_ZL));
@@ -291,8 +299,10 @@ void FamilyPicker::Update(const AppInput& input) {
             return;
         }
     }
+    // The desktop picker checks the row available at the start of the frame.
+    // First navigation highlights a row; a subsequent A can activate it.
+    const bool confirm = (in.Down & BTN_A) && _Sel >= 0 && canActivate(_List[size_t(_Sel)]);
     if (in.Down & (BTN_UP | BTN_DOWN)) {
-        _CompactPressedFamily.reset();
         _Sel = StepFamilySelection(_Sel, n, in.Down);
         if (_Sel >= 0) {
             if (_Sel < _Scroll) _Scroll = _Sel;
@@ -317,8 +327,12 @@ void FamilyPicker::Update(const AppInput& input) {
         }
         if (in.TouchDown) _CompactPressedFamily = hit;
         if (in.TouchUp) {
-            if (hit && hit == _CompactPressedFamily) _Sel = row;
+            const bool select = hit && hit == _CompactPressedFamily;
             _CompactPressedFamily.reset();
+            if (select) {
+                _Sel = row;
+                return;
+            }
         }
     }
     if (in.TouchDown) {
@@ -327,18 +341,15 @@ void FamilyPicker::Update(const AppInput& input) {
         if (!Desktop && n > Rows && Rect(int(300*factor), int(160*factor), int(18*factor), int(40*factor)).Contains(in.TouchX, in.TouchY)) _Scroll = std::min(n - Rows, _Scroll + 1);
     }
     const auto* selected = _Sel >= 0 && _Sel < n ? _List[size_t(_Sel)] : nullptr;
-    _MoveIn.Disabled = !selected || (!ImportMode && TargetLot >= 0 &&
-        _M->CanMoveIn(selected->ChunkID,TargetLot) != NhoodModel::MoveResult::Ok);
+    _MoveIn.Disabled = !canActivate(selected);
     _Delete.Disabled = !selected || selected->House != 0 || _M->FamilyAway(selected->ChunkID);
     if (ImportMode) {
-        if ((_MoveIn.Update(in) || (!_MoveIn.Disabled && (in.Down & BTN_A))) && OnImport && _Sel >= 0 && _Sel < (int)Imports.size()) { OnImport(Imports[(size_t)_Sel].Path); return; }
-        if ((_Cancel.Update(in) || (in.Down & BTN_B)) && OnCancel) { OnCancel(); return; }
+        if ((_MoveIn.Update(in) || confirm) && OnImport && selected) OnImport(Imports[size_t(_Sel)].Path);
         return;
     }
     if (_Add.Update(in) && OnCreate) { OnCreate(); return; }
     if (_Delete.Update(in) && OnDelete && SelectedFamily() >= 0) { OnDelete(SelectedFamily()); return; }
-    if ((_MoveIn.Update(in) || (!_MoveIn.Disabled && (in.Down & BTN_A))) && OnMoveIn && SelectedFamily() >= 0) { OnMoveIn(SelectedFamily()); return; }
-    if ((_Cancel.Update(in) || (in.Down & BTN_B)) && OnCancel) { OnCancel(); return; }
+    if ((_MoveIn.Update(in) || confirm) && OnMoveIn && SelectedFamily() >= 0) OnMoveIn(SelectedFamily());
 }
 
 void FamilyPicker::DrawBottom(Canvas& c) {

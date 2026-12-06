@@ -3086,7 +3086,7 @@ static int mapPointerGesture(App& app) {
     std::cout << "PASS Vacation filter retains its original selection on aborted gestures\n";
 
     front::NhoodModel model;
-    for (int ending : {0, 1, 2, 3}) {
+    for (int ending : {0, 1, 2, 3, 4, 5, 6, 7, 8}) {
         front::FamilyPicker family;
         family.Desktop = desktop;
         std::vector<front::FamilyPicker::ImportEntry> entries;
@@ -3102,13 +3102,35 @@ static int mapPointerGesture(App& app) {
         family.ShowImport(&model,std::move(entries));
         Canvas& canvas = desktop ? top : bottom;
         family.DrawBottom(canvas);
+        std::string imported;
+        int cancellations = 0;
+        family.OnImport = [&](const std::string& path) { imported = path; };
+        family.OnCancel = [&] { ++cancellations; };
+        AppInput confirm;
+        confirm.Down = BTN_A;
         AppInput down;
         down.Down = BTN_DOWN;
+        if (ending == 4 || ending == 5) {
+            const bool up = ending == 5;
+            AppInput firstNavigation;
+            firstNavigation.Down = (up ? BTN_UP : BTN_DOWN) | BTN_A;
+            family.Update(firstNavigation);
+            require(imported.empty() && family.SelectedFamily() == (up ? 1 : 0),
+                    "First direction plus A must select the family without importing");
+            family.Update(confirm);
+            require(imported == (up ? second : first), "A must import the newly selected family");
+            continue;
+        }
         family.Update(down);
         family.DrawBottom(canvas);
         require(family.SelectedFamily() == 0, "Native navigation did not select the first family");
-        std::string imported;
-        family.OnImport = [&](const std::string& path) { imported = path; };
+        if (ending == 6) {
+            AppInput cancelAndConfirm;
+            cancelAndConfirm.Down = BTN_A | BTN_B;
+            family.Update(cancelAndConfirm);
+            require(cancellations == 1 && imported.empty(), "B and A must only cancel the family import");
+            continue;
+        }
         if (ending == 3) {
             AppInput simultaneous;
             simultaneous.Down = BTN_UP | BTN_DOWN;
@@ -3127,15 +3149,21 @@ static int mapPointerGesture(App& app) {
         touch.TouchDown = false;
         if (ending == 0) { touch.TouchX = touch.TouchY = 1; family.Update(touch); }
         if (ending == 1) { AppInput canceled; canceled.PointerCancelled = true; family.Update(canceled); }
+        if (ending == 7) {
+            touch.Down = BTN_UP;
+            family.Update(touch);
+            touch.Down = 0;
+        }
         touch.TouchUp = true;
         touch.Touching = false;
+        if (ending == 8) touch.Down = BTN_A;
         family.Update(touch);
-        AppInput confirm;
-        confirm.Down = BTN_A;
+        require(imported.empty(), "Selecting a family by touch must not import in the same frame");
         family.Update(confirm);
-        require(imported == (ending == 2 ? second : first), "Family import received the wrong selected archive");
+        const bool completed = ending == 2 || ending == 7 || ending == 8;
+        require(imported == (completed ? second : first), "Family import received the wrong selected archive");
     }
-    std::cout << "PASS family selector imports the previous family after drag-off or cancellation and the new family after release\n";
+    std::cout << "PASS family selector matches the PC for canceled touch, completed release, and combined controller input\n";
     return 0;
 }
 
