@@ -11,6 +11,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "app/Canvas.h"
 #include "app/Input.h"
@@ -94,8 +95,10 @@ private:
     bool _Editing = false;
     bool _TooLong = false;
     unsigned RoomForPage() const;
+    unsigned KeyboardLimit() const;
     std::size_t CharacterRoomForPage() const;
     bool CanAppendPage() const;
+    void AppendPages(std::string_view text, std::vector<std::string>& pages) const;
     void SetPage(std::string text);
 };
 

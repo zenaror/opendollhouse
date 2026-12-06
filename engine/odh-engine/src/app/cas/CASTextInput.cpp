@@ -20,7 +20,7 @@ std::size_t UTF8Characters(std::string_view text) {
 }
 
 std::string LimitEditedText(std::string_view original, std::string edited, std::size_t limit,
-                            TextUnits units, bool requireUnchangedText) {
+                            TextUnits units) {
     const bool byBytes = units == TextUnits::Bytes;
     const auto fit = [byBytes](std::string_view text, std::size_t room) {
         if (!byBytes) return PrefixBytes(text, room);
@@ -55,7 +55,6 @@ std::string LimitEditedText(std::string_view original, std::string edited, std::
         end = start;
         ++unchanged;
     }
-    if (requireUnchangedText && !unchanged) return edited;
     const auto consumed = byBytes ? prefix + update.size()-end : unchanged;
     const auto room = consumed < limit ? limit-consumed : 0;
     const auto keep = fit(update.substr(prefix, end-prefix), room);

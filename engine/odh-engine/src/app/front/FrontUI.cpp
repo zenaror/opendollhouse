@@ -6,6 +6,7 @@
 // sims front end — see FrontUI.h. TS1(sims).
 #include "app/front/CompactControlText.h"
 #include "app/front/FrontUI.h"
+#include <iterator>
 #include "app/front/CompactText.h"
 #include "app/cas/CASTextInput.h"
 #include "app/front/FrontStrings.h"
@@ -230,16 +231,19 @@ void PagedTextEdit::Start(std::string label, const std::string& value, unsigned 
     _MaxBytes = maxBytes;
     _MaxCharacters = maxCharacters;
     _Multiline = multiline;
-    for (size_t offset = 0; offset < value.size();) {
-        size_t end = std::min(value.size(), offset + _PageBytes);
-        if (end < value.size() && (uint8_t(value[end]) & 0xc0) == 0x80) {
-            const auto boundary = PreviousTextCharacter(value, end);
-            if (boundary > offset) end = boundary;
-        }
-        _Pages.push_back(value.substr(offset, end - offset));
-        offset = end;
-    }
+    AppendPages(value, _Pages);
     if (_Pages.empty()) _Pages.emplace_back();
+}
+
+void PagedTextEdit::AppendPages(std::string_view text, std::vector<std::string>& pages) const {
+    while (!text.empty()) {
+        const size_t capacity = std::min<size_t>(text.size(), _PageBytes);
+        size_t bytes = capacity;
+        while (bytes && bytes < text.size() && (uint8_t(text[bytes]) & 0xc0) == 0x80) --bytes;
+        if (!bytes) bytes = capacity; // consume malformed legacy data without looping
+        pages.emplace_back(text.substr(0, bytes));
+        text.remove_prefix(bytes);
+    }
 }
 
 void PagedTextEdit::Close() {
@@ -269,25 +273,46 @@ bool PagedTextEdit::CanAppendPage() const {
         (!_MaxCharacters || cas::UTF8Characters(page) < CharacterRoomForPage());
 }
 
+unsigned PagedTextEdit::KeyboardLimit() const {
+    // Leave editing room when the prefill reaches the page boundary. Three
+    // bytes may be unused when the next UTF-8 character spans the boundary.
+    const auto nearBoundary = _Pages[_Page].size() + 3 >= _PageBytes;
+    return std::min(RoomForPage(), nearBoundary ? 2 * _PageBytes : _PageBytes);
+}
+
 void PagedTextEdit::SetPage(std::string text) {
     text.erase(std::remove_if(text.begin(), text.end(), [this](uint8_t byte) {
         return byte < 32 && (!_Multiline || byte != '\n');
     }), text.end());
-    if (!FSO::SimAntics::VM::IsTS1TextInputValid(text)) {
+    const auto byteRoom = RoomForPage();
+    const auto keyboardLimit = KeyboardLimit();
+    if (!FSO::SimAntics::VM::IsTS1TextInputValid(text) || cas::UTF8Characters(text) > keyboardLimit) {
         _TooLong = true;
         return;
     }
     if (_MaxCharacters)
         text = cas::LimitEditedText(_Pages[_Page], std::move(text), CharacterRoomForPage());
-    const auto byteRoom = std::min(_PageBytes, RoomForPage());
-    text = cas::LimitEditedText(_Pages[_Page], std::move(text), byteRoom, cas::TextUnits::Bytes, true);
+    text = cas::LimitEditedText(_Pages[_Page], std::move(text), byteRoom, cas::TextUnits::Bytes);
     _TooLong = text.size() > byteRoom;
-    if (!_TooLong) _Pages[_Page] = std::move(text);
+    if (_TooLong) return;
+    if (text.size() <= _PageBytes) {
+        _Pages[_Page] = std::move(text);
+        return;
+    }
+    // Native keyboards count characters or UTF-16 units. A valid edit can
+    // consume more UTF-8 bytes than its prefill page. Repartition the edited
+    // page and the remainder of the field before reopening the keyboard.
+    for (size_t i = _Page + 1; i < _Pages.size(); ++i) text += _Pages[i];
+    std::vector<std::string> suffix;
+    AppendPages(text, suffix);
+    _Pages.reserve(_Page + suffix.size());
+    _Pages.resize(_Page);
+    _Pages.insert(_Pages.end(), std::make_move_iterator(suffix.begin()), std::make_move_iterator(suffix.end()));
 }
 
 std::optional<ConsoleTextField> PagedTextEdit::ActiveConsoleTextField() const {
     if (!IsOpen() || !_Editing) return {};
-    return ConsoleTextField{this, _Pages[_Page], std::min(_PageBytes, RoomForPage()), _Multiline};
+    return ConsoleTextField{this, _Pages[_Page], KeyboardLimit(), _Multiline};
 }
 
 std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput& in, bool systemKeyboard) {
@@ -322,7 +347,7 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
             cas::CASTextRequest request;
             request.Hint = _Label;
             request.Initial = _Pages[_Page];
-            request.MaxLength = std::min(_PageBytes, RoomForPage());
+            request.MaxLength = KeyboardLimit();
             request.Multiline = _Multiline;
             request.AllowEmpty = request.UTF8 = true;
             std::string value;

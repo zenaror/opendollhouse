@@ -201,11 +201,11 @@ static void portable_text_pages() {
     while (reopened.size() < longBio.size()) {
         key(BTN_A);
         const auto field = edit.ActiveConsoleTextField();
-        require(field && field->MaxLength<=pageLimit && field->Value.size()<=pageLimit && !field->Value.empty(),
+        require(field && field->MaxLength<=2*pageLimit && field->Value.size()<=pageLimit && !field->Value.empty(),
                 "Switch sent too many bytes to the native prefill");
         std::string original(field->Value);
         if (reopened.empty()) {
-            applet(true,std::string(pageLimit+1,'X'));
+            applet(true,std::string(field->MaxLength+1,'X'));
             require(!key(BTN_X), "Switch committed a result beyond the prefill capacity");
             key(BTN_A);
             require(edit.ActiveConsoleTextField()->Value==original, "Overflow replaced the previous page");
@@ -228,6 +228,36 @@ static void portable_text_pages() {
     const auto pageTitle = key(BTN_X);
     require(pageTitle && pageTitle->Accepted && pageTitle->Value==std::string(506,'a')+"𠮷QZ",
             "a paged title did not use the remaining byte of capacity before its suffix");
+
+    std::string firstPage;
+    for (int i=0; i<80; ++i) firstPage+="東";
+    const std::string laterPages=std::string(250,'b')+"ท้าย";
+    edit.Start("Lot title",firstPage+laterPages,512,false,pageLimit);
+    key(BTN_A);
+    require(edit.ActiveConsoleTextField()->Value==firstPage,"test did not fill the UTF-8 page");
+    firstPage.insert(60,"Q");
+    applet(true,firstPage);
+    key(BTN_RIGHT);
+    key(BTN_A);
+    const auto next=edit.ActiveConsoleTextField();
+    require(next && next->Value.size()<=pageLimit && next->Value.substr(0,3)=="東",
+            "an insertion into a full page did not move intact bytes into the next page");
+    applet(false,{});
+    const auto flowed=key(BTN_X);
+    require(flowed && flowed->Accepted && flowed->Value==firstPage+laterPages,
+            "moving the page boundary changed the untouched suffix");
+
+    const std::string firstAscii(240,'a');
+    edit.Start("Lot title",firstAscii+laterPages,512,false,pageLimit);
+    key(BTN_A);
+    const auto ascii=edit.ActiveConsoleTextField();
+    require(ascii && ascii->Value==firstAscii && ascii->MaxLength>pageLimit,
+            "a full ASCII prefill has no room for native insertions");
+    const auto editedAscii=firstAscii.substr(0,60)+"Q"+firstAscii.substr(60);
+    applet(true,editedAscii);
+    const auto asciiFlowed=key(BTN_X);
+    require(asciiFlowed && asciiFlowed->Accepted && asciiFlowed->Value==editedAscii+laterPages,
+            "a full ASCII page lost the middle insertion or the next page");
 
     const std::string fullTitle=std::string(507,'a')+"𠮷Z";
     require(cas::LimitEditedText(fullTitle,std::string(507,'a')+"Q𠮷Z",512,cas::TextUnits::Bytes)==fullTitle,

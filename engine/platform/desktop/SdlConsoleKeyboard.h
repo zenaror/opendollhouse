@@ -32,7 +32,7 @@ public:
         constexpr unsigned prefillUnits = 249;
         result_.emplace();
         if (field.Value.size() > prefillUnits) return;
-        const auto maxLength = std::min(field.MaxLength, prefillUnits);
+        const auto maxLength = std::min(field.MaxLength, 1000u); // native result buffer is larger than prefill
         const std::string initial(field.Value);
         SwkbdConfig config{};
         if (R_FAILED(swkbdCreate(&config, 0))) return;
