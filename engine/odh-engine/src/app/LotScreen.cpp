@@ -1239,12 +1239,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     // ---------------- modal: pie menu
     if (Pie.IsOpen) {
         PieChoice choice;
-        auto r = Desktop ? Pie.Pointer(in, choice, dtMs) : Pie.CompactPointer(in, choice);
-        if(r==PieMenu::Result::None) {
-            int dx = ((in.Down & BTN_RIGHT) ? 1 : 0) - ((in.Down & BTN_LEFT) ? 1 : 0);
-            int dy = ((in.Down & BTN_DOWN) ? 1 : 0) - ((in.Down & BTN_UP) ? 1 : 0);
-            r = Pie.Button(dx, dy, (in.Down & BTN_A) != 0, (in.Down & BTN_B) != 0, choice);
-        }
+        const auto r = Pie.Input(in, choice, dtMs);
         if (r == PieMenu::Result::Chosen) {
             simaudio::GameAudio::Get().PlayUI("ui_piemenu_select");
             auto vm = s.VM();

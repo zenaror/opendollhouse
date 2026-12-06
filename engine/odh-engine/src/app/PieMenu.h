@@ -32,6 +32,7 @@ public:
     bool IsOpen = false;
     bool Desktop = false;
     void SetHead(FSO::SimAntics::VMAvatar* sim);
+    Result Input(const AppInput& input, PieChoice& out, double dtMs);
     Result Pointer(const AppInput& input, PieChoice& out, double dtMs = 1000. / 60.);
     Result CompactPointer(const AppInput& input, PieChoice& out);
     void CancelCompactPointer() { PointerCaptured = false; }

@@ -69,6 +69,87 @@ static void compact_menu_pages() {
     std::puts("compact menu: 145 actions, central portrait, touch and directional page commits");
 }
 
+static void compact_combined_pie_input() {
+    using Result = PieMenu::Result;
+    std::vector<PieChoice> choices(3);
+    choices[0].Name = "First"; choices[0].ID = 17;
+    choices[1].Name = "Second"; choices[1].ID = 29;
+    choices[2].Name = "Talk/Chat"; choices[2].ID = 42;
+    PieMenu menu;
+    PieChoice result;
+    const auto reset = [&] {
+        menu.Open(choices, "Actions", Rect(0,0,320,240));
+        menu.Button(0,1,false,false,result);
+    };
+    const auto touch = [&](const char* label, bool down, bool up, uint32_t key = 0) {
+        int x = 0, y = 0;
+        require(menu.FindItem(label,x,y), "Expected a visible interaction");
+        auto input = pointer(x,y,down,up);
+        input.Touching = !up;
+        input.Down = key;
+        return menu.Input(input,result,0);
+    };
+    for (const bool release : {false,true}) {
+        reset();
+        require(touch("First",true,false)==Result::None, "Touch alone selected First before release");
+        require(touch("Second",false,release,BTN_A)==Result::Chosen && result.ID==29,
+                "Confirmation during a drag must use the current action");
+    }
+
+    reset();
+    touch("First",true,false);
+    auto outside = pointer(0,0);
+    outside.Touching = true;
+    outside.Down = BTN_A;
+    require(menu.Input(outside,result,0)==Result::None && menu.IsOpen,
+            "Confirming a touch outside the action list dispatched the previous highlight");
+    require(touch("First",false,true)==Result::Chosen && result.ID==17,
+            "Ignoring confirm outside a target must leave the original touch capture intact");
+
+    reset();
+    require(touch("Talk",true,false,BTN_A)==Result::Navigated, "Confirming a category must open its submenu");
+    int x = 0, y = 0;
+    require(menu.FindItem("Chat",x,y), "The submenu is missing Chat");
+    const auto stale = pointer(x,y,false,true);
+    require(menu.Input(stale,result,0)==Result::None && menu.IsOpen, "A release from the previous menu chose a submenu item");
+
+    reset();
+    touch("First",true,false);
+    require(touch("First",false,true,BTN_A|BTN_B)==Result::Chosen && result.ID==17,
+            "A completed pointer action must take precedence over controller buttons");
+    choices.resize(13);
+    for (size_t i = 0; i < choices.size(); ++i) {
+        choices[i].Name = "Action " + std::to_string(100 + i);
+        choices[i].ID = uint8_t(i);
+    }
+    const auto resetPage = [&] {
+        reset();
+        for (int step = 0; step < 7; ++step) menu.Button(0,1,false,false,result);
+    };
+    for (const bool confirm : {false,true}) {
+        resetPage();
+        require(touch("Action 101",true,false)==Result::None, "Press prematurely chose an interaction");
+        require(touch("Action 101",false,false,BTN_DOWN)==Result::None, "Direction dispatched an interaction");
+        const auto response = touch("Action 109",false,true,confirm ? BTN_A : 0);
+        if (confirm) {
+            require(response==Result::Chosen && result.ID==9,
+                    "Confirm must choose the visible hover after changing page");
+        } else {
+            require(response==Result::None && menu.IsOpen,
+                    "An old release activated an interaction on the replacement page");
+        }
+    }
+
+    resetPage();
+    auto arrow = pointer(220,220,true);
+    arrow.Down = BTN_A;
+    require(menu.Input(arrow,result,0)==Result::None && menu.IsOpen,
+            "Confirm over a page arrow selected a previous highlight");
+    require(menu.Input(pointer(220,220,false,true),result,0)==Result::Navigated &&
+            menu.FindItem("Action 108",x,y), "Arrow release was lost after confirm");
+    std::puts("compact menu: confirm follows the visible touch target across page changes");
+}
+
 static void portable_text_pages() {
     front::PagedTextEdit edit;
     auto key = [&](uint32_t down) {
@@ -224,6 +305,7 @@ static void compact_details_reader() {
     rowTouch.TouchY=185;
     picker.Update(rowTouch);
     picker.Update({});
+    picker.Update(pointer(rowTouch.TouchX,rowTouch.TouchY,false,true));
     picker.DrawBottom(bottom);
     rowTouch.TouchX=70;
     rowTouch.TouchY=39;
@@ -232,7 +314,7 @@ static void compact_details_reader() {
     AppInput confirmFamily;
     confirmFamily.Down=BTN_A;
     picker.Update(confirmFamily);
-    require(imported=="Family1.fam","a neutral frame after a scroll must keep the first row on the new page");
+    require(imported=="Family6.fam","a completed page gesture must select the first family on the new page");
     std::puts("compact lot and family details: 129-byte title, 512+ byte description, eighth resident and biography, and touch scrolling");
 }
 int main(){try{
@@ -255,6 +337,7 @@ int main(){try{
   std::printf("desktop pie pointer %dx%d: open/release, choose, submenu, outside, focus cancellation, right cancel pass\n",size.first,size.second);
  }
  compact_menu_pages();
+ compact_combined_pie_input();
  portable_text_pages();
  compact_details_reader();
  return 0;

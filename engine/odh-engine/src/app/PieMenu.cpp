@@ -25,7 +25,7 @@
 namespace simapp {
 
 static const int CENTER_R = 17;
-enum PieHit { PieOutside = -1, PieCenter = -2, PiePrevious = -3, PieNext = -4 };
+enum PieHit { PieOutside = -1, PieCenter = -2, PiePrevious = -3, PieNext = -4, PieInvalid = -5 };
 
 void PieMenu::Close() {
     IsOpen = false;
@@ -143,7 +143,7 @@ void PieMenu::Layout() {
 PieMenu::Result PieMenu::Back() {
     if (Current != nullptr && Current->Parent != nullptr) {
         Current = Current->Parent;
-        Highlight = -1; PageSelection=0; Pressed=-1;
+        Highlight = -1; PageSelection=0; Pressed=PieInvalid;
         Layout();
         return Result::Navigated;
     }
@@ -156,7 +156,7 @@ PieMenu::Result PieMenu::Activate(int index, PieChoice& out) {
     Node* node = Current->Children[(size_t)index].get();
     if (node->Category) {
         Current = node;
-        Highlight = -1; PageSelection=0; Pressed=-1;
+        Highlight = -1; PageSelection=0; Pressed=PieInvalid;
         Layout();
         return Result::Navigated;
     }
@@ -174,6 +174,24 @@ int PieMenu::HitCompact(int x, int y) const {
     }
     const int dx = x - CX, dy = y - CY;
     return dx * dx + dy * dy <= (CENTER_R + 4) * (CENTER_R + 4) ? PieCenter : PieOutside;
+}
+
+PieMenu::Result PieMenu::Input(const AppInput& input, PieChoice& out, double dtMs) {
+    // Keep the current touch target available even if release clears capture.
+    const bool compactTouch = !Desktop && !input.PointerCancelled &&
+        (PointerCaptured || input.TouchDown) && (input.Touching || input.TouchDown || input.TouchUp);
+    const auto pointerResult = Desktop ? Pointer(input, out, dtMs) : CompactPointer(input, out);
+    if (pointerResult != Result::None) return pointerResult;
+
+    const bool confirm = (input.Down & BTN_A) != 0;
+    const bool back = (input.Down & BTN_B) != 0;
+    if (compactTouch && confirm && !back) {
+        if (HitCompact(input.TouchX, input.TouchY) < 0) return Result::None;
+        return Tap(input.TouchX, input.TouchY, out);
+    }
+    const int dx = int(bool(input.Down & BTN_RIGHT)) - int(bool(input.Down & BTN_LEFT));
+    const int dy = int(bool(input.Down & BTN_DOWN)) - int(bool(input.Down & BTN_UP));
+    return Button(dx, dy, confirm, back, out);
 }
 
 PieMenu::Result PieMenu::CompactPointer(const AppInput& input, PieChoice& out) {
@@ -209,6 +227,7 @@ PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
     if (hit == PiePrevious || hit == PieNext) {
         PageSelection = hit == PiePrevious ? PageFirst - PageSize : PageFirst + PageSize;
         Highlight = -1;
+        Pressed = PieInvalid;
         Layout();
         return Result::Navigated;
     }
@@ -224,7 +243,6 @@ PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
 
 PieMenu::Result PieMenu::Button(int dx, int dy, bool a, bool b, PieChoice& out) {
     if (!IsOpen) return Result::None;
-    if (!Desktop && (dx || dy || a || b)) PointerCaptured = false;
     const int n = Desktop ? int(ItemRects.size()) : int(Current->Children.size());
     if (b) return Back();
     if (a) return (Highlight >= 0) ? Activate(Highlight, out) : Result::None;
@@ -236,13 +254,14 @@ PieMenu::Result PieMenu::Button(int dx, int dy, bool a, bool b, PieChoice& out) 
             if(Current==Root.get() && Highlight<int(ItemRects.size())) {
                 auto r=ItemRects[Highlight]; HeadTargetX=r.X+r.W/2; HeadTargetY=r.Y+r.H/2;
             }
-        } else if (Current == Root.get()) {
-            PageSelection = size_t(Highlight);
-            Layout();
-            AimCompactHead(ItemRects[PageSelection - PageFirst]);
         } else {
+            const auto oldPage = PageFirst;
             PageSelection = size_t(Highlight);
             Layout();
+            // Row coordinates are reused on the next page. Keep the contact
+            // for an explicit confirm, but do not accept its old release.
+            if (PageFirst != oldPage) Pressed = PieInvalid;
+            if (Current == Root.get()) AimCompactHead(ItemRects[PageSelection - PageFirst]);
         }
     }
     return Result::None;

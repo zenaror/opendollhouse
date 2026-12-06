@@ -22,6 +22,11 @@
 
 namespace simapp { namespace front {
 
+namespace {
+const Rect compactPreviousPage(300, 28, 18, 40);
+const Rect compactNextPage(300, 160, 18, 40);
+}
+
 static int StepFamilySelection(int selected, int size, uint32_t buttons) {
     if (!size) return -1;
     const bool down = (buttons & BTN_DOWN) != 0;
@@ -237,6 +242,7 @@ void FamilyPicker::Show(NhoodModel* model, int targetLot) {
 #endif
     _Sel = targetLot<0?-1:0; _Scroll = 0;
     _CompactPressedFamily.reset();
+    _CompactPressedPage = 0;
     _InfoFamily = -1; _InfoMember = _BioLine = _BioLast = 0; _InfoControls = {};
     Open = true;
 }
@@ -263,10 +269,10 @@ void FamilyPicker::Update(const AppInput& input) {
 #endif
     AppInput in=input;
     in.TouchX-=_OriginX; in.TouchY-=_OriginY;
-    const float factor=Desktop?2.5f:1.0f;
     if (!Open) return;
     if (in.PointerCancelled) {
         _CompactPressedFamily.reset();
+        _CompactPressedPage = 0;
         for (auto* button : {&_Add, &_Delete, &_MoveIn, &_Cancel, &_Previous, &_Next}) button->Update({});
         return;
     }
@@ -302,43 +308,43 @@ void FamilyPicker::Update(const AppInput& input) {
     // The desktop picker checks the row available at the start of the frame.
     // First navigation highlights a row; a subsequent A can activate it.
     const bool confirm = (in.Down & BTN_A) && _Sel >= 0 && canActivate(_List[size_t(_Sel)]);
-    if (in.Down & (BTN_UP | BTN_DOWN)) {
-        _Sel = StepFamilySelection(_Sel, n, in.Down);
-        if (_Sel >= 0) {
-            if (_Sel < _Scroll) _Scroll = _Sel;
-            if (_Sel >= _Scroll + Rows) _Scroll = _Sel - Rows + 1;
-        }
-    }
-    _Scroll = std::clamp(_Scroll, 0, std::max(0, n - Rows));
-    if(Desktop && n>Rows) {
-        _Previous.Disabled=_Scroll==0; _Next.Disabled=_Scroll+Rows>=n;
-        if(_Previous.Update(in)) _Scroll=std::max(0,_Scroll-Rows);
-        if(_Next.Update(in)) _Scroll=std::min(n-Rows,_Scroll+Rows);
-        if(in.WheelY) _Scroll=std::max(0,std::min(n-Rows,_Scroll-in.WheelY));
-    }
+    _Scroll = std::clamp(_Scroll, 0, std::max(0, n - 1));
+    int pageHit = 0, row = -1;
+    std::optional<std::string> hit;
     if (in.TouchDown || in.TouchUp) {
-        int row = -1;
-        std::optional<std::string> hit;
+        if (_Scroll > 0 && compactPreviousPage.Contains(in.TouchX, in.TouchY)) pageHit = -1;
+        if (_Scroll + Rows < n && compactNextPage.Contains(in.TouchX, in.TouchY)) pageHit = 1;
         for (int i = _Scroll; i < std::min(n, _Scroll + Rows); ++i) {
             if (!RowRect(i).Contains(in.TouchX, in.TouchY)) continue;
             row = i;
             hit = ImportMode ? Imports[size_t(i)].Path : std::to_string(_List[size_t(i)]->ChunkID);
             break;
         }
-        if (in.TouchDown) _CompactPressedFamily = hit;
-        if (in.TouchUp) {
-            const bool select = hit && hit == _CompactPressedFamily;
-            _CompactPressedFamily.reset();
-            if (select) {
-                _Sel = row;
-                return;
-            }
-        }
     }
+
+    if (in.Down & (BTN_UP | BTN_DOWN)) {
+        _Sel = StepFamilySelection(_Sel, n, in.Down);
+        if (_Sel >= 0) _Scroll = (_Sel / Rows) * Rows;
+    }
+    if (in.WheelY) _Scroll = std::clamp(_Scroll - in.WheelY, 0, std::max(0, n - Rows));
     if (in.TouchDown) {
-        // scroll arrows (right of the list)
-        if (!Desktop && n > Rows && Rect(int(300*factor), int(28*factor), int(18*factor), int(40*factor)).Contains(in.TouchX, in.TouchY)) _Scroll = std::max(0, _Scroll - 1);
-        if (!Desktop && n > Rows && Rect(int(300*factor), int(160*factor), int(18*factor), int(40*factor)).Contains(in.TouchX, in.TouchY)) _Scroll = std::min(n - Rows, _Scroll + 1);
+        _CompactPressedPage = pageHit;
+        _CompactPressedFamily = hit;
+    }
+    if (in.TouchUp) {
+        const bool turn = pageHit && pageHit == _CompactPressedPage;
+        const bool select = hit && hit == _CompactPressedFamily;
+        _CompactPressedPage = 0;
+        _CompactPressedFamily.reset();
+        if (turn) {
+            const int first = std::max(0, _Scroll + Rows * pageHit);
+            if (first < n) _Sel = _Scroll = first;
+            return;
+        }
+        if (select) {
+            _Sel = row;
+            return;
+        }
     }
     const auto* selected = _Sel >= 0 && _Sel < n ? _List[size_t(_Sel)] : nullptr;
     _MoveIn.Disabled = !canActivate(selected);
@@ -422,7 +428,7 @@ void FamilyPicker::DrawPanel(Canvas& c) {
         for (auto& l : lines) { TextCenteredUTF8(c, small, Rect(px(8),y,px(288),px(14)), l, RGBA(200, 220, 255)); y += TextH(small)+4; }
     }
     int fh = _Item.Width > 0 ? _Item.Height / 3 : 26;
-    _Scroll = std::max(0, std::min(_Scroll, std::max(0, n - Rows)));
+    _Scroll = std::clamp(_Scroll, 0, std::max(0, n - 1));
     for (int i = _Scroll; i < std::min(n, _Scroll + Rows); i++) {
         Rect r = RowRect(i);
         bool sel = i == _Sel;
@@ -446,8 +452,9 @@ void FamilyPicker::DrawPanel(Canvas& c) {
         }
     }
     if (n > Rows) {
-        c.FillTriangle(px(303), px(44), px(315), px(44), px(309), px(34), RGBA(150, 200, 255));
-        c.FillTriangle(px(303), px(184), px(315), px(184), px(309), px(194), RGBA(150, 200, 255));
+        const auto color = [](bool enabled) { return enabled ? RGBA(150, 200, 255) : RGBA(78, 100, 144); };
+        c.FillTriangle(px(303), px(44), px(315), px(44), px(309), px(34), color(_Scroll > 0));
+        c.FillTriangle(px(303), px(184), px(315), px(184), px(309), px(194), color(_Scroll + Rows < n));
     }
     _InfoControls = {};
     if (!Desktop && _Sel >= 0 && _Sel < n) {

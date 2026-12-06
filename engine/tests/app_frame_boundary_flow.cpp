@@ -3607,6 +3607,136 @@ static int mapPointerGesture(App& app) {
         require(imported == (completed ? second : first), "Family import received the wrong selected archive");
     }
     std::cout << "PASS family selector matches the PC for canceled touch, completed release, and combined controller input\n";
+
+    Canvas& familyCanvas = desktop ? top : bottom;
+    front::FamilyPicker pager;
+    pager.Desktop = desktop;
+    const std::string familyData = FSO::Content::Content::Get()->SimsCompleteDir + "/UserData/";
+    std::vector<front::FamilyPicker::ImportEntry> familyArchives;
+    for (const auto* file : {"Tutorial.FAM", "Patch/Kat_6.FAM", "Patch/Burb_11.FAM", "Patch/Charming_13.FAM",
+                             "Patch/Goth Sr_12.FAM", "Patch/Strays_4000.FAM", "Patch/Hick_10.FAM"}) {
+        FSO::Content::TS1::TS1FamFile data;
+        const std::string path = familyData + file;
+        require(FSO::Content::TS1::TS1FamilyImport::Read(path, data), "Expected a readable family archive");
+        front::FamilyPicker::ImportEntry entry;
+        entry.Path = path;
+        entry.Info.Name = data.Name;
+        familyArchives.push_back(std::move(entry));
+    }
+    const auto familyFrame = [&](const AppInput& input) {
+        pager.Update(input);
+        pager.DrawBottom(familyCanvas);
+    };
+    const auto familyKey = [&](uint32_t key) {
+        AppInput input;
+        input.Down = key;
+        familyFrame(input);
+    };
+    const auto pageTouch = [&](bool back) {
+        AppInput input;
+        input.DesktopPointer = desktop;
+        input.TouchX = desktop ? (back ? 697 : 725) : 309;
+        input.TouchY = desktop ? 503 : (back ? 48 : 185);
+        input.TouchDown = input.Touching = true;
+        return input;
+    };
+    enum class PageCase { Next, Back, Drag, Cancel, Wheel, NextWithConfirm };
+    for (const auto scenario : {PageCase::Next, PageCase::Back, PageCase::Drag, PageCase::Cancel,
+                               PageCase::Wheel, PageCase::NextWithConfirm}) {
+        pager.ShowImport(&model, familyArchives);
+        pager.DrawBottom(familyCanvas);
+        std::string imported;
+        pager.OnImport = [&](const std::string& path) { imported = path; };
+        if (scenario == PageCase::NextWithConfirm) familyKey(BTN_DOWN);
+        if (scenario == PageCase::Wheel) {
+            familyKey(BTN_DOWN);
+            AppInput wheel;
+            wheel.WheelY = -1;
+            familyFrame(wheel);
+            require(pager.SelectedFamily() == 0, "List scrolling must retain the selected family");
+        } else {
+            const bool back = scenario == PageCase::Back;
+            if (back) for (size_t i = 0; i < familyArchives.size(); ++i) familyKey(BTN_DOWN);
+            const int before = pager.SelectedFamily();
+            AppInput arrow = pageTouch(back);
+            familyFrame(arrow);
+            require(pager.SelectedFamily() == before && imported.empty(),
+                    "Pressing a family page control must not select or import");
+            arrow.TouchDown = false;
+            if (scenario == PageCase::Drag) {
+                arrow.TouchX = arrow.TouchY = 1;
+                familyFrame(arrow);
+            } else if (scenario == PageCase::Cancel) {
+                AppInput cancel;
+                cancel.PointerCancelled = true;
+                familyFrame(cancel);
+            }
+            arrow.Touching = false;
+            arrow.TouchUp = true;
+            if (scenario == PageCase::NextWithConfirm) arrow.Down = BTN_A;
+            familyFrame(arrow);
+            require(imported.empty(), "Releasing a family page control must not import in the same frame");
+            if (scenario == PageCase::Drag || scenario == PageCase::Cancel) {
+                require(pager.SelectedFamily() == -1, "An interrupted page gesture must keep the selection and visible list");
+                AppInput first;
+                first.DesktopPointer = desktop;
+                first.TouchX = desktop ? 91 : 58;
+                first.TouchY = desktop ? 90 : 39;
+                first.TouchDown = first.Touching = true;
+                familyFrame(first);
+                first.TouchDown = first.Touching = false;
+                first.TouchUp = true;
+                familyFrame(first);
+            }
+        }
+        const int expected = (scenario == PageCase::Next || scenario == PageCase::NextWithConfirm)
+            ? int(familyArchives.size()) - 1 : 0;
+        require(pager.SelectedFamily() == expected, "The family list must select the correct row after paging");
+        familyKey(BTN_A);
+        require(imported == familyArchives[size_t(expected)].Path, "Paging dispatched the wrong family archive");
+    }
+    std::cout << "PASS family page release selects the correct archive, including the partial last page\n";
+
+    constexpr int16_t firstFamily = 100, finalFamily = firstFamily + 6;
+    for (int16_t id = firstFamily; id <= finalFamily; ++id) {
+        front::FamilyInfo info;
+        info.ChunkID = id;
+        info.Name = "Family " + std::to_string(id);
+        info.Members.emplace_back();
+        model.Families.push_back(std::move(info));
+    }
+    for (const bool back : {false, true}) {
+        for (const bool archive : {false, true}) {
+            pager.Show(&model, -1);
+            pager.DrawBottom(familyCanvas);
+            int16_t dispatched = -1;
+            pager.OnMoveIn = [&](int16_t id) { dispatched = id; };
+            pager.OnDelete = [&](int16_t id) { dispatched = id; };
+            if (back) {
+                for (const auto& family : model.Families) familyKey(BTN_DOWN);
+            } else familyKey(BTN_DOWN);
+            AppInput arrow = pageTouch(back);
+            familyFrame(arrow);
+            arrow.TouchDown = arrow.Touching = false;
+            arrow.TouchUp = true;
+            familyFrame(arrow);
+            const int16_t expected = back ? firstFamily : finalFamily;
+            require(pager.SelectedFamily() == expected && dispatched == -1,
+                    "Paging the family bin must select the correct family before confirmation");
+            if (archive) {
+                AppInput remove;
+                remove.DesktopPointer = desktop;
+                require(pager.ButtonPos("delete", remove.TouchX, remove.TouchY), "Archive confirmation button missing");
+                remove.TouchDown = remove.Touching = true;
+                familyFrame(remove);
+                remove.TouchDown = remove.Touching = false;
+                remove.TouchUp = true;
+                familyFrame(remove);
+            } else familyKey(BTN_A);
+            require(dispatched == expected, "The family bin dispatched the wrong household");
+        }
+    }
+    std::cout << "PASS family bin passes the visible selection to move and archive callbacks\n";
     return 0;
 }
 
@@ -3665,6 +3795,48 @@ static int lotActionGesture(App& app, LotSession& session) {
         finish(touch, gesture);
         require(lot.Pie.IsOpen == (gesture != 2) && actor->Thread->Queue.size() == firstQueue + (gesture == 2),
                 "Radial menu must queue exactly once after the click completes");
+    }
+
+    enum class RadialCommand { ConfirmOnPress, ConfirmWhileHeld, NavigateWhileHeld };
+    for (const auto command : {RadialCommand::ConfirmOnPress, RadialCommand::ConfirmWhileHeld,
+                               RadialCommand::NavigateWhileHeld}) {
+        const auto before = actor->Thread->Queue.size();
+        lot.OpenPieAt(worldX, worldY);
+        require(lot.Pie.IsOpen && lot.Pie.FindItem("Sit", x, y), "Chair menu did not present Sit");
+        frame16(app);
+        auto touch = [&] {
+            if (command != RadialCommand::ConfirmOnPress) return start();
+            AppInput input;
+            input.DesktopPointer = app.IsDesktop();
+            input.TouchX = x;
+            input.TouchY = y;
+            input.Touching = input.TouchDown = true;
+            input.Down = BTN_A;
+            input.DesktopAccept = input.TextAccept = app.IsDesktop();
+            app.Frame(input, 0);
+            return input;
+        }();
+        touch.TouchDown = false;
+        if (command == RadialCommand::ConfirmWhileHeld) {
+            require(lot.Pie.IsOpen && actor->Thread->Queue.size() == before, "The touch already committed Sit");
+            touch.Down = BTN_A;
+            touch.DesktopAccept = touch.TextAccept = app.IsDesktop();
+            app.Frame(touch, 0);
+        } else if (command == RadialCommand::NavigateWhileHeld) {
+            touch.Down = BTN_RIGHT;
+            app.Frame(touch, 0);
+        }
+        const bool confirmed = command != RadialCommand::NavigateWhileHeld;
+        require(lot.Pie.IsOpen != confirmed && actor->Thread->Queue.size() == before + size_t(confirmed),
+                "Radial confirmation must activate the touch target, while direction alone keeps capture");
+        touch.Down = 0;
+        touch.DesktopAccept = touch.TextAccept = false;
+        touch.Touching = false;
+        touch.TouchUp = true;
+        app.Frame(touch, 0);
+        require(!lot.Pie.IsOpen && actor->Thread->Queue.size() == before + 1 &&
+                actor->Thread->Queue.back()->Name.find("Sit") != std::string::npos,
+                "Radial release must dispatch Sit once, including after controller input");
     }
 
     lot.SetMode(LotScreen::Mode::Buy);

@@ -62,6 +62,7 @@ private:
     std::vector<const FamilyInfo*> _List;
     int _Sel = 0, _Scroll = 0;
     std::optional<std::string> _CompactPressedFamily;
+    int _CompactPressedPage = 0;
     int _InfoFamily = -1, _InfoMember = 0, _BioLine = 0, _BioLast = 0;
     std::array<Rect,4> _InfoControls{};
     bool _ArtLoaded = false, _ArtDesktop = false;
