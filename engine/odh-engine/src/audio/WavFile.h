@@ -29,7 +29,7 @@ std::shared_ptr<SoundBuffer> DecodeWav(const uint8_t* data, size_t size);
 class WavStream : public AudioStream {
 public:
     /// length 0 = to the end of the file.
-    static std::unique_ptr<WavStream> Open(const std::string& path, long offset = 0, long length = 0);
+    static std::unique_ptr<WavStream> Open(const std::string& path, int64_t offset = 0, int64_t length = 0);
     ~WavStream();
     int Channels() const override { return _Info.Channels; }
     int Rate() const override { return _Info.Rate; }
@@ -39,7 +39,11 @@ public:
 private:
     WavStream() {}
     FILE* _F = nullptr;
-    long _Base = 0;      // file offset of the RIFF header
+#if defined(__vita__)
+    int _LargeReader = -1;
+#endif
+    size_t ReadBytes(void* dst, size_t bytes, int64_t offset);
+    int64_t _Base = 0;      // file offset of the RIFF header
     WavInfo _Info;
     size_t _Pos = 0;     // bytes of sample data consumed
     std::vector<uint8_t> _Tmp;

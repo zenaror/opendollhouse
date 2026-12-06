@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <utility>
 #include "audio/WavFile.h"
 #include "files/HIT/FSC.h"
@@ -252,18 +253,19 @@ void Audio::LoadBank(const std::string& dir, const std::string& baseName) {
 
 void Audio::IndexFar(const std::string& path, std::vector<int>* localList) {
     FSO::Files::LoadProgress::Progress("audio banks", 0, 0);
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return;
+    using FSO::Files::FilePool;
     uint8_t hdr[16];
-    if (std::fread(hdr, 1, 16, f) != 16 || std::memcmp(hdr, "FAR!byAZ", 8) != 0 || RdU32(hdr + 8) != 1) { std::fclose(f); return; }
-    uint32_t manifest = RdU32(hdr + 12);
-    if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return; }
-    long fileSize = std::ftell(f);
-    if (manifest < sizeof(hdr) || fileSize < 0 || uint64_t(manifest) > uint64_t(fileSize) ||
-        std::fseek(f, long(manifest), SEEK_SET) != 0) { std::fclose(f); return; }
-    std::vector<uint8_t> man(size_t(fileSize - long(manifest)));
-    man.resize(std::fread(man.data(), 1, man.size(), f));
-    std::fclose(f);
+    if (FilePool::ReadAt(path, 0, hdr, sizeof hdr) != sizeof hdr ||
+        std::memcmp(hdr, "FAR!byAZ", 8) != 0 || RdU32(hdr + 8) != 1) {
+        FilePool::Close(path);
+        return;
+    }
+    const uint32_t manifest = RdU32(hdr + 12);
+    const int64_t manifestSize = FilePool::Size(path) - manifest;
+    std::vector<uint8_t> man;
+    if (manifest >= sizeof hdr && manifestSize >= 4 && manifestSize <= std::numeric_limits<int32_t>::max())
+        FilePool::ReadAt(path, manifest, static_cast<size_t>(manifestSize), man);
+    FilePool::Close(path);
     if (man.size() < 4) return;
 
     int farIdx = (int)_Fars.size();
@@ -613,7 +615,7 @@ std::unique_ptr<simaudio::AudioStream> Audio::GetSFXStream(uint32_t InstanceID, 
     if (patch == nullptr) return nullptr;
     auto loc = FindSample(patch->Filename, owner);
     if (loc == nullptr || loc->Size <= kStreamThreshold) return nullptr;
-    return simaudio::WavStream::Open(_Fars[loc->Far].Path, (long)loc->Offset, (long)loc->Size);
+    return simaudio::WavStream::Open(_Fars[loc->Far].Path, loc->Offset, loc->Size);
 }
 
 }} // namespace FSO::Content

@@ -4,9 +4,18 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // sims audio — RIFF/WAVE reading and writing.
+#if defined(__3DS__) && !defined(_LARGEFILE_SOURCE)
+#define _LARGEFILE_SOURCE 1
+#endif
 #include "audio/WavFile.h"
 #include "files/Endian.h"
+#include <algorithm>
 #include <cstring>
+#if defined(__vita__)
+#include <climits>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 
 namespace simaudio {
 
@@ -62,33 +71,81 @@ std::shared_ptr<SoundBuffer> DecodeWav(const uint8_t* data, size_t size) {
     return buf;
 }
 
-std::unique_ptr<WavStream> WavStream::Open(const std::string& path, long offset, long length) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return nullptr;
-    uint8_t hdr[512];
-    std::fseek(f, offset, SEEK_SET);
-    size_t got = std::fread(hdr, 1, sizeof hdr, f);
+static bool Seek(FILE* f, int64_t offset, int origin) {
+#if defined(_WIN32)
+    return _fseeki64(f, offset, origin) == 0;
+#elif defined(__vita__)
+    return offset <= LONG_MAX && std::fseek(f, static_cast<long>(offset), origin) == 0;
+#else
+    static_assert(sizeof(off_t) >= sizeof(int64_t), "WAV regions require 64-bit stdio offsets");
+    return fseeko(f, static_cast<off_t>(offset), origin) == 0;
+#endif
+}
+
+std::unique_ptr<WavStream> WavStream::Open(const std::string& path, int64_t offset, int64_t length) {
+    if (offset < 0) return nullptr;
     std::unique_ptr<WavStream> s(new WavStream());
-    if (!ParseWavHeader(hdr, got, s->_Info)) { std::fclose(f); return nullptr; }
-    if (length > 0 && s->_Info.DataOffset + s->_Info.DataBytes > (size_t)length)
-        s->_Info.DataBytes = (size_t)length > s->_Info.DataOffset ? (size_t)length - s->_Info.DataOffset : 0;
-    if (length <= 0) {
-        std::fseek(f, 0, SEEK_END);
-        long end = std::ftell(f);
-        size_t avail = (size_t)(end - offset) > s->_Info.DataOffset ? (size_t)(end - offset) - s->_Info.DataOffset : 0;
-        if (s->_Info.DataBytes > avail) s->_Info.DataBytes = avail;
+    int64_t size;
+#if defined(__vita__)
+    SceIoStat stat {};
+    if (sceIoGetstat(path.c_str(), &stat) < 0) return nullptr;
+    size = stat.st_size;
+#else
+    s->_F = std::fopen(path.c_str(), "rb");
+    if (!s->_F || !Seek(s->_F, 0, SEEK_END)) return nullptr;
+#if defined(_WIN32)
+    size = _ftelli64(s->_F);
+#else
+    size = ftello(s->_F);
+#endif
+#endif
+    if (size < offset) return nullptr;
+    int64_t available = size - offset;
+    if (length > 0) available = std::min(available, length);
+    if (available < 12) return nullptr;
+
+#if defined(__vita__)
+    // The mixer owns this handle. FilePool is restricted to the game thread.
+    // Keep buffered stdio for ordinary media and use native positioned reads for large regions.
+    if (offset + available > LONG_MAX) {
+        s->_LargeReader = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
+        if (s->_LargeReader < 0) return nullptr;
+    } else {
+        s->_F = std::fopen(path.c_str(), "rb");
+        if (!s->_F) return nullptr;
     }
-    s->_F = f;
+#endif
+    if (s->_F && !Seek(s->_F, offset, SEEK_SET)) return nullptr;
+    uint8_t hdr[512];
+    const size_t got = s->ReadBytes(hdr, static_cast<size_t>(std::min<int64_t>(sizeof hdr, available)), offset);
+    if (!ParseWavHeader(hdr, got, s->_Info)) return nullptr;
+    s->_Info.DataBytes = static_cast<size_t>(std::min<int64_t>(s->_Info.DataBytes, available - static_cast<int64_t>(s->_Info.DataOffset)));
     s->_Base = offset;
-    s->Rewind();
+    if (!s->Rewind()) return nullptr;
     return s;
 }
 
-WavStream::~WavStream() { if (_F) std::fclose(_F); }
+WavStream::~WavStream() {
+    if (_F) std::fclose(_F);
+#if defined(__vita__)
+    if (_LargeReader >= 0) sceIoClose(_LargeReader);
+#endif
+}
+
+size_t WavStream::ReadBytes(void* dst, size_t bytes, [[maybe_unused]] int64_t offset) {
+#if defined(__vita__)
+    if (_LargeReader >= 0) {
+        const int got = sceIoPread(_LargeReader, dst, static_cast<unsigned>(std::min<size_t>(bytes, INT_MAX)), offset);
+        return got > 0 ? static_cast<size_t>(got) : 0;
+    }
+#endif
+    return std::fread(dst, 1, bytes, _F);
+}
 
 bool WavStream::Rewind() {
+    if (_F && !Seek(_F, _Base + static_cast<int64_t>(_Info.DataOffset), SEEK_SET)) return false;
     _Pos = 0;
-    return _F && std::fseek(_F, _Base + (long)_Info.DataOffset, SEEK_SET) == 0;
+    return true;
 }
 
 double WavStream::DurationSeconds() const {
@@ -97,17 +154,17 @@ double WavStream::DurationSeconds() const {
 }
 
 int WavStream::Read(int16_t* out, int maxFrames) {
-    if (!_F || maxFrames <= 0) return 0;
+    if (maxFrames <= 0) return 0;
     int bps = _Info.Bits / 8;
     size_t frameBytes = (size_t)_Info.Channels * (size_t)bps;
     size_t left = _Info.DataBytes - _Pos;
-    size_t want = (size_t)maxFrames * frameBytes;
-    if (want > left) want = left - left % frameBytes;
+    const size_t want = std::min<size_t>(maxFrames, left / frameBytes) * frameBytes;
+    const int64_t offset = _Base + static_cast<int64_t>(_Info.DataOffset) + static_cast<int64_t>(_Pos);
     if (want == 0) return 0;
     if (bps == sizeof(int16_t)) {
         // PCM16 already has the mixer's layout. Only big-endian hosts need a
         // byte swap, and doing it in-place avoids a second stream buffer.
-        const size_t frames = std::fread(out, frameBytes, want / frameBytes, _F);
+        const size_t frames = ReadBytes(out, want, offset) / frameBytes;
         _Pos += frames * frameBytes;
         if (FSO::Files::Endian::IsBigEndian()) {
             for (size_t i = 0; i < frames * size_t(_Info.Channels); ++i)
@@ -116,7 +173,7 @@ int WavStream::Read(int16_t* out, int maxFrames) {
         return static_cast<int>(frames);
     }
     _Tmp.resize(want);
-    size_t got = std::fread(_Tmp.data(), 1, want, _F);
+    size_t got = ReadBytes(_Tmp.data(), want, offset);
     got -= got % frameBytes;
     _Pos += got;
     for (size_t i = 0; i < got; ++i) out[i] = int16_t((int(_Tmp[i]) - 128) * 256);

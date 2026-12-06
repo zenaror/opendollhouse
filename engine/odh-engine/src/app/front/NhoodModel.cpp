@@ -6,14 +6,12 @@
 // sims front end — see NhoodModel.h. TS1(sims): new code on top of FreeSims' TS1NeighborhoodProvider.
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "files/LoadProgress.h"
+#include "files/FilePool.h"
 #include <set>
 #include <optional>
-#include "files/SafeFile.h" // FIX(sims) SAVE
-#include "files/LoadProgress.h"
 #include "content/TS1FamilyImport.h"
 #include "content/TS1CharacterFiles.h"
 #include "content/WorldContentFiles.h"
-#include <cstdio>
 #include "app/front/NhoodModel.h"
 #include "odh/lot_picture_placement.hpp"
 #include "app/front/LotSave.h"
@@ -121,30 +119,30 @@ const AreaDef& GetAreaDef(Area a, bool unleashed) {
 /// Reads chunks of the wanted types straight from the file (no full parse): (type, id) -> data.
 static std::map<std::pair<std::string, int>, std::vector<uint8_t>> ReadChunks(const std::string& path, const std::vector<std::pair<std::string, int>>& wanted) {
     std::map<std::pair<std::string, int>, std::vector<uint8_t>> out;
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return out;
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    long p = 64;
-    while (p + 76 <= size) {
-        uint8_t h[76];
-        fseek(f, p, SEEK_SET);
-        if (fread(h, 1, 76, f) != 76) break;
+    using FSO::Files::FilePool;
+    FilePool::Close(path); // Read the current save, including a replacement since the last query.
+    const int64_t size = FilePool::Size(path);
+    int64_t p = 64;
+    uint8_t h[76];
+    while (size >= p && size - p >= static_cast<int64_t>(sizeof h)) {
+        if (FilePool::ReadAt(path, p, h, sizeof h) != sizeof h) break;
         std::string type((const char*)h, 4);
         uint32_t csize = ((uint32_t)h[4] << 24) | ((uint32_t)h[5] << 16) | ((uint32_t)h[6] << 8) | h[7];
         int id = (int16_t)((h[8] << 8) | h[9]);
-        if (csize < 76 || p + (long)csize > size) break;
+        if (csize < sizeof h || csize > size - p) break;
         for (auto& w : wanted) {
             if (w.first == type && (w.second == id || w.second == -99999)) {
-                std::vector<uint8_t> d(csize - 76);
-                if (!d.empty() && fread(d.data(), 1, d.size(), f) != d.size()) d.clear();
+                const auto length = csize - sizeof h;
+                std::vector<uint8_t> d;
+                if (length && (!FilePool::ReadAt(path, p + static_cast<int64_t>(sizeof h), length, d) || d.size() != length))
+                    d.clear();
                 out[std::make_pair(type, id)] = std::move(d);
                 break;
             }
         }
         p += csize;
     }
-    fclose(f);
+    FilePool::Close(path);
     return out;
 }
 
