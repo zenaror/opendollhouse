@@ -84,9 +84,12 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
             hasCompactPreference = true;
             compactAntialiasPreference = v == 1;
         }
+        else if (k == "CompactHtmlPreference") {
+            hasCompactPreference = true;
 #ifdef __3DS__
-        else if (k == "CompactHtmlPreference") compactHtmlPreference = v == 1;
+            compactHtmlPreference = v == 1;
 #endif
+        }
         else if (k == "AntiAlias") AntiAlias = v != 0;
         else if (k == "Shadows") Shadows = v != 0;
         else if (k == "Lighting") Lighting = v != 0;

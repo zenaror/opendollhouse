@@ -100,6 +100,14 @@ int main(){try{
     need(versionAt!=std::string::npos,"writer identifies portable preferences");
     previousOptions.erase(versionAt,version.size());
     {std::ofstream previous(previousPC);previous<<previousOptions;}
+    const auto formerCompact=dir/"old-compact-with-html.txt";
+    auto previousCompact=previousOptions;
+    previousCompact.insert(previousCompact.find('\n')+1,"CompactHtmlPreference=1\n");
+    {std::ofstream previous(formerCompact);previous<<previousCompact;}
+    front::FrontSettings migratedCompact;
+    migratedCompact.Load(formerCompact.string(),false,true);
+    need(!migratedCompact.AntiAlias && migratedCompact.ExportHTML && migratedCompact.SoundVolume==37,
+         "a marked compact profile keeps HTML and migrates its previously inert AA setting");
     for (const auto& path : {savedPC,previousPC}) {
         for (const bool handheld : {false,true}) {
             front::FrontSettings moved;
