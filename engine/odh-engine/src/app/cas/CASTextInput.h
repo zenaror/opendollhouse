@@ -8,13 +8,35 @@
 // on the host CASScreen::TextInput is set by the driver (cas_host answers with scripted text).
 #pragma once
 #include <string>
+#include <string_view>
 
 namespace simapp { namespace cas {
+
+inline constexpr unsigned NameCharacters = 20;
+inline constexpr unsigned BiographyCharacters = 200;
+
+// The applets count UTF-16 code units. Leave room for a surrogate pair
+// per scalar and apply the player-facing character limit to the result.
+constexpr unsigned KeyboardUnits(unsigned characters) { return 2 * characters; }
+
+inline std::size_t NextUTF8(std::string_view text, std::size_t offset) {
+    if (offset >= text.size()) return text.size();
+    ++offset;
+    while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80) ++offset;
+    return offset;
+}
+
+inline std::size_t PrefixBytes(std::string_view text, std::size_t characters) {
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < characters && offset < text.size(); ++i)
+        offset = NextUTF8(text, offset);
+    return offset;
+}
 
 struct CASTextRequest {
     std::string Hint;      // "Enter First Name:"
     std::string Initial;   // current text (Latin-1)
-    int MaxLength = 32;    // characters
+    int MaxLength = 32;    // UTF-16 code units
     bool Multiline = false;
     bool AllowEmpty = false;
     bool UTF8 = false;

@@ -68,14 +68,23 @@ private:
 // Edits a complete UTF-8 field through bounded native keyboard transactions.
 class PagedTextEdit {
 public:
-    void Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline);
+    static constexpr unsigned DefaultPageBytes = 512;
+    // libnx prefills at most 249 UTF-16 units. A UTF-8 byte cap bounds the units too.
+    static constexpr unsigned SwitchPageBytes = 240;
+#ifdef __SWITCH__
+    static constexpr unsigned NativePageBytes = SwitchPageBytes;
+#else
+    static constexpr unsigned NativePageBytes = DefaultPageBytes;
+#endif
+    void Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline,
+               unsigned pageBytes = NativePageBytes);
     bool IsOpen() const { return !_Pages.empty(); }
     void Close();
     void Draw(Canvas& c);
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     std::optional<AppInput::ConsoleTextResult> Update(const AppInput& in, bool systemKeyboard);
 private:
-    static constexpr unsigned PageBytes = 512;
+    unsigned _PageBytes = NativePageBytes;
     std::string _Label;
     std::vector<std::string> _Pages;
     std::array<TextButton,5> _Buttons;
@@ -98,6 +107,7 @@ public:
     std::vector<TextButton> Choices;
     int SelectedChoice = 0;
     bool PortableKeyboard = false;
+    unsigned KeyboardPageBytes = PagedTextEdit::NativePageBytes;
 
     void Show(const std::string& title, const std::string& message, const std::vector<std::string>& buttons,
         std::function<void(int)> onResult, int cancelButton = -1, const std::string& illustration = {});

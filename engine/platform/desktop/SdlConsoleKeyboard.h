@@ -26,11 +26,15 @@ public:
     void Open(const simapp::ConsoleTextField& field) {
         field_ = field.Identity;
 #ifdef ODH_PLATFORM_SWITCH
-        // libnx's applet output buffer holds up to 1001 UTF-16 code units.
-        const auto maxLength = std::min(field.MaxLength, 1000u);
+        // The libnx prefill converter handles at most 249 UTF-16 units.
+        // Long fields are paged by their owning screens. Cancel any oversized
+        // request before handing its initial value to the converter.
+        constexpr unsigned prefillUnits = 249;
+        result_.emplace();
+        if (field.Value.size() > prefillUnits) return;
+        const auto maxLength = std::min(field.MaxLength, prefillUnits);
         const std::string initial(field.Value);
         SwkbdConfig config{};
-        result_.emplace();
         if (R_FAILED(swkbdCreate(&config, 0))) return;
         swkbdConfigMakePresetDefault(&config);
         swkbdConfigSetType(&config, SwkbdType_Normal);

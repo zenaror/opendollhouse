@@ -275,6 +275,12 @@ void CASScreen::SetTrait(int t, int value) {
 void CASScreen::EditText(const std::string& what) {
     if (_Cfg.Desktop) {
         EndDesktopText(false);
+#ifndef __3DS__
+        if (what == "bio" && _Cfg.BiographyPageBytes) {
+            _PagedBio.Start(BioCaption(true), _Edit.Bio, 4 * BiographyCharacters, true, _Cfg.BiographyPageBytes);
+            return;
+        }
+#endif
         _TextField = what;
         if(auto* value=DesktopText()) { _TextBefore=*value; _TextCursor=value->size(); }
         return;
@@ -282,20 +288,23 @@ void CASScreen::EditText(const std::string& what) {
     if (!TextInput) return;
     CASTextRequest req;
     std::string* target = nullptr;
-    if (what == "familyname") { req.Hint = _Art.StrUTF8(129, 12, "Enter Last Name:"); req.Initial = _Family.LastName; req.MaxLength = 20; target = &_Family.LastName; }
-    else if (what == "firstname") { req.Hint = _Art.StrUTF8(130, 26, "Enter First Name:"); req.Initial = _Edit.FirstName; req.MaxLength = 20; target = &_Edit.FirstName; }
+    const auto limit = what == "bio" ? BiographyCharacters : NameCharacters;
+    if (what == "familyname") { req.Hint = _Art.StrUTF8(129, 12, "Enter Last Name:"); req.Initial = _Family.LastName; target = &_Family.LastName; }
+    else if (what == "firstname") { req.Hint = _Art.StrUTF8(130, 26, "Enter First Name:"); req.Initial = _Edit.FirstName; target = &_Edit.FirstName; }
     else if (what == "bio") {
         req.Hint = BioCaption(true);
         req.Initial = _Edit.Bio;
-        req.MaxLength = 200;
         req.Multiline = true;
         req.AllowEmpty = true;
         target = &_Edit.Bio;
     }
     if (!target) return;
+    req.MaxLength = KeyboardUnits(limit);
     req.UTF8 = true;
     std::string out;
     if (TextInput(req, out)) {
+        if (what != "bio") out.erase(std::remove(out.begin(), out.end(), '\n'), out.end());
+        out.resize(PrefixBytes(out, limit));
         if (what == "bio") *target = out;
         else {
             const size_t first = out.find_first_not_of(" \t\r\n");
@@ -609,6 +618,13 @@ void CASScreen::Update(const AppInput& in, double dtMs) {
     _FrameNo++;
     if (!_Ready || _State == State::Finished || _State == State::Cancelled) return;
     if (_State == State::Saving) { SaveFamily(); return; }
+#ifndef __3DS__
+    if (_PagedBio.IsOpen()) {
+        if (const auto result = _PagedBio.Update(in, false); result && result->Accepted)
+            _Edit.Bio = result->Value.substr(0, PrefixBytes(result->Value, BiographyCharacters));
+        return;
+    }
+#endif
 
     if (_Dialog.Open) {
         const int scroll = in.WheelY + in.ReadingScroll;
@@ -1144,6 +1160,9 @@ void CASScreen::Draw(Canvas& top, Canvas& bottom) {
         // layout; do not resize the window or present the console's second screen.
         _Cfg.Desktop = true;
         DrawDesktop(top);
+#ifndef __3DS__
+        if (_PagedBio.IsOpen()) _PagedBio.Draw(top);
+#endif
         return;
     }
     if (top.Width != 400 || top.Height != 240) top.Resize(400, 240);

@@ -34,7 +34,7 @@ enum class DesktopCommand : uint8_t {
 struct ConsoleTextField {
     const void* Identity;
     std::string_view Value;
-    unsigned MaxLength;
+    unsigned MaxLength; // Native keyboard capacity in UTF-16 code units.
     bool Multiline = false;
     bool OpenKeyboard = true;
 };

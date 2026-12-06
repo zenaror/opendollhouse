@@ -190,6 +190,33 @@ static void portable_text_pages() {
     edit.Start("Biografia",unicode,4096,true);
     const auto kept = key(BTN_X);
     require(kept && kept->Value==unicode, "UTF-8 was broken at a native keyboard page boundary");
+    // Exercise the shorter Switch prefill across supplementary characters and
+    // a later page. Try an oversized result before accepting the original.
+    std::string longBio = "あ";
+    for (int i=0; i<198; ++i) longBio += "𠮷";
+    longBio += "Z";
+    const auto pageLimit = front::PagedTextEdit::SwitchPageBytes;
+    edit.Start("Biography", longBio, 800, true, pageLimit);
+    std::string reopened;
+    while (reopened.size() < longBio.size()) {
+        key(BTN_A);
+        const auto field = edit.ActiveConsoleTextField();
+        require(field && field->MaxLength<=pageLimit && field->Value.size()<=pageLimit && !field->Value.empty(),
+                "Switch sent too many bytes to the native prefill");
+        std::string original(field->Value);
+        if (reopened.empty()) {
+            applet(true,std::string(pageLimit+1,'X'));
+            require(!key(BTN_X), "Switch committed a result beyond the prefill capacity");
+            key(BTN_A);
+            require(edit.ActiveConsoleTextField()->Value==original, "Overflow replaced the previous page");
+        }
+        reopened += original;
+        applet(true, std::move(original));
+        if (reopened.size() < longBio.size()) key(BTN_RIGHT);
+    }
+    const auto acceptedSwitch = key(BTN_X);
+    require(acceptedSwitch && acceptedSwitch->Accepted && acceptedSwitch->Value==longBio && reopened==longBio,
+            "Switch lost bytes while confirming an existing supplementary biography");
     using FSO::Files::Formats::IFF::Chunks::STR;
     const auto previousLanguage=STR::DefaultLangCode;
     STR::DefaultLangCode=decltype(STR::DefaultLangCode)(15);

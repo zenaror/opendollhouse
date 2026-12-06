@@ -51,6 +51,8 @@ public:
             cfg.Desktop = &top == &bottom;
 #ifdef __3DS__
             cfg.LineupFrameSkip = 2;
+#elif defined(__SWITCH__)
+            cfg.BiographyPageBytes = PagedTextEdit::SwitchPageBytes;
 #endif
             _Cas.reset(new simapp::cas::CASScreen(cfg));
             _Cas->GUIDInUse = [](uint32_t g) { auto c = FSO::Content::Content::Get(); return c && c->WorldObjects->Entries.count(g) != 0; };

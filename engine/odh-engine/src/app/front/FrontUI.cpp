@@ -222,13 +222,14 @@ static size_t NextTextCharacter(const std::string& text, size_t offset) {
     return offset;
 }
 
-void PagedTextEdit::Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline) {
+void PagedTextEdit::Start(std::string label, const std::string& value, unsigned maxBytes, bool multiline, unsigned pageBytes) {
     Close();
+    _PageBytes = std::max(4u, pageBytes);
     _Label = std::move(label);
     _MaxBytes = maxBytes;
     _Multiline = multiline;
     for (size_t offset = 0; offset < value.size();) {
-        size_t end = std::min(value.size(), offset + PageBytes);
+        size_t end = std::min(value.size(), offset + _PageBytes);
         if (end < value.size() && (uint8_t(value[end]) & 0xc0) == 0x80) {
             const auto boundary = PreviousTextCharacter(value, end);
             if (boundary > offset) end = boundary;
@@ -257,13 +258,13 @@ void PagedTextEdit::SetPage(std::string text) {
     text.erase(std::remove_if(text.begin(), text.end(), [this](uint8_t byte) {
         return byte < 32 && (!_Multiline || byte != '\n');
     }), text.end());
-    _TooLong = text.size() > std::min(PageBytes, RoomForPage()) || !FSO::SimAntics::VM::IsTS1TextInputValid(text);
+    _TooLong = text.size() > std::min(_PageBytes, RoomForPage()) || !FSO::SimAntics::VM::IsTS1TextInputValid(text);
     if (!_TooLong) _Pages[_Page] = std::move(text);
 }
 
 std::optional<ConsoleTextField> PagedTextEdit::ActiveConsoleTextField() const {
     if (!IsOpen() || !_Editing) return {};
-    return ConsoleTextField{this, _Pages[_Page], std::min(PageBytes, RoomForPage()), _Multiline};
+    return ConsoleTextField{this, _Pages[_Page], std::min(_PageBytes, RoomForPage()), _Multiline};
 }
 
 std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput& in, bool systemKeyboard) {
@@ -298,7 +299,7 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
             cas::CASTextRequest request;
             request.Hint = _Label;
             request.Initial = _Pages[_Page];
-            request.MaxLength = std::min(PageBytes, RoomForPage());
+            request.MaxLength = std::min(_PageBytes, RoomForPage());
             request.Multiline = _Multiline;
             request.AllowEmpty = request.UTF8 = true;
             std::string value;
@@ -403,10 +404,14 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
         details.Focus = -1;
         for (size_t i = 0; i < details.Fields.size(); ++i) {
             if (!details.Fields[i].Contains(in.TouchX, in.TouchY)) continue;
-            if ((!_Desktop || PortableKeyboard) && i == 1) {
-                std::string label=CompactSupplementalControls().description;
+            const bool description = i == 1;
+            if (((!_Desktop || PortableKeyboard) && description) ||
+                (PortableKeyboard && KeyboardPageBytes < PagedTextEdit::DefaultPageBytes)) {
+                std::string label = description ? CompactSupplementalControls().description
+                                                : InterfaceText("Lot name", "Nome do lote");
                 details.Focus = int(i);
-                _PagedText.Start(std::move(label), details.Values[i], 4096, true);
+                _PagedText.Start(std::move(label), details.Values[i], description ? 4096u : 512u,
+                                 description, KeyboardPageBytes);
                 return true;
             }
             if (!_Desktop) {

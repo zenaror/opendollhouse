@@ -31,6 +31,7 @@
 #include "app/cas/CASTextInput.h"
 
 #ifndef __3DS__
+#include "app/front/FrontUI.h"
 #include "cas_draft_state.hpp"
 #include "linux_cas_layout.hpp"
 #endif
@@ -45,6 +46,9 @@ public:
         std::string UserDataDir;  // neighbourhood folder the family is saved into (…/UserData or …/UserData2)
         bool Desktop = false;   // one native 800x600 design screen, centered without stretching
         bool Bilinear = true;     // bilinear texture filtering for the large preview
+#ifndef __3DS__
+        unsigned BiographyPageBytes = 0; // Native keyboard prefill limit, if needed.
+#endif
         int LineupFrameSkip = 1;  // 3DS: redraw the family line-up every N frames (2 halves its cost)
     };
 
@@ -140,6 +144,7 @@ private:
     size_t _TextCursor = 0;
     std::vector<Canvas> _DesktopFaces;
 #ifndef __3DS__
+    front::PagedTextEdit _PagedBio;
     odh_host::CasDraftState _OriginalDraft;
     struct OriginalDesktopPresentation;
     std::shared_ptr<OriginalDesktopPresentation> _OriginalDesktop;

@@ -46,7 +46,6 @@ std::string CasID(const odh_host::CasWidget& widget){
 }
 #endif
 size_t PreviousUTF8(const std::string& s,size_t at){if(!at)return 0;--at;while(at&&(uint8_t(s[at])&0xc0)==0x80)--at;return at;}
-size_t NextUTF8(const std::string& s,size_t at){if(at>=s.size())return s.size();++at;while(at<s.size()&&(uint8_t(s[at])&0xc0)==0x80)++at;return at;}
 void Slice(Canvas& dst,const Canvas& src,const Rect& from,int x,int y) {
     if(from.X<0 || from.Y<0 || from.Right()>src.Width || from.Bottom()>src.Height) return;
     for(int row=0;row<from.H;++row)
@@ -91,10 +90,13 @@ std::string* CASScreen::DesktopText() {
 }
 
 std::optional<ConsoleTextField> CASScreen::ActiveConsoleTextField() const {
+#ifndef __3DS__
+    if (_PagedBio.IsOpen()) return _PagedBio.ActiveConsoleTextField();
+#endif
     if (!WantsTextInput()) return {};
-    if (_TextField == "familyname") return ConsoleTextField{&_Family.LastName, _Family.LastName, 20};
-    if (_TextField == "firstname") return ConsoleTextField{&_Edit.FirstName, _Edit.FirstName, 20};
-    if (_TextField == "bio") return ConsoleTextField{&_Edit.Bio, _Edit.Bio, 200, true};
+    if (_TextField == "familyname") return ConsoleTextField{&_Family.LastName, _Family.LastName, KeyboardUnits(NameCharacters)};
+    if (_TextField == "firstname") return ConsoleTextField{&_Edit.FirstName, _Edit.FirstName, KeyboardUnits(NameCharacters)};
+    if (_TextField == "bio") return ConsoleTextField{&_Edit.Bio, _Edit.Bio, KeyboardUnits(BiographyCharacters), true};
     return {};
 }
 
@@ -134,9 +136,13 @@ void CASScreen::UpdateDesktopText(const AppInput& in) {
         case Event::Type::Insert: {
             auto text=event.Text;
             if(_TextField!="bio") text.erase(std::remove(text.begin(),text.end(),'\n'),text.end());
-            size_t limit=_TextField=="bio"?200:20;
-            size_t characters=0;for(size_t at=0;at<value->size();at=NextUTF8(*value,at))++characters;
-            size_t keep=0;while(keep<text.size()&&characters<limit){keep=NextUTF8(text,keep);++characters;}text.resize(keep);
+            const auto limit = _TextField == "bio" ? BiographyCharacters : NameCharacters;
+            size_t characters = 0;
+            for (size_t at = 0; at < value->size(); at = NextUTF8(*value, at)) ++characters;
+            if (characters < limit)
+                text.resize(PrefixBytes(text, limit - characters));
+            else
+                text.clear();
             value->insert(_TextCursor,text); _TextCursor+=text.size(); break;
         }
         case Event::Type::Backspace: if(_TextCursor){auto prev=PreviousUTF8(*value,_TextCursor);value->erase(prev,_TextCursor-prev);_TextCursor=prev;}break;
