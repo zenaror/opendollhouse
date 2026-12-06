@@ -1590,6 +1590,209 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
     return 0;
 }
 
+static int casModalCapture(bool desktop, const std::string& data, const std::string& save) {
+    using namespace simapp::cas;
+    CASScreen::Config config;
+    config.DataRoot = data;
+    config.UserDataDir = save + "/UserData";
+    config.Desktop = desktop;
+    CASScreen screen(config);
+    require(screen.Ready(), "CAS capture fixture is not ready");
+    screen.TextInput = [](const CASTextRequest&, std::string& name) {
+        name = "Avery";
+        return true;
+    };
+    Canvas top(desktop ? 800 : 400, desktop ? 600 : 240), bottom(320, 240);
+    const auto frame = [&](AppInput input = {}) {
+        input.DesktopPointer = desktop;
+        screen.Update(input, 0);
+        screen.Draw(top, desktop ? top : bottom);
+    };
+    const auto press = [&](uint32_t key) { AppInput input; input.Down = key; frame(input); };
+    const auto enter = [&] {
+        if (!desktop) {
+            press(BTN_SELECT);
+            return;
+        }
+        require(screen.WantsTextInput(), "The desktop CAS field did not open");
+        AppInput input;
+        input.TextEvents = {{AppInput::TextEvent::Type::Insert, "Avery"}, {AppInput::TextEvent::Type::Accept, {}}};
+        frame(input);
+    };
+    frame();
+    enter();
+    press(BTN_X);
+    enter();
+    press(BTN_A);
+    AppInput heldResponse;
+    require(screen.ScriptButtonPos("dlg0", heldResponse.TouchX, heldResponse.TouchY),
+            "The unused points warning did not open");
+    heldResponse.TouchDown = heldResponse.Touching = true;
+    frame(heldResponse);
+    heldResponse.TouchDown = false;
+    heldResponse.Down = BTN_B;
+    frame(heldResponse);
+    heldResponse.Down = 0;
+    frame(heldResponse);
+    heldResponse.Down = BTN_A;
+    frame(heldResponse);
+    heldResponse.Down = 0;
+    heldResponse.TouchUp = true;
+    heldResponse.Touching = false;
+    frame(heldResponse);
+    require(screen.Family().Members.empty() &&
+            screen.ScriptButtonPos("dlg0", heldResponse.TouchX, heldResponse.TouchY),
+            "A stale release accepted a replacement warning and committed the Sim");
+    press(BTN_A);
+    require(screen.Family().Members.size() == 1, "Expected a family with one draft adult");
+
+    for (const bool cancelPointer : {false, true}) {
+        press(BTN_B);
+        int x = 0, y = 0;
+        require(screen.ScriptButtonPos("dlg0", x, y), "The discard confirmation did not open");
+        AppInput touch;
+        touch.TouchX = x;
+        touch.TouchY = y;
+        touch.TouchDown = touch.Touching = true;
+        frame(touch);
+        touch.TouchDown = false;
+        touch.Down = BTN_B;
+        frame(touch);
+        touch.Down = 0;
+        frame(touch);
+        touch.Down = BTN_B;
+        frame(touch);
+        touch.Down = 0;
+        if (cancelPointer) {
+            touch.PointerCancelled = true;
+            frame(touch);
+            touch.PointerCancelled = false;
+        }
+        touch.Touching = false;
+        touch.TouchUp = true;
+        frame(touch);
+        require(!screen.Cancelled() && screen.Family().Members.size() == 1 &&
+                screen.ScriptButtonPos("dlg0", x, y),
+                "A stale release confirmed a replacement discard dialog");
+        press(BTN_B);
+    }
+
+    if (!desktop) {
+        // The two compact pages have overlapping Cancel controls with the
+        // same internal action. A previous press must not cross pages.
+        press(BTN_A);
+        enter();
+        AppInput stalePage;
+        require(screen.ScriptButtonPos("cancel", stalePage.TouchX, stalePage.TouchY), "The Sim editor has no Cancel control");
+        stalePage.Touching = stalePage.TouchDown = true;
+        frame(stalePage);
+        stalePage.TouchDown = false;
+        stalePage.Down = BTN_B;
+        frame(stalePage);
+        stalePage.Down = 0;
+        stalePage.Touching = false;
+        stalePage.TouchUp = true;
+        frame(stalePage);
+        int x = 0, y = 0;
+        require(!screen.ScriptButtonPos("dlg0", x, y) && screen.Family().Members.size() == 1,
+                "A release from the Sim editor opened the family discard confirmation");
+    }
+
+    press(BTN_B);
+    AppInput touch;
+    require(screen.ScriptButtonPos("dlg0", touch.TouchX, touch.TouchY), "The final discard confirmation did not open");
+    touch.TouchDown = touch.Touching = true;
+    frame(touch);
+    touch.TouchDown = touch.Touching = false;
+    touch.TouchUp = true;
+    frame(touch);
+    require(screen.Cancelled(), "A fresh touch could not confirm discarding the family");
+    std::cout << "PASS CAS " << (desktop ? "PC" : "compact") << " ignores a stale release and accepts a fresh gesture" << '\n';
+    return 0;
+}
+
+static int compactCasModalReading(const std::string& overlay, const std::string& save) {
+    using namespace simapp::cas;
+    CASScreen::Config config;
+    config.DataRoot = overlay;
+    config.UserDataDir = save + "/UserData";
+    CASScreen screen(config);
+    require(screen.Ready(), "Compact CAS fixture is not ready");
+    screen.TextInput = [](const CASTextRequest&, std::string& name) {
+        name = "Avery";
+        return true;
+    };
+    Canvas top(400,240), bottom(320,240);
+    const auto frame = [&](const AppInput& input = {}) {
+        screen.Update(input, 0);
+        screen.Draw(top, bottom);
+    };
+    const auto press = [&](uint32_t button) { AppInput input; input.Down = button; frame(input); };
+    frame();
+    press(BTN_SELECT);
+    press(BTN_X);
+    press(BTN_SELECT);
+    press(BTN_A); press(BTN_A);
+    require(screen.Family().Members.size() == 1, "Compact CAS did not confirm the draft adult");
+    press(BTN_START); press(BTN_A);
+    frame();
+    require(!screen.Done() && !screen.SaveResult().Error.empty(), "Missing CAS template did not produce a save error");
+    const auto area = screen.DialogReadingArea();
+    require(area.W > 0 && area.H > 0, "Compact CAS did not expose the long error for reading");
+    const auto body = [&] {
+        std::vector<uint32_t> pixels;
+        for (int y = area.Y; y < area.Bottom(); ++y) {
+            pixels.insert(pixels.end(), bottom.Px.begin() + y * bottom.Width + area.X,
+                          bottom.Px.begin() + y * bottom.Width + area.Right());
+        }
+        return pixels;
+    };
+    const auto first = body();
+    int x = 0, y = 0;
+    require(screen.ScriptButtonPos("readDown", x, y), "Compact error does not offer a touch scroll control");
+    AppInput touch;
+    touch.TouchX = x;
+    touch.TouchY = y;
+    touch.TouchDown = touch.Touching = true;
+    frame(touch);
+    require(body() == first, "A press without release scrolled the error");
+    touch.TouchDown = touch.Touching = false;
+    touch.TouchUp = true;
+    frame(touch);
+    require(body() != first, "A completed scroll gesture left the same visible text");
+    press(BTN_UP);
+    require(body() == first, "The directional input did not return to the first line");
+    press(BTN_DOWN);
+    require(body() != first, "The directional input could not reveal the next line");
+    AppInput scroll;
+    scroll.ReadingScroll = -1000;
+    frame(scroll);
+    const auto last = body();
+    require(last != first && screen.DialogReadingArea().W == area.W, "Scrolling closed or did not update the compact modal");
+    const auto error = screen.SaveResult().Error;
+    require(error.find("Objects.far") != std::string::npos, "The real save error must name its missing archive");
+    constexpr auto font = FontId::Small;
+    const auto lines = front::WrapUTF8(font, error, area.W);
+    const int height = LineHeight(font);
+    const int visible = area.H / height;
+    require(int(lines.size()) > visible, "The error must require more than one visible window");
+    Canvas finalLines(area.W, area.H);
+    finalLines.Clear(RGBA(0, 0, 57));
+    for (int row = 0; row < visible; ++row)
+        front::TextUTF8(finalLines, font, 0, row * height, lines[lines.size() - size_t(visible - row)], theme::TextBright);
+    require(last == finalLines.Px, "The final compact window omitted text from the end of the save error");
+    press(BTN_DOWN);
+    require(body() == last, "Scrolling past the end displaced the last lines");
+    scroll.ReadingScroll = 1000;
+    frame(scroll);
+    require(body() == first, "The full upward scroll did not return to the start");
+    press(BTN_B);
+    require(screen.DialogReadingArea().W == 0 && screen.Family().Members.size() == 1,
+            "Closing the save error lost the draft adult or left a stale reading area");
+    std::cout << "PASS compact CAS reaches both ends of the actual save error with touch and direction" << '\n';
+    return 0;
+}
+
 static int casModalReading(App& app, const std::string& data, const std::string& save, const std::string& cache) {
     namespace fs = std::filesystem;
     for (int i = 0; i < 240 && app.Front()->CurrentState() != front::FrontEnd::State::Neighbourhood; ++i)
@@ -1602,7 +1805,9 @@ static int casModalReading(App& app, const std::string& data, const std::string&
     for (int i = 0; i < 19; ++i) overlay /= std::string(175, char('a' + i)) + std::to_string(i);
     fs::create_directories(overlay / "UIGraphics");
     const auto ui = fs::path("UIGraphics") / "UIGraphics.far";
+    // The PC archive guard needs a member inside this disposable install.
     fs::copy_file(fs::path(data) / ui, overlay / ui);
+    if (!app.IsDesktop()) return compactCasModalReading(overlay.string(), save);
     app.Front()->ShowSubScreen(front::MakeCASScreen(overlay.string(), save + "/UserData", 0));
     const auto frame = [&](const AppInput& input = {}) { app.Frame(input, 0); };
     const auto press = [&](uint32_t button) { AppInput input; input.Down = button; frame(input); };
@@ -1659,6 +1864,76 @@ static void checkGlyphs(const Canvas& screen, const Canvas& glyphs, uint32_t col
         }
     }
     require(expected > 8 && matching == expected, "Expected Unicode glyphs are absent from the rendered panel");
+}
+
+static int compactCasLocalization(const std::string& data, const std::string& save, bool thai) {
+    using namespace simapp::cas;
+    using namespace simapp::front;
+    CASScreen::Config config;
+    config.DataRoot = data;
+    config.UserDataDir = save + "/UserData";
+    CASScreen screen(config);
+    require(screen.Ready(), "Localized CAS fixture is not ready");
+    screen.TextInput = [](const CASTextRequest&, std::string& value) { value = "Avery"; return true; };
+    Canvas top(400, 240), bottom(320, 240);
+    const auto press = [&](uint32_t key) {
+        AppInput input;
+        input.Down = key;
+        screen.Update(input, 0);
+        screen.Draw(top, bottom);
+    };
+    // Read the same authored UIText table independently of the screen.
+    CASArt strings;
+    strings.Load(data);
+    const auto authored = [&](int table, int index) {
+        const auto value = strings.StrUTF8(table, index, "");
+        require(value.find_first_not_of(" \t\n") != std::string::npos &&
+                std::any_of(value.begin(), value.end(), [](unsigned char byte) { return byte >= 128; }),
+                "Expected an authored localized CAS string");
+        require(CountUTF8Glyphs(value).missing == 0, "Data contains a glyph absent from the compact renderer");
+        return value;
+    };
+    press(BTN_SELECT);
+    press(BTN_X);
+    press(BTN_SELECT);
+    Canvas label(52, 18);
+    const auto traitName = authored(130, 17);
+    TextUTF8(label, FontId::Small, 0, 0, FitUTF8(FontId::Small, traitName, 52), theme::Text);
+    checkGlyphs(bottom, label, theme::Text, 10, 34);
+    if (!thai) {
+        press(BTN_DOWN);
+        Canvas detailTitle(206, LineHeight(FontId::Bold));
+        const auto detail = authored(131, 1) + ": " + strings.StrUTF8(131, 2, "Low");
+        TextUTF8(detailTitle, FontId::Bold, 0, 0, FitUTF8(FontId::Bold, detail, 206), theme::TextYellow);
+        checkGlyphs(top, detailTitle, theme::TextYellow, 183, 119);
+        const auto detailLines = WrapUTF8(TS1Size::S10, authored(131, 5), 206);
+        require(!detailLines.empty(), "Expected an authored trait description");
+        Canvas description(206, TextH(TS1Size::S10));
+        TextUTF8(description, TS1Size::S10, 0, 0, detailLines.front(), theme::Text);
+        checkGlyphs(top, description, theme::Text, 183, 146);
+    }
+    press(BTN_A);
+    const auto dialogTitle = authored(130, 13);
+    Canvas title(272, 19);
+    TextCenteredUTF8(title, FontId::Bold, Rect(0, 0, 272, 16),
+                     FitUTF8(FontId::Bold, dialogTitle, 252), theme::TextYellow);
+    checkGlyphs(bottom, title, theme::TextYellow, 24, 46);
+    const auto lines = WrapUTF8(FontId::Small, authored(130, 14), 232);
+    require(!lines.empty(), "Expected a localized dialog body");
+    Canvas message(232, LineHeight(FontId::Small));
+    TextUTF8(message, FontId::Small, 0, 0, lines.front(), theme::TextBright);
+    checkGlyphs(bottom, message, theme::TextBright, 36, 68);
+    Canvas response(76, 24);
+    TextCenteredUTF8(response, FontId::Bold, Rect(0,0,76,24),
+                     FitUTF8(FontId::Bold, authored(152, 2), 70), theme::TextBright);
+    checkGlyphs(bottom, response, theme::TextBright, 78, 158);
+    require(screen.Family().Members.empty(), "Opening the warning silently committed the Sim");
+    press(BTN_B);
+    require(screen.Family().Members.empty() && !screen.Done(), "Declining the warning discarded or committed the family");
+    press(BTN_A); press(BTN_A);
+    require(screen.Family().Members.size() == 1, "Accepting the localized warning did not confirm the Sim");
+    std::cout << "PASS authored " << (thai ? "Thai" : "Japanese") << " CAS trait and confirmation render with the same response" << '\n';
+    return 0;
 }
 
 static int casUnicode(bool desktop, const std::string& data, const std::string& save) {
@@ -3927,7 +4202,7 @@ int main(int argc,char**argv){try{
  const std::string mode=argv[4];
  const bool compact = mode.rfind("compact-",0)==0;
  const bool phonebookPages = mode.rfind("phonebook-pages-",0)==0;
- const bool casReading = mode=="portable-cas-reading";
+ const bool casReading = mode=="portable-cas-reading" || mode=="compact-cas-reading";
  const bool popupPortrait = mode=="desktop-popup-definition-portrait";
  const bool cancelTutorial = mode=="compact-tutorial-options" || mode=="desktop-tutorial-options";
  const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
@@ -3940,7 +4215,9 @@ int main(int argc,char**argv){try{
  if(compact || mode=="desktop-visit-art" || mode=="desktop-old-town-art")CheatState::Get().Sweep=false;
  bool titleMusicRequested = false;
  App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=!compact;c.SkipIntro=true;c.VMBudgetMs=0;
- if (pause || workDetail) c.LanguageCode=pause ? 15 : 14;
+ const bool localizedCas = mode=="compact-cas-localization" || mode=="compact-cas-thai";
+ if (pause || workDetail || localizedCas)
+     c.LanguageCode=workDetail ? 14 : mode=="compact-cas-thai" ? 19 : 15;
  c.PortableControls=casReading || mode=="portable-desktop-touch" || (phonebookPages && mode!="phonebook-pages-wheel");
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
@@ -3956,6 +4233,12 @@ int main(int argc,char**argv){try{
  }
  require(a.Init(c),"init failed");
  if(casReading)return casModalReading(a,c.DataRoot,c.SaveRoot,c.CacheDir);
+ if (mode=="desktop-cas-capture" || mode=="compact-cas-capture") {
+     int x=0, y=0;
+     require(a.ScriptHousePos(69,x,y), "CAS capture fixture did not finish game startup");
+     return casModalCapture(c.Desktop,c.DataRoot,c.SaveRoot);
+ }
+ if(localizedCas)return compactCasLocalization(c.DataRoot,c.SaveRoot,mode=="compact-cas-thai");
  if (mode=="desktop-cas-default" || mode=="compact-cas-default" ||
      mode=="desktop-cas-text" || mode=="compact-cas-text") {
   int x=0,y=0;

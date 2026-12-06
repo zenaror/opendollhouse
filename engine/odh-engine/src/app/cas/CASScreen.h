@@ -134,7 +134,7 @@ private:
     int _TouchX0 = 0, _TouchLastX = 0;
 
     int _DesktopX = 0, _DesktopY = 0, _MouseX = -1, _MouseY = -1;
-    int _DesktopWidth=800, _DesktopHeight=600, _DialogFirstLine=0;
+    int _DesktopWidth=800, _DesktopHeight=600, _DialogFirstLine=0, _DialogMaxFirstLine=0;
     Rect _DialogReadingArea{};
     std::string _TextField, _TextBefore;
     size_t _TextCursor = 0;
@@ -150,6 +150,8 @@ private:
     void DrawDesktop(Canvas& canvas);
     void UpdateDesktopText(const AppInput& in);
     void ScrollDesktopDialog(int wheel);
+    void ScrollCompactDialog(int lines);
+    void ResetCompactTouch();
     std::string* DesktopText();
     void EndDesktopText(bool cancel);
 
@@ -175,6 +177,7 @@ private:
     void RequestCancel();
     void SaveFamily();
     void SyncLineup();
+    std::string DialogText(int table, int index, const char* fallback) const;
     void OpenDialog(const std::string& title, const std::string& text, std::vector<std::string> buttons, std::function<void(int)> onClose);
     const std::vector<CASOutfit>& Heads() const { return _Catalog.Heads(_Edit.Age, _Edit.Gender, _Edit.Skin); }
     const std::vector<CASOutfit>& Bodies() const { return _Catalog.Bodies(_Edit.Age, _Edit.Gender, _Edit.Skin); }

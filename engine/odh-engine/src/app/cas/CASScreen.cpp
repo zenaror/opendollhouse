@@ -47,6 +47,11 @@ static const uint32_t PanelLight = RGBA(52, 62, 128);
 static const uint32_t TextHint   = RGBA(110, 125, 185);
 static const uint32_t TextCyan   = RGBA(0x9C, 0xE6, 0xFF);
 
+static const Rect CompactDialog(24, 40, 272, 150);
+static const Rect CompactDialogBody(36, 68, 232, 84);
+static const Rect CompactDialogUp(273, 67, 18, 25);
+static const Rect CompactDialogDown(273, 127, 18, 25);
+
 namespace L { // bottom screen, Create A Sim
 static const Rect Name(4, 3, 204, 22);
 static const Rect Points(212, 3, 104, 22);
@@ -129,10 +134,7 @@ void CASScreen::SyncLineup() {
 
 void CASScreen::BeginEdit(int memberIndex) {
     EndDesktopText(false);
-    if (!_Cfg.Desktop) {
-        _Pressed.clear();
-        _Touching = _Dragging = false;
-    }
+    if (!_Cfg.Desktop) ResetCompactTouch();
     _EditIndex = memberIndex;
 #ifndef __3DS__
     if(_Cfg.Desktop){if(memberIndex>=0&&memberIndex<int(_Family.Members.size()))_OriginalDraft.select(_Family.Members,size_t(memberIndex));else _OriginalDraft.begin_new();}
@@ -168,6 +170,7 @@ void CASScreen::BeginEdit(int memberIndex) {
 
 void CASScreen::FinishEdit() {
     EndDesktopText(false);
+    if (!_Cfg.Desktop) ResetCompactTouch();
 #ifndef __3DS__
     if(_Cfg.Desktop)_EditIndex=int(_OriginalDraft.accept(_Family.Members,_Edit));else
 #endif
@@ -184,6 +187,7 @@ void CASScreen::FinishEdit() {
 
 void CASScreen::CancelEdit() {
     EndDesktopText(false);
+    if (!_Cfg.Desktop) ResetCompactTouch();
 #ifndef __3DS__
     if(_Cfg.Desktop)_OriginalDraft.begin_new();
 #endif
@@ -302,9 +306,14 @@ void CASScreen::EditText(const std::string& what) {
     }
 }
 
+std::string CASScreen::DialogText(int table, int index, const char* fallback) const {
+    return _Cfg.Desktop ? _Art.Str(table, index, fallback) : _Art.StrUTF8(table, index, fallback);
+}
+
 void CASScreen::OpenDialog(const std::string& title, const std::string& text, std::vector<std::string> buttons, std::function<void(int)> onClose) {
     EndDesktopText(false);
-    _DialogFirstLine=0;
+    if (!_Cfg.Desktop) ResetCompactTouch();
+    _DialogFirstLine = _DialogMaxFirstLine = 0;
     _DialogReadingArea = {};
     _Dialog.Open = true;
     _Dialog.Title = title;
@@ -321,8 +330,8 @@ void CASScreen::RequestDone() {
 #ifndef __3DS__
             if(_Cfg.Desktop){OpenDesktopQuestion(odh_host::CasQuestion::unused_points,[this](int b){if(b==0)FinishEdit();});return;}
 #endif
-            OpenDialog(_Art.Str(130, 13, "More Personality!"), _Art.Str(130, 14, "You haven't used all the personality points. Are you really done?"),
-                       { _Art.Str(152, 2, "Yes"), _Art.Str(152, 3, "No") }, [this](int b) { if (b == 0) FinishEdit(); });
+            OpenDialog(_Art.StrUTF8(130, 13, "More Personality!"), _Art.StrUTF8(130, 14, "You haven't used all the personality points. Are you really done?"),
+                       { _Art.StrUTF8(152, 2, "Yes"), _Art.StrUTF8(152, 3, "No") }, [this](int b) { if (b == 0) FinishEdit(); });
             return;
         }
         FinishEdit();
@@ -330,16 +339,16 @@ void CASScreen::RequestDone() {
     }
     if (_Family.LastName.empty()) { EditText("familyname"); if (_Family.LastName.empty()) return; }
     if (!_Family.CanFinish()) {
-        OpenDialog(_Art.Str(129, 9, "CREATE A FAMILY"), _Family.Members.empty() ? _Art.Str(129, 0, "Add a New Sim") :
-                   "A family needs at least one adult.", { _Art.Str(152, 0, "OK") }, nullptr);
+        OpenDialog(DialogText(129, 9, "CREATE A FAMILY"), _Family.Members.empty() ? DialogText(129, 0, "Add a New Sim") :
+                   "A family needs at least one adult.", { DialogText(152, 0, "OK") }, nullptr);
         return;
     }
 #ifndef __3DS__
     if(_Cfg.Desktop){OpenDesktopQuestion(odh_host::CasQuestion::finish_family,[this](int b){if(b==0)_State=State::Saving;});return;}
 #endif
-    OpenDialog(_Art.Str(129, 13, "Finished?"),
-               _Art.Str(129, 14, "Are you sure you are finished?  You cannot return to the Create A Family screen to edit this family again."),
-               { _Art.Str(152, 2, "Yes"), _Art.Str(152, 3, "No") }, [this](int b) { if (b == 0) _State = State::Saving; });
+    OpenDialog(_Art.StrUTF8(129, 13, "Finished?"),
+               _Art.StrUTF8(129, 14, "Are you sure you are finished?  You cannot return to the Create A Family screen to edit this family again."),
+               { _Art.StrUTF8(152, 2, "Yes"), _Art.StrUTF8(152, 3, "No") }, [this](int b) { if (b == 0) _State = State::Saving; });
 }
 
 void CASScreen::RequestCancel() {
@@ -349,8 +358,8 @@ void CASScreen::RequestCancel() {
 #ifndef __3DS__
     if(_Cfg.Desktop){OpenDesktopQuestion(odh_host::CasQuestion::discard_family,[this](int b){if(b==0){_State=State::Cancelled;Log+="[cas] cancelled\n";}});return;}
 #endif
-    OpenDialog(_Art.Str(129, 7, "Cancel?"), _Art.Str(129, 8, "Are you sure you want to cancel and lose this family?"),
-               { _Art.Str(152, _Cfg.Desktop?0:2, _Cfg.Desktop?"OK":"Yes"), _Art.Str(152, _Cfg.Desktop?1:3, _Cfg.Desktop?"Cancel":"No") },
+    OpenDialog(_Art.StrUTF8(129, 7, "Cancel?"), _Art.StrUTF8(129, 8, "Are you sure you want to cancel and lose this family?"),
+               { _Art.StrUTF8(152, 2, "Yes"), _Art.StrUTF8(152, 3, "No") },
                [this](int b) { if (b == 0) { _State = State::Cancelled; Log += "[cas] cancelled\n"; } });
 }
 
@@ -379,7 +388,7 @@ void CASScreen::SaveFamily() {
         _SaveResult = {};
         _SaveResult.Error = error.what();
         Log += "[cas] portrait generation failed: " + _SaveResult.Error + "\n";
-        OpenDialog(_Art.Str(132,18,"Error!"),_SaveResult.Error,{_Art.Str(152,0,"OK")},nullptr);
+        OpenDialog(DialogText(132, 18, "Error!"),_SaveResult.Error, {DialogText(152, 0, "OK")},nullptr);
         return;
     }
     FSO::Files::LoadProgress::Step("cas: saving the family"); // TS1(sims) hardware pass
@@ -389,7 +398,7 @@ void CASScreen::SaveFamily() {
     if (!_SaveResult.Ok) {
         _State = State::Editing;
         Log += "[cas] save failed: " + _SaveResult.Error + "\n";
-        OpenDialog(_Art.Str(132, 18, "Error!"), _SaveResult.Error, { _Art.Str(152, 0, "OK") }, nullptr);
+        OpenDialog(DialogText(132, 18, "Error!"), _SaveResult.Error, { DialogText(152, 0, "OK") }, nullptr);
         return;
     }
     _State = State::Finished;
@@ -429,6 +438,10 @@ void CASScreen::Layout() {
         for (int i = 0; i < n; i++) {
             int w = 76, gap = 12, total = n * w + (n - 1) * gap;
             add(Rect(160 - total / 2 + i * (w + gap), 158, w, 24), "dlg" + std::to_string(i));
+        }
+        if (_DialogMaxFirstLine > 0) {
+            add(CompactDialogUp, "readUp", _DialogFirstLine > 0);
+            add(CompactDialogDown, "readDown", _DialogFirstLine < _DialogMaxFirstLine);
         }
         return;
     }
@@ -470,6 +483,10 @@ const CASScreen::Control* CASScreen::Hit(int x, int y) const {
 
 void CASScreen::OnTap(const std::string& id, int x, int y) {
     (void)y;
+    if (_Dialog.Open && (id == "readUp" || id == "readDown")) {
+        ScrollCompactDialog(id == "readUp" ? -1 : 1);
+        return;
+    }
     if (id.compare(0, 5, "trait") != 0 && id.compare(0, 4, "head") != 0 && id.compare(0, 4, "body") != 0) {
         if (id == "random") CasSound("ui_cac_cycleparts");
         else CasSound("ui_click");
@@ -478,6 +495,7 @@ void CASScreen::OnTap(const std::string& id, int x, int y) {
         int b = atoi(id.c_str() + 3);
         auto cb = _Dialog.OnClose;
         _Dialog = Dialog();
+        if (!_Cfg.Desktop) ResetCompactTouch();
         if (cb) cb(b);
         return;
     }
@@ -540,8 +558,8 @@ void CASScreen::OnTap(const std::string& id, int x, int y) {
 #ifndef __3DS__
         if(_Cfg.Desktop)OpenDesktopQuestion(odh_host::CasQuestion::remove_member,remove);else
 #endif
-        OpenDialog(_Art.Str(129,5,"Delete Sim?"),_Art.Str(129,6,"Are you sure you would like to delete this Sim?"),
-            {_Art.Str(152,2,"Yes"),_Art.Str(152,3,"No")},remove);
+        OpenDialog(_Art.StrUTF8(129,5,"Delete Sim?"),_Art.StrUTF8(129,6,"Are you sure you would like to delete this Sim?"),
+            {_Art.StrUTF8(152,2,"Yes"),_Art.StrUTF8(152,3,"No")},remove);
     }
     else if (id == "cancel") RequestCancel();
     else if (id == "done") RequestDone();
@@ -577,14 +595,30 @@ void CASScreen::OnButtons(const AppInput& in) {
     else if (d & BTN_B) RequestCancel();
 }
 
+void CASScreen::ResetCompactTouch() {
+    _Pressed.clear();
+    _Touching = _Dragging = false;
+}
+
+void CASScreen::ScrollCompactDialog(int lines) {
+    _DialogFirstLine = std::clamp(_DialogFirstLine + lines, 0, _DialogMaxFirstLine);
+}
+
 void CASScreen::Update(const AppInput& in, double dtMs) {
     _Time += dtMs;
     _FrameNo++;
     if (!_Ready || _State == State::Finished || _State == State::Cancelled) return;
     if (_State == State::Saving) { SaveFamily(); return; }
 
-    if (_Cfg.Desktop && _Dialog.Open && (in.WheelY || in.ReadingScroll))
-        ScrollDesktopDialog(in.WheelY + in.ReadingScroll);
+    if (_Dialog.Open) {
+        const int scroll = in.WheelY + in.ReadingScroll;
+        if (_Cfg.Desktop) {
+            if (scroll) ScrollDesktopDialog(scroll);
+        } else {
+            const int direction = int(bool(in.Down & BTN_DOWN)) - int(bool(in.Down & BTN_UP));
+            ScrollCompactDialog(direction - scroll * 3);
+        }
+    }
     Layout();
     const bool wasEditingText=_Cfg.Desktop && !_TextField.empty();
     _MouseX=in.TouchX; _MouseY=in.TouchY;
@@ -599,8 +633,7 @@ void CASScreen::Update(const AppInput& in, double dtMs) {
     if(_Cfg.Desktop)UpdateDesktopPointer(in);else
 #endif
     if (in.PointerCancelled) {
-        _Pressed.clear();
-        _Touching = _Dragging = false;
+        ResetCompactTouch();
         _MouseX = _MouseY = -1;
     } else {
         // Controls use the release position. A drag begun outside the controls turns the Sim.
@@ -677,7 +710,8 @@ void CASScreen::DrawArtButton(Canvas& c, const CASSprite& s, const Rect& r, cons
     // no UIGraphics.far: a plain button
     c.FillRoundRect(r, 5, !enabled ? RGBA(30, 40, 80) : pressed ? RGBA(200, 220, 255) : selected ? RGBA(0, 150, 200) : RGBA(16, 90, 170));
     c.StrokeRoundRect(r.X, r.Y, r.W, r.H, 5, RGBA(120, 170, 230));
-    DrawTextCentered(c, FontId::Bold, r, Ellipsize(FontId::Bold, label, r.W - 4), enabled ? theme::TextBright : TextHint);
+    front::TextCenteredUTF8(c, FontId::Bold, r, front::FitUTF8(FontId::Bold, label, r.W - 4),
+                            enabled ? theme::TextBright : TextHint);
 }
 
 // Zodiac glyphs as strokes on a 16x16 grid centred on 0 (drawn 2px wide)
@@ -745,7 +779,7 @@ void CASScreen::DrawDice(Canvas& c, const Rect& r, bool pressed) const {
 
 std::string CASScreen::TraitName(int t) const {
     static const char* fb[TraitCount] = { "Neat", "Outgoing", "Active", "Playful", "Nice" };
-    return _Art.Str(130, 17 + t, fb[t]);
+    return _Art.StrUTF8(130, 17 + t, fb[t]);
 }
 
 std::string CASScreen::FullName(const CASSimDesc& s) const {
@@ -760,20 +794,7 @@ std::string CASScreen::BioCaption(bool keyboard) const {
                          {_Edit.FirstName.empty() ? "?" : _Edit.FirstName});
 }
 
-static int Wrapped(Canvas& c, FontId f, const Rect& r, const std::string& text, uint32_t col, int maxLines) {
-    auto lines = WrapText(f, text, r.W);
-    int lh = LineHeight(f), y = r.Y, n = 0;
-    for (auto& l : lines) {
-        if (n >= maxLines || y + lh > r.Y + r.H) break;
-        std::string s = l;
-        if (n == maxLines - 1 && (size_t)(n + 1) < lines.size()) s = Ellipsize(f, s + " ...", r.W);
-        DrawText(c, f, r.X, y, s, col);
-        y += lh; n++;
-    }
-    return y;
-}
-
-static void WrappedBiography(Canvas& canvas, const Rect& bounds, std::string_view text, uint32_t color) {
+static void WrappedSummary(Canvas& canvas, const Rect& bounds, std::string_view text, uint32_t color) {
     constexpr auto size = front::TS1Size::S10;
     const auto lines = front::WrapUTF8(size, text, bounds.W);
     const int height = front::TextH(size);
@@ -816,10 +837,14 @@ void CASScreen::DrawSimTop(Canvas& c) {
     // right: title, name, sign, personality / bio
     Rect title(176, 4, 220, 22);
     DrawPanel(c, title);
-    DrawTextCentered(c, FontId::Bold, title, _Art.Str(130, 15, "CREATE A SIM"), theme::TextBright);
+    front::TextCenteredUTF8(c, FontId::Bold, title,
+                            front::FitUTF8(FontId::Bold, _Art.StrUTF8(130, 15, "CREATE A SIM"), title.W - 8),
+                            theme::TextBright);
     Rect name(176, 30, 220, 26);
     DrawPanel(c, name);
-    if (_Edit.FirstName.empty()) DrawTextCentered(c, FontId::Bold, name, _Art.Str(130, 26, "Enter First Name:"), TextHint);
+    if (_Edit.FirstName.empty()) front::TextCenteredUTF8(c, FontId::Bold, name,
+                                                        front::FitUTF8(FontId::Bold, _Art.StrUTF8(130, 26, "Enter First Name:"), name.W - 8),
+                                                        TextHint);
     else front::TextCenteredUTF8(c, front::TS1Size::S12, name,
                                  front::FitUTF8(front::TS1Size::S12, FullName(_Edit), name.W - 8),
                                  theme::TextBright);
@@ -829,8 +854,11 @@ void CASScreen::DrawSimTop(Canvas& c) {
     int z = _Edit.Zodiac();
     DrawZodiac(c, sign.X + 25, sign.Y + 25, 20, z);
     static const char* signFb[12] = { "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces" };
-    DrawText(c, FontId::Title, sign.X + 52, sign.Y + 5, z >= 0 ? _Art.Str(164, z, signFb[z]) : std::string("?"), theme::TextBright);
-    DrawText(c, FontId::Small, sign.X + 54, sign.Y + 30, _Art.Str(130, 27, "Astrological Sign"), TextHint);
+    const auto zodiacName = z >= 0 ? _Art.StrUTF8(164, z, signFb[z]) : std::string("?");
+    front::TextUTF8(c, FontId::Title, sign.X + 52, sign.Y + 5,
+                    front::FitUTF8(FontId::Title, zodiacName, sign.W - 60), theme::TextBright);
+    front::TextUTF8(c, FontId::Small, sign.X + 54, sign.Y + 30,
+                    front::FitUTF8(FontId::Small, _Art.StrUTF8(130, 27, "Astrological Sign"), sign.W - 60), TextHint);
 
     Rect info(176, 114, 220, 122);
     DrawPanel(c, info);
@@ -840,15 +868,18 @@ void CASScreen::DrawSimTop(Canvas& c) {
         int level = v <= 3 ? 0 : v <= 6 ? 1 : 2;
         int base = 1 + t * 7;
         static const char* lvl[3] = { "Low", "Medium", "High" };
-        std::string head = _Art.Personality(base, TraitName(t).c_str()) + ": " + _Art.Personality(base + 1 + level, lvl[level]);
-        DrawText(c, FontId::Bold, in.X, in.Y, Ellipsize(FontId::Bold, head, in.W), theme::TextYellow);
+        const auto head = _Art.StrUTF8(131, base, TraitName(t).c_str()) + ": " +
+                          _Art.StrUTF8(131, base + 1 + level, lvl[level]);
+        front::TextUTF8(c, FontId::Bold, in.X, in.Y, front::FitUTF8(FontId::Bold, head, in.W),
+                        theme::TextYellow);
         // LEDs of this trait
         for (int i = 0; i < 10; i++) c.FillRect(in.X + i * 9, in.Y + 18, 7, 5, i < v ? RGBA(0, 230, 255) : RGBA(30, 34, 90));
-        Wrapped(c, FontId::Small, Rect(in.X, in.Y + 27, in.W, in.H - 27), _Art.Personality(base + 4 + level, ""), theme::Text, 6);
+        WrappedSummary(c, Rect(in.X, in.Y + 27, in.W, in.H - 27),
+                         _Art.StrUTF8(131, base + 4 + level, ""), theme::Text);
     } else {
         front::TextUTF8(c, front::TS1Size::S12, in.X, in.Y,
                         front::FitUTF8(front::TS1Size::S12, BioCaption(), in.W), theme::TextYellow);
-        WrappedBiography(c, Rect(in.X, in.Y + 18, in.W, in.H - 18),
+        WrappedSummary(c, Rect(in.X, in.Y + 18, in.W, in.H - 18),
                          _Edit.Bio.empty() ? "-" : _Edit.Bio, theme::Text);
     }
 }
@@ -857,15 +888,20 @@ void CASScreen::DrawSimBottom(Canvas& c) {
     if (_Art.BottomBg.Width) c.Blit(_Art.BottomBg.Px.data(), 320, 240, 0, 0, false); else c.Clear(theme::ScreenBg);
     // first name
     DrawPanel(c, L::Name);
-    if (_Edit.FirstName.empty()) DrawText(c, FontId::Bold, L::Name.X + 7, L::Name.Y + 4, _Art.Str(130, 26, "Enter First Name:"), TextHint);
+    if (_Edit.FirstName.empty()) front::TextUTF8(c, FontId::Bold, L::Name.X + 7, L::Name.Y + 4,
+                                                front::FitUTF8(FontId::Bold, _Art.StrUTF8(130, 26, "Enter First Name:"), L::Name.W - 14),
+                                                TextHint);
     else front::TextUTF8(c, front::TS1Size::S12, L::Name.X + 7, L::Name.Y + 3,
                          front::FitUTF8(front::TS1Size::S12, _Edit.FirstName, L::Name.W - 14), theme::TextBright);
     // points left (numeric) next to it
     DrawPanel(c, L::Points);
     {
         std::string s = std::to_string(_Edit.PointsLeft());
-        DrawText(c, FontId::Small, L::Points.X + 6, L::Points.Y + 5, _Art.Str(130, 16, "PERSONALITY"), TextHint);
-        DrawText(c, FontId::Bold, L::Points.X + L::Points.W - 6 - TextWidth(FontId::Bold, s), L::Points.Y + 4, s,
+        const int numberWidth = TextWidth(FontId::Bold, s);
+        front::TextUTF8(c, FontId::Small, L::Points.X + 6, L::Points.Y + 5,
+                        front::FitUTF8(FontId::Small, _Art.StrUTF8(130, 16, "PERSONALITY"), L::Points.W - 16 - numberWidth),
+                        TextHint);
+        DrawText(c, FontId::Bold, L::Points.X + L::Points.W - 6 - numberWidth, L::Points.Y + 4, s,
                  _Edit.PointsLeft() > 0 ? TextCyan : theme::TextDim);
     }
     // personality: label + 10 LEDs per trait, then the points-remaining bar
@@ -874,7 +910,9 @@ void CASScreen::DrawSimBottom(Canvas& c) {
         int y = L::TraitY0 + t * L::TraitDY;
         bool sel = t == _TraitSel;
         if (sel) c.FillRoundRect(L::Personality.X + 3, y - 3, L::Personality.W - 6, L::TraitDY - 1, 3, RGBA(20, 40, 120));
-        DrawText(c, FontId::Small, L::Personality.X + 6, y, TraitName(t), sel ? theme::TextBright : theme::Text);
+        front::TextUTF8(c, FontId::Small, L::Personality.X + 6, y,
+                        front::FitUTF8(FontId::Small, TraitName(t), L::LedX - 12),
+                        sel ? theme::TextBright : theme::Text);
         int lx = L::Personality.X + L::LedX;
         int lit = _Edit.Traits[t] * L::LedW / 10;
         if (_Art.LEDOff.Width) {
@@ -908,7 +946,7 @@ void CASScreen::DrawSimBottom(Canvas& c) {
     for (int i = 0; i < 7; i++) {
         Rect p = _Art.ClusterPos[i];
         Rect r(L::ClusterAt.X + p.X, L::ClusterAt.Y + p.Y, p.W, p.H);
-        DrawArtButton(c, *spr[i], r, ids[i], selected[i], true, _Art.Str(130, strIdx[i], fb[i]));
+        DrawArtButton(c, *spr[i], r, ids[i], selected[i], true, _Art.StrUTF8(130, strIdx[i], fb[i]));
     }
     // head / body arrows with the position in the catalogue
     DrawPanel(c, L::Arrows);
@@ -935,7 +973,7 @@ void CASScreen::DrawSimBottom(Canvas& c) {
     {
         front::TextUTF8(c, front::TS1Size::S10, L::Bio.X + 6, L::Bio.Y + 3,
                         front::FitUTF8(front::TS1Size::S10, BioCaption(), L::Bio.W - 12), TextHint);
-        WrappedBiography(c, Rect(L::Bio.X + 6, L::Bio.Y + 17, L::Bio.W - 12, 27),
+        WrappedSummary(c, Rect(L::Bio.X + 6, L::Bio.Y + 17, L::Bio.W - 12, 27),
                          _Edit.Bio.empty() ? "..." : _Edit.Bio, theme::TextBright);
     }
     // random
@@ -946,8 +984,8 @@ void CASScreen::DrawSimBottom(Canvas& c) {
         DrawText(c, FontId::Bold, L::Random.X + 28, L::Random.Y + 5, "Random", pr ? TextCyan : theme::TextBright);
     }
     // done / cancel
-    DrawArtButton(c, _Art.SimCancel, L::Cancel, "cancel", false, true, _Art.Str(130, 12, "Cancel"), 6);
-    DrawArtButton(c, _Art.SimDone, L::Done, "done", false, !_Edit.FirstName.empty(), _Art.Str(130, 11, "Done"), 6);
+    DrawArtButton(c, _Art.SimCancel, L::Cancel, "cancel", false, true, _Art.StrUTF8(130, 12, "Cancel"), 6);
+    DrawArtButton(c, _Art.SimDone, L::Done, "done", false, !_Edit.FirstName.empty(), _Art.StrUTF8(130, 11, "Done"), 6);
 }
 
 // ------------------------------------------------------------------------------------------- Create A Family
@@ -955,14 +993,17 @@ void CASScreen::DrawSimBottom(Canvas& c) {
 void CASScreen::DrawFamilyTop(Canvas& c) {
     if (_Art.FamilyTop.Width) c.Blit(_Art.FamilyTop.Px.data(), 400, 240, 0, 0, false);
     else { c.Clear(theme::ScreenBg); DrawPanel(c, Rect(4, 4, 392, 232)); }
-    if (_Family.LastName.empty()) DrawTextCentered(c, FontId::Title, Rect(0, 8, 400, 24), _Art.Str(129, 9, "CREATE A FAMILY"), TextHint);
+    if (_Family.LastName.empty()) front::TextCenteredUTF8(c, FontId::Title, Rect(0, 8, 400, 24),
+                                                         front::FitUTF8(FontId::Title, _Art.StrUTF8(129, 9, "CREATE A FAMILY"), 392),
+                                                         TextHint);
     else front::TextCenteredUTF8(c, front::TS1Size::S16, Rect(80, 8, 240, 24),
                                  front::FitUTF8(front::TS1Size::S16, _Family.LastName, 240), theme::TextBright);
     std::string funds = Money(_Family.Budget);
     DrawText(c, FontId::Bold, 392 - TextWidth(FontId::Bold, funds) - 8, 12, funds, RGBA(150, 230, 120));
     int n = (int)_Family.Members.size();
     if (n == 0) {
-        DrawTextCentered(c, FontId::Bold, Rect(0, 100, 400, 20), _Art.Str(129, 0, "Add a New Sim"), TextCyan);
+        front::TextCenteredUTF8(c, FontId::Bold, Rect(0, 100, 400, 20),
+                                front::FitUTF8(FontId::Bold, _Art.StrUTF8(129, 0, "Add a New Sim"), 392), TextCyan);
         DrawTextCentered(c, FontId::Small, Rect(0, 122, 400, 16), "Tap the  +  button on the touch screen", TextHint);
         return;
     }
@@ -997,7 +1038,9 @@ void CASScreen::DrawFamilyBottom(Canvas& c) {
     if (_Art.FamilyBottom.Width) c.Blit(_Art.FamilyBottom.Px.data(), 320, 240, 0, 0, false);
     else { c.Clear(theme::ScreenBg); DrawPanel(c, F::Name); DrawPanel(c, F::Members); }
     // last name
-    if (_Family.LastName.empty()) DrawTextCentered(c, FontId::Small, F::Name, _Art.Str(129, 12, "Enter Last Name:"), TextHint);
+    if (_Family.LastName.empty()) front::TextCenteredUTF8(c, FontId::Small, F::Name,
+                                                         front::FitUTF8(FontId::Small, _Art.StrUTF8(129, 12, "Enter Last Name:"), F::Name.W - 4),
+                                                         TextHint);
     else front::TextCenteredUTF8(c, front::TS1Size::S10, F::Name,
                                  front::FitUTF8(front::TS1Size::S10, _Family.LastName, F::Name.W - 4), theme::TextBright);
     // members: portraits in two rows of four
@@ -1033,31 +1076,55 @@ void CASScreen::DrawFamilyBottom(Canvas& c) {
                         front::FitUTF8(front::TS1Size::S12, line, F::Info.W - 12), theme::TextBright);
         int x = F::Info.X + 6;
         for (int t = 0; t < TraitCount; t++) {
-            std::string s = TraitName(t).substr(0, 4) + " " + std::to_string(m.Traits[t]);
-            DrawText(c, FontId::Small, x, F::Info.Y + 21, s, theme::Text);
+            const auto points = " " + std::to_string(m.Traits[t]);
+            const int nameWidth = 49 - TextWidth(FontId::Small, points);
+            const auto label = front::FitUTF8(FontId::Small, TraitName(t), nameWidth) + points;
+            front::TextUTF8(c, FontId::Small, x, F::Info.Y + 21, label, theme::Text);
             x += 52;
         }
         int z = m.Zodiac();
         if (z >= 0) DrawZodiac(c, F::Info.X + F::Info.W - 12, F::Info.Y + 26, 9, z);
     } else {
-        std::string s = _Family.Members.empty() ? _Art.Str(129, 0, "Add a New Sim") : _Art.Str(128, 12, "Personality for %s");
+        std::string s = _Family.Members.empty() ? _Art.StrUTF8(129, 0, "Add a New Sim") : _Art.StrUTF8(128, 12, "Personality for %s");
         auto p = s.find("%s"); if (p != std::string::npos) s.replace(p, 2, "...");
-        DrawTextCentered(c, FontId::Small, F::Info, s, TextHint);
+        front::TextCenteredUTF8(c, FontId::Small, F::Info,
+                                front::FitUTF8(FontId::Small, s, F::Info.W - 8), TextHint);
     }
     // funds + Done / Cancel
-    DrawArtButton(c, _Art.FamCancel, F::Cancel, "cancel", false, true, _Art.Str(129, 4, "Cancel"), 6);
-    DrawArtButton(c, _Art.FamDone, F::Done, "done", false, _Family.CanFinish(), _Art.Str(129, 3, "Done"), 6);
+    DrawArtButton(c, _Art.FamCancel, F::Cancel, "cancel", false, true, _Art.StrUTF8(129, 4, "Cancel"), 6);
+    DrawArtButton(c, _Art.FamDone, F::Done, "done", false, _Family.CanFinish(), _Art.StrUTF8(129, 3, "Done"), 6);
     std::string funds = Money(_Family.Budget);
     DrawTextCentered(c, FontId::Bold, Rect(114, 216, 92, 16), funds, RGBA(150, 230, 120));
 }
 
 void CASScreen::DrawDialog(Canvas& c) {
     c.Dim(0, 0, c.Width, c.Height, 120);
-    Rect r(24, 40, 272, 150);
+    const auto& r = CompactDialog;
     DrawPanel(c, r);
     c.StrokeRoundRect(r.X, r.Y, r.W, r.H, 4, RGBA(90, 120, 220));
-    DrawTextCentered(c, FontId::Bold, Rect(r.X, r.Y + 6, r.W, 16), _Dialog.Title, theme::TextYellow);
-    Wrapped(c, FontId::Small, Rect(r.X + 12, r.Y + 28, r.W - 24, 84), _Dialog.Text, theme::TextBright, 6);
+    front::TextCenteredUTF8(c, FontId::Bold, Rect(r.X, r.Y + 6, r.W, 16),
+                            front::FitUTF8(FontId::Bold, _Dialog.Title, r.W - 20), theme::TextYellow);
+    const auto& body = CompactDialogBody;
+    constexpr auto font = FontId::Small;
+    const int height = LineHeight(font);
+    const int visible = body.H / height;
+    const auto lines = front::WrapUTF8(font, _Dialog.Text, body.W);
+    _DialogMaxFirstLine = std::max(0, int(lines.size()) - visible);
+    _DialogFirstLine = std::min(_DialogFirstLine, _DialogMaxFirstLine);
+    _DialogReadingArea = _DialogMaxFirstLine ? body : Rect{};
+    for (int line = 0; line < visible && _DialogFirstLine + line < int(lines.size()); ++line) {
+        front::TextUTF8(c, font, body.X, body.Y + line * height, lines[size_t(_DialogFirstLine + line)],
+                        theme::TextBright);
+    }
+    if (_DialogMaxFirstLine > 0) {
+        const auto arrow = [&](const Rect& hit, int direction, bool enabled) {
+            const int x = hit.X + hit.W / 2, y = hit.Y + hit.H / 2;
+            c.FillTriangle(x - 5, y - 3 * direction, x + 5, y - 3 * direction, x, y + 4 * direction,
+                           enabled ? TextCyan : TextHint);
+        };
+        arrow(CompactDialogUp, -1, _DialogFirstLine > 0);
+        arrow(CompactDialogDown, 1, _DialogFirstLine < _DialogMaxFirstLine);
+    }
     int n = (int)_Dialog.Buttons.size();
     for (int i = 0; i < n; i++) {
         int w = 76, gap = 12, total = n * w + (n - 1) * gap;
@@ -1065,7 +1132,9 @@ void CASScreen::DrawDialog(Canvas& c) {
         bool pr = _Touching && _Pressed == "dlg" + std::to_string(i);
         c.FillRoundRect(b, 6, pr ? RGBA(0, 200, 255) : RGBA(16, 90, 170));
         c.StrokeRoundRect(b.X, b.Y, b.W, b.H, 6, RGBA(140, 190, 255));
-        DrawTextCentered(c, FontId::Bold, b, _Dialog.Buttons[(size_t)i], theme::TextBright);
+        front::TextCenteredUTF8(c, FontId::Bold, b,
+                                front::FitUTF8(FontId::Bold, _Dialog.Buttons[size_t(i)], b.W - 6),
+                                theme::TextBright);
     }
 }
 
@@ -1082,7 +1151,7 @@ void CASScreen::Draw(Canvas& top, Canvas& bottom) {
     if (!_Ready) {
         top.Clear(theme::ScreenBg); bottom.Clear(theme::ScreenBg);
         DrawTextCentered(top, FontId::Bold, Rect(0, 100, 400, 20), "Create A Family is unavailable", theme::TextYellow);
-        Wrapped(bottom, FontId::Small, Rect(10, 90, 300, 60), Error, theme::Text, 4);
+        WrappedSummary(bottom, Rect(10, 90, 300, 60), original::UIString(Error), theme::Text);
         return;
     }
     Layout();

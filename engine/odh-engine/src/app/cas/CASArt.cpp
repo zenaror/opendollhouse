@@ -10,6 +10,7 @@
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "vitaboy/Texture.h"
+#include <utility>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -98,25 +99,31 @@ CASSprite Strip(const Canvas& img, int frames, float scale) {
 }
 }
 
-void CASArt::LoadStrings(const std::string& gameData) {
+void CASArt::LoadStrings(const std::string& gameData, bool desktop) {
     using FSO::Files::Formats::IFF::IffFile;
     using FSO::Files::Formats::IFF::Chunks::STR;
+    const auto loadTable = [this, desktop](IffFile& file, uint16_t table, int limit) {
+        auto* strings = file.Get<STR>(table);
+        if (!strings) return;
+        const auto* selected = strings->GetLanguageSet(FSO::Files::Formats::IFF::Chunks::STRLangCode::Default);
+        if (!selected) return;
+        const auto language = uint8_t(selected - strings->LanguageSets.data() + 1);
+        const bool utf8 = strings->SourceFormat == -1 || strings->SourceFormat == -4;
+        for (int index = 0; size_t(index) < selected->Strings.size() && index < limit; ++index) {
+            auto value = strings->GetString(index);
+            // Compact draws these labels every frame. Normalize once while
+            // keeping the authored bytes for the desktop presentation.
+            if (!desktop && !utf8) value = original::PersonalToUTF8(value, language, false);
+            _Strings[table * 1000 + index] = {std::move(value), language, !desktop || utf8};
+        }
+    };
     try {
         IffFile ui(gameData + "/UIText.iff");
-        for (int t : { 128, 129, 130, 152, 164 }) {
-            auto s = ui.Get<STR>((uint16_t)t);
-            if (!s) continue;
-            const auto* selected = s->GetLanguageSet(FSO::Files::Formats::IFF::Chunks::STRLangCode::Default);
-            if (!selected) continue;
-            const auto language = uint8_t(selected - s->LanguageSets.data() + 1);
-            for (int i = 0; size_t(i) < selected->Strings.size() && i < 100; ++i)
-                _Strings[t * 1000 + i] = {s->GetString(i), language, s->SourceFormat == -1 || s->SourceFormat == -4};
-        }
+        for (uint16_t table : {128, 129, 130, 152, 164}) loadTable(ui, table, 100);
     } catch (...) {}
     try {
         IffFile live(gameData + "/Live.iff");
-        if (auto s = live.Get<STR>(131))
-            for (int i = 0; i < s->Length() && i < 64; i++) _Live131[i] = s->GetString(i);
+        loadTable(live, 131, 64);
     } catch (...) {}
 }
 
@@ -132,14 +139,9 @@ std::string CASArt::StrUTF8(int table, int index, const char* fallback) const {
     return original::PersonalToUTF8(source.Bytes, source.Language, source.UTF8);
 }
 
-std::string CASArt::Personality(int index, const char* fallback) const {
-    auto it = _Live131.find(index);
-    return (it == _Live131.end() || it->second.empty()) ? std::string(fallback) : it->second;
-}
-
 bool CASArt::Load(const std::string& dataRoot, bool desktop) {
     Native.clear();
-    LoadStrings(dataRoot + "/GameData");
+    LoadStrings(dataRoot + "/GameData", desktop);
     TopBg.Resize(400, 240); BottomBg.Resize(320, 240);
     // fallback backgrounds (no UIGraphics): the CAS blue
     TopBg.GradientV(0, 0, 400, 240, RGBA(18, 40, 128), RGBA(0, 18, 86));
