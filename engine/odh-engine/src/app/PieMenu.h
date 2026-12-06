@@ -33,6 +33,8 @@ public:
     bool Desktop = false;
     void SetHead(FSO::SimAntics::VMAvatar* sim);
     Result Pointer(const AppInput& input, PieChoice& out, double dtMs = 1000. / 60.);
+    Result CompactPointer(const AppInput& input, PieChoice& out);
+    void CancelCompactPointer() { PointerCaptured = false; }
 
     /// Handles a tap at screen (x, y). On Result::Chosen, `out` is the chosen interaction.
     Result Tap(int x, int y, PieChoice& out);
@@ -64,7 +66,7 @@ private:
     int AnchorX=0,AnchorY=0,HeadX=0,HeadY=0,HeadTargetX=0,HeadTargetY=0;
     int Pressed=-1;
     bool PointerCaptured=false;
-    Rect PressedRect, BackRect, PreviousRect, NextRect;
+    Rect BackRect, PreviousRect, NextRect;
     size_t PageFirst=0,PageSize=0,PageSelection=0;
     std::unique_ptr<cas::CASSimPreview> Head;
     Canvas HeadFrame;
@@ -85,6 +87,7 @@ private:
     std::vector<odh_host::PieMenuCaption> OriginalCaptions;
 #endif
     int HitDesktop(int x,int y) const;
+    int HitCompact(int x, int y) const;
     void LayoutDesktop();
     void DrawDesktop(Canvas& canvas,const Canvas* residentIcon);
     void Layout();

@@ -503,6 +503,7 @@ void LotScreen::SetMode(Mode m) {
     if (m == Mode::Live) TutorialLivePanelOpen = true;
     if (m == CurrentMode) return;
     if(!Desktop){
+        _CompactSaleTarget.reset();
         ClearCompactObjectHover();
         auto* frontend=front::GameOptions::Get().FE;
         if(_CompactPaneDrawn&&frontend&&frontend->Settings().InterfaceEffects&&
@@ -1156,11 +1157,16 @@ void LotScreen::ApplyDesktopCameraMotion(const original::DesktopCameraMotion& mo
 
 void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_unused]] bool frontInputCaptured) {
     _CompactFrontCaptured = frontInputCaptured;
-    if (!Desktop && (frontInputCaptured || HasModalSimDialog() || Pie.IsOpen)) {
-        ClearCompactObjectHover();
-        if (frontInputCaptured && CurrentMode == Mode::Live) {
-            P = {};
-            _ViewTouch = _ViewDragging = _ABtnHeld = false;
+    if (!Desktop) {
+        const bool frontOwnsPointer = frontInputCaptured || HasModalSimDialog();
+        if (frontOwnsPointer || in.PointerCancelled) Pie.CancelCompactPointer();
+        if (frontOwnsPointer || Pie.IsOpen) {
+            _CompactSaleTarget.reset();
+            ClearCompactObjectHover();
+            if (frontInputCaptured && CurrentMode == Mode::Live) {
+                P = {};
+                _ViewTouch = _ViewDragging = _ABtnHeld = false;
+            }
         }
     }
     CutReproject = false;
@@ -1198,6 +1204,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
 #endif
     if (!Desktop && in.PointerCancelled) {
         ClearCompactObjectHover();
+        _CompactSaleTarget.reset();
         P = {};
         _ViewTouch = _ViewDragging = _ABtnHeld = false;
         CutFollow = false;
@@ -1232,9 +1239,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     // ---------------- modal: pie menu
     if (Pie.IsOpen) {
         PieChoice choice;
-        PieMenu::Result r = PieMenu::Result::None;
-        if(Desktop) r=Pie.Pointer(in,choice,dtMs);
-        else if (in.TouchDown) r = Pie.Tap(in.TouchX, in.TouchY, choice);
+        auto r = Desktop ? Pie.Pointer(in, choice, dtMs) : Pie.CompactPointer(in, choice);
         if(r==PieMenu::Result::None) {
             int dx = ((in.Down & BTN_RIGHT) ? 1 : 0) - ((in.Down & BTN_LEFT) ? 1 : 0);
             int dy = ((in.Down & BTN_DOWN) ? 1 : 0) - ((in.Down & BTN_UP) ? 1 : 0);
@@ -1537,13 +1542,26 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     // ---------------- touch
     if (in.TouchDown) {
         std::string id = HitAt(in.TouchX, in.TouchY);
+        _CompactSaleTarget.reset();
         if (id == "view") {
             if (CurrentMode == Mode::Live && !CompactWorldPointerOwned()) return;
             _ViewTouch = true; _ViewDragging = false;
             _TouchStartX = _TouchLastX = in.TouchX; _TouchStartY = _TouchLastY = in.TouchY;
+        } else if (id == "hold_sell") {
+            if (Holder->Holding) _CompactSaleTarget.emplace(Holder->Holding->MoveTarget, Holder->Holding->GUID);
         } else if (!id.empty()) {
             if (Log) *Log += "tap " + id + "\n";
             HandleTap(id);
+            panel = PanelOf(this);
+        }
+    }
+    if (in.TouchUp && _CompactSaleTarget) {
+        const auto pressed = *_CompactSaleTarget;
+        _CompactSaleTarget.reset();
+        if (Holder->Holding && std::make_pair(Holder->Holding->MoveTarget, Holder->Holding->GUID) == pressed &&
+            HitAt(in.TouchX, in.TouchY) == "hold_sell") {
+            if (Log) *Log += "tap hold_sell\n";
+            HandleTap("hold_sell");
             panel = PanelOf(this);
         }
     }

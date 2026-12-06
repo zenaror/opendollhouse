@@ -21,6 +21,7 @@
 #include "app/cas/CASSimPreview.h"
 #include "app/cas/CASTextInput.h"
 #include "simantics/engine/VMSuitProvider.h"
+#include "simantics/engine/VMThread.h"
 #include "app/LotScreen.h"
 #include "app/LotSession.h"
 #include "simantics/VM.h"
@@ -29,6 +30,7 @@
 #include <chrono>
 #include <charconv>
 #include <cctype>
+#include <utility>
 #include "content/TS1PersonalText.h"
 #include "content/ContentManager.h"
 #include "simantics/model/VMPersonDataVariable.h"
@@ -418,6 +420,13 @@ static const int kSpellRowY = 33, kSpellRowH = 24, kSpellRows = 6;
 namespace {
 const Rect spellBack(8, 203, 86, 28), spellClose(108, 203, 104, 28), spellNext(226, 203, 86, 28);
 const Rect spellReadUp(218, 180, 44, 20), spellReadDown(268, 180, 44, 20);
+enum SpellControl { SpellNone = -1, SpellBack, SpellNext, SpellClose, SpellReadUp, SpellReadDown, SpellFirstRow };
+Rect SpellRow(int row) { return Rect(12, kSpellRowY + row * kSpellRowH, 296, kSpellRowH - 2); }
+
+std::shared_ptr<FSO::SimAntics::Model::TSOPlatform::VMAsyncState> SpellbookWait(LotSession& s) {
+    const auto* caller = s.VM() ? s.VM()->GetObjectById(s.Dialogs.front().CallerID) : nullptr;
+    return caller && caller->Thread ? caller->Thread->BlockingState : nullptr;
+}
 #ifndef __3DS__
 Rect BookPanel(const Canvas& canvas) { return Rect((canvas.Width-600)/2,std::max(0,(canvas.Height-600)/2+10),600,380); }
 struct {
@@ -457,33 +466,51 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
         return true;
     }
 #endif
-    if (_CompactBookIdentity.empty() || in.PointerCancelled) return true;
+    if (_CompactBookIdentity.empty() || in.PointerCancelled || _CompactBookWait.lock() != SpellbookWait(s)) {
+        _CompactBookPressed = SpellNone;
+        return true;
+    }
     const auto& book = ReadSpellbook(s, s.Dialogs.front().AvatarID, false);
     const int count = int(book.rows.size());
     const int pages = std::max(1, (count + kSpellRows - 1) / kSpellRows);
-    const auto tap = [&](Rect bounds) { return in.TouchDown && bounds.Contains(in.TouchX, in.TouchY); };
+    const int visible = std::clamp(count - _SpellPage * kSpellRows, 0, kSpellRows);
+    const auto hitControl = [&]() -> int {
+        const auto hit = [&](Rect bounds) { return bounds.Contains(in.TouchX, in.TouchY); };
+        if (hit(spellClose)) return SpellClose;
+        if (_SpellPage > 0 && hit(spellBack)) return SpellBack;
+        if (_SpellPage + 1 < pages && hit(spellNext)) return SpellNext;
+        if (_SpellDetailLine > 0 && hit(spellReadUp)) return SpellReadUp;
+        if (_SpellDetailLine < _SpellDetailLast && hit(spellReadDown)) return SpellReadDown;
+        for (int row = 0; row < visible; ++row)
+            if (hit(SpellRow(row))) return SpellFirstRow + row;
+        return SpellNone;
+    };
+    const int hit = (in.TouchDown || in.TouchUp) ? hitControl() : SpellNone;
+    if (in.TouchDown) _CompactBookPressed = hit;
+    if (in.Down & (BTN_LEFT | BTN_RIGHT | BTN_L | BTN_R | BTN_UP | BTN_DOWN | BTN_X | BTN_Y))
+        _CompactBookPressed = SpellNone;
+    const int touched = in.TouchUp && std::exchange(_CompactBookPressed, SpellNone) == hit ? hit : SpellNone;
     const auto select = [&](int row) {
         const int visible = std::clamp(count - _SpellPage * kSpellRows, 0, kSpellRows);
         row = std::clamp(row, 0, std::max(0, visible - 1));
         if (row != _SpellSel) { _SpellSel = row; _SpellDetailLine = 0; }
     };
-    const int nextPage = std::clamp(_SpellPage + int((in.Down & (BTN_RIGHT | BTN_R)) || tap(spellNext)) -
-                                    int((in.Down & (BTN_LEFT | BTN_L)) || tap(spellBack)), 0, pages - 1);
+    const int nextPage = std::clamp(_SpellPage + int((in.Down & (BTN_RIGHT | BTN_R)) || touched == SpellNext) -
+                                    int((in.Down & (BTN_LEFT | BTN_L)) || touched == SpellBack), 0, pages - 1);
     if (nextPage != _SpellPage) {
         _SpellPage = nextPage;
         _SpellSel = _SpellDetailLine = 0;
     }
     if (in.Down & BTN_DOWN) select(_SpellSel + 1);
     if (in.Down & BTN_UP) select(_SpellSel - 1);
-    if (in.TouchDown && Rect(12, kSpellRowY, 296, kSpellRows * kSpellRowH - 2).Contains(in.TouchX, in.TouchY)) {
-        const int row = (in.TouchY - kSpellRowY) / kSpellRowH;
-        if (_SpellPage * kSpellRows + row < count) select(row);
-    }
-    _SpellDetailLine = std::clamp(_SpellDetailLine + int((in.Down & BTN_Y) || tap(spellReadDown)) -
-                                   int((in.Down & BTN_X) || tap(spellReadUp)), 0, _SpellDetailLast);
-    if ((in.Down & (BTN_A | BTN_B)) || tap(spellClose)) {
+    if (touched >= SpellFirstRow) select(touched - SpellFirstRow);
+    _SpellDetailLine = std::clamp(_SpellDetailLine + int((in.Down & BTN_Y) || touched == SpellReadDown) -
+                                   int((in.Down & BTN_X) || touched == SpellReadUp), 0, _SpellDetailLast);
+    if ((in.Down & (BTN_A | BTN_B)) || touched == SpellClose) {
         FrontSound("ui_click");
         _CompactBookIdentity.clear();
+        _CompactBookWait.reset();
+        _CompactBookPressed = SpellNone;
         _SpellIcons = {};
         _SpellDescription.clear();
         _SpellPage = _SpellSel = _SpellDetailLine = _SpellDetailLast = 0;
@@ -557,8 +584,11 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
     const auto& dialog = s.Dialogs.front();
     const auto& book = ReadSpellbook(s, dialog.AvatarID, false);
     const auto identity = std::to_string(dialog.CallerID) + ":" + book.key;
-    if (_CompactBookIdentity != identity) {
+    const auto wait = SpellbookWait(s);
+    if (_CompactBookIdentity != identity || _CompactBookWait.lock() != wait) {
         _CompactBookIdentity = identity;
+        _CompactBookWait = wait;
+        _CompactBookPressed = SpellNone;
         _SpellPage = _SpellSel = _SpellDetailLine = 0;
         _SpellIconRecipe = -1;
     }
@@ -624,7 +654,7 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
                      Format(page, {std::to_string(_SpellPage + 1), std::to_string(pages)}), theme::TextYellow);
     for (int row = 0; row < visible; ++row) {
         const auto& recipe = book.rows[size_t(_SpellPage * kSpellRows + row)];
-        const Rect line(12, kSpellRowY + row * kSpellRowH, 296, kSpellRowH - 2);
+        const Rect line = SpellRow(row);
         const bool selected = row == _SpellSel;
         bottom.FillRoundRect(line, 4, selected ? RGBA(40, 90, 190) : RGBA(0, 0, 50));
         if (selected) bottom.StrokeRoundRect(line.X, line.Y, line.W, line.H, 4, RGBA(0, 255, 255));
@@ -690,6 +720,8 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     }
     if (!_CompactBookIdentity.empty() && (s.Dialogs.empty() || s.Dialogs.front().Type != 12)) {
         _CompactBookIdentity.clear();
+        _CompactBookWait.reset();
+        _CompactBookPressed = SpellNone;
         _SpellIcons = {};
         _SpellDescription.clear();
     }

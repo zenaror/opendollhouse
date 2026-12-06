@@ -25,9 +25,11 @@
 namespace simapp {
 
 static const int CENTER_R = 17;
+enum PieHit { PieOutside = -1, PieCenter = -2, PiePrevious = -3, PieNext = -4 };
 
 void PieMenu::Close() {
     IsOpen = false;
+    PointerCaptured = false;
     Root.reset();
     Current = nullptr;
     Head.reset();
@@ -163,6 +165,34 @@ PieMenu::Result PieMenu::Activate(int index, PieChoice& out) {
     return Result::Chosen;
 }
 
+int PieMenu::HitCompact(int x, int y) const {
+    if (PreviousRect.W && PreviousRect.Contains(x, y)) return PiePrevious;
+    if (NextRect.W && NextRect.Contains(x, y)) return PieNext;
+    for (size_t i = 0; i < ItemRects.size(); ++i) {
+        const auto& r = ItemRects[i];
+        if (Rect(r.X - 2, r.Y - 2, r.W + 4, r.H + 4).Contains(x, y)) return int(i);
+    }
+    const int dx = x - CX, dy = y - CY;
+    return dx * dx + dy * dy <= (CENTER_R + 4) * (CENTER_R + 4) ? PieCenter : PieOutside;
+}
+
+PieMenu::Result PieMenu::CompactPointer(const AppInput& input, PieChoice& out) {
+    if (!IsOpen || Desktop) return Result::None;
+    if (input.PointerCancelled) {
+        PointerCaptured = false;
+        return Result::None;
+    }
+    if (input.TouchDown) {
+        PointerCaptured = true;
+        Pressed = HitCompact(input.TouchX, input.TouchY);
+    }
+    if (!input.TouchUp || !PointerCaptured) return Result::None;
+    PointerCaptured = false;
+    const int released = HitCompact(input.TouchX, input.TouchY);
+    if (released == Pressed) return Tap(input.TouchX, input.TouchY, out);
+    return Result::None;
+}
+
 PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
     if (!IsOpen) return Result::None;
     if(Desktop) {
@@ -175,22 +205,18 @@ PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
         }
         Close(); return Result::Closed;
     }
-    if ((PreviousRect.W && PreviousRect.Contains(x,y)) || (NextRect.W && NextRect.Contains(x,y))) {
-        PageSelection = PreviousRect.W && PreviousRect.Contains(x,y) ? PageFirst - PageSize : PageFirst + PageSize;
+    const int hit = HitCompact(x, y);
+    if (hit == PiePrevious || hit == PieNext) {
+        PageSelection = hit == PiePrevious ? PageFirst - PageSize : PageFirst + PageSize;
         Highlight = -1;
         Layout();
         return Result::Navigated;
     }
-    for (size_t i = 0; i < ItemRects.size(); i++) {
-        Rect r = ItemRects[i];
-        r.X -= 2; r.Y -= 2; r.W += 4; r.H += 4;
-        if (r.Contains(x, y)) {
-            if (Current == Root.get()) AimCompactHead(ItemRects[i]);
-            return Activate(int(PageFirst + i), out);
-        }
+    if (hit >= 0) {
+        if (Current == Root.get()) AimCompactHead(ItemRects[size_t(hit)]);
+        return Activate(int(PageFirst) + hit, out);
     }
-    int dx = x - CX, dy = y - CY;
-    if (dx * dx + dy * dy <= (CENTER_R + 4) * (CENTER_R + 4)) return Back();
+    if (hit == PieCenter) return Back();
     // tap anywhere else closes (UILotControl: a click while the pie is open removes it)
     Close();
     return Result::Closed;
@@ -198,6 +224,7 @@ PieMenu::Result PieMenu::Tap(int x, int y, PieChoice& out) {
 
 PieMenu::Result PieMenu::Button(int dx, int dy, bool a, bool b, PieChoice& out) {
     if (!IsOpen) return Result::None;
+    if (!Desktop && (dx || dy || a || b)) PointerCaptured = false;
     const int n = Desktop ? int(ItemRects.size()) : int(Current->Children.size());
     if (b) return Back();
     if (a) return (Highlight >= 0) ? Activate(Highlight, out) : Result::None;

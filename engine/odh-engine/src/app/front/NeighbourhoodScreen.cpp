@@ -613,6 +613,7 @@ NeighbourhoodScreen::~NeighbourhoodScreen() { SetToolMode(Mode::Normal); }
 
 void NeighbourhoodScreen::SetToolMode(Mode mode) {
     if(_Mode==mode)return;
+    _CompactPressedHouse = -1;
     if(_Mode==Mode::Evict){
         Sound("ui_nhood_bdoze_end");
     }
@@ -631,6 +632,7 @@ void NeighbourhoodScreen::Enter(Area a) {
     SetToolMode(Mode::Normal);
     _MovingFamily = -1;
     _Sel = -1;
+    _CompactPressedHouse = -1;
     _ManualCam = false;
 #ifndef __3DS__
     if(!_FE->IsDesktop())
@@ -766,6 +768,7 @@ void NeighbourhoodScreen::Composite() {
 void NeighbourhoodScreen::RefreshLots() {
     auto& M = _FE->Model();
     int house = SelectedHouse();
+    _CompactPressedHouse = -1;
 #ifndef __3DS__
     if(!_FE->IsDesktop())
 #endif
@@ -793,6 +796,7 @@ void NeighbourhoodScreen::FinishPick(int house) {
     _PickDone = nullptr;
     _PickTitle.clear();
     _CompactFiltersOpen = false;
+    _CompactPressedHouse = -1;
     BuildButtons();
     if (cb) cb(house);
 }
@@ -873,7 +877,11 @@ int NeighbourhoodScreen::SelectedHouse() const {
 
 void NeighbourhoodScreen::SelectHouse(int house) {
     auto& M = _FE->Model();
-    for (size_t i = 0; i < M.Lots.size(); i++) if (M.Lots[i].House == house) { _Sel = (int)i; _ManualCam = false; }
+    for (size_t i = 0; i < M.Lots.size(); i++) if (M.Lots[i].House == house) {
+        _Sel = (int)i;
+        _ManualCam = false;
+        _CompactPressedHouse = -1;
+    }
 }
 
 int NeighbourhoodScreen::LotAtBottom(int x, int y) const {
@@ -1730,28 +1738,42 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
     if(_FE->IsDesktop()){FrameDesktop(in,top,dtMs);return;}
 #endif
     // ---------------- input (dialog > picker > banner > map)
-    if (Dialog.Open) Dialog.Update(in);
-    else if (Picker.Open) Picker.Update(in);
-    else if (!CompactDestinationInput(in)) {
+    if (in.TouchDown || in.PointerCancelled || (in.Down & BTN_B)) _CompactPressedHouse = -1;
+    if (Dialog.Open) { _CompactPressedHouse = -1; Dialog.Update(in); }
+    else if (Picker.Open) { _CompactPressedHouse = -1; Picker.Update(in); }
+    else if (CompactDestinationInput(in)) _CompactPressedHouse = -1;
+    else {
         if ((in.Down & BTN_Y) && _PopupPages > 1) _PopupPage = (_PopupPage + 1) % _PopupPages;
         bool consumed = false;
+        const AppInput canceled;
+        const auto& bannerInput = in.PointerCancelled ? canceled : in;
         for (auto& b : _Buttons) {
-            bool click = b.Update(in);
-            if (b.Pressed() || (in.TouchDown && b.Bounds().Contains(in.TouchX, in.TouchY))) { _Tip = b.Tooltip; _TipTime = 2000; consumed = true; }
+            bool click = b.Update(bannerInput);
+            if (b.Pressed() || (bannerInput.TouchDown && b.Bounds().Contains(in.TouchX, in.TouchY))) { _Tip = b.Tooltip; _TipTime = 2000; consumed = true; }
             if (b.Id == "bulldoze") b.Selected = _Mode == Mode::Evict;
             if (click) { OnButton(b.Id); consumed = true; break; }
         }
         if (_FE->RequestedLot >= 0) return;
         if (in.TouchDown && in.TouchY < BAR_H) consumed = true; // the banner
-        if (!consumed && in.TouchDown) {
+        if (!consumed && in.TouchDown && !in.PointerCancelled) {
             int i = LotAtBottom(in.TouchX, in.TouchY);
             if (i >= 0) {
-                if (i == _Sel) Activate(i);
+                if (i == _Sel) _CompactPressedHouse = M.Lots[size_t(i)].House;
                 else { _Sel = i; _ManualCam = false; Sound("ui_nhood_rollover"); }
             } else if (_Mode != Mode::Normal) { SetToolMode(Mode::Normal); _MovingFamily = -1; }
             else {
                 // touching empty map: the top screen looks there
                 _CamX = in.TouchX / BS - 200; _CamY = in.TouchY / BS - 120; _ManualCam = true;
+            }
+        }
+        if (in.TouchUp) {
+            const int pressed = _CompactPressedHouse;
+            _CompactPressedHouse = -1;
+            if (!consumed && pressed >= 0 && pressed == SelectedHouse() && in.TouchY >= BAR_H &&
+                LotAtBottom(in.TouchX, in.TouchY) == _Sel) {
+                const bool picking = Picking();
+                Activate(_Sel);
+                if (_FE->RequestedLot >= 0 || (picking && !Picking())) return;
             }
         }
         // buttons: d-pad walks the lots, A = click the lot, B = cancel the mode, X = family bin, START = quit
@@ -1771,9 +1793,9 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
                 long score = along + across * 2;
                 if (score < bestScore) { bestScore = score; best = i; }
             }
-            if (best >= 0) { _Sel = best; _ManualCam = false; Sound("ui_nhood_rollover"); }
+            if (best >= 0) { _Sel = best; _CompactPressedHouse = -1; _ManualCam = false; Sound("ui_nhood_rollover"); }
         }
-        if ((in.Down & BTN_A) && _Sel >= 0) Activate(_Sel);
+        if ((in.Down & BTN_A) && _Sel >= 0) { _CompactPressedHouse = -1; Activate(_Sel); }
         if (_PickDone) { if (in.Down & (BTN_B | BTN_START)) FinishPick(-1); }
         else {
         if (in.Down & BTN_B) { SetToolMode(Mode::Normal); _MovingFamily = -1; }

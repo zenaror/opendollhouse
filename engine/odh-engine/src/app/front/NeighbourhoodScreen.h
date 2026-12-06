@@ -115,6 +115,7 @@ private:
     bool _HasMap = false;
 
     int _Sel = -1;                   // index into Model().Lots
+    int _CompactPressedHouse = -1;
     float _CamX = 200, _CamY = 180;  // top-left of the top screen's window into the map
     bool _ManualCam = false;
     enum class Mode { Normal, MoveIn, Evict, Rezone } _Mode = Mode::Normal;

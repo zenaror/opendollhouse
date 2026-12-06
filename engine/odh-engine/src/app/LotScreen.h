@@ -25,6 +25,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 #include "app/Canvas.h"
 #include "app/Input.h"
@@ -253,6 +254,7 @@ private:
     std::map<uint64_t, std::unique_ptr<Canvas>> _Icons;
     std::map<uint64_t, std::unique_ptr<Canvas>> _Faces;
     bool _ViewTouch = false, _ViewDragging = false, _TouchInView = false;
+    std::optional<std::pair<int16_t, uint32_t>> _CompactSaleTarget;
     int _TouchStartX = 0, _TouchStartY = 0, _TouchLastX = 0, _TouchLastY = 0;
     bool _ABtnHeld = false;
     std::vector<std::pair<Rect, int>> _DialogButtons;

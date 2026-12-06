@@ -116,6 +116,8 @@ private:
     int _SpellDetailLine = 0, _SpellDetailLast = 0, _SpellIconRecipe = -1;
     int _SpellDescriptionWidth = 0;
     std::string _CompactBookIdentity;
+    std::weak_ptr<FSO::SimAntics::Model::TSOPlatform::VMAsyncState> _CompactBookWait;
+    int _CompactBookPressed = -1;
     std::array<Canvas, 3> _SpellIcons;
     std::vector<UTF8Line> _SpellDescription;
     bool UpdateSpellbook(LotSession& s, const AppInput& in);

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdio>
 #include <sstream>
+#include <utility>
 #ifndef __3DS__
 #include "linux_cas_layout.hpp"
 #endif
@@ -128,6 +129,10 @@ void CASScreen::SyncLineup() {
 
 void CASScreen::BeginEdit(int memberIndex) {
     EndDesktopText(false);
+    if (!_Cfg.Desktop) {
+        _Pressed.clear();
+        _Touching = _Dragging = false;
+    }
     _EditIndex = memberIndex;
 #ifndef __3DS__
     if(_Cfg.Desktop){if(memberIndex>=0&&memberIndex<int(_Family.Members.size()))_OriginalDraft.select(_Family.Members,size_t(memberIndex));else _OriginalDraft.begin_new();}
@@ -593,36 +598,34 @@ void CASScreen::Update(const AppInput& in, double dtMs) {
 #ifndef __3DS__
     if(_Cfg.Desktop)UpdateDesktopPointer(in);else
 #endif
-    {
-    // touch: press on a control, release on the same control = tap; a drag that starts elsewhere turns the Sim
-    if (in.TouchDown) {
-        _Touching = true; _Dragging = false;
-        _TouchX0 = _TouchLastX = in.TouchX;
-        auto c = Hit(in.TouchX, in.TouchY);
-        _Pressed = (c && c->Enabled) ? c->Id : std::string();
-        // LED rows react immediately (and while dragging along them)
-        if (_Pressed.compare(0, 5, "trait") == 0) OnTap(_Pressed, in.TouchX, in.TouchY);
-    } else if (in.Touching && _Touching) {
-        int dx = in.TouchX - _TouchLastX;
-        if (_Pressed.compare(0, 5, "trait") == 0) { if (dx != 0) OnTap(_Pressed, in.TouchX, in.TouchY); }
-        else if (std::abs(in.TouchX - _TouchX0) > 6 && !_Dialog.Open && (!_Cfg.Desktop || (_Pressed.empty() && Rect(_DesktopX+618,_DesktopY+145,100,220).Contains(_TouchX0,in.TouchY)))) {
-            _Dragging = true; _Pressed.clear();
-            _Rot += dx * 0.03f;
-            _SinceManualRot = 0;
-        }
-        _TouchLastX = in.TouchX;
-    }
-    if (in.TouchUp && _Touching) {
-        _Touching = false;
-        auto c = Hit(in.TouchX, in.TouchY);
-        if (!_Dragging && c && c->Enabled && c->Id == _Pressed && _Pressed.compare(0, 5, "trait") != 0) {
-            std::string id = _Pressed;
-            _Pressed.clear();
-            OnTap(id, in.TouchX, in.TouchY);
-        }
+    if (in.PointerCancelled) {
         _Pressed.clear();
-        _Dragging = false;
-    }
+        _Touching = _Dragging = false;
+        _MouseX = _MouseY = -1;
+    } else {
+        // Controls use the release position. A drag begun outside the controls turns the Sim.
+        if (in.TouchDown) {
+            _Touching = true;
+            _Dragging = false;
+            _TouchX0 = _TouchLastX = in.TouchX;
+            const auto* control = Hit(in.TouchX, in.TouchY);
+            _Pressed = control && control->Enabled ? control->Id : std::string();
+        } else if (in.Touching && _Touching) {
+            if (_Pressed.empty() && std::abs(in.TouchX - _TouchX0) > 6 && !_Dialog.Open) {
+                _Dragging = true;
+                _Rot += (in.TouchX - _TouchLastX) * 0.03f;
+                _SinceManualRot = 0;
+            }
+            _TouchLastX = in.TouchX;
+        }
+        if (in.TouchUp && _Touching) {
+            const auto* control = Hit(in.TouchX, in.TouchY);
+            const bool activate = !_Dragging && control && control->Enabled && control->Id == _Pressed;
+            auto pressed = std::move(_Pressed);
+            _Pressed.clear();
+            _Touching = _Dragging = false;
+            if (activate) OnTap(pressed, in.TouchX, in.TouchY);
+        }
     }
     if (!_Cfg.Desktop || (!wasEditingText && _TextField.empty())) OnButtons(in);
 
