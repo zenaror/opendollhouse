@@ -108,7 +108,7 @@ private:
     Canvas _OutfitPreview;
     int _OutfitSel = -1, _OutfitThumbPage = -1, _OutfitRendered = -1, _OutfitPressed = -1;
     int16_t _OutfitAvatar = -1, _OutfitType = -1;
-    bool _CompactClothesOpen = false;
+    bool _CompactClothesOpen = false, _OutfitReady = false;
     void ResetClothes();
     void LoadOutfits(LotSession& s);
     bool UpdateClothes(LotSession& s, const AppInput& in);

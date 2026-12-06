@@ -1433,6 +1433,37 @@ static int wardrobe(App& app, LotSession& lot) {
         require(answer->Responded && answer->ResponseCode == 1 &&
                 answer->ResponseText == std::to_string(pageStart + slot), "Touch OK did not confirm the selected tile");
     }
+    answer = open();
+    button16(app, BTN_RIGHT);
+    AppInput cancelAndConfirm;
+    cancelAndConfirm.DesktopPointer = app.IsDesktop();
+    require(app.ScriptButtonPos("simdlg1", cancelAndConfirm.TouchX, cancelAndConfirm.TouchY),
+            "Wardrobe Cancel button missing");
+    cancelAndConfirm.Touching = cancelAndConfirm.TouchDown = true;
+    frame16(app, cancelAndConfirm);
+    require(!answer->Responded, "Pressing Wardrobe Cancel answered early");
+    cancelAndConfirm.Touching = cancelAndConfirm.TouchDown = false;
+    cancelAndConfirm.TouchUp = true;
+    cancelAndConfirm.Down = BTN_A;
+    frame16(app, cancelAndConfirm);
+    require(answer->Responded && answer->ResponseCode == 1 &&
+            answer->ResponseText == std::to_string((purchased + 1) % count),
+            "Confirm must take precedence over a simultaneous release on Wardrobe Cancel");
+
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    auto* appearance = sim->Object->Resource->Get<STR>(sim->Object->OBJ->BodyStringID);
+    require(appearance, "Wardrobe fixture needs a saved head descriptor");
+    const auto head = appearance->GetString(2);
+    appearance->SetString(2, "m21_missing_custom_mesh,HEAD-HEAD=m21_missing_face.bmp");
+    answer = open();
+    button16(app, BTN_RIGHT);
+    button16(app, BTN_A);
+    require(!answer->Responded && lot.Dialogs.size() == 1,
+            "An outfit without the Sim's valid preview must remain unconfirmed");
+    button16(app, BTN_B);
+    appearance->SetString(2, head);
+    require(answer->Responded && answer->ResponseCode == 0 && answer->ResponseText == "-1",
+            "Cancel must still answer a wardrobe with a missing head resource");
     std::cout << "PASS wardrobe layout=" << (app.IsDesktop() ? "desktop" : "compact")
               << " choices=" << count << " directional=" << selection << " reopened=" << purchased << '\n';
     return 0;
@@ -2362,6 +2393,9 @@ static int spellbookParity(App& app, LotSession& lot) {
         return pixels;
     };
     const auto secondPage = pageLabel();
+    button16(app, BTN_A);
+    require(!answer->Responded && lot.Dialogs.size() == 1 && pageLabel() == secondPage,
+            "A must keep the selected page of the Spellbook open");
     AppInput back;
     back.DesktopPointer = app.IsDesktop();
     back.TouchX = app.IsDesktop() ? panelX + 100 : 50;
@@ -2373,6 +2407,44 @@ static int spellbookParity(App& app, LotSession& lot) {
     back.TouchUp = true;
     app.Frame(back,0);
     require(pageLabel() != secondPage && !answer->Responded, "Completed back gesture should turn the page without closing");
+    const auto selectedRecipe = [&] {
+        app.Frame({},0);
+        const Canvas& canvas = app.IsDesktop() ? app.Top : app.Bottom;
+        const Rect sample = app.IsDesktop() ? Rect(panelX+48,panelY+52,240,272) : Rect(12,33,296,146);
+        std::vector<uint32_t> pixels;
+        for (int y = sample.Y; y < sample.Bottom(); ++y) {
+            const auto row = canvas.Px.begin() + y * canvas.Width;
+            pixels.insert(pixels.end(), row + sample.X, row + sample.Right());
+        }
+        return pixels;
+    };
+    AppInput secondRecipe;
+    secondRecipe.DesktopPointer = app.IsDesktop();
+    secondRecipe.TouchX = app.IsDesktop() ? panelX+110 : 100;
+    secondRecipe.TouchY = app.IsDesktop() ? panelY+144 : 62;
+    const auto selectSecond = [&](bool whileTurning) {
+        secondRecipe.TouchDown = secondRecipe.Touching = true;
+        secondRecipe.TouchUp = false;
+        app.Frame(secondRecipe,0);
+        secondRecipe.TouchDown = false;
+        if (whileTurning) {
+            secondRecipe.Down = BTN_RIGHT;
+            app.Frame(secondRecipe,0);
+            secondRecipe.Down = 0;
+        }
+        secondRecipe.Touching = false;
+        secondRecipe.TouchUp = true;
+        app.Frame(secondRecipe,0);
+        require(pageLabel() == secondPage && !answer->Responded, "Selecting a recipe closed or paged the Spellbook");
+        return selectedRecipe();
+    };
+    button16(app, BTN_RIGHT);
+    const auto defaultSecondPage = selectedRecipe();
+    const auto clickedSecond = selectSecond(false);
+    require(clickedSecond != defaultSecondPage, "The two rows on the second page need distinct output");
+    button16(app, BTN_LEFT);
+    require(selectSecond(true) == clickedSecond,
+            "Releasing on the same visible row must select it after a direction changes the page");
     for (int ending = 0; ending < 4; ++ending) {
         AppInput touch;
         touch.DesktopPointer = app.IsDesktop();
@@ -2392,12 +2464,16 @@ static int spellbookParity(App& app, LotSession& lot) {
             app.Frame(canceled, 0);
         } else if (ending == 2) {
             touch.TouchX = app.IsDesktop() ? panelX + 100 : 50;
+        } else {
+            touch.Down = BTN_UP;
+            app.Frame(touch,0);
+            touch.Down = 0;
         }
         touch.Touching = false;
         touch.TouchUp = true;
         app.Frame(touch, 0);
         require(answer->Responded == (ending == 3) && lot.Dialogs.empty() == (ending == 3),
-                "Only a completed click on the original Spellbook control should close the book");
+                "Spellbook Close must answer only on completed release, including during navigation");
     }
     require(answer->ResponseCode == 0, "Spellbook supplied the wrong VM response");
     std::cout << "PASS spellbook adult=21 child=9 first_adult=" << firstAdult << " first_child=" << firstChild
@@ -2577,6 +2653,33 @@ static int phonebookParity(App& app, LotSession& lot, std::string_view pages = {
         }
     }
     std::cout << "PASS phonebook directional endpoints, simultaneous keys and clean reopen\n";
+    {
+        auto wait = std::make_shared<VMDialogResult>();
+        wait->Type = VMDialogType::TS1PhoneBook;
+        actor.Thread->BlockingState = wait;
+        PendingDialog book;
+        book.Type = uint8_t(wait->Type);
+        book.CallerID = actor.ObjectID;
+        book.Block = true;
+        original::PreparePhonebook(lot,book,app.IsDesktop());
+        book.ResolveChoiceSourceAfterUpdate(wait);
+        lot.Dialogs.push_back(std::move(book));
+        app.Frame({},0);
+        button16(app,BTN_DOWN);
+        AppInput cancelAndConfirm;
+        cancelAndConfirm.DesktopPointer = app.IsDesktop();
+        require(app.ScriptButtonPos("simdlg1", cancelAndConfirm.TouchX, cancelAndConfirm.TouchY),
+                "The phonebook Cancel button is not rendered");
+        cancelAndConfirm.Touching = cancelAndConfirm.TouchDown = true;
+        frame16(app, cancelAndConfirm);
+        require(!wait->Responded, "Pressing phonebook Cancel answered the VM early");
+        cancelAndConfirm.Touching = cancelAndConfirm.TouchDown = false;
+        cancelAndConfirm.TouchUp = true;
+        cancelAndConfirm.Down = BTN_A;
+        frame16(app, cancelAndConfirm);
+        require(wait->Responded && wait->ResponseCode == 0 && wait->ResponseText == "-1",
+                "Completing the Cancel click must not dial the highlighted neighbor");
+    }
 
     using FSO::Files::Formats::IFF::Chunks::STR;
     using FSO::Files::Formats::IFF::Chunks::STRLangCode;

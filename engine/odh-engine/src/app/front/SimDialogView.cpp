@@ -168,6 +168,7 @@ void SimDialogView::ResetClothes() {
     _OutfitPreview = {};
     _OutfitSel = _OutfitThumbPage = _OutfitRendered = _OutfitPressed = -1;
     _CompactClothesOpen = false;
+    _OutfitReady = false;
 }
 
 void SimDialogView::LoadOutfits(LotSession& s) {
@@ -229,33 +230,35 @@ bool SimDialogView::UpdateClothes(LotSession& s, const AppInput& in) {
     }
     if (in.PointerCancelled) _OutfitPressed = -1;
     else if (in.TouchDown) _OutfitPressed = touch;
-    const int action = !in.PointerCancelled && in.TouchUp && _OutfitPressed == touch ? touch : -1;
+    int action = !in.PointerCancelled && in.TouchUp && _OutfitPressed == touch ? touch : -1;
     if (in.TouchUp) _OutfitPressed = -1;
+    if (in.TextCancel || (in.Down & BTN_B)) action = OutfitCancel;
+    else if (in.TextAccept || (in.Down & BTN_A)) action = OutfitOK;
+    else if (in.Down & (BTN_LEFT | BTN_RIGHT)) action = -1;
 
-    const bool cancel = (in.Down & BTN_B) || action == OutfitCancel;
-    const bool accept = ((in.Down & BTN_A) || action == OutfitOK) &&
-                        _OutfitSel >= 0 && _OutfitSel == _OutfitRendered &&
-                        (_OutfitPreview.Width || _OutfitThumbs[size_t(_OutfitSel % outfitsPerPage)].Width);
-    if (cancel || accept) {
-        FrontSound("ui_click");
-        s.RespondDialog(cancel ? 0 : 1, cancel ? "-1" : std::to_string(_OutfitSel));
-        ResetClothes();
-        _Btns.clear();
+    if (action == OutfitCancel || action == OutfitOK) {
+        const bool cancel = action == OutfitCancel;
+        if (cancel || (_OutfitReady && _OutfitSel >= 0 && _OutfitSel == _OutfitRendered)) {
+            FrontSound("ui_click");
+            s.RespondDialog(cancel ? 0 : 1, cancel ? "-1" : std::to_string(_OutfitSel));
+            ResetClothes();
+            _Btns.clear();
+        }
         return true;
     }
     if (!count) return true;
     int selection = _OutfitSel;
-    if (action >= 0 && action < OutfitOK) selection = page * outfitsPerPage + action;
+    if (in.Down & BTN_LEFT) selection = (_OutfitSel + count - 1) % count;
+    else if (in.Down & BTN_RIGHT) selection = (_OutfitSel + 1) % count;
+    else if (action >= 0 && action < OutfitOK) selection = page * outfitsPerPage + action;
     else if (action == OutfitPrevious) selection -= outfitsPerPage;
     else if (action == OutfitNext) selection += outfitsPerPage;
-    else if (in.Down & BTN_LEFT) selection = (_OutfitSel + count - 1) % count;
-    else if (in.Down & BTN_RIGHT) selection = (_OutfitSel + 1) % count;
     else if (in.Down & BTN_UP) selection -= outfitColumns;
     else if (in.Down & BTN_DOWN) selection += outfitColumns;
     selection = std::clamp(selection, 0, count - 1);
     if (selection != _OutfitSel) {
         _OutfitSel = selection;
-        _OutfitPressed = -1;
+        if (selection / outfitsPerPage != page && _OutfitPressed < OutfitOK) _OutfitPressed = -1;
         FrontSound("ui_click");
     }
     return true;
@@ -327,6 +330,7 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
     if (_OutfitRendered != _OutfitSel) {
         _OutfitRendered = _OutfitSel;
         _OutfitPreview = {};
+        _OutfitReady = false;
         auto* avatar = dynamic_cast<FSO::SimAntics::VMAvatar*>(s.VM()->GetObjectById(dialog.AvatarID));
         if (avatar && _OutfitSel >= 0) {
             const auto body = FSO::SimAntics::Engine::VMSuitProvider::BodyStringsOf(avatar);
@@ -337,7 +341,8 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
                 auto preview = std::make_unique<cas::CASSimPreview>();
                 bool head = false, dressed = false;
                 preview->Set(person, &head, &dressed);
-                if (preview->Valid() && head && dressed) {
+                _OutfitReady = preview->Valid() && head && dressed;
+                if (_OutfitReady) {
                     _OutfitPreview.Resize(outfitPreviewWidth, outfitPreviewHeight);
                     std::fill(_OutfitPreview.Px.begin(), _OutfitPreview.Px.end(), 0u);
                     const auto pixels = preview->Draw(_OutfitPreview, Rect(0, 0, outfitPreviewWidth, outfitPreviewHeight),
@@ -406,7 +411,7 @@ void SimDialogView::DrawClothes(LotSession& s, Canvas& top, Canvas& bottom) {
     _Btns[1].R = outfitControls[1];
     _Btns[0].Label = strings.GetUTF8(152, 0, "OK");
     _Btns[1].Label = strings.GetUTF8(152, 1, "Cancel");
-    _Btns[0].Disabled = _OutfitSel < 0 || (!_OutfitPreview.Width && !_OutfitThumbs[size_t(_OutfitSel % outfitsPerPage)].Width);
+    _Btns[0].Disabled = !_OutfitReady;
     _Btns[1].Disabled = false;
     for (size_t i = 0; i < _Btns.size(); ++i) {
         _Btns[i].Selected = _OutfitPressed == OutfitOK + int(i);
@@ -487,8 +492,6 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
     };
     const int hit = (in.TouchDown || in.TouchUp) ? hitControl() : SpellNone;
     if (in.TouchDown) _CompactBookPressed = hit;
-    if (in.Down & (BTN_LEFT | BTN_RIGHT | BTN_L | BTN_R | BTN_UP | BTN_DOWN | BTN_X | BTN_Y))
-        _CompactBookPressed = SpellNone;
     const int touched = in.TouchUp && std::exchange(_CompactBookPressed, SpellNone) == hit ? hit : SpellNone;
     const auto select = [&](int row) {
         const int visible = std::clamp(count - _SpellPage * kSpellRows, 0, kSpellRows);
@@ -506,7 +509,7 @@ bool SimDialogView::UpdateSpellbook(LotSession& s, const AppInput& in) {
     if (touched >= SpellFirstRow) select(touched - SpellFirstRow);
     _SpellDetailLine = std::clamp(_SpellDetailLine + int((in.Down & BTN_Y) || touched == SpellReadDown) -
                                    int((in.Down & BTN_X) || touched == SpellReadUp), 0, _SpellDetailLast);
-    if ((in.Down & (BTN_A | BTN_B)) || touched == SpellClose) {
+    if (in.TextCancel || (in.Down & BTN_B) || touched == SpellClose) {
         FrontSound("ui_click");
         _CompactBookIdentity.clear();
         _CompactBookWait.reset();
@@ -1012,10 +1015,12 @@ bool SimDialogView::UpdateCompactPhonebook(LotSession& session, const AppInput& 
         if (hit >= 0 && hit == _DesktopPressed) action = hit;
         _DesktopPressed = -1;
     }
-    if (input.Down & BTN_B) action = 1;
-    else if (input.Down & BTN_A) action = 0;
-    else if ((input.Down & BTN_LEFT) && !_Btns[2].Disabled) action = 2;
-    else if ((input.Down & BTN_RIGHT) && !_Btns[3].Disabled) action = 3;
+    if (input.TextCancel || (input.Down & BTN_B)) action = 1;
+    else if (action < 0) {
+        if (input.TextAccept || (input.Down & BTN_A)) action = 0;
+        else if ((input.Down & BTN_LEFT) && !_Btns[2].Disabled) action = 2;
+        else if ((input.Down & BTN_RIGHT) && !_Btns[3].Disabled) action = 3;
+    }
     if (action >= 2) {
         _PhoneFirst = std::clamp(_PhoneFirst + (action == 2 ? -CompactContacts : CompactContacts),
             0, std::max(0, count - CompactContacts));
