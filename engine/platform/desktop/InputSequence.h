@@ -36,9 +36,9 @@ public:
     bool Discarding() const { return _Discard; }
     bool TakeOverflow() { bool result=_Overflow;_Overflow=false;return result; }
 
-    // A lost focus/overflow discards stale clicks and releases capture outside
+    // Cancellation discards stale clicks and releases capture outside
     // every control. It must not synthesize Escape, which can accept some dialogs.
-    void Cancel() {
+    void Cancel(bool discardRemainder = true) {
         bool quit=false;for(const auto& packet:_Queue)quit=quit||packet.Quit;
         _Queue.clear();
         _Delivered=simapp::AppInput();
@@ -47,7 +47,7 @@ public:
         auto release=_Delivered;release.TouchUp=true;release.MouseRightUp=true;release.PointerCancelled=true;
         _Queue.push_back({std::move(release),false,Kind::Action});
         if(quit)_Queue.push_back({_Delivered,true,Kind::Action});
-        _Discard=true;
+        _Discard=discardRemainder;
     }
 
     bool Push(simapp::AppInput input,Kind kind,bool quit=false) {
@@ -102,7 +102,7 @@ private:
         return bytes;
     }
     static bool SameState(const simapp::AppInput& a,const simapp::AppInput& b) {
-        return a.TouchX==b.TouchX && a.TouchY==b.TouchY && a.Touching==b.Touching && a.MouseRightHeld==b.MouseRightHeld && a.Held==b.Held &&
+        return a.TouchX==b.TouchX && a.TouchY==b.TouchY && a.Touching==b.Touching && a.MouseRightHeld==b.MouseRightHeld && a.TouchCamera==b.TouchCamera && a.Held==b.Held &&
             a.DesktopCtrl==b.DesktopCtrl && a.DesktopShift==b.DesktopShift &&
             a.CircleX==b.CircleX && a.CircleY==b.CircleY && a.CStickX==b.CStickX && a.CStickY==b.CStickY;
     }
@@ -110,7 +110,7 @@ private:
         simapp::AppInput state;
         state.DesktopPointer=true;
         state.TouchX=input.TouchX;state.TouchY=input.TouchY;state.Touching=input.Touching;
-        state.MouseRightHeld=input.MouseRightHeld;
+        state.MouseRightHeld=input.MouseRightHeld;state.TouchCamera=input.TouchCamera&&input.MouseRightHeld;
         state.Held=input.Held;state.DesktopCtrl=input.DesktopCtrl;state.DesktopShift=input.DesktopShift;
         state.CircleX=input.CircleX;state.CircleY=input.CircleY;
         state.CStickX=input.CStickX;state.CStickY=input.CStickY;

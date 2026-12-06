@@ -37,6 +37,14 @@ to cross, square, triangle and circle.
 On a touch screen, tap directly on what you want to select. The black bars at
 the sides are outside the game area.
 
+### Android touch gestures
+
+- To pan inside a lot, put two fingers on the lot before dragging. This works
+  with edge scrolling off and keeps the selected object in hand.
+- In Buy Mode, hold a finger on a placement spot briefly and lift it to place
+  the object and keep another copy ready, if the household can afford it. A
+  quick tap makes a regular placement.
+
 ### Vita rear touchpad
 
 - **Left half:** works as L2 for a right-click or drag. Hold Select and touch the
@@ -76,6 +84,9 @@ base. It **does not use the table above**. With a house open:
 | X, in Live Mode | Pause or resume. |
 | Y, in Live Mode | Center on the selected Sim. |
 | Start | Open or close Options. |
+
+Tap a queued action to read its name on the upper screen. Tap the highlighted
+action again to cancel it, or tap a different action to read that one.
 
 Some buttons change function in Create a Family, Buy Mode and Build Mode. In Build
 Mode, Undo and Redo are available on the tool page and after finishing a stroke

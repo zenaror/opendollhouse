@@ -13,6 +13,7 @@
 #include "app/ui/LivePanelAssets.h"
 #include "app/ui/DialogObjectPicture.h"
 #include "app/front/CompactText.h"
+#include "app/front/CompactControlText.h"
 #include "catalog_object_thumbnail_core.hpp"
 #include "original_live_help.hpp"
 #include "audio/GameAudio.h"
@@ -76,22 +77,41 @@ std::string LabelUTF8(STR& table, int index) {
                                     table.SourceFormat == -1 || table.SourceFormat == -4);
 }
 
-Canvas CompactFameActivity(uint32_t key) {
-    if (key >= 0x11 && key <= 0x13) {
-        if (const auto* image = UIGraphics::Get().Image(original::fame_set_bitmaps[key - 0x11]))
-            return *image;
-    } else if (key) {
-        const auto thumbnail = original::BuildHelpObjectThumbnail(key, false);
-        const auto& image = thumbnail.image;
-        if (!image.width || !image.height) return {};
-        Canvas canvas(image.width, image.height);
-        for (size_t i = 0; i < image.pixels.size(); ++i) {
-            const auto& rgba = image.pixels[i];
-            canvas.Px[i] = RGBA(rgba[0],rgba[1],rgba[2],rgba[3]);
-        }
-        return canvas;
+bool CompactFameEligible(VMAvatar& sim) {
+    return !sim.IsPet() && sim.GetPersonData(VMPersonDataVariable::JobType)==0 &&
+        sim.GetPersonData(VMPersonDataVariable(80))>0;
+}
+
+std::optional<std::string> CompactCareerTitle(FSO::Content::TS1::TS1JobProvider& jobs,VMAvatar& sim,
+                                              int16_t job,unsigned level,bool inPanel) {
+    auto* base=jobs.JobStrings(job);
+    auto* alternate=jobs.JobStrings(int16_t(uint16_t(job)+1000u));
+    odh_host::LiveCareerLabelReader alt;
+    if (alternate) alt=[&](unsigned index){return original::SelectedWorkLabel(alternate,index);};
+    const bool gender=(sim.GetPersonData(VMPersonDataVariable::Gender)&1)!=0;
+    return odh_host::live_career_title([&](unsigned index){return original::SelectedWorkLabel(base,index);},
+        alt,level,gender,inPanel);
+}
+
+Canvas CompactHelpObject(uint32_t guid) {
+    if (!guid) return {};
+    const auto thumbnail=original::BuildHelpObjectThumbnail(guid,false);
+    const auto& image=thumbnail.image;
+    if (!image.width || !image.height) return {};
+    Canvas canvas(image.width,image.height);
+    for (size_t i=0;i<image.pixels.size();++i) {
+        const auto& rgba=image.pixels[i];
+        canvas.Px[i]=RGBA(rgba[0],rgba[1],rgba[2],rgba[3]);
     }
-    return {};
+    return canvas;
+}
+
+Canvas CompactFameActivity(uint32_t key) {
+    if (key>=0x11 && key<=0x13) {
+        if (const auto* image=UIGraphics::Get().Image(original::fame_set_bitmaps[key-0x11])) return *image;
+        return {};
+    }
+    return CompactHelpObject(key);
 }
 
 FSO::Content::TS1::TS1PersonalText NeighborText(FSO::Content::Content& content, uint32_t guid) {
@@ -100,6 +120,8 @@ FSO::Content::TS1::TS1PersonalText NeighborText(FSO::Content::Content& content, 
     return FSO::Content::TS1::ResolvePersonalText(object->Resource->Get<CTSS>(object->OBJ->CatalogStringsID));
 }
 }
+
+static constexpr const char* MotiveNames[]{"Hunger","Comfort","Hygiene","Bladder","Energy","Fun","Social","Room"};
 
 static constexpr VMPersonDataVariable PersonalityTraits[] = {
     VMPersonDataVariable::NeatPersonality, VMPersonDataVariable::OutgoingPersonality,
@@ -117,6 +139,9 @@ UILiveMode::UILiveMode(LotScreen* owner) : UIModePanel(owner) {
 void UILiveMode::Activate() {
     Motives.Reset(); _MotiveSim = -1; _HouseSnapshotAt = -1;
     _CompactInventoryIcons.clear();
+    _CompactQueueInspection.reset();
+    _CompactQueueOwner=0;
+    _CareerAlertSince.reset();
 }
 
 std::string UILiveMode::CursorArt() const { return _CursorArt; }
@@ -148,6 +173,15 @@ bool UILiveMode::Tap(const std::string& id) {
             const auto callerGUID = caller && caller->Object && caller->Object->OBJ ? caller->Object->OBJ->GUID : 0u;
             std::shared_ptr<Engine::VMQueuedAction> action;
             if (thread) for (const auto& queued : thread->Queue) if (queued && queued->UID == uid) { action = queued; break; }
+            if (!L->Desktop) {
+                if (!action || action->Cancelled) return true;
+                if (_CompactQueueOwner!=callerID || _CompactQueueInspection!=uid) {
+                    _CompactQueueOwner=callerID;
+                    _CompactQueueInspection=uid;
+                    return true;
+                }
+                _CompactQueueInspection.reset();
+            }
             const bool activeBefore = action && thread && thread->ActiveAction() == action;
             if (L->Log) {
                 char trace[256];
@@ -227,6 +261,7 @@ bool UILiveMode::Tap(const std::string& id) {
         if (id=="compact_detail_close") { _CompactDetailTitle.clear(); return true; }
         if (id=="compact_detail_prev") { _CompactDetailScroll=std::max(0,_CompactDetailScroll-1); return true; }
         if (id=="compact_detail_next") { ++_CompactDetailScroll; return true; }
+        if (CurrentTab==Tab::Inventory && ReconcileCompactInventory(s.SelectedSim())) return true;
         return OpenCompactDetail(id);
     }
     if (id.rfind("inv_sort", 0) == 0) {
@@ -261,6 +296,10 @@ bool UILiveMode::Buttons(const AppInput& in) {
     if (in.Down & BTN_Y) s.CenterOn(s.SelectedSim());
     if ((in.Down & BTN_B) && !_CompactDetailTitle.empty()) { _CompactDetailTitle.clear(); return true; }
     if ((in.Down & BTN_B) && _CompactInterestTopic >= 0) { _CompactInterestTopic = -1; return true; }
+    if (!L->Desktop && (in.Down & BTN_B) && _CompactQueueInspection) {
+        _CompactQueueInspection.reset();
+        return true;
+    }
     if ((in.Down & BTN_B) && Expanded) { Expanded = false; return true; }
     return false;
 }
@@ -272,19 +311,10 @@ void UILiveMode::PointerUpdate() {
         return;
     }
     if (P.Click) { L->OpenPieAt(P.X, P.Y); return; }
-    // The portable painted cursor retains its cheap motion-only path. Desktop
-    // hover is queried separately, after camera/tool ownership is settled.
-    if (!L->Desktop && !P.FromTouch && L->CursorShown && (P.X != _HoverCheckX || P.Y != _HoverCheckY)) {
-        _HoverCheckX=P.X;_HoverCheckY=P.Y;
-        const auto hit=L->S->PickDisplayObject(P.X,P.Y,1);
-        L->SetCompactObjectHover(hit.ObjectID != 0);
-        _CursorArt=!hit.ObjectID?"Shared/cursors/LiveNothing.cur":
-            hit.IsAvatar?"Shared/cursors/LivePerson.cur":"Shared/cursors/LiveObjectAvail.cur";
-    }
+    if (!L->Desktop && !P.FromTouch && L->CursorShown) UpdateLiveCursor();
 }
 
-#ifndef __3DS__
-void UILiveMode::UpdateDesktopCursor() {
+void UILiveMode::UpdateLiveCursor() {
     const auto& p=L->P;
     if(!p.Active || p.FromTouch || L->Pie.IsOpen)return;
     auto* vm=L->S->VM();auto& state=L->S->World()->State;
@@ -299,14 +329,16 @@ void UILiveMode::UpdateDesktopCursor() {
         if(x>=0 && y>=0 && x<frame.Width && y<frame.Height)
             scene=(scene^frame.Color[size_t(y)*frame.Width+x])*1099511628211ull;
     if(_CursorRefresh.PickDue(L->Time,p.X,p.Y,camera,scene)) {
-        const auto id=L->S->PickDisplayObject(p.X,p.Y).ObjectID;
-        _DesktopPick.Capture(id,vm->GetObjectById(id));
+        const auto id=L->S->PickDisplayObject(p.X,p.Y,L->Desktop?3:1).ObjectID;
+        _CursorPick.Capture(id,vm->GetObjectById(id));
     }
-    auto* target=vm->GetObjectById(_DesktopPick.ID());
-    if(!_DesktopPick.Matches(target)) {
+    auto* target=vm->GetObjectById(_CursorPick.ID());
+    if(!_CursorPick.Matches(target)) {
         // Removal/ID reuse is not another pick. Do not query the replacement;
         // present neutral until a new pick is admitted by the existing budget.
-        _DesktopPick.Clear();_CursorRefresh.InvalidatePick();
+        _CursorPick.Clear();_CursorRefresh.InvalidatePick();
+        _CursorTargetAvailable=false;
+        if (!L->Desktop) L->SetCompactObjectHover(false);
         _CursorArt="Shared/cursors/LiveNothing.cur";return;
     }
     if(target && target->MultitileGroup)target=target->MultitileGroup->GetInteractionGroupLeader(target);
@@ -316,18 +348,20 @@ void UILiveMode::UpdateDesktopCursor() {
     const std::array<std::uintptr_t,4> identity{reinterpret_cast<std::uintptr_t>(target),
         std::uintptr_t(target?uint16_t(target->ObjectID):0),reinterpret_cast<std::uintptr_t>(actor),
         std::uintptr_t(actor?uint16_t(actor->ObjectID):0)};
-    if(!_CursorRefresh.EligibilityDue(L->Time,identity))return;
-    if(!target || target->Dead){_CursorArt="Shared/cursors/LiveNothing.cur";return;}
-    const bool available=actor && !actor->Dead && !target->GetPieMenu(vm,actor,false).empty();
-    _CursorArt=!available?"Shared/cursors/LiveObjectUnavail.cur":
-        dynamic_cast<VMAvatar*>(target)?"Shared/cursors/LivePerson.cur":"Shared/cursors/LiveObjectAvail.cur";
+    if (_CursorRefresh.EligibilityDue(L->Time,identity)) {
+        _CursorTargetAvailable=target && !target->Dead && actor && !actor->Dead &&
+            !target->GetPieMenu(vm,actor,false).empty();
+        _CursorArt=!target || target->Dead?"Shared/cursors/LiveNothing.cur":
+            !_CursorTargetAvailable?"Shared/cursors/LiveObjectUnavail.cur":
+            dynamic_cast<VMAvatar*>(target)?"Shared/cursors/LivePerson.cur":"Shared/cursors/LiveObjectAvail.cur";
+    }
+    if (!L->Desktop) L->SetCompactObjectHover(_CursorTargetAvailable);
 }
-#endif
 
 // ======================================================================= drawing
 
 void UILiveMode::DrawPips(Canvas& c, int x, int y, int v, int pipW, int pipH, uint32_t on, uint32_t off) {
-    int n = std::max(0, std::min(10, (v + 50) / 100));
+    const int n=int(odh_host::live_panel_points(v));
     for (int i = 0; i < 10; i++) {
         c.FillRect(x + i * (pipW + 1), y, pipW, pipH, i < n ? on : off);
     }
@@ -412,6 +446,8 @@ void UILiveMode::DrawQueue(Canvas& c, const Rect& r, VMAvatar* sim) {
                         cellWidth, cellHeight);
         const Rect icon(cell.X + (cell.W - slot) / 2, cell.Y + (cell.H - slot) / 2, slot, slot);
         L->DrawCompactQueueIcon(c, icon, a->IconOwner(), active, cancelled);
+        if (_CompactQueueOwner==sim->ObjectID && _CompactQueueInspection==a->UID)
+            c.StrokeRect(cell.X,cell.Y,cell.W,cell.H,RGBA(255,220,110));
         L->Hit(cell, "queue" + std::to_string(index));
         _QueueUIDs.push_back(a->UID);
     });
@@ -458,22 +494,25 @@ void UILiveMode::DrawMood(Canvas& c, const Rect& r, VMAvatar* sim) {
 
 void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     auto& gt = GameText::Get();
-    auto content = FSO::Content::Content::Get();
-    if (!sim->IsPet() && sim->GetPersonData(VMPersonDataVariable::PersonsAge) < 18) {
-        TextUTF8(c, FontId::Bold, r.X + 4, r.Y + 2, gt.LiveUTF8(139, 0, "Report Card"), RGBA(255, 230, 120));
-        const Rect grade(r.X + 4, r.Y + 2 + LineHeight(FontId::Bold), r.W - 8, 24);
-        const int raw = sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
-        auto* grades = content && content->Jobs ? content->Jobs->JobStrings(4097) : nullptr;
-        if (grades && raw >= 0 && size_t(raw) < grades->Length())
-            TextCenteredUTF8(c, FontId::Bold, grade, LabelUTF8(*grades,raw), theme::TextBright);
-        L->Hit(grade, "compact_detail_career");
+    auto* content=FSO::Content::Content::Get();
+    auto* jobs=content ? content->Jobs.get() : nullptr;
+    auto* fame=content && CompactFameEligible(*sim) ? content->GetFameResource() : nullptr;
+    const auto now=uint64_t(std::max(0.,L->Time));
+    if (!fame && !sim->IsPet() && sim->GetPersonData(VMPersonDataVariable::PersonsAge)<18) {
+        TextUTF8(c, FontId::Bold, r.X+4,r.Y+2,gt.LiveUTF8(139,0,"Report Card"),RGBA(195,205,205));
+        const Rect grade(r.X+4,r.Y+2+LineHeight(FontId::Bold),r.W-8,24);
+        const auto raw=sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
+        const bool alert=odh_host::live_career_alert(_CareerAlertSince,raw>=10,now);
+        if (raw>=0 && jobs)
+            if (const auto text=original::SelectedWorkLabel(jobs->JobStrings(4097),raw))
+                TextCenteredUTF8(c,FontId::Bold,grade,*text,alert?RGBA(0,202,57):RGBA(195,205,205));
+        L->Hit(grade,"compact_detail_career");
         return;
     }
     // left: career; right: the six skills (TS1 job panel)
     // FIX(sims) QA2: on the touch screen the skill names were cut to "Coo... Me... Cha... Cre...": narrower career column
     // and thinner skill pips there; the performance bar goes on the working-hours row (it was clipped at the bottom edge).
     int splitX = r.X + r.W * (r.H > 80 ? 45 : 37) / 100;
-    int hoursY = -1, hoursEndX = 0;
     int jobType = sim->GetPersonData(VMPersonDataVariable::JobType);
     int level = sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
     int perf = sim->GetPersonData(VMPersonDataVariable::JobPerformance);
@@ -482,56 +521,43 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
         ? &job->JobLevels[size_t(level)] : nullptr;
     int lh = LineHeight(FontId::Small);
     int y = r.Y + 2;
-    L->Hit(Rect(r.X,y,splitX-r.X,lh+1),"compact_detail_career");
-    if (!careerLevel) {
-        TextUTF8(c, FontId::Bold, r.X + 4, y, jobType > 0 ? job == nullptr ? std::string("Job #") + std::to_string(jobType) : original::UIString(job->Name) : gt.LiveUTF8(136, 7, "Unemployed"), RGBA(255, 230, 120));
-        y += lh + 2;
-        if (jobType <= 0 && r.H > 60) {
-            for (auto& l : WrapUTF8(FontId::Small, gt.LiveUTF8(137, 13, ""), splitX - r.X - 8)) { if (y > r.Bottom() - lh) break; TextUTF8(c, FontId::Small, r.X + 4, y, l, theme::Text); y += lh; }
+    const int titleWidth=splitX-r.X-6;
+    const auto label=[&](FontId font,int row,const std::string& text,uint32_t color){
+        const int py=y+row*lh;
+        if (py+lh<=r.Bottom())
+            TextUTF8(c,font,r.X+4,py,FitUTF8(font,text,titleWidth),color);
+    };
+    if (fame) {
+        _CareerAlertSince.reset();
+        const int stars=std::clamp<int>(sim->GetPersonData(VMPersonDataVariable(81)),0,10);
+        auto* fameLabels=fame->Get<STR>(1);
+        if (fameLabels) label(FontId::Bold,0,LabelUTF8(*fameLabels,1+stars),RGBA(255,230,120));
+        const int width=std::min(60,titleWidth);
+        const int height=std::max(1,width*16/80);
+        Rect dst(r.X+4,y+lh+2,width,height);
+        if (!UIGraphics::Get().DrawImage(c,"cpanel/Backgrounds/FameSubBarsOff.bmp",dst))
+            c.FillRect(dst,RGBA(0,0,60));
+        if (stars>0) {
+            const Rect on(dst.X,dst.Y,width*stars/10,height);
+            if (!UIGraphics::Get().DrawImage(c,"cpanel/FameSubBars.bmp",on,Rect(0,0,8*stars,16)))
+                c.FillRect(on,RGBA(0,230,255));
         }
+        L->Hit(Rect(r.X,y,splitX-r.X,lh+height+4),"compact_detail_fame");
     } else {
-        const auto& jl = *careerLevel;
-        TextUTF8(c, FontId::Bold, r.X + 4, y, FitUTF8(FontId::Bold, original::UIString(jl.JobName), splitX - r.X - 6), RGBA(255, 230, 120));
-        y += lh + 1;
-        char buf[96];
-        const auto salary=gt.LiveUTF8(137, 14, "Salary") + " " + original::UIString(UIUCP::Money(jl.Salary));
-        TextUTF8(c, FontId::Small, r.X + 4, y, salary, RGBA(120, 255, 120)); y += lh;
-        auto hr = [](int h) { char b[16]; int hh = h % 12; if (hh == 0) hh = 12; snprintf(b, sizeof b, "%d%s", hh, h < 12 ? "AM" : "PM"); return std::string(b); };
-        snprintf(buf, sizeof buf, "%s-%s", hr(jl.StartTime).c_str(), hr(jl.EndTime).c_str());
-        DrawText(c, FontId::Small, r.X + 4, y, buf, theme::Text);
-        hoursY = y; hoursEndX = r.X + 4 + TextWidth(FontId::Small, buf);
-        y += lh;
-    }
-    bool barOnHours = hoursY >= 0 && r.H <= 80 && splitX - 8 - (hoursEndX + 6) >= 30;
-    if (jobType > 0 && (barOnHours || y + 8 <= r.Bottom())) {
-        // performance bar (-100..100, cpanel\JobSubBars.bmp)
-        Rect bar = barOnHours ? Rect(hoursEndX + 6, hoursY + (lh - 6) / 2, splitX - 8 - (hoursEndX + 6), 6) : Rect(r.X + 4, y + 1, splitX - r.X - 12, 6);
-        c.FillRect(bar, RGBA(0, 0, 30));
-        int p = std::max(-100, std::min(100, perf));
-        int mid = bar.X + bar.W / 2;
-        if (p >= 0) c.FillRect(mid, bar.Y, p * bar.W / 200, bar.H, RGBA(40, 220, 60));
-        else c.FillRect(mid + p * bar.W / 200, bar.Y, -p * bar.W / 200, bar.H, RGBA(230, 50, 40));
-        c.FillRect(mid, bar.Y - 1, 1, bar.H + 2, RGBA(255, 255, 255));
-    }
-    // FIX(sims): Superstar fame - the star meter of the TS1 job panel (cpanel\FameSubBarsOff.bmp under
-    // cpanel\FameSubBars.bmp: 5 stars of 16 px), shown once the Sim has fame. Person data 81 = fame level 0..10 in
-    // half stars (GameData/fame.iff STR#1 "Nobody" .. "Superstar"), 80 = fame score (Generic Sims Call 34/36). It was
-    // not drawn at all.
-    {
-        int level = std::max(0, std::min(10, (int)sim->GetPersonData((VMPersonDataVariable)81)));
-        int score = sim->GetPersonData((VMPersonDataVariable)80);
-        int barW = std::min(splitX - r.X - 8, r.H > 80 ? 60 : 40), barH = barW * 16 / 80;
-        // below the career when the panel is tall (top screen), else at the right end of the title row (3DS bottom)
-        int top = y + (jobType > 0 && !barOnHours ? 9 : 0), left = r.X + 4;
-        if (top + barH > r.Bottom()) { top = r.Y + 2; left = splitX - 4 - barW; }
-        if ((content && content->GetFameResource()) || level > 0 || score != 0) {
-            Rect dst(left, top, barW, barH);
-            L->Hit(dst,"compact_detail_fame");
-            if (!UIGraphics::Get().DrawImage(c, "cpanel/Backgrounds/FameSubBarsOff.bmp", dst)) c.FillRect(dst, RGBA(0, 0, 60));
-            if (level > 0) {
-                Rect on(dst.X, dst.Y, barW * level / 10, barH);
-                if (!UIGraphics::Get().DrawImage(c, "cpanel/FameSubBars.bmp", on, Rect(0, 0, 8 * level, 16))) c.FillRect(on, RGBA(0, 230, 255));
-            }
+        L->Hit(Rect(r.X,y,splitX-r.X,r.H-2),"compact_detail_career");
+        const bool alert=odh_host::live_career_alert(_CareerAlertSince,jobType>0 && perf<0,now);
+        if (!careerLevel) {
+            const auto title=jobType>0 ? (job ? original::UIString(job->Name) : std::string("Job #")+std::to_string(jobType))
+                                      : gt.LiveUTF8(136,7,"Unemployed");
+            label(FontId::Bold,0,title,RGBA(255,230,120));
+        } else {
+            const auto& jl=*careerLevel;
+            const auto title=CompactCareerTitle(*jobs,*sim,int16_t(jobType),unsigned(level),true);
+            label(FontId::Bold,0,title.value_or(original::LegacyToUTF8(jl.JobName,1)),RGBA(255,230,120));
+            const auto salary=gt.LiveUTF8(137,14,"Salary")+" "+original::UIString(UIUCP::Money(jl.Salary));
+            label(FontId::Small,1,salary,RGBA(120,255,120));
+            if (const auto performance=original::SelectedWorkLabel(jobs->JobStrings(4096),odh_host::live_job_performance_grade(perf)))
+                label(FontId::Small,2,*performance,alert?RGBA(0,202,57):RGBA(195,205,205));
         }
     }
     // skills: Cooking, Mechanical, Charisma, Body, Logic, Creativity (Live.iff STR# 136 1..6)
@@ -564,11 +590,14 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
         const int barX = xx + colLabelW[col] + 2;
         const int barY = yy + (rowH - 6) / 2;
         DrawPips(c, barX, barY, sim->GetPersonData(skills[i]), pipW, 6, RGBA(80, 230, 255), RGBA(30, 40, 90));
-        if (careerLevel && careerLevel->MinRequired[i + 1] > 0) {
-            const int points = std::clamp<int32_t>(careerLevel->MinRequired[i + 1], 0, 1000) / 100;
-            const int markX = barX + points * (pipW + 1) - 1;
-            c.Line(barX - 1, barY + 6, markX, barY + 6, RGBA(195, 205, 205));
-            c.Line(markX, barY + 6, markX, barY + 2, RGBA(195, 205, 205));
+        const int actual=sim->GetPersonData(skills[i]);
+        if (careerLevel && careerLevel->MinRequired[i+1]>actual) {
+            const int first=std::clamp(actual / 100,0,10);
+            const int required=std::clamp<int32_t>(careerLevel->MinRequired[i+1] / 100,0,10);
+            for (int pip=first;pip<required;++pip) {
+                const Rect cell(barX+pip*(pipW+1),barY,pipW,6);
+                c.StrokeRect(cell.X,cell.Y,cell.W,cell.H,RGBA(195,205,205));
+            }
         }
         const int end = col + 1 < cols ? colX[col + 1] : r.Right();
         L->Hit(Rect(xx, yy, end - xx, std::min(rowH, r.Bottom() - yy)),
@@ -589,7 +618,7 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
             int col = i / 3, row = i % 3;
             int x = r.X + 4 + col * colW, y = r.Y + row * rowH;
             TextUTF8(c, FontId::Small, x, y + (rowH - lh) / 2,
-                FitUTF8(FontId::Small, gt.LiveUTF8(131, 1 + i * 7, names[i]), 52), theme::Text);
+                FitUTF8(FontId::Small, gt.LiveUTF8(sim->IsPet() ? 170 : 131, 1 + i * 7, names[i]), 52), theme::Text);
             DrawPips(c, x + 54, y + (rowH - 7) / 2, sim->GetPersonData(PersonalityTraits[i]), 6, 7, RGBA(255, 210, 60), RGBA(40, 40, 90));
             L->Hit(Rect(x, y, colW - 4, rowH), "compact_detail_trait_" + std::to_string(i));
         }
@@ -600,11 +629,11 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
         int y = r.Y + i * rowH;
         int v = sim->GetPersonData(PersonalityTraits[i]);
         TextUTF8(c, FontId::Bold, r.X + 4, y + 1,
-            FitUTF8(FontId::Bold, gt.LiveUTF8(131, 1 + i * 7, names[i]), 68), RGBA(255, 230, 120));
+            FitUTF8(FontId::Bold, gt.LiveUTF8(sim->IsPet() ? 170 : 131, 1 + i * 7, names[i]), 68), RGBA(255, 230, 120));
         DrawPips(c, r.X + 74, y + 3, v, 8, 9, RGBA(255, 210, 60), RGBA(40, 40, 90));
         // the description for the trait's level (low / medium / high: STR# 131 base + 4..6)
-        int band = v < 340 ? 0 : (v < 670 ? 1 : 2);
-        const auto desc = gt.LiveUTF8(131, 1 + i * 7 + 4 + band, "");
+        const auto help=*odh_host::original_personality_help(i,v,sim->IsPet());
+        const auto desc=gt.LiveUTF8(help.table,help.description,"");
         auto lines = WrapUTF8(FontId::Small, desc, r.W - 10);
         int yy = y + lh + 3;
         for (auto& l : lines) { if (yy + lh > y + rowH) break; TextUTF8(c, FontId::Small, r.X + 6, yy, l, theme::TextDim); yy += lh; }
@@ -841,8 +870,36 @@ const Canvas* UILiveMode::CompactInventoryIcon(uint32_t guid) {
     return saved.Width ? &saved : nullptr;
 }
 
+bool UILiveMode::ReconcileCompactInventory(VMAvatar* sim) {
+    const auto neighbor=sim && !sim->Dead
+        ? std::optional<int16_t>{sim->GetPersonData(VMPersonDataVariable::NeighborId)} : std::nullopt;
+    const auto* content=FSO::Content::Content::Get();
+    const auto* items=neighbor && content && content->Neighborhood
+        ? content->Neighborhood->GetInventoryByNID(*neighbor) : nullptr;
+    const auto size=items?items->size():0;
+    const auto changed=[&] {
+        if (neighbor!=_InventoryNeighbor || size!=_InventorySource.size()) return true;
+        for (size_t i=0;i<size;++i) {
+            const auto& item=(*items)[i];
+            if (!(_InventorySource[i]==original::InventoryCellRecord{i,item.Type,item.GUID,item.Count})) return true;
+        }
+        return false;
+    };
+    if (!changed()) return false;
+    _InventoryNeighbor=neighbor;
+    _InventorySource.clear();
+    for (size_t i=0;i<size;++i) {
+        const auto& item=(*items)[i];
+        _InventorySource.push_back({i,item.Type,item.GUID,item.Count});
+    }
+    _InvScroll=0;
+    if (_CompactDetailKind==CompactDetailKind::Inventory) _CompactDetailTitle.clear();
+    return true;
+}
+
 // The compact UI consumes the same original wire-type groups and catalog plates as the PC.
 void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
+    ReconcileCompactInventory(sim);
     static const char* sortArt[3] = { "cpanel/Buttons/InventoryGiftSort.bmp", "cpanel/Buttons/InventoryMagicSort.bmp", "cpanel/Buttons/InventoryOtherSort.bmp" };
     for (int i = 0; i < 3; i++) {
         Rect br(r.X + 2, r.Y + 2 + i * 16, 16, 15);
@@ -851,40 +908,31 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
             c.FillRoundRect(br, 3, _InvSort == i ? RGBA(30, 120, 170) : theme::ButtonBg);
         L->Hit(br, "inv_sort" + std::to_string(i));
     }
-    auto content = FSO::Content::Content::Get();
-    auto prov = content ? content->Neighborhood.get() : nullptr;
-    int nid = sim->GetPersonData(VMPersonDataVariable::NeighborId);
-    auto inv = prov ? prov->GetInventoryByNID((int16_t)nid) : nullptr;
-    struct Entry { uint32_t GUID; int Count; size_t SourceIndex; };
-    std::vector<Entry> items;
-    if (inv != nullptr) {
-        const auto sort=static_cast<original::DesktopInventorySort>(_InvSort);
-        for(size_t i=0;i<inv->size();++i) {
-            const auto& item=(*inv)[i];
-            if(original::DesktopInventoryIncludes(sort,item.Type))
-                items.push_back({item.GUID,item.Count,i});
-        }
-    }
+    const auto indices=original::InventoryCellSources(static_cast<original::DesktopInventorySort>(_InvSort),_InventorySource);
     int x0 = (r.H < 50) ? r.X + 56 : r.X + 22;
     Rect grid(x0, r.Y + 2, r.Right() - x0 - 14, r.H - 4);
-    if (items.empty()) {
-        static const char* none[3] = { "No gifts.", "No magic items.", "Nothing else." };
-        DrawTextCentered(c, FontId::Small, grid, none[_InvSort], theme::TextDim);
+    if (indices.empty()) {
+        const auto text=front::CompactSupplementalControls().emptyInventory[_InvSort];
+        TextCenteredUTF8(c,FontId::Small,grid,FitUTF8(FontId::Small,text,grid.W),theme::TextDim);
         return;
     }
     int cell = 26, cols = std::max(1, grid.W / (cell + 2)), rows = std::max(1, grid.H / (cell + 2));
-    int perPage = cols * rows, pages = ((int)items.size() + perPage - 1) / perPage;
+    int perPage = cols * rows, pages = ((int)indices.size() + perPage - 1) / perPage;
     if (_InvScroll >= pages) _InvScroll = pages - 1;
     for (int k = 0; k < perPage; k++) {
         size_t i = (size_t)(_InvScroll * perPage + k);
-        if (i >= items.size()) break;
+        if (i >= indices.size()) break;
+        const auto source=indices[i];
+        const auto pageEnd=indices.begin()+std::min<size_t>(indices.size(),size_t((_InvScroll+1)*perPage));
+        if (std::find(indices.begin()+i+1,pageEnd,source)!=pageEnd) continue;
+        const auto& item=_InventorySource[source];
         Rect cr(grid.X + (k % cols) * (cell + 2), grid.Y + (k / cols) * (cell + 2), cell, cell);
         c.FillRoundRect(cr, 3, RGBA(14, 22, 90));
-        L->Hit(cr,"compact_detail_inventory_"+std::to_string(items[i].SourceIndex));
-        if (const auto* icon = CompactInventoryIcon(items[i].GUID))
+        L->Hit(cr,"compact_detail_inventory_"+std::to_string(source));
+        if (const auto* icon = CompactInventoryIcon(item.guid))
             c.Blit(icon->Px.data(), icon->Width, icon->Height, cr.X + (cell - icon->Width) / 2,
                    cr.Y + (cell - icon->Height) / 2, true);
-        const auto rawCount=items[i].Count;
+        const auto rawCount=item.count;
         const auto signedCount=rawCount<=32767?rawCount:rawCount-65536;
         const auto count=std::to_string(signedCount);
         DrawText(c,FontId::Small,cr.Right()-TextWidth(FontId::Small,count)-1,
@@ -894,7 +942,8 @@ void UILiveMode::DrawInventory(Canvas& c, const Rect& r, VMAvatar* sim) {
         Rect pn(r.Right() - 12, r.Y + 2, 11, r.H / 2 - 2), pp(r.Right() - 12, r.Y + r.H / 2, 11, r.H / 2 - 2);
         c.FillTriangle(pn.X + 2, pn.Bottom() - 2, pn.Right() - 2, pn.Bottom() - 2, pn.X + pn.W / 2, pn.Y + 2, _InvScroll > 0 ? RGBA(0, 255, 255) : RGBA(50, 60, 100));
         c.FillTriangle(pp.X + 2, pp.Y + 2, pp.Right() - 2, pp.Y + 2, pp.X + pp.W / 2, pp.Bottom() - 2, _InvScroll + 1 < pages ? RGBA(0, 255, 255) : RGBA(50, 60, 100));
-        L->Hit(pn, "inv_prev"); L->Hit(pp, "inv_next");
+        if (_InvScroll > 0) L->Hit(pn, "inv_prev");
+        if (_InvScroll + 1 < pages) L->Hit(pp, "inv_next");
     }
 }
 
@@ -937,6 +986,8 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         if (!help) return false;
         title = gt.LiveUTF8(help->table, help->title, Motives.MotiveNames[*need].c_str());
         body = gt.LiveUTF8(help->table, help->description, "");
+        for (size_t i=0;i<help->objects.size();++i)
+            _CompactDetailArt[i]=CompactHelpObject(help->objects[i]);
         kind = CompactDetailKind::Need;
     } else if (const auto skill = indexFor("compact_detail_skill_"); CurrentTab == Tab::Job && skill && *skill < 6) {
         title = gt.LiveUTF8(137, int(*skill * 2), "");
@@ -981,31 +1032,44 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
     } else if(id=="compact_detail_career"&&CurrentTab==Tab::Job){
         kind = CompactDetailKind::Career;
         const auto age=sim->GetPersonData(VMPersonDataVariable::PersonsAge);
-        if(!sim->IsPet()&&age<18){
+        unsigned iconRow=0;
+        if (!sim->IsPet() && age<18) {
             title=gt.LiveUTF8(139,1,"School");
             body=gt.LiveUTF8(139,2,"");
-        }else{
+            iconRow=11;
+        } else {
             const auto job=sim->GetPersonData(VMPersonDataVariable::JobType);
             const auto level=sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
-            if(job>0&&content->Jobs&&level>=0&&level<10){
-                if(auto* work=content->Jobs->JobStrings(job)){
-                    const bool alternate=(sim->GetPersonData(VMPersonDataVariable::Gender)&1)!=0;
-                    if(alternate)title=LabelUTF8(*work,23+level);
-                    if(title.empty())title=LabelUTF8(*work,3+2*level);
-                    body=LabelUTF8(*work,4+2*level);
+            auto* jobs=content->Jobs.get();
+            if (job>0 && jobs && level>=0 && level<10) {
+                iconRow=unsigned(job);
+                title=CompactCareerTitle(*jobs,*sim,job,unsigned(level),false).value_or("");
+                if (auto* definition=jobs->GetJob(job); definition && size_t(level)<definition->JobLevels.size()) {
+                    const auto& entry=definition->JobLevels[size_t(level)];
+                    if (title.empty()) title=original::LegacyToUTF8(entry.JobName,1);
+                    body=odh_host::live_career_hours(gt.LiveUTF8(137,23,
+                        "Hours: $Start – $End\nCarpool arrives: $CarTime"),
+                        entry.StartTime,entry.EndTime,original::TextLanguage()).value_or("");
                 }
-                if(title.empty())if(auto* definition=content->Jobs->GetJob(job);
-                    definition&&size_t(level)<definition->JobLevels.size())title=original::UIString(definition->JobLevels[size_t(level)].JobName);
+                if (const auto description=original::SelectedWorkLabel(jobs->JobStrings(job),size_t(4+2*level))) {
+                    if (!body.empty()) body+='\n';
+                    body+=*description;
+                }
             }
-            if(title.empty()){title=gt.LiveUTF8(137,12,"Unemployed");body=gt.LiveUTF8(137,13,"");}
+            if (title.empty()) {title=gt.LiveUTF8(137,12,"Unemployed");body=gt.LiveUTF8(137,13,"");}
         }
-    }else if(id=="compact_detail_fame"&&CurrentTab==Tab::Job){
+        if (const auto* picture=UIGraphics::Get().CareerPopupIcon(iconRow)) {
+            _CompactDetailArt[0]=*picture;
+            for (auto& pixel:_CompactDetailArt[0].Px)
+                if ((pixel&0xFFFFFF)==0xFF00FF) pixel=0;
+        }
+    } else if (id=="compact_detail_fame" && CurrentTab==Tab::Job) {
         const int level=sim->GetPersonData(VMPersonDataVariable(81));
-        auto* fame=content->GetFameResource();
-        if(!fame||level<0||level>10)return false;
+        auto* fame=CompactFameEligible(*sim) ? content->GetFameResource() : nullptr;
+        if (!fame || level<0 || level>10) return false;
         auto* labels=fame->Get<STR>(1);
-        if(!labels)return false;
-        title=LabelUTF8(*labels,13+2*level);
+        if (!labels) return false;
+        title=LabelUTF8(*labels,1+level);
         body=LabelUTF8(*labels,14+2*level);
         for (size_t i = 0; i < _CompactDetailArt.size(); ++i)
             _CompactDetailArt[i] = CompactFameActivity(original::fame_activity_previews[size_t(level)][i]);
@@ -1048,6 +1112,7 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         title = catalog.name.empty() ? gt.LiveUTF8(141,0,"Inventory") : std::move(catalog.name);
         body = std::move(catalog.description);
         if (const auto* icon = CompactInventoryIcon(item.GUID)) _CompactDetailArt[0] = *icon;
+        kind=CompactDetailKind::Inventory;
     }
     if(title.empty())return false;
     _CompactDetailTitle=std::move(title);
@@ -1137,11 +1202,32 @@ void UILiveMode::UpdateMotiveDisplay() {
     auto& s = *L->S;
     auto sim = s.SelectedSim();
     // motive history follows the selected Sim
-    if (s.Selected != _MotiveSim) {
+    const int16_t actor=sim ? sim->ObjectID : 0;
+    if (s.Selected!=_MotiveSim || actor!=_MotiveActor) {
+        _MotiveActor=actor;
         Motives.Reset();
+        _CareerAlertSince.reset();
+        if (!L->Desktop) {
+            const auto& labels=GameText::Get();
+            for (unsigned i=0;i<8;++i) {
+                const auto human=*odh_host::original_needs_help(i,false);
+                const auto selected=*odh_host::original_needs_help(i,sim && sim->IsPet());
+                const auto fallback=labels.LiveUTF8(human.table,human.title,MotiveNames[i]);
+                Motives.MotiveNames[i]=labels.LiveUTF8(selected.table,selected.title,fallback.c_str());
+            }
+        }
         _MotiveSim = s.Selected;
         _CompactDetailTitle.clear();
         _CompactInterestTopic = -1;
+        if (!sim || _CompactQueueOwner!=sim->ObjectID) _CompactQueueInspection.reset();
+    }
+    if (!L->Desktop) {
+        if (CurrentTab==Tab::Interests && (!sim || sim->Dead || sim->IsPet())) {
+            CurrentTab=Tab::Mood;
+            _CompactInterestTopic=-1;
+            _CompactDetailTitle.clear();
+        }
+        if (CurrentTab==Tab::Inventory) ReconcileCompactInventory(sim);
     }
     if (sim != nullptr) {
         static const VMMotive order[8] = { VMMotive::Hunger, VMMotive::Comfort, VMMotive::Hygiene, VMMotive::Bladder,

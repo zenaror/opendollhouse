@@ -92,6 +92,12 @@ Rect App::PortableReadingArea() const {
     return _Lot->PortableReadingArea();
 }
 
+bool App::AllowsPortableWorldTouch(int x, int y) const {
+    return _Cfg.Desktop && _Cfg.PortableControls && _Mode == Mode::Live && _Lot && _Session &&
+        !Cheats.Open && !_PendingLeave && !(_Front && _Front->Picking()) && !(_LotDialog && _LotDialog->Open) &&
+        _Lot->AllowsPortableWorldTouch(x, y);
+}
+
 std::optional<ConsoleTextField> App::ActiveConsoleTextField() const {
     if (!_Cfg.Desktop || Cheats.Open) return {};
     if (_LotDialog && _LotDialog->Open) return _LotDialog->ActiveConsoleTextField();
@@ -542,7 +548,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
     // TS1(sims): the cheat console (app/ui/UICheatConsole.h) in the neighbourhood and on a lot
     bool chord = false;
     AppInput in = FilterChord(inRaw, chord);
-    if (_Cfg.Desktop && in.MouseRightDown) in.Down |= BTN_B;
+    if (_Cfg.Desktop && in.MouseRightDown && !in.TouchCamera) in.Down |= BTN_B;
     if (_DesktopQuitPending && _Mode != Mode::Loading) {
         _DesktopQuitPending = false;
         if (_Mode == Mode::Error || _Mode == Mode::LotLoadNotice) { QuitRequested = true; return; }

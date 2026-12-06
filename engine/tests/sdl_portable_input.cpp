@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "SdlPortableInput.h"
 #include "SdlCanvasUpload.h"
+#include "app/ui/DesktopCamera.h"
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -42,6 +43,86 @@ static void CheckAndroidSurfacePointer(SDL_Window* window, SDL_Renderer* rendere
     input.Handle(Finger(SDL_FINGERDOWN, window, 13, .7f, .5f), state, queue, true, false);
     Check(queue.Pending() == 1 && queue.Next().Input.TouchDown && state.TouchX > presented.x,
           "fresh Android gesture does not require a release from the lost Surface");
+}
+static void CheckTouchExit(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile,
+                           bool motionBeforeRelease) {
+    SdlPortableInput input(window,renderer,800,600,profile,false);
+    InputSequence queue;
+    AppInput state;
+    const auto send=[&](Uint32 type, int finger, float x) {
+        queue.BeginPoll();
+        input.Handle(Finger(type,window,finger,x,.45f),state,queue,true,false);
+        return Drain(queue);
+    };
+    Check(send(SDL_FINGERDOWN,1,.50f).front().TouchDown, "touch owns the canvas");
+    Check(send(SDL_FINGERDOWN,2,.55f).empty(), "another finger cannot steal an active touch");
+    const auto exit=send(motionBeforeRelease?SDL_FINGERMOTION:SDL_FINGERUP,1,.01f);
+    Check(!exit.empty() && exit.front().PointerCancelled && !state.Touching, "leaving the canvas cancels once");
+    Check(send(SDL_FINGERUP,2,.55f).empty(), "release from rejected finger does not activate anything");
+    if (motionBeforeRelease) {
+        Check(send(SDL_FINGERDOWN,3,.45f).empty(), "another contact cannot adopt an interrupted drag");
+        Check(send(SDL_FINGERUP,1,.02f).empty(), "normal outside UP retires the cancelled finger");
+        Check(send(SDL_FINGERUP,3,.45f).empty(), "rejected contact never publishes release");
+    }
+    const auto next=send(SDL_FINGERDOWN,4,.45f);
+    Check(next.size()==1 && next.front().TouchDown, "fresh touch works without an extra release");
+    Check(send(SDL_FINGERUP,4,.45f).front().TouchUp, "new touch retains its own release");
+}
+
+static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
+    SdlPortableInput input(window,renderer,800,600,PortableInputProfile::Android,false);
+    InputSequence queue;
+    AppInput state;
+    const auto world=[](int x,int y){return x>=70 && x<750 && y>=80 && y<420;};
+    const auto send=[&](Uint32 type,int id,float x,float y, Uint32 time, bool holding=true) {
+        auto event=Finger(type,window,id,x,y);
+        event.tfinger.timestamp=time;
+        queue.BeginPoll();
+        input.Handle(event,state,queue,true,false,holding,{},world);
+        return Drain(queue);
+    };
+    for (int i=0; i<2; ++i) {
+        const auto pending=send(SDL_FINGERDOWN,1,.46f,.5f,1000+i*1000);
+        Check(std::none_of(pending.begin(),pending.end(),[](const auto& item){return item.TouchDown;}),
+              "holding establishes the preview without placing it");
+        const auto edges=send(SDL_FINGERUP,1,.46f,.5f,1450+i*1000);
+        Check(edges.size()==3 && edges[0].TouchDown && edges[1].TouchUp && edges[0].DesktopShift &&
+              edges[1].DesktopShift && !edges[2].DesktopShift,"hold to place and retain the selection");
+    }
+    send(SDL_FINGERDOWN,2,.50f,.5f,3000);
+    auto click=send(SDL_FINGERUP,2,.50f,.5f,3200);
+    Check(click.size()==2 && click[0].TouchDown && click[1].TouchUp &&
+          !click[0].DesktopShift && !click[1].DesktopShift,"ordinary touch places a single object");
+    auto ui=send(SDL_FINGERDOWN,3,.50f,.94f,3250);
+    Check(ui.size()==1 && ui[0].TouchDown && !ui[0].TouchCamera,"HUD keeps immediate single-finger presses");
+    send(SDL_FINGERUP,3,.50f,.94f,3300);
+
+    send(SDL_FINGERDOWN,10,.42f,.47f,3500);
+    const auto start=send(SDL_FINGERDOWN,11,.48f,.53f,3520);
+    Check(start.size()==1 && start[0].TouchCamera && start[0].MouseRightDown && !start[0].TouchDown,
+          "two fingers start camera capture before an object press");
+    const auto drag=send(SDL_FINGERMOTION,10,.60f,.47f,3570);
+    Check(drag.size()==1 && drag[0].MouseRightHeld && drag[0].TouchCamera && !drag[0].Touching,
+          "two-finger camera motion emits no placement or rotation");
+    simapp::original::DesktopCamera touchCamera, mouseCamera;
+    touchCamera.Update(start[0],true,false,false,{},16);
+    auto mouseStart=start[0]; mouseStart.TouchCamera=false;
+    mouseCamera.Update(mouseStart,true,false,false,{},16);
+    auto mouseDrag=drag[0]; mouseDrag.TouchCamera=false;
+    const auto mouse=mouseCamera.Update(mouseDrag,true,false,false,{},16);
+    const auto touch=touchCamera.Update(drag[0],true,false,false,{},16);
+    Check(touch.horizontal>0 && touch.horizontal==mouse.horizontal && touch.vertical==mouse.vertical,
+          "touch pan uses the same scrolling calculation as PC with edge scrolling disabled");
+    const auto end=send(SDL_FINGERUP,10,.60f,.47f,3600);
+    Check(end.size()==1 && end[0].TouchCamera && end[0].MouseRightUp && !end[0].TouchUp,
+          "pan release is exclusive to the camera");
+    Check(send(SDL_FINGERMOTION,11,.52f,.5f,3610).empty(), "remaining finger cannot turn a pan into placement");
+    send(SDL_FINGERUP,11,.52f,.5f,3620);
+    send(SDL_FINGERDOWN,4,.50f,.5f,3650);
+    const auto rotate=send(SDL_FINGERMOTION,4,.56f,.5f,3700);
+    Check(rotate.size()==2 && rotate[0].TouchDown && rotate[1].Touching && !rotate[1].TouchCamera,
+          "one-finger drag still starts the ordinary object gesture");
+    send(SDL_FINGERUP,4,.56f,.5f,3800);
 }
 static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile) {
     const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
@@ -93,6 +174,21 @@ static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* rend
     button(SDL_CONTROLLER_BUTTON_BACK,false);
     Check(state.DesktopShift,"releasing the pad modifier retains keyboard Shift");
     input.SetKeyboardShift(state,false);
+    Drain(events);
+
+    input.Handle(Finger(SDL_FINGERDOWN,window,50,.5f,.5f),state,events,true,false);
+    Check(Drain(events).front().TouchDown,"touch owns slider or lot gesture before a remap");
+    SDL_Event remap{};
+    remap.type=SDL_CONTROLLERDEVICEREMAPPED;
+    remap.cdevice.which=input.ControllerId();
+    input.Handle(remap,state,events,true,false);
+    commands=Drain(events);
+    Check(state.Touching && std::none_of(commands.begin(),commands.end(),[](const auto& item){
+        return item.PointerCancelled || item.TouchUp;
+    }),"remapping controller does not cancel a touch capture");
+    input.Handle(Finger(SDL_FINGERUP,window,50,.5f,.5f),state,events,true,false);
+    Check(Drain(events).front().TouchUp,"only the original finger releases the slider or lot gesture");
+    input.Frame(0,state,events,true);
     Drain(events);
 
     const int x=state.TouchX;
@@ -299,6 +395,11 @@ int main(){SDL_SetMainReady();try{
  std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("input fixture",0,0,1280,720,SDL_WINDOW_SHOWN),SDL_DestroyWindow);Check(bool(window),SDL_GetError());
  std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_SOFTWARE),SDL_DestroyRenderer);Check(bool(renderer),SDL_GetError());
  CheckAndroidSurfacePointer(window.get(),renderer.get());
+    for(const auto profile : {PortableInputProfile::Switch,PortableInputProfile::Vita,PortableInputProfile::Android}) {
+        CheckTouchExit(window.get(),renderer.get(),profile,false);
+        CheckTouchExit(window.get(),renderer.get(),profile,true);
+    }
+    CheckAndroidWorldTouch(window.get(),renderer.get());
  const auto box=PortableCanvas::Fit(1280,720,800,600);Check(box.Box.x==160&&box.Box.y==0&&box.Box.w==960&&box.Box.h==720,"uniform letterbox");
  Check(box.Point(.5,.5,1280,720)==std::optional<std::array<int,2>>({400,300}),"center maps once");
  Check(!box.Point(0,.5,1280,720)&&!box.Point(1,.5,1280,720)&&!box.Point(.875,.5,1280,720),"black bars/right boundary rejected");

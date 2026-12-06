@@ -7,6 +7,15 @@ Notable changes for players and contributors, following
 
 ### Portable controls and saves
 
+- Android preserves profile and language choices when its launcher is
+  recreated, verifies new profile backups, and rejects incomplete ZIP imports.
+- Android touch can pan inside the lot and keep an item ready for another
+  purchase. Switch, Vita and Android accept fresh touches after a release
+  outside the game area.
+- New 3DS can inspect queued actions before cancelling them and shares more
+  inventory, career, catalog and household information with the PC.
+- Profile transfers preserve current settings on portable hosts. Large audio
+  archives and selective lot reads use 64-bit file offsets.
 - Portable interfaces support more scripts, including wrapped Hebrew text
   with mixed directions and Thai marks and dictionary-based line breaks. Switch, Vita, and Android can scroll long help, catalog and
   dialog text with their native controls.

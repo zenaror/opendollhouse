@@ -3,7 +3,9 @@
 #include "app/PieMenu.h"
 #include "app/front/FrontUI.h"
 #include "app/front/FamilyPicker.h"
+#include "app/front/CompactText.h"
 #include "app/cas/CASTextInput.h"
+#include "files/formats/iff/chunks/STR.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace simapp;
@@ -81,6 +83,38 @@ static void portable_text_pages() {
     edit.Start("Biografia",unicode,4096,true);
     const auto kept = key(BTN_X);
     require(kept && kept->Value==unicode, "UTF-8 was broken at a native keyboard page boundary");
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    const auto previousLanguage=STR::DefaultLangCode;
+    STR::DefaultLangCode=decltype(STR::DefaultLangCode)(15);
+    edit.Start("説明", "東京", 4096, true);
+    key(BTN_A);
+    applet(true,std::string(513,'x'));
+    Canvas rendered(320,240), expectedJapan(320,240), emptyJapan(320,240);
+    edit.Draw(rendered);
+    const Rect warning(8,189,304,15);
+    expectedJapan.Clear(front::col::Navy);
+    emptyJapan.Clear(front::col::Navy);
+    front::TextCenteredUTF8(expectedJapan,front::TS1Size::S10,warning,
+        "このページの文字数制限を超えています",front::col::TextBlue);
+    front::TextButton button;
+    button.R=Rect(130,207,54,20);
+    button.Draw(emptyJapan,true);
+    button.Label="編集";
+    button.Draw(expectedJapan,true);
+    for (const auto area : {warning,button.R}) {
+        int localized=0;
+        for (int y=area.Y;y<area.Bottom();++y) for (int x=area.X;x<area.Right();++x) {
+            const auto i=size_t(y)*rendered.Width+x;
+            if (expectedJapan.Px[i]==emptyJapan.Px[i]) continue;
+            require(rendered.Px[i]==expectedJapan.Px[i],"Japanese editor omitted the localized command or warning");
+            ++localized;
+        }
+        require(localized>5,"Japanese label must produce visible ink");
+    }
+    require(!key(BTN_X), "the localized length warning allowed the oversized page to commit");
+    const auto cancelled=key(BTN_B);
+    require(cancelled && !cancelled->Accepted, "cancelling the localized editor did not preserve the caller's data");
+    STR::DefaultLangCode=previousLanguage;
     std::puts("portable applet: 4,096 bytes, page overflow refused, cancellation and UTF-8 boundary preserved");
 }
 
@@ -146,7 +180,33 @@ static void compact_details_reader() {
     AppInput next;next.Down=BTN_ZR;
     picker.Update(next);top.Clear(RGBA(0,0,0));picker.DrawTop(top);
     require(top.Px!=biography, "the last family member's long biography could not be read");
-    std::puts("compact lot and family details: 129-byte title, 512+ byte description, eighth resident and biography");
+    std::vector<FamilyPicker::ImportEntry> many;
+    for (int i=0;i<8;++i) {
+        FamilyPicker::ImportEntry entry;
+        entry.Path="Family"+std::to_string(i)+".fam";
+        entry.Info.Name="Family "+std::to_string(i);
+        many.push_back(std::move(entry));
+    }
+    std::string imported;
+    picker.OnImport=[&](const std::string& path){imported=path;};
+    picker.ShowImport(&model,std::move(many));
+    Canvas bottom(320,240);
+    picker.DrawBottom(bottom);
+    AppInput rowTouch;
+    rowTouch.TouchDown=rowTouch.Touching=true;
+    rowTouch.TouchX=309;
+    rowTouch.TouchY=185;
+    picker.Update(rowTouch);
+    picker.Update({});
+    picker.DrawBottom(bottom);
+    rowTouch.TouchX=70;
+    rowTouch.TouchY=39;
+    picker.Update(rowTouch);
+    AppInput confirmFamily;
+    confirmFamily.Down=BTN_A;
+    picker.Update(confirmFamily);
+    require(imported=="Family1.fam","a neutral frame after a scroll must keep the first row on the new page");
+    std::puts("compact lot and family details: 129-byte title, 512+ byte description, eighth resident and biography, and touch scrolling");
 }
 int main(){try{
  for(auto size:{std::pair{800,600},std::pair{1024,768},std::pair{1280,720}}){

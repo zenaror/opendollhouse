@@ -88,14 +88,14 @@ int main(int argc,char** argv){try{
     struct Restore{FSO::Content::Content* c;std::unique_ptr<FSO::Content::TS1::TS1NeighborhoodProvider> old;~Restore(){c->Neighborhood=std::move(old);}}restore{content,std::move(saved)};
     auto& provider=*content->Neighborhood;
     LotSession session;session._AllowsLive=true;session.HouseNumber=9;
-    need(!DesktopFamilyFriendsSnapshot(session),"missing provider data is unavailable");
+    need(!FamilyFriendsSnapshot(session),"missing provider data is unavailable");
     provider.Neighbors=&neighbors;provider.FamilyForHouse[9]=&family;
-    need(DesktopFamilyFriendsSnapshot(session)==2,"actual app snapshot resolves resident family and NBRS");
+    need(FamilyFriendsSnapshot(session)==2,"actual app snapshot resolves resident family and NBRS");
     friend2.Relationships[2][0]=24;
-    need(DesktopFamilyFriendsSnapshot(session)==1,"live central relationship changes immediately reach HUD producer");
+    need(FamilyFriendsSnapshot(session)==1,"live central relationship changes immediately reach HUD producer");
     FAMI travel;travel.FamilyGUIDs={103};provider.GameState.ActiveFamily=&travel;
-    need(DesktopFamilyFriendsSnapshot(session)==1,"active travelling family precedes house resident family");
-    session._AllowsLive=false;need(!DesktopFamilyFriendsSnapshot(session),"vacant lot does not invent a family");
+    need(FamilyFriendsSnapshot(session)==1,"active travelling family precedes house resident family");
+    session._AllowsLive=false;need(!FamilyFriendsSnapshot(session),"vacant lot does not invent a family");
     if(argc>1){
         need(front::ResGraphics::Get().Open(argv[1]),"read-only UIGraphics open");need(front::LoadTS1Fonts(),"authored fonts load");
         const auto oldRoot=content->SimsCompleteDir;
@@ -109,9 +109,9 @@ int main(int argc,char** argv){try{
         need(constants&&FSO::Content::TS1::FriendshipThreshold(&constants->Values)==50,"DVD FCNS2 loads real threshold50");
         provider.GameState.ActiveFamily=&family;session._AllowsLive=true;
         pair(member,friend1,25,25);pair(otherMember,friend1,25,25);
-        need(DesktopFamilyFriendsSnapshot(session)==0,"actual resource threshold rejects25 pairs");
+        need(FamilyFriendsSnapshot(session)==0,"actual resource threshold rejects25 pairs");
         pair(member,friend1,50,50);
-        need(DesktopFamilyFriendsSnapshot(session)==1,"actual resource threshold accepts mutual50");
+        need(FamilyFriendsSnapshot(session)==1,"actual resource threshold accepts mutual50");
     }
     front::TS1Font counter;
     if(argc>1) {

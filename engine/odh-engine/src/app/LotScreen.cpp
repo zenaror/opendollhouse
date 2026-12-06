@@ -226,7 +226,7 @@ void LotScreen::SetCompactObjectHover(bool hit) {
 
 void LotScreen::ClearCompactObjectHover() {
     _CompactHoveredObject = false;
-    Live->_HoverCheckX = Live->_HoverCheckY = -1;
+    Live->_CursorRefresh.InvalidatePick();
 }
 
 void LotScreen::OfferDesktopHover(const std::string& name,const std::string& identity,
@@ -1098,6 +1098,56 @@ Rect LotScreen::PortableReadingArea() const {
     return {};
 }
 
+bool LotScreen::AllowsPortableWorldTouch(int x, int y) const {
+#ifndef __3DS__
+    if (!Desktop || !PortableControls || Pie.IsOpen || HasModalSimDialog() ||
+        (DesktopHover && DesktopHover->external_modal) ||
+        (Buy->DesktopQueryVisible && Buy->DesktopQueryRect.Contains(x, y)) ||
+        Live->_DesktopInventory.popup.open || Live->_DesktopCareer.popup.open || Live->_DesktopFame.popup.open)
+        return false;
+    if (!DesktopWorldPointer(x, y) || !HitAt(x, y).empty()) return false;
+    const auto queue=OriginalPCUI::Get().QueueTiles(S->SelectedSim(),Top->Width,Top->Height);
+    return !odh_host::queue_tile_at(queue,x,y);
+#else
+    (void)x; (void)y;
+    return false;
+#endif
+}
+
+#ifndef __3DS__
+bool LotScreen::DesktopWorldPointer(int x, int y) const {
+    const bool detailsVisible=DesktopDetailsVisible();
+    const int lotBottom=detailsVisible ? Top->Height - 100 : Top->Height;
+    if (x<0 || x>=Top->Width || y<0 || y>=lotBottom) return false;
+    if (detailsVisible && CurrentMode==Mode::Live && Live->CurrentTab==UILiveMode::Tab::Mood) {
+        const auto needs=original::DesktopNeedsPanelBounds(Top->Width,Top->Height,*S);
+        if (needs && needs->contains(x,y)) return false;
+    }
+    if (x>=220 || y<Top->Height-183) return true;
+    const auto covered=[&](const char* path,int ox,int oy) {
+        const auto* image=UIGraphics::Get().Image(path);
+        const int px=x-ox,py=y-oy;
+        return image && px>=0 && py>=0 && px<image->Width && py<image->Height &&
+               (image->Px[size_t(py)*image->Width+px]>>24)!=0;
+    };
+    return !covered("cpanel/Backgrounds/UniversalBack.tga",0,Top->Height-183) &&
+        ((CurrentMode!=Mode::Live && CurrentMode!=Mode::Options) ||
+         !covered("cpanel/Backgrounds/LivePatch.bmp",7,Top->Height-153));
+}
+
+void LotScreen::ApplyDesktopCameraMotion(const original::DesktopCameraMotion& motion) {
+    if (!motion.horizontal && !motion.vertical) return;
+    st::Vector2 basis[2];
+    S->World()->GetScrollBasis(basis);
+    auto delta=(basis[0]*motion.horizontal+basis[1]*motion.vertical)*.70710678118f;
+    if (motion.diagonal_edge) delta.Y*=.5f;
+    const auto before=S->World()->State.CenterTile();
+    S->World()->State.CenterTile(before + delta);
+    ConstrainCamera();
+    if (S->World()->State.CenterTile() != before) ++S->PlayerScrollRevision;
+}
+#endif
+
 void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_unused]] bool frontInputCaptured) {
     _CompactFrontCaptured = frontInputCaptured;
     if (!Desktop && (frontInputCaptured || HasModalSimDialog() || Pie.IsOpen)) {
@@ -1262,6 +1312,30 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         return;
     }
 
+#ifndef __3DS__
+    if (Desktop && in.TouchCamera) {
+        // Camera capture must not pass through the right button's edit,
+        // selection or cancel actions. Keep the held preview on its tile.
+        P.Down=P.Held=P.Up=P.Click=false;
+        CutFollow=false;
+        const bool canvas=AllowsPortableWorldTouch(in.TouchX,in.TouchY);
+        if (canvas && in.MouseRightDown) {
+            Buy->DesktopQueryVisible=false;
+            OriginalPCUI::Get().ClearCatalogInfo();
+        }
+        const auto motion=Camera.Update(in,canvas,!canvas,false,{},dtMs);
+        ApplyDesktopCameraMotion(motion);
+        if (motion.right_drag) {
+            odh_host::OriginalCursorPolicyInput cursor;
+            cursor.domain=odh_host::OriginalCursorDomain::world_canvas;
+            cursor.right_drag=true;
+            cursor.right_drag_direction=motion.cursor;
+            CameraCursor=std::string("Shared/cursors/")+odh_host::original_cursor_filename(
+                odh_host::select_original_cursor(cursor).asset);
+        }
+        return;
+    }
+#endif
     if (Desktop) {
         P.Shift = in.DesktopShift;
         if (in.MouseRightDown) { Pie.Close(); PieTarget = nullptr; }
@@ -1328,23 +1402,13 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
 #endif
         const bool detailsVisible = DesktopDetailsVisible();
         const int lotBottom = detailsVisible ? Top->Height - 100 : Top->Height;
-        P.Active = hit.empty() && in.TouchX>=0 && in.TouchX<Top->Width && in.TouchY>=0 && in.TouchY<lotBottom;
 #ifndef __3DS__
+        P.Active = hit.empty() && DesktopWorldPointer(in.TouchX,in.TouchY);
         const auto needsPanel=detailsVisible&&CurrentMode==Mode::Live&&Live->CurrentTab==UILiveMode::Tab::Mood?
             original::DesktopNeedsPanelBounds(Top->Width,Top->Height,s):std::nullopt;
-        if(needsPanel&&needsPanel->contains(in.TouchX,in.TouchY))P.Active=false;
+#else
+        P.Active = hit.empty() && in.TouchX>=0 && in.TouchX<Top->Width && in.TouchY>=0 && in.TouchY<lotBottom;
 #endif
-        if(P.Active && in.TouchX<220 && in.TouchY>=Top->Height-183) {
-            const auto covered=[&](const char* path,int ox,int oy) {
-                const auto* image=UIGraphics::Get().Image(path);
-                const int x=in.TouchX-ox,y=in.TouchY-oy;
-                return image && x>=0 && y>=0 && x<image->Width && y<image->Height &&
-                    (image->Px[size_t(y)*image->Width+x]>>24)!=0;
-            };
-            if(covered("cpanel/Backgrounds/UniversalBack.tga",0,Top->Height-183) ||
-               ((CurrentMode==Mode::Live || CurrentMode==Mode::Options) &&
-                covered("cpanel/Backgrounds/LivePatch.bmp",7,Top->Height-153)))P.Active=false;
-        }
         if (Buy->DesktopQueryVisible && in.TouchDown && P.Active &&
             Buy->DesktopQueryRect.Contains(in.TouchX,in.TouchY)) {
             Buy->DesktopQueryVisible=false;
@@ -1396,15 +1460,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
                 if (index >= 0) s.Select(index);
             }
         }
-        if(motion.horizontal || motion.vertical){
-            st::Vector2 basis[2];s.World()->GetScrollBasis(basis);
-            auto delta=(basis[0]*motion.horizontal+basis[1]*motion.vertical)*.70710678118f;
-            if(motion.diagonal_edge)delta.Y*=.5f;
-            const auto before = s.World()->State.CenterTile();
-            s.World()->State.CenterTile(before + delta);
-            ConstrainCamera();
-            if (s.World()->State.CenterTile() != before) ++s.PlayerScrollRevision;
-        }
+        ApplyDesktopCameraMotion(motion);
         odh_host::OriginalCursorPolicyInput cursor;
         cursor.domain=cameraCanvas?odh_host::OriginalCursorDomain::world_canvas:odh_host::OriginalCursorDomain::ui;
         cursor.right_drag=motion.right_drag;
@@ -1428,7 +1484,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
             (!motion.cursor[0] && !motion.cursor[1])))
         {
             if(CurrentMode==Mode::Live && !Holder->Holding && !Pie.IsOpen) {
-                Live->UpdateDesktopCursor();
+                Live->UpdateLiveCursor();
                 DesktopHover->world_hover_active=!panX && !panY;
             }
             CameraCursor=Pie.IsOpen?"Shared/cursors/Arrow.cur":PanelOf(this)->CursorArt();
@@ -1578,8 +1634,8 @@ void LotScreen::Draw() {
     if (DesktopHover && DesktopHover->world_hover_active) {
         const auto point = DesktopPointerPosition();
         if (point && Live->_CursorRefresh.PickedAt((*point)[0], (*point)[1])) {
-            auto* target = S->VM()->GetObjectById(Live->_DesktopPick.ID());
-            if (Live->_DesktopPick.Matches(target)) {
+            auto* target = S->VM()->GetObjectById(Live->_CursorPick.ID());
+            if (Live->_CursorPick.Matches(target)) {
                 const auto* avatar = dynamic_cast<VMAvatar*>(target);
                 if (avatar && !avatar->Dead) {
                     const auto name = original::PersonalLabelUTF8(avatar->Name(), avatar->PersonalTextLanguage,
@@ -1770,18 +1826,29 @@ void LotScreen::DrawQueueTop(VMAvatar* sim) {
     if (Desktop) { OriginalPCUI::Get().DrawQueue(*Top,sim); return; }
 #endif
     if (!sim || !sim->Thread) return;
-    int x = 4, shown = 0;
-    VisitVisibleQueue(*sim, UILiveMode::CompactQueueSlots, [&](size_t, const auto& action, bool active, bool cancelled) {
-        const int size = active ? 34 : 26;
-        DrawCompactQueueIcon(*Top, Rect(x, 4, size, size), action->IconOwner(), active, cancelled);
-        if (shown == 0) {
-            const auto name = original::UIString(action->Name);
-            front::TextUTF8(*Top, FontId::Bold, 4, 41, front::FitUTF8(FontId::Bold, name, 190),
-                            RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
+    int x=4;
+    std::string name,firstName;
+    bool inspected=false;
+    VisitVisibleQueue(*sim,UILiveMode::CompactQueueSlots,[&](size_t,const auto& action,bool active,bool cancelled){
+        const int size=active?34:26;
+        const Rect cell(x,4,size,size);
+        DrawCompactQueueIcon(*Top,cell,action->IconOwner(),active,cancelled);
+        if (x==4) firstName=original::UIString(action->Name);
+        if (!cancelled && Live->_CompactQueueOwner==sim->ObjectID && Live->_CompactQueueInspection==action->UID) {
+            inspected=true;
+            name=original::UIString(action->Name);
+            Top->StrokeRect(cell.X,cell.Y,cell.W,cell.H,RGBA(255,220,110));
         }
-        x += size + 3;
-        ++shown;
+        x+=size+3;
     });
+    if (!inspected) {
+        Live->_CompactQueueInspection.reset();
+        name=std::move(firstName);
+    }
+    if (!name.empty())
+        front::TextUTF8(*Top,FontId::Bold,4,41,front::FitUTF8(FontId::Bold,name,Top->Width-8),
+            RGBA(255,255,255),RGBA(0,0,0,200));
+
 }
 
 void LotScreen::DrawHeadlines(Canvas& scene) {
@@ -1879,8 +1946,8 @@ void LotScreen::DrawLotScene(Canvas& scene) {
     if(Desktop && CurrentMode==Mode::Live && P.Active && !P.FromTouch && DesktopHover &&
        !DesktopHover->external_modal && !HasModalSimDialog() && !Pie.IsOpen &&
        CameraCursor=="Shared/cursors/LiveObjectAvail.cur") {
-        auto* vm=s.VM();auto* target=vm->GetObjectById(Live->_DesktopPick.ID());
-        if(target && !target->Dead && Live->_DesktopPick.Matches(target)) {
+        auto* vm=s.VM();auto* target=vm->GetObjectById(Live->_CursorPick.ID());
+        if(target && !target->Dead && Live->_CursorPick.Matches(target)) {
             std::vector<int16_t> ids;
             if(target->MultitileGroup)for(auto part:target->MultitileGroup->Objects) {
                 if(part && !part->Dead)ids.push_back(part->ObjectID);

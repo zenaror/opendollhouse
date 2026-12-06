@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #ifndef __3DS__
 #include "app/ui/DesktopLivePanels.h"
-#include "app/ui/DesktopFamilyFriends.h"
+#include "app/ui/LivePanelAssets.h"
 #include "content/TS1FriendshipThreshold.h"
 #include "content/TS1NeighbourProvider.h"
 #include "app/ui/OriginalTextBackend.h"
@@ -122,16 +122,6 @@ struct PanelResources {
         for(unsigned i=0;i<5;++i)pet_text.personality_names[i]=label(170,1+7*i,text.personality_names[i]);
     }
 };
-std::optional<std::string> selected_work_label(STR* strings,std::size_t index){
-    if(!strings)return {};
-    std::size_t language=TextLanguage()-1;
-    const auto available=[&](std::size_t set){return set<strings->LanguageSets.size()&&index<strings->LanguageSets[set].Strings.size();};
-    if(!available(language))language=0;
-    if(!available(language))return {};
-    const auto& label=strings->LanguageSets[language].Strings[index].Value;
-    if(label.empty())return {};
-    return PersonalToUTF8(label,uint8_t(language+1),strings->SourceFormat==-1||strings->SourceFormat==-4);
-}
 PanelResources& resources(){
     static std::unique_ptr<PanelResources> current;
     const auto root=FSO::Content::Content::Get()->SimsCompleteDir;const auto lang=TextLanguage();
@@ -262,19 +252,6 @@ void OfferDesktopLiveTabHelp(Canvas& canvas,LotScreen& screen){
         Rect(common.tabs[3].x,r.y,r.width,r.height));
 }
 
-std::optional<int> DesktopFamilyFriendsSnapshot(LotSession& session) {
-    if(!session.HasFamilyBudget())return {};
-    auto* content=FSO::Content::Content::Get();
-    auto* provider=content->Neighborhood.get();
-    if(!provider||!provider->Neighbors)return {};
-    auto* family=provider->GameState.ActiveFamily;
-    if(!family)family=provider->GetFamilyForHouse(session.HouseNumber);
-    if(!family)return {};
-    // Read the VM's shared neighbour relations immediately; never rewrite the
-    // persisted FAMI cache, and never restrict friends to actors on this lot.
-    return DesktopFamilyFriendCount(*family,*provider->Neighbors,FSO::Content::TS1::FriendshipThreshold(*content));
-}
-
 odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::LivePanelTab tab,
         odh_host::LiveRelationshipFilter filter){
     odh_host::LivePanelSnapshot out;
@@ -300,7 +277,7 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
     if(career.school){
         odh_host::LiveSchoolInfo school;school.raw=sim->GetPersonData(VMPersonDataVariable::JobPromotionLevel);
         if(content->Jobs){const auto grades=content->Jobs->JobStrings(4097);
-            school.grade=odh_host::live_school_grade_label(school.raw,[&](unsigned grade){return selected_work_label(grades,grade);});}
+            school.grade=odh_host::live_school_grade_label(school.raw,[&](unsigned grade){return SelectedWorkLabel(grades,grade);});}
         career.report_card=std::move(school);
         career.help[0].title=assets.school_help[0];career.help[0].description=assets.school_help[1];career.help[0].icon_row=11;
         out.career=std::move(career);return out;
@@ -312,7 +289,7 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
         if(content->Jobs){
             const auto grades=content->Jobs->JobStrings(4096);
             career.performance_label=odh_host::live_job_performance_label(*career.performance,
-                [&](unsigned grade){return selected_work_label(grades,grade);});
+                [&](unsigned grade){return SelectedWorkLabel(grades,grade);});
         }
         const auto job=content->Jobs?content->Jobs->GetJob(jobType):nullptr;
         if(job&&level>=0&&size_t(level)<job->JobLevels.size()){
@@ -320,9 +297,9 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
             career.salary=entry.Salary;career.start_hour=entry.StartTime;career.end_hour=entry.EndTime;
             auto base=content->Jobs->JobStrings(jobType);
             auto alternate=content->Jobs->JobStrings(int16_t(uint16_t(jobType)+1000u));
-            odh_host::LiveCareerLabelReader baseReader=[&](unsigned i){return selected_work_label(base,i);};
+            odh_host::LiveCareerLabelReader baseReader=[&](unsigned i){return SelectedWorkLabel(base,i);};
             odh_host::LiveCareerLabelReader alternateReader;
-            if(alternate)alternateReader=[&](unsigned i){return selected_work_label(alternate,i);};
+            if(alternate)alternateReader=[&](unsigned i){return SelectedWorkLabel(alternate,i);};
             career.title=odh_host::live_career_title(baseReader,alternateReader,unsigned(level),gender,true);
             // Some admitted careers (notably CARR-1 school) have no Work STR
             // bank. Retain the actual CARR name as the prior native consumer
@@ -332,7 +309,7 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
             if(!career.help[0].title&&!entry.JobName.empty())career.help[0].title=LegacyToUTF8(entry.JobName,1);
             career.help[0].icon_row=jobType==-1?11u:unsigned(jobType);
             career.hours=odh_host::live_career_hours(help[23],entry.StartTime,entry.EndTime,assets.language);
-            const auto description=selected_work_label(base,size_t(4+2*level));
+            const auto description=SelectedWorkLabel(base,size_t(4+2*level));
             career.help[0].description=career.hours;
             if(description){if(career.help[0].description)*career.help[0].description+="\n"+*description;else career.help[0].description=description;}
             for(size_t i=0;i<6;++i)career.required_skills[i]=entry.MinRequired[i+1];

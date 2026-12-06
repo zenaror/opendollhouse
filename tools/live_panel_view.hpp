@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
+#include "original_live_help.hpp"
 #include "live_panel_fields.hpp"
 #include "odh/ui_bitmap.hpp"
 #include <array>
@@ -25,16 +26,12 @@ std::optional<LiveInterestsInfo> live_interests_snapshot(const LivePersonDataRea
 // Original0051e1a1:age0 uses adult topics, ages1..17 children,18+adult.
 std::vector<unsigned> live_interest_topics(std::int16_t age);
 inline constexpr unsigned live_neighbor_index=31,live_job_index=56,live_job_level_index=57,live_job_performance_index=63;
-using LiveCareerLabelReader=std::function<std::optional<std::string>(unsigned)>;
 struct LiveCareerHelp {
     std::optional<std::string> title,description;
     std::optional<unsigned> icon_row; // Prepared original22-row JobIconMultiPopup.
 };
 struct LiveCareerSource {std::int16_t job=0,level=0;unsigned performance_word=63;bool school=false;};
 LiveCareerSource live_career_source(std::int16_t age,std::int16_t job,std::int16_t level)noexcept;
-std::optional<std::string> live_career_title(const LiveCareerLabelReader&,const LiveCareerLabelReader&,
-    unsigned level,bool alternate_gender,bool panel_title);
-std::optional<std::string> live_career_hours(std::string format,int start,int end,std::uint8_t language);
 // Pure presentation lifetime: no timer callbacks enter the VM or mutate Sim data.
 class LiveCareerSelection {
 public:
@@ -132,10 +129,8 @@ LiveInterestLayout live_interest_layout(const OriginalControlPanelLayout&,std::i
 LivePanelLayout live_panel_layout(const OriginalControlPanelLayout&);
 std::array<bool,6> live_panel_capabilities(const LivePanelSnapshot&) noexcept;
 // Saturation is presentation-only. Snapshot raw values are never rewritten.
-unsigned live_panel_points(std::int32_t raw) noexcept;
 // Original403515 / Work STR4096 grades. Returned index is zero based; the
 // original string accessor004705f2 takes1..5 and subtracts one internally.
-unsigned live_job_performance_grade(std::int16_t raw) noexcept;
 // Provider returns already decoded text from the current selected Work STR4096.
 // A missing label never falls back to a raw word or an invented grade name.
 std::optional<std::string> live_job_performance_label(std::int16_t,const LiveCareerLabelReader&);

@@ -88,6 +88,7 @@ public:
     /// Platforms open a software keyboard only while a visible text field needs it.
     bool WantsTextInput() const;
     Rect PortableReadingArea() const;
+    bool AllowsPortableWorldTouch(int x, int y) const;
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool IsDesktop() const { return _Cfg.Desktop; }
     // On desktop the UI and world share one drawing surface; Bottom is never presented.

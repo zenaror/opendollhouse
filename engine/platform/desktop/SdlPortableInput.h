@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -92,6 +93,8 @@ public:
     // Caller cancellation (focus, leave, overflow) also clears portable capture.
     void Reset(const simapp::AppInput& state){
         if(owner_==Owner::Touch)blockedFinger_=finger_;
+        if(cameraFinger_)blockedCameraFinger_=cameraFinger_;
+        pendingWorldTouch_.reset();cameraFinger_.reset();
         mouseBlocked_=mouseBlocked_||(owner_==Owner::Mouse&&state.Touching);
         for(size_t side=0;side<rear_.size();++side){
             if(rear_[side])blockedRear_[side]=rear_[side];
@@ -103,7 +106,7 @@ public:
     // Android may destroy a Surface without delivering the old finger's UP.
     // Restore only the visual position. Stale motion/UP has no capture owner.
     void RestoreSurfacePointer(SDL_Point lastPresented, simapp::AppInput& visual) {
-        blockedFinger_.reset();
+        blockedFinger_.reset();blockedCameraFinger_.reset();
         pointerInside_ = lastPresented.x >= 0 && lastPresented.y >= 0;
         if (pointerInside_) {
             x_ = lastPresented.x;
@@ -128,9 +131,7 @@ public:
         if(profile_!=PortableInputProfile::Switch)return;
         switchControllerNeutral_=connected&&neutral;
         if((!connected||sourceChanged)&&switchControllerAvailable_){
-            if(owner_==Owner::Controller)Cancel(state,inputs);
-            else {ResetControllerState();UpdateShift(state);}
-            state.CircleX=state.CircleY=0;
+            CancelController(state,inputs);
             if(pad_)SDL_GameControllerClose(pad_);
             pad_=nullptr;
             padId_=-1;
@@ -152,7 +153,8 @@ public:
         return true;
     }
     bool Handle(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,bool focused,
-                bool textOwner,bool holdingObject=false,const simapp::Rect& readingArea={}){
+                bool textOwner,bool holdingObject=false,const simapp::Rect& readingArea={},
+                const std::function<bool(int,int)>& worldTouch={}){
         if(!Enabled())return false;
         if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_&&switchControllerAvailable_)Open(event.cdevice.which);return true;}
         if(event.type==SDL_CONTROLLERDEVICEREMOVED){
@@ -160,7 +162,7 @@ public:
             return true;
         }
         if(event.type==SDL_CONTROLLERDEVICEREMAPPED){
-            if(pad_&&event.cdevice.which==padId_)Cancel(state,inputs);
+            if(pad_&&event.cdevice.which==padId_)CancelController(state,inputs);
             return true;
         }
         if(event.type==SDL_APP_WILLENTERBACKGROUND){active_=false;Cancel(state,inputs);return true;}
@@ -180,9 +182,19 @@ public:
                 RearTouch(event,state,inputs,focused,textOwner);return true;
             }
             if(profile_==PortableInputProfile::Vita&&e.touchId!=0)return true;
-            if(blockedFinger_){if(event.type==SDL_FINGERUP&&Same(*blockedFinger_,e))blockedFinger_.reset();return true;}
+            if(blockedFinger_){
+                if(event.type==SDL_FINGERUP && Same(*blockedFinger_,e))blockedFinger_.reset();
+                return true;
+            }
+            if(blockedCameraFinger_&&Same(*blockedCameraFinger_,e)){
+                if(event.type==SDL_FINGERUP)blockedCameraFinger_.reset();
+                return true;
+            }
             if(!focused||inputs.Discarding())return true;
             const auto point=FingerPoint(e.x,e.y);
+            if(profile_==PortableInputProfile::Android && !reading_ &&
+                AndroidWorldTouch(event,state,inputs,point,!textOwner,holdingObject,worldTouch))
+                return true;
             if(event.type==SDL_FINGERDOWN){
                 if(owner_!=Owner::None||!point)return true;
                 finger_=Finger{e.touchId,e.fingerId};owner_=Owner::Touch;Use(*point,state);
@@ -190,11 +202,14 @@ public:
                     reading_=ReadingTouch{*point, (*point)[1], false};
                 else Primary(true,state,inputs);
             }else if(owner_==Owner::Touch&&finger_&&Same(*finger_,e)){
-                if(!point){Cancel(state,inputs);return true;}
+                if(!point){
+                    CancelTouch(state,inputs,event.type==SDL_FINGERUP);
+                    return true;
+                }
                 Use(*point,state);
                 if (reading_) {
                     if (!readingArea.Contains(reading_->anchor[0], reading_->anchor[1]) || textOwner) {
-                        Cancel(state, inputs);
+                        CancelTouch(state,inputs,event.type==SDL_FINGERUP);
                         return true;
                     }
                     // Read in logical pixels. Leave the pointer on the start
@@ -350,13 +365,18 @@ public:
 private:
     enum class Owner{None,Touch,Controller,Mouse,RearTrigger};
     struct Finger{SDL_TouchID Device;SDL_FingerID Id;};
-    struct ReadingTouch { std::array<int,2> anchor; int lastY; bool moved; };
+    using TouchPoint = std::array<int,2>;
+    struct ReadingTouch { TouchPoint anchor; int lastY; bool moved; };
+    struct PendingWorldTouch { TouchPoint anchor; Uint32 started; bool holding; };
     SDL_Window* window_;SDL_Renderer* renderer_;int width_,height_;PortableInputProfile profile_;
     SDL_GameController* pad_=nullptr;SDL_JoystickID padId_=-1;int oldCursor_=-1;
     int switchControllerDevice_=0;
     bool switchControllerAvailable_=true,switchControllerNeutral_=true;
     Owner owner_=Owner::None;std::optional<Finger> finger_,blockedFinger_;
     std::optional<ReadingTouch> reading_;
+    std::optional<PendingWorldTouch> pendingWorldTouch_;
+    std::optional<Finger> cameraFinger_,blockedCameraFinger_;
+    TouchPoint panFirst_{},panSecond_{};
     std::array<std::optional<Finger>,2> rear_{},blockedRear_{};
     bool active_=true,padPrimary_=false,padLeftTriggerHeld_=false,padTriggerHeld_=false,padBlocked_=true,mouseBlocked_=false,pointerInside_=true;
     bool keyboardShift_=false;
@@ -376,6 +396,105 @@ private:
     }
     void Cancel(simapp::AppInput& state,InputSequence& inputs){
         Reset(state);state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;inputs.Cancel();
+    }
+    bool AndroidWorldTouch(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,
+            const std::optional<TouchPoint>& point,bool allowed,bool holdingObject,
+            const std::function<bool(int,int)>& worldTouch){
+        const auto& e=event.tfinger;
+        const bool primary=finger_&&Same(*finger_,e);
+        const bool secondary=cameraFinger_&&Same(*cameraFinger_,e);
+        const bool up=event.type==SDL_FINGERUP;
+        if(cameraFinger_){
+            if(!primary && !secondary)return true;
+            if(!point || up || !allowed){
+                if(!up || !primary)blockedFinger_=finger_;
+                if(!up || !secondary)blockedCameraFinger_=cameraFinger_;
+                Secondary(false,state,inputs);
+                state.TouchCamera=false;
+                owner_=Owner::None;
+                finger_.reset();cameraFinger_.reset();
+                return true;
+            }
+            (primary?panFirst_:panSecond_)=*point;
+            Use(PanCenter(),state);
+            inputs.Push(state,InputSequence::Kind::State);
+            return true;
+        }
+        const auto canStart=[&](const TouchPoint& at){
+            return allowed && worldTouch && worldTouch(at[0],at[1]);
+        };
+        if(!pendingWorldTouch_){
+            if(event.type!=SDL_FINGERDOWN || owner_!=Owner::None || !point || !canStart(*point))return false;
+            finger_=Finger{e.touchId,e.fingerId};owner_=Owner::Touch;
+            pendingWorldTouch_=PendingWorldTouch{*point,e.timestamp,holdingObject};
+            Use(*point,state);
+            inputs.Push(state,InputSequence::Kind::State);
+            return true;
+        }
+
+        const auto pending=*pendingWorldTouch_;
+        if(!primary){
+            if(event.type==SDL_FINGERDOWN && point && finger_->Device==e.touchId &&
+                canStart(pending.anchor) && canStart(*point) && canStart({(pending.anchor[0]+(*point)[0])/2,
+                    (pending.anchor[1]+(*point)[1])/2})){
+                pendingWorldTouch_.reset();
+                cameraFinger_=Finger{e.touchId,e.fingerId};
+                panFirst_=pending.anchor;panSecond_=*point;
+                Use(PanCenter(),state);
+                state.TouchCamera=true;
+                Secondary(true,state,inputs);
+            }
+            return true;
+        }
+        if(!point || !canStart(pending.anchor)){
+            CancelTouch(state,inputs,up);
+            return true;
+        }
+        constexpr int dragSlop=6;
+        const bool dragged=std::abs((*point)[0]-pending.anchor[0])>=dragSlop ||
+            std::abs((*point)[1]-pending.anchor[1])>=dragSlop;
+        if(!up && !dragged){
+            Use(*point,state);
+            return true;
+        }
+        pendingWorldTouch_.reset();
+        constexpr Uint32 repeatHoldMs=450;
+        const bool repeat=up && !dragged && pending.holding && holdingObject && e.timestamp-pending.started>=repeatHoldMs;
+        Use(dragged?pending.anchor:*point,state);
+        if(repeat)state.DesktopShift=true;
+        Primary(true,state,inputs);
+        Use(*point,state);
+        if(up){
+            Primary(false,state,inputs);
+            UpdateShift(state);
+            inputs.Push(state,InputSequence::Kind::State);
+            owner_=Owner::None;finger_.reset();
+        }else inputs.Push(state,InputSequence::Kind::State);
+        return true;
+    }
+    TouchPoint PanCenter()const{
+        return {(panFirst_[0]+panSecond_[0])/2,(panFirst_[1]+panSecond_[1])/2};
+    }
+    void CancelTouch(simapp::AppInput& state,InputSequence& inputs,bool released){
+        if(!released)blockedFinger_=finger_;
+        owner_=Owner::None;
+        finger_.reset();
+        reading_.reset();
+        pendingWorldTouch_.reset();
+        pointerInside_=false;
+        SetPoint(state);
+        state.Touching=false;
+        inputs.Cancel(false);
+        inputs.Push(state,InputSequence::Kind::State);
+    }
+    void CancelController(simapp::AppInput& state,InputSequence& inputs){
+        if(owner_==Owner::Controller)Cancel(state,inputs);
+        else {
+            ResetControllerState();
+            UpdateShift(state);
+            state.CircleX=state.CircleY=0;
+            inputs.Push(state,InputSequence::Kind::State);
+        }
     }
     bool ModifierHeld()const{return buttons_[SDL_CONTROLLER_BUTTON_BACK];}
     void UpdateShift(simapp::AppInput& state)const{state.DesktopShift=keyboardShift_||ModifierHeld();}
@@ -485,7 +604,7 @@ private:
         inputs.Push(input,InputSequence::Kind::Action);
     }
     void RemoveController(simapp::AppInput& state,InputSequence& inputs){
-        Cancel(state,inputs);
+        CancelController(state,inputs);
         SDL_GameControllerClose(pad_);
         pad_=nullptr;
         padId_=-1;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
+#include <algorithm>
 #include <array>
+#include <functional>
+#include <string>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -59,4 +62,41 @@ inline unsigned original_relationship_help_title(std::int16_t daily,bool word1,b
     return 5;
 }
 
+using LiveCareerLabelReader=std::function<std::optional<std::string>(unsigned)>;
+
+inline std::optional<std::string> live_career_title(const LiveCareerLabelReader& base,const LiveCareerLabelReader& alternate,
+        unsigned level,bool gender,bool panel){
+    if(level>=10)return {};
+    // Original observed panel uses the base bank; profession consultation
+    // uses the admitted alternate bank, falling back to base when absent.
+    const auto& reader=!panel&&alternate?alternate:base;
+    if(!reader)return {};
+    if(gender)if(auto text=reader(23+level);text&&!text->empty())return text;
+    return reader(3+2*level);
+}
+inline std::optional<std::string> live_career_hours(std::string format,int start,int end,std::uint8_t language){
+    if(format.empty()||start<0||start>=24||end<0||end>=24)return {};
+    const auto time=[&](int hour){
+        const bool twelve=language==1||language==2||language==19;const bool afternoon=hour>=12;
+        if(twelve){if(!hour)hour=12;else if(hour>12)hour-=12;}
+        auto value=(hour<10?std::string{" "}:std::string{})+std::to_string(hour)+":00";
+        if(twelve)value+=afternoon?" pm":" am";
+        return value;
+    };
+    for(const auto& pair:std::array<std::pair<std::string,std::string>,3>{{{"$Start",time(start)},{"$End",time(end)},{"$CarTime",time((start+23)%24)}}}){
+        std::size_t at=0;while((at=format.find(pair.first,at))!=std::string::npos){format.replace(at,pair.first.size(),pair.second);at+=pair.second.size();}
+    }
+    return format;
+}
+inline unsigned live_job_performance_grade(std::int16_t raw) noexcept {
+    return raw<-60?0u:raw<-30?1u:raw<30?2u:raw<60?3u:4u;
+}
+inline unsigned live_panel_points(std::int32_t raw) noexcept {
+    return static_cast<unsigned>(std::clamp<std::int32_t>(raw,0,1000)/100);
+}
+inline bool live_career_alert(std::optional<std::uint64_t>& since,bool negative,std::uint64_t now) noexcept {
+    if (!negative) {since.reset();return false;}
+    if (!since || now<*since) since=now;
+    return ((now-*since)/333)%2!=0;
+}
 }

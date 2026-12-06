@@ -1,3 +1,5 @@
+#include "app/ui/DesktopFamilyFriends.h"
+#include "content/TS1FriendshipThreshold.h"
 #include "simantics/utils/VMLotDemolitionScope.h"
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -74,6 +76,19 @@
 #include <type_traits>
 
 namespace simapp {
+
+std::optional<int> original::FamilyFriendsSnapshot(LotSession& session) {
+    if (!session.HasFamilyBudget()) return {};
+    auto* content=FSO::Content::Content::Get();
+    if (!content) return {};
+    auto* provider=content->Neighborhood.get();
+    if (!provider || !provider->Neighbors) return {};
+    auto* family=provider->GameState.ActiveFamily;
+    if (!family) family=provider->GetFamilyForHouse(session.HouseNumber);
+    if (!family) return {};
+    return DesktopFamilyFriendCount(*family,*provider->Neighbors,FSO::Content::TS1::FriendshipThreshold(*content));
+}
+
 
 using namespace FSO::SimAntics;
 using FSO::LotView::Model::LotTilePos;

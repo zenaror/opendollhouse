@@ -28,7 +28,6 @@ void OfferDesktopLiveTabHelp(Canvas&,LotScreen&);
 std::optional<odh::UiBitmapRect> DesktopNeedsPanelBounds(int width,int height,LotSession&);
 bool HandleDesktopCareerInput(LotSession&,DesktopCareerState&,const std::string&);
 // A missing family/provider is unavailable, distinct from a real zero count.
-std::optional<int> DesktopFamilyFriendsSnapshot(LotSession&);
 // Presentation DTO only: the current Sims3DS VM remains the sole authority.
 odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession&, odh_host::LivePanelTab,
     odh_host::LiveRelationshipFilter=odh_host::LiveRelationshipFilter::all);

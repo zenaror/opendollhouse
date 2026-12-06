@@ -48,6 +48,8 @@ struct AppInput {
     // dialog response or pretending that the player pressed Escape.
     bool PointerCancelled = false;
     bool MouseRightDown = false, MouseRightHeld = false, MouseRightUp = false;
+    // A two-finger Android drag uses the camera's secondary pointer only.
+    bool TouchCamera = false;
     int WheelY = 0;
     // Portable reading scroll uses the active painted text viewport, which
     // need not be under the controller cursor. Positive is towards the top.

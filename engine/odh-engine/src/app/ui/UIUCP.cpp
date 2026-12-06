@@ -18,6 +18,7 @@
 #include "simantics/VMClock.h"
 #include "simantics/entities/VMAvatar.h"
 #include "simantics/model/VMMotive.h"
+#include "app/ui/DesktopFamilyFriends.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -44,7 +45,10 @@ void UIUCP::Draw(LotScreen& L, Canvas& c, const Rect& r) {
     L.DrawArtButton(c, Rect(r.X + 2, r.Y + 2, 44, 44), "cpanel/Buttons/people.bmp", 4, L.CurrentMode == M::Live, !L.S->CanEnterLive(), gt.UI(138, 10, "Live"), "mode_live");
     L.DrawArtButton(c, Rect(r.X + 3, r.Y + 48, 42, 42), "cpanel/Buttons/objects.bmp", 4, L.CurrentMode == M::Buy, !L.S->CanEditLot(), gt.UI(138, 11, "Buy"), "mode_buy");
     L.DrawArtButton(c, Rect(r.X + 5, r.Y + 92, 38, 38), "cpanel/Buttons/arch.bmp", 4, L.CurrentMode == M::Build, !L.S->CanEditLot(), gt.UI(138, 12, "Build"), "mode_build");
-    L.DrawArtButton(c, Rect(r.X + 10, r.Y + 132, 28, 26), "cpanel/Buttons/options.bmp", 4, L.CurrentMode == M::Options, false, "Opt", "mode_options");
+    UIGraphics::Get().DrawButtonFit(c, "cpanel/Buttons/camera.bmp", ButtonState::Disabled,
+        Rect(r.X + 2, r.Y + 132, (r.W-6)/2, 26));
+    L.DrawArtButton(c, Rect(r.X + r.W/2, r.Y + 132, (r.W-4)/2, 26), "cpanel/Buttons/options.bmp", 4,
+        L.CurrentMode == M::Options, false, "Opt", "mode_options");
 
     // funds and time
     int budget = L.S->Budget();
@@ -60,7 +64,16 @@ void UIUCP::Draw(LotScreen& L, Canvas& c, const Rect& r) {
     const bool tutorialFooter = !L.Pie.IsOpen && (dialogs.empty()
         ? L.S->VM()->TS1TutorialHelpTarget() != nullptr
         : dialogs.front().Type == 4 && !dialogs.front().Block && (dialogs.front().Tutorial || L.DesktopPendingHelpOnly));
-    Rect meter(r.X + 10, r.Y + 191, 27, tutorialFooter ? 20 : 46);
+    const auto friends=original::FamilyFriendsSnapshot(*L.S);
+    if (friends) {
+        const Rect counter(r.X+4,r.Y+188,r.W-8,12);
+        UIGraphics::Get().DrawButtonFit(c,"cpanel/Buttons/relfriendsort.bmp",ButtonState::Normal,
+            Rect(counter.X,counter.Y,12,12));
+        DrawTextCentered(c,FontId::Small,Rect(counter.X+12,counter.Y,counter.W-12,12),
+            std::to_string(*friends),RGBA(41,231,90));
+    }
+    const int friendOffset=friends ? 11 : 0;
+    Rect meter(r.X + 10, r.Y + 191 + friendOffset, 27, (tutorialFooter ? 20 : 46)-friendOffset);
     const int half = (meter.H - 2) / 2;
     c.FillRect(meter, RGBA(0, 0, 30));
     c.FillRect(meter.X - 2, meter.Y + half, meter.W + 4, 1, RGBA(140, 150, 230));

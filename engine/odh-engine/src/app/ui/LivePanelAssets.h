@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
+#include "app/ui/OriginalTextEncoding.h"
+#include "files/formats/iff/chunks/STR.h"
+#include <optional>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -10,6 +13,16 @@ namespace FSO::Files::Formats::IFF::Chunks { class BMP; }
 
 namespace simapp::original {
 
+inline std::optional<std::string> SelectedWorkLabel(FSO::Files::Formats::IFF::Chunks::STR* strings,std::size_t index){
+    if(!strings)return {};
+    std::size_t language=TextLanguage()-1;
+    const auto available=[&](std::size_t set){return set<strings->LanguageSets.size()&&index<strings->LanguageSets[set].Strings.size();};
+    if(!available(language))language=0;
+    if(!available(language))return {};
+    const auto& label=strings->LanguageSets[language].Strings[index].Value;
+    if(label.empty())return {};
+    return PersonalToUTF8(label,uint8_t(language+1),strings->SourceFormat==-1||strings->SourceFormat==-4);
+}
 struct InventoryCatalogText {
     std::string name, description;
     std::uint8_t language = 0;

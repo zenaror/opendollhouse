@@ -3,6 +3,9 @@
 #include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/NBRS.h"
 #include <algorithm>
+#include <optional>
+
+namespace simapp { class LotSession; }
 
 namespace simapp { namespace original {
 // PC DVD 6e598c22: 427c21 counts external neighbour records once, using
@@ -34,4 +37,5 @@ inline int DesktopFamilyFriendCount(
     }
     return count;
 }
+std::optional<int> FamilyFriendsSnapshot(LotSession& session);
 }}

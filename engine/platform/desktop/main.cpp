@@ -1196,7 +1196,8 @@ int Run(Options options) {
                 portable.LogGeometry("window-size");
 #endif
             if(portable.Handle(event,state,inputs,inputFocused(),app.WantsTextInput(),
-                app.Lot()&&app.Lot()->Holder&&app.Lot()->Holder->Holding,app.PortableReadingArea()))continue;
+                app.Lot()&&app.Lot()->Holder&&app.Lot()->Holder->Holding,app.PortableReadingArea(),
+                [&](int x,int y){return app.AllowsPortableWorldTouch(x,y);}))continue;
 #if defined(__ANDROID__)
             if ((androidInBackground || androidNeedsFrame) && event.type != SDL_QUIT) continue;
 #endif

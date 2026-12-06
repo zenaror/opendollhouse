@@ -16,30 +16,6 @@ LiveCareerSource live_career_source(std::int16_t age,std::int16_t job,std::int16
     // Original004eaa44/004ea85e: school owns CARR-1/level0 and uses PD57.
     return age<18?LiveCareerSource{-1,0,57,true}:LiveCareerSource{job,level,63,false};
 }
-std::optional<std::string> live_career_title(const LiveCareerLabelReader& base,const LiveCareerLabelReader& alternate,
-        unsigned level,bool gender,bool panel){
-    if(level>=10)return {};
-    // Original observed panel uses the base bank; profession consultation
-    // uses the admitted alternate bank, falling back to base when absent.
-    const auto& reader=!panel&&alternate?alternate:base;
-    if(!reader)return {};
-    if(gender)if(auto text=reader(23+level);text&&!text->empty())return text;
-    return reader(3+2*level);
-}
-std::optional<std::string> live_career_hours(std::string format,int start,int end,std::uint8_t language){
-    if(format.empty()||start<0||start>=24||end<0||end>=24)return {};
-    const auto time=[&](int hour){
-        const bool twelve=language==1||language==2||language==19;const bool afternoon=hour>=12;
-        if(twelve){if(!hour)hour=12;else if(hour>12)hour-=12;}
-        auto value=(hour<10?std::string{" "}:std::string{})+std::to_string(hour)+":00";
-        if(twelve)value+=afternoon?" pm":" am";
-        return value;
-    };
-    for(const auto& pair:std::array<std::pair<std::string,std::string>,3>{{{"$Start",time(start)},{"$End",time(end)},{"$CarTime",time((start+23)%24)}}}){
-        std::size_t at=0;while((at=format.find(pair.first,at))!=std::string::npos){format.replace(at,pair.first.size(),pair.second);at+=pair.second.size();}
-    }
-    return format;
-}
 std::optional<std::string> live_school_grade_label(std::int16_t raw,const LiveCareerLabelReader& reader){
     // Original4034e6 passes raw+1 to the one-based accessor4705f2: the
     // selected Work4097 index is raw itself, not a career threshold or clamp.
@@ -56,10 +32,7 @@ bool LiveCareerSelection::show(unsigned control){
     if(identity_.empty()||control>=1)return false;selected_=control;return true;
 }
 bool LiveCareerSelection::alert(bool negative,std::uint64_t now)noexcept{
-    if(!negative||identity_.empty()){negative_since_.reset();return false;}
-    if(!negative_since_||now<*negative_since_)negative_since_=now;
-    // Original5307ab schedules333ms;52c727 alternates the text palette.
-    return ((now-*negative_since_)/333)%2!=0;
+    return live_career_alert(negative_since_,negative && !identity_.empty(),now);
 }
 std::array<bool,6> live_panel_capabilities(const LivePanelSnapshot& snapshot) noexcept {
     return {true,snapshot.has_selected_person&&snapshot.relationships.has_value(),
@@ -84,14 +57,8 @@ std::vector<unsigned> live_interest_topics(std::int16_t age){
     if(live_adult_interests(age))return {std::begin(live_adult_topics),std::end(live_adult_topics)};
     return {std::begin(live_child_topics),std::end(live_child_topics)};
 }
-unsigned live_job_performance_grade(std::int16_t raw) noexcept {
-    return raw<-60?0u:raw<-30?1u:raw<30?2u:raw<60?3u:4u;
-}
 std::optional<std::string> live_job_performance_label(std::int16_t raw,const LiveCareerLabelReader& read){
     return read?read(live_job_performance_grade(raw)):std::nullopt;
-}
-unsigned live_panel_points(std::int32_t raw) noexcept {
-    return static_cast<unsigned>(std::clamp(raw,0,1000)/100);
 }
 LivePanelView::LivePanelView(std::shared_ptr<const OriginalControlPanelArt> art,LivePanelText text)
     :art_(std::move(art)),text_(std::move(text)) {
