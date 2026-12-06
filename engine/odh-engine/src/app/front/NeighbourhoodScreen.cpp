@@ -1906,26 +1906,54 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
         }
         return;
     }
-    int pw = _Popup.Width > 0 ? _Popup.Width : 200, ph = _Popup.Height > 0 ? _Popup.Height : 166;
-    auto lines = WrapUTF8(TS1Size::S10, text, pw - 26);
-    // occupied: TS1(sims) adds the members under the family line
+    const int pw = _Popup.Width > 0 ? _Popup.Width : 200;
+    const int minimumHeight = _Popup.Height > 0 ? _Popup.Height : 166;
+    constexpr int inset = 13;
+    constexpr int lineHeight = 14;
+    constexpr int facePitch = 26;
+    constexpr int portraitHeight = 28;
+    constexpr int footerHeight = 17;
+    const int addressHeight = lot.Address.empty() ? 0 : 17;
+    const auto lines = WrapUTF8(TS1Size::S10, text, pw - 2 * inset);
+    const auto* family = lot.Family >= 0 ? M.Family(lot.Family) : nullptr;
     std::string members;
-    if (lot.Family >= 0) if (auto f = M.Family(lot.Family)) for (auto& m : f->Members)
+    if (family) for (const auto& member : family->Members)
         members += (members.empty() ? "" : ", ") + original::PersonalLabelUTF8(
-            m.FirstName,m.SourceLanguage,m.TextUTF8,m.TextAmbiguous);
-    const auto memberLines = WrapUTF8(TS1Size::S9, members, pw - 26);
-    const int memberHeight = members.empty() ? 0 : 32 + 12 * int(memberLines.size());
-    // Page the complete description in its original order. Allow a full-height
-    // card; long destination descriptions are common in all game languages.
+            member.FirstName, member.SourceLanguage, member.TextUTF8, member.TextAmbiguous);
+    const auto memberLines = members.empty() ? std::vector<UTF8Line>{}
+        : WrapUTF8(TS1Size::S9, members, pw - 2 * inset);
+    const size_t faces = family ? family->Members.size() : 0;
+    const size_t facesPerRow = size_t(std::max(1, (pw - 2 * inset) / facePitch));
+    const size_t portraitRows = (faces + facesPerRow - 1) / facesPerRow;
+    const size_t portraitEnd = lines.size() + portraitRows;
+    const size_t rowCount = portraitEnd + memberLines.size();
+    const auto height = [&](size_t row) {
+        return row >= lines.size() && row < portraitEnd ? portraitHeight : lineHeight;
+    };
+
+    // Keep the address visible on every page. Descriptions and family rows share
+    // the remaining space so a large household cannot clip the lower portraits.
     const int available = top.Height - 4;
-    const int pageSize = std::max(1, (available - 47 - memberHeight) / 13);
+    const int header = 14 + addressHeight;
+    const int rowsHeight = int(lines.size() + memberLines.size()) * lineHeight + int(portraitRows) * portraitHeight;
+    const int padding = 10;
+    const int footer = rowsHeight > available - header - padding ? footerHeight : 0;
+    const int pageHeight = std::max(portraitHeight, available - header - padding - footer);
     if (_PopupHouse != lot.House) { _PopupHouse = lot.House; _PopupPage = 0; }
-    _PopupPages = std::max(1, (int(lines.size()) + pageSize - 1) / pageSize);
+    size_t first = 0, end = 0;
+    int shownHeight = 0;
+    _PopupPages = 0;
+    for (size_t row = 0; ; ) {
+        const size_t pageStart = row;
+        int used = 0;
+        while (row < rowCount && used + height(row) <= pageHeight)
+            used += height(row++);
+        if (_PopupPages <= _PopupPage) { first = pageStart; end = row; shownHeight = used; }
+        ++_PopupPages;
+        if (row == rowCount) break;
+    }
     _PopupPage = std::min(_PopupPage, _PopupPages - 1);
-    const size_t first = size_t(_PopupPage) * pageSize;
-    const size_t end = std::min(lines.size(), first + pageSize);
-    const int needH = 30 + int(end - first) * 13 + memberHeight + (_PopupPages > 1 ? 17 : 0);
-    ph = std::min(available, std::max(ph, needH));
+    const int ph = std::min(available, std::max(minimumHeight, header + shownHeight + padding + footer));
     sy = std::clamp(sy, 2, top.Height - ph - 2);
     if (_Popup.Width > 0 && ph == _Popup.Height) top.Blit(_Popup.Px.data(), _Popup.Width, _Popup.Height, sx, sy, true);
     else {
@@ -1933,31 +1961,40 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
         if (art.PopupTiler.Width > 0) NineSlice(top, art.PopupTiler, Rect(sx, sy, pw, ph), 30);
         else top.FillRoundRect(sx, sy, pw, ph, 12, RGBA(0, 0, 80, 220));
     }
-    int y = sy + 14;
-    for (size_t i = first; i < end; i++) {
-        bool head = i == 0;
-        TextUTF8(top, head ? TS1Size::S11 : TS1Size::S10, sx + 13, y, lines[i], head ? RGBA(255, 216, 96) : RGBA(255, 255, 255), RGBA(0, 0, 30, 200));
-        y += head ? 16 : 13;
+    const auto shadow = RGBA(0, 0, 30, 200);
+    if (addressHeight) {
+        const auto address = FitUTF8(TS1Size::S11, original::LegacyToUTF8(lot.Address), pw - 2 * inset);
+        TextUTF8(top, TS1Size::S11, sx + inset, sy + 12, address, RGBA(255, 216, 96), shadow);
     }
-    if (!members.empty()) {
-        y += 4;
-        // the family's faces (character files' BMP_ 2002), like the family portraits of the original's family view
-        if (auto f = M.Family(lot.Family)) {
-            int fx = sx + 13;
-            bool any = false;
-            for (auto& m : f->Members) {
-                if (fx + 22 > sx + pw - 10) break;
-                const auto& face = M.FamilyFace(m);
+    int y = sy + header;
+    for (size_t row = first; row < end; ++row) {
+        if (row < lines.size()) {
+            TextUTF8(top, TS1Size::S10, sx + inset, y, lines[row], RGBA(255, 255, 255), shadow);
+        } else if (row < portraitEnd) {
+            const size_t offset = (row - lines.size()) * facesPerRow;
+            const size_t count = std::min(facesPerRow, faces - offset);
+            for (size_t i = 0; i < count; ++i) {
+                const auto& member = family->Members[offset + i];
+                const int x = sx + inset + int(i) * facePitch;
+                const Rect cell(x, y, 25, 25);
+                if (member.Thumbnail.Width > 0) {
+                    const auto& thumbnail = member.Thumbnail;
+                    top.BlitScaled(thumbnail.Px.data(), thumbnail.Width, thumbnail.Height, cell, true);
+                    continue;
+                }
+                const auto& face = M.FamilyFace(member);
                 if (face.Width == 0) continue;
-                Canvas small;
-                Resample(face, small, 20, 24);
-                top.FillRect(fx - 1, y - 1, 22, 26, RGBA(0, 0, 40));
-                top.Blit(small.Px.data(), small.Width, small.Height, fx, y, true);
-                fx += 24; any = true;
+                if (_PopupPortraitFrame.Width > 0)
+                    top.BlitScaled(_PopupPortraitFrame.Px.data(), _PopupPortraitFrame.Width,
+                        _PopupPortraitFrame.Height, cell, true);
+                else
+                    top.FillRect(x, y, cell.W, cell.H, RGBA(0, 0, 40));
+                top.BlitScaled(face.Px.data(), face.Width, face.Height, Rect(x + 1, y + 1, 22, 22), true);
             }
-            if (any) y += 28;
+        } else {
+            TextUTF8(top, TS1Size::S9, sx + inset, y, memberLines[row - portraitEnd], RGBA(150, 200, 255), shadow);
         }
-        for (const auto& l : memberLines) { TextUTF8(top, TS1Size::S9, sx + 13, y, l, RGBA(150, 200, 255), RGBA(0, 0, 30, 180)); y += 12; }
+        y += height(row);
     }
     if (_PopupPages > 1) {
         const std::string page = "Y  " + std::to_string(_PopupPage + 1) + "/" + std::to_string(_PopupPages);
