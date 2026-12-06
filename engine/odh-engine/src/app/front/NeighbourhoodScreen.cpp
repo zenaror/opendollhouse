@@ -927,9 +927,9 @@ void NeighbourhoodScreen::OpenPicker(int target) {
         SetToolMode(Mode::MoveIn);
         _MovingFamily = fam;
         auto f = _FE->Model().Family(fam);
-        Tip(f ? Format(InterfaceText("Move In: %s", "Mudar família: %s"),
-                    { Format(FrontStrings::Get().Get(134, 0, "The %s Family"), { f->Name }) })
-              : InterfaceText("Move In", "Mudar família"));
+        Tip(f ? Format(InterfaceTextUTF8("Move In: %s", "Mudar família: %s"),
+                    { Format(FrontStrings::Get().GetUTF8(134, 0, "The %s Family"), { PersonalFamilyLabel(*f) }) })
+              : InterfaceTextUTF8("Move In", "Mudar família"));
     };
     Picker.OnCreate = [this, target]() {
         // "Create New Family": the Create-A-Sim screen (src/app/cas, see CASBridge.h)
@@ -1583,7 +1583,7 @@ void NeighbourhoodScreen::SwitchNeighbourhood(int dir) {
     auto broken = _FE->_Setup.Broken(); // FIX(sims) SAVE: set up, but its Neighborhood.iff is gone
     if (std::find(broken.begin(), broken.end(), n) != broken.end()) { OfferRestore(n); return; }
     if (!_FE->_Setup.HasTemplates()) {
-        Tip(InterfaceText("No other neighborhoods.", "Não há outras vizinhanças."));
+        Tip(InterfaceTextUTF8("No other neighborhoods.", "Não há outras vizinhanças."));
         return;
     }
     // TS1(sims) wording: the game silently created UserDataN from TemplateUserData
@@ -1774,7 +1774,11 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
         const auto& bannerInput = in.PointerCancelled ? canceled : in;
         for (auto& b : _Buttons) {
             bool click = b.Update(bannerInput);
-            if (b.Pressed() || (bannerInput.TouchDown && b.Bounds().Contains(in.TouchX, in.TouchY))) { _Tip = b.Tooltip; _TipTime = 2000; consumed = true; }
+            if (b.Pressed() || (bannerInput.TouchDown && b.Bounds().Contains(in.TouchX, in.TouchY))) {
+                _Tip = original::UIString(b.Tooltip);
+                _TipTime = 2000;
+                consumed = true;
+            }
             if (b.Id == "bulldoze") b.Selected = _Mode == Mode::Evict;
             if (click) { OnButton(b.Id); consumed = true; break; }
         }
@@ -2022,23 +2026,24 @@ void NeighbourhoodScreen::DrawTop(Canvas& top) {
     // mode line (top-left), tooltip (bottom)
     auto& T = FrontStrings::Get();
     std::string mode;
-    if (_PickDone) mode = _PickTitle;
-    else if (_Mode == Mode::Evict) mode = T.Get(151, M.Unleashed() ? 10 : 1, "Evict or Bulldoze");
+    if (_PickDone) mode = original::UIString(_PickTitle);
+    else if (_Mode == Mode::Evict) mode = T.GetUTF8(151, M.Unleashed() ? 10 : 1, "Evict or Bulldoze");
     else if (_Mode == Mode::MoveIn) {
-        if (auto f = M.Family(_MovingFamily)) mode = Format(InterfaceText("Move In: %s", "Mudar família: %s"), { f->Name });
+        if (const auto* f = M.Family(_MovingFamily))
+            mode = Format(InterfaceTextUTF8("Move In: %s", "Mudar família: %s"), { PersonalFamilyLabel(*f) });
     }
     if (!mode.empty()) {
-        mode = Fit(TS1Size::S12, mode, top.Width - 24); // FIX(sims) REL: long titles ran off the right edge ("...drifting nearb")
-        int w = TextW(TS1Size::S12, mode) + 16;
+        mode = FitUTF8(TS1Size::S12, mode, top.Width - 24);
+        int w = TextWidthUTF8(TS1Size::S12, mode) + 16;
         top.FillRoundRect(4, 4, w, 20, 8, RGBA(0, 0, 60, 190));
-        Text(top, TS1Size::S12, 12, 6, mode, _Mode == Mode::Evict ? RGBA(255, 140, 120) : RGBA(160, 255, 160), RGBA(0, 0, 0, 200));
+        TextUTF8(top, TS1Size::S12, 12, 6, mode, _Mode == Mode::Evict ? RGBA(255, 140, 120) : RGBA(160, 255, 160), RGBA(0, 0, 0, 200));
     }
     if (_TipTime > 0 && !_Tip.empty()) {
-        int w = std::min(top.Width - 8, TextW(TS1Size::S12, _Tip) + 20);
+        int w = std::min(top.Width - 8, TextWidthUTF8(TS1Size::S12, _Tip) + 20);
         Rect r((top.Width - w) / 2, top.Height - 26, w, 21);
         top.FillRoundRect(r, 8, RGBA(0, 0, 50, 200));
         top.StrokeRoundRect(r.X, r.Y, r.W, r.H, 8, RGBA(120, 150, 230, 200));
-        TextCentered(top, TS1Size::S12, r, Fit(TS1Size::S12, _Tip, r.W - 12), RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
+        TextCenteredUTF8(top, TS1Size::S12, r, FitUTF8(TS1Size::S12, _Tip, r.W - 12), RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
     }
     if (Picker.Open && !_FE->IsDesktop()) Picker.DrawTop(top);
 }

@@ -862,7 +862,7 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
     int x = panel.X + (width - count * buttonWidth - gap * std::max(0, count - 1)) / 2;
     for (auto& button : Buttons) {
         button.R = Rect(x, buttonY, buttonWidth, buttonHeight);
-        button.Draw(c);
+        button.Draw(c, !_Desktop);
         x += buttonWidth + gap;
     }
     _PagedText.Draw(c);
