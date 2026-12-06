@@ -2577,6 +2577,60 @@ static int phonebookParity(App& app, LotSession& lot, std::string_view pages = {
         }
     }
     std::cout << "PASS phonebook directional endpoints, simultaneous keys and clean reopen\n";
+
+    using FSO::Files::Formats::IFF::Chunks::STR;
+    using FSO::Files::Formats::IFF::Chunks::STRLangCode;
+    auto* body = object->Resource->Get<STR>(object->OBJ->BodyStringID);
+    require(body, "The contact without saved portraits needs a body string table");
+    const auto callWithMissingAppearance = [&](bool intactHead) {
+        Canvas strictPortrait;
+        bool missingAppearance = false;
+        try {
+            OriginalPCUI::Get().GenerateFaces(object, strictPortrait);
+        } catch (const odh::FormatError&) {
+            missingAppearance = true;
+        }
+        require(missingAppearance, "The complete portrait should reject a missing appearance resource");
+        const auto headOnly = original::PhonebookPortrait(fallbackGuid, false);
+        if (intactHead) require(headOnly.Width > 0, "The incomplete wardrobe fixture must retain a valid head");
+        auto wait = std::make_shared<VMDialogResult>();
+        wait->Type = VMDialogType::TS1PhoneBook;
+        actor.Thread->BlockingState = wait;
+        PendingDialog incompletePortrait;
+        incompletePortrait.Type = uint8_t(wait->Type);
+        incompletePortrait.CallerID = actor.ObjectID;
+        incompletePortrait.Block = true;
+        original::PreparePhonebook(lot, incompletePortrait, app.IsDesktop());
+        auto contact = std::find_if(incompletePortrait.Choices.begin(), incompletePortrait.Choices.end(),
+            [&](const auto& choice) { return choice.GUID == fallbackGuid; });
+        require(incompletePortrait.ChoicesReady && contact != incompletePortrait.Choices.end(),
+                "A missing appearance resource removed the phonebook contact");
+        if (app.IsDesktop()) {
+            require(contact->Portrait.Px == headOnly.Px &&
+                    incompletePortrait.Choices.front().Portrait.Px == firstPortrait.Px,
+                    "Phonebook must preserve the available art for both the affected and healthy contacts");
+        }
+        const auto neighbor = std::to_string(contact->Value);
+        const auto steps = contact - incompletePortrait.Choices.begin() + 1;
+        incompletePortrait.ResolveChoiceSourceAfterUpdate(wait);
+        lot.Dialogs.push_back(std::move(incompletePortrait));
+        app.Frame({},0);
+        for (std::ptrdiff_t i = 0; i < steps; ++i) button16(app,BTN_DOWN);
+        button16(app,BTN_A);
+        require(wait->Responded && wait->ResponseCode == 1 && wait->ResponseText == neighbor,
+                "The real VM did not receive the contact whose appearance was incomplete");
+    };
+    const auto daywear = body->GetString(1, STRLangCode::EnglishUS);
+    body->SetString(1, "b999mafit_m21missingwardrobe", STRLangCode::EnglishUS);
+    callWithMissingAppearance(true);
+    body->SetString(1, daywear, STRLangCode::EnglishUS);
+    const auto head = body->GetString(2, STRLangCode::EnglishUS);
+    require(head.find(',') != std::string::npos, "The head fixture must contain a texture override");
+    body->SetString(2, head.substr(0, head.find(',')) + ",HEAD-HEAD=m21-missing-custom-skin.bmp",
+                    STRLangCode::EnglishUS);
+    callWithMissingAppearance(false);
+    body->SetString(2, head, STRLangCode::EnglishUS);
+    std::cout << "PASS phonebook can call the same neighbor with a missing wardrobe or head texture\n";
     return 0;
 }
 

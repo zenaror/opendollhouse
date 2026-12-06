@@ -5,7 +5,7 @@
 #include "app/front/ResGraphics.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
-#include "odh/avatar_body.hpp"
+#include "odh/formats.hpp"
 #endif
 #include "app/LotSession.h"
 #include "content/ContentManager.h"
@@ -41,16 +41,16 @@ Canvas PhonebookPortrait(uint32_t guid, [[maybe_unused]] bool desktop) {
     if (!strings) return {};
 #ifndef __3DS__
     if (desktop) {
-        odh::AvatarBodyStrings body;
-        body.avatar_type = strings->GetString(0);
-        body.body = strings->GetString(1);
-        body.body = body.body.substr(0, body.body.find(';'));
-        body.head = strings->GetString(2);
-        for (size_t i = 0; i < body.hands.size(); ++i) body.hands[i] = strings->GetString(int(i + 17));
         Canvas faces;
-        if (OriginalPCUI::Get().GenerateFaces(body, faces))
-            front::Crop(faces, portrait, 0, 0, faces.Width / 3, faces.Height);
-        return portrait;
+        try {
+            if (OriginalPCUI::Get().GenerateFaces(object, faces)) {
+                front::Crop(faces, portrait, 0, 0, faces.Width / 3, faces.Height);
+                return portrait;
+            }
+        } catch (const odh::FormatError&) {
+            // An incomplete wardrobe must leave the contact callable. The
+            // compact renderer can still use the valid parts of the head.
+        }
     }
 #endif
     return cas::CASSimPreview::SavedHUDPortrait(*strings);
