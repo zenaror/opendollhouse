@@ -1809,7 +1809,7 @@ static int ordinaryPopup(App& app, LotSession& lot) {
         lot.Dialogs.clear();
         info.Operand.Flags = VMDialogFlags(mode << 1);
         lot.VM()->SignalDialog(info);
-        frame16(app);
+        app.Frame(AppInput{},0);
         require(app.DrawnFrame().modal && lot.Dialogs.size() == 1, "VM popup did not reach the drawn frame");
         return app.Top.Px;
     };
