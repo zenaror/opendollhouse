@@ -26,6 +26,12 @@ inline constexpr unsigned live_adult_topics[]{0,1,2,3,4,5,6,7,12,13,14,15,16,17,
 inline constexpr unsigned live_child_topics[]{8,9,10,11,4,5,6,7};
 inline bool live_adult_interests(std::int16_t age) noexcept { return age==0||age>=18; }
 
+struct LiveCareerSource {std::int16_t job=0,level=0;unsigned performance_word=63;bool school=false;};
+inline LiveCareerSource live_career_source(std::int16_t age,std::int16_t job,std::int16_t level) noexcept {
+    // School owns CARR-1/level0 and uses PD57 for the grade.
+    return age<18?LiveCareerSource{-1,0,57,true}:LiveCareerSource{job,level,63,false};
+}
+
 enum class LiveRelationshipFilter { family, friends, stars, all };
 inline std::size_t live_relationship_frame(int longTerm) noexcept {
     return static_cast<std::size_t>(std::min(4,(std::clamp(longTerm,-100,100)+100)/40));

@@ -82,6 +82,10 @@ bool CompactFameEligible(VMAvatar& sim) {
         sim.GetPersonData(VMPersonDataVariable(80))>0;
 }
 
+auto CompactFameResource(FSO::Content::Content* content, VMAvatar& sim) {
+    return content && CompactFameEligible(sim) ? content->GetFameResource() : nullptr;
+}
+
 std::optional<std::string> CompactCareerTitle(FSO::Content::TS1::TS1JobProvider& jobs,VMAvatar& sim,
                                               int16_t job,unsigned level,bool inPanel) {
     auto* base=jobs.JobStrings(job);
@@ -258,6 +262,7 @@ bool UILiveMode::Tap(const std::string& id) {
     }
 #endif
     if (!L->Desktop && id.rfind("compact_detail_",0)==0) {
+        ReconcileCompactWorkDetail(s.SelectedSim());
         if (id=="compact_detail_close") { _CompactDetailTitle.clear(); return true; }
         if (id=="compact_detail_prev") { _CompactDetailScroll=std::max(0,_CompactDetailScroll-1); return true; }
         if (id=="compact_detail_next") { ++_CompactDetailScroll; return true; }
@@ -499,7 +504,7 @@ void UILiveMode::DrawJob(Canvas& c, const Rect& r, VMAvatar* sim) {
     auto& gt = GameText::Get();
     auto* content=FSO::Content::Content::Get();
     auto* jobs=content ? content->Jobs.get() : nullptr;
-    auto* fame=content && CompactFameEligible(*sim) ? content->GetFameResource() : nullptr;
+    auto* fame=CompactFameResource(content,*sim);
     const auto now=uint64_t(std::max(0.,L->Time));
     if (!fame && !sim->IsPet() && sim->GetPersonData(VMPersonDataVariable::PersonsAge)<18) {
         TextUTF8(c, FontId::Bold, r.X+4,r.Y+2,gt.LiveUTF8(139,0,"Report Card"),RGBA(195,205,205));
@@ -968,11 +973,92 @@ bool UILiveMode::CompactTutorialDetailVisible(int16_t event) const {
         static_cast<int16_t>(_CompactDetailKind) == event;
 }
 
+bool UILiveMode::CareerSelection::operator==(const CareerSelection& other) const {
+    return actor==other.actor && neighbor==other.neighbor && job==other.job &&
+        level==other.level && gender==other.gender;
+}
+
+UILiveMode::CareerSelection UILiveMode::CareerSource(VMAvatar& sim) {
+    const auto source=odh_host::live_career_source(sim.IsPet()?18:sim.GetPersonData(VMPersonDataVariable::PersonsAge),
+        sim.GetPersonData(VMPersonDataVariable::JobType),sim.GetPersonData(VMPersonDataVariable::JobPromotionLevel));
+    return {sim.ObjectID,Engine::Utils::VMTS1Neighbourhood::NeighborIDOf(&sim),source.job,source.level,
+        (sim.GetPersonData(VMPersonDataVariable::Gender)&1)!=0};
+}
+
+bool UILiveMode::RefreshCompactFame(VMAvatar& sim) {
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    const auto level=sim.GetPersonData(VMPersonDataVariable(81));
+    if (level<0 || level>10) return false;
+    auto* content=FSO::Content::Content::Get();
+    auto* fame=CompactFameResource(content,sim);
+    if (!fame) return false;
+    auto* labels=fame->Get<STR>(1);
+    auto title=original::FameLabel(labels,original::FameDetailTitle(size_t(level)));
+    auto body=original::FameLabel(labels,original::FameDetailDescription(size_t(level)));
+    if (!title || title->empty() || !body) return false;
+    const auto neighbor=sim.GetPersonData(VMPersonDataVariable::NeighborId);
+    if (content->Neighborhood) {
+        const auto half=content->Neighborhood->GetFriendFameInHalfStars(neighbor);
+        const auto value=half>0 ? std::to_string(half/2)+(half%2?".5":".0") : std::to_string(half)+".0";
+        auto friends=original::FameLabel(labels,37).value_or("");
+        if (!friends.empty()) {
+            const auto minimum=original::FameLabel(fame->Get<STR>(4),size_t(level)).value_or("");
+            int target=0;
+            const auto parsed=std::from_chars(minimum.data(),minimum.data()+minimum.size(),target);
+            if (parsed.ec==std::errc() && parsed.ptr==minimum.data()+minimum.size() && half<2LL*target) {
+                auto format=odh_host::format_panel_value(original::FameLabel(labels,12).value_or(""),"%s",value);
+                friends+=" "+odh_host::format_panel_value(std::move(format),"%d",minimum);
+            } else friends+=" "+value;
+            *body+="\n\n"+friends;
+        }
+    }
+    const auto& thresholds=content->GetFameTuning().SkillsNeeded;
+    if (size_t(level)<thresholds.size()) {
+        const auto& row=thresholds[size_t(level)];
+        for (size_t skill=0;skill<std::min<size_t>(6,row.size());++skill) {
+            const auto points=row[skill];
+            if (points<=0 || points>10) continue;
+            const auto name=GameText::Get().LiveUTF8(136,int(skill)+1,"");
+            if (!name.empty()) *body+="\n"+name+": "+std::to_string(points);
+        }
+    }
+    for (size_t i=0;i<_CompactDetailArt.size();++i)
+        _CompactDetailArt[i]=CompactFameActivity(original::fame_activity_previews[size_t(level)][i]);
+    _CompactDetailTitle=std::move(*title);
+    _CompactDetailBody=std::move(*body);
+    _CompactDetailKind=CompactDetailKind::Fame;
+    _CompactFame=FameSelection{sim.ObjectID,neighbor,level};
+    _CompactDetailDrawn=false;
+    _CompactDetailScroll=0;
+    Expanded=true;
+    return true;
+}
+
+void UILiveMode::ReconcileCompactWorkDetail(VMAvatar* sim) {
+    if (_CompactDetailTitle.empty() || CurrentTab!=Tab::Job) return;
+    const bool available=sim && !sim->Dead;
+    if (_CompactDetailKind==CompactDetailKind::Career) {
+        if (available && _CompactCareer && *_CompactCareer==CareerSource(*sim) &&
+            !CompactFameResource(FSO::Content::Content::Get(),*sim))
+            return;
+        _CareerAlertSince.reset();
+    } else if (_CompactDetailKind==CompactDetailKind::Fame) {
+        if (available && _CompactFame && CompactFameEligible(*sim) &&
+            _CompactFame->actor==sim->ObjectID &&
+            _CompactFame->neighbor==sim->GetPersonData(VMPersonDataVariable::NeighborId)) {
+            if (_CompactFame->rank==sim->GetPersonData(VMPersonDataVariable(81)) || RefreshCompactFame(*sim))
+                return;
+        }
+    } else return;
+    _CompactDetailTitle.clear();
+}
+
 bool UILiveMode::OpenCompactDetail(const std::string& id) {
     const auto& gt=GameText::Get();
     auto* sim=L->S->SelectedSim();
     auto* content=FSO::Content::Content::Get();
     if(!sim||sim->Dead||!content)return false;
+    if (id=="compact_detail_fame" && CurrentTab==Tab::Job) return RefreshCompactFame(*sim);
     std::string title, body;
     _CompactDetailArt = {};
     auto kind = CompactDetailKind::Other;
@@ -1033,6 +1119,8 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
         }
         kind = CompactDetailKind::Relationship;
     } else if(id=="compact_detail_career"&&CurrentTab==Tab::Job){
+        if (CompactFameResource(content,*sim)) return false;
+        _CompactCareer=CareerSource(*sim);
         kind = CompactDetailKind::Career;
         const auto age=sim->GetPersonData(VMPersonDataVariable::PersonsAge);
         unsigned iconRow=0;
@@ -1066,44 +1154,6 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
             for (auto& pixel:_CompactDetailArt[0].Px)
                 if ((pixel&0xFFFFFF)==0xFF00FF) pixel=0;
         }
-    } else if (id=="compact_detail_fame" && CurrentTab==Tab::Job) {
-        const int level=sim->GetPersonData(VMPersonDataVariable(81));
-        auto* fame=CompactFameEligible(*sim) ? content->GetFameResource() : nullptr;
-        if (!fame || level<0 || level>10) return false;
-        auto* labels=fame->Get<STR>(1);
-        if (!labels) return false;
-        title=LabelUTF8(*labels,1+level);
-        body=LabelUTF8(*labels,14+2*level);
-        for (size_t i = 0; i < _CompactDetailArt.size(); ++i)
-            _CompactDetailArt[i] = CompactFameActivity(original::fame_activity_previews[size_t(level)][i]);
-        if (content->Neighborhood) {
-            const auto neighbor = sim->GetPersonData(VMPersonDataVariable::NeighborId);
-            const int half = content->Neighborhood->GetFriendFameInHalfStars(neighbor);
-            const auto value = half > 0 ? std::to_string(half / 2) + (half % 2 ? ".5" : ".0")
-                                        : std::to_string(half) + ".0";
-            auto friends = LabelUTF8(*labels,37);
-            if (!friends.empty()) {
-                auto* required = fame->Get<STR>(4);
-                const auto minimum = required ? required->GetString(level) : std::string();
-                int target = 0;
-                const auto parsed = std::from_chars(minimum.data(), minimum.data() + minimum.size(), target);
-                if (parsed.ec == std::errc() && parsed.ptr == minimum.data() + minimum.size() && half < 2LL * target) {
-                    auto format = odh_host::format_panel_value(LabelUTF8(*labels,12), "%s", value);
-                    friends += " " + odh_host::format_panel_value(std::move(format), "%d", minimum);
-                } else friends += " " + value;
-                body += "\n\n" + friends;
-            }
-        }
-        const auto& thresholds = content->GetFameTuning().SkillsNeeded;
-        if (size_t(level) < thresholds.size()) {
-            const auto& row = thresholds[size_t(level)];
-            for (size_t skill = 0; skill < std::min<size_t>(6, row.size()); ++skill) {
-                const auto points = row[skill];
-                if (points <= 0 || points > 10) continue;
-                const auto name = gt.LiveUTF8(136, int(skill) + 1, "");
-                if (!name.empty()) body += "\n" + name + ": " + std::to_string(points);
-            }
-        }
     }else{
         const auto index = indexFor("compact_detail_inventory_");
         if(CurrentTab!=Tab::Inventory||!index||!content->Neighborhood)return false;
@@ -1129,7 +1179,14 @@ bool UILiveMode::OpenCompactDetail(const std::string& id) {
 
 void UILiveMode::DrawCompactDetail(Canvas& c, const Rect& r) {
     const auto line=LineHeight(FontId::Small);
-    TextUTF8(c,FontId::Bold,r.X+4,r.Y+3,FitUTF8(FontId::Bold,_CompactDetailTitle,r.W-30),theme::TextBright);
+    int headingHeight=line;
+    if (_CompactDetailKind==CompactDetailKind::Fame) {
+        const int headingLine=LineHeight(FontId::Bold);
+        const auto heading=WrapUTF8(FontId::Bold,_CompactDetailTitle,r.W-30);
+        for (size_t row=0;row<heading.size();++row)
+            TextUTF8(c,FontId::Bold,r.X+4,r.Y+3+int(row)*headingLine,heading[row],theme::TextBright);
+        headingHeight=int(heading.size())*headingLine;
+    } else TextUTF8(c,FontId::Bold,r.X+4,r.Y+3,FitUTF8(FontId::Bold,_CompactDetailTitle,r.W-30),theme::TextBright);
     const Rect close(r.Right()-24,r.Y+1,22,line+4);
     DrawTextCentered(c,FontId::Small,close,"X",theme::TextBright);
     L->Hit(close,"compact_detail_close");
@@ -1137,13 +1194,13 @@ void UILiveMode::DrawCompactDetail(Canvas& c, const Rect& r) {
                                       [](const Canvas& image){return image.Width > 0;});
     const int artWidth = images ? 66 : 0;
     const auto rows=WrapUTF8(FontId::Small,_CompactDetailBody,r.W-12-artWidth);
-    const int count=std::max(1,(r.H-line-29)/line);
+    const int count=std::max(1,(r.H-headingHeight-29)/line);
     const int last=std::max(0,int(rows.size())-count);
     _CompactDetailScroll=std::clamp(_CompactDetailScroll,0,last);
     for(int i=0;i<count&&_CompactDetailScroll+i<int(rows.size());++i)
-        TextUTF8(c,FontId::Small,r.X+6,r.Y+line+7+i*line,rows[size_t(_CompactDetailScroll+i)],theme::Text);
-    const int artHeight = std::max(1, (r.H - line - 26) / int(std::max<size_t>(1, images)));
-    int artY = r.Y + line + 6;
+        TextUTF8(c,FontId::Small,r.X+6,r.Y+headingHeight+7+i*line,rows[size_t(_CompactDetailScroll+i)],theme::Text);
+    const int artHeight = std::max(1, (r.H - headingHeight - 26) / int(std::max<size_t>(1, images)));
+    int artY = r.Y + headingHeight + 6;
     for (const auto& image : _CompactDetailArt) {
         if (!image.Width || !image.Height) continue;
         const auto scale = std::min(60.f / image.Width, float(artHeight) / image.Height);
@@ -1231,6 +1288,7 @@ void UILiveMode::UpdateMotiveDisplay() {
             _CompactDetailTitle.clear();
         }
         if (CurrentTab==Tab::Inventory) ReconcileCompactInventory(sim);
+        ReconcileCompactWorkDetail(sim);
     }
     if (sim != nullptr) {
         static const VMMotive order[8] = { VMMotive::Hunger, VMMotive::Comfort, VMMotive::Hygiene, VMMotive::Bladder,

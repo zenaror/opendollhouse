@@ -114,10 +114,7 @@ DesktopFameSnapshot CaptureDesktopFame(LotSession& session) {
     }
     const auto fame=content->GetFameResource();
     auto label=[&](int table,std::size_t index)->std::optional<std::string> {
-        if(!fame)return {};
-        const auto text=FSO::Content::TS1::ResolvePersonalText(fame->Get<Chunks::STR>(table));
-        if(text.Ambiguous||(!text.SourceLanguage&&!text.UTF8)||index>=text.Values.size())return {};
-        return PersonalToUTF8(text.Value(index),text.SourceLanguage,text.UTF8);
+        return FameLabel(fame?fame->Get<Chunks::STR>(table):nullptr,index);
     };
     auto integer=[](const std::string& value)->std::optional<std::int32_t> {
         std::int32_t result=0;
@@ -128,7 +125,9 @@ DesktopFameSnapshot CaptureDesktopFame(LotSession& session) {
     out.title=label(1,0);out.friends_name=label(1,37);out.friends_format=label(1,12);
     if(*out.half_stars>=0&&*out.half_stars<=10) {
         const auto level=std::size_t(*out.half_stars);
-        out.level_name=label(1,1+level);out.level_title=label(1,13+level*2);out.level_description=label(1,14+level*2);
+        out.level_name=label(1,1+level);
+        out.level_title=label(1,FameDetailTitle(level));
+        out.level_description=label(1,FameDetailDescription(level));
         if(const auto value=label(4,level))out.required_friend_stars=integer(*value);
         if(const auto row=label(6,level)) {
             std::size_t first=0;

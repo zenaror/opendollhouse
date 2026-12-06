@@ -30,8 +30,6 @@ struct LiveCareerHelp {
     std::optional<std::string> title,description;
     std::optional<unsigned> icon_row; // Prepared original22-row JobIconMultiPopup.
 };
-struct LiveCareerSource {std::int16_t job=0,level=0;unsigned performance_word=63;bool school=false;};
-LiveCareerSource live_career_source(std::int16_t age,std::int16_t job,std::int16_t level)noexcept;
 // Pure presentation lifetime: no timer callbacks enter the VM or mutate Sim data.
 class LiveCareerSelection {
 public:

@@ -12,10 +12,6 @@ template<std::size_t N> bool complete(const std::array<std::optional<std::int16_
     return std::all_of(values.begin(),values.end(),[](const auto& value){return value.has_value();});
 }
 }
-LiveCareerSource live_career_source(std::int16_t age,std::int16_t job,std::int16_t level)noexcept{
-    // Original004eaa44/004ea85e: school owns CARR-1/level0 and uses PD57.
-    return age<18?LiveCareerSource{-1,0,57,true}:LiveCareerSource{job,level,63,false};
-}
 std::optional<std::string> live_school_grade_label(std::int16_t raw,const LiveCareerLabelReader& reader){
     // Original4034e6 passes raw+1 to the one-based accessor4705f2: the
     // selected Work4097 index is raw itself, not a career threshold or clamp.

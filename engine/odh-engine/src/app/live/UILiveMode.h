@@ -60,7 +60,7 @@ private:
     double _HouseSnapshotAt = -1;
     std::optional<uint64_t> _CareerAlertSince;
     enum class CompactDetailKind : int16_t {
-        Other, Inventory = 1, Need = 2, Relationship = 9, Career = 11, Skill = 13, Trait = 15
+        Other, Inventory = 1, Need = 2, Relationship = 9, Career = 11, Skill = 13, Trait = 15, Fame
     };
     std::string _CompactDetailTitle, _CompactDetailBody;
     std::array<Canvas, 2> _CompactDetailArt;
@@ -70,6 +70,19 @@ private:
     static bool IsCompactTutorialDetailEvent(int16_t event);
     bool CompactTutorialDetailVisible(int16_t event) const;
     bool OpenCompactDetail(const std::string& id);
+    struct CareerSelection {
+        int16_t actor, neighbor, job, level;
+        bool gender;
+        bool operator==(const CareerSelection& other) const;
+    };
+    struct FameSelection {
+        int16_t actor, neighbor, rank;
+    };
+    std::optional<CareerSelection> _CompactCareer;
+    std::optional<FameSelection> _CompactFame;
+    static CareerSelection CareerSource(FSO::SimAntics::VMAvatar& sim);
+    bool RefreshCompactFame(FSO::SimAntics::VMAvatar& sim);
+    void ReconcileCompactWorkDetail(FSO::SimAntics::VMAvatar* sim);
     void DrawCompactDetail(Canvas& c, const Rect& r);
     odh_host::LiveRelationshipFilter _RelationshipFilter=odh_host::LiveRelationshipFilter::all;
     int _MotiveSim = -1;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include "app/ui/OriginalTextEncoding.h"
+#include "content/TS1PersonalText.h"
 #include "files/formats/iff/chunks/STR.h"
 #include <optional>
 #include <array>
@@ -23,6 +24,13 @@ inline std::optional<std::string> SelectedWorkLabel(FSO::Files::Formats::IFF::Ch
     if(label.empty())return {};
     return PersonalToUTF8(label,uint8_t(language+1),strings->SourceFormat==-1||strings->SourceFormat==-4);
 }
+inline std::optional<std::string> FameLabel(FSO::Files::Formats::IFF::Chunks::STR* strings,std::size_t index){
+    const auto text=FSO::Content::TS1::ResolvePersonalText(strings);
+    if(text.Ambiguous||(!text.SourceLanguage&&!text.UTF8)||index>=text.Values.size())return {};
+    return PersonalToUTF8(text.Value(index),text.SourceLanguage,text.UTF8);
+}
+constexpr std::size_t FameDetailTitle(std::size_t rank) { return 13 + 2 * rank; }
+constexpr std::size_t FameDetailDescription(std::size_t rank) { return FameDetailTitle(rank) + 1; }
 struct InventoryCatalogText {
     std::string name, description;
     std::uint8_t language = 0;
