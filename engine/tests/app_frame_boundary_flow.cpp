@@ -12,6 +12,7 @@
 #include "app/buy/UIBuyMode.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/front/FrontEnd.h"
+#include "app/front/NeighbourhoodScreen.h"
 #include "app/front/CASBridge.h"
 #include "app/WorldPicking.h"
 #include "app/front/FrontUI.h"
@@ -21,7 +22,9 @@
 #include "app/ui/OriginalPCUI.h"
 #include "app/ui/DialogObjectPicture.h"
 #include "app/ui/LivePanelAssets.h"
+#include "app/ui/DesktopFamilyFriends.h"
 #include "app/ui/UIGraphics.h"
+#include "app/ui/UIUCP.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/GameText.h"
 #include "app/front/GameOptions.h"
@@ -29,6 +32,8 @@
 #include "audio/GameAudio.h"
 #include "content/ContentManager.h"
 #include "content/TS1NeighbourProvider.h"
+#include "content/TS1FamilyImport.h"
+#include "content/TS1CharacterFiles.h"
 #include "content/TS1JobProvider.h"
 #include "content/TS1PersonalText.h"
 #include "files/formats/iff/chunks/CARR.h"
@@ -41,6 +46,7 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "odh/loading_label.hpp"
 #include "catalog_object_thumbnail.hpp"
+#include "original_live_help.hpp"
 #include "simantics/VM.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/VMContext.h"
@@ -58,6 +64,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <iostream>
 #include <cmath>
@@ -615,6 +622,268 @@ static int compactFocus(App& app, LotSession& session) {
     return 0;
 }
 
+static int portableDesktopTouch(App& app,LotSession& session) {
+    using FSO::SimAntics::Model::VMPlacementError;
+    app.Speed=0;
+    CheatState::Get().Sweep=false; // Keep world scripts from opening a dialog during this gesture pair.
+    app.Front()->Settings().EdgeScrolling=false;
+    auto& lot=*app.Lot();
+    auto& holder=*lot.Holder;
+    lot.SetMode(LotScreen::Mode::Buy);
+    session.SetBudget(50000);
+    frame16(app);
+    const auto legalPositions=[&](size_t wanted) {
+        std::vector<std::pair<int,int>> screen;
+        std::set<std::pair<int,int>> tiles;
+        for (int y=12;y<app.Top.Height-12;y+=8) for (int x=12;x<app.Top.Width-12;x+=8) {
+            if (!app.AllowsPortableWorldTouch(x,y)) continue;
+            holder.Update(x,y,false);
+            if (holder.Holding->CanPlace!=VMPlacementError::Success) continue;
+            const auto tile=holder.Holding->TilePos;
+            if (!tiles.emplace(int(std::floor(tile.X)),int(std::floor(tile.Y))).second) continue;
+            screen.emplace_back(x,y);
+            if (screen.size()==wanted) return screen;
+        }
+        return screen;
+    };
+    int selected=-1;
+    for (int category=0;category<8 && selected<0;++category) {
+        lot.Buy->Tap("cat"+std::to_string(category));
+        for (size_t i=0;i<lot.Buy->Current.size();++i) {
+            const auto* item=lot.Buy->Current[i];
+            if (item->Price==0 || !lot.Buy->Select(int(i)) ||
+                !holder.Holding || holder.Holding->CatalogAutoRepeat) continue;
+            if (legalPositions(2).size()==2) {
+                selected=int(i);
+                break;
+            }
+        }
+    }
+    require(selected>=0,"an ordinary affordable Buy item must be available");
+    require(lot.Buy->DesktopQueryVisible,"the newly selected item should describe itself");
+    frame16(app);
+    const auto guid=holder.Holding->GUID;
+    const auto price=holder.Holding->Price;
+    std::cout<<"ordinary Buy item "<<std::hex<<guid<<std::dec<<'\n';
+    const auto center=session.World()->State.CenterTile();
+    constexpr int panDistance=92;
+    const auto positionPan=[&] {
+        for (int y=40;y<app.Top.Height-40;y+=14) for (int x=40;x<app.Top.Width-panDistance-40;x+=14)
+            if (app.AllowsPortableWorldTouch(x,y) && app.AllowsPortableWorldTouch(x+panDistance,y))
+                return std::pair{x,y};
+        const auto& query=lot.Buy->DesktopQueryRect;
+        std::cout<<"pan diagnostic canvas "<<app.Top.Width<<'x'<<app.Top.Height<<
+            " query "<<query.X<<','<<query.Y<<','<<query.W<<','<<query.H<<
+            " open="<<lot.Buy->DesktopQueryVisible<<" dialogs="<<session.Dialogs.size()<<'\n';
+        throw std::runtime_error("no world drag outside the catalog information panel");
+    };
+    const auto drag=[&](bool touch) {
+        const auto [x,y]=positionPan();
+        AppInput pan;
+        pan.DesktopPointer=pan.MouseRightDown=pan.MouseRightHeld=true;
+        pan.TouchCamera=touch;
+        pan.TouchX=x;pan.TouchY=y;
+        require(app.AllowsPortableWorldTouch(x,y),"pan anchor is covered by a control");
+        frame16(app,pan);
+        require(app.AllowsPortableWorldTouch(x+panDistance,y),"pan destination is covered by a control");
+        pan.TouchX+=panDistance;pan.MouseRightDown=false;
+        frame16(app,pan);
+        const auto delta=session.World()->State.CenterTile()-center;
+        pan.MouseRightHeld=false;pan.MouseRightUp=true;
+        frame16(app,pan);
+        return delta;
+    };
+    lot.Buy->DesktopQueryVisible=false;
+    const auto pcDelta=drag(false);
+    require(holder.Holding && holder.Holding->GUID==guid,"PC pan lost the ordinary catalog preview");
+    session.World()->State.CenterTile(center);
+    require(lot.Buy->Select(selected),"fixture could not reopen the same description after the PC pan");
+    frame16(app);
+    const auto direction=holder.Holding->Dir;
+    const auto preview=holder.Holding->TilePos;
+    const auto touchDelta=drag(true);
+    require(session.Budget()==50000 && holder.Holding && holder.Holding->TilePos==preview &&
+            holder.Holding->Dir==direction && !holder.Holding->Clicked && !lot.Buy->DesktopQueryVisible,
+            "two-finger camera capture moved or placed a held object");
+    std::cout<<"camera movement touch "<<touchDelta.X<<' '<<touchDelta.Y<<" PC "<<pcDelta.X<<' '<<pcDelta.Y<<'\n';
+    require(pcDelta!=st::Vector2{} && std::abs(pcDelta.X-touchDelta.X)<.0001 &&
+            std::abs(pcDelta.Y-touchDelta.Y)<.0001,
+            "touch did not reproduce the PC's camera movement");
+    session.World()->State.CenterTile(center);
+    frame16(app);
+
+    const auto place=[&](bool repeat) {
+        const auto locations=legalPositions(1);
+        require(!locations.empty(),"no legal spot in the fixture's visible lot");
+        AppInput touch;
+        touch.DesktopShift=repeat;touch.DesktopPointer=touch.Touching=touch.TouchDown=true;
+        touch.TouchX=locations.front().first;touch.TouchY=locations.front().second;
+        frame16(app,touch);
+        touch.Touching=touch.TouchDown=false;touch.TouchUp=true;
+        frame16(app,touch);
+    };
+    place(true);
+    require(session.Budget()==50000-price && holder.Holding && holder.Holding->GUID==guid,
+            "the touch repeat gesture did not retain another copy of the same item");
+    place(false);
+    require(session.Budget()==50000-2*price && !holder.Holding,
+            "a normal touch should place the second item and empty the hand");
+    std::cout<<"PASS Android world packets reproduce PC camera delta, two placements, and ordinary release\n";
+    return 0;
+}
+
+static int compactResidualPanels(App& app,LotSession& session) {
+    using FSO::SimAntics::Model::VMPersonDataVariable;
+    using FSO::Files::Formats::IFF::Chunks::InventoryItem;
+    using Tab=UILiveMode::Tab;
+    app.Speed=0;
+    auto& lot=*app.Lot();
+    auto* actor=session.SelectedSim();
+    auto* content=FSO::Content::Content::Get();
+    require(actor && content && content->Neighborhood,"compact panel fixture requires a live actor and neighborhood");
+    const auto position=[&](const char* id,int& x,int& y){return app.ScriptButtonPos(id,x,y);};
+    const auto exists=[&](const char* id){int x=0,y=0;return position(id,x,y);};
+    const auto tap=[&](const char* id) {
+        int x=0,y=0;
+        if (!position(id,x,y)) throw std::runtime_error(std::string("missing control: ")+id);
+        touch16(app,x,y);
+    };
+    lot.SetMode(LotScreen::Mode::Live);
+    frame16(app);
+
+    auto& neighborhood=*content->Neighborhood;
+    const auto* family=neighborhood.GetFamilyForHouse(session.HouseNumber);
+    auto* resident=neighborhood.GetNeighborByID(actor->GetPersonData(VMPersonDataVariable::NeighborId));
+    require(family && family->FamilyGUIDs.size()>=2 && resident && neighborhood.Neighbors,
+            "friends counter fixture requires a multi-member household");
+    bool mutualFriend=false;
+    for (auto& candidate:neighborhood.Neighbors->Entries) {
+        if (!candidate || candidate->PersonData.size()<=65 || !candidate->PersonData[61] ||
+            candidate->PersonData[65]>1 ||
+            std::find(family->FamilyGUIDs.begin(),family->FamilyGUIDs.end(),candidate->GUID)!=family->FamilyGUIDs.end())
+            continue;
+        resident->Relationships[candidate->NeighbourID]={100};
+        candidate->Relationships[resident->NeighbourID]={100};
+        mutualFriend=true;
+        break;
+    }
+    const auto friends=original::FamilyFriendsSnapshot(session);
+    require(mutualFriend && friends && *friends>0, "fixture must count an external mutual friend as on PC");
+    Canvas background(48,240);
+    require(UIGraphics::Get().DrawImage(background,"cpanel/Backgrounds/PanelBack.bmp",
+                Rect(0,0,48,240),Rect(0,0,60,100)),"mode strip art must be present in the install");
+    auto expected=background;
+    require(UIGraphics::Get().DrawButtonFit(expected,"cpanel/Buttons/camera.bmp",ButtonState::Disabled,
+                Rect(2,132,21,26)),"disabled camera art must be present in the install");
+    Canvas controls(48,240);
+    UIUCP::Draw(lot,controls,Rect(0,0,48,240));
+    size_t cameraPixels=0,cameraMatches=0;
+    for (int y=132;y<158;++y) for (int x=2;x<23;++x) {
+        const auto pixel=expected.Px[size_t(y)*48+x];
+        if (pixel==background.Px[size_t(y)*48+x]) continue;
+        ++cameraPixels;
+        cameraMatches+=controls.Px[size_t(y)*controls.Width+x]==pixel;
+    }
+    std::cout<<"disabled camera pixels "<<cameraMatches<<"/"<<cameraPixels<<'\n';
+    require(cameraPixels>20 && cameraMatches==cameraPixels && !exists("mode_photo"),
+            "compact photo button should match the disabled artwork without an actionable hit");
+    const Rect friendCount(16,188,28,12);
+    DrawTextCentered(expected,FontId::Small,friendCount,std::to_string(*friends),RGBA(41,231,90));
+    int friendInk=0,friendMatches=0;
+    for (int y=friendCount.Y;y<friendCount.Bottom();++y) for (int x=friendCount.X;x<friendCount.Right();++x) {
+        const auto index=size_t(y)*48+x;
+        if (expected.Px[index]==background.Px[index]) continue;
+        ++friendInk;
+        friendMatches+=controls.Px[index]==expected.Px[index];
+    }
+    require(friendInk>4 && friendMatches==friendInk,"compact mode panel omitted the PC household friends count");
+
+    auto& inventory=content->Neighborhood->InitInventoryForNID(actor->GetPersonData(VMPersonDataVariable::NeighborId));
+    const auto add=[&](int type,uint32_t guid,uint16_t count){
+        InventoryItem item;item.Type=type;item.GUID=guid;item.Count=count;inventory.push_back(item);
+    };
+    inventory.clear();
+    add(5,7,11);add(0,0x80000002u,22);add(4,7,33);add(7,0x99E81BECu,12);
+    tap("tab_inv");
+    int firstX=0,firstY=0,aliasX=0,aliasY=0;
+    require(position("compact_detail_inventory_1",firstX,firstY) &&
+            position("compact_detail_inventory_0",aliasX,aliasY) &&
+            !exists("compact_detail_inventory_2") && !exists("compact_detail_inventory_3") &&
+            aliasX>firstX+38 && aliasY==firstY,
+            "signed GUID sort, alias gap and gift filtering must match PC");
+    tap("compact_detail_inventory_0");
+    require(exists("compact_detail_close"),"last shared alias opens its actual inventory detail");
+    inventory[0].Count=12;
+    frame16(app);
+    require(!exists("compact_detail_close"),"a changed quantity kept a stale inventory popup");
+
+    for (uint32_t i=0;i<80;++i) add(0,0x40000000u+i,1);
+    frame16(app);
+    tap("inv_next");
+    require(exists("inv_prev"),"large inventory must reach the second page");
+    const auto beforeNeighbor=actor->GetPersonData(VMPersonDataVariable::NeighborId);
+    int16_t other=25000;
+    while (content->Neighborhood->GetInventoryByNID(other)) --other;
+    auto& second=content->Neighborhood->InitInventoryForNID(other);
+    second=inventory;
+    actor->SetPersonData(VMPersonDataVariable::NeighborId,other);
+    frame16(app);
+    require(!exists("inv_prev") && exists("inv_next"),"a different inventory owner did not reset pagination");
+    actor->SetPersonData(VMPersonDataVariable::NeighborId,beforeNeighbor);
+    tap("tab_interest");
+    require(lot.Live->CurrentTab==Tab::Interests,"human can enter Interests");
+    const auto pet=std::find_if(session.Family.begin(),session.Family.end(),[](auto* member) {
+        return member && member->GetPersonData(VMPersonDataVariable::Gender)>=2;
+    });
+    require(pet!=session.Family.end(),"fixture must include the household pet");
+    session.Select(int(pet-session.Family.begin()));
+    frame16(app);
+    require(lot.Live->CurrentTab==Tab::Mood && !exists("tab_interest") && exists("compact_detail_need_0"),
+            "a pet selection should reopen the same Needs tab that PC uses");
+    session.Select(session.IndexOfFamily(actor));
+    frame16(app);
+    require(lot.Live->CurrentTab==Tab::Mood && exists("tab_interest"),"returning to a human should restore the usable tab");
+
+    require(content->GetFameResource()!=nullptr,"fixture must include Superstar data");
+    actor->SetPersonData(VMPersonDataVariable::PersonsAge,18);
+    actor->SetPersonData(VMPersonDataVariable::JobPromotionLevel,0);
+    actor->SetPersonData(VMPersonDataVariable::JobType,1);
+    actor->SetPersonData(VMPersonDataVariable(80),400);
+    tap("tab_job");
+    require(!exists("compact_detail_fame") && exists("compact_detail_career"),"employment should take precedence over fame");
+    actor->SetPersonData(VMPersonDataVariable::JobType,0);
+    actor->SetPersonData(VMPersonDataVariable(80),0);
+    frame16(app);
+    require(!exists("compact_detail_fame") && exists("compact_detail_career"),"zero-score actor must show unemployment");
+    actor->SetPersonData(VMPersonDataVariable(80),400);
+    actor->SetPersonData(VMPersonDataVariable(81),4);
+    frame16(app);
+    require(exists("compact_detail_fame") && !exists("compact_detail_career"),"eligible actor must get the Fame panel");
+    tap("compact_detail_fame");
+    require(exists("compact_detail_close"),"eligible actor opens the Fame detail");
+    tap("compact_detail_close");
+
+    lot.SetMode(LotScreen::Mode::Build);
+    auto& build=*lot.Build;
+    build.SetTool(UIBuildMode::Tool::Terrain);
+    frame16(app);
+    require(build.Control && exists("draw_done"),"terrain highlight must activate a tool from the start");
+    const int initial=build.CaptureDesktopSelection().TerrainAction;
+    tap("draw_done");
+    require(!build.Control && exists("sub0"),"the armed toolbar must lead back to terrain selection");
+    tap("sub1");
+    require(build.Control && build.CaptureDesktopSelection().TerrainAction!=initial,
+            "switching subtools should keep an active terrain control");
+    const int remembered=build.CaptureDesktopSelection().TerrainAction;
+    lot.SetMode(LotScreen::Mode::Live);
+    require(!build.Control,"leaving Build must release its terrain control");
+    lot.SetMode(LotScreen::Mode::Build);
+    require(build.Control && build.CaptureDesktopSelection().TerrainAction==remembered,
+            "the highlighted terrain subtool should remain active after re-entering Build");
+    std::cout<<"PASS compact disabled photo, family friends, inventory aliases and invalidation, pet tab, Fame, and terrain\n";
+    return 0;
+}
+
 static int compactObjectHover(App& app, LotSession& session) {
     app.Speed = 0;
     auto& lot = *app.Lot();
@@ -623,18 +892,33 @@ static int compactObjectHover(App& app, LotSession& session) {
     int bx = 0, by = 0, x = 0, y = 0;
     require(lot.ScriptObjectPos("", bx, by, nullptr) && lot.ViewToTop(bx, by, x, y),
         "hover fixture needs one visible lot object");
-    int px = x, py = y;
-    bool found = false;
-    for (int dy = -5; dy <= 5 && !found; ++dy) {
-        for (int dx = -5; dx <= 5 && !found; ++dx) {
-            px = x + dx; py = y + dy;
-            found = session.PickDisplayObject(px, py, 1).ObjectID != 0;
+    (void)x;(void)y;
+    int px=-1,py=-1,badX=-1,badY=-1;
+    auto* actor=session.SelectedSim();
+    auto* vm=session.VM();
+    std::map<int16_t,bool> checked;
+    for (int sy=10;sy<app.Top.Height-10 && (px<0 || badX<0);sy+=4)
+        for (int sx=10;sx<app.Top.Width-10 && (px<0 || badX<0);sx+=4) {
+            const auto id=session.PickDisplayObject(sx,sy,1).ObjectID;
+            if (!id) continue;
+            const auto [known,inserted]=checked.emplace(id,false);
+            if (inserted) {
+                auto* target=vm->GetObjectById(id);
+                if (target && target->MultitileGroup) target=target->MultitileGroup->GetInteractionGroupLeader(target);
+                known->second=target && !target->Dead && !target->GetPieMenu(vm,actor,false).empty();
+            }
+            if (known->second && px<0) {px=sx;py=sy;}
+            if (!known->second && badX<0) {badX=sx;badY=sy;}
         }
-    }
-    require(found, "hover fixture did not locate a depth-tested tight pick");
-    lot.CursorX = px; lot.CursorY = py;
+    require(px>=0 && badX>=0,"need usable and unavailable objects in the same scene");
+    lot.CursorX=badX;lot.CursorY=badY;
     lot.ShowPointer();
     frame16(app);
+    require(lot.Live->CursorArt()=="Shared/cursors/LiveObjectUnavail.cur","unavailable object advertised actions");
+    lot.CursorX=px;lot.CursorY=py;
+    for (int i=0;i<3;++i) frame16(app);
+    require(lot.Live->CursorArt()=="Shared/cursors/LiveObjectAvail.cur" ||
+            lot.Live->CursorArt()=="Shared/cursors/LivePerson.cur","usable object has no usable cursor");
     const auto marks = [&] {
         size_t count = 0;
         for (int yy = std::max(0, py - 8); yy < std::min(app.Top.Height, py + 9); ++yy)
@@ -763,6 +1047,62 @@ static int compactCatalog(App& app, LotSession& session) {
     return 0;
 }
 
+static int retryableMapImports(App& app) {
+    namespace fs=std::filesystem;
+    namespace Raw=FSO::Content::TS1::RawIff;
+    using FSO::Content::TS1::RawIffChunk;
+    using FSO::Content::TS1::TS1FamilyImport;
+    using FSO::Content::TS1::TS1FamFile;
+    int x=0,y=0;
+    for (int i=0;i<240 && !app.ScriptHousePos(9,x,y);++i) app.Frame({},0);
+    require(app.ScriptHousePos(9,x,y),"import fixture needs the neighborhood map");
+    const auto hood=fs::path(app.Front()->SaveRoot())/"UserData";
+    const auto inbox=hood/"Import";
+    const auto familyClaim=inbox/"RecoveryFixture.FAM.importing";
+    const auto unfinished=inbox/"OngoingFixture.FAM.importing";
+    const auto lotClaim=inbox/"RecoveryFixture.RDT.importing";
+    fs::create_directories(inbox);
+    require(!fs::exists(familyClaim) && !fs::exists(lotClaim) && !fs::exists(unfinished),
+            "import fixture paths must belong to this run");
+    struct Claims {
+        std::array<fs::path,3> paths;
+        ~Claims(){for(const auto& path:paths){std::error_code ec;fs::remove_all(path,ec);}}
+    } cleanup{{familyClaim,unfinished,lotClaim}};
+    fs::create_directories(familyClaim/".retry");
+    fs::create_directories(lotClaim/".retry");
+    fs::create_directories(unfinished);
+    const auto familyPath=familyClaim/"RecoveryFixture.FAM";
+    const auto lotPath=lotClaim/"RecoveryFixture.RDT";
+    fs::copy_file(hood/"Tutorial.FAM",familyPath);
+    fs::copy_file(familyPath,unfinished/"OngoingFixture.FAM");
+    TS1FamFile family;
+    require(TS1FamilyImport::Read(familyPath.string(),family),"fixture Tutorial.FAM must be a readable archive");
+    std::vector<uint8_t> source;
+    std::vector<RawIffChunk> chunks;
+    const auto house=hood/"Houses/House09.iff";
+    require(Raw::ReadFile(house.string(),source) && Raw::Parse(source,chunks),"fixture requires the existing House09");
+    RawIffChunk metadata{"STR#",2000,0x10,"",Raw::MakeSTRFormat3({"Recovery fixture lot","Unchanged after declining.","999"})};
+    if (auto* previous=Raw::Find(chunks,"STR#",2000)) *previous=std::move(metadata);
+    else chunks.push_back(std::move(metadata));
+    require(Raw::WriteFileAtomic(lotPath.string(),Raw::Build(chunks)),"write a real editor-lot format");
+
+    front::NeighbourhoodScreen map(app.Front());
+    map.Enter(front::Area::Neighbourhood);
+    map.OpenImport();
+    require(map.Dialog.Open && map.Dialog.Buttons.size()==3 &&
+            map.Dialog.Message.find(original::UIString(family.Name))!=std::string::npos,
+            "player import must offer the retryable family");
+    AppInput decline;decline.Down=BTN_B;
+    map.Dialog.Update(decline);
+    require(map.Dialog.Open && map.Dialog.Message.find("Recovery fixture lot")!=std::string::npos,
+            "player import must skip the unmarked family claim and offer the retryable editor lot");
+    map.Dialog.Update(decline);
+    require(!map.Dialog.Open && fs::exists(familyPath) && fs::exists(lotPath) &&
+            fs::exists(unfinished/"OngoingFixture.FAM"),"declining must preserve all archive bytes");
+    std::cout<<"PASS actual neighborhood family and editor-lot queue opens retryable claims and skips active ones\n";
+    return 0;
+}
+
 static int compactRezone(App& app) {
     front::FrontDialog choices;
     Canvas bottom(App::BOT_W, App::BOT_H);
@@ -828,15 +1168,31 @@ static int compactParity(App& app, LotSession& session) {
     for (uint16_t i = 0; i < 9; ++i) {
         auto action = std::make_shared<VMQueuedAction>();
         action->UID = 200 + i;
+        action->Name="Independent action "+std::to_string(i);
         action->IconOwner(person);
         thread.Queue.push_back(std::move(action));
     }
     frame16(app);
     int x = 0, y = 0;
     require(app.ScriptButtonPos("queue8", x, y), "the ninth queue item had no compact hit target");
-    touch16(app, x, y);
+    const auto queueLabel=[&] {
+        return std::vector<uint32_t>(app.Top.Px.begin()+size_t(41)*app.Top.Width,
+                                     app.Top.Px.begin()+size_t(55)*app.Top.Width);
+    };
+    const auto beforeInspection=queueLabel();
+    touch16(app,x,y);
+    require(thread.Queue.size()==9 && queueLabel()!=beforeInspection,
+            "the last compact queue item must show its name without cancelling");
+    require(app.ScriptButtonPos("queue7", x, y), "other action with the same icon should be inspectable");
+    const auto afterFirst=queueLabel();
+    touch16(app,x,y);
+    require(thread.Queue.size()==9 && queueLabel()!=afterFirst,"inspection of distinct action with the same icon");
+    require(app.ScriptButtonPos("queue8",x,y),"last action is still available before confirmation");
+    touch16(app,x,y);
+    require(thread.Queue.size()==9,"changing the inspected action cancelled the previous one");
+    touch16(app,x,y);
     require(thread.Queue.size() == 8 && thread.Queue.back()->UID == 207,
-            "the last compact queue hit removed the wrong action");
+            "confirming the last compact queue item removed the wrong action");
     thread.Queue.clear();
     thread.ActiveQueueBlock = -1;
 
@@ -1151,6 +1507,25 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
         input.TextEvents.push_back({AppInput::TextEvent::Type::Accept, {}});
         screen.Update(input, 16);
     } else press(BTN_SELECT);
+    const auto pointsLeft=[&]{
+        const auto description=screen.Describe();
+        const auto marker=description.rfind("points left ");
+        require(marker!=std::string::npos,"must be editing a Sim");
+        return std::stoi(description.substr(marker+12));
+    };
+    int x=0,y=0;
+    require(screen.ScriptButtonPos("led0_9",x,y),"ninth trait LED must be reachable");
+    const auto clickTrait=[&]{
+        AppInput pointer;
+        pointer.DesktopPointer=desktop;
+        pointer.TouchX=x;pointer.TouchY=y;pointer.Touching=pointer.TouchDown=true;
+        screen.Update(pointer,16);
+        pointer.Touching=pointer.TouchDown=false;pointer.TouchUp=true;
+        screen.Update(pointer,16);
+    };
+    const int before=pointsLeft();
+    clickTrait();
+    require(pointsLeft()==before-1,"a faraway LED must apply one personality point");
     press(BTN_A);
     if (screen.Family().Members.empty()) press(BTN_A);
     if (screen.Family().Members.empty()) std::cerr << screen.Describe() << screen.Log;
@@ -1881,6 +2256,36 @@ static int compactLiveAssets(App& app, LotSession& session) {
         for (size_t i = 0; i < painted.Px.size(); ++i)
             if (painted.Px[i] == base.Px[i]) painted.Px[i] = 0;
     };
+    const auto checkHelpPictures = [&](const Canvas& detail, const auto& keys, const char* failure) {
+        const int line = LineHeight(FontId::Small);
+        const int artHeight = (info.H - line - 26) / int(keys.size());
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const auto result = original::BuildHelpObjectThumbnail(keys[i], false);
+            const auto& image = result.image;
+            require(image.width && image.height, "Missing an authored help object");
+            Canvas source(image.width, image.height);
+            for (size_t pixel = 0; pixel < image.pixels.size(); ++pixel) {
+                const auto& rgb = image.pixels[pixel];
+                source.Px[pixel] = RGBA(rgb[0], rgb[1], rgb[2], rgb[3]);
+            }
+            const auto scale = std::min(60.f / source.Width, float(artHeight) / source.Height);
+            const int x = info.Right() - 66, y = info.Y + line + 6 + int(i) * artHeight;
+            const auto base = background(Rect(x, y, std::max(1, int(source.Width * scale)),
+                std::max(1, int(source.Height * scale))));
+            auto expected = base;
+            expected.BlitScaled(source.Px.data(), source.Width, source.Height,
+                Rect(0, 0, expected.Width, expected.Height), true);
+            maskUnchanged(expected, base);
+            require(matches(detail, expected, x, y), failure);
+        }
+    };
+    require(live.Tap("tab_mood"), "Cannot open Needs in the compact panel");
+    require(live.Tap("compact_detail_need_0"), "Cannot consult the human Hunger help");
+    const auto hunger=odh_host::original_needs_help(0,false);
+    require(hunger.has_value(), "Hunger must have a shared PC reference");
+    checkHelpPictures(draw(), hunger->objects, "The compact help did not draw both authored Hunger objects");
+    std::cout<<"PASS two authored PC Hunger illustrations in compact detail\n";
+    require(live.Tap("compact_detail_close"), "The compact Hunger help must close");
 
     Canvas portrait;
     CTSS* text = nullptr;
@@ -2027,29 +2432,12 @@ static int compactLiveAssets(App& app, LotSession& session) {
             "The inventory card did not render the authored localized description");
 
     require(live.Tap("tab_job"), "Cannot open Career in the compact panel");
+    actor.SetPersonData(VMPersonDataVariable::JobType,0);
+    actor.SetPersonData(VMPersonDataVariable(80),400);
     actor.SetPersonData(VMPersonDataVariable(81), 0); // The beginner card has two distinct previews.
     require(live.Tap("compact_detail_fame"), "Cannot open the actual fame artifact card");
-    const auto fame = draw();
-    const int artHeight = (info.H - line - 26) / 2;
-    for (size_t i = 0; i < original::fame_activity_previews[0].size(); ++i) {
-        const auto key = original::fame_activity_previews[0][i];
-        const auto result = original::BuildHelpObjectThumbnail(key, false);
-        const auto& image = result.image;
-        require(image.width && image.height, "Missing authored activity source for the beginner fame card");
-        Canvas source(image.width, image.height);
-        for (size_t pixel = 0; pixel < image.pixels.size(); ++pixel) {
-            const auto& rgb = image.pixels[pixel];
-            source.Px[pixel] = RGBA(rgb[0], rgb[1], rgb[2], rgb[3]);
-        }
-        const auto scale = std::min(60.f / source.Width, float(artHeight) / source.Height);
-        const int x = info.Right() - 66, y = info.Y + line + 6 + int(i) * artHeight;
-        const auto base = background(Rect(x, y, std::max(1, int(source.Width * scale)), std::max(1, int(source.Height * scale))));
-        auto expected = base;
-        expected.BlitScaled(source.Px.data(), source.Width, source.Height, Rect(0, 0, expected.Width, expected.Height), true);
-        maskUnchanged(expected, base);
-        require(matches(fame, expected, x, y),
-                "One of the two beginner activity previews is absent");
-    }
+    checkHelpPictures(draw(), original::fame_activity_previews[0],
+        "One of the two beginner activity previews is absent");
     std::cout << "PASS off-lot neighbor " << relatedId << ": colored fallback portrait, scores 73/-42, sign and biography\n"
               << "PASS Inventory catalog plate and localized details for " << itemGuid << "; two rendered Fame previews\n";
     return 0;
@@ -2200,7 +2588,7 @@ int main(int argc,char**argv){try{
  if(compact || mode=="desktop-visit-art" || mode=="desktop-old-town-art")CheatState::Get().Sweep=false;
  bool titleMusicRequested = false;
  App a;App::Config c;c.DataRoot=argv[1];c.SaveRoot=argv[2];c.CacheDir=argv[3];c.Desktop=!compact;c.SkipIntro=true;c.VMBudgetMs=0;
- c.PortableControls=casReading || (phonebookPages && mode!="phonebook-pages-wheel");
+ c.PortableControls=casReading || mode=="portable-desktop-touch" || (phonebookPages && mode!="phonebook-pages-wheel");
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
  if (audioTest) {
@@ -2226,6 +2614,7 @@ int main(int argc,char**argv){try{
  if(mode=="presented")return presented(a);
  if(mode=="desktop-old-town-art" || mode=="compact-old-town-art")return oldTownArt(a);
  if(mode=="compact-rezone")return compactRezone(a);
+ if(mode=="compact-retry-import" || mode=="desktop-retry-import")return retryableMapImports(a);
  if(mode=="compact-parity"){
   a.Front()->Settings().AutonomyLevel=0;
   a.Front()->Settings().FreeWill=true;
@@ -2238,7 +2627,8 @@ int main(int argc,char**argv){try{
                            mode=="desktop-spellbook" || mode=="compact-spellbook" ||
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
-                           mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait;
+                           mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
+                           mode=="portable-desktop-touch";
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -2249,8 +2639,10 @@ int main(int argc,char**argv){try{
  auto vm=s->VM();
  if(mode=="vacation-picker")return vacationPicker(a,*s);
  if(mode=="compact-tutorial")return compactTutorial(a,*s);
+ if(mode=="compact-residual-panels")return compactResidualPanels(a,*s);
  if(cancelTutorial)return cancelTutorialFromOptions(a,*s);
  if(mode=="compact-focus")return compactFocus(a,*s);
+ if(mode=="portable-desktop-touch")return portableDesktopTouch(a,*s);
  if(mode=="compact-object-hover")return compactObjectHover(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);
