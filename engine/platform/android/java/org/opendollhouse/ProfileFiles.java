@@ -23,9 +23,11 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
@@ -229,6 +231,7 @@ final class ProfileFiles {
             ZipEndInput bytes = new ZipEndInput(new BufferedInputStream(source));
             try (ZipInputStream zip = new ZipInputStream(bytes)) {
                 Set<String> names = new HashSet<>();
+                Map<String, String> spellings = new HashMap<>();
                 long remaining = PROFILE_LIMIT;
                 for (ZipEntry entry; (entry = zip.getNextEntry()) != null; zip.closeEntry()) {
                     String name = entry.getName();
@@ -237,13 +240,21 @@ final class ProfileFiles {
                     if (parts.length > 32 || names.size() >= ENTRY_LIMIT || !names.add(name.toLowerCase(Locale.ROOT)))
                         throw new IOException("Too many paths or duplicate paths in profile ZIP.");
                     Path output = stage;
-                    for (int i = 0; i < parts.length - 1; i++) output = directory(output, parts[i]);
-                    String filename = safeName(parts[parts.length - 1]);
+                    StringBuilder relative = new StringBuilder();
+                    for (int i = 0; i < parts.length; i++) {
+                        String part = safeName(parts[i]);
+                        if (i != 0) relative.append('/');
+                        String spelling = relative.append(part).toString();
+                        String previous = spellings.putIfAbsent(spelling.toLowerCase(Locale.ROOT), spelling);
+                        if ((previous != null && !previous.equals(spelling)) || spellings.size() > ENTRY_LIMIT)
+                            throw new IOException("Too many paths or case-ambiguous paths in profile ZIP.");
+                        if (i + 1 < parts.length || entry.isDirectory()) output = directory(output, part);
+                        else output = output.resolve(part);
+                    }
                     if (entry.isDirectory()) {
                         if (zip.read() != -1) throw new IOException("Directory contains unexpected data.");
-                        directory(output, filename);
                     } else {
-                        try (OutputStream out = Files.newOutputStream(output.resolve(filename),
+                        try (OutputStream out = Files.newOutputStream(output,
                                 java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)) {
                             remaining -= copy(zip, out, remaining);
                         }

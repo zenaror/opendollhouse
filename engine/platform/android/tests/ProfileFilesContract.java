@@ -102,6 +102,9 @@ public final class ProfileFilesContract {
             "UserData/Neighborhood.iff"))), "ambiguous backslash paths must fail");
         rejects(() -> ProfileFiles.importProfile(root, new ByteArrayInputStream(zip("UserData/Neighborhood.iff",
             "UserData/NEIGHBORHOOD.IFF"))), "a case-ambiguous ZIP must fail");
+        rejects(() -> ProfileFiles.importProfile(root, new ByteArrayInputStream(zip("UserData/Neighborhood.iff",
+            "UserData/PhotoAlbum/first.jpg", "UserData/photoalbum/second.jpg"))),
+            "case-ambiguous implicit directories must fail before publishing the profile");
         rejects(() -> ProfileFiles.importProfile(root, new ByteArrayInputStream(zip("UserData/",
             "UserData/Neighborhood.iff"))), "a directory record carrying bytes must fail");
         rejects(() -> ProfileFiles.importProfile(root, new ByteArrayInputStream(zip("other.txt"))),
