@@ -94,16 +94,8 @@ final class LauncherDocuments {
     }
 
     private void exportProfile(Path profile, Uri tree) throws IOException {
-        Path stage = Files.createTempFile(cacheRoot, "profile-export-", ".zip");
-        try {
-            try (OutputStream out = Files.newOutputStream(stage)) {
-                ProfileFiles.exportProfile(profile, out);
-            }
-            publishExport(tree, "application/zip", "OpenDollhouse-profile.zip", stage,
-                    Files.size(stage));
-        } finally {
-            Files.deleteIfExists(stage);
-        }
+        ProfileFiles.stageExport(privateRoot, cacheRoot, profile, (stage, size) ->
+            publishExport(tree, "application/zip", "OpenDollhouse-profile.zip", stage, size));
     }
 
     private void exportExchange(Path source, Uri tree) throws IOException {

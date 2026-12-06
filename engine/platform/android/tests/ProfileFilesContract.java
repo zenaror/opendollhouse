@@ -86,6 +86,31 @@ public final class ProfileFilesContract {
             !restored.equals(original) && Files.readAllBytes(house)[0] == 42, "import must preserve existing save roots");
         System.out.println("PASS profile ZIP round-trip, selectable private slot, family/lot transfer and preserved legacy root");
 
+        Path launcherCache = ProfileFiles.directory(root, "launcher-cache");
+        Path abandonedExport = Files.createTempFile(launcherCache, "profile-export-", ".zip");
+        Path arbitrary = Files.write(launcherCache.resolve("profile-export-manual.zip"), new byte[]{1});
+        Path shapedDirectory = Files.createDirectory(launcherCache.resolve("profile-export-0000.zip"));
+        ProfileFiles.stageExport(root, launcherCache, original, (stage, size) -> {
+            check(size > 0 && !Files.exists(abandonedExport), "export must retire an abandoned private spool");
+            ProfileFiles.recoverExports(root, launcherCache);
+            check(Files.size(stage) == size, "recreated launcher must leave the active export spool intact");
+            rejects(() -> ProfileFiles.stageExport(root, launcherCache, original, (path, bytes) -> {}),
+                    "a concurrent exporter must not replace the first spool");
+        });
+        Path startupOrphan = Files.createTempFile(launcherCache, "profile-export-", ".zip");
+        ProfileFiles.recoverExports(root, launcherCache);
+        check(!Files.exists(startupOrphan) && Files.isRegularFile(arbitrary) && Files.isDirectory(shapedDirectory) &&
+            Files.readAllBytes(house)[0] == 42, "recovery removes only abandoned owned ZIPs");
+        rejects(() -> ProfileFiles.stageExport(root, launcherCache, original, (stage, bytes) -> {
+            throw new IOException("provider fault");
+        }), "provider errors must reach the caller");
+        try (java.nio.file.DirectoryStream<Path> pending = Files.newDirectoryStream(launcherCache, "profile-export-*.zip")) {
+            int files = 0;
+            for (Path unused : pending) files++;
+            check(files == 2, "failed publish must clean its spool");
+        }
+        System.out.println("PASS abandoned export spool cleanup, active export protected, failure leaves earlier data intact");
+
         Path queue = ProfileFiles.directory(user, "Import");
         ProfileFiles.copyDocument(new ByteArrayInputStream(new byte[]{47}), queue, "CIDADE.MTL", 10, false);
         check(ProfileFiles.exchangeName("CIDADE.MTL") && ProfileFiles.exchangeName("sim.mtf") &&

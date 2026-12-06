@@ -130,11 +130,17 @@ public class LauncherActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
         Path root = privateRoot();
+        Path cache = getCacheDir().toPath();
         new Thread(() -> {
             try {
                 ProfileFiles.recoverImports(root);
             } catch (IOException error) {
                 android.util.Log.w("OpenDollhouse", "Could not clean abandoned profile imports", error);
+            }
+            try {
+                ProfileFiles.recoverExports(root, cache);
+            } catch (IOException error) {
+                android.util.Log.w("OpenDollhouse", "Could not clean abandoned profile exports", error);
             }
         }, "ODH profile recovery").start();
     }

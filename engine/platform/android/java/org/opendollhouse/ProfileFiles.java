@@ -30,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -42,6 +43,7 @@ final class ProfileFiles {
     private static final LinkOption NO_LINKS = LinkOption.NOFOLLOW_LINKS;
     private static final int ENTRY_LIMIT = 50000;
     private static final int NEIGHBOURHOOD_COUNT = 10; // UserDataSetup::MaxNeighbourhoods
+    private static final AtomicBoolean EXPORT_BUSY = new AtomicBoolean();
 
     static Path profile(Path privateRoot, String id) throws IOException {
         if (id == null || DEFAULT.equals(id)) return privateRoot.resolve("saves");
@@ -188,7 +190,7 @@ final class ProfileFiles {
 
     static synchronized String importProfile(Path privateRoot, InputStream source) throws IOException {
         Path profiles = directory(privateRoot, "profiles");
-        try (FileChannel channel = openImportLock(profiles); FileLock lock = tryImportLock(channel)) {
+        try (FileChannel channel = openLock(profiles.resolve(".import.lock")); FileLock lock = tryLock(channel)) {
             if (lock == null) throw new IOException("A profile import is already in progress.");
             recoverImportsLocked(profiles);
             return importProfileLocked(profiles, source);
@@ -198,17 +200,16 @@ final class ProfileFiles {
     static synchronized void recoverImports(Path privateRoot) throws IOException {
         Path profiles = privateRoot.resolve("profiles");
         if (!Files.isDirectory(profiles, NO_LINKS)) return;
-        try (FileChannel channel = openImportLock(profiles); FileLock lock = tryImportLock(channel)) {
+        try (FileChannel channel = openLock(profiles.resolve(".import.lock")); FileLock lock = tryLock(channel)) {
             if (lock != null) recoverImportsLocked(profiles);
         }
     }
 
-    private static FileChannel openImportLock(Path profiles) throws IOException {
-        return FileChannel.open(profiles.resolve(".import.lock"), StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE, NO_LINKS);
+    private static FileChannel openLock(Path path) throws IOException {
+        return FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE, NO_LINKS);
     }
 
-    private static FileLock tryImportLock(FileChannel channel) throws IOException {
+    private static FileLock tryLock(FileChannel channel) throws IOException {
         try {
             return channel.tryLock();
         } catch (OverlappingFileLockException busy) {
@@ -355,6 +356,51 @@ final class ProfileFiles {
 
         private static boolean directoryExtent(long offset, long size, long end, int entries) {
             return offset >= 0 && offset <= end && size >= 46L * entries && size == end - offset;
+        }
+    }
+
+    interface ExportPublisher {
+        void publish(Path archive, long size) throws IOException;
+    }
+
+    static void stageExport(Path privateRoot, Path cacheRoot, Path profile, ExportPublisher publisher) throws IOException {
+        if (!EXPORT_BUSY.compareAndSet(false, true)) throw new IOException("A profile export is already in progress.");
+        try (FileChannel channel = openLock(privateRoot.resolve(".profile-export.lock"));
+             FileLock lock = tryLock(channel)) {
+            if (lock == null) throw new IOException("A profile export is already in progress.");
+            recoverExportsLocked(cacheRoot);
+            Path stage = Files.createTempFile(cacheRoot, "profile-export-", ".zip");
+            try {
+                try (OutputStream out = Files.newOutputStream(stage)) {
+                    exportProfile(profile, out);
+                }
+                publisher.publish(stage, Files.size(stage));
+            } finally {
+                Files.deleteIfExists(stage);
+            }
+        } finally {
+            EXPORT_BUSY.set(false);
+        }
+    }
+
+    static void recoverExports(Path privateRoot, Path cacheRoot) throws IOException {
+        if (!Files.isDirectory(cacheRoot, NO_LINKS) || !EXPORT_BUSY.compareAndSet(false, true)) return;
+        // Keep the lock out of the cache so OS eviction cannot replace its inode.
+        // The in-process guard also keeps a second channel from dropping the process's file lock.
+        try (FileChannel channel = openLock(privateRoot.resolve(".profile-export.lock"));
+             FileLock lock = tryLock(channel)) {
+            if (lock != null) recoverExportsLocked(cacheRoot);
+        } finally {
+            EXPORT_BUSY.set(false);
+        }
+    }
+
+    private static void recoverExportsLocked(Path cacheRoot) throws IOException {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(cacheRoot, "profile-export-*.zip")) {
+            for (Path entry : entries) {
+                if (entry.getFileName().toString().matches("profile-export-[0-9]+\\.zip") &&
+                        Files.isRegularFile(entry, NO_LINKS)) Files.deleteIfExists(entry);
+            }
         }
     }
 
