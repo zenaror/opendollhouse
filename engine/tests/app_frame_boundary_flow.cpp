@@ -36,6 +36,7 @@
 #include "content/TS1CharacterFiles.h"
 #include "content/TS1JobProvider.h"
 #include "content/TS1PersonalText.h"
+#include "files/FilePool.h"
 #include "files/formats/iff/chunks/CARR.h"
 #include "files/formats/iff/chunks/BMP.h"
 #include "files/formats/iff/chunks/CTSS.h"
@@ -2127,6 +2128,75 @@ static int liveWorkDetail(App& app, LotSession& session, bool desktop) {
         require(after==canvas.Px,"refresh and reopening must produce the same rank, description and preview");
         std::cout << "Fame preview changed pixels " << artDelta << '\n';
     }
+    auto& neighborhood=*FSO::Content::Content::Get()->Neighborhood;
+    const auto neighbor=actor.GetPersonData(PD::NeighborId);
+    auto* resident=neighborhood.GetNeighborByID(neighbor);
+    require(resident && neighborhood.Neighbors,"fixture needs the resident's neighborhood record");
+    using Neighbor=FSO::Files::Formats::IFF::Chunks::Neighbour;
+    Neighbor* external=nullptr;
+    for (auto& candidate:neighborhood.Neighbors->Entries) {
+        if (!candidate || candidate->NeighbourID==neighbor || candidate->Unknown1==0 ||
+            candidate->PersonData.size()<=81 || !candidate->PersonData[61] ||
+            candidate->PersonData[61]==resident->PersonData[61]) continue;
+        resident->Relationships[candidate->NeighbourID]={100};
+        candidate->Relationships[neighbor]={100};
+        candidate->PersonData[81]=0;
+        const auto total=neighborhood.GetFriendFameInHalfStars(neighbor);
+        candidate->PersonData[81]=8;
+        const bool counts=neighborhood.GetFriendFameInHalfStars(neighbor)==total+8;
+        candidate->PersonData[81]=0;
+        if (counts) { external=candidate.get(); break; }
+    }
+    require(external,"fixture needs a mutual friend outside the household");
+    const auto baseStars=neighborhood.GetFriendFameInHalfStars(neighbor);
+    if (!desktop) {
+        int pages=0;
+        while (visible("compact_detail_next") && pages++<24) tap("compact_detail_next");
+        require(!visible("compact_detail_next") && visible("compact_detail_prev"),
+                "fixture must expose the friends line on a scrolled Fame card");
+    }
+    draw();
+    Rect friendRegion, previewRegion;
+    if (desktop) {
+        const auto desktopFame=original::DesktopOriginalFameLayout(canvas.Width,canvas.Height,14);
+        require(desktopFame.has_value(),"native PC Fame layout");
+        friendRegion=desktopFame->friends;
+    } else {
+        const auto panel=lot.PanelRect;
+        friendRegion=Rect(panel.X+8,panel.Y+69,panel.W-84,panel.H-91);
+        previewRegion=Rect(panel.Right()-68,panel.Y+69,60,panel.H-91);
+    }
+    const auto delta=[&](const auto& frame,const Rect& area) {
+        size_t pixels=0;
+        for (int y=area.Y;y<area.Bottom();++y) {
+            for (int x=area.X;x<area.Right();++x) {
+                const auto i=size_t(y)*canvas.Width+x;
+                pixels+=frame[i]!=canvas.Px[i];
+            }
+        }
+        return pixels;
+    };
+    const auto unchanged=canvas.Px;
+    const auto warmIO=FSO::Files::FilePool::Stats;
+    draw();
+    require(delta(unchanged,friendRegion)==0,"control Fame frame must be stable");
+    external->PersonData[81]=8;
+    draw();
+    const auto increased=delta(unchanged,friendRegion);
+    require(increased>20 && delta(unchanged,previewRegion)==0 &&
+            actor.GetPersonData(PD(81))==4 && visible(closeFame) &&
+            neighborhood.GetFriendFameInHalfStars(neighbor)==baseStars+8,
+            "friend gains must update the visible number without refreshing the rank preview");
+    if (!desktop) require(visible("compact_detail_prev"),"friend gains must retain scroll");
+    external->PersonData[81]=0;
+    draw();
+    require(delta(unchanged,friendRegion)==0 && delta(unchanged,previewRegion)==0 && visible(closeFame),
+            "friend losses must restore the previous display with the same rank and scroll");
+    const auto afterIO=FSO::Files::FilePool::Stats;
+    if (!desktop) require(afterIO.Opens==warmIO.Opens && afterIO.Reads==warmIO.Reads,
+                          "updating a warm compact Fame card should not load artwork or read resources");
+    std::cout<<"PASS same-rank friend stars "<<baseStars<<" -> "<<baseStars+8<<" -> "<<baseStars
+             <<", changed pixels "<<increased<<'\n';
     actor.SetPersonData(PD(80),0);
     draw();
     require(!visible(closeFame) && visible(career),"ineligible Sim must see Career without a stale Fame detail");
@@ -2416,8 +2486,7 @@ static int compactLiveAssets(App& app, LotSession& session) {
         for (size_t i = 0; i < painted.Px.size(); ++i)
             if (painted.Px[i] == base.Px[i]) painted.Px[i] = 0;
     };
-    const auto checkHelpPictures = [&](const Canvas& detail, const auto& keys, const char* failure) {
-        const int line = LineHeight(FontId::Small);
+    const auto checkHelpPictures = [&](const Canvas& detail, const auto& keys, int line, const char* failure) {
         const int artHeight = (info.H - line - 26) / int(keys.size());
         for (size_t i = 0; i < keys.size(); ++i) {
             const auto result = original::BuildHelpObjectThumbnail(keys[i], false);
@@ -2443,7 +2512,7 @@ static int compactLiveAssets(App& app, LotSession& session) {
     require(live.Tap("compact_detail_need_0"), "Cannot consult the human Hunger help");
     const auto hunger=odh_host::original_needs_help(0,false);
     require(hunger.has_value(), "Hunger must have a shared PC reference");
-    checkHelpPictures(draw(), hunger->objects, "The compact help did not draw both authored Hunger objects");
+    checkHelpPictures(draw(), hunger->objects, LineHeight(FontId::Small), "The compact help did not draw both authored Hunger objects");
     std::cout<<"PASS two authored PC Hunger illustrations in compact detail\n";
     require(live.Tap("compact_detail_close"), "The compact Hunger help must close");
 
@@ -2596,7 +2665,10 @@ static int compactLiveAssets(App& app, LotSession& session) {
     actor.SetPersonData(VMPersonDataVariable(80),400);
     actor.SetPersonData(VMPersonDataVariable(81), 0); // The beginner card has two distinct previews.
     require(live.Tap("compact_detail_fame"), "Cannot open the actual fame artifact card");
-    checkHelpPictures(draw(), original::fame_activity_previews[0],
+    const auto rank=original::CaptureDesktopFame(session);
+    require(rank.level_title.has_value(),"The beginner Fame card needs its authored PC detail title");
+    const int heading=LineHeight(FontId::Bold)*int(front::WrapUTF8(FontId::Bold,*rank.level_title,info.W-30).size());
+    checkHelpPictures(draw(), original::fame_activity_previews[0], heading,
         "One of the two beginner activity previews is absent");
     std::cout << "PASS off-lot neighbor " << relatedId << ": colored fallback portrait, scores 73/-42, sign and biography\n"
               << "PASS Inventory catalog plate and localized details for " << itemGuid << "; two rendered Fame previews\n";

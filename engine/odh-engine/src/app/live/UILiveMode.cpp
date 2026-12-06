@@ -985,20 +985,25 @@ UILiveMode::CareerSelection UILiveMode::CareerSource(VMAvatar& sim) {
         (sim.GetPersonData(VMPersonDataVariable::Gender)&1)!=0};
 }
 
-bool UILiveMode::RefreshCompactFame(VMAvatar& sim) {
+bool UILiveMode::RefreshCompactFame(VMAvatar& sim, bool continuing) {
     using namespace FSO::Files::Formats::IFF::Chunks;
     const auto level=sim.GetPersonData(VMPersonDataVariable(81));
     if (level<0 || level>10) return false;
     auto* content=FSO::Content::Content::Get();
     auto* fame=CompactFameResource(content,sim);
     if (!fame) return false;
+    const auto neighbor=sim.GetPersonData(VMPersonDataVariable::NeighborId);
+    std::optional<int32_t> friendStars;
+    if (content->Neighborhood)
+        friendStars=content->Neighborhood->GetFriendFameInHalfStars(neighbor);
+    const bool sameRank=continuing && _CompactFame && _CompactFame->rank==level;
+    if (sameRank && _CompactFame->friends==friendStars) return true;
     auto* labels=fame->Get<STR>(1);
     auto title=original::FameLabel(labels,original::FameDetailTitle(size_t(level)));
     auto body=original::FameLabel(labels,original::FameDetailDescription(size_t(level)));
     if (!title || title->empty() || !body) return false;
-    const auto neighbor=sim.GetPersonData(VMPersonDataVariable::NeighborId);
-    if (content->Neighborhood) {
-        const auto half=content->Neighborhood->GetFriendFameInHalfStars(neighbor);
+    if (friendStars) {
+        const auto half=*friendStars;
         const auto value=half>0 ? std::to_string(half/2)+(half%2?".5":".0") : std::to_string(half)+".0";
         auto friends=original::FameLabel(labels,37).value_or("");
         if (!friends.empty()) {
@@ -1022,14 +1027,16 @@ bool UILiveMode::RefreshCompactFame(VMAvatar& sim) {
             if (!name.empty()) *body+="\n"+name+": "+std::to_string(points);
         }
     }
-    for (size_t i=0;i<_CompactDetailArt.size();++i)
-        _CompactDetailArt[i]=CompactFameActivity(original::fame_activity_previews[size_t(level)][i]);
+    if (!sameRank) {
+        for (size_t i=0;i<_CompactDetailArt.size();++i)
+            _CompactDetailArt[i]=CompactFameActivity(original::fame_activity_previews[size_t(level)][i]);
+        _CompactDetailScroll=0;
+    }
     _CompactDetailTitle=std::move(*title);
     _CompactDetailBody=std::move(*body);
     _CompactDetailKind=CompactDetailKind::Fame;
-    _CompactFame=FameSelection{sim.ObjectID,neighbor,level};
+    _CompactFame=FameSelection{sim.ObjectID,neighbor,level,friendStars};
     _CompactDetailDrawn=false;
-    _CompactDetailScroll=0;
     Expanded=true;
     return true;
 }
@@ -1046,7 +1053,7 @@ void UILiveMode::ReconcileCompactWorkDetail(VMAvatar* sim) {
         if (available && _CompactFame && CompactFameEligible(*sim) &&
             _CompactFame->actor==sim->ObjectID &&
             _CompactFame->neighbor==sim->GetPersonData(VMPersonDataVariable::NeighborId)) {
-            if (_CompactFame->rank==sim->GetPersonData(VMPersonDataVariable(81)) || RefreshCompactFame(*sim))
+            if (RefreshCompactFame(*sim,true))
                 return;
         }
     } else return;

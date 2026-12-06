@@ -77,11 +77,12 @@ private:
     };
     struct FameSelection {
         int16_t actor, neighbor, rank;
+        std::optional<int32_t> friends;
     };
     std::optional<CareerSelection> _CompactCareer;
     std::optional<FameSelection> _CompactFame;
     static CareerSelection CareerSource(FSO::SimAntics::VMAvatar& sim);
-    bool RefreshCompactFame(FSO::SimAntics::VMAvatar& sim);
+    bool RefreshCompactFame(FSO::SimAntics::VMAvatar& sim, bool continuing = false);
     void ReconcileCompactWorkDetail(FSO::SimAntics::VMAvatar* sim);
     void DrawCompactDetail(Canvas& c, const Rect& r);
     odh_host::LiveRelationshipFilter _RelationshipFilter=odh_host::LiveRelationshipFilter::all;
