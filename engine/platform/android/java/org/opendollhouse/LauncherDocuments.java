@@ -52,8 +52,8 @@ final class LauncherDocuments {
             if (detail == null) detail = "Profile exported.";
             break;
         case IMPORT_EXCHANGE:
-            importExchange(profile, uri);
-            detail = "File copied to UserData/Import. Open Import in the neighbourhood to use them.";
+            String queued = importExchange(profile, uri);
+            detail = "Copied " + queued + " to UserData/Import. Open Import in the neighbourhood to use it.";
             break;
         case EXPORT_EXCHANGE:
             Path source = null;
@@ -87,15 +87,14 @@ final class LauncherDocuments {
         return new TransferState.Result(detail, imported, patches, request == PATCH_IMPORT);
     }
 
-    private void importExchange(Path profile, Uri uri) throws IOException {
+    private String importExchange(Path profile, Uri uri) throws IOException {
         if (!ProfileFiles.hasNeighbourhood(profile))
             throw new IOException("Open the game once to prepare the selected profile.");
         String name = documentName(uri);
         if (!ProfileFiles.exchangeName(name)) throw new IOException("Choose a family or lot export file.");
-        ProfileFiles.stageDocument(privateRoot, stage -> {
+        return ProfileFiles.stageDocument(privateRoot, stage -> {
             try (InputStream in = openInput(uri)) {
-                return ProfileFiles.copyDocument(in, ProfileFiles.exchangeInbox(profile), name,
-                        ProfileFiles.DOCUMENT_LIMIT, false, stage);
+                return ProfileFiles.copyExchangeDocument(in, ProfileFiles.exchangeInbox(profile), name, stage);
             }
         });
     }

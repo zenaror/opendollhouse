@@ -123,6 +123,35 @@ final class ProfileFiles {
         return name.toLowerCase(Locale.ROOT).matches(".+\\.(fam|mtf|rdt|cmt|dtl|vil|stl|mtl)");
     }
 
+    static String copyExchangeDocument(InputStream source, Path inbox, String name, Path stage) throws IOException {
+        Set<String> occupied = new HashSet<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(inbox)) {
+            for (Path entry : entries) {
+                String folded = entry.getFileName().toString().toLowerCase(Locale.ROOT);
+                occupied.add(folded);
+                // The engine can keep a claimed import for retry in <archive>.importing[-N].
+                int claim = folded.lastIndexOf(".importing");
+                if (claim > 0 && Files.isDirectory(entry, NO_LINKS) &&
+                        folded.substring(claim).matches("\\.importing(-[0-9]+)?"))
+                    occupied.add(folded.substring(0, claim));
+            }
+        }
+        // Keep distinct imports without creating names the portable ZIP cannot represent together.
+        String queued = name;
+        if (occupied.contains(name.toLowerCase(Locale.ROOT))) {
+            int extension = name.lastIndexOf('.');
+            int stemEnd = name.offsetByCodePoints(0, Math.min(50, name.codePointCount(0, extension)));
+            String stem = name.substring(0, stemEnd);
+            String suffix = name.substring(extension);
+            int copy = 2;
+            do {
+                queued = stem + "-" + copy++ + suffix;
+            } while (occupied.contains(queued.toLowerCase(Locale.ROOT)));
+        }
+        copyDocument(source, inbox, queued, DOCUMENT_LIMIT, false, stage);
+        return queued;
+    }
+
     static boolean hasNeighbourhood(Path root) {
         if (!Files.isDirectory(root, NO_LINKS)) return false;
         for (int i = 1; i <= NEIGHBOURHOOD_COUNT; i++) {
