@@ -502,11 +502,17 @@ void FamilyPicker::DrawTop(Canvas& top) {
     auto title = Format(T.GetUTF8(134,0,"The %s Family"),
         {original::PersonalLabelUTF8(f->Name, f->SourceLanguage, f->TextUTF8, f->TextAmbiguous)});
     title = title.substr(0, title.find('\n'));
-    TextUTF8(top, TS1Size::S20, p.X + 14, p.Y + 10, FitUTF8(TS1Size::S20,title,p.W-28), RGBA(255,216,96), RGBA(0,0,30,220));
+    const auto titleLines = WrapUTF8(TS1Size::S20, title, p.W - 28);
+    constexpr int titleLineHeight = 22;
+    const int titleCount = std::min(3, int(titleLines.size()));
+    const int extraTitle = std::max(0, titleCount - 1) * titleLineHeight;
+    for (int line = 0; line < titleCount; ++line)
+        TextUTF8(top, TS1Size::S20, p.X + 14, p.Y + 10 + line * titleLineHeight,
+            titleLines[size_t(line)], RGBA(255,216,96), RGBA(0,0,30,220));
     auto money = T.GetUTF8(128,10,"Net Worth") + ": " + original::UIString(Simoleons(int64_t(f->Budget) + f->NetWorth)) +
         "     " + T.GetUTF8(128,11,"Family Friends") + ": " + std::to_string(f->Friends);
     if (!ImportMode && _M->CurrentArea == Area::MagicTown) money += "    MagiCoins: " + std::to_string(f->MagiCoins);
-    TextUTF8(top, TS1Size::S11, p.X + 16, p.Y + 38, money, RGBA(170,210,255), RGBA(0,0,30,200));
+    TextUTF8(top, TS1Size::S11, p.X + 16, p.Y + 38 + extraTitle, money, RGBA(170,210,255), RGBA(0,0,30,200));
     // Give each resident a readable card even when the lot needs several
     // lines of information. Member selection and biography scrolling are independent.
     LotInfo* lotForText = TargetLot >= 0 ? _M->Lot(TargetLot) : nullptr;
@@ -516,7 +522,7 @@ void FamilyPicker::DrawTop(Canvas& top) {
     if (!showLot && count) {
         _InfoMember = std::clamp(_InfoMember, 0, count-1);
         const auto& m = f->Members[size_t(_InfoMember)];
-        const int x=p.X+18, y=p.Y+64, textX=x+42;
+        const int x=p.X+18, y=p.Y+64+extraTitle, textX=x+42;
         const auto& face = _M->FamilyFace(m);
         top.StrokeRect(x-1,y-1,34,40,m.Female ? RGBA(240,120,170) : RGBA(90,160,255));
         if (face.Width > 0)
@@ -524,11 +530,15 @@ void FamilyPicker::DrawTop(Canvas& top) {
         const auto name = original::PersonalLabelUTF8(m.FirstName,m.SourceLanguage,m.TextUTF8,m.TextAmbiguous);
         const auto number = std::to_string(_InfoMember+1) + "/" + std::to_string(count);
         const int textW = p.Right()-textX-18;
-        TextUTF8(top,TS1Size::S14,textX,y,FitUTF8(TS1Size::S14,name,textW-50),col::Text);
+        const auto nameLines = WrapUTF8(TS1Size::S14, name, textW - 50);
+        constexpr int nameLineHeight = 16;
+        const int nameCount = std::min(2, int(nameLines.size()));
+        for (int line = 0; line < nameCount; ++line)
+            TextUTF8(top, TS1Size::S14, textX, y + line * nameLineHeight, nameLines[size_t(line)], col::Text);
         TextUTF8(top,TS1Size::S10,p.Right()-56,y+3,number,col::TextBlue);
         const auto bio = m.TextAmbiguous ? std::string{} : original::PersonalToUTF8(m.Bio,m.SourceLanguage,m.TextUTF8);
         const auto lines = WrapUTF8(TS1Size::S11,bio,textW);
-        const int bioY=y+24, lineHeight=14;
+        const int bioY=y+24+std::max(0,nameCount-1)*nameLineHeight, lineHeight=14;
         const int visible=std::max(1,(lotTop-bioY-12)/lineHeight);
         _BioLast=std::max(0,int(lines.size())-visible);
         _BioLine=std::clamp(_BioLine,0,_BioLast);
@@ -543,7 +553,7 @@ void FamilyPicker::DrawTop(Canvas& top) {
         {
             auto lines = WrapUTF8(TS1Size::S10,original::UIString(_M->Rollover(*lotForText,f)),
                                   p.W-40-(lotForText->Thumb.Width>0?90:0));
-            int ly = showLot ? p.Y+65 : lotTop+5;
+            int ly = showLot ? p.Y+65+extraTitle : lotTop+5;
             const int visible = showLot ? std::max(1,(p.Bottom()-ly-10)/12) : 4;
             const auto first = showLot ? std::clamp(_BioLine, 0, std::max(0,int(lines.size())-visible)) : 0;
             if (showLot) {
