@@ -257,7 +257,6 @@ private:
     std::optional<std::pair<int16_t, uint32_t>> _CompactSaleTarget;
     int _TouchStartX = 0, _TouchStartY = 0, _TouchLastX = 0, _TouchLastY = 0;
     bool _ABtnHeld = false;
-    std::vector<std::pair<Rect, int>> _DialogButtons;
 
     void HandleInput(const AppInput& in, double dtMs);
     void HandleButtons(const AppInput& in);
@@ -265,7 +264,6 @@ private:
     void DrawTop();
     void DrawBottom();
     void DrawGadget(Canvas& c);
-    void DrawDialog();
     Canvas _CompactQueueTile;
     void DrawQueueTop(FSO::SimAntics::VMAvatar* sim);
     void DrawLotScene(Canvas& scene);

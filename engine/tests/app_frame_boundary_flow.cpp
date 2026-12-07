@@ -2141,7 +2141,29 @@ static int ordinaryPopup(App& app, LotSession& lot) {
         require(app.DrawnFrame().modal && lot.Dialogs.size() == 1, "VM popup did not reach the drawn frame");
         return app.Top.Px;
     };
+    Canvas underlay;
+    if (!app.IsDesktop()) {
+        app.Frame(AppInput{}, 0);
+        require(app.Bottom.Height >= 20, "Compact popup canvas is too short");
+        underlay.Resize(app.Bottom.Width, 20);
+        std::copy_n(app.Bottom.Px.begin(), underlay.Px.size(), underlay.Px.begin());
+    }
     const auto blank = show(1);
+    if (!app.IsDesktop()) {
+        auto singleShade = underlay;
+        auto doubleShade = underlay;
+        singleShade.Dim(0, 0, underlay.Width, underlay.Height, 170);
+        doubleShade.Dim(0, 0, underlay.Width, underlay.Height, 100);
+        doubleShade.Dim(0, 0, underlay.Width, underlay.Height, 170);
+        int single = 0, duplicate = 0;
+        for (size_t i = 0; i < underlay.Px.size(); ++i) {
+            if (singleShade.Px[i] == doubleShade.Px[i]) continue;
+            if (app.Bottom.Px[i] == singleShade.Px[i]) ++single;
+            if (app.Bottom.Px[i] == doubleShade.Px[i]) ++duplicate;
+        }
+        std::cout << "Modal underlay: " << single << " single, " << duplicate << " duplicate pixels\n";
+        require(single > 100 && duplicate == 0, "Compact popup shaded the underlay twice");
+    }
     const auto caller = show(0);
     const auto neighbor = show(2);
     require(caller != blank && neighbor != blank && neighbor != caller, "Popup did not distinguish stack Sim and persistent neighbor");

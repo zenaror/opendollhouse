@@ -1227,12 +1227,8 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     if (CurrentMode != Mode::Live || Pie.IsOpen || HasModalSimDialog()) PointerMovedAt = Time;
     CutFollow = false;
 
-    // ---------------- modal: dialogs
+    // App routes a pending SimAntics dialog to SimDialogView before lot input.
     if (HasModalSimDialog()) {
-        if (in.TouchDown) {
-            for (auto& b : _DialogButtons) if (b.first.Contains(in.TouchX, in.TouchY)) { PlayUISound(UISounds::Click); s.RespondDialog(b.second); break; } // FIX(sims) SND: UIAlert's UIButtons
-        } else if (in.Down & BTN_A) s.RespondDialog(0);
-        else if (in.Down & BTN_B) s.RespondDialog(s.Dialogs.front().HasCancel ? 2 : (s.Dialogs.front().HasNo ? 1 : 0));
         _ViewTouch = false;
         return;
     }
@@ -2134,51 +2130,6 @@ void LotScreen::DrawBottom() {
     }
     // TS1: the active Sim's head in the middle of the pie (C# UIPieMenu draws the avatar head)
     if (Pie.IsOpen) Pie.Draw(*Bottom, S->SelectedSim() ? FaceFor(S->SelectedSim(), 0) : nullptr);
-    if (HasModalSimDialog() && S->Dialogs.front().Type != 9 && S->Dialogs.front().Type != 10)
-        DrawDialog();
-}
-
-void LotScreen::DrawDialog() {
-    auto& d = S->Dialogs.front();
-    Bottom->Dim(0, 0, Bottom->Width, Bottom->Height, 100);
-    auto lines = WrapText(FontId::Small, ToLatin1(d.Message), Bottom->Width - 48 - 40);
-    if (lines.size() > 9) lines.resize(9);
-    int h = 30 + std::max(40, (int)lines.size() * 13) + 34;
-    Rect p(10, std::max(4, (Bottom->Height - h) / 2), Bottom->Width - 20, h);
-    // TS1 dialog: dark blue frame with a light edge (Shared\Dlg\Gendlg.bmp is the TS1 tile); the object's icon left
-    Bottom->FillRoundRect(p, 10, RGBA(14, 22, 96, 245));
-    Bottom->StrokeRoundRect(p.X, p.Y, p.W, p.H, 10, RGBA(140, 150, 230));
-    DrawTextCentered(*Bottom, FontId::Bold, Rect(p.X, p.Y + 5, p.W, 16), Ellipsize(FontId::Bold, ToLatin1(d.Title), p.W - 10), RGBA(255, 230, 120));
-    int textX = p.X + 10;
-    if (d.CallerID != 0) {
-        auto caller = S->VM()->GetObjectById(d.CallerID);
-        auto icon = caller ? IconFor(caller) : nullptr;
-        if (icon) {
-            Bottom->FillRoundRect(p.X + 8, p.Y + 26, 40, 40, 4, RGBA(0, 0, 30));
-            Bottom->BlitScaled(icon->Px.data(), icon->Width, icon->Height, Rect(p.X + 10, p.Y + 28, 36, 36), true);
-            textX = p.X + 54;
-        }
-    }
-    int y = p.Y + 26;
-    for (auto& l : lines) { DrawText(*Bottom, FontId::Small, textX, y, l, theme::TextBright); y += 13; }
-    _DialogButtons.clear();
-    std::vector<std::pair<std::string, int>> btns;
-    if (d.HasYes) btns.push_back({ ToLatin1(d.Yes), 0 });
-    if (d.HasNo) btns.push_back({ ToLatin1(d.No), 1 });
-    if (d.HasCancel) btns.push_back({ ToLatin1(d.Cancel), 2 });
-    if (btns.empty()) btns.push_back({ Str->Get(152, 0, "OK"), 0 });
-    int bw = std::min(90, (p.W - 20) / (int)btns.size() - 6);
-    int bx = p.X + (p.W - (int)btns.size() * (bw + 6)) / 2;
-    for (auto& b : btns) {
-        Rect r(bx, p.Bottom() - 28, bw, 22);
-        if (!UIGraphics::Get().DrawButton(*Bottom, "cpanel/Buttons/ButtonTileDialog.BMP", ButtonState::Normal, r)) {
-            Bottom->FillRoundRect(r, 6, theme::ButtonBg);
-            Bottom->StrokeRoundRect(r.X, r.Y, r.W, r.H, 6, theme::PanelEdge);
-        }
-        DrawTextCentered(*Bottom, FontId::Bold, r, Ellipsize(FontId::Bold, b.first, r.W - 6), theme::TextBright);
-        _DialogButtons.push_back({ r, b.second });
-        bx += bw + 6;
-    }
 }
 
 // ======================================================================= scripting
