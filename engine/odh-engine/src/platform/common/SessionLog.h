@@ -209,19 +209,27 @@ private:
             if (error) *error = "Read completed session log: " + std::string(std::strerror(errno));
             return false;
         }
+        const int64_t expected = SafeFile::Size(sourcePath);
+        if (expected < 0) {
+            if (error) *error = "Cannot measure completed session log";
+            return false;
+        }
         FILE* destination = SafeFile::BeginWrite(target, error);
         if (!destination) return false;
         std::array<char, 2048> chunk;
+        uint64_t copied = 0;
         bool ok = true;
         while (const size_t size = std::fread(chunk.data(), 1, chunk.size(), source.get())) {
-            if (std::fwrite(chunk.data(), 1, size, destination) != size) {
+            if (size > uint64_t(expected) - copied || std::fwrite(chunk.data(), 1, size, destination) != size) {
                 ok = false;
                 break;
             }
+            copied += size;
         }
-        const bool read = !std::ferror(source.get());
+        const bool read = !std::ferror(source.get()) && copied == uint64_t(expected);
         const bool closed = std::fclose(source.release()) == 0;
-        return SafeFile::EndWrite(target, destination, error, ok && read && closed);
+        return SafeFile::EndWrite(target, destination, error, ok && read && closed,
+            SafeFile::BackupPolicy::RemoveAfterPublish, static_cast<int64_t>(copied));
     }
 
     void StartArchive(const std::string& directory, const std::string& completed) noexcept try {

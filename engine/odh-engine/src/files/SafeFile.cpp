@@ -38,8 +38,28 @@ static std::string Errno(int e) { return std::to_string(e) + " " + (e ? std::str
 static std::string Base(const std::string& p) { size_t s = p.find_last_of('/'); return s == std::string::npos ? p : p.substr(s + 1); }
 
 bool SafeFile::Exists(const std::string& path) {
+#if defined(__vita__)
+    return Size(path) >= 0;
+#else
     struct stat st;
     return ::stat(path.c_str(), &st) == 0 && !(st.st_mode & S_IFDIR);
+#endif
+}
+
+int64_t SafeFile::Size(const std::string& path) {
+#if defined(__vita__)
+    SceIoStat info{};
+    if (sceIoGetstat(path.c_str(), &info) < 0 || !SCE_S_ISREG(info.st_mode)) return -1;
+#else
+#ifdef _WIN32
+    struct _stat64 info{};
+    if (::_stat64(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return -1;
+#else
+    struct stat info{};
+    if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return -1;
+#endif
+#endif
+    return info.st_size;
 }
 
 void SafeFile::ReleaseHandles(const std::string& path) {
@@ -81,19 +101,6 @@ static int64_t FilePosition(FILE* stream) {
 #endif
 }
 
-static int64_t FileSize(const std::string& p) {
-    FILE* f = std::fopen(p.c_str(), "rb");
-    if (!f) return -1;
-#ifdef _WIN32
-    const int seek = ::_fseeki64(f, 0, SEEK_END);
-#else
-    const int seek = ::fseeko(f, 0, SEEK_END);
-#endif
-    const int64_t size = seek == 0 ? FilePosition(f) : -1;
-    std::fclose(f);
-    return size;
-}
-
 static bool Fail(const std::string& path, const std::string& w, bool removeTmp, std::string* error) {
     SafeFile::Failures++;
     if (removeTmp) std::remove((path + ".new").c_str());
@@ -118,6 +125,11 @@ FILE* SafeFile::BeginWrite(const std::string& path, std::string* error) {
 
 bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bool writeOk,
                         BackupPolicy backupPolicy) {
+    return EndWrite(path, f, error, writeOk, backupPolicy, -1);
+}
+
+bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bool writeOk,
+                        BackupPolicy backupPolicy, int64_t expectedBytes) {
     if (f == nullptr) return false;
     const auto close = [](FILE* file) { std::fclose(file); };
     std::unique_ptr<FILE, decltype(close)> stream(f, close);
@@ -127,8 +139,19 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
     bool ok = writeOk && !std::ferror(f);
     int e = ok ? 0 : (errno ? errno : EIO);
     if (ok && std::fflush(f) != 0) { ok = false; e = errno; }
-    const int64_t size = ok ? FilePosition(f) : -1;
-    if (ok && size < 0) { ok = false; e = errno ? errno : EIO; }
+    int64_t size = -1;
+    if (ok) {
+#if defined(__vita__)
+        // The native write moves a 64-bit offset, but newlib exposes only a 32-bit position.
+        if (expectedBytes > INT32_MAX) size = expectedBytes;
+        else
+#endif
+            size = FilePosition(f);
+        if (size < 0 || (expectedBytes >= 0 && size != expectedBytes)) {
+            ok = false;
+            e = size < 0 && errno ? errno : EIO;
+        }
+    }
 #if defined(_WIN32)
     // The Windows CRT exposes the durable file flush as _commit, not fsync.
     if (ok && ::_commit(::_fileno(f)) != 0) { ok = false; e = errno; }
@@ -137,7 +160,7 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
 #endif // 3DS: fclose() below commits the file through the FS service (no fsync link dependency)
     if (std::fclose(stream.release()) != 0 && ok) { ok = false; e = errno; }
     if (!ok) return Fail(path, "write " + Base(tmp) + ": " + Errno(e) + (e == ENOSPC ? " (SD card full?)" : ""), true, error);
-    int64_t got = FileSize(tmp);
+    const int64_t got = Size(tmp);
     if (got < 0 || got != size) return Fail(path, "size check " + Base(tmp) + ": " + std::to_string(got) + " of " + std::to_string(size) + " bytes", true, error);
 
     // 2. nothing of ours may hold the file open (the 3DS refuses to delete / rename an open file)
@@ -166,7 +189,7 @@ bool SafeFile::Write(const std::string& path, const void* data, size_t size, std
     FILE* f = BeginWrite(path, error);
     if (f == nullptr) return false;
     bool ok = size == 0 || std::fwrite(data, 1, size, f) == size;
-    return EndWrite(path, f, error, ok);
+    return EndWrite(path, f, error, ok, BackupPolicy::RemoveAfterPublish, static_cast<int64_t>(size));
 }
 
 // ------------------------------------------------------------------------------------------------- recovery

@@ -63,8 +63,7 @@ std::string UserDataSetup::FolderName(int index) {
 }
 
 bool UserDataSetup::FileExists(const std::string& p) {
-    struct stat info;
-    return stat(p.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+    return FSO::Files::SafeFile::Size(p) >= 0;
 }
 
 bool UserDataSetup::DirExists(const std::string& p) {
@@ -123,10 +122,10 @@ void UserDataSetup::Configure(const std::string& dataRoot, const std::string& sa
 }
 
 void UserDataSetup::Add(const std::string& src, const std::string& dst, const std::string& group) {
-    struct stat info;
-    if (stat(src.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return;
+    const int64_t length = FSO::Files::SafeFile::Size(src);
+    if (length < 0) return;
     Job j;
-    j.Src = src; j.Dst = dst; j.Size = static_cast<size_t>(info.st_size);
+    j.Src = src; j.Dst = dst; j.Size = static_cast<uint64_t>(length);
     j.Group = group.empty() ? _PlanningDir : group;
     _Jobs.push_back(j);
     _TotalBytes += j.Size;
@@ -286,7 +285,9 @@ void UserDataSetup::PlanNew(int index) {
 }
 
 bool UserDataSetup::Step(size_t budget, std::string* status) {
-    size_t done = 0;
+    uint64_t done = 0;
+    const bool reportMiB = _TotalBytes > SIZE_MAX;
+    const unsigned progressShift = reportMiB ? 20 : 0;
     std::vector<uint8_t> buf(64 * 1024);
     while (_Next < _Jobs.size() && done < budget) {
         Job& j = _Jobs[_Next++];
@@ -303,15 +304,20 @@ bool UserDataSetup::Step(size_t budget, std::string* status) {
         FILE* out = FSO::Files::SafeFile::BeginWrite(j.Dst);
         if (!out) { _FailedGroups.insert(j.Group); fclose(in); FSO::Files::LoadProgress::Step("WARNING: could not write " + j.Dst); continue; }
         size_t n;
+        uint64_t copied = 0;
         bool ok = true;
         while ((n = fread(buf.data(), 1, buf.size(), in)) > 0) {
             FSO::Files::FilePool::Stats.BytesRead += n; // TS1(sims): counted for the boot log / SD estimate
-            if (fwrite(buf.data(), 1, n, out) != n) { ok = false; break; }
-            FSO::Files::LoadProgress::Progress("front: copying save files", _DoneBytes, _TotalBytes);
+            if (n > j.Size - copied || fwrite(buf.data(), 1, n, out) != n) { ok = false; break; }
+            copied += n;
+            FSO::Files::LoadProgress::Progress(reportMiB ? "front: copying save files (MiB)" : "front: copying save files",
+                static_cast<size_t>(_DoneBytes >> progressShift), static_cast<size_t>(_TotalBytes >> progressShift));
         }
-        if (ferror(in)) ok = false;
-        fclose(in);
-        if (!FSO::Files::SafeFile::EndWrite(j.Dst, out, nullptr, ok)) // TS1(sims): SD card full / write error
+        ok = ok && !ferror(in) && copied == j.Size;
+        if (fclose(in) != 0) ok = false;
+        using FSO::Files::SafeFile;
+        if (!SafeFile::EndWrite(j.Dst, out, nullptr, ok, SafeFile::BackupPolicy::RemoveAfterPublish,
+                static_cast<int64_t>(copied))) // TS1(sims): SD card full / write error
             { _FailedGroups.insert(j.Group); FSO::Files::LoadProgress::Step("WARNING: could not write " + j.Dst + " (SD card full?)"); }
         done += j.Size;
         _DoneBytes += j.Size;

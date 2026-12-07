@@ -16,6 +16,7 @@
 //
 // The copy is incremental (Step) so the loading screen keeps animating while it runs on the console.
 #pragma once
+#include <cstdint>
 #include <set>
 #include <string>
 #include <vector>
@@ -67,10 +68,11 @@ public:
     static std::vector<std::string> ListFiles(const std::string& dir, const std::string& probePattern = "");
 
 private:
-    struct Job { std::string Src, Dst, Group, Text; size_t Size = 0; bool Marker = false; };
+    struct Job { std::string Src, Dst, Group, Text; uint64_t Size = 0; bool Marker = false; };
     std::string _Data, _Save;
     std::vector<Job> _Jobs;
-    size_t _Next = 0, _TotalBytes = 0, _DoneBytes = 0;
+    size_t _Next = 0;
+    uint64_t _TotalBytes = 0, _DoneBytes = 0;
     size_t _Offset = 0; // within the current job
     void PlanCopyTree(const std::string& source, const std::string& destination, const std::string& group);
     std::string _PlanningDir;

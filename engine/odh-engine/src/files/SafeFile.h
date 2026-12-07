@@ -48,6 +48,9 @@ public:
     static FILE* BeginWrite(const std::string& path, std::string* error = nullptr);
     static bool EndWrite(const std::string& path, FILE* f, std::string* error = nullptr, bool writeOk = true,
                          BackupPolicy backupPolicy = BackupPolicy::RemoveAfterPublish);
+    /// Sequential writers can verify the stage with an independent byte count even if stdio has a narrow cursor.
+    static bool EndWrite(const std::string& path, FILE* f, std::string* error, bool writeOk,
+                         BackupPolicy backupPolicy, int64_t expectedBytes);
     static bool WriteText(const std::string& path, const std::string& text, std::string* error = nullptr) {
         return Write(path, text.data(), text.size(), error);
     }
@@ -74,6 +77,8 @@ public:
     static bool HasLeftover(const std::string& path);
 
     static bool Exists(const std::string& path);
+    /// Full size of a regular file, or -1 when unavailable. Does not read file contents.
+    static int64_t Size(const std::string& path);
     /// Closes every handle the game holds on `path` (IffFile deferred readers, FilePool). Called before a remove/rename.
     static void ReleaseHandles(const std::string& path);
     /// Log sink (default: printf to stdout = log.txt on the 3DS).
