@@ -5,6 +5,7 @@
  */
 // sims app — see UIBuildMode.h (FreeSims UI/Panels/UIBuildMode.cs)
 #include "app/build/UIBuildMode.h"
+#include "core/io.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/front/CompactText.h"
 #include "app/front/CompactControlText.h"
@@ -780,7 +781,7 @@ const Canvas* UIBuildMode::RoofIcon(int style) {
     std::string path = content ? content->WorldRoofs->GetPath(style) : std::string();
     if (FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb")) {
         std::vector<uint8_t> bytes;
-        fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+        const auto n = st::FileSizeAndRewind(f, path);
         if (n > 0 && n < (8 << 20)) { bytes.resize((size_t)n); if (fread(bytes.data(), 1, (size_t)n, f) != (size_t)n) bytes.clear(); }
         fclose(f);
         Canvas tex;

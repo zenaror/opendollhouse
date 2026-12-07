@@ -50,6 +50,11 @@
 #include "files/formats/iff/chunks/OBJT.h"
 #include "files/formats/iff/chunks/BHAV.h"
 #include "core/io.h"
+#include <memory>
+#ifdef __vita__
+#include <climits>
+#include <psp2/io/fcntl.h>
+#endif
 #include "files/LoadProgress.h"
 #include <algorithm>
 #include <cmath>
@@ -221,35 +226,60 @@ struct OBJTRaw {
 /// ADDED(sims) save progress: the data of chunk objt #0 of a house file through its resource map (rsmp): the first
 /// 2 KB (file header + rsmp, which the game and IffRawFile write right after the header; ~0.5 KB in a house), then the
 /// chunk itself -- 2-3 reads instead of the whole file (~400 KB; the ~100 files took ~2.6 s of a save on the 3DS,
-/// now ~0.3 s; byte-identical saves, simsave roundtrip). Plain stdio, opened and
-/// closed here (never the shared FilePool: the saver rewrites one of these files right after). Returns 1 with `out`
+/// now ~0.3 s; byte-identical saves, simsave roundtrip). The reader opens and closes a private handle (never the shared FilePool: the saver rewrites one of these files right after). Returns 1 with `out`
 /// set, 0 when the file has no usable rsmp / objt entry (the caller reads it whole), -1 when the file cannot be opened.
 int ReadObjtChunk(const std::string& path, std::vector<uint8_t>& out) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (f == nullptr) return -1;
     auto be32 = [](const uint8_t* p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; };
     auto le32 = [](const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); };
-    auto readAt = [&](uint32_t off, uint32_t len, std::vector<uint8_t>& buf) {
+#if defined(__vita__)
+    // Keep this handle private because the lot writer may replace this path.
+    struct PrivateFile {
+        SceUID Id;
+        ~PrivateFile() { if (Id >= 0) sceIoClose(Id); }
+    } file{sceIoOpen(path.c_str(), SCE_O_RDONLY, 0)};
+    if (file.Id < 0) return -1;
+    const auto readAt = [&](int64_t off, uint32_t len, std::vector<uint8_t>& buf) {
         buf.resize(len);
-        return len == 0 || (std::fseek(f, (long)off, SEEK_SET) == 0 && std::fread(buf.data(), 1, len, f) == len);
+        for (size_t pos = 0; pos < len;) {
+            const auto count = std::min<size_t>(len - pos, INT_MAX);
+            const auto read = sceIoPread(file.Id, buf.data() + pos, count, off + static_cast<int64_t>(pos));
+            if (read < 0 || size_t(read) != count) return false;
+            pos += count;
+        }
+        return true;
     };
-    int result = 0;
+#else
+    const auto close = [](FILE* f) { std::fclose(f); };
+    std::unique_ptr<FILE, decltype(close)> file(std::fopen(path.c_str(), "rb"), close);
+    if (!file) return -1;
+    const auto readAt = [&](int64_t off, uint32_t len, std::vector<uint8_t>& buf) {
+        buf.resize(len);
+        return len == 0 || (st::SeekFile(file.get(), off, SEEK_SET) && std::fread(buf.data(), 1, len, file.get()) == len);
+    };
+#endif
     std::vector<uint8_t> head(2048);
-    size_t n = std::fread(head.data(), 1, head.size(), f);
+#if defined(__vita__)
+    const auto firstRead = sceIoRead(file.Id, head.data(), head.size());
+    if (firstRead < 0) return 0;
+    const size_t n = size_t(firstRead);
+#else
+    const size_t n = std::fread(head.data(), 1, head.size(), file.get());
+#endif
+    int result = 0;
     head.resize(n);
     do {
         if (n < 64 + 76 || std::memcmp(head.data(), "IFF FILE 2.", 11) != 0) break;
         uint32_t rsmpOff = be32(&head[60]);
         if (rsmpOff < 64) break;
         std::vector<uint8_t> rsmp;
-        if ((size_t)rsmpOff + 76 <= head.size()) rsmp.assign(head.begin() + rsmpOff, head.begin() + rsmpOff + 76);
+        if (uint64_t(rsmpOff) + 76 <= head.size()) rsmp.assign(head.begin() + rsmpOff, head.begin() + rsmpOff + 76);
         else if (!readAt(rsmpOff, 76, rsmp)) break;
         if (std::memcmp(rsmp.data(), "rsmp", 4) != 0) break;
         uint32_t rsmpSize = be32(&rsmp[4]);
         if (rsmpSize < 76 + 20 || rsmpSize > (1u << 20)) break;
         std::vector<uint8_t> rd;
-        if ((size_t)rsmpOff + rsmpSize <= head.size()) rd.assign(head.begin() + rsmpOff + 76, head.begin() + rsmpOff + rsmpSize);
-        else if (!readAt(rsmpOff + 76, rsmpSize - 76, rd)) break;
+        if (uint64_t(rsmpOff) + rsmpSize <= head.size()) rd.assign(head.begin() + rsmpOff + 76, head.begin() + rsmpOff + rsmpSize);
+        else if (!readAt(int64_t(rsmpOff) + 76, rsmpSize - 76, rd)) break;
         // reserved(4) version(4) 'pmsr'(4) size(4) typeCount(4) { type(4, reversed) count(4) { offset(4) id(2) flags(2) name\0 } }
         if (std::memcmp(&rd[8], "pmsr", 4) != 0) break;
         uint32_t version = le32(&rd[4]);
@@ -285,10 +315,9 @@ int ReadObjtChunk(const std::string& path, std::vector<uint8_t>& out) {
         if (!readAt(objtOff, 76, ch) || std::memcmp(ch.data(), "objt", 4) != 0) break;
         uint32_t size = be32(&ch[4]);
         if (size < 76 || ((uint32_t)ch[8] << 8 | ch[9]) != 0) break; // must be objt #0
-        if (!readAt(objtOff + 76, size - 76, out)) { out.clear(); break; }
+        if (!readAt(int64_t(objtOff) + 76, size - 76, out)) { out.clear(); break; }
         result = 1;
     } while (false);
-    std::fclose(f);
     return result;
 }
 

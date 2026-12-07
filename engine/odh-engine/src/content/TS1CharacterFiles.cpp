@@ -5,6 +5,7 @@
  */
 // TS1(sims): see TS1CharacterFiles.h. The raw IFF code moved here from src/app/cas/CASFamilyWriter.cpp.
 #include "content/TS1CharacterFiles.h"
+#include "core/io.h"
 #include "json.hpp"
 #include "files/formats/iff/chunks/CTSS.h"
 #include "files/SafeFile.h"
@@ -37,9 +38,7 @@ static bool FileExistsPath(const std::string& p) { FILE* f = fopen(p.c_str(), "r
 bool RawIff::ReadFile(const std::string& path, std::vector<uint8_t>& out) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    const auto n = st::FileSizeAndRewind(f, path);
     // FIX(sims) QA2: a directory opens on some systems and ftell() then says LONG_MAX: the .FAM scan of
     // TemplateFamilyUnleashed asked for a 2 GB buffer (32-bit host peak 2055 MB; out of memory on the 3DS). Character,
     // family and house files are a few MB at most.

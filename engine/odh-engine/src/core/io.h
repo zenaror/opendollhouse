@@ -16,6 +16,13 @@
 #include <stdexcept>
 #include <cstdio>
 #include <cerrno>
+#include <limits>
+#ifdef __vita__
+#include <climits>
+#include <psp2/io/stat.h>
+#elif !defined(_WIN32)
+#include <sys/types.h>
+#endif
 
 namespace st {
 
@@ -325,24 +332,69 @@ inline bool RetryAfterReleasingFileHandles(int error) {
     return error != ENOENT && error != ENOTDIR;
 }
 
-/// File.ReadAllBytes equivalent (fopen works on the 3DS sdmc). Returns false when the
-/// file cannot be opened (st::LastFileError says why).
+// The Windows CRT's long can truncate a successful seek at 4 GiB. Use
+// the same offset width for both operations, and require a usable rewind.
+inline bool SeekFile(FILE* stream, int64_t offset, int origin) {
+#if defined(_WIN32)
+    return ::_fseeki64(stream, offset, origin) == 0;
+#elif defined(__vita__)
+    if (offset < LONG_MIN || offset > LONG_MAX) {
+        errno = EOVERFLOW;
+        return false;
+    }
+    return std::fseek(stream, static_cast<long>(offset), origin) == 0;
+#else
+    if (offset < std::numeric_limits<off_t>::min() || offset > std::numeric_limits<off_t>::max()) {
+        errno = EOVERFLOW;
+        return false;
+    }
+    return ::fseeko(stream, static_cast<off_t>(offset), origin) == 0;
+#endif
+}
+
+inline int64_t FileSizeAndRewind(FILE* stream, const std::string& path) {
+#if defined(__vita__)
+    // newlib's stream position is 32-bit on Vita. The native filesystem
+    // reports the complete size before these whole-file readers allocate.
+    SceIoStat info{};
+    if (sceIoGetstat(path.c_str(), &info) < 0) return -1;
+    const int64_t length = info.st_size;
+#else
+    (void)path;
+    if (!SeekFile(stream, 0, SEEK_END)) return -1;
+#if defined(_WIN32)
+    const int64_t length = ::_ftelli64(stream);
+#else
+    const int64_t length = ::ftello(stream);
+#endif
+#endif
+    return SeekFile(stream, 0, SEEK_SET) ? length : -1;
+}
+
+/// File.ReadAllBytes equivalent (fopen works on the 3DS sdmc).
+/// Returns false when the complete file could not be read (see LastFileError).
 inline bool ReadAllBytes(const std::string& path, std::vector<uint8_t>& out) {
     errno = 0;
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f && RetryAfterReleasingFileHandles(errno) && ReleaseFileHandles) { ReleaseFileHandles(); errno = 0; f = std::fopen(path.c_str(), "rb"); }
     if (!f) { LastFileError = path + ": " + (errno ? std::strerror(errno) : "cannot open"); return false; }
     std::setvbuf(f, nullptr, _IONBF, 0); // one big fread
-    std::fseek(f, 0, SEEK_END);
-    long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    if (n < 0) { LastFileError = path + ": cannot get the size"; std::fclose(f); return false; }
+    const auto n = FileSizeAndRewind(f, path);
+    if (n < 0 || uint64_t(n) > out.max_size()) {
+        LastFileError = path + ": cannot get a usable size";
+        std::fclose(f);
+        return false;
+    }
     try { out.resize((size_t)n); }
     catch (...) { std::fclose(f); throw std::runtime_error(path + ": out of memory reading " + std::to_string(n) + " bytes"); }
     size_t got = n ? std::fread(out.data(), 1, (size_t)n, f) : 0;
+    const bool complete = got == out.size() && !std::ferror(f);
     std::fclose(f);
-    out.resize(got);
-    return true;
+    if (!complete) {
+        out.clear();
+        LastFileError = path + ": could not read the complete file";
+    }
+    return complete;
 }
 
 } // namespace st

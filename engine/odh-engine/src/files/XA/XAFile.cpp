@@ -6,6 +6,7 @@
 // Translated from FreeSims sims.files/XA/XAFile.cs
 #include "files/XA/XAFile.h"
 #include <cstdio>
+#include <memory>
 #include <stdexcept>
 #include "core/io.h"
 
@@ -51,14 +52,16 @@ XAFile::XAFile(const std::string& path)
 
 void XAFile::LoadFile(const std::string& Path)
 {
-    FILE* f = std::fopen(Path.c_str(), "rb");
-    if (!f) throw std::runtime_error("Could not open file: " + Path);
+    const auto close = [](FILE* stream) { std::fclose(stream); };
+    std::unique_ptr<FILE, decltype(close)> stream(std::fopen(Path.c_str(), "rb"), close);
+    if (!stream) throw std::runtime_error("Could not open file: " + Path);
     std::vector<uint8_t> data;
-    std::fseek(f, 0, SEEK_END);
-    long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    if (n > 0) { data.resize((size_t)n); data.resize(std::fread(data.data(), 1, (size_t)n, f)); }
-    std::fclose(f);
+    const auto length = st::FileSizeAndRewind(stream.get(), Path);
+    if (length < 0 || uint64_t(length) > data.max_size())
+        throw std::runtime_error("Could not measure file: " + Path);
+    data.resize(static_cast<size_t>(length));
+    if (!data.empty() && std::fread(data.data(), 1, data.size(), stream.get()) != data.size())
+        throw std::runtime_error("Could not read complete file: " + Path);
     LoadFile(data);
 }
 

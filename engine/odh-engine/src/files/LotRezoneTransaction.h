@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include "files/SafeFile.h"
+#include "core/io.h"
 #include <algorithm>
 #include <cstdio>
 #include <cerrno>
@@ -45,9 +46,11 @@ public:
     static bool Read(const std::string& path,std::vector<uint8_t>& out,bool& exists,std::string& error){
         out.clear();errno=0;FILE* f=std::fopen(path.c_str(),"rb");
         if(!f){exists=false;if(errno==ENOENT)return true;error="Cannot read converter file: "+path;return false;}
-        exists=true;if(std::fseek(f,0,SEEK_END)||std::ftell(f)<0){std::fclose(f);error="Cannot measure converter file";return false;}
-        long n=std::ftell(f);std::rewind(f);if(n>128*1024*1024){std::fclose(f);error="Converter file exceeds journal bound";return false;}
-        out.resize(n);bool ok=out.empty()||std::fread(out.data(),1,out.size(),f)==out.size();if(std::fclose(f))ok=false;
+        exists=true;
+        const auto n=st::FileSizeAndRewind(f, path);
+        if(n<0){std::fclose(f);error="Cannot measure converter file";return false;}
+        if(uint64_t(n)>JournalBytes){std::fclose(f);error="Converter file exceeds journal bound";return false;}
+        out.resize(static_cast<size_t>(n));bool ok=out.empty()||std::fread(out.data(),1,out.size(),f)==out.size();if(std::fclose(f))ok=false;
         if(!ok)error="Cannot read complete converter file";return ok;
     }
     static bool Capture(const std::string& root,int house,unsigned slot,const std::vector<uint8_t>& after,Change& c,std::string& error){

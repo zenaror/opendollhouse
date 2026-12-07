@@ -6,11 +6,13 @@
 // sims helper (not a FreeSims file): the System.String / StreamReader operations the HIT text formats
 // (HSM, HOT, EVT, FSC, TRK) use, so the parsers read like the C#.
 #pragma once
+#include "core/io.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,14 +21,16 @@ namespace FSO { namespace Files { namespace HIT { namespace Text {
 
 /// File.ReadAllBytes (throws like File.Open when the file is missing).
 inline std::vector<uint8_t> ReadAllBytes(const std::string& path) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) throw std::runtime_error("Could not open file: " + path);
+    const auto close = [](FILE* stream) { std::fclose(stream); };
+    std::unique_ptr<FILE, decltype(close)> stream(std::fopen(path.c_str(), "rb"), close);
+    if (!stream) throw std::runtime_error("Could not open file: " + path);
     std::vector<uint8_t> data;
-    std::fseek(f, 0, SEEK_END);
-    long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    if (n > 0) { data.resize((size_t)n); data.resize(std::fread(data.data(), 1, (size_t)n, f)); }
-    std::fclose(f);
+    const auto length = st::FileSizeAndRewind(stream.get(), path);
+    if (length < 0 || uint64_t(length) > data.max_size())
+        throw std::runtime_error("Could not measure file: " + path);
+    data.resize(static_cast<size_t>(length));
+    if (!data.empty() && std::fread(data.data(), 1, data.size(), stream.get()) != data.size())
+        throw std::runtime_error("Could not read complete file: " + path);
     return data;
 }
 

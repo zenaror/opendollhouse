@@ -254,10 +254,8 @@ bool ReadWholeFile(const std::string& path, std::vector<uint8_t>& out, std::stri
     }
     NoteFile(path);
     std::setvbuf(f, nullptr, _IONBF, 0); // one big fread: no stdio buffer copy
-    long len = -1;
-    if (std::fseek(f, 0, SEEK_END) == 0) len = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    if (len < 0) {
+    const auto len = st::FileSizeAndRewind(f, path);
+    if (len < 0 || uint64_t(len) > out.max_size()) {
         if (err) *err = ErrText(path, errno) + " (size unknown)";
         std::fclose(f);
         return false;
