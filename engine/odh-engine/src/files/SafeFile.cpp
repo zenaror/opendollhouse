@@ -35,7 +35,23 @@ static void Say(const std::string& line) {
     std::fflush(stdout); // On portable hosts this flush only feeds the in-memory log.
 }
 static std::string Errno(int e) { return std::to_string(e) + " " + (e ? std::strerror(e) : "unknown"); }
-static std::string Base(const std::string& p) { size_t s = p.find_last_of('/'); return s == std::string::npos ? p : p.substr(s + 1); }
+static std::string Base(const std::string& path) {
+#ifdef _WIN32
+    constexpr const char* separators = "/\\";
+#else
+    constexpr const char* separators = "/";
+#endif
+    const auto end = path.find_last_not_of(separators);
+    if (end == std::string::npos) return {};
+    const auto start = path.find_last_of(separators, end);
+    const auto first = start == std::string::npos ? 0 : start + 1;
+    return path.substr(first, end - first + 1);
+}
+
+static std::string LowerAscii(std::string name) {
+    for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    return name;
+}
 
 bool SafeFile::Exists(const std::string& path) {
 #if defined(__vita__)
@@ -360,28 +376,30 @@ SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& val
 }
 
 int SafeFile::RecoverDir(const std::string& dir, std::string* log) {
-    bool opened = false;
-    auto entries = ListDirectory(dir, &opened);
     std::vector<std::string> bases;
-    for (auto& e : entries) {
-        if (e.IsDir || e.Name.size() < 8) continue;
-        std::string ext = e.Name.substr(e.Name.size() - 4);
-        if (ext != ".new" && ext != ".tmp" && ext != ".bak") continue;
-        std::string base = e.Name.substr(0, e.Name.size() - 4);
-        std::string be = base.size() >= 4 ? base.substr(base.size() - 4) : "";
-        for (auto& ch : be) ch = (char)tolower((unsigned char)ch);
-        if (be != ".iff" && be != ".fam") continue;
+    for (const auto& entry : ListDirectory(dir)) {
+        if (entry.IsDir || entry.Name.size() < 8) continue;
+        const auto suffixStart = entry.Name.size() - 4;
+        const auto suffix = entry.Name.substr(suffixStart);
+        const auto kind = LowerAscii(suffix);
+        if (kind != ".new" && kind != ".tmp" && kind != ".bak") continue;
+        const auto base = entry.Name.substr(0, suffixStart);
+        const auto extension = LowerAscii(base.substr(base.size() - 4));
+        if (extension != ".iff" && extension != ".fam") continue;
+        // Recover uses lowercase suffixes. An uppercase entry can trigger recovery
+        // when that spelling resolves on this volume, without renaming distinct paths.
+        if (suffix != kind && !Exists(dir + "/" + base + kind)) continue;
         if (std::find(bases.begin(), bases.end(), base) == bases.end()) bases.push_back(base);
     }
     int restored = 0;
-    const bool isHouseDirectory = Base(dir) == "Houses";
-    for (auto& b : bases) {
-        auto name = b;
-        for (auto& ch : name) ch = (char)tolower((unsigned char)ch);
+    const bool isHouseDirectory = LowerAscii(Base(dir)) == "houses";
+    for (const auto& b : bases) {
+        // Choose the validator by role, even if the sidecar uses a case alias.
+        const auto name = LowerAscii(b);
         const bool isHouse = isHouseDirectory && name.size() >= 11 && name.compare(0, 5, "house") == 0 &&
             name.compare(name.size() - 4, 4, ".iff") == 0 &&
             std::all_of(name.begin() + 5, name.end() - 4, [](char ch) { return ch >= '0' && ch <= '9'; });
-        const char* req = b == "Neighborhood.iff" ? "NBRS" : nullptr;
+        const char* req = name == "neighborhood.iff" ? "NBRS" : nullptr;
         if (Recover(dir + "/" + b, isHouse ? HouseIffValidator() : IffValidator(req), log) == Result::Restored) restored++;
     }
     return restored;

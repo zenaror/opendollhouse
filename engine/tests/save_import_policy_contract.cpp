@@ -82,6 +82,65 @@ static void CheckHouseRecovery(const fs::path& install, const fs::path& saves) {
     std::cout << "PASS house recovery checks the lot's required chunk headers\n";
 }
 
+static void CheckRecoverySpelling(const fs::path& root) {
+    using FSO::Files::SafeFile;
+    using FSO::Files::Formats::IFF::IffRawFile;
+    fs::create_directories(root/"hOuSeS");
+    IffRawFile wrong, neighborhood, house;
+    wrong.Set("TEST", 1, {1});
+    neighborhood.Set("NBRS", 1, {2});
+    house.Set("SIMI", 1, {3});
+    house.Set("HOUS", 0, {4});
+    house.Set("ObjM", 1, {5});
+    house.Set("objt", 0, {6});
+    std::string error;
+    const auto put = [&](const fs::path& path, const IffRawFile& data) {
+        Require(data.Save(path.string(), &error), "could not prepare the case-alias recovery fixture");
+        return Read(path);
+    };
+
+    const auto primary = root/"Neighborhood.iff";
+    const auto good = put(root/"Neighborhood.iff.bak", neighborhood);
+    const auto damaged = put(primary, wrong);
+    const auto alias = root/"NEIGHBORHOOD.IFF.tmp";
+    put(alias, wrong);
+    const bool aliases = fs::exists(root/"Neighborhood.iff.tmp");
+    Require(SafeFile::RecoverDir(root.string())==1 && Read(primary)==good &&
+            Read(root/"Neighborhood.iff.damaged")==damaged, "case alias lost the neighborhood backup or preimage");
+    Require(aliases ? !fs::exists(alias) : Read(alias)==damaged,
+            "directory recovery changed a distinct filename");
+
+    const auto mixed = root/"neIGHboRhood.iff";
+    const auto isolated = root/"isolated";
+    fs::create_directories(isolated);
+    const auto invalid = isolated/mixed.filename();
+    put(invalid.string()+".tmp", wrong);
+    Require(SafeFile::RecoverDir(isolated.string())==0 && !fs::exists(invalid) &&
+            Read(invalid.string()+".tmp")==damaged, "mixed-case neighborhood used a generic IFF validator");
+
+    const auto suffixRoot = root/"case-sensitive-suffix";
+    fs::create_directories(suffixRoot);
+    put(suffixRoot/"Neighborhood.iff.BaK", neighborhood);
+    const bool suffixAlias = fs::exists(suffixRoot/"Neighborhood.iff.bak");
+    const int restored = SafeFile::RecoverDir(suffixRoot.string());
+    if (suffixAlias) {
+        Require(restored==1 && Read(suffixRoot/"Neighborhood.iff")==good,
+                "a case-insensitive sidecar was ignored during recovery");
+    } else {
+        Require(restored==0 && !fs::exists(suffixRoot/"Neighborhood.iff") &&
+                Read(suffixRoot/"Neighborhood.iff.BaK")==good,
+                "a distinct sidecar was renamed on a case-sensitive volume");
+    }
+
+    const auto lot = root/"hOuSeS/HouSE07.IFF";
+    const auto cleanLot = put(lot.string()+".bak", house);
+    put(lot, wrong);
+    put(lot.string()+".new", wrong);
+    Require(SafeFile::RecoverDir((root/"hOuSeS").string()+"/")==1 && Read(lot)==cleanLot &&
+            Read(lot.string()+".damaged")==damaged, "mixed-case Houses directory used a generic IFF validator");
+    std::cout << "PASS directory recovery validates case aliases and preserves distinct filenames\n";
+}
+
 static void CheckTutorialCompletion(const fs::path& install, const fs::path& saves) {
     using FSO::Content::Content;
     using FSO::Content::TS1::TS1NeighborhoodProvider;
@@ -308,6 +367,7 @@ int main() {
         std::cout << "PASS automatic recovery preserves all prior rescue copies\n";
         CheckTutorialCompletion(install, root/"tutorial");
         CheckHouseRecovery(root/"lot-recovery-install", root/"lot-recovery-saves");
+        CheckRecoverySpelling(root/"recovery-spelling");
         return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<"\n"; return 1; }
 }
