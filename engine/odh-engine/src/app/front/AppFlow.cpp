@@ -469,6 +469,7 @@ bool App::FrontBoot() {
     };
     front::FrontEnd::Config fc;
     fc.Desktop = _Cfg.Desktop;
+    fc.PortableControls = _Cfg.PortableControls;
     fc.HostFocusEvents = _Cfg.HostFocusEvents;
     fc.DataRoot = _Cfg.DataRoot;
     fc.SaveRoot = _Cfg.SaveRoot;

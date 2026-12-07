@@ -181,6 +181,7 @@ FrontEnd::~FrontEnd() { EndIntro(); } // ADDED(sims): the intro's sound stops wi
 
 bool FrontEnd::Init(const Config& cfg) {
     _Cfg = cfg;
+    _PortableErrorDialog.reset();
     _Model.DeferGeneratedFaces(!_Cfg.Desktop);
     if (_Cfg.SaveRoot.empty()) _Cfg.SaveRoot = _Cfg.DataRoot + "/Saves";
     UserDataSetup::MakeDirs(_Cfg.SaveRoot);
@@ -346,6 +347,7 @@ bool FrontEnd::WantsTextInput() const {
 
 Rect FrontEnd::PortableReadingArea() const {
     if (_State == State::SubScreen && _Sub) return _Sub->PortableReadingArea();
+    if (_State == State::Error && _PortableErrorDialog) return _PortableErrorDialog->ReadingArea();
     return _State == State::Neighbourhood && _Nhood ? _Nhood->Dialog.ReadingArea() : Rect{};
 }
 
@@ -370,6 +372,58 @@ void FrontEnd::ShowSubScreen(std::unique_ptr<SubScreen> s, std::function<void()>
     _Sub = std::move(s);
     _SubDone = onDone;
     _State = State::SubScreen;
+}
+
+void FrontEnd::RestoreOfferedNeighbourhood() {
+    const int index = _RestoreOffer;
+    _RestoreOffer = -1;
+    std::string err;
+    if (_Setup.RestoreFromInstall(index, &err)) {
+        _Settings.LastNeighbourhood = index;
+        Error.clear();
+        _State = State::Loading;
+        _BootStep = 3;
+        _BootDone = false;
+    } else {
+        Error = Format(InterfaceText("Could not restore the neighborhood. %s",
+            "Não foi possível restaurar a vizinhança. %s"), {err});
+    }
+}
+
+void FrontEnd::DrawPortableError(const AppInput& in, Canvas& canvas) {
+    if (in.Down & BTN_START) { QuitRequested = true; return; }
+    if (_PortableErrorDialog && _PortableErrorDialog->Open) {
+        if (in.MouseRightDown) {
+            AppInput cancelled;
+            cancelled.PointerCancelled = true;
+            _PortableErrorDialog->Update(cancelled);
+        } else _PortableErrorDialog->Update(in);
+        if (_State != State::Error || QuitRequested) {
+            _PortableErrorDialog.reset();
+            return;
+        }
+    }
+    if (!_PortableErrorDialog || !_PortableErrorDialog->Open) {
+        if (!_PortableErrorDialog) _PortableErrorDialog = std::make_unique<FrontDialog>();
+        const auto quit = InterfaceText("Quit", "Sair");
+        if (_RestoreOffer >= 0) {
+            auto warning = Format(InterfaceText(
+                "Restore Neighborhood %d from the original game? This restores its families and houses to their initial state. The damaged files are backed up.",
+                "Restaurar a vizinhança %d a partir do jogo original? As famílias e casas voltarão ao estado inicial. Os arquivos danificados serão guardados em uma cópia de segurança."),
+                {std::to_string(_RestoreOffer + 1)});
+            _PortableErrorDialog->ShowConfirmation(
+                InterfaceText("Neighborhood not loaded", "Vizinhança indisponível"), Error + "\n\n" + warning,
+                {InterfaceText("Restore", "Restaurar"), quit}, [this](int choice) {
+                    if (choice == 0) RestoreOfferedNeighbourhood();
+                    else QuitRequested = true;
+                });
+        } else {
+            const auto fatal = InterfaceText("Fatal Error", "Erro fatal");
+            _PortableErrorDialog->ShowConfirmation(FrontStrings::Get().Get(153, 21, fatal.c_str()), Error,
+                {quit}, [this](int) { QuitRequested = true; });
+        }
+    }
+    _DrawnFrame.modal = _PortableErrorDialog->Draw(canvas);
 }
 
 void FrontEnd::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom) {
@@ -435,6 +489,10 @@ void FrontEnd::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& botto
             break;
         case State::Error: {
             top.GradientV(0, 0, top.Width, top.Height, RGBA(30, 20, 60), RGBA(10, 10, 30));
+            if (_Cfg.PortableControls) {
+                DrawPortableError(in, bottom);
+                break;
+            }
             const auto fatal = InterfaceText("Fatal Error", "Erro fatal");
             const auto title = _RestoreOffer >= 0 ? InterfaceText("Neighborhood not loaded", "Vizinhança indisponível")
                 : FrontStrings::Get().Get(153, 21, fatal.c_str());
@@ -451,19 +509,7 @@ void FrontEnd::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& botto
                 int ly = &top == &bottom ? y+24 : 60;
                 for (auto& l : Wrap(TS1Size::S11, msg, bottom.Width - 24)) { TextCentered(bottom, TS1Size::S11, Rect(0, ly, bottom.Width, 16), l, RGBA(200, 210, 240)); ly += 16; }
                 TextCentered(bottom, TS1Size::S11, Rect(0, ly + 16, bottom.Width, 16), quit, RGBA(200, 210, 240));
-                if (in.Down & BTN_A) { // (not a touch: restoring moves the damaged folder aside)
-                    std::string err;
-                    int idx = _RestoreOffer;
-                    if (_Setup.RestoreFromInstall(idx, &err)) {
-                        _Settings.LastNeighbourhood = idx;
-                        _RestoreOffer = -1; Error.clear();
-                        _State = State::Loading; _BootStep = 3; _BootDone = false; // load it like at boot
-                    } else {
-                        Error = Format(InterfaceText("Could not restore the neighborhood. %s",
-                            "Não foi possível restaurar a vizinhança. %s"), {err});
-                        _RestoreOffer = -1;
-                    }
-                }
+                if (in.Down & BTN_A) RestoreOfferedNeighbourhood();
             } else TextCentered(bottom, TS1Size::S11, Rect(0, &top == &bottom ? bottom.Height-32 : 110, bottom.Width, 16), quit, RGBA(200, 210, 240));
             if (in.Down & BTN_START) QuitRequested = true;
             break;
@@ -626,6 +672,10 @@ bool FrontEnd::ScriptLotPos(int house, int& x, int& y) {
 
 bool FrontEnd::ScriptButtonPos(const std::string& id, int& x, int& y) {
     FinishBootNow();
+    if (_State == State::Error && _PortableErrorDialog && _PortableErrorDialog->Open) {
+        if (id == "quit") return _PortableErrorDialog->ButtonPos(_RestoreOffer >= 0 ? 1 : 0, x, y);
+        if (id == "restore" && _RestoreOffer >= 0) return _PortableErrorDialog->ButtonPos(0, x, y);
+    }
     if (_State == State::SubScreen && _Sub) return _Sub->ScriptButtonPos(id, x, y); // TS1(sims): CAS scripting
     if (_State != State::Neighbourhood) return false;
     return _Nhood->ButtonPos(id, x, y);

@@ -84,6 +84,7 @@ public:
 };
 
 class NeighbourhoodScreen;
+class FrontDialog;
 
 class FrontEnd {
 public:
@@ -94,6 +95,7 @@ public:
         bool SkipIntro = false;
         bool Desktop = false;
         bool HostFocusEvents = false;
+        bool PortableControls = false;
         std::function<double()> NowMs;
     };
     // hooks the App connects (all optional)
@@ -209,9 +211,12 @@ private:
     int _BootStep = 0;
     int _PendingBroken = -1;  // FIX(sims) SAVE: a neighbourhood that failed at boot (offered for restore on the map)
     int _RestoreOffer = -1;   // FIX(sims) SAVE: no neighbourhood loads at all: the error screen offers this restore
+    void RestoreOfferedNeighbourhood();
+    void DrawPortableError(const AppInput& in, Canvas& canvas);
     bool _ContentReady = false;
     bool BootStep(std::string& label); // returns true while steps remain
     double _Time = 0;
+    std::unique_ptr<FrontDialog> _PortableErrorDialog;
     friend class NeighbourhoodScreen;
 };
 
