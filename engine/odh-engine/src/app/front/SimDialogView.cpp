@@ -69,7 +69,7 @@ static void LoadHelpButton(const FSO::SimAntics::VMEntity* caller, uint16_t reso
 
 std::optional<ConsoleTextField> SimDialogView::ActiveConsoleTextField(const LotSession& s) const {
     if (_UsePagedText) {
-        if (!s.Dialogs.empty() && &s.Dialogs.front() == _PagedInputOwner)
+        if (!s.Dialogs.empty() && s.Dialogs.front().PresentationId == _PagedInputOwner)
             return _PagedInput.ActiveConsoleTextField();
         return {};
     }
@@ -708,8 +708,8 @@ void SimDialogView::DrawSpellbook(LotSession& s, Canvas& top, Canvas& bottom) {
     button(spellClose, FrontStrings::Get().GetUTF8(152, 1, "Cancel"), true);
 }
 
-bool SimDialogView::UpdateCompactPage(const PendingDialog& dialog, const AppInput& in, bool modal) {
-    if (_CompactDialog != &dialog || in.PointerCancelled) {
+bool SimDialogView::UpdateCompactPage(uint64_t dialogId, const AppInput& in, bool modal) {
+    if (_CompactDialogId != dialogId || in.PointerCancelled) {
         _CompactPagePressed = -1;
         return false;
     }
@@ -746,19 +746,20 @@ static int StepPhonebookContact(int selected, int count, int delta) {
 }
 
 bool SimDialogView::Update(LotSession& s, const AppInput& in) {
+    const auto dialogId = s.FrontDialogPresentationId();
     if (_PagedInput.IsOpen()) {
-        if (s.Dialogs.empty() || _PagedInputOwner != &s.Dialogs.front()) {
+        if (!dialogId || _PagedInputOwner != dialogId) {
             _PagedInput.Close();
-            _PagedInputOwner = nullptr;
+            _PagedInputOwner = 0;
         } else {
             const auto input = _PagedInput.Update(in, !_DesktopWidth);
             if (input) {
-                _PagedInputOwner = nullptr;
+                _PagedInputOwner = 0;
                 if (input->Accepted && !_Codes.empty()) {
                     FrontSound("ui_click");
                     s.RespondDialog(_Codes.front(), input->Value);
                     _Btns.clear(); _Codes.clear();
-                    _CompactDialog = nullptr;
+                    _CompactDialogId = 0;
                     _DesktopMessageIdentity.clear();
                     _DesktopInput.clear();
                     _DesktopPressed = -1;
@@ -800,7 +801,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     }
     if (IsLotSelection(s.Dialogs.front().Type)) return false;
     if (s.Dialogs.front().Type == 4 && s.Dialogs.front().Tutorial && !s.Dialogs.front().Block) {
-        if (!_DesktopWidth) return UpdateCompactPage(s.Dialogs.front(), in, false);
+        if (!_DesktopWidth) return UpdateCompactPage(dialogId, in, false);
         // A lesson can be folded without replying to its VM prompt.
         const int scroll = in.ReadingScroll ? in.ReadingScroll :
             _DesktopTutorialCard.Contains(in.TouchX, in.TouchY) ? in.WheelY : 0;
@@ -851,7 +852,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
     if (s.Dialogs.front().Type == 12) return UpdateSpellbook(s, in); // FIX(sims)
     // Scrolling and answering are independent. Only a pointer gesture
     // captured by the page controls is withheld from the response buttons.
-    const bool pagePointer = !_DesktopWidth && UpdateCompactPage(s.Dialogs.front(), in, true);
+    const bool pagePointer = !_DesktopWidth && UpdateCompactPage(dialogId, in, true);
     if(!_DesktopWidth)Layout(s);
     if(_DesktopWidth) {
         if(in.PointerCancelled)_DesktopPressed=-1;
@@ -886,7 +887,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         if(in.TouchDown)_DesktopPressed=hit;
         if(in.TouchUp){if(hit>=0 && hit==_DesktopPressed)chosen=hit;_DesktopPressed=-1;}
     } else {
-        const bool canceled = pagePointer || in.PointerCancelled || _CompactDialog != &s.Dialogs.front();
+        const bool canceled = pagePointer || in.PointerCancelled || _CompactDialogId != dialogId;
         if (canceled || in.TouchDown) {
             for (auto& button : _Btns) button.Update(AppInput{});
         }
@@ -921,7 +922,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
                 auto title = original::DialogStringUTF8(dialog.Title, dialog.TextUTF8);
                 if (title.empty()) title = InterfaceText("Enter text", "Digite o texto");
                 _PagedInput.Start(std::move(title), _DesktopInput, FSO::SimAntics::VM::TS1TextInputMaxBytes, false);
-                _PagedInputOwner = &dialog;
+                _PagedInputOwner = dialogId;
                 return true;
             }
             if (_DesktopWidth) response = _DesktopInput;
@@ -941,7 +942,7 @@ bool SimDialogView::Update(LotSession& s, const AppInput& in) {
         }else
 #endif
         s.RespondDialog(code,response);
-        _CompactDialog = nullptr;
+        _CompactDialogId = 0;
         _DesktopInput.clear();_DesktopMessageIdentity.clear();_DesktopPressed=-1;
     }
     return true;
@@ -1563,11 +1564,12 @@ bool SimDialogView::DrawDesktop(LotSession& s,LotScreen& lot,Canvas& canvas) {
 
 bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bottom) {
     _ReadingArea = {};
+    const auto dialogId = s.FrontDialogPresentationId();
     _UsePagedText = !lot.Desktop;
 #if defined(__SWITCH__) || defined(__vita__)
     _UsePagedText = true;
 #endif
-    if (_PagedInput.IsOpen() && !s.Dialogs.empty() && _PagedInputOwner == &s.Dialogs.front()) {
+    if (_PagedInput.IsOpen() && !s.Dialogs.empty() && _PagedInputOwner == dialogId) {
         _PagedInput.Draw(bottom);
         return true;
     }
@@ -1597,7 +1599,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     }
     _SituationHelpRect = Rect();
     if (s.Dialogs.empty()) {
-        _CompactDialog = nullptr;
+        _CompactDialogId = 0;
         if (!_IndexedBytes.empty()) std::vector<uint8_t>{}.swap(_IndexedBytes);
         _IndexedIcon = {};
         _NeighborPopupGUID = _DialogObjectPictureGUID = 0;
@@ -1623,7 +1625,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         }
         return false;
     }
-    if (IsLotSelection(s.Dialogs.front().Type)) { _CompactDialog = nullptr; return false; }
+    if (IsLotSelection(s.Dialogs.front().Type)) { _CompactDialogId = 0; return false; }
     if (s.Dialogs.front().Type == 9) {
         return DrawPetChoice(s, top, bottom);
     }
@@ -1652,7 +1654,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
 
     const auto title = original::DialogStringUTF8(d.Title, d.TextUTF8);
     const auto msg = original::DialogStringUTF8(d.Message, d.TextUTF8);
-    const bool newDialog = _CompactDialog != &d || _CompactMessage != msg ||
+    const bool newDialog = _CompactDialogId != dialogId || _CompactMessage != msg ||
         _CompactType != d.Type || _CompactCaller != d.CallerID ||
         _CompactBlocking != d.Block || _CompactTutorial != d.Tutorial;
     if (newDialog) {
@@ -1667,7 +1669,7 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
         _CompactCaller = d.CallerID;
         _CompactBlocking = d.Block;
         _CompactTutorial = d.Tutorial;
-        _CompactDialog = &d;
+        _CompactDialogId = dialogId;
         _CompactMessage = msg;
         _CompactFirstLine = 0;
         _CompactLessonOpen = true;

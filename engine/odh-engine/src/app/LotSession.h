@@ -76,6 +76,7 @@ struct PendingDialog {
     // TS1(sims): the Clothing dialog (type 6): whose outfits (the Sim) and which outfit type (caller's temp 0)
     int16_t AvatarID = 0;
     int16_t OutfitType = 0;
+    uint64_t PresentationId = 0; // Assigned when first shown, retained through queue changes.
 };
 
 class LotSession {
@@ -150,6 +151,7 @@ public:
     int ArchitectureSpent = 0, ObjectsSpent = 0;
     int64_t Updates = 0;
     std::vector<PendingDialog> Dialogs;
+    uint64_t FrontDialogPresentationId();
     bool PetChoiceCurrent(const PendingDialog& dialog) const;
     uint32_t TutorialRelationshipSubject();
     void RespondDialog(int code, const std::string& text = ""); // answers Dialogs.front() (0 yes/ok, 1 no, 2 cancel; text = ResponseText)

@@ -39,7 +39,7 @@ public:
     bool Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bottom);
     static bool IsLotSelection(uint8_t type) { return type == 5 || type == 7 || type == 8 || type == 11 || type == 13; }
     bool ButtonPos(int index, int& x, int& y) const;
-    bool PendingHelpOnly() const { return _DesktopWidth ? _DesktopType == 4 && !_DesktopHelpOpen && _DesktopHelpButton.Width > 0 : _CompactDialog && _CompactHelpButton.Width && !_CompactHelpOpen; }
+    bool PendingHelpOnly() const { return _DesktopWidth ? _DesktopType == 4 && !_DesktopHelpOpen && _DesktopHelpButton.Width > 0 : _CompactDialogId && _CompactHelpButton.Width && !_CompactHelpOpen; }
     bool UsesPagedTextInput() const { return _UsePagedText; }
     Rect ReadingArea() const { return _ReadingArea; }
 
@@ -60,7 +60,7 @@ private:
     const FSO::SimAntics::VMEntity* _SituationHelpTarget = nullptr;
     Rect _SituationHelpRect{};
     bool _SituationHelpPressed = false;
-    const PendingDialog* _CompactDialog = nullptr;
+    uint64_t _CompactDialogId = 0;
     std::string _CompactMessage;
     int _CompactFirstLine = 0, _CompactLastPage = 0, _CompactPageLines = 0;
     Rect _CompactPrevious{}, _CompactNext{}, _CompactLessonToggle{};
@@ -71,7 +71,7 @@ private:
     bool _CompactHelpOpen = false, _CompactHelpPressed = false, _CompactHelpArtPending = false;
     int _CompactCaller = -1, _CompactType = -1;
     bool _CompactBlocking = false, _CompactTutorial = false;
-    bool UpdateCompactPage(const PendingDialog&, const AppInput&, bool modal);
+    bool UpdateCompactPage(uint64_t dialogId, const AppInput&, bool modal);
     bool _DesktopHelpOpen = false;
     Rect _DesktopTutorialToggle{}, _DesktopTutorialCard{};
     bool _DesktopTutorialTogglePressed = false;
@@ -79,7 +79,7 @@ private:
     bool _ConsoleTextDismissed = false;
     bool _UsePagedText = false;
     PagedTextEdit _PagedInput;
-    const PendingDialog* _PagedInputOwner = nullptr;
+    uint64_t _PagedInputOwner = 0;
     int _DesktopPressed=-1;
     std::vector<std::pair<size_t,Rect>> _DesktopChoiceRects;
     uint8_t _DesktopType=0;

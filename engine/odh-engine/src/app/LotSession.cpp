@@ -1607,6 +1607,16 @@ uint32_t LotSession::TutorialRelationshipSubject() {
     return best ? std::get<5>(*best) : 0;
 }
 
+uint64_t LotSession::FrontDialogPresentationId() {
+    if (Dialogs.empty()) return 0;
+    // The app's dialog view survives a lot change. Identifiers are shared by
+    // sessions and assigned only on the UI thread.
+    static uint64_t lastId = 0;
+    auto& id = Dialogs.front().PresentationId;
+    if (!id) id = ++lastId;
+    return id;
+}
+
 void LotSession::RespondDialog(int code, const std::string& text) {
     if (Dialogs.empty()) return;
     if (Dialogs.front().Type == 9) {

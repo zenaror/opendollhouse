@@ -2303,7 +2303,69 @@ static int ordinaryPopup(App& app, LotSession& lot) {
     std::cout<<"PASS confirmation commits only on release over the pressed button; drag and lost capture contained\n";
 
 
+    VMDialogInfo queuedNotice;
+    queuedNotice.Operand.Type = VMDialogType::Message;
+    queuedNotice.Operand.Flags = VMDialogFlags::Continue;
+    queuedNotice.Title = "Queued notice";
+    queuedNotice.Message = "This notice must wait its turn.";
+    {
+        std::vector<PendingDialog>().swap(lot.Dialogs);
+        VMDialogInfo first = queuedNotice;
+        first.Title = "Long notice";
+        for (int line = 0; line < 45; ++line)
+            first.Message += "\r\nLine " + std::to_string(line);
+        lot.VM()->SignalDialog(first);
+        app.Frame({}, 0);
+        const auto initialPage = app.Top.Px;
+        AppInput scroll;
+        scroll.Down = BTN_DOWN;
+        app.Frame(scroll, 0);
+        require(initialPage != app.Top.Px, "Queued dialog control did not advance a page");
+        AppInput held;
+        held.DesktopPointer = app.IsDesktop();
+        require(app.ScriptButtonPos("simdlg0", held.TouchX, held.TouchY), "Queued dialog reply is missing");
+        held.TouchDown = held.Touching = true;
+        app.Frame(held, 0);
+        const auto heldPage = app.Top.Px;
+        const size_t capacity = lot.Dialogs.capacity();
+        require(capacity == 1, "Queued dialog control needs a full queue allocation");
+        lot.VM()->SignalDialog(queuedNotice);
+        require(lot.Dialogs.capacity() > capacity && lot.Dialogs.size() == 2 &&
+                lot.Dialogs.front().Title == first.Title, "Queued dialog control did not grow behind the first notice");
+        held.TouchDown = false;
+        app.Frame(held, 0);
+        require(app.Top.Px == heldPage, "Appending a notice changed the visible dialog page");
+        held.Touching = false;
+        held.TouchUp = true;
+        app.Frame(held, 0);
+        require(lot.Dialogs.size() == 1 && lot.Dialogs.front().Title == queuedNotice.Title,
+                "Appending a notice changed the reply owned by the pressed button");
+        std::vector<PendingDialog>().swap(lot.Dialogs);
+        app.Frame({}, 0);
+        std::cout << "PASS growing the SimAntics dialog queue keeps the visible page and pending reply\n";
+    }
+
     if (!app.IsDesktop()) {
+        lot.VM()->SignalDialog(queuedNotice);
+        lot.VM()->SignalDialog(queuedNotice);
+        app.Frame({}, 0);
+        AppInput held;
+        require(lot.Dialogs.size() == 2 && app.ScriptButtonPos("simdlg0", held.TouchX, held.TouchY),
+                "Identical notices need distinct entries and a reply button");
+        held.TouchDown = held.Touching = true;
+        app.Frame(held, 0);
+        lot.RespondDialog(0);
+        app.Frame({}, 0);
+        held.TouchDown = held.Touching = false;
+        held.TouchUp = true;
+        app.Frame(held, 0);
+        require(lot.Dialogs.size() == 1 && lot.Dialogs.front().Title == queuedNotice.Title,
+                "A replacement notice inherited the previous notice's pressed button");
+        lot.RespondDialog(0);
+        std::vector<PendingDialog>().swap(lot.Dialogs);
+        app.Frame({}, 0);
+        std::cout << "PASS a distinct notice with identical text cannot inherit a pending reply\n";
+
         VMDialogInfo textEntry;
         textEntry.Operand.Type = VMDialogType::TextEntry;
         textEntry.Block = true;
@@ -2328,13 +2390,23 @@ static int ordinaryPopup(App& app, LotSession& lot) {
             expected += page;
             cas::CASQueueScriptedText(page);
             button16(app, BTN_A);
+            if (i == 0) {
+                const size_t capacity = lot.Dialogs.capacity();
+                lot.VM()->SignalDialog(queuedNotice);
+                require(lot.Dialogs.size() == 2 && lot.Dialogs.capacity() > capacity &&
+                        lot.Dialogs.front().Title == textEntry.Title,
+                        "Text editor control did not grow behind the prompt");
+                frame16(app);
+                require(!textAnswer->Responded, "Appending a notice answered its predecessor");
+            }
             if (i != 7) button16(app, BTN_RIGHT);
         }
         button16(app, BTN_X);
         require(expected.size() == 4096 && textAnswer->Responded && textAnswer->ResponseCode == 0 &&
-                textAnswer->ResponseText == expected && lot.Dialogs.empty(),
-                "The native page editor did not return the full UTF-8 value to the VM");
-        std::cout << "PASS VM native text editor cancel preserves prompt; 4096-byte UTF-8 answer exact\n";
+                textAnswer->ResponseText == expected && lot.Dialogs.size() == 1 &&
+                lot.Dialogs.front().Title == queuedNotice.Title,
+                "The native page editor lost UTF-8 text or submitted to the wrong dialog after queue growth");
+        std::cout << "PASS VM native text editor preserves the prompt on cancel and submits 4096 exact UTF-8 bytes after queue growth\n";
     }
     return 0;
 }
