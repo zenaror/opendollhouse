@@ -114,7 +114,7 @@ std::vector<std::string> ListPrivateImports(const std::string& queue, const char
 // consumed separately from the neighbourhood's Patch queue, never offered as
 // user exports simply because their GUIDs are absent from a saved family.
 static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std::string& userDir,
-        const std::string& saveRoot, const std::string& dataRoot, bool classicInbox, Area area) {
+        const std::string& saveRoot, const std::string& dataRoot, Area area, bool firstOnly = false) {
     namespace WCF = FSO::Content::WorldContentFiles;
     if (area != Area::Neighbourhood && area != Area::MagicTown) return {};
     const bool magic = area == Area::MagicTown;
@@ -122,7 +122,7 @@ static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std:
     const auto queue = WCF::Find(saveRoot, "UserData/Import");
     std::vector<std::string> files;
     if (IsPrivateImportDirectory(queue, saveRoot, dataRoot)) files = ListPrivateImports(queue, extension);
-    if (!magic && (!classicInbox || queue.empty())) {
+    if (!magic && queue.empty()) {
         for (const auto& dir : {WCF::Find(userDir, "Export"), WCF::Find(saveRoot, "Export"),
                                WCF::Find(dataRoot, "Export")}) {
             for (auto& f : WCF::FilesWithExt(dir, ".fam", false)) {
@@ -149,6 +149,7 @@ static std::vector<FamilyPicker::ImportEntry> ReadFamilyImportExports(const std:
             e.Info.Members.push_back(std::move(si));
         }
         entries.push_back(std::move(e));
+        if (firstOnly) break;
     }
     return entries;
 }
@@ -368,7 +369,7 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
     _Original=std::make_shared<DesktopPresentation>();auto& p=*_Original;auto& map=p.Map;
     p.SelectedFilter = DestinationFilters(_Area).Initial;
     auto& M=_FE->Model();
-    p.Imports = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, true, _Area);
+    p.Imports = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, _Area);
     p.HasLotImport = !EditorLotImportQueue(_Area, _FE->SaveRoot(), _FE->_Cfg.DataRoot).empty();
     const unsigned mode=_Area==Area::Neighbourhood?1:_Area==Area::Downtown?2:_Area==Area::Vacation?3:_Area==Area::StudioTown?5:7;
     auto* provider=FSO::Content::Content::Get()->Neighborhood.get();
@@ -618,6 +619,7 @@ void NeighbourhoodScreen::SetToolMode(Mode mode) {
         Sound("ui_nhood_bdoze_end");
     }
     _Mode=mode;
+    UpdateCompactButtonStates();
     if(mode==Mode::Evict){
         // BdozeStart itself starts track 1551 (GenericLooped); BdozeStop
         // kills that track. A second explicit loop would double its volume.
@@ -775,6 +777,7 @@ void NeighbourhoodScreen::RefreshLots() {
 #endif
     M.LoadArea(_Area);
     Composite();
+    RefreshCompactImportAvailability();
     _Sel = -1;
     for (size_t i = 0; i < M.Lots.size(); i++) if (M.Lots[i].House == house) _Sel = (int)i;
 }
@@ -867,6 +870,37 @@ void NeighbourhoodScreen::BuildButtons() {
             92, T.Get(tips, 3, "Import Lot"));
         if (_Area == Area::MagicTown) add("movein", "kNghMoveIn", 119, T.Get(174, 5, "Select or Create Family"));
         add("exit", "kNghExit", 293, T.Get(151, 2, "Quit"));
+    }
+    RefreshCompactImportAvailability();
+}
+
+void NeighbourhoodScreen::RefreshCompactImportAvailability() {
+    if (_FE->IsDesktop() || _PickDone) return;
+    const auto& save = _FE->SaveRoot();
+    const auto& data = _FE->_Cfg.DataRoot;
+    const auto& user = _FE->Model().UserDir;
+    _CompactImportAvailable = !EditorLotImportQueue(_Area, save, data).empty() ||
+        !ReadFamilyImportExports(user, save, data, _Area, true).empty();
+    UpdateCompactButtonStates();
+}
+
+void NeighbourhoodScreen::UpdateCompactButtonStates() {
+    if (_FE->IsDesktop() || _PickDone) return;
+    const bool managing = _Mode == Mode::Evict;
+    const bool rezoning = _Mode == Mode::Rezone;
+    const auto& model = _FE->Model();
+    const bool canManage = std::any_of(model.Lots.begin(), model.Lots.end(), [](const auto& lot) { return lot.Exists; });
+    for (auto& button : _Buttons) {
+        const auto& id = button.Id;
+        if (id == "bulldoze") button.Disabled = rezoning || !canManage;
+        else if (id == "rezone") button.Disabled = managing;
+        else if (managing || rezoning) button.Disabled = true;
+        else if (id == "import") button.Disabled = !_CompactImportAvailable;
+        else if (id == "downtown") button.Disabled = !model.AreaAvailable(Area::Downtown);
+        else if (id == "vacation") button.Disabled = !model.AreaAvailable(Area::Vacation);
+        else if (id == "studiotown") button.Disabled = !model.AreaAvailable(Area::StudioTown);
+        else if (id == "magictown") button.Disabled = !model.AreaAvailable(Area::MagicTown);
+        else button.Disabled = false;
     }
 }
 
@@ -977,8 +1011,7 @@ void NeighbourhoodScreen::OpenImport() {
     auto& M = _FE->Model();
     const bool queued = IsPrivateImportDirectory(WCF::Find(_FE->SaveRoot(), "UserData/Import"),
         _FE->SaveRoot(), _FE->_Cfg.DataRoot);
-    auto entries = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot,
-        _FE->IsDesktop() || queued, _Area);
+    auto entries = ReadFamilyImportExports(M.UserDir, _FE->SaveRoot(), _FE->_Cfg.DataRoot, _Area);
     if (queued) {
         _ImportQueue.clear();
         _MagicFamilyPlaced = false;
@@ -1012,7 +1045,10 @@ void NeighbourhoodScreen::OpenImport() {
 }
 
 void NeighbourhoodScreen::AdvanceImportQueue() {
-    if (_ImportQueue.empty()) return;
+    if (_ImportQueue.empty()) {
+        RefreshCompactImportAvailability();
+        return;
+    }
     auto entry = std::move(_ImportQueue.front());
     _ImportQueue.pop_front();
     if (entry.Family) {
@@ -1604,7 +1640,10 @@ std::string NeighbourhoodScreen::DesktopCursorPath() const {
     return _Mode==Mode::Evict?"Shared/cursors/BULLDOZE.cur":"Shared/cursors/Arrow.cur";
 }
 
-void NeighbourhoodScreen::OnButton(const std::string& id) {
+void NeighbourhoodScreen::OnButton(const std::string& id, bool quitShortcut) {
+    if (!_FE->IsDesktop() && !quitShortcut && std::none_of(_Buttons.begin(), _Buttons.end(), [&](const UIButton& button) {
+            return button.Id == id && button.Visible && !button.Disabled;
+        })) return;
     auto& T = FrontStrings::Get();
     if(id=="rezone"){
         if(_PickDone||_Area!=Area::Neighbourhood||!_FE->Model().Unleashed())return;
@@ -1830,9 +1869,9 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
         else {
         if (in.Down & BTN_B) { SetToolMode(Mode::Normal); _MovingFamily = -1; }
         if (in.Down & BTN_X) OnButton("movein");
-        if (in.Down & BTN_START) OnButton("exit");
-        if (in.Down & BTN_L) { for (auto& b : _Buttons) if (b.Id == "prev") { SwitchNeighbourhood(-1); break; } }
-        if (in.Down & BTN_R) { for (auto& b : _Buttons) if (b.Id == "next") { SwitchNeighbourhood(+1); break; } }
+        if (in.Down & BTN_START) OnButton("exit", true);
+        if (in.Down & BTN_L) { for (auto& b : _Buttons) if (b.Id == "prev" && !b.Disabled) { SwitchNeighbourhood(-1); break; } }
+        if (in.Down & BTN_R) { for (auto& b : _Buttons) if (b.Id == "next" && !b.Disabled) { SwitchNeighbourhood(+1); break; } }
         }
         // circle pad / c-stick: look around on the top screen
         float cx = in.CircleX + in.CStickX, cy = in.CircleY + in.CStickY;

@@ -113,6 +113,7 @@ private:
     Canvas _Banner, _Popup, _CurrentBtn, _PopupPortraitFrame;
     std::vector<UIButton> _Buttons;
     bool _HasMap = false;
+    bool _CompactImportAvailable = false;
 
     int _Sel = -1;                   // index into Model().Lots
     int _CompactPressedHouse = -1;
@@ -128,6 +129,8 @@ private:
 
     void BuildArt();
     void BuildButtons();
+    void RefreshCompactImportAvailability();
+    void UpdateCompactButtonStates();
     void Composite();
     int LotAtBottom(int x, int y) const;
     void Activate(int lotIndex);
@@ -143,7 +146,7 @@ private:
     void TryRezone(int house);
     void EnterLot(int house);
     void OpenPicker(int targetHouse);
-    void OnButton(const std::string& id);
+    void OnButton(const std::string& id, bool quitShortcut = false);
     void SwitchNeighbourhood(int dir);
     void GoToNeighbourhood(int n); // FIX(sims) SAVE: Switch + the broken-file offer
     void DrawTop(Canvas& top);
