@@ -4,6 +4,9 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // sims — see SafeFile.h. FIX(sims) SAVE: new code.
+#if defined(__3DS__) && !defined(_LARGEFILE_SOURCE)
+#define _LARGEFILE_SOURCE 1
+#endif
 #include "files/SafeFile.h"
 #include "files/FilePool.h"
 #include "files/formats/iff/IffFile.h"
@@ -70,13 +73,25 @@ static bool RenameRetry(const std::string& from, const std::string& to, std::str
     return false;
 }
 
+static int64_t FilePosition(FILE* stream) {
+#ifdef _WIN32
+    return ::_ftelli64(stream);
+#else
+    return ::ftello(stream);
+#endif
+}
+
 static int64_t FileSize(const std::string& p) {
     FILE* f = std::fopen(p.c_str(), "rb");
     if (!f) return -1;
-    std::fseek(f, 0, SEEK_END);
-    long n = std::ftell(f);
+#ifdef _WIN32
+    const int seek = ::_fseeki64(f, 0, SEEK_END);
+#else
+    const int seek = ::fseeko(f, 0, SEEK_END);
+#endif
+    const int64_t size = seek == 0 ? FilePosition(f) : -1;
     std::fclose(f);
-    return n;
+    return size;
 }
 
 static bool Fail(const std::string& path, const std::string& w, bool removeTmp, std::string* error) {
@@ -112,7 +127,8 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
     bool ok = writeOk && !std::ferror(f);
     int e = ok ? 0 : (errno ? errno : EIO);
     if (ok && std::fflush(f) != 0) { ok = false; e = errno; }
-    long size = ok ? std::ftell(f) : -1;
+    const int64_t size = ok ? FilePosition(f) : -1;
+    if (ok && size < 0) { ok = false; e = errno ? errno : EIO; }
 #if defined(_WIN32)
     // The Windows CRT exposes the durable file flush as _commit, not fsync.
     if (ok && ::_commit(::_fileno(f)) != 0) { ok = false; e = errno; }
@@ -122,7 +138,7 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
     if (std::fclose(stream.release()) != 0 && ok) { ok = false; e = errno; }
     if (!ok) return Fail(path, "write " + Base(tmp) + ": " + Errno(e) + (e == ENOSPC ? " (SD card full?)" : ""), true, error);
     int64_t got = FileSize(tmp);
-    if (got != (int64_t)size) return Fail(path, "size check " + Base(tmp) + ": " + std::to_string(got) + " of " + std::to_string(size) + " bytes", true, error);
+    if (got < 0 || got != size) return Fail(path, "size check " + Base(tmp) + ": " + std::to_string(got) + " of " + std::to_string(size) + " bytes", true, error);
 
     // 2. nothing of ours may hold the file open (the 3DS refuses to delete / rename an open file)
     ReleaseHandles(path);
