@@ -1910,10 +1910,12 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
     const int minimumHeight = _Popup.Height > 0 ? _Popup.Height : 166;
     constexpr int inset = 13;
     constexpr int lineHeight = 14;
+    constexpr int addressLineHeight = 15;
     constexpr int facePitch = 26;
     constexpr int portraitHeight = 28;
     constexpr int footerHeight = 17;
-    const int addressHeight = lot.Address.empty() ? 0 : 17;
+    const auto address = lot.Address.empty() ? std::vector<UTF8Line>{}
+        : WrapUTF8(TS1Size::S11, original::LegacyToUTF8(lot.Address), pw - 2 * inset);
     const auto lines = WrapUTF8(TS1Size::S10, text, pw - 2 * inset);
     const auto* family = lot.Family >= 0 ? M.Family(lot.Family) : nullptr;
     std::string members;
@@ -1925,17 +1927,21 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
     const size_t faces = family ? family->Members.size() : 0;
     const size_t facesPerRow = size_t(std::max(1, (pw - 2 * inset) / facePitch));
     const size_t portraitRows = (faces + facesPerRow - 1) / facesPerRow;
-    const size_t portraitEnd = lines.size() + portraitRows;
+    const size_t addressEnd = address.size();
+    const size_t descriptionEnd = addressEnd + lines.size();
+    const size_t portraitEnd = descriptionEnd + portraitRows;
     const size_t rowCount = portraitEnd + memberLines.size();
     const auto height = [&](size_t row) {
-        return row >= lines.size() && row < portraitEnd ? portraitHeight : lineHeight;
+        if (row < addressEnd) return addressLineHeight;
+        return row >= descriptionEnd && row < portraitEnd ? portraitHeight : lineHeight;
     };
 
-    // Keep the address visible on every page. Descriptions and family rows share
-    // the remaining space so a large household cannot clip the lower portraits.
+    // Address, description and resident rows share the page. A long title or
+    // household uses additional pages without clipping later rows.
     const int available = top.Height - 4;
-    const int header = 14 + addressHeight;
-    const int rowsHeight = int(lines.size() + memberLines.size()) * lineHeight + int(portraitRows) * portraitHeight;
+    const int header = 12;
+    const int rowsHeight = int(address.size()) * addressLineHeight +
+        int(lines.size() + memberLines.size()) * lineHeight + int(portraitRows) * portraitHeight;
     const int padding = 10;
     const int footer = rowsHeight > available - header - padding ? footerHeight : 0;
     const int pageHeight = std::max(portraitHeight, available - header - padding - footer);
@@ -1962,16 +1968,14 @@ void NeighbourhoodScreen::DrawPopup(Canvas& top, const LotInfo& lot, int sx, int
         else top.FillRoundRect(sx, sy, pw, ph, 12, RGBA(0, 0, 80, 220));
     }
     const auto shadow = RGBA(0, 0, 30, 200);
-    if (addressHeight) {
-        const auto address = FitUTF8(TS1Size::S11, original::LegacyToUTF8(lot.Address), pw - 2 * inset);
-        TextUTF8(top, TS1Size::S11, sx + inset, sy + 12, address, RGBA(255, 216, 96), shadow);
-    }
     int y = sy + header;
     for (size_t row = first; row < end; ++row) {
-        if (row < lines.size()) {
-            TextUTF8(top, TS1Size::S10, sx + inset, y, lines[row], RGBA(255, 255, 255), shadow);
+        if (row < addressEnd) {
+            TextUTF8(top, TS1Size::S11, sx + inset, y, address[row], RGBA(255, 216, 96), shadow);
+        } else if (row < descriptionEnd) {
+            TextUTF8(top, TS1Size::S10, sx + inset, y, lines[row - addressEnd], RGBA(255, 255, 255), shadow);
         } else if (row < portraitEnd) {
-            const size_t offset = (row - lines.size()) * facesPerRow;
+            const size_t offset = (row - descriptionEnd) * facesPerRow;
             const size_t count = std::min(facesPerRow, faces - offset);
             for (size_t i = 0; i < count; ++i) {
                 const auto& member = family->Members[offset + i];
