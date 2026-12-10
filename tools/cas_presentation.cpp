@@ -85,6 +85,7 @@ odh::RasterFrame CasPresentation::draw(const OriginalUiArt& art,std::uint8_t lan
             label(frame,biography_label,{24,388,750,24},language,false,false,false,14);
             const auto remaining=25-std::accumulate(traits.begin(),traits.end(),0);
             paint_meter(frame,art.at(remaining_bar),117,342,remaining*6);
+            if (!zodiac.empty()) label(frame,zodiac,{74,361,248,23},language,false,true);
             if(body_preview)if(const auto* image=body_preview())
                 odh::blit_color_keyed_bitmap(frame,*image,cas_preview_box,std::nullopt,magenta);
         }
@@ -106,6 +107,9 @@ odh::RasterFrame CasPresentation::draw(const OriginalUiArt& art,std::uint8_t lan
                     odh::blit_color_keyed_bitmap(frame,*image,{box.x+5,box.y+2,35,41},std::nullopt,magenta);
                 label(frame,member,{widget.box.x,widget.box.y+61,widget.box.width,28},
                     language,false,true,false,15);
+            }else if(c==C::zodiac_previous || c==C::zodiac_next){
+                label(frame,c==C::zodiac_previous ? "<" : ">",widget.box,language,
+                    hovered==i || focused,true,false,18);
             }else if(c==C::trait){
                 label(frame,text[widget.text_index],{40,widget.box.y-1,178,32},language,false,false,false,19,true);
                 paint_meter(frame,art.at(trait_bar),widget.box.x,widget.box.y,traits[widget.index]*6);

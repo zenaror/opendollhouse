@@ -203,6 +203,7 @@ private:
     void DrawZodiac(Canvas& c, int cx, int cy, int r, int sign) const;
     void DrawDice(Canvas& c, const Rect& r, bool pressed) const;
     std::string TraitName(int t) const;
+    std::string ZodiacName() const;
     std::string FullName(const CASSimDesc& s) const;
     std::string BioCaption(bool keyboard = false) const;
 };

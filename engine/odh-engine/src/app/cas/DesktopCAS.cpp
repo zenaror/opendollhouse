@@ -41,6 +41,7 @@ std::string CasID(const odh_host::CasWidget& widget){
     case C::body_previous:return "bodyprev";case C::body_next:return "bodynext";
     case C::head_previous:return "headprev";case C::head_next:return "headnext";
     case C::trait:return "trait"+std::to_string(widget.index);
+    case C::zodiac_previous:return "signprev";case C::zodiac_next:return "signnext";
     }
     return {};
 }
@@ -186,7 +187,7 @@ void CASScreen::LayoutDesktop() {
     }
 #ifndef __3DS__
     bool character=_Page==Page::Sim;
-    for(const auto& widget:odh_host::cas_layout(character,_Family.Members.size())){
+    for(const auto& widget:odh_host::cas_layout(character,_Family.Members.size(),true)){
         const auto& r=widget.box;
         const bool enabled=ControlEnabled(widget.control);
         add(r.x,r.y,r.width,r.height,CasID(widget),enabled);
@@ -206,7 +207,12 @@ void CASScreen::DrawDesktop(Canvas& c) {
     odh_host::CasPresentation view;bool sim=_Page==Page::Sim;view.character=sim;
     view.family_name=_Family.LastName;view.name=_Edit.FirstName;view.biography=_Edit.Bio;
     for(size_t i=0;i<view.traits.size();++i)view.traits[i]=_Edit.Traits[i];
-    view.controls=odh_host::cas_layout(sim,_Family.Members.size());
+    view.controls=odh_host::cas_layout(sim,_Family.Members.size(),true);
+    if (sim) {
+        const auto caption = _Art.StrUTF8(130,27,"Astrological Sign");
+        const auto sign = ZodiacName();
+        view.zodiac = sign.empty() ? caption : caption + ": " + sign;
+    }
     for(int i=0;i<(sim?28:15);++i)view.labels.push_back(original::LegacyToUTF8(_Art.Str(sim?130:129,i,"")));
     view.cursor=_TextCursor;
     view.selected=_Selected>=0?std::optional<size_t>{size_t(_Selected)}:std::nullopt;

@@ -1579,6 +1579,32 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
     require(pointsLeft()==before-2,"Controller should increase the selected trait once");
     press(BTN_LEFT);
     require(pointsLeft()==before-1,"Controller should refund one point from the selected trait");
+    const auto currentSign = [&] {
+        const auto description = screen.Describe();
+        const auto marker = description.rfind(" sign ");
+        require(marker != std::string::npos, "CAS sign is missing from the draft");
+        return std::stoi(description.substr(marker + 6));
+    };
+    const auto tapSign = [&](const char* control) {
+        AppInput pointer;
+        require(screen.ScriptButtonPos(control, pointer.TouchX, pointer.TouchY), "Sign control is missing");
+        pointer.DesktopPointer = desktop;
+        pointer.TouchDown = pointer.Touching = true;
+        screen.Update(pointer, 16);
+        pointer.TouchDown = pointer.Touching = false;
+        pointer.TouchUp = true;
+        screen.Update(pointer, 16);
+    };
+    const int originalSign = currentSign();
+    require(originalSign >= 0, "A nonempty personality must have a sign");
+    for (int offset = 1; offset <= ZodiacCount; ++offset) {
+        tapSign("signnext");
+        require(currentSign() == (originalSign + offset) % ZodiacCount && pointsLeft() == 0,
+                "Next sign must apply its complete preset, including wraparound");
+    }
+    tapSign("signprev");
+    const int finalSign = (originalSign + ZodiacCount - 1) % ZodiacCount;
+    require(currentSign() == finalSign, "Previous sign must apply its preset");
     press(BTN_A);
     if (screen.Family().Members.empty()) press(BTN_A);
     if (screen.Family().Members.empty()) std::cerr << screen.Describe() << screen.Log;
@@ -1586,7 +1612,27 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
     const auto& adult = screen.Family().Members.front();
     require(adult.Age == CASAge::Adult && adult.Gender == CASGender::Male,
             "The initial CAS draft was not a male adult");
-    std::cout << "PASS CAS first adult and personality gesture unit layout=" << (desktop ? "desktop" : "compact") << '\n';
+    require(adult.PersonData(1)[70] == finalSign + 1, "A confirmed preset must persist its sign");
+    CASSimPreview preview;
+    preview.SetOriginalBodyPreview(true);
+    preview.Set(adult);
+    require(preview.Valid() && preview.OriginalIdleError().empty(), "CAS authored preview failed to initialize");
+    Canvas pixels(100,220);
+    const auto pose = [&] {
+        pixels.Clear(RGBA(255,0,255));
+        preview.DrawOriginalBody(pixels, Rect(0,0,pixels.Width,pixels.Height), 0, true);
+        return pixels.Px;
+    };
+    bool animatedBetweenTicks = false;
+    for (int sample = 0; sample < 10 && !animatedBetweenTicks; ++sample) {
+        preview.Update(sample == 0 ? 42 : 21);
+        const auto previous = pose();
+        preview.Update(21);
+        require(preview.OriginalIdleError().empty(), "CAS preview fell back during the animation test");
+        animatedBetweenTicks = pose() != previous;
+    }
+    require(animatedBetweenTicks, "CAS preview must show motion between interpreter ticks at a fixed camera angle");
+    std::cout << "PASS CAS signs, save data, preview interpolation and personality gestures layout=" << (desktop ? "desktop" : "compact") << '\n';
     return 0;
 }
 
@@ -2475,6 +2521,34 @@ static FSO::SimAntics::VMAvatar& fixtureAdult(LotSession& lot) {
     });
     require(actor != lot.Family.end(), "Fixture needs a resident Sim");
     return **actor;
+}
+
+static int liveZodiac(App& app, LotSession& session, bool desktop) {
+    auto* sim = session.SelectedSim();
+    require(sim && !sim->IsPet(), "Zodiac fixture needs a selected person");
+    auto& lot = *app.Lot();
+    lot.Live->Expanded = true;
+    app.Frame(AppInput{},0);
+    const auto tab = std::find_if(lot.Hits.begin(), lot.Hits.end(), [](const auto& hit) {
+        return hit.Id == "tab_pers";
+    });
+    require(tab != lot.Hits.end(), "Personality tab is missing");
+    const auto bounds = tab->R;
+    if (desktop) click(app,bounds.X+bounds.W/2,bounds.Y+bounds.H/2);
+    else touch16(app,bounds.X+bounds.W/2,bounds.Y+bounds.H/2);
+    const auto image = [&](int sign) {
+        sim->SetPersonData(FSO::SimAntics::Model::VMPersonDataVariable(70),sign);
+        app.Frame(AppInput{},0);
+        return (desktop ? app.Top : app.Bottom).Px;
+    };
+    const auto absent = image(0);
+    const auto aries = image(1);
+    using FSO::Content::TS1::CAS::ZodiacCount;
+    const auto pisces = image(ZodiacCount);
+    require(absent == image(ZodiacCount + 1), "An invalid sign should stay hidden");
+    require(aries != absent && pisces != absent && aries != pisces, "The live panel did not draw the stored sign");
+    std::cout << "PASS live personality displays distinct stored signs layout=" << (desktop ? "desktop" : "compact") << '\n';
+    return 0;
 }
 
 static int pauseLabel(App& app, bool desktop) {
@@ -4291,7 +4365,7 @@ static int tutorialGesture(App& app, LotSession& session) {
 }
 
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-object-hover|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-live-assets|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details|compact-popup|desktop-popup|compact-cas-text|desktop-cas-text|compact-download-save|desktop-download-reopen|desktop-download-absent");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-object-hover|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-live-assets|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-zodiac|desktop-zodiac|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details|compact-popup|desktop-popup|compact-cas-text|desktop-cas-text|compact-download-save|desktop-download-reopen|desktop-download-absent");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
  const bool compact = mode.rfind("compact-",0)==0;
@@ -4301,6 +4375,7 @@ int main(int argc,char**argv){try{
  const bool cancelTutorial = mode=="compact-tutorial-options" || mode=="desktop-tutorial-options";
  const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
  const bool pause = mode=="compact-pause-label" || mode=="desktop-pause-label";
+ const bool zodiac = mode=="desktop-zodiac" || mode=="compact-zodiac";
  const bool workDetail = mode=="compact-live-work" || mode=="desktop-live-work";
  const bool lotAction = mode=="compact-lot-gesture" || mode=="desktop-lot-gesture";
  const bool tutorialTouch = mode=="compact-tutorial-gesture" || mode=="desktop-tutorial-gesture";
@@ -4359,7 +4434,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch" || pause || workDetail || lotAction || tutorialTouch;
+                           mode=="portable-desktop-touch" || pause || workDetail || zodiac || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -4381,6 +4456,7 @@ int main(int argc,char**argv){try{
  if(tutorialTouch)return tutorialGesture(a,*s);
  if(mode=="compact-live-assets")return compactLiveAssets(a,*s);
  if(pause)return pauseLabel(a,c.Desktop);
+ if(zodiac)return liveZodiac(a,*s,c.Desktop);
  if(workDetail)return liveWorkDetail(a,*s,c.Desktop);
  if(mode=="desktop-wardrobe" || mode=="compact-wardrobe")return wardrobe(a,*s);
  if(mode=="desktop-build-repeat" || mode=="compact-build-repeat")return buildRepeat(a,*s);

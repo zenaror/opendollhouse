@@ -62,6 +62,8 @@ static const Rect ClusterAt(156, 28, 84, 149);
 static const Rect Arrows(244, 28, 72, 149);
 static const Rect Bio(4, 160, 150, 46);
 static const Rect Random(244, 181, 72, 25);
+static const Rect SignPrevious(157, 182, 26, 23);
+static const Rect SignNext(213, 182, 26, 23);
 static const Rect Cancel(4, 211, 98, 24);
 static const Rect Done(218, 211, 98, 24);
 }
@@ -465,6 +467,8 @@ void CASScreen::Layout() {
     }
     if (_Page == Page::Sim) {
         add(L::Name, "firstname");
+        add(L::SignPrevious, "signprev");
+        add(L::SignNext, "signnext");
         for (int t = 0; t < TraitCount; t++) add(Rect(L::Personality.X, L::TraitY0 + t * L::TraitDY - 3, L::Personality.W, L::TraitDY), "trait" + std::to_string(t));
         static const char* ids[7] = { "male", "female", "adult", "child", "light", "medium", "dark" };
         for (int i = 0; i < 7; i++) {
@@ -551,6 +555,10 @@ void CASScreen::OnTap(const std::string& id, int x, int y) {
         else if (id == "headnext") StepHead(1);
         else if (id == "bodyprev") StepBody(-1);
         else if (id == "bodynext") StepBody(1);
+        else if (id == "signprev" || id == "signnext") {
+            _Edit.CycleZodiac(id == "signprev" ? -1 : 1);
+            CasSound("ui_cac_personpts");
+        }
         else if (id == "random") { RandomLook(); RandomPersonality(); }
         else if (id == "cancel") RequestCancel();
         else if (id == "done") RequestDone();
@@ -802,6 +810,11 @@ void CASScreen::DrawDice(Canvas& c, const Rect& r, bool pressed) const {
     dot(0.27f, 0.27f); dot(0.73f, 0.73f); dot(0.5f, 0.5f); dot(0.73f, 0.27f); dot(0.27f, 0.73f);
 }
 
+std::string CASScreen::ZodiacName() const {
+    const int sign = _Edit.Zodiac();
+    return sign < 0 ? std::string{} : _Art.StrUTF8(164, sign, ZodiacFallbackName(sign));
+}
+
 std::string CASScreen::TraitName(int t) const {
     static const char* fb[TraitCount] = { "Neat", "Outgoing", "Active", "Playful", "Nice" };
     return _Art.StrUTF8(130, 17 + t, fb[t]);
@@ -878,8 +891,7 @@ void CASScreen::DrawSimTop(Canvas& c) {
     DrawPanel(c, sign);
     int z = _Edit.Zodiac();
     DrawZodiac(c, sign.X + 25, sign.Y + 25, 20, z);
-    static const char* signFb[12] = { "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces" };
-    const auto zodiacName = z >= 0 ? _Art.StrUTF8(164, z, signFb[z]) : std::string("?");
+    const auto zodiacName = z >= 0 ? ZodiacName() : std::string("?");
     front::TextUTF8(c, FontId::Title, sign.X + 52, sign.Y + 5,
                     front::FitUTF8(FontId::Title, zodiacName, sign.W - 60), theme::TextBright);
     front::TextUTF8(c, FontId::Small, sign.X + 54, sign.Y + 30,
@@ -1009,6 +1021,9 @@ void CASScreen::DrawSimBottom(Canvas& c) {
         DrawText(c, FontId::Bold, L::Random.X + 28, L::Random.Y + 5, "Random", pr ? TextCyan : theme::TextBright);
     }
     // done / cancel
+    DrawArtButton(c, _Art.ArrowL, L::SignPrevious, "signprev", false, true, "<");
+    DrawZodiac(c, 198, 193, 9, _Edit.Zodiac());
+    DrawArtButton(c, _Art.ArrowR, L::SignNext, "signnext", false, true, ">");
     DrawArtButton(c, _Art.SimCancel, L::Cancel, "cancel", false, true, _Art.StrUTF8(130, 12, "Cancel"), 6);
     DrawArtButton(c, _Art.SimDone, L::Done, "done", false, ControlEnabled(odh_host::CasControl::done), _Art.StrUTF8(130, 11, "Done"), 6);
 }

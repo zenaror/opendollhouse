@@ -16,6 +16,8 @@
 #include "content/ContentManager.h"
 #include "content/TS1JobProvider.h"
 #include "content/TS1PersonalText.h"
+#include "content/TS1SimDesc.h"
+#include "app/ui/GameText.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
@@ -259,7 +261,14 @@ odh_host::LivePanelSnapshot DesktopLiveSnapshot(LotSession& session,odh_host::Li
     if(!out.has_selected_person)return out;
     auto content=FSO::Content::Content::Get();
     if(tab==odh_host::LivePanelTab::career)for(size_t i=0;i<out.skills.size();++i)out.skills[i]=sim->GetPersonData(VMPersonDataVariable(odh_host::live_skill_indices[i]));
-    if(tab==odh_host::LivePanelTab::personality)for(size_t i=0;i<out.personality.size();++i)out.personality[i]=sim->GetPersonData(VMPersonDataVariable(odh_host::live_personality_indices[i]));
+    if (tab == odh_host::LivePanelTab::personality) {
+        for (size_t i=0; i<out.personality.size(); ++i)
+            out.personality[i] = sim->GetPersonData(VMPersonDataVariable(odh_host::live_personality_indices[i]));
+        const int sign = sim->GetPersonData(VMPersonDataVariable(70)) - 1;
+        using namespace FSO::Content::TS1::CAS;
+        if (!sim->IsPet() && sign >= 0 && sign < ZodiacCount)
+            out.zodiac = GameText::Get().UIUTF8(164, sign, ZodiacFallbackName(sign));
+    }
     if(tab==odh_host::LivePanelTab::interests&&!sim->IsPet())
         out.interests=odh_host::live_interests_snapshot([&](unsigned word)->std::optional<int16_t>{
             return word<=100?std::optional<int16_t>{sim->GetPersonData(VMPersonDataVariable(word))}:std::nullopt;
@@ -490,6 +499,8 @@ void DrawDesktopLivePanel(Canvas& canvas,LotScreen& screen,odh_host::LivePanelTa
         // emphasis flag chooses text size; it is not a green hover state.
         style.padding=0;style.font_size_px=std::max(7,int((title?13:11)*common.scale));style.background={0,0,0,0};
         style.foreground={187,198,195,255};
+        if (tab == odh_host::LivePanelTab::personality && box.x == layout.zodiac.x && box.y == layout.zodiac.y)
+            style.wrap_lines = true;
         const bool school=tab==odh_host::LivePanelTab::career&&snapshot.career&&snapshot.career->school;
         const bool schoolGrade=school&&box.x==schoolLayout.grade.x&&box.y==schoolLayout.grade.y;
         if(alert&&((schoolGrade)||(!school&&box.x==layout.performance_title.x&&box.y==layout.performance_title.y)))

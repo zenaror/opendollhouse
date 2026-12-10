@@ -23,6 +23,7 @@
 #include "app/WorldPicking.h"
 #include "app/ui/UIGraphics.h"
 #include "app/ui/GameText.h"
+#include "content/TS1SimDesc.h"
 #include "app/ui/UIUCP.h"
 #include "content/ContentManager.h"
 #include "content/TS1JobProvider.h"
@@ -619,8 +620,12 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
     static const char* names[5] = { "Neat", "Outgoing", "Active", "Playful", "Nice" };
     bool big = r.H > 80;
     int lh = LineHeight(FontId::Small);
+    const int sign = sim->GetPersonData(VMPersonDataVariable(70)) - 1;
+    using namespace FSO::Content::TS1::CAS;
+    const auto zodiac = !sim->IsPet() && sign >= 0 && sign < ZodiacCount
+        ? gt.UIUTF8(164, sign, ZodiacFallbackName(sign)) : std::string{};
     if (!big) {
-        // two columns: 3 + 2 rows
+        // two columns: 3 + 2 trait rows, then the sign in the free cell
         int colW = r.W / 2, rowH = r.H / 3;
         for (int i = 0; i < 5; i++) {
             int col = i / 3, row = i % 3;
@@ -630,11 +635,18 @@ void UILiveMode::DrawPersonality(Canvas& c, const Rect& r, VMAvatar* sim) {
             DrawPips(c, x + 54, y + (rowH - 7) / 2, sim->GetPersonData(PersonalityTraits[i]), 6, 7, RGBA(255, 210, 60), RGBA(40, 40, 90));
             L->Hit(Rect(x, y, colW - 4, rowH), "compact_detail_trait_" + std::to_string(i));
         }
+        if (!zodiac.empty())
+            TextUTF8(c, FontId::Small, r.X + colW + 4, r.Y + 2 * rowH + (rowH - lh) / 2,
+                FitUTF8(FontId::Small, zodiac, colW - 8), theme::Text);
         return;
     }
-    int rowH = r.H / 5;
+    const int signHeight = zodiac.empty() ? 0 : lh + 4;
+    if (signHeight)
+        TextUTF8(c, FontId::Small, r.X + 4, r.Y + 2,
+            FitUTF8(FontId::Small, zodiac, r.W - 8), theme::TextBright);
+    int rowH = (r.H - signHeight) / 5;
     for (int i = 0; i < 5; i++) {
-        int y = r.Y + i * rowH;
+        int y = r.Y + signHeight + i * rowH;
         int v = sim->GetPersonData(PersonalityTraits[i]);
         TextUTF8(c, FontId::Bold, r.X + 4, y + 1,
             FitUTF8(FontId::Bold, gt.LiveUTF8(sim->IsPet() ? 170 : 131, 1 + i * 7, names[i]), 68), RGBA(255, 230, 120));

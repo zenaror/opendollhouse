@@ -310,6 +310,7 @@ std::optional<LinuxCasFamilyDraft> show_linux_cas_family_creator(
                 const int target=clicked?cas_trait_target(widget,(*click)[0]):
                     int(form.personality[widget.index])+(delta<0?-1:1);
                 step_cas_trait(form.personality,widget.index,target);break;}
+            case C::zodiac_previous: case C::zodiac_next: break; // The diagnostic editor omits preset controls.
             case C::family_name:case C::name:case C::bio: if(input.confirm)focus=(focus+1)%controls.size();break;
             }
         }

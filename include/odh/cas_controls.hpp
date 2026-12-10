@@ -6,7 +6,7 @@ namespace odh_host {
 
 enum class CasControl {
     family_name,add,remove,edit,done,cancel,member,name,bio,adult,child,female,male,dark,medium,light,
-    body_previous,body_next,head_previous,head_next,trait
+    body_previous,body_next,head_previous,head_next,trait,zodiac_previous,zodiac_next
 };
 inline bool cas_control_enabled(CasControl control,bool character,bool family_named,bool sim_named,
                                 std::size_t members,bool member_selected){

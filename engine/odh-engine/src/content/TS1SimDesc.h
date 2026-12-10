@@ -42,6 +42,7 @@ int TraitPersonDataIndex(int trait);
 static const int ZodiacCount = 12;
 /// Personality profile of each sign (Neat, Outgoing, Active, Playful, Nice; 25 points each).
 extern const int ZodiacProfiles[ZodiacCount][TraitCount];
+const char* ZodiacFallbackName(int sign);
 
 /// A head or body skin: the mesh (suit name in a BCF/CMX) and its texture (BMP, no extension), lower case.
 struct CASOutfit {
@@ -68,6 +69,7 @@ struct CASSimDesc {
     /// Sign whose profile is closest to the traits (least squared difference), -1 while no point is spent.
     /// TS1(sims): the game shows the sign the personality matches; the profiles are the shared Sims table.
     int Zodiac() const;
+    void CycleZodiac(int direction);
     /// "fat" / "fit" / "skn" / "chd" — the body type of the chosen body mesh (b###MAfit_01 -> "fit").
     std::string BodyType() const;
     /// STR# 200 'bodystring' exactly as the shipped characters have it (28 strings, 30 for females).

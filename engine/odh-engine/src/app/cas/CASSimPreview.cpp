@@ -52,10 +52,12 @@ struct CASSimPreview::OriginalIdle {
     std::unique_ptr<FSO::SimAntics::VM> Machine;
     FSO::SimAntics::VMAvatar* Actor = nullptr; // owned by Machine
     Animation* Base = nullptr;
-    // DVD CAS schedules this program every 42ms. Renderer time is the same
-    // counter times 50ms (or 42ms for Animate Sim operand flag 0x80).
+    static constexpr double TickMilliseconds = 42.0;
+    static constexpr double DefaultPoseMilliseconds = 50.0;
     double Accum = 0;
     double DrawingTime = 0;
+    double PoseStep() const { return RawAnimationClock ? TickMilliseconds : DefaultPoseMilliseconds; }
+    double RenderTime() const { return DrawingTime + Accum * PoseStep() / TickMilliseconds; }
     bool RawAnimationClock = false;
     // The observed DVD default disables smoothing (global 0x6f6b80 == 0).
     // Retain the authored 200ms policy for an explicitly enabled consumer.
@@ -79,8 +81,6 @@ struct CASSimPreview::OriginalIdle {
     std::unique_ptr<Layer> Fading;
     double FadeStarted = 0;
     static constexpr double FadeMilliseconds = 200;
-
-    uint64_t Ticks = 0;
 
     OriginalIdle(const CASSimDesc& sim, Skeleton* skeleton) {
         using namespace FSO::SimAntics;
@@ -115,8 +115,7 @@ struct CASSimPreview::OriginalIdle {
         Machine->OnTraceInstruction = [this](Engine::VMStackFrame* frame, uint16_t opcode, int) {
             if (opcode == 44) {
                 const auto operand = frame->GetCurrentOperand<Primitives::VMAnimateSimOperand>();
-                RawAnimationClock = (operand->Flags & 0x80) != 0;
-                DrawingTime = Ticks * (RawAnimationClock ? 42.0 : 50.0);
+                RawAnimationClock = operand->RawTS1Clock();
                 SyncLayers();
             }
             if (Machine->Entities.size()!=1 || Actor->Dead || Actor->Thread->Stack.size()>64 ||
@@ -160,16 +159,16 @@ struct CASSimPreview::OriginalIdle {
     void Reset() {
         Actor->Thread->Stack.clear(); Actor->Thread->Queue.clear(); Actor->Animations.clear();
         Actor->SetAttribute(5,0); Actor->CarryAnimationState.reset();
-        Active.clear(); Fading.reset(); Accum = 0; DrawingTime = 0; Ticks = 0; RawAnimationClock = false;
+        Active.clear(); Fading.reset(); Accum = 0; DrawingTime = 0; RawAnimationClock = false;
     }
     void Update(double ms) {
         using namespace FSO::SimAntics;
         Accum += std::min(250.0,std::max(0.0,ms));
-        constexpr double step = 42.0; // DVD design-character scheduler, independent of draw rate
-        while (Accum >= step) {
-            Accum -= step;
-            ++Ticks;
-            DrawingTime = Ticks * (RawAnimationClock ? 42.0 : 50.0);
+        while (Accum >= TickMilliseconds) {
+            Accum -= TickMilliseconds;
+            // Changing an operand's clock changes only future sampling.
+            // Rescaling elapsed ticks makes already-running layers jump.
+            DrawingTime += PoseStep();
             auto thread = Actor->Thread.get();
             if (thread->Stack.empty()) {
                 if (!Actor->TreeByName) throw std::runtime_error("CAS named-program table unavailable");
@@ -203,9 +202,10 @@ struct CASSimPreview::OriginalIdle {
         }
     }
     void Pose(SimAvatar* avatar) const {
+        const double renderTime = RenderTime();
         const auto render = [&](const Layer& layer, float weight) {
             if (!layer.State->Anim || weight == 0 || layer.IsBase) return;
-            const float frame = layer.Frame(DrawingTime);
+            const float frame = layer.Frame(renderTime);
             Animator::RenderFrameTS1(avatar,layer.State->Anim,int(frame),std::fmod(frame,1.0f),weight,
                 layer.State->Loop,layer.State->TS1RootTranslationMode,layer.State->TS1RootRotationMode);
         };
@@ -213,7 +213,7 @@ struct CASSimPreview::OriginalIdle {
         // discards the original 200ms outgoing envelope and creates a snap.
         for (const auto& layer : Active) render(layer,layer.State->Weight);
         if (Fading) {
-            const float remaining = float(std::clamp(1.0-(DrawingTime-FadeStarted)/FadeMilliseconds,0.0,1.0));
+            const float remaining = float(std::clamp(1.0-(renderTime-FadeStarted)/FadeMilliseconds,0.0,1.0));
             render(*Fading,Fading->State->Weight*remaining);
         }
         avatar->LeftHandGesture=Actor->Avatar->LeftHandGesture.Value();
@@ -354,7 +354,7 @@ void CASSimPreview::Update(double ms) {
             std::fprintf(stderr,"[cas] original idle stopped: %s\n",_OriginalIdleError.c_str());
         }
     }
-    if (_OriginalIdle) _AnimMs = _OriginalIdle->DrawingTime;
+    if (_OriginalIdle) _AnimMs = _OriginalIdle->RenderTime();
     else _AnimMs += ms;
     if (_OriginalBodyPreview && _Anim && _Anim->Duration > 0) {
         _AnimMs = std::fmod(_AnimMs, (double)_Anim->Duration);

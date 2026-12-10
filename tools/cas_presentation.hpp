@@ -10,7 +10,7 @@ std::vector<std::string> cas_art_keys();
 // each caller; callbacks only supply art/labels and already prepared previews.
 struct CasPresentation {
     bool character=false;
-    std::string family_name,name,biography,feedback;
+    std::string family_name,name,biography,feedback,zodiac;
     std::array<std::uint8_t,5> traits{};
     std::vector<std::string> labels,members;
     std::vector<CasWidget> controls;

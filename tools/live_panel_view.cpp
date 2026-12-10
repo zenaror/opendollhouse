@@ -156,7 +156,7 @@ LiveSchoolLayout live_school_layout(const OriginalControlPanelLayout& common){
 LivePanelLayout live_panel_layout(const OriginalControlPanelLayout& common){
     LivePanelLayout out;
     const auto r=[&](float x,float y,float w,float h){return panel_rect(common,x,y,w,h);};
-    out.title=r(6,3,155,17);out.zodiac=r(6,72,95,25);
+    out.title=r(6,3,155,17);out.zodiac=r(6,26,61,42);
     // Personality measured in the running original at1024x768: bars679,676,
     // pitch18; the content origin is522,668, independent of desktop width.
     for(unsigned n=0;n<5;++n){out.personality_labels[n]=r(70,6+18*n,84,17);out.personality_bars[n]=r(157,8+18*n,40,14);}
@@ -252,7 +252,7 @@ void LivePanelView::draw(odh::RasterFrame& frame,const LivePanelSnapshot& snapsh
         text(text_.personality,layout.title,true);
         for(unsigned n=0;n<5;++n){text(text_.personality_names[n],layout.personality_labels[n],false,LiveTextAlignment::right);
             skill_bar(frame,*art_,layout.personality_bars[n],*snapshot.personality[n],true);}
-        if(snapshot.zodiac)text(*snapshot.zodiac,layout.zodiac,true);
+        if(snapshot.zodiac)text(*snapshot.zodiac,layout.zodiac,false,LiveTextAlignment::left);
     }else if(tab_==LivePanelTab::career&&snapshot.career&&snapshot.career->school){
         const auto school=live_school_layout(common);text(text_.report_card,school.title,true);
         if(snapshot.career->report_card&&snapshot.career->report_card->grade)

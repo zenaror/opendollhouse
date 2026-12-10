@@ -34,7 +34,7 @@ struct CasWidget {
     std::size_t index=0;
 };
 inline int cas_trait_target(const CasWidget& widget,int x){return (x-widget.box.x+3)/6;}
-inline std::vector<CasWidget> cas_layout(bool character,std::size_t members){
+inline std::vector<CasWidget> cas_layout(bool character,std::size_t members,bool zodiac_controls=false){
     using C=CasControl;
     if(members>8)throw odh::FormatError("CAS family exceeds eight slots");
     // cWinDesignFamily 00548897 and cWinDesignCharacter 00545b04 use these
@@ -68,6 +68,10 @@ inline std::vector<CasWidget> cas_layout(bool character,std::size_t members){
         {C::cancel,{530,529,140,62},"Nbhd/NbhdTileBtn.bmp",12}};
     for(std::size_t i=0;i<5;++i)result.push_back({C::trait,{228,131+int(i)*32,59,25},
         nullptr,17+int(i),i});
+    if (zodiac_controls) {
+        result.push_back({C::zodiac_previous,{44,361,26,23}});
+        result.push_back({C::zodiac_next,{326,361,26,23}});
+    }
     return result;
 }
 // Original design screens use subdued labels and white editable text, not

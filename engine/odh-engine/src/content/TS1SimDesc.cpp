@@ -5,6 +5,7 @@
  */
 // sims — Create-A-Sim data model (see CASSimDesc.h). TS1(sims): no FreeSims code behind this file.
 #include "content/TS1SimDesc.h"
+#include <algorithm>
 
 namespace FSO { namespace Content { namespace TS1 { namespace CAS {
 
@@ -44,6 +45,21 @@ const int ZodiacProfiles[ZodiacCount][TraitCount] = {
     { 4, 4, 4, 7, 6 },  // Aquarius
     { 5, 3, 7, 3, 7 },  // Pisces
 };
+
+const char* ZodiacFallbackName(int sign) {
+    static constexpr const char* names[ZodiacCount] = {
+        "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+        "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"
+    };
+    return sign >= 0 && sign < ZodiacCount ? names[sign] : "";
+}
+
+void CASSimDesc::CycleZodiac(int direction) {
+    const int current = Zodiac();
+    const int sign = current < 0 ? (direction < 0 ? ZodiacCount - 1 : 0)
+        : (current + (direction < 0 ? -1 : 1) + ZodiacCount) % ZodiacCount;
+    std::copy_n(ZodiacProfiles[sign], TraitCount, Traits);
+}
 
 int CASSimDesc::PointsUsed() const {
     int n = 0;
