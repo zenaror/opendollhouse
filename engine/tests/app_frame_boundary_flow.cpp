@@ -1649,6 +1649,15 @@ static int compactParity(App& app, LotSession& session) {
     using namespace FSO::SimAntics::Engine;
     app.Speed = 0;
     frame16(app);
+    require(!session.VM()->HasTS1Tutorial() && app.Lot()->CompactLivePanelOpen(),
+            "the residential fixture should start in ordinary Live mode with details open");
+    int liveX = 0, liveY = 0;
+    require(app.ScriptButtonPos("mode_live", liveX, liveY), "Live mode icon is missing");
+    touch16(app, liveX, liveY);
+    require(!app.Lot()->CompactLivePanelOpen() && app.Lot()->CurrentMode == LotScreen::Mode::Live,
+            "tapping Live again must collapse its details without leaving Live mode");
+    touch16(app, liveX, liveY);
+    require(app.Lot()->CompactLivePanelOpen(), "tapping Live after collapse did not restore the details");
     auto& settings = app.Front()->Settings();
     require(settings.AutonomyLevel == 0 && settings.FreeWill && session.VM()->FreeWillEnabled,
             "the explicit Free Will setting lost to the legacy numeric field on entry");
