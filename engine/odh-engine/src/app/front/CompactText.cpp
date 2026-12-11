@@ -719,15 +719,26 @@ std::string Clip(Face face, std::string_view text, int maxWidth) {
     return std::string(text.substr(0, position)) + std::string(dots);
 }
 
-// Pango chooses the explicit paragraph level from the first strong
-// character, including characters inside directional isolates.
+// Pango's base-direction scan includes explicit embeddings and overrides
+// as strong characters. An isolate opener or terminator is itself neutral,
+// so the scan can also find strong characters inside isolated text.
 std::optional<bool> OverlayParagraphDirection(std::string_view text) {
     while (!text.empty()) {
         const auto scalar = ReadScalar(text);
         text.remove_prefix(scalar.length);
-        const auto type = SBCodepointGetBidiType(scalar.value);
-        if (type == SBBidiTypeR || type == SBBidiTypeAL) return true;
-        if (type == SBBidiTypeL) return false;
+        switch (SBCodepointGetBidiType(scalar.value)) {
+        case SBBidiTypeR:
+        case SBBidiTypeAL:
+        case SBBidiTypeRLE:
+        case SBBidiTypeRLO:
+            return true;
+        case SBBidiTypeL:
+        case SBBidiTypeLRE:
+        case SBBidiTypeLRO:
+            return false;
+        default:
+            break;
+        }
     }
     return std::nullopt;
 }

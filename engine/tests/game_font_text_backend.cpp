@@ -82,11 +82,30 @@ int main(){try{
                 inkSide("Alice", 12) == 1 && inkSide("שלום", 12) == -1 &&
                 inkSide("Alice שלום", 12) == 1,
                 "Hebrew interface alignment must respect the paragraph direction in both layout modes");
-        const std::string_view rtlIsolate = "\u2067שלום\u2069 Alice";
-        const std::string_view ltrIsolate = "\u2066Alice\u2069 שלום";
-        require(inkSide(rtlIsolate, 1) == 1 && inkSide(rtlIsolate, 12) == -1 &&
-                inkSide(ltrIsolate, 1) == -1 && inkSide(ltrIsolate, 12) == 1,
-                "Overlay alignment must account for the first strong character inside an isolate");
+        struct AlignmentCase { const char* Text; int Side; };
+        for (const auto& sample : {
+                AlignmentCase{"\u2067שלום\u2069 Alice", 1},
+                AlignmentCase{"\u2066Alice\u2069 שלום", -1},
+                AlignmentCase{"\u2066שלום\u2069 Alice", 1},
+                AlignmentCase{"\u2067Alice\u2069 שלום", -1},
+                AlignmentCase{"\u2068שלום\u2069 Alice", 1},
+                AlignmentCase{"\u2068Alice\u2069 שלום", -1},
+                AlignmentCase{"\u2069שלום Alice", 1},
+                AlignmentCase{"\u202CAlice שלום", -1},
+                AlignmentCase{"\u202AAlice שלום\u202C", -1},
+                AlignmentCase{"\u202Aשלום Alice\u202C", -1},
+                AlignmentCase{"\u202BAlice שלום\u202C", 1},
+                AlignmentCase{"\u202Bשלום Alice\u202C", 1},
+                AlignmentCase{"\u202DAlice שלום\u202C", -1},
+                AlignmentCase{"\u202Dשלום Alice\u202C", -1},
+                AlignmentCase{"\u202EAlice שלום\u202C", 1},
+                AlignmentCase{"\u202Eשלום Alice\u202C", 1},
+                AlignmentCase{"\u200EAlice שלום", -1},
+                AlignmentCase{"\u200FAlice שלום", 1},
+                AlignmentCase{"\u061CAlice שלום", 1}}) {
+            require(inkSide(sample.Text, 1) == sample.Side && inkSide(sample.Text, 12) == -sample.Side,
+                    "Overlay alignment must account for embeddings, overrides, and directional isolates");
+        }
     }
     const auto neutralLines = WrapOverlayUTF8(TS1Size::S12, "123\nשלום\n456\nAlice\n789", 300);
     require(neutralLines.size() == 5 && neutralLines[0].RightToLeft &&
