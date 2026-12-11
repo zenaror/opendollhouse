@@ -92,6 +92,32 @@ int main(int argc, char** argv) {
         require(simapp::WriteHandheldLanguage(root, 14), "Could not replace a malformed preference");
         require(readFile(preserved) == largeInvalid, "Confirmation discarded the raw unreadable preference");
 
+        for (const auto* suffix : {".new", ".tmp", ".bak"}) {
+            const auto state = fixture / (std::string("unreadable") + suffix);
+            fs::create_directory(state);
+            const std::string record = std::string("language.txt") + suffix;
+            writeFile(state / record, "unreadable");
+            writeFile(state / (record + ".damaged"), "older evidence");
+            require(!simapp::ReadHandheldLanguage(state.string()) &&
+                    readFile(state / record) == "unreadable",
+                    "Opening the picker changed an unreadable recovery record");
+            require(simapp::WriteHandheldLanguage(state.string(), 15) &&
+                    simapp::ReadHandheldLanguage(state.string()) == 15,
+                    "Could not confirm a choice with an unreadable recovery record");
+            require(readFile(state / (record + ".damaged")) == "older evidence" &&
+                    readFile(state / (record + ".damaged2")) == "unreadable",
+                    "Confirmation discarded an unreadable recovery record or its earlier backup");
+        }
+        const auto mixed = fixture / "mixed-recovery";
+        fs::create_directory(mixed);
+        writeFile(mixed / "language.txt.new", "unreadable");
+        writeFile(mixed / "language.txt.tmp", "14\r\n");
+        require(simapp::ReadHandheldLanguage(mixed.string()) == 14 &&
+                simapp::WriteHandheldLanguage(mixed.string(), 15) &&
+                readFile(mixed / "language.txt.new.damaged") == "unreadable" &&
+                simapp::ReadHandheldLanguage(mixed.string()) == 15,
+                "Recovering a valid sidecar discarded a different unreadable recovery record");
+
         for (size_t i = 0; i < odh_host::game_languages.size(); ++i) {
             const auto selected = odh_host::parse_game_language(odh_host::game_languages[i].tag);
             require(selected && *selected == i + 1, "Picker code differs from the game's locale");

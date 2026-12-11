@@ -7,6 +7,8 @@
 
 namespace simapp {
 
+inline constexpr const char* HandheldLanguageSuffixes[] = {"", ".new", ".tmp", ".bak"};
+
 inline std::optional<std::uint8_t> ParseHandheldLanguage(std::string_view value) {
     if (!value.empty() && value.back() == '\n') {
         value.remove_suffix(1);
@@ -17,19 +19,23 @@ inline std::optional<std::uint8_t> ParseHandheldLanguage(std::string_view value)
     return odh_host::parse_game_language(value);
 }
 
+inline std::optional<std::uint8_t> ReadHandheldLanguageFile(const std::string& path) {
+    auto* file = std::fopen(path.c_str(), "rb");
+    if (!file) return {};
+    char data[5];
+    const auto size = std::fread(data, 1, sizeof(data), file);
+    const bool complete = !std::ferror(file) && size < sizeof(data);
+    std::fclose(file);
+    if (!complete) return {};
+    return ParseHandheldLanguage(std::string_view(data, size));
+}
+
 // A handheld profile may already have neighborhoods and options from builds
 // that never offered a language choice. Only a saved choice answers the prompt.
 inline std::optional<std::uint8_t> ReadHandheldLanguage(const std::string& saveRoot) {
     const auto primary = saveRoot + "/language.txt";
-    for (const char* suffix : {"", ".new", ".tmp", ".bak"}) {
-        auto* f = std::fopen((primary + suffix).c_str(), "rb");
-        if (!f) continue;
-        char data[5];
-        const auto size = std::fread(data, 1, sizeof(data), f);
-        const bool complete = !std::ferror(f) && size < sizeof(data);
-        std::fclose(f);
-        if (!complete) continue;
-        const auto code = ParseHandheldLanguage(std::string_view(data, size));
+    for (const char* suffix : HandheldLanguageSuffixes) {
+        const auto code = ReadHandheldLanguageFile(primary + suffix);
         if (code) return code;
     }
     return {};
@@ -45,19 +51,20 @@ inline bool WriteHandheldLanguage(const std::string& saveRoot, std::uint8_t code
     if (!odh_host::valid_game_language(code)) return false;
     using FSO::Files::SafeFile;
     const auto path = saveRoot + "/language.txt";
+    for (const char* suffix : HandheldLanguageSuffixes) {
+        const auto record = path + suffix;
+        if (!SafeFile::Exists(record) || ReadHandheldLanguageFile(record)) continue;
+        const auto preserved = SafeFile::UnusedDamageBackup(record);
+        if (preserved.empty() || std::rename(record.c_str(), preserved.c_str()) != 0) return false;
+        std::printf("[language] preserved unreadable record at %s\n", preserved.c_str());
+    }
     const auto state = SafeFile::Recover(path, [](const auto& data) {
         return !data.empty() && ParseHandheldLanguage(
             std::string_view(reinterpret_cast<const char*>(data.data()), data.size())).has_value();
     }, nullptr, 4);
-    if (state == SafeFile::Result::Missing || state == SafeFile::Result::Damaged) {
-        // If recovery failed, writing could remove the sole valid .new record.
-        if (ReadHandheldLanguage(saveRoot)) return false;
-        if (SafeFile::Exists(path)) {
-            const auto preserved = SafeFile::UnusedDamageBackup(path);
-            if (preserved.empty() || std::rename(path.c_str(), preserved.c_str()) != 0) return false;
-            std::printf("[language] preserved unreadable record at %s\n", preserved.c_str());
-        }
-    }
+    // If recovery failed, writing could remove the sole valid .new record.
+    if (state == SafeFile::Result::Damaged ||
+        (state == SafeFile::Result::Missing && ReadHandheldLanguage(saveRoot))) return false;
     return SafeFile::WriteText(path, std::to_string(code) + "\n");
 }
 }
