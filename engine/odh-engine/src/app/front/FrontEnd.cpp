@@ -44,15 +44,14 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
     HandheldGraphics = handheldGraphics;
     CompactGraphics = compactGraphics;
     AntiAlias = !HandheldGraphics && !CompactGraphics;
+    ExportHTML = true;
 #ifdef __3DS__
-    ExportHTML = false;
     bool compactHtmlPreference = false;
 #endif
     if (HandheldGraphics) {
         EdgeScrolling = false;
         Shadows = Lighting = InterfaceEffects = false;
         TerrainDetail = CharacterDetail = 0;
-        ExportHTML = false;
     }
 
     FILE* f = fopen(path.c_str(), "r");
@@ -68,6 +67,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
     bool hasHeader = false;
     bool hasLastNeighbourhood = false;
     bool hasHandheldVersion = false;
+    bool hasExportHtml = false;
     bool compactAntialiasPreference = false;
     bool hasCompactPreference = false;
     char line[256];
@@ -109,7 +109,10 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
         else if (k == "QuickTips") QuickTips = v != 0;
         else if (k == "AutoSnapshot") AutoSnapshot = v != 0;
         else if (k == "LivePIP") LivePIP = v != 0;
-        else if (k == "ExportHTML") ExportHTML = v != 0;
+        else if (k == "ExportHTML") {
+            hasExportHtml = true;
+            ExportHTML = v != 0;
+        }
         else if (k == "AutonomyLevel") AutonomyLevel = v;
         else if (k == "PlayIntro") PlayIntro = v != 0;
         else if (k == "LastNeighbourhood") {
@@ -126,7 +129,8 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
     if (!sharedOptions && ((CompactGraphics && !compactAntialiasPreference) ||
         (HandheldGraphics && handheldGraphicsVersion < 4))) AntiAlias = false;
 #ifdef __3DS__
-    if (!sharedOptions && !compactHtmlPreference) ExportHTML = false;
+    // The legacy field was stored before the 3DS had a working export control.
+    if (hasExportHtml && !sharedOptions && !compactHtmlPreference) ExportHTML = false;
 #endif
     SoundVolume=std::clamp(SoundVolume,0,100);
     MusicVolume=std::clamp(MusicVolume,0,100);
@@ -145,7 +149,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
             TerrainDetail = 0;
         }
         // The previously stored value did not request an export on this host.
-        if (handheldGraphicsVersion < 3) ExportHTML = false;
+        if (hasExportHtml && handheldGraphicsVersion < 3) ExportHTML = false;
     }
 }
 

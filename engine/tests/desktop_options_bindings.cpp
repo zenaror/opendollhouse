@@ -60,8 +60,7 @@ int main(){try{
     handheld.InterfaceEffects=true;
     handheld.TerrainDetail=2;
     handheld.CharacterDetail=1;
-    need(!handheld.ExportHTML,"previously inert handheld HTML preferences start disabled");
-    handheld.ExportHTML=true;
+    need(handheld.ExportHTML,"profiles missing an HTML preference inherit the PC default");
     handheld.AntiAlias=true;
     handheld.Save(legacyPortable.string());
     front::FrontSettings reopenedHandheld;
@@ -81,6 +80,27 @@ int main(){try{
     freshHandheld.Load((dir/"nonexistent").string(),true);
     need(!freshHandheld.AntiAlias&&!freshHandheld.Shadows&&!freshHandheld.Lighting&&!freshHandheld.InterfaceEffects&&
          freshHandheld.TerrainDetail==0&&freshHandheld.CharacterDetail==0,"low handheld profile applies on first boot");
+    for (const auto missing : {false,true}) {
+        const auto options = missing ? dir/"missing-options.txt" : source;
+        for (const auto& [handheldProfile, compactProfile] :
+             {std::pair{false,false}, std::pair{true,false}, std::pair{false,true}}) {
+            front::FrontSettings settings;
+            settings.ExportHTML = false;
+            settings.Load(options.string(),handheldProfile,compactProfile);
+            need(settings.ExportHTML,"new or unspecified HTML preference uses the PC default");
+        }
+    }
+    const auto disabledExport=dir/"disabled-html.txt";
+    for (const auto& [handheldProfile, compactProfile] :
+         {std::pair{false,false}, std::pair{true,false}, std::pair{false,true}}) {
+        front::FrontSettings settings;
+        settings.Load(disabledExport.string(),handheldProfile,compactProfile);
+        settings.ExportHTML=false;
+        settings.Save(disabledExport.string());
+        front::FrontSettings reopened;
+        reopened.Load(disabledExport.string(),handheldProfile,compactProfile);
+        need(!reopened.ExportHTML,"an explicit HTML opt-out survives reopening and transfer");
+    }
     const auto compactPreferences=dir/"compact-graphics.txt";
     {std::ofstream f(compactPreferences);f<<"AntiAlias=1\n";}
     front::FrontSettings compactGraphics;
