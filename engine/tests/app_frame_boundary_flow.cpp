@@ -991,6 +991,7 @@ static int compactObjectHover(App& app, LotSession& session) {
     PendingDialog modal;
     modal.Block = true;
     modal.Message = "This modal owns input while shown";
+    modal.HasYes = true;
     session.Dialogs.push_back(modal);
     frame16(app);
     require(marks() == 0 && !lot.Pie.IsOpen && !lot.CompactWorldPointerOwned(),
@@ -998,7 +999,47 @@ static int compactObjectHover(App& app, LotSession& session) {
     AppInput press; press.Down = BTN_A;
     frame16(app, press);
     require(!lot.Pie.IsOpen, "modal confirmation reached the underlying world pointer");
-    std::cout << "PASS compact object pick indicator and modal ownership\n";
+    require(session.Dialogs.empty(), "confirmation did not dismiss the hover fixture modal");
+
+    int haloX = -1, haloY = -1;
+    FSO::SimAntics::VMEntity* haloTarget = nullptr;
+    for (int sy = 10; sy < app.Top.Height - 10 && !haloTarget; ++sy) {
+        for (int sx = 10; sx < app.Top.Width - 10 && !haloTarget; ++sx) {
+            if (session.PickDisplayObject(sx, sy, 1).ObjectID) continue;
+            const auto id = session.PickDisplayObject(sx, sy).ObjectID;
+            if (!id) continue;
+            auto* target = vm->GetObjectById(id);
+            if (target && target->MultitileGroup) {
+                target = target->MultitileGroup->GetInteractionGroupLeader(target);
+            }
+            if (!target || target->Dead || target->GetPieMenu(vm, actor, false).empty()) continue;
+            haloTarget = target;
+            haloX = sx;
+            haloY = sy;
+        }
+    }
+    require(haloTarget, "need a usable object reachable only outside the one-pixel hover radius");
+    lot.CursorX = haloX;
+    lot.CursorY = haloY;
+    lot.ShowPointer();
+    for (int i = 0; i < 3; ++i) frame16(app);
+    const auto haloCursor = lot.Live->CursorArt();
+    size_t haloMarks = 0;
+    for (int yy = haloY - 8; yy <= haloY + 8; ++yy) {
+        for (int xx = haloX - 8; xx <= haloX + 8; ++xx) {
+            if (app.Top.Px[size_t(yy) * app.Top.Width + xx] == RGBA(255, 218, 94, 255)) ++haloMarks;
+        }
+    }
+    frame16(app, press);
+    require(lot.Pie.IsOpen && lot.PieTarget == haloTarget,
+            "controller opened a different target than the halo pick");
+    require((haloCursor == "Shared/cursors/LiveObjectAvail.cur" ||
+             haloCursor == "Shared/cursors/LivePerson.cur") && haloMarks >= 10,
+            "menu accepted a target beyond one pixel without showing the compact hover indicator");
+    button16(app, BTN_B);
+    require(!lot.Pie.IsOpen, "cancel did not close the halo target menu");
+    std::cout << "PASS compact object pick indicator, modal ownership and controller halo at "
+              << haloX << ',' << haloY << " -> " << haloTarget->ObjectID << '\n';
     return 0;
 }
 
