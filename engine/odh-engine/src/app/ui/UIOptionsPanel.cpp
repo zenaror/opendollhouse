@@ -28,7 +28,11 @@ UIOptionsPanel::UIOptionsPanel(LotScreen* owner):UIModePanel(owner) {
 }
 UIOptionsPanel::~UIOptionsPanel()=default;
 void UIOptionsPanel::Activate(){
-    if (!L->Desktop) front::GameOptions::Get().ClearHelp();
+    if (!L->Desktop) {
+        auto& options = front::GameOptions::Get();
+        options.Current = front::GameOptions::Page::None;
+        options.ClearHelp();
+    }
 #ifndef __3DS__
     if(L->Desktop)_Desktop->Reset();
 #endif

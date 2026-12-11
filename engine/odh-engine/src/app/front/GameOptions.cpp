@@ -133,6 +133,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         x += w + 4;
     }
     // ---- the page
+    if (Current == Page::None) return;
     if (desktop) r=Rect(448,c.Height-100,std::max(352,c.Width-448),100);
     int py = r.Y + (desktop ? 2 : 34);
     std::string title = Current == Page::Graphics ? T.UIUTF8(145, 7, "Graphics Options") : Current == Page::Sound ? T.UIUTF8(145, 9, "Sound Options") : T.UIUTF8(145, 11, "Play Options");
@@ -286,6 +287,10 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, s
         Help = T.UIUTF8(145, titleIdx + 1, "", false) + "\n" + T.UIUTF8(145, titleIdx + 2, "", false);
         HelpTime = 6000;
     };
+    const auto togglePage = [&](Page requested) {
+        Current = Current == requested ? Page::None : requested;
+        ClearHelp();
+    };
     if (id.rfind("gopt_sl_", 0) == 0) {
         const auto split = id.rfind('_');
         if (split <= 8) return false;
@@ -308,9 +313,9 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, s
     else if (id == "gopt_save") Pending = Action::Save;
     else if (id == "gopt_quit") Pending = Action::Quit;
     else if (id == "gopt_tutorial_reset") Pending = Action::ResetTutorial;
-    else if (id == "gopt_graphics") { Current = Page::Graphics; ClearHelp(); }
-    else if (id == "gopt_sound") { Current = Page::Sound; ClearHelp(); }
-    else if (id == "gopt_play") { Current = Page::Play; ClearHelp(); }
+    else if (id == "gopt_graphics") togglePage(Page::Graphics);
+    else if (id == "gopt_sound") togglePage(Page::Sound);
+    else if (id == "gopt_play") togglePage(Page::Play);
     else if (id == "gopt_aa") { st.AntiAlias = !st.AntiAlias; help(14); Changed(); }
     else if (id == "gopt_shadows") { st.Shadows = !st.Shadows; help(17); Changed(); }
     else if (id == "gopt_lighting") { st.Lighting = !st.Lighting; help(20); Changed(); }

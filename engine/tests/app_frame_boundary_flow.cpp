@@ -747,6 +747,9 @@ static int compactOptionsHelp(App& app) {
 
     options.Help = "Long localized help";
     for (int line = 1; line <= 20; ++line) options.Help += "\nHelp line " + std::to_string(line);
+    const int zoom = app.Session()->DisplayZoom();
+    if (zoom != 2) lot.ZoomCamera(zoom < 2 ? 1 : -1);
+    require(app.Session()->DisplayZoom() == 2, "manual help needs room to zoom in both directions");
     const auto helpFrame = [&] {
         Canvas canvas(app.Top.Width, app.Top.Height);
         canvas.Clear(RGBA(24, 32, 40));
@@ -756,16 +759,47 @@ static int compactOptionsHelp(App& app) {
     const auto firstLines = helpFrame();
     button16(app, BTN_DOWN);
     require(helpFrame() != firstLines, "the 16th help line could not be reached");
+    require(app.Session()->DisplayZoom() == 2, "scrolling help down zoomed out of the lot");
     button16(app, BTN_UP);
     require(helpFrame() == firstLines, "manual help could not scroll back to the beginning");
+    require(app.Session()->DisplayZoom() == 2, "scrolling help up zoomed into the lot");
     for (int i = 0; i < 5; ++i) button16(app, BTN_DOWN);
     const auto lastLines = helpFrame();
     require(lastLines != firstLines, "manual help stopped before the last lines");
     button16(app, BTN_DOWN);
     require(helpFrame() == lastLines, "scrolling passed the end of manual help");
+    require(app.Session()->DisplayZoom() == 2, "scrolling at the end of help changed lot zoom");
+    tapHit("gopt_sound");
+    require(options.Help.empty(), "switching pages did not close scrolled help");
+    button16(app, BTN_UP);
+    require(app.Session()->DisplayZoom() == 3, "normal zoom did not resume after closing help");
+    button16(app, BTN_DOWN);
+    require(app.Session()->DisplayZoom() == 2, "normal zoom out did not resume after closing help");
+    tapHit("gopt_sound");
+    tapHit("gopt_help_44");
     lot.SetMode(LotScreen::Mode::Live);
     frame16(app);
     require(options.Help.empty(), "manual help remained after leaving Options");
+    lot.SetMode(LotScreen::Mode::Options);
+    frame16(app);
+    require(options.Current == front::GameOptions::Page::None, "opening Options left a category active");
+    const auto beforeCategories = optionsBytes();
+    const std::pair<const char*, const char*> categories[] = {
+        {"gopt_graphics", "gopt_effects"}, {"gopt_sound", "gopt_sl_fx_1"}, {"gopt_play", "gopt_html"}
+    };
+    for (const auto& [category, control] : categories) {
+        tapHit(category);
+        const auto area = hit(control);
+        tapHit(category);
+        require(options.Current == front::GameOptions::Page::None, "a second tap did not close the category");
+        const int x = area.X + area.W / 2, y = area.Y + area.H / 2;
+        require(lot.HitAt(x, y) != control, "a closed category left its setting target active");
+        touch16(app, x, y);
+        require(optionsBytes() == beforeCategories, "touching a setting in a closed category saved changes");
+        tapHit(category);
+        hit(control);
+        tapHit(category);
+    }
     std::cout << "PASS compact options release, capture cancellation, slider drag, manual help, scrolling and persistence\n";
     return 0;
 }

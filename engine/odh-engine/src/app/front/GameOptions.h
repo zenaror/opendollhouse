@@ -37,7 +37,7 @@ class GameOptions {
 public:
     static GameOptions& Get();
     FrontEnd* FE = nullptr;              // set by the App (settings, saving)
-    enum class Page { Graphics, Sound, Play };
+    enum class Page { Graphics, Sound, Play, None };
     Page Current = Page::Play;
     enum class Action { None, Neighbourhood, Save, Quit, ResetTutorial };
     /// Set by a tap on Neighborhood / Save / Quit; the App takes it (TakeAction) and runs the TS1 dialogs.

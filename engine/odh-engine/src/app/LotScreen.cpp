@@ -1079,8 +1079,9 @@ void LotScreen::HandleButtons(const AppInput& in) {
         if (in.Down & BTN_L) RotateCamera(-1);
         if (in.Down & BTN_R) RotateCamera(+1);
     }
-    if (in.Down & BTN_UP) ZoomCamera(+1);
-    if (in.Down & BTN_DOWN) ZoomCamera(-1);
+    const bool compactOptionConsumed = !Desktop && panel == Options.get() && consumed;
+    if (!compactOptionConsumed && (in.Down & BTN_UP)) ZoomCamera(+1);
+    if (!compactOptionConsumed && (in.Down & BTN_DOWN)) ZoomCamera(-1);
     if (!Desktop && (in.Down & (BTN_ZL | BTN_ZR | BTN_SELECT))) ClearCompactObjectHover();
     if (in.Down & BTN_ZL) S->ChangeLevel(-1, CurrentMode == Mode::Build);
     if (in.Down & BTN_ZR) S->ChangeLevel(+1, CurrentMode == Mode::Build);
