@@ -17,7 +17,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = ('engine', 'include', 'src', 'tools', 'native', 'cmake', 'tests')
 THAI_DICTIONARY = 'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin'
-SOURCE_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.inc', '.in', '.cmake', '.py', '.sh', '.s', '.S', '.rc', '.vert', '.frag', '.java', '.xml', '.txt', '.inl', '.patch'}
+SOURCE_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.inc', '.in', '.cmake', '.py', '.sh', '.s', '.S', '.rc', '.manifest', '.vert', '.frag', '.java', '.xml', '.txt', '.inl', '.patch'}
 # The portable Noto atlas is regenerated from licensed fonts, then represented
 # as hexadecimal C++ data. Keep the ordinary source limit for other files.
 PORTABLE_FONT_ATLAS = 'engine/odh-engine/src/third_party/portable_shaping/fonts.inc'

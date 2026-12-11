@@ -93,7 +93,10 @@ def main():
                  'docs/linux-package.md', 'engine/README.md',
                  'engine/odh-engine/UPSTREAM.json', 'engine/odh-engine/Makefile.port',
                  'tools/package_linux.py', 'engine/odh-engine/src/app/build/UIBuildMode.cpp',
-                 'engine/odh-engine/src/app/build/UIBuildMode.h', *package.NOTICE_FILES]
+                 'engine/odh-engine/src/app/build/UIBuildMode.h',
+                 'engine/platform/desktop/windows-utf8.rc',
+                 'engine/platform/desktop/windows-utf8.manifest',
+                 package.THAI_DICTIONARY, *package.NOTICE_FILES]
         for name in names:
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
