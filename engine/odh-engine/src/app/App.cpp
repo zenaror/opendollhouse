@@ -98,6 +98,15 @@ bool App::AllowsPortableWorldTouch(int x, int y) const {
         _Lot->AllowsPortableWorldTouch(x, y);
 }
 
+#ifndef __3DS__
+std::optional<QueueTouchTarget> App::PortableQueueTouchTarget(int x, int y) const {
+    if (!_Cfg.Desktop || !_Cfg.PortableControls || _Mode != Mode::Live || !_Lot ||
+        Cheats.Open || _PendingLeave || (_Front && _Front->Picking()) || (_LotDialog && _LotDialog->Open))
+        return {};
+    return _Lot->PortableQueueTouchTarget(x, y);
+}
+#endif
+
 std::optional<ConsoleTextField> App::ActiveConsoleTextField() const {
     if (!_Cfg.Desktop || Cheats.Open) return {};
     if (_LotDialog && _LotDialog->Open) return _LotDialog->ActiveConsoleTextField();
@@ -548,6 +557,10 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
     // TS1(sims): the cheat console (app/ui/UICheatConsole.h) in the neighbourhood and on a lot
     bool chord = false;
     AppInput in = FilterChord(inRaw, chord);
+#ifndef __3DS__
+    if (in.QueueTouchCancel && PortableReadingArea().Contains(in.TouchX, in.TouchY))
+        in.QueueTouchCancel.reset();
+#endif
     if (_Cfg.Desktop && in.MouseRightDown && !in.TouchCamera) in.Down |= BTN_B;
     if (_DesktopQuitPending && _Mode != Mode::Loading) {
         _DesktopQuitPending = false;

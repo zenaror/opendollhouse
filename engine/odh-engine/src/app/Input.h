@@ -7,10 +7,17 @@
 // hid, or by src/tools/sim3ds_host.cpp from a script).
 #pragma once
 #include <cstdint>
+#ifndef __3DS__
+#include <memory>
+#endif
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifndef __3DS__
+namespace FSO::SimAntics::Engine { class VMQueuedAction; }
+#endif
 
 namespace simapp {
 
@@ -39,6 +46,18 @@ struct ConsoleTextField {
     bool OpenKeyboard = true;
 };
 
+#ifndef __3DS__
+struct QueueTouchTarget {
+    int Actor = 0;
+    uint16_t UID = 0;
+    std::weak_ptr<FSO::SimAntics::Engine::VMQueuedAction> Action;
+    bool operator==(const QueueTouchTarget& other) const {
+        return Actor == other.Actor && UID == other.UID &&
+            !Action.owner_before(other.Action) && !other.Action.owner_before(Action);
+    }
+};
+#endif
+
 struct AppInput {
     // Desktop pointers use native pixels in the sole PC canvas. The Touch fields
     // carry the primary mouse button without converting through a 3DS viewport.
@@ -54,6 +73,10 @@ struct AppInput {
     // Portable reading scroll uses the active painted text viewport, which
     // need not be under the controller cursor. Positive is towards the top.
     int ReadingScroll = 0;
+#ifndef __3DS__
+    // An ordered touch release only cancels the same visible action it pressed.
+    std::optional<QueueTouchTarget> QueueTouchCancel;
+#endif
     // Ordered edits preserve typing followed by Backspace/Enter in one frame.
     struct TextEvent {
         enum class Type { Insert, Backspace, Delete, Home, End, Left, Right, Accept, Cancel };

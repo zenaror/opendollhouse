@@ -1549,7 +1549,7 @@ static int compactRezone(App& app) {
     return 0;
 }
 
-static int desktopVisibleQueue(App& app, LotSession& session) {
+static int desktopVisibleQueue(App& app, LotSession& session, bool portable) {
     using FSO::SimAntics::Engine::VMQueuedAction;
     app.Speed = 0;
     CheatState::Get().Sweep = false;
@@ -1583,7 +1583,61 @@ static int desktopVisibleQueue(App& app, LotSession& session) {
     click16(app, x, y);
     require(second->Thread->Queue.size() == 1 && second->Thread->Queue.front()->UID == 201 &&
             first->Thread->Queue.size() == 2, "desktop queue click did not cancel the displayed actor's waiting action");
-    std::cout << "PASS desktop visible queue cancels its displayed UID and rejects stale actor hits\n";
+    session.Select(0);
+    frame16(app);
+    require(!portable || !app.AllowsPortableWorldTouch(50,50),
+            "a visible queue tile must prevent a touch starting a world gesture");
+    for (const auto mode : {LotScreen::Mode::Buy, LotScreen::Mode::Build}) {
+        app.Lot()->SetMode(mode);
+        frame16(app);
+        require(!portable || app.AllowsPortableWorldTouch(50,50),
+                "the invisible queue must not block portable world capture while editing");
+        AppInput pan;
+        pan.DesktopPointer=true;
+        pan.MouseRightDown=pan.MouseRightHeld=true;
+        pan.TouchX=50;
+        pan.TouchY=50;
+        frame16(app,pan);
+        const auto scroll=session.PlayerScrollRevision;
+        pan.MouseRightDown=false;
+        pan.TouchX=90;
+        frame16(app,pan);
+        require(session.PlayerScrollRevision>scroll, "the invisible queue must not block the desktop camera");
+        pan.MouseRightHeld=false;
+        pan.MouseRightUp=true;
+        frame16(app,pan);
+    }
+    app.Lot()->SetMode(LotScreen::Mode::Live);
+    frame16(app);
+    if (portable) {
+        require(app.ScriptButtonPos("queue1",x,y), "portable waiting action is visible");
+        AppInput tap;
+        tap.DesktopPointer=true;
+        tap.TouchX=x;
+        tap.TouchY=y;
+        tap.QueueTouchCancel=app.PortableQueueTouchTarget(x,y);
+        require(tap.QueueTouchCancel.has_value(), "portable release has a captured action");
+        auto replacement=std::make_shared<VMQueuedAction>(*first->Thread->Queue.back());
+        first->Thread->Queue.back()=replacement;
+        frame16(app,tap);
+        require(first->Thread->Queue.size()==2 && first->Thread->Queue.back()==replacement,
+                "queued release canceled a replacement action with the same UID");
+        tap.QueueTouchCancel=app.PortableQueueTouchTarget(x,y);
+        require(tap.QueueTouchCancel.has_value(), "portable tap can capture the replacement after a new press");
+        frame16(app,tap);
+        require(first->Thread->Queue.size()==1 && first->Thread->Queue.front()->UID==201,
+                "release of the same waiting action must cancel it");
+        require(app.ScriptButtonPos("queue0",x,y), "portable active action is visible");
+        tap.TouchX=x;
+        tap.TouchY=y;
+        tap.QueueTouchCancel=app.PortableQueueTouchTarget(x,y);
+        require(tap.QueueTouchCancel.has_value(), "portable tap can capture the active action");
+        frame16(app,tap);
+        const auto canceled=app.PortableQueueTouchTarget(x,y);
+        require(first->Thread->Queue.front()->Cancelled && canceled && canceled->Action.expired(),
+                "tap cancels an active action and no longer arms the canceled tile");
+    }
+    std::cout << "PASS visible queue dispatch, stale and recycled actions, and the camera in Buy/Build\n";
     return 0;
 }
 
@@ -5380,7 +5434,8 @@ int main(int argc,char**argv){try{
  if (pause || workDetail || localizedCas)
      c.LanguageCode=workDetail ? 14 : mode=="compact-cas-thai" ? 19 : 15;
  if (buildHUD || editorHUD) c.LanguageCode = 14;
- c.PortableControls=casReading || mode=="portable-desktop-touch" || (phonebookPages && mode!="phonebook-pages-wheel");
+ c.PortableControls=casReading || mode=="portable-desktop-touch" || mode=="portable-queue-touch" ||
+                    (phonebookPages && mode!="phonebook-pages-wheel");
  if (mode=="portable-pause-label" || mode=="portable-build-hud" || mode=="portable-editor-pause" || portableVMEntry) c.PortableControls = true;
  if(expansionDetail) {
      c.PortableControls=mode.rfind("portable-",0)==0;
@@ -5435,7 +5490,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || vmEntry || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch" || mode=="desktop-visible-queue" ||
+                           mode=="portable-desktop-touch" || mode=="desktop-visible-queue" || mode=="portable-queue-touch" ||
                            pause || buildHUD || workDetail || expansionDetail || zodiac || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
@@ -5454,7 +5509,7 @@ int main(int argc,char**argv){try{
  if(cancelTutorial)return cancelTutorialFromOptions(a,*s);
  if(mode=="compact-focus")return compactFocus(a,*s);
  if(mode=="portable-desktop-touch")return portableDesktopTouch(a,*s);
- if(mode=="desktop-visible-queue")return desktopVisibleQueue(a,*s);
+ if(mode=="desktop-visible-queue" || mode=="portable-queue-touch")return desktopVisibleQueue(a,*s,c.PortableControls);
  if(mode=="compact-object-hover")return compactObjectHover(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);

@@ -89,6 +89,9 @@ public:
     bool WantsTextInput() const;
     Rect PortableReadingArea() const;
     bool AllowsPortableWorldTouch(int x, int y) const;
+#ifndef __3DS__
+    std::optional<QueueTouchTarget> PortableQueueTouchTarget(int x, int y) const;
+#endif
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool IsDesktop() const { return _Cfg.Desktop; }
     // On desktop the UI and world share one drawing surface; Bottom is never presented.

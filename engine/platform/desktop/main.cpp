@@ -1221,7 +1221,8 @@ int Run(Options options) {
 #endif
             if(portable.Handle(event,state,inputs,inputFocused(),app.WantsTextInput(),
                 app.Lot()&&app.Lot()->Holder&&app.Lot()->Holder->Holding,app.PortableReadingArea(),
-                [&](int x,int y){return app.AllowsPortableWorldTouch(x,y);},continuousTerrain))continue;
+                [&](int x,int y){return app.AllowsPortableWorldTouch(x,y);},continuousTerrain,
+                [&](int x,int y){return app.PortableQueueTouchTarget(x,y);}))continue;
 #if defined(__ANDROID__)
             if ((androidInBackground || androidNeedsFrame) && event.type != SDL_QUIT) continue;
 #endif

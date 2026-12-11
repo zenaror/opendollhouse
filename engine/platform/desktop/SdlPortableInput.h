@@ -107,7 +107,7 @@ public:
             blockedCameraFinger_.reset();
             for (auto& finger : blockedRear_) finger.reset();
         }
-        owner_=Owner::None;finger_.reset();reading_.reset();ResetControllerState();pointerInside_=false;
+        owner_=Owner::None;finger_.reset();reading_.reset();queueTouch_.reset();ResetControllerState();pointerInside_=false;
         keyboardShift_=false;
     }
     // Android may destroy a Surface without delivering the old finger's UP.
@@ -161,7 +161,8 @@ public:
     }
     bool Handle(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,bool focused,
                 bool textOwner,bool holdingObject=false,const simapp::Rect& readingArea={},
-                const std::function<bool(int,int)>& worldTouch={},bool continuousTerrain=false){
+                const std::function<bool(int,int)>& worldTouch={},bool continuousTerrain=false,
+                const std::function<std::optional<simapp::QueueTouchTarget>(int,int)>& queueTarget={}){
         if(!Enabled())return false;
         if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_&&switchControllerAvailable_)Open(event.cdevice.which);return true;}
         if(event.type==SDL_CONTROLLERDEVICEREMOVED){
@@ -206,16 +207,37 @@ public:
             if(event.type==SDL_FINGERDOWN){
                 if(owner_!=Owner::None||!point)return true;
                 finger_=Finger{e.touchId,e.fingerId};owner_=Owner::Touch;Use(*point,state);
-                if (!textOwner && readingArea.Contains((*point)[0], (*point)[1]))
+                if (!textOwner && readingArea.Contains((*point)[0], (*point)[1])) {
                     reading_=ReadingTouch{*point, (*point)[1], false};
-                else Primary(true,state,inputs);
+                } else if (profile_==PortableInputProfile::Android && !textOwner && queueTarget) {
+                    const auto target=queueTarget((*point)[0],(*point)[1]);
+                    if (target) {
+                        queueTouch_=PendingQueueTouch{*target,e.timestamp,true};
+                        inputs.Push(state,InputSequence::Kind::State);
+                    } else Primary(true,state,inputs);
+                } else Primary(true,state,inputs);
             }else if(owner_==Owner::Touch&&finger_&&Same(*finger_,e)){
                 if(!point){
                     CancelTouch(state,inputs,event.type==SDL_FINGERUP);
                     return true;
                 }
                 Use(*point,state);
-                if (reading_) {
+                if (queueTouch_) {
+                    std::optional<simapp::QueueTouchTarget> target;
+                    if (!textOwner && !readingArea.Contains((*point)[0], (*point)[1]) && queueTarget)
+                        target=queueTarget((*point)[0],(*point)[1]);
+                    queueTouch_->eligible=queueTouch_->eligible && !queueTouch_->target.Action.expired() &&
+                        target && *target==queueTouch_->target;
+                    // The original tooltip starts after 500 ms. The held finger
+                    // is hover-only and releasing after inspection leaves the action queued.
+                    constexpr Uint32 queueInspectionMs=500;
+                    if(event.type==SDL_FINGERUP && queueTouch_->eligible &&
+                       e.timestamp-queueTouch_->started<queueInspectionMs){
+                        auto cancel=state;
+                        cancel.QueueTouchCancel=queueTouch_->target;
+                        inputs.Push(cancel,InputSequence::Kind::Action);
+                    } else inputs.Push(state,InputSequence::Kind::State);
+                } else if (reading_) {
                     if (!readingArea.Contains(reading_->anchor[0], reading_->anchor[1]) || textOwner) {
                         CancelTouch(state,inputs,event.type==SDL_FINGERUP);
                         return true;
@@ -244,7 +266,7 @@ public:
                     }
                 } else if (event.type == SDL_FINGERUP) Primary(false,state,inputs);
                 else inputs.Push(state,InputSequence::Kind::State);
-                if(event.type==SDL_FINGERUP){reading_.reset();owner_=Owner::None;finger_.reset();}
+                if(event.type==SDL_FINGERUP){reading_.reset();queueTouch_.reset();owner_=Owner::None;finger_.reset();}
             }
             return true;
         }
@@ -386,6 +408,7 @@ private:
     struct Finger{SDL_TouchID Device;SDL_FingerID Id;};
     using TouchPoint = std::array<int,2>;
     struct ReadingTouch { TouchPoint anchor; int lastY; bool moved; };
+    struct PendingQueueTouch { simapp::QueueTouchTarget target; Uint32 started; bool eligible; };
     struct PendingWorldTouch { TouchPoint anchor; Uint32 started; bool holding; bool continuousTerrain; };
     SDL_Window* window_;SDL_Renderer* renderer_;int width_,height_;PortableInputProfile profile_;
     SDL_GameController* pad_=nullptr;SDL_JoystickID padId_=-1;int oldCursor_=-1;
@@ -393,6 +416,7 @@ private:
     bool switchControllerAvailable_=true,switchControllerNeutral_=true;
     Owner owner_=Owner::None;std::optional<Finger> finger_,blockedFinger_;
     std::optional<ReadingTouch> reading_;
+    std::optional<PendingQueueTouch> queueTouch_;
     std::optional<PendingWorldTouch> pendingWorldTouch_;
     std::optional<Finger> cameraFinger_,blockedCameraFinger_;
     TouchPoint panFirst_{},panSecond_{};
@@ -500,6 +524,7 @@ private:
         owner_=Owner::None;
         finger_.reset();
         reading_.reset();
+        queueTouch_.reset();
         pendingWorldTouch_.reset();
         pointerInside_=false;
         SetPoint(state);

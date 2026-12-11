@@ -24,6 +24,7 @@
 #include "app/ui/OriginalSelectedCrystal.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/front/CompactText.h"
+#include <cstdlib>
 #include <cstring>
 #include "files/formats/iff/chunks/STR.h"
 #include "app/cas/CASFamilyWriter.h"
@@ -1131,8 +1132,7 @@ bool LotScreen::AllowsPortableWorldTouch(int x, int y) const {
         Live->_DesktopInventory.popup.open || Live->_DesktopCareer.popup.open || Live->_DesktopFame.popup.open)
         return false;
     if (!DesktopWorldPointer(x, y) || !HitAt(x, y).empty()) return false;
-    const auto queue=OriginalPCUI::Get().QueueTiles(S->SelectedSim(),Top->Width,Top->Height);
-    return !odh_host::queue_tile_at(queue,x,y);
+    return !DesktopVisibleQueueAt(x, y);
 #else
     (void)x; (void)y;
     return false;
@@ -1140,6 +1140,29 @@ bool LotScreen::AllowsPortableWorldTouch(int x, int y) const {
 }
 
 #ifndef __3DS__
+std::optional<QueueTouchTarget> LotScreen::PortableQueueTouchTarget(int x, int y) const {
+    if (!Desktop || !PortableControls || CurrentMode != Mode::Live || Pie.IsOpen ||
+        HasModalSimDialog() || (DesktopHover && DesktopHover->external_modal))
+        return {};
+    const auto hit = HitAt(x, y);
+    if (hit.rfind("queue", 0) != 0) return {};
+    const auto index = size_t(std::atoi(hit.c_str() + 5));
+    const auto* sim = S->SelectedSim();
+    if (index >= Live->_QueueUIDs.size() || !sim || !sim->Thread ||
+        sim->ObjectID != Live->_QueueOwner) return QueueTouchTarget{};
+    const auto uid = Live->_QueueUIDs[index];
+    for (const auto& action : sim->Thread->Queue)
+        if (action && !action->Cancelled && action->UID == uid)
+            return QueueTouchTarget{sim->ObjectID, uid, action};
+    return QueueTouchTarget{}; // A stale or already cancelled tile still owns the touch.
+}
+
+bool LotScreen::DesktopVisibleQueueAt(int x, int y) const {
+    if (CurrentMode != Mode::Live) return false;
+    const auto queue=OriginalPCUI::Get().QueueTiles(S->SelectedSim(),Top->Width,Top->Height);
+    return odh_host::queue_tile_at(queue,x,y) != nullptr;
+}
+
 bool LotScreen::DesktopWorldPointer(int x, int y) const {
     const bool detailsVisible=DesktopDetailsVisible();
     const int lotBottom=detailsVisible ? Top->Height - 100 : Top->Height;
@@ -1409,6 +1432,12 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         CursorX = in.TouchX; CursorY = in.TouchY;
         CursorShown = false; // the platform supplies the system pointer
         std::string hit = HitAt(in.TouchX, in.TouchY);
+#ifndef __3DS__
+        if (in.QueueTouchCancel) {
+            const auto target = PortableQueueTouchTarget(in.TouchX, in.TouchY);
+            if (target && !target->Action.expired() && *target == *in.QueueTouchCancel) HandleTap(hit);
+        } else
+#endif
         if (hit != "hold_sell" && in.TouchDown && !hit.empty()) HandleTap(hit);
 #ifndef __3DS__
         if (in.TouchUp && DesktopHover) {
@@ -1454,8 +1483,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
             pointerMoved && !P.Active && !modal && !secondary &&
             !in.TouchDown && !in.Touching && !Holder->Holding)
             CutReproject = true;
-        const auto queue=OriginalPCUI::Get().QueueTiles(s.SelectedSim(),Top->Width,Top->Height);
-        const bool cameraCanvas=P.Active && !odh_host::queue_tile_at(queue,CursorX,CursorY);
+        const bool cameraCanvas=P.Active && !DesktopVisibleQueueAt(CursorX,CursorY);
         auto fe=front::GameOptions::Get().FE;
         const bool edgeScrolling=fe && fe->Settings().EdgeScrolling;
         // With edge scrolling enabled, the original viewer keeps its last

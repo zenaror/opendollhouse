@@ -222,6 +222,57 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     Check(ownRelease.size()==2 && ownRelease[0].TouchDown && ownRelease[1].TouchUp,
           "the original world contact still owns the click");
 }
+static void CheckAndroidQueueTouch(SDL_Window* window, SDL_Renderer* renderer) {
+    SdlPortableInput input(window,renderer,800,600,PortableInputProfile::Android,false);
+    InputSequence queue;
+    AppInput state;
+    auto identity = std::make_shared<int>(0);
+    auto otherIdentity = std::make_shared<int>(0);
+    const auto token = [](const auto& owner) {
+        return std::shared_ptr<FSO::SimAntics::Engine::VMQueuedAction>(owner,nullptr);
+    };
+    const simapp::QueueTouchTarget original{13,202,token(identity)};
+    auto action = original;
+    const auto target = [&](int x, int y) -> std::optional<simapp::QueueTouchTarget> {
+        if (x>=350 && x<450 && y>=270 && y<330) return action;
+        return {};
+    };
+    const auto send = [&](Uint32 type, float y, Uint32 time) {
+        queue.BeginPoll();
+        auto event = Finger(type,window,5,.5f,y);
+        event.tfinger.timestamp=time;
+        input.Handle(event,state,queue,true,false,false,{}, {},false,target);
+        return Drain(queue);
+    };
+    const auto hasNoPress = [](const auto& packets) {
+        return std::all_of(packets.begin(),packets.end(),[](const auto& packet) {
+            return !packet.TouchDown && !packet.TouchUp && !packet.Touching && !packet.QueueTouchCancel;
+        });
+    };
+    Check(hasNoPress(send(SDL_FINGERDOWN,.5f,1000)), "a queue touch begins as hover");
+    Check(hasNoPress(send(SDL_FINGERUP,.5f,1600)), "release after inspection keeps the action");
+    send(SDL_FINGERDOWN,.5f,2000);
+    const auto tap=send(SDL_FINGERUP,.5f,2100);
+    Check(tap.size()==1 && tap[0].QueueTouchCancel && *tap[0].QueueTouchCancel==original &&
+          !tap[0].TouchDown && !tap[0].TouchUp && !queue.Next().Input.QueueTouchCancel,
+          "a tap dispatches one identity-bound cancellation without any world click");
+    send(SDL_FINGERDOWN,.5f,3000);
+    Check(hasNoPress(send(SDL_FINGERMOTION,.4f,3100)), "a drag out of the action remains hover-only");
+    Check(hasNoPress(send(SDL_FINGERUP,.5f,3200)), "dragging back into the action does not restore the tap");
+    send(SDL_FINGERDOWN,.5f,4000);
+    action.Action=token(otherIdentity);
+    Check(hasNoPress(send(SDL_FINGERUP,.5f,4100)), "same actor and reused UID cannot cancel a replacement action");
+    action=original;
+    send(SDL_FINGERDOWN,.5f,5000);
+    SDL_Event event{};
+    event.type=SDL_APP_WILLENTERBACKGROUND;
+    input.Handle(event,state,queue,true,false);
+    Drain(queue);
+    event.type=SDL_APP_DIDENTERFOREGROUND;
+    input.Handle(event,state,queue,false,false);
+    Check(hasNoPress(send(SDL_FINGERUP,.5f,5100)), "suspend discards the queued touch");
+}
+
 static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile) {
     const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
         SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);
@@ -501,6 +552,7 @@ int main(){SDL_SetMainReady();try{
     CheckTouchAfterBackground(window.get(), renderer.get(), PortableInputProfile::Vita, 0);
     CheckTouchAfterBackground(window.get(), renderer.get(), PortableInputProfile::Vita, 1);
     CheckAndroidWorldTouch(window.get(),renderer.get());
+    CheckAndroidQueueTouch(window.get(),renderer.get());
  const auto box=PortableCanvas::Fit(1280,720,800,600);Check(box.Box.x==160&&box.Box.y==0&&box.Box.w==960&&box.Box.h==720,"uniform letterbox");
  Check(box.Point(.5,.5,1280,720)==std::optional<std::array<int,2>>({400,300}),"center maps once");
  Check(!box.Point(0,.5,1280,720)&&!box.Point(1,.5,1280,720)&&!box.Point(.875,.5,1280,720),"black bars/right boundary rejected");
