@@ -130,7 +130,9 @@ std::vector<ScriptPart> ScriptParts(std::string_view text) {
             } else {
                 for (size_t next = pos + scalar.length; next < text.size();) {
                     const auto following = ReadScalar(text.substr(next));
-                    if (following.value == 0x0640) {
+                    // Transparent marks and join controls do not furnish a script.
+                    if (following.value == 0x0640 || following.value == 0x200C ||
+                        following.value == 0x200D || SBCodepointGetScript(following.value) == SBScriptZINH) {
                         next += following.length;
                         continue;
                     }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Exercise the real non-Pango service used by the other platform adapters.
 #include "app/front/CompactText.h"
+#include "app/front/ComplexText.h"
 #include "app/front/FrontUI.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "linux_text_renderer.hpp"
@@ -125,6 +126,20 @@ int main(){try{
         require(joined.Px != separated.Px && joined.Px == wrapped.Px &&
                 TextWidthUTF8(TS1Size::S12, sample.first) == advance,
                 "Tatweel must join the surrounding run unless a join control explicitly breaks it");
+    }
+    Canvas initialJoiner(160, 36), initialNonJoiner(160, 36);
+    TextUTF8(initialJoiner, TS1Size::S12, 0, 0, "ـ‍ܫ", white);
+    TextUTF8(initialNonJoiner, TS1Size::S12, 0, 0, "ـ‌ܫ", white);
+    require(initialJoiner.Px != initialNonJoiner.Px,
+            "A joiner after initial tatweel must not render like a non-joiner in Syriac");
+    for (const auto* input : {"ـ‍ܫ", "ـ‌ܫ", "ـَܫ"}) {
+        const auto expectedRun = ShapeComplexRun(input, SBScriptSYRC, true, TextH(TS1Size::S12));
+        require(expectedRun && !expectedRun->Glyphs.empty(), "Syriac control must shape");
+        Canvas expected(160, 36), actual(160, 36);
+        PaintComplexRun(expected, *expectedRun, SBScriptSYRC, 0, 0, white);
+        TextUTF8(actual, TS1Size::S12, 0, 0, input, white);
+        require(expected.Px == actual.Px,
+                "Marks preceding the first script-specific letter must stay in the same tatweel run");
     }
     Canvas hangulPrecomposed(160, 36), hangulDecomposed(160, 36), hangulMixed(160, 36);
     const int hangulWidth = TextUTF8(hangulPrecomposed, TS1Size::S12, 0, 0, "한글", white);
