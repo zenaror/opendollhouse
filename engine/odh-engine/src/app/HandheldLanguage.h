@@ -19,7 +19,8 @@ inline std::optional<std::uint8_t> ParseHandheldLanguage(std::string_view value)
     return odh_host::parse_game_language(value);
 }
 
-inline std::optional<std::uint8_t> ReadHandheldLanguageFile(const std::string& path) {
+inline std::optional<std::uint8_t> ReadHandheldLanguageFile(const std::string& primary, std::string_view suffix) {
+    const auto path = primary + std::string(suffix);
     auto* file = std::fopen(path.c_str(), "rb");
     if (!file) return {};
     char data[5];
@@ -27,6 +28,9 @@ inline std::optional<std::uint8_t> ReadHandheldLanguageFile(const std::string& p
     const bool complete = !std::ferror(file) && size < sizeof(data);
     std::fclose(file);
     if (!complete) return {};
+    // The current writer terminates .new with a newline. A bare prefix of
+    // that record could be another valid language code after a torn write.
+    if (suffix == ".new" && (size == 0 || data[size - 1] != '\n')) return {};
     return ParseHandheldLanguage(std::string_view(data, size));
 }
 
@@ -35,7 +39,7 @@ inline std::optional<std::uint8_t> ReadHandheldLanguageFile(const std::string& p
 inline std::optional<std::uint8_t> ReadHandheldLanguage(const std::string& saveRoot) {
     const auto primary = saveRoot + "/language.txt";
     for (const char* suffix : HandheldLanguageSuffixes) {
-        const auto code = ReadHandheldLanguageFile(primary + suffix);
+        const auto code = ReadHandheldLanguageFile(primary, suffix);
         if (code) return code;
     }
     return {};
@@ -53,7 +57,7 @@ inline bool WriteHandheldLanguage(const std::string& saveRoot, std::uint8_t code
     const auto path = saveRoot + "/language.txt";
     for (const char* suffix : HandheldLanguageSuffixes) {
         const auto record = path + suffix;
-        if (!SafeFile::Exists(record) || ReadHandheldLanguageFile(record)) continue;
+        if (!SafeFile::Exists(record) || ReadHandheldLanguageFile(path, suffix)) continue;
         const auto preserved = SafeFile::UnusedDamageBackup(record);
         if (preserved.empty() || std::rename(record.c_str(), preserved.c_str()) != 0) return false;
         std::printf("[language] preserved unreadable record at %s\n", preserved.c_str());

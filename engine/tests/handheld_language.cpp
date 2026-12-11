@@ -118,6 +118,19 @@ int main(int argc, char** argv) {
                 simapp::ReadHandheldLanguage(mixed.string()) == 15,
                 "Recovering a valid sidecar discarded a different unreadable recovery record");
 
+        const auto torn = fixture / "torn-stage";
+        fs::create_directory(torn);
+        writeFile(torn / "language.txt.new", "1");
+        require(!simapp::ReadHandheldLanguage(torn.string()),
+                "A torn stage containing part of 14 was accepted as language 1");
+        writeFile(torn / "language.txt.bak", "13");
+        require(simapp::ReadHandheldLanguage(torn.string()) == 13,
+                "A truncated stage replaced the last complete legacy choice");
+        require(simapp::WriteHandheldLanguage(torn.string(), 15) &&
+                simapp::ReadHandheldLanguage(torn.string()) == 15 &&
+                readFile(torn / "language.txt.new.damaged") == "1",
+                "Confirmation after a torn stage lost the original bytes or failed to save");
+
         for (size_t i = 0; i < odh_host::game_languages.size(); ++i) {
             const auto selected = odh_host::parse_game_language(odh_host::game_languages[i].tag);
             require(selected && *selected == i + 1, "Picker code differs from the game's locale");
