@@ -201,7 +201,7 @@ public:
             if(!focused||inputs.Discarding())return true;
             const auto point=FingerPoint(e.x,e.y);
             if(profile_==PortableInputProfile::Android && !reading_ &&
-                AndroidWorldTouch(event,state,inputs,point,!textOwner,holdingObject,worldTouch,continuousTerrain))
+                AndroidWorldTouch(event,state,inputs,point,!textOwner,holdingObject,readingArea,worldTouch,continuousTerrain))
                 return true;
             if(event.type==SDL_FINGERDOWN){
                 if(owner_!=Owner::None||!point)return true;
@@ -418,7 +418,7 @@ private:
     }
     bool AndroidWorldTouch(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,
             const std::optional<TouchPoint>& point,bool allowed,bool holdingObject,
-            const std::function<bool(int,int)>& worldTouch,bool continuousTerrain){
+            const simapp::Rect& readingArea,const std::function<bool(int,int)>& worldTouch,bool continuousTerrain){
         const auto& e=event.tfinger;
         const bool primary=finger_&&Same(*finger_,e);
         const bool secondary=cameraFinger_&&Same(*cameraFinger_,e);
@@ -440,7 +440,7 @@ private:
             return true;
         }
         const auto canStart=[&](const TouchPoint& at){
-            return allowed && worldTouch && worldTouch(at[0],at[1]);
+            return allowed && !readingArea.Contains(at[0],at[1]) && worldTouch && worldTouch(at[0],at[1]);
         };
         if(!pendingWorldTouch_){
             if(event.type!=SDL_FINGERDOWN || owner_!=Owner::None || !point || !canStart(*point))return false;

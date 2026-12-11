@@ -1390,7 +1390,8 @@ int Run(Options options) {
             if (acceptsPortableInput && !inputs.Pending()) {
                 portable.CommitTerrainHold(SDL_GetTicks(),state,inputs,[&](int x,int y) {
                     return app.Lot() && app.Lot()->HasContinuousTerrainTool() &&
-                           !app.WantsTextInput() && app.AllowsPortableWorldTouch(x,y);
+                           !app.WantsTextInput() && !app.PortableReadingArea().Contains(x,y) &&
+                           app.AllowsPortableWorldTouch(x,y);
                 });
             }
 #endif

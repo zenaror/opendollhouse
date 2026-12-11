@@ -104,11 +104,12 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     InputSequence queue;
     AppInput state;
     const auto world=[](int x,int y){return x>=70 && x<750 && y>=80 && y<420;};
-    const auto send=[&](Uint32 type,int id,float x,float y, Uint32 time, bool holding=true, bool terrain=false) {
+    const auto send=[&](Uint32 type,int id,float x,float y, Uint32 time, bool holding=true, bool terrain=false,
+                        const simapp::Rect& reading={}) {
         auto event=Finger(type,window,id,x,y);
         event.tfinger.timestamp=time;
         queue.BeginPoll();
-        input.Handle(event,state,queue,true,false,holding,{},world,terrain);
+        input.Handle(event,state,queue,true,false,holding,reading,world,terrain);
         return Drain(queue);
     };
     for (int i=0; i<2; ++i) {
@@ -211,6 +212,15 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     Check(!pressed(terrainFrame(6400)), "the two-finger pan must not start a terrain stroke");
     send(SDL_FINGERUP,21,.42f,.47f,6450,false,true);
     send(SDL_FINGERUP,22,.48f,.53f,6490,false,true);
+
+    const simapp::Rect lesson(400,240,100,100);
+    send(SDL_FINGERDOWN,32,.42f,.47f,6500,false,false,lesson);
+    const auto overLesson=send(SDL_FINGERDOWN,33,.55f,.5f,6520,false,false,lesson);
+    Check(overLesson.empty(), "a second contact on the lesson cannot start panning");
+    send(SDL_FINGERUP,33,.55f,.5f,6530,false,false,lesson);
+    const auto ownRelease=send(SDL_FINGERUP,32,.42f,.47f,6540,false,false,lesson);
+    Check(ownRelease.size()==2 && ownRelease[0].TouchDown && ownRelease[1].TouchUp,
+          "the original world contact still owns the click");
 }
 static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile) {
     const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
@@ -727,10 +737,11 @@ int main(){SDL_SetMainReady();try{
     AppInput input;
     const simapp::Rect readingArea(200,160,400,300);
     auto finger = [&](Uint32 type, SDL_FingerID id, float x, float y, const simapp::Rect& area) {
-        native.Handle(Finger(type,window.get(),id,x,y),input,events,true,false,false,area);
+        native.Handle(Finger(type,window.get(),id,x,y),input,events,true,false,false,area,
+            [&](int px,int py){return readingArea.Contains(px,py);});
     };
     finger(SDL_FINGERDOWN,1,.5f,.5f,readingArea);
-    Check(!events.Pending(),"reading body defers a press until tap versus swipe is known");
+    Check(!events.Pending(),"reading body over the world defers a press until tap versus swipe is known");
     finger(SDL_FINGERMOTION,1,.5f,.43f,readingArea);
     finger(SDL_FINGERUP,1,.5f,.43f,readingArea);
     auto packets = Drain(events);
