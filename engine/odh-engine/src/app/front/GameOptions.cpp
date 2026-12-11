@@ -286,6 +286,23 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, s
         Help = T.UIUTF8(145, titleIdx + 1, "", false) + "\n" + T.UIUTF8(145, titleIdx + 2, "", false);
         HelpTime = 6000;
     };
+    if (id.rfind("gopt_sl_", 0) == 0) {
+        const auto split = id.rfind('_');
+        if (split <= 8) return false;
+        const std::string_view channel(id.data() + 8, split - 8);
+        const auto* end = id.data() + id.size();
+        int step = 0;
+        const auto parsed = std::from_chars(id.data() + split + 1, end, step);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || step < 0 || step > 10) return false;
+        if (channel != "fx" && channel != "music" && channel != "vox") return false;
+        int& volume = channel == "fx" ? st.SoundVolume : channel == "music" ? st.MusicVolume : st.VoxVolume;
+        if (volume != step * 10) {
+            volume = step * 10;
+            help(channel == "fx" ? 44 : channel == "music" ? 47 : 50);
+            Changed();
+        }
+        return true;
+    }
     FrontSound("ui_click");
     if (id == "gopt_nbhd") Pending = Action::Neighbourhood;
     else if (id == "gopt_save") Pending = Action::Save;
@@ -301,16 +318,6 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, s
     else if (id.rfind("gopt_terrain", 0) == 0) { st.TerrainDetail = atoi(id.c_str() + 12); help(28); Changed(); }
     else if (id.rfind("gopt_chardetail", 0) == 0) {
         if (st.ApplyCharacterDetail(atoi(id.c_str() + 15))) { help(31); Changed(); }
-    }
-    else if (id.rfind("gopt_sl_", 0) == 0) {
-        std::string rest = id.substr(8);
-        size_t us = rest.rfind('_');
-        int v = std::max(0, std::min(100, atoi(rest.c_str() + us + 1) * 10));
-        std::string which = rest.substr(0, us);
-        if (which == "fx") { st.SoundVolume = v; help(44); }
-        else if (which == "music") { st.MusicVolume = v; help(47); }
-        else { st.VoxVolume = v; help(50); }
-        Changed();
     }
     else if (id == "gopt_autocenter") { st.AutoCentering = !st.AutoCentering; help(56); Changed(); }
     else if (id == "gopt_freewill") {
@@ -329,6 +336,14 @@ void GameOptions::ClearHelp() {
     Help.clear();
     HelpTime = 0;
     _HelpIllustration = {};
+    _HelpFirstLine = 0;
+}
+
+bool GameOptions::ScrollHelp(int direction) {
+    if (HelpTime >= 0 || Help.empty() || direction == 0) return false;
+    if (direction > 0) ++_HelpFirstLine;
+    else if (_HelpFirstLine) --_HelpFirstLine;
+    return true;
 }
 
 void GameOptions::DrawHelp(Canvas& top, double dtMs) {
@@ -337,17 +352,30 @@ void GameOptions::DrawHelp(Canvas& top, double dtMs) {
     size_t nl = Help.find('\n');
     std::string title = Help.substr(0, nl), body = nl == std::string::npos ? "" : Help.substr(nl + 1);
     const int artWidth = _HelpIllustration.Width > 0 ? _HelpIllustration.Width + 8 : 0;
-    auto lines = WrapUTF8(TS1Size::S10, body, top.Width - 60 - artWidth);
-    const size_t visibleLines = size_t(std::max(0, (top.Height - 42) / 13));
-    if (lines.size() > visibleLines) lines.resize(visibleLines);
-    int h = 26 + std::max(int(lines.size()) * 13, _HelpIllustration.Height);
+    const bool manual = HelpTime < 0;
+    const auto lines = WrapUTF8(TS1Size::S10, body, top.Width - (manual ? 72 : 60) - artWidth);
+    const size_t capacity = size_t(std::max(0, (top.Height - 42) / 13));
+    const size_t visible = std::min(lines.size(), capacity);
+    _HelpFirstLine = manual ? std::min(_HelpFirstLine, lines.size() - visible) : 0;
+    int h = 26 + std::max(int(visible) * 13, _HelpIllustration.Height);
     Rect p(20, top.Height - h - 8, top.Width - 40, h);
     auto& art = FrontArt::Get();
     if (art.PopupTiler.Width > 0) NineSlice(top, art.PopupTiler, p, 24); else top.FillRoundRect(p, 10, RGBA(0, 0, 80, 220));
     TextUTF8(top, TS1Size::S11, p.X + 10, p.Y + 6, FitUTF8(TS1Size::S11, title, p.W - 20), RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
     BlitImage(top, _HelpIllustration, p.X + 10, p.Y + 22);
     int y = p.Y + 22;
-    for (auto& l : lines) { TextUTF8(top, TS1Size::S10, p.X + 10 + artWidth, y, l, RGBA(255, 255, 255), RGBA(0, 0, 30, 180)); y += 13; }
+    for (size_t i = _HelpFirstLine; i < _HelpFirstLine + visible; ++i) {
+        TextUTF8(top, TS1Size::S10, p.X + 10 + artWidth, y, lines[i], RGBA(255, 255, 255), RGBA(0, 0, 30, 180));
+        y += 13;
+    }
+    const auto arrow = [&](int centerY, int direction) {
+        const int x = p.Right() - 13;
+        const auto color = RGBA(255, 216, 96);
+        top.Line(x - 3, centerY - direction * 2, x, centerY + direction, color);
+        top.Line(x, centerY + direction, x + 3, centerY - direction * 2, color);
+    };
+    if (_HelpFirstLine) arrow(p.Y + 27, -1);
+    if (manual && _HelpFirstLine + visible < lines.size()) arrow(p.Bottom() - 12, 1);
 }
 
 }}

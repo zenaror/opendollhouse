@@ -17,6 +17,8 @@
 #include "app/front/GameOptions.h"
 #include "app/front/CompactText.h"
 #include <cstdio>
+#include <cstdlib>
+#include <string_view>
 
 namespace simapp {
 UIOptionsPanel::UIOptionsPanel(LotScreen* owner):UIModePanel(owner) {
@@ -32,6 +34,7 @@ void UIOptionsPanel::Activate(){
 #endif
 }
 void UIOptionsPanel::Deactivate(){
+    CancelCompactTouch();
     if (!L->Desktop) front::GameOptions::Get().ClearHelp();
 #ifndef __3DS__
     if(L->Desktop)_Desktop->Reset();
@@ -39,9 +42,13 @@ void UIOptionsPanel::Deactivate(){
 }
 bool UIOptionsPanel::Buttons(const AppInput& in){
 #ifndef __3DS__
-    if(L->Desktop)_Desktop->Input(in,*L);
+    if (L->Desktop) {
+        _Desktop->Input(in, *L);
+        return false;
+    }
 #endif
-    return false;
+    const int scroll = int(bool(in.Down & BTN_DOWN)) - int(bool(in.Down & BTN_UP));
+    return !L->Desktop && front::GameOptions::Get().ScrollHelp(scroll);
 }
 
 void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
@@ -97,6 +104,42 @@ void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
     front::GameOptions::Get().Draw(c, Rect(a.X, y - 6, a.W, a.Bottom() - (y - 6)),
         [this](const Rect& r, const std::string& id) { L->Hit(r, id); },
         s.CanSaveFromOptions(), s.World(), s.FreeWillOption());
+}
+
+bool UIOptionsPanel::CompactTouch(const AppInput& in) {
+    if (!in.TouchDown && !in.Touching && !in.TouchUp) {
+        CancelCompactTouch();
+        return false;
+    }
+    if (in.TouchDown) {
+        const auto id = L->HitAt(in.TouchX, in.TouchY);
+        // The six toolbar buttons follow the same press behavior as the PC
+        // toolbar. Page contents and Reset Tutorial capture a gesture.
+        const bool toolbar = id == "gopt_nbhd" || id == "gopt_save" || id == "gopt_quit" ||
+                             id == "gopt_graphics" || id == "gopt_sound" || id == "gopt_play";
+        _CompactPress = !toolbar && id.rfind("gopt_", 0) == 0 ? id : std::string();
+    }
+    if (_CompactPress.empty()) return false;
+    if (_CompactPress.rfind("gopt_sl_", 0) == 0) {
+        const std::string_view track(_CompactPress.data(), _CompactPress.rfind('_') + 1);
+        const LotScreen::HitBox* closest = nullptr;
+        int bestDistance = 0;
+        for (const auto& hit : L->Hits) {
+            if (hit.R.W <= 0 || hit.Id.compare(0, track.size(), track) != 0) continue;
+            const int x = std::clamp(in.TouchX, hit.R.X, hit.R.Right() - 1);
+            const int distance = std::abs(in.TouchX - x);
+            if (!closest || distance < bestDistance) {
+                closest = &hit;
+                bestDistance = distance;
+            }
+        }
+        if (closest) Tap(closest->Id);
+        else CancelCompactTouch();
+    } else if (in.TouchUp && L->HitAt(in.TouchX, in.TouchY) == _CompactPress) {
+        Tap(_CompactPress);
+    }
+    if (in.TouchUp) CancelCompactTouch();
+    return true;
 }
 
 bool UIOptionsPanel::Tap(const std::string& id) {

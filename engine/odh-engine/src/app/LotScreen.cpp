@@ -1170,6 +1170,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     if (!Desktop) {
         const bool frontOwnsPointer = frontInputCaptured || HasModalSimDialog();
         if (frontOwnsPointer || in.PointerCancelled) Pie.CancelCompactPointer();
+        if (frontOwnsPointer || in.PointerCancelled || Pie.IsOpen) Options->CancelCompactTouch();
         if (frontOwnsPointer || Pie.IsOpen) {
             _CompactSaleTarget.reset();
             ClearCompactObjectHover();
@@ -1541,6 +1542,10 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     }
 
     // ---------------- touch
+    if (CurrentMode == Mode::Options && (frontInputCaptured || Options->CompactTouch(in))) {
+        P = {};
+        return;
+    }
     if (in.TouchDown) {
         std::string id = HitAt(in.TouchX, in.TouchY);
         _CompactSaleTarget.reset();

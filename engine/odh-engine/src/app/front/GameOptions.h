@@ -47,6 +47,7 @@ public:
     std::string Help;
     double HelpTime = 0;
     void ClearHelp();
+    bool ScrollHelp(int direction);
 
     /// Draws into r; hit(rect, id) registers the touch areas ("gopt_*").
     void Draw(Canvas& c, const Rect& r, const std::function<void(const Rect&, const std::string&)>& hit,
@@ -58,6 +59,7 @@ public:
 
 private:
     Canvas _HelpIllustration;
+    size_t _HelpFirstLine = 0;
     bool _ArtLoaded = false;
     void LoadArt();
     void Changed();

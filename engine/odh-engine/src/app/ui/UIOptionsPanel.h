@@ -10,6 +10,7 @@
 #pragma once
 #include "app/ui/UIModePanel.h"
 #include <memory>
+#include <string>
 #ifndef __3DS__
 #include "app/ui/DesktopOptionsPanel.h"
 #endif
@@ -25,9 +26,12 @@ public:
     bool Buttons(const AppInput&) override;
     void Draw(Canvas& c, const Rect& area) override;
     bool Tap(const std::string& id) override;
+    bool CompactTouch(const AppInput&);
+    void CancelCompactTouch() { _CompactPress.clear(); }
     void PointerUpdate() override;
     std::string CursorArt() const override { return "Shared/cursors/Arrow.cur"; }
 private:
+    std::string _CompactPress;
 #ifndef __3DS__
     std::unique_ptr<original::DesktopOptionsPanel> _Desktop;
 #endif

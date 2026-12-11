@@ -638,6 +638,21 @@ static int compactOptionsHelp(App& app) {
         const auto r = hit(id);
         touch16(app, r.X + r.W / 2, r.Y + r.H / 2);
     };
+    const auto pressHit = [&](const char* id) {
+        const auto r = hit(id);
+        AppInput pointer;
+        pointer.TouchX = r.X + r.W / 2;
+        pointer.TouchY = r.Y + r.H / 2;
+        pointer.TouchDown = pointer.Touching = true;
+        frame16(app, pointer);
+        pointer.TouchDown = false;
+        return pointer;
+    };
+    const auto release = [&](AppInput pointer) {
+        pointer.Touching = false;
+        pointer.TouchUp = true;
+        frame16(app, pointer);
+    };
     const auto verifyHelp = [&](int caption, const std::vector<uint32_t>& previous) {
         const auto& text = GameText::Get();
         require(options.Help == text.UIUTF8(145, caption + 1, "", false) + "\n" +
@@ -648,6 +663,23 @@ static int compactOptionsHelp(App& app) {
 
     const auto before = optionsBytes();
     require(!before.empty(), "manual help fixture needs a disposable writable profile");
+    auto pointer = pressHit("gopt_edgescroll");
+    require(!settings.EdgeScrolling && optionsBytes() == before,
+            "checkbox changed or persisted before release");
+    pointer.TouchX = pointer.TouchY = 1;
+    frame16(app, pointer);
+    release(pointer);
+    require(!settings.EdgeScrolling && optionsBytes() == before,
+            "releasing outside the checkbox committed its preference");
+
+    pointer = pressHit("gopt_help_62");
+    require(options.Help.empty(), "caption opened help before release");
+    AppInput lostFocus; lostFocus.PointerCancelled = true;
+    frame16(app, lostFocus);
+    release(pointer);
+    require(options.Help.empty() && optionsBytes() == before,
+            "a canceled caption still opened help or saved a preference");
+
     const auto visible = app.Top.Px;
     const auto edge = hit("gopt_edgescroll");
     touch16(app, edge.X + 19, edge.Y + edge.H / 2);
@@ -673,8 +705,13 @@ static int compactOptionsHelp(App& app) {
     tapHit("gopt_help_31");
     verifyHelp(31, graphics);
     require(optionsBytes() == graphicOptions, "radio caption changed a saved preference");
-    const int detail = (settings.CharacterDetail + 1) % 3;
-    tapHit(("gopt_chardetail" + std::to_string(detail)).c_str());
+    const int previousDetail = settings.CharacterDetail;
+    const int detail = (previousDetail + 1) % 3;
+    const auto detailId = "gopt_chardetail" + std::to_string(detail);
+    pointer = pressHit(detailId.c_str());
+    require(settings.CharacterDetail == previousDetail && optionsBytes() == graphicOptions,
+            "radio changed or persisted before release");
+    release(pointer);
     saved.Load(path, false, true);
     require(settings.CharacterDetail == detail && saved.CharacterDetail == detail,
             "radio did not persist a selection");
@@ -692,14 +729,44 @@ static int compactOptionsHelp(App& app) {
         for (int x = r.X; x < r.Right(); ++x)
             require(lot.HitAt(x, r.Y + r.H / 2) == id, "another control stole a slider step");
     }
-    tapHit("gopt_sl_fx_3");
+    const int music = settings.MusicVolume;
+    pointer = pressHit("gopt_sl_fx_3");
+    require(settings.SoundVolume == 30, "volume slider did not start at the pressed step");
+    const auto end = hit("gopt_sl_music_9");
+    pointer.TouchX = end.X + end.W / 2;
+    pointer.TouchY = end.Y + end.H / 2;
+    frame16(app, pointer);
+    require(settings.SoundVolume == 90 && settings.MusicVolume == music,
+            "dragging did not track the horizontal position on the captured slider");
+    frame16(app, lostFocus);
+    pointer.TouchX = hit("gopt_sl_fx_10").Right() - 1;
+    release(pointer);
     saved.Load(path, false, true);
-    require(settings.SoundVolume == 30 && saved.SoundVolume == 30,
-            "slider did not persist its independent change");
+    require(settings.SoundVolume == 90 && saved.SoundVolume == 90 && saved.MusicVolume == music,
+            "slider lost its saved value or a stale release changed it");
+
+    options.Help = "Long localized help";
+    for (int line = 1; line <= 20; ++line) options.Help += "\nHelp line " + std::to_string(line);
+    const auto helpFrame = [&] {
+        Canvas canvas(app.Top.Width, app.Top.Height);
+        canvas.Clear(RGBA(24, 32, 40));
+        options.DrawHelp(canvas, 16);
+        return canvas.Px;
+    };
+    const auto firstLines = helpFrame();
+    button16(app, BTN_DOWN);
+    require(helpFrame() != firstLines, "the 16th help line could not be reached");
+    button16(app, BTN_UP);
+    require(helpFrame() == firstLines, "manual help could not scroll back to the beginning");
+    for (int i = 0; i < 5; ++i) button16(app, BTN_DOWN);
+    const auto lastLines = helpFrame();
+    require(lastLines != firstLines, "manual help stopped before the last lines");
+    button16(app, BTN_DOWN);
+    require(helpFrame() == lastLines, "scrolling passed the end of manual help");
     lot.SetMode(LotScreen::Mode::Live);
     frame16(app);
     require(options.Help.empty(), "manual help remained after leaving Options");
-    std::cout << "PASS compact checkbox, radio and volume manual help and independent persistence\n";
+    std::cout << "PASS compact options release, capture cancellation, slider drag, manual help, scrolling and persistence\n";
     return 0;
 }
 
