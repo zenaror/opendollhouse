@@ -957,9 +957,13 @@ void LotScreen::HandleTap(const std::string& id) {
     if (TapClicks(id)) PlayUISound(UISounds::Click); // FIX(sims) SND
     if (id.rfind("mode_", 0) == 0) {
         if (id == "mode_live") {
-            if (CurrentMode == Mode::Live && S->CanEnterLive())
-                TutorialLivePanelOpen=!TutorialLivePanelOpen;
-            else SetMode(Mode::Live);
+            if (CurrentMode == Mode::Live && S->CanEnterLive()) {
+                TutorialLivePanelOpen = !TutorialLivePanelOpen;
+                if (!Desktop && !TutorialLivePanelOpen) {
+                    Live->_CompactDetailTitle.clear();
+                    Live->_CompactInterestTopic = -1;
+                }
+            } else SetMode(Mode::Live);
         }
         else if (id == "mode_buy") {
             if (CurrentMode == Mode::Buy && (!Desktop || !DesktopBuyCollapsed))

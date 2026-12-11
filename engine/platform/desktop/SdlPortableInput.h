@@ -336,10 +336,15 @@ public:
         if (!pendingWorldTouch_ || !pendingWorldTouch_->continuousTerrain || inputs.Discarding() ||
             now - pendingWorldTouch_->started < cameraGestureWindowMs || !canHold(state.TouchX,state.TouchY))
             return;
+        const auto anchor = pendingWorldTouch_->anchor;
+        if (!canHold(anchor[0],anchor[1])) return;
+        const TouchPoint current{state.TouchX,state.TouchY};
         // A second finger can claim the camera before this point. After a
         // terrain stroke starts, the first finger owns it until release.
         pendingWorldTouch_.reset();
+        Use(anchor,state);
         Primary(true,state,inputs);
+        Use(current,state);
     }
     void Frame(double milliseconds,simapp::AppInput& state,InputSequence& inputs,bool focused,bool textOwner=false){
         if(!Enabled()||!focused||inputs.Discarding())return;

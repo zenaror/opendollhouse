@@ -184,9 +184,11 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
               "both cancelled finger IDs must be reusable on their next touch");
     }
 
-    const auto terrainFrame = [&](Uint32 time, bool allow = true) {
+    const auto terrainFrame = [&](Uint32 time, bool allow = true, bool currentOnly = false) {
         queue.BeginPoll();
-        input.CommitTerrainHold(time,state,queue,[&](int x,int y){return allow && world(x,y);});
+        input.CommitTerrainHold(time,state,queue,[&](int x,int y){
+            return allow && world(x,y) && (!currentOnly || x == state.TouchX);
+        });
         input.Frame(16,state,queue,true);
         return Drain(queue);
     };
@@ -194,12 +196,20 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
         return std::any_of(packets.begin(),packets.end(),[](const auto& item){return item.TouchDown;});
     };
     send(SDL_FINGERDOWN,20,.50f,.5f,5000,false,true);
+    const int initialTerrainX = state.TouchX;
     Check(!pressed(terrainFrame(5080)), "initial touch still has a chance to become a camera gesture");
+    send(SDL_FINGERMOTION,20,.503f,.5f,5090,false,true);
+    const int newTerrainX = state.TouchX;
+    Check(newTerrainX > initialTerrainX && newTerrainX - initialTerrainX < 6,
+          "fixture must move into a different screen pixel inside the gesture margin");
     Check(!pressed(terrainFrame(5120,false)), "a modal that now owns the canvas must block the terrain hold");
-    Check(pressed(terrainFrame(5120)), "a stationary terrain stroke must begin before release");
+    Check(!pressed(terrainFrame(5120,true,true)), "a blocked anchor must not emit a terrain stroke");
+    const auto started = terrainFrame(5120);
+    Check(pressed(started) && started.front().TouchDown && started.front().TouchX == initialTerrainX,
+          "a sustained terrain stroke must begin at its original position before release");
     const auto held = terrainFrame(6100);
     const auto delivered = held.empty() ? queue.Next().Input : held.back();
-    Check(held.size() <= 1 && delivered.Touching && !delivered.TouchDown,
+    Check(held.size() <= 1 && delivered.Touching && !delivered.TouchDown && delivered.TouchX == newTerrainX,
           "terrain receives a sustained pointer state without a second press");
     const auto release = send(SDL_FINGERUP,20,.50f,.5f,6150,false,true);
     Check(release.size() == 1 && release[0].TouchUp && !release[0].Touching,

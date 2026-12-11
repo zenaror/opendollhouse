@@ -1653,11 +1653,31 @@ static int compactParity(App& app, LotSession& session) {
             "the residential fixture should start in ordinary Live mode with details open");
     int liveX = 0, liveY = 0;
     require(app.ScriptButtonPos("mode_live", liveX, liveY), "Live mode icon is missing");
+    int needX = 0, needY = 0;
+    require(app.ScriptButtonPos("compact_detail_need_0", needX, needY), "a visible need must offer its help");
+    touch16(app, needX, needY);
+    require(!app.Lot()->CompactWorldPointerOwned(), "the visible help should own compact input");
     touch16(app, liveX, liveY);
     require(!app.Lot()->CompactLivePanelOpen() && app.Lot()->CurrentMode == LotScreen::Mode::Live,
             "tapping Live again must collapse its details without leaving Live mode");
+    require(app.Lot()->CompactWorldPointerOwned(), "invisible need help still blocked the compact world");
     touch16(app, liveX, liveY);
-    require(app.Lot()->CompactLivePanelOpen(), "tapping Live after collapse did not restore the details");
+    require(app.Lot()->CompactLivePanelOpen() && app.Lot()->CompactWorldPointerOwned(),
+            "reopening Live did not restore the panel with help dismissed");
+    require(app.Lot()->Live->Tap("tab_interest"), "interests must be available for the selected Sim");
+    frame16(app);
+    const auto topic = std::find_if(app.Lot()->Hits.begin(), app.Lot()->Hits.end(), [](const auto& hit) {
+        return hit.Id.rfind("interest_topic_", 0) == 0;
+    });
+    require(topic != app.Lot()->Hits.end(), "the selected Sim must have a visible interest");
+    touch16(app, topic->R.X + topic->R.W/2, topic->R.Y + topic->R.H/2);
+    require(!app.Lot()->CompactWorldPointerOwned(), "a visible interest topic should own compact input");
+    touch16(app, liveX, liveY);
+    require(app.Lot()->CompactWorldPointerOwned(), "invisible interest text still blocked the compact world");
+    touch16(app, liveX, liveY);
+    app.Lot()->Live->Tap("tab_mood");
+    if (app.Lot()->Live->Expanded) app.Lot()->Live->Tap("tab_mood");
+    frame16(app);
     auto& settings = app.Front()->Settings();
     require(settings.AutonomyLevel == 0 && settings.FreeWill && session.VM()->FreeWillEnabled,
             "the explicit Free Will setting lost to the legacy numeric field on entry");
