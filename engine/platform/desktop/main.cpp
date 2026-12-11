@@ -994,7 +994,7 @@ int Run(Options options) {
 #endif
 #if defined(ODH_PLATFORM_VITA)
     std::error_code lotResolutionError;
-    config.HalfResolutionLot = !fs::is_regular_file(options.saves / "native-lot-resolution", lotResolutionError);
+    config.HalfResolutionLot = fs::is_regular_file(options.saves / "reduced-lot-resolution", lotResolutionError);
     std::printf("[portable-perf] Vita lot resolution preset: %s\n",
                 config.HalfResolutionLot ? "reduced" : "native");
 #endif
