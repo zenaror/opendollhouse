@@ -64,12 +64,16 @@
 #include "world/model/Blueprint.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
+#include <numeric>
 #include <set>
 #include <iostream>
 #include <cmath>
 #include <stdexcept>
+#include <thread>
 using namespace simapp;
 static void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 static void click(App& a,int x,int y){AppInput i;i.DesktopPointer=true;i.TouchX=x;i.TouchY=y;i.TouchDown=i.Touching=true;a.Frame(i,0);i.TouchDown=i.Touching=false;i.TouchUp=true;a.Frame(i,0);}
@@ -2601,6 +2605,14 @@ static int pauseLabel(App& app, bool desktop) {
     const auto running = canvas.Px;
     app.Speed = 0;
     draw();
+    if (desktop) {
+        const int width = front::TextWidthUTF8(front::TS1Size::S12, japanese) + 8;
+        for (int y = 4; y < 25; ++y)
+            for (int x = canvas.Width - width - 4; x < canvas.Width - 4; ++x) {
+                const size_t i = size_t(y) * canvas.Width + x;
+                require(canvas.Px[i] == running[i], "desktop pause must not paint the compact badge");
+            }
+    }
     std::vector<size_t> ink;
     for (size_t i = 0; i < expected.Px.size(); ++i) {
         const auto pixel = expected.Px[i];
@@ -2644,6 +2656,199 @@ static int pauseLabel(App& app, bool desktop) {
             "resuming the occupied lot should hide the caption");
     std::cout << "PASS live and editor pause caption, Japanese ink " << ink.size()
               << (desktop ? ", PC" : ", compact touch speeds 0–3") << '\n';
+    return 0;
+}
+
+static void captureBuildHud(const Canvas& canvas, const char* name) {
+    const char* captures = std::getenv("ODH_BUILD_HUD_CAPTURE");
+    if (!captures) return;
+    std::ofstream out(std::filesystem::path(captures) / name, std::ios::binary);
+    out << "P6\n" << canvas.Width << ' ' << canvas.Height << "\n255\n";
+    for (uint32_t pixel : canvas.Px) {
+        out.put(char(pixel));
+        out.put(char(pixel >> 8));
+        out.put(char(pixel >> 16));
+    }
+    require(bool(out), "Could not write the Build HUD capture");
+}
+
+static int buildHud(App& app, LotSession& session, bool desktop, bool portable) {
+    auto& lot = *app.Lot();
+    auto& build = *lot.Build;
+    app.Speed = 0;
+    CheatState::Get().Sweep = false; // Do not let setup notices own these pointer gestures.
+    app.Front()->Settings().EdgeScrolling = false;
+    if (desktop) {
+        AppInput f3;
+        f3.DesktopAction = DesktopCommand::Build;
+        app.Frame(f3, 0);
+    } else lot.SetMode(LotScreen::Mode::Build);
+    require(lot.CurrentMode == LotScreen::Mode::Build && lot.EffectiveSpeed() == 0,
+            "Build must pause the occupied lot through its normal mode entry");
+    build.SetTool(UIBuildMode::Tool::Terrain);
+    const auto selectTool = [&](int index) {
+        const auto tool = std::find_if(build.SubTools.begin(), build.SubTools.end(),
+                                       [&](const auto& entry) { return entry.Id == index; });
+        require(tool != build.SubTools.end(), "Fixture needs the terrain subtool");
+        require(build.SelectSub(int(tool - build.SubTools.begin())), "Terrain subtool could not be armed");
+    };
+    const auto hit = [&](const std::string& id) {
+        const auto found = std::find_if(lot.Hits.begin(), lot.Hits.end(), [&](const auto& target) {
+            return target.Id == id;
+        });
+        return found != lot.Hits.end() ? found->R : Rect{};
+    };
+    selectTool(1);
+    Canvas overlay(app.Top.Width, app.Top.Height);
+    overlay.Clear(RGBA(4, 9, 21));
+    const auto blank = overlay.Px;
+    build.DrawTop(overlay);
+    app.Frame(AppInput{}, 400); // Let the ordinary mode crossfade finish before comparing pixels.
+    captureBuildHud(app.Top, "terrain-selected.ppm");
+    require((overlay.Px == blank) == desktop, "The terrain card belongs only to the compact viewport");
+    if (!desktop) {
+        std::cout << "PASS compact selected terrain card retained\n";
+        return 0;
+    }
+
+    const auto button = hit("sub" + std::to_string(build.SubSelection));
+    require(button.W > 0, "The selected terrain subtool lost its panel target");
+    const auto& tool = build.SubTools[size_t(build.SubSelection)];
+    require(!tool.Desc.empty() && UIGraphics::Get().Image(tool.Popup), "Fixture needs real terrain help art and text");
+    AppInput hover;
+    hover.DesktopPointer = true;
+    hover.TouchX = button.X + button.W / 2;
+    hover.TouchY = button.Y + button.H / 2;
+    app.Frame(hover, 0);
+    const auto beforeHelp = app.Top.Px;
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    app.Frame(hover, 0);
+    require(!app.DrawnFrame().modal, "The terrain help fixture must stay on the lot HUD");
+    require(app.Top.Px != beforeHelp, "The desktop terrain help did not open from panel hover");
+    captureBuildHud(app.Top, "terrain-help.ppm");
+
+    selectTool(2);
+    app.Frame(AppInput{}, 0);
+    require(!hit("build_modifier_area").W && !hit("build_modifier_erase").W,
+            "Desktop Level Terrain has no invert modifier");
+    selectTool(1);
+    app.Frame(AppInput{}, 0);
+    const auto invert = hit("build_modifier_area");
+    require((invert.W > 0) == portable && !hit("build_modifier_erase").W,
+            "Lower Terrain must offer Shift inversion only to portable SDL input");
+
+    session.SetBudget(10000);
+    const auto funds = session.Budget();
+    auto* arch = session.Context()->Architecture();
+    const auto start = arch->Terrain->Heights;
+    if (portable) {
+        const int x = invert.X + invert.W / 2, y = invert.Y + invert.H / 2;
+        require(lot.HitAt(x,y) == "build_modifier_area", "Another HUD control captured Invert");
+        click(app, x, y);
+        require(build.Shift && !build.Erase, "Invert must arm the Shift modifier and leave Ctrl off");
+    }
+    const auto edit = [&](AppInput pointer) {
+        pointer.DesktopPointer = true;
+        pointer.TouchDown = pointer.Touching = true;
+        app.Frame(pointer, 0);
+        pointer.TouchDown = pointer.Touching = false;
+        pointer.TouchUp = true;
+        app.Frame(pointer, 0);
+    };
+    AppInput point;
+    for (int y = 100; y < app.Top.Height - 145 && arch->Terrain->Heights == start; y += 29) {
+        for (int x = 45; x < app.Top.Width - 45 && arch->Terrain->Heights == start; x += 31) {
+            point.TouchX = x;
+            point.TouchY = y;
+            point.DesktopShift = !portable;
+            edit(point);
+        }
+    }
+    auto delta = [&] {
+        const auto& current = arch->Terrain->Heights;
+        const auto changed = std::mismatch(start.begin(), start.end(), current.begin());
+        return changed.first == start.end() ? 0 : int(*changed.second) - int(*changed.first);
+    };
+    require(delta() == 10, "Invert Lower Terrain must raise the clicked vertex by one step");
+    const auto raised = arch->Terrain->Heights;
+    if (portable) click(app, invert.X + invert.W / 2, invert.Y + invert.H / 2);
+    point.DesktopShift = false;
+    edit(point);
+    require(arch->Terrain->Heights == start, "Lower Terrain must lower the raised vertex when inversion is off");
+    require(build.Tap("build_undo") && arch->Terrain->Heights == raised &&
+            build.Tap("build_undo") && arch->Terrain->Heights == start && session.Budget() == funds,
+            "The two terrain edits must be independently undoable, including their budget changes");
+    for (int category = 0; category < int(UIBuildMode::Tool::Count); ++category) {
+        const auto target = hit("tool" + std::to_string(category));
+        require(target.W > 0, "A Build category lost its panel target");
+        if (build.CurrentTool != UIBuildMode::Tool(category))
+            click(app, target.X + target.W / 2, target.Y + target.H / 2);
+        require(build.CurrentTool == UIBuildMode::Tool(category), "The Build category did not open");
+        const auto toolMode = build.CurrentTool;
+        if (toolMode == UIBuildMode::Tool::Terrain || toolMode == UIBuildMode::Tool::Hand ||
+            toolMode == UIBuildMode::Tool::Roof)
+            require(hit("sub0").W > 0, "Build lost its subtool group");
+        else
+            require(!build.Current.empty() && hit("bitem0").W > 0, "Build lost its catalogue");
+        require(!hit("draw_done").W, "The compact drawing toolbar leaked into the desktop HUD");
+    }
+    AppInput f2;
+    f2.DesktopAction = DesktopCommand::Buy;
+    app.Frame(f2, 0);
+    require(lot.CurrentMode == LotScreen::Mode::Buy, "F2 did not return to Buy");
+    app.Frame(AppInput{},400);
+    captureBuildHud(app.Top, "buy.ppm");
+    app.Frame(AppInput{}, 0);
+    require(!hit("build_modifier_area").W && !hit("build_modifier_erase").W,
+            "Terrain controls must disappear in Buy");
+    std::cout << "PASS desktop terrain help, opposite strokes and undo, modifiers cleared in Buy; portable=" << portable << '\n';
+    return 0;
+}
+
+static int editorPauseLayout(App& app, bool portable) {
+    int mapX = 0, mapY = 0;
+    for (int i = 0; i < 240 && !app.ScriptHousePos(69, mapX, mapY); ++i) app.Frame(AppInput{}, 0);
+    require(app.ScriptHousePos(69, mapX, mapY), "Editor fixture did not finish opening the neighborhood");
+    LotSession editor;
+    std::string error;
+    Canvas frame(app.Top.Width, app.Top.Height);
+    if (!editor.Load(21, frame.Width, frame.Height, 0, error)) throw std::runtime_error(error);
+    require(editor.IsPublicEditor() && !editor.CanEnterLive(), "House 21 must open as a public editor");
+    editor.Dialogs.clear();
+    LotScreen hud(&editor, nullptr, &frame, &frame, true);
+    hud.PortableControls = portable;
+    const auto draw = [&](double time, DesktopCommand action = DesktopCommand::None) {
+        AppInput input;
+        input.DesktopAction = action;
+        hud.Input(input, 0, time);
+        editor.Draw();
+        hud.Draw();
+    };
+    draw(0, DesktopCommand::Build);
+    require(hud.CurrentMode == LotScreen::Mode::Build && hud.ShowsPauseLabel(), "Editor must show its entry pause caption");
+    const auto entering = frame.Px;
+    captureBuildHud(frame, "public-build-entry.ppm");
+    draw(3100);
+    require(!hud.ShowsPauseLabel() && hud.EffectiveSpeed() == 0, "Editor caption must expire without unpausing");
+    captureBuildHud(frame, "public-build-idle.ppm");
+    const auto count = std::inner_product(entering.begin(), entering.begin() + size_t(frame.Width) * 95,
+        frame.Px.begin(), 0, std::plus<>(), std::not_equal_to<>());
+    require(count > 20, "Editor entry caption did not draw");
+    const int badgeWidth = front::TextWidthUTF8(front::TS1Size::S12,
+        GameText::Get().UIUTF8(148,0,"Paused")) + 8;
+    for (int y = 4; y < 25; ++y)
+        for (int x = frame.Width - badgeWidth - 4; x < frame.Width - 4; ++x) {
+            const size_t i = size_t(y) * frame.Width + x;
+            require(frame.Px[i] == entering[i], "The public editor drew a second compact pause badge");
+        }
+    draw(3200, DesktopCommand::Buy);
+    require(hud.CurrentMode == LotScreen::Mode::Buy && hud.ShowsPauseLabel(), "Changing editor mode must renew the caption");
+    draw(6300);
+    require(!hud.ShowsPauseLabel() && hud.EffectiveSpeed() == 0, "Renewed caption must expire in Buy");
+    draw(6400, DesktopCommand::Options);
+    draw(9500);
+    require(hud.ShowsPauseLabel() && hud.EffectiveSpeed() == 0, "Options must sustain the editor caption");
+    std::cout << "PASS public editor pause caption expiry, renewal and Options; portable=" << portable << '\n';
     return 0;
 }
 
@@ -4402,7 +4607,9 @@ int main(int argc,char**argv){try{
  const bool popupPortrait = mode=="desktop-popup-definition-portrait";
  const bool cancelTutorial = mode=="compact-tutorial-options" || mode=="desktop-tutorial-options";
  const bool lighting = mode=="compact-lighting" || mode=="desktop-lighting";
- const bool pause = mode=="compact-pause-label" || mode=="desktop-pause-label";
+ const bool pause = mode=="compact-pause-label" || mode=="desktop-pause-label" || mode=="portable-pause-label";
+ const bool buildHUD = mode=="compact-build-hud" || mode=="desktop-build-hud" || mode=="portable-build-hud";
+ const bool editorHUD = mode=="desktop-editor-pause" || mode=="portable-editor-pause";
  const bool zodiac = mode=="desktop-zodiac" || mode=="compact-zodiac";
  const bool workDetail = mode=="compact-live-work" || mode=="desktop-live-work";
  const bool lotAction = mode=="compact-lot-gesture" || mode=="desktop-lot-gesture";
@@ -4415,7 +4622,9 @@ int main(int argc,char**argv){try{
  const bool localizedCas = mode=="compact-cas-localization" || mode=="compact-cas-thai";
  if (pause || workDetail || localizedCas)
      c.LanguageCode=workDetail ? 14 : mode=="compact-cas-thai" ? 19 : 15;
+ if (buildHUD || editorHUD) c.LanguageCode = 14;
  c.PortableControls=casReading || mode=="portable-desktop-touch" || (phonebookPages && mode!="phonebook-pages-wheel");
+ if (mode=="portable-pause-label" || mode=="portable-build-hud" || mode=="portable-editor-pause") c.PortableControls = true;
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
  if (audioTest) {
@@ -4429,6 +4638,7 @@ int main(int argc,char**argv){try{
      };
  }
  require(a.Init(c),"init failed");
+ if (editorHUD) return editorPauseLayout(a,c.PortableControls);
  if(casReading)return casModalReading(a,c.DataRoot,c.SaveRoot,c.CacheDir);
  if (mode=="desktop-cas-capture" || mode=="compact-cas-capture") {
      int x=0, y=0;
@@ -4462,7 +4672,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch" || pause || workDetail || zodiac || lotAction || tutorialTouch;
+                           mode=="portable-desktop-touch" || pause || buildHUD || workDetail || zodiac || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -4484,6 +4694,7 @@ int main(int argc,char**argv){try{
  if(tutorialTouch)return tutorialGesture(a,*s);
  if(mode=="compact-live-assets")return compactLiveAssets(a,*s);
  if(pause)return pauseLabel(a,c.Desktop);
+ if(buildHUD)return buildHud(a,*s,c.Desktop,c.PortableControls);
  if(zodiac)return liveZodiac(a,*s,c.Desktop);
  if(workDetail)return liveWorkDetail(a,*s,c.Desktop);
  if(mode=="desktop-wardrobe" || mode=="compact-wardrobe")return wardrobe(a,*s);

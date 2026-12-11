@@ -606,17 +606,31 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
                                      "build-next", context, Page, next);
         }
         if (L->PortableControls && Control) {
-            const bool wall = CurrentTool == Tool::Wall;
-            const bool terrain = CurrentTool == Tool::Terrain;
-            const auto remove = terrain ? front::InterfaceText("Invert", "Inverter") :
-                front::InterfaceText("Remove", "Remover");
-            const auto area = wall ? front::InterfaceText("Room", "Cômodo") :
-                front::InterfaceText("Fill", "Preencher");
-            L->DrawArtButton(c, Rect(a.Right() - 92, a.Y - 34, 84, 29), {}, 1,
-                Erase, false, remove, "build_modifier_erase");
-            if (CurrentTool != Tool::Pool && !terrain)
-                L->DrawArtButton(c, Rect(a.Right() - 181, a.Y - 34, 84, 29), {}, 1,
-                    Shift, false, area, "build_modifier_area");
+            const auto modifier = [&](int offset, bool active, const std::string& label, const char* id) {
+                L->DrawArtButton(c, Rect(a.Right() - offset, a.Y - 34, 84, 29), {}, 1,
+                    active, false, label, id);
+            };
+            if (const auto* terrain = dynamic_cast<const UITerrainTool*>(Control.get())) {
+                const auto invert = front::InterfaceText("Invert", "Inverter");
+                switch (terrain->ToolMode) {
+                case UITerrainTool::Mode::Raise:
+                case UITerrainTool::Mode::Lower:
+                    modifier(92, Shift, invert, "build_modifier_area");
+                    break;
+                case UITerrainTool::Mode::Grass:
+                    modifier(92, Erase, invert, "build_modifier_erase");
+                    break;
+                case UITerrainTool::Mode::Level:
+                    break;
+                }
+            } else {
+                modifier(92, Erase, front::InterfaceText("Remove", "Remover"), "build_modifier_erase");
+                if (CurrentTool != Tool::Pool) {
+                    const bool wall = CurrentTool == Tool::Wall;
+                    modifier(181, Shift, wall ? front::InterfaceText("Room", "Cômodo") :
+                        front::InterfaceText("Fill", "Preencher"), "build_modifier_area");
+                }
+            }
         }
         return;
     }
@@ -742,8 +756,15 @@ void UIBuildMode::DrawSubTools(Canvas& c, const Rect& grid) {
             const Rect r(grid.X+int(i)*62,grid.Y+12,58,46);
             UIGraphics::Get().DrawButtonFit(c,tool.Art,L->ArtState(r,"sub"+std::to_string(i),(int)i==SubSelection),r);
             L->Hit(r,"sub"+std::to_string(i));
-            L->OfferDesktopHover(DesktopBuildLabel(tool.Name),"build-subtool:"+std::to_string(i),
-                "build-subtools:"+std::to_string(int(CurrentTool)),uint64_t(SubSelection+1),r);
+            if (!L->DesktopButtonHovered(r)) continue;
+            const auto name = DesktopBuildLabel(tool.Name);
+            const auto id = "build-subtool:" + std::to_string(i);
+            const auto context = "build-subtools:" + std::to_string(int(CurrentTool));
+            if (tool.Desc.empty()) L->OfferDesktopHover(name,id,context,uint64_t(SubSelection+1),r);
+            else {
+                const auto title = tool.Price > 0 ? name + "   " + original::LegacyToUTF8(UIUCP::Money(tool.Price), 1) : name;
+                L->OfferDesktopHelp(title,DesktopBuildLabel(tool.Desc),id,context,uint64_t(SubSelection+1),r,tool.Popup);
+            }
         }
         return;
     }
@@ -956,7 +977,7 @@ void UIBuildMode::DrawTop(Canvas& top) {
             DrawText(top, FontId::Bold, x + 5, y + 2, ControlState.Tooltip, redText ? RGBA(170, 0, 0) : RGBA(0, 0, 0));
         }
         DrawTerrainMarkers(top);
-        if (!_ActiveElement && SubSelection >= 0 && SubSelection < (int)SubTools.size()) {
+        if (!L->Desktop && !_ActiveElement && SubSelection >= 0 && SubSelection < (int)SubTools.size()) {
             // TS1(sims): the sub-tool's popup picture + Build.iff description (TS1 catalogue popups)
             auto& t = SubTools[(size_t)SubSelection];
             Rect p(4, L->CursorY > 150 ? 4 : 240 - 66, 392, 62);

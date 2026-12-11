@@ -2047,7 +2047,7 @@ void LotScreen::DrawTop() {
     }
     DrawCheatOverlays();
     DrawCursor();
-    if (ShowsPauseLabel()) {
+    if (!Desktop && ShowsPauseLabel()) {
         constexpr auto font = front::TS1Size::S12;
         const auto text = front::FitUTF8(font,GameText::Get().UIUTF8(148,0,"Paused"),112);
         const int width = front::TextWidthUTF8(font,text) + 8;
