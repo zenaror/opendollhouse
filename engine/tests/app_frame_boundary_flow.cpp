@@ -1444,6 +1444,24 @@ static int compactMapToolbarTargets(App& app, const std::string& cacheDirectory)
     require(map.Dialog.Open || app.Front()->RequestedLot == 9,
             "the uncovered part of the lot no longer activates");
     app.Front()->RequestedLot = -1;
+    lots.erase(lots.begin(), std::prev(lots.end()));
+    map.SelectHouse(9);
+    frame(293,28,false);
+    frame(293,28,true);
+    frame(12,230,false);
+    frame(18,220,true);
+    require(map.Describe().find("mode 3") != std::string::npos,
+            "an empty map gesture canceled the armed Rezone tool");
+    frame(288,40,false);
+    frame(288,40,true);
+    require(map.Dialog.Open && app.Front()->RequestedLot < 0,
+            "Rezone did not retain the selected tool after the empty map gesture");
+    AppInput cancel;
+    cancel.Down = BTN_B;
+    map.Frame(cancel,16,app.Top,bottom);
+    map.Frame(cancel,16,app.Top,bottom);
+    require(!map.Dialog.Open && map.Describe().find("mode 0") != std::string::npos,
+            "B did not cancel the armed tool explicitly");
     map.Enter(front::Area::Neighbourhood);
     frame(306,4,false);
     frame(306,4,true);

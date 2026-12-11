@@ -1869,8 +1869,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
             if (i >= 0) {
                 if (i == _Sel) _CompactPressedHouse = M.Lots[size_t(i)].House;
                 else { _Sel = i; _ManualCam = false; Sound("ui_nhood_rollover"); }
-            } else if (_Mode != Mode::Normal) { SetToolMode(Mode::Normal); _MovingFamily = -1; }
-            else {
+            } else if (_Mode == Mode::Normal) {
                 // touching empty map: the top screen looks there
                 _CamX = in.TouchX / BS - 200; _CamY = in.TouchY / BS - 120; _ManualCam = true;
             }
