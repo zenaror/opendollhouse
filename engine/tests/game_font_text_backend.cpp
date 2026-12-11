@@ -82,12 +82,25 @@ int main(){try{
                 inkSide("Alice", 12) == 1 && inkSide("שלום", 12) == -1 &&
                 inkSide("Alice שלום", 12) == 1,
                 "Hebrew interface alignment must respect the paragraph direction in both layout modes");
+        const std::string_view rtlIsolate = "\u2067שלום\u2069 Alice";
+        const std::string_view ltrIsolate = "\u2066Alice\u2069 שלום";
+        require(inkSide(rtlIsolate, 1) == 1 && inkSide(rtlIsolate, 12) == -1 &&
+                inkSide(ltrIsolate, 1) == -1 && inkSide(ltrIsolate, 12) == 1,
+                "Overlay alignment must account for the first strong character inside an isolate");
     }
-    const auto neutralLines = WrapUTF8(TS1Size::S12, "123\nשלום\n456\nAlice\n789", 300, true);
+    const auto neutralLines = WrapOverlayUTF8(TS1Size::S12, "123\nשלום\n456\nAlice\n789", 300);
     require(neutralLines.size() == 5 && neutralLines[0].RightToLeft &&
             neutralLines[1].RightToLeft && neutralLines[2].RightToLeft &&
             !neutralLines[3].RightToLeft && !neutralLines[4].RightToLeft,
             "Neutral lines must inherit the first direction or the preceding paragraph direction");
+    const auto lineSeparators = WrapOverlayUTF8(TS1Size::S12, "123\u2028שלום\u2028Alice\u2028", 300);
+    const auto paragraphSeparators = WrapOverlayUTF8(TS1Size::S12, "123\u2029שלום\u2029Alice\u2029", 300);
+    require(lineSeparators.size() == 3 && lineSeparators[0].RightToLeft &&
+            lineSeparators[1].RightToLeft && lineSeparators[2].RightToLeft &&
+            paragraphSeparators.size() == 4 && paragraphSeparators[0].RightToLeft &&
+            paragraphSeparators[1].RightToLeft && !paragraphSeparators[2].RightToLeft &&
+            !paragraphSeparators[3].RightToLeft,
+            "U+2028 continues the paragraph, while U+2029 resolves direction anew and keeps a final blank paragraph");
     auto longStyle = style;
     longStyle.width = 74;
     longStyle.wrap_lines = true;
@@ -543,6 +556,53 @@ int main(){try{
         save.Down = simapp::BTN_A;
         details.Update(save);
         require(accepted == description, "Rendering and scrolling must preserve every byte saved by Lot Details");
+    }
+    odh_host::set_text_overlay_backend(defaultBackend);
+    for (const auto& renderer : {defaultBackend, backend}) {
+        odh_host::set_text_overlay_backend(renderer);
+        for (const auto* separator : {"\u2028", "\u2029"}) {
+            std::string description;
+            for (int n = 0; n < 12; ++n) description += std::to_string(n) + separator;
+            description += "END";
+            for (const bool desktop : {true, false}) {
+                FrontDialog details;
+                Canvas field(desktop ? 800 : 400, desktop ? 600 : 240);
+                std::string accepted;
+                details.ShowLotDetails("Lot", desktop ? "" : description, "Lot details", {"Save", "Cancel"},
+                    [&](int choice, const std::string&, const std::string& value) {
+                        if (choice == 0) accepted = value;
+                    });
+                details.Draw(field);
+                if (desktop) {
+                    simapp::AppInput focus;
+                    focus.TouchDown = true;
+                    focus.TouchX = 260;
+                    focus.TouchY = 270;
+                    details.Update(focus);
+                    require(details.WantsTextInput(), "Unicode description must accept focus");
+                    simapp::AppInput insert;
+                    insert.TextEvents = {{simapp::AppInput::TextEvent::Type::Insert, description}};
+                    details.Update(insert);
+                    focus.TouchY = 190;
+                    details.Update(focus);
+                }
+                field.Clear(simapp::RGBA(0, 0, 0));
+                details.Draw(field);
+                require(!desktop || details.ReadingArea().H > 0, "Unicode lines must expose the desktop reading area");
+                const auto first = field.Px;
+                simapp::AppInput scroll;
+                if (desktop) scroll.ReadingScroll = -100;
+                else scroll.Down = simapp::BTN_DOWN;
+                details.Update(scroll);
+                field.Clear(simapp::RGBA(0, 0, 0));
+                details.Draw(field);
+                require(field.Px != first, "Unicode line and paragraph separators must enable description scrolling");
+                simapp::AppInput save;
+                save.Down = simapp::BTN_A;
+                details.Update(save);
+                require(accepted == description, "Scrolling and save must preserve Unicode separator bytes");
+            }
+        }
     }
     odh_host::set_text_overlay_backend(defaultBackend);
     std::cout << "Hebrew long edit: Home/End viewport and logical Left/Delete/Insert round-trip\n";

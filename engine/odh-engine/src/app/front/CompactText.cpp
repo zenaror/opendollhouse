@@ -218,6 +218,11 @@ using BidiAlgorithm = std::unique_ptr<std::remove_pointer_t<SBAlgorithmRef>, dec
 using BidiParagraph = std::unique_ptr<std::remove_pointer_t<SBParagraphRef>, decltype(&SBParagraphRelease)>;
 using BidiLine = std::unique_ptr<std::remove_pointer_t<SBLineRef>, decltype(&SBLineRelease)>;
 
+constexpr SBLevel LtrLevel = 0;
+constexpr SBLevel RtlLevel = 1;
+constexpr std::string_view OverlayLineSeparator = "\xE2\x80\xA8";
+constexpr std::string_view OverlayParagraphSeparator = "\xE2\x80\xA9";
+
 BidiAlgorithm MakeBidiAlgorithm(std::string_view text) {
     SBCodepointSequence input{SBStringEncodingUTF8, const_cast<char*>(text.data()), text.size()};
     return BidiAlgorithm(SBAlgorithmCreate(&input), SBAlgorithmRelease);
@@ -244,13 +249,14 @@ void AppendVisualLine(std::string& visual, std::string_view text, SBParagraphRef
     }
 }
 
-UTF8Line ShapeableLine(std::string_view text) {
-    const auto algorithm = NeedsBidi(text) ? MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
+UTF8Line ShapeableLine(std::string_view text, SBLevel baseLevel = SBLevelDefaultLTR) {
+    const auto algorithm = baseLevel == RtlLevel || NeedsBidi(text) ?
+        MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
     UTF8Line line;
     line.Logical.assign(text);
     for (size_t start = 0; start < text.size();) {
         const BidiParagraph paragraph(algorithm ?
-            SBAlgorithmCreateParagraph(algorithm.get(), start, text.size() - start, SBLevelDefaultLTR) :
+            SBAlgorithmCreateParagraph(algorithm.get(), start, text.size() - start, baseLevel) :
             nullptr, SBParagraphRelease);
         const size_t length = paragraph ? SBParagraphGetLength(paragraph.get()) : 0;
         if (!start) line.RightToLeft = paragraph && (SBParagraphGetBaseLevel(paragraph.get()) & 1);
@@ -713,16 +719,13 @@ std::string Clip(Face face, std::string_view text, int maxWidth) {
     return std::string(text.substr(0, position)) + std::string(dots);
 }
 
-std::optional<bool> FirstStrongDirection(std::string_view text) {
-    unsigned isolates = 0;
+// Pango chooses the explicit paragraph level from the first strong
+// character, including characters inside directional isolates.
+std::optional<bool> OverlayParagraphDirection(std::string_view text) {
     while (!text.empty()) {
         const auto scalar = ReadScalar(text);
         text.remove_prefix(scalar.length);
         const auto type = SBCodepointGetBidiType(scalar.value);
-        if (type == SBBidiTypeB) isolates = 0;
-        if (type == SBBidiTypeLRI || type == SBBidiTypeRLI || type == SBBidiTypeFSI) ++isolates;
-        if (type == SBBidiTypePDI && isolates) --isolates;
-        if (isolates) continue;
         if (type == SBBidiTypeR || type == SBBidiTypeAL) return true;
         if (type == SBBidiTypeL) return false;
     }
@@ -730,20 +733,26 @@ std::optional<bool> FirstStrongDirection(std::string_view text) {
 }
 
 template <typename Face>
-void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view text, int maxWidth, bool fallbackRtl) {
+void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view text, int maxWidth,
+                   std::optional<bool> overlayRtl = std::nullopt) {
+    const bool fallbackRtl = overlayRtl.value_or(false);
+    const SBLevel baseLevel = overlayRtl ? (fallbackRtl ? RtlLevel : LtrLevel) : SBLevelDefaultLTR;
     const auto algorithm = fallbackRtl || NeedsBidi(text) ? MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
     const BidiParagraph paragraph(algorithm ? SBAlgorithmCreateParagraph(algorithm.get(), 0, text.size(),
-                                                  fallbackRtl ? SBLevelDefaultRTL : SBLevelDefaultLTR)
+                                                  baseLevel)
                                              : nullptr, SBParagraphRelease);
     const bool rtl = paragraph ? (SBParagraphGetBaseLevel(paragraph.get()) & 1) != 0 : fallbackRtl;
     const auto thaiBreaks = ThaiLineBreaks(text);
     const bool shaping = NeedsShaping(text);
     const auto clusters = shaping ? ClusterAdvances(face, text) : std::vector<ClusterAdvance>{};
+    // U+2028 breaks the line without starting a new bidi paragraph.
+    auto separator = overlayRtl ? text.find(OverlayLineSeparator) : std::string_view::npos;
     for (size_t start = 0; start < text.size();) {
+        const size_t limit = std::min(separator, text.size());
         size_t position = start, lastBreak = std::string_view::npos;
         int width = 0;
         bool thaiBase = false;
-        while (position < text.size()) {
+        while (position < limit) {
             const auto scalar = ReadBitmapScalar(text.substr(position));
             const auto* cluster = shaping ? ClusterAt(clusters, position) : nullptr;
             const auto bytes = cluster ? cluster->Length : UTF8GraphemeLength(text.substr(position));
@@ -756,7 +765,7 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
             if (advance) thaiBase = scalar.value >= 0x0E01 && scalar.value <= 0x0E2E;
             position += bytes;
         }
-        if (position < text.size() && lastBreak != std::string_view::npos) position = lastBreak;
+        if (position < limit && lastBreak != std::string_view::npos) position = lastBreak;
         if (shaping) {
             // Ending an Arabic line can change its final joining form and
             // advance. Check the measured line again with that context.
@@ -775,23 +784,24 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
         AppendVisualLine(line.Visual, text, paragraph.get(), start, position - start,
                          shaping ? &line.DirectionalRuns : nullptr, start);
         start = position;
+        if (start == separator) {
+            start += OverlayLineSeparator.size();
+            separator = text.find(OverlayLineSeparator, start);
+            continue;
+        }
         while (start < text.size() && (text[start] == ' ' || text[start] == '\t') &&
                UTF8GraphemeLength(text.substr(start)) == 1) ++start;
     }
-    if (text.empty()) result.emplace_back();
+    if (text.empty()) result.emplace_back().RightToLeft = rtl;
 }
 
 template <typename Face>
-std::vector<UTF8Line> WrapLines(Face face, std::string_view text, int maxWidth, bool inheritParagraphDirection = false) {
+std::vector<UTF8Line> WrapLines(Face face, std::string_view text, int maxWidth) {
     std::vector<UTF8Line> result;
-    // Match Pango's auto direction for the SDL overlay: a neutral paragraph
-    // inherits its predecessor, or the first strong direction in the layout.
-    bool fallbackRtl = inheritParagraphDirection && FirstStrongDirection(text).value_or(false);
     while (!text.empty()) {
         const auto end = text.find_first_of("\r\n");
         const auto paragraph = text.substr(0, end);
-        if (inheritParagraphDirection) fallbackRtl = FirstStrongDirection(paragraph).value_or(fallbackRtl);
-        WrapParagraph(result, face, paragraph, maxWidth, fallbackRtl);
+        WrapParagraph(result, face, paragraph, maxWidth);
         if (end == std::string_view::npos) break;
         const bool crlf = end + 1 < text.size() && text[end] == '\r' && text[end + 1] == '\n';
         text.remove_prefix(end + (crlf ? 2 : 1));
@@ -861,10 +871,52 @@ int TextWidthUTF8(TS1Size size, const UTF8Line& line) { return LineWidth(size, l
 int TextWidthUTF8(FontId font, std::string_view text) { return Width(font, text); }
 std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth) { return Clip(size, text, maxWidth); }
 std::string FitUTF8(FontId font, std::string_view text, int maxWidth) { return Clip(font, text, maxWidth); }
-std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth, bool inheritParagraphDirection) {
-    return WrapLines(size, text, maxWidth, inheritParagraphDirection);
-}
+std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth) { return WrapLines(size, text, maxWidth); }
 std::vector<UTF8Line> WrapUTF8(FontId font, std::string_view text, int maxWidth) { return WrapLines(font, text, maxWidth); }
+std::vector<UTF8Line> WrapOverlayUTF8(TS1Size size, std::string_view text, int maxWidth) {
+    std::vector<UTF8Line> result;
+    // A neutral paragraph inherits its predecessor, or the first strong
+    // direction in the layout if there is no predecessor yet.
+    bool rtl = OverlayParagraphDirection(text).value_or(false);
+    size_t start = 0;
+    for (size_t end = 0; end <= text.size();) {
+        size_t separatorBytes = 0;
+        if (end < text.size()) {
+            const char c = text[end];
+            if (c == '\n') separatorBytes = 1;
+            else if (c == '\r') separatorBytes = text.substr(end, 2) == "\r\n" ? 2 : 1;
+            else if (c == OverlayParagraphSeparator.front() &&
+                     text.substr(end, OverlayParagraphSeparator.size()) == OverlayParagraphSeparator)
+                separatorBytes = OverlayParagraphSeparator.size();
+            if (!separatorBytes) {
+                ++end;
+                continue;
+            }
+        }
+        const auto paragraph = text.substr(start, end - start);
+        rtl = OverlayParagraphDirection(paragraph).value_or(rtl);
+        WrapParagraph(result, size, paragraph, maxWidth, rtl);
+        if (!separatorBytes) break;
+        end += separatorBytes;
+        start = end;
+    }
+    return result;
+}
+
+UTF8Line FitOverlayUTF8(TS1Size size, std::string_view text, int maxWidth) {
+    std::string singleLine;
+    singleLine.reserve(text.size());
+    while (!text.empty()) {
+        const auto scalar = ReadScalar(text);
+        if (scalar.value == '\r' || scalar.value == '\n' || scalar.value == 0x2028 || scalar.value == 0x2029)
+            singleLine += ' ';
+        else
+            singleLine += text.substr(0, scalar.length);
+        text.remove_prefix(scalar.length);
+    }
+    const bool rtl = OverlayParagraphDirection(singleLine).value_or(false);
+    return ShapeableLine(Clip(size, singleLine, maxWidth), rtl ? RtlLevel : LtrLevel);
+}
 int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow) {
     return DrawLine(canvas, size, x, y, line, color, shadow);
 }

@@ -856,13 +856,18 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
             FitUTF8(TS1Size::S10, details.Values[0], details.Fields[0].W - 10), col::Text, 0);
         const auto& desc = details.Fields[1];
         const int lineHeight = TextH(TS1Size::S10) + 1;
-        const auto rows = WrapUTF8(TS1Size::S10, details.Values[1], desc.W - 30);
+        constexpr auto font = TS1Size::S10;
+        const int descriptionWidth = desc.W - 30;
+        const auto rows = WrapOverlayUTF8(font, details.Values[1], descriptionWidth);
+        const bool rightAligned = original::TextLanguage() == 12;
         const auto visible = std::max(1, (desc.H - 8) / lineHeight);
         details.MaxDescriptionLine = std::max(0, int(rows.size()) - visible);
         details.FirstDescriptionLine = std::clamp(details.FirstDescriptionLine, 0, details.MaxDescriptionLine);
         for (int i = 0; i < visible && details.FirstDescriptionLine + i < int(rows.size()); ++i) {
-            TextUTF8(c, TS1Size::S10, desc.X + 5, desc.Y + 4 + i * lineHeight,
-                rows[size_t(details.FirstDescriptionLine + i)], col::Text, 0);
+            const auto& line = rows[size_t(details.FirstDescriptionLine + i)];
+            const int x = desc.X + 5 + (rightAligned != line.RightToLeft ?
+                std::max(0, descriptionWidth - TextWidthUTF8(font, line)) : 0);
+            TextUTF8(c, font, x, desc.Y + 4 + i * lineHeight, line, col::Text, 0);
         }
         _DetailsUp = _DetailsDown = {};
         if (details.MaxDescriptionLine) {
