@@ -252,12 +252,11 @@ void PagedTextEdit::AppendPages(std::string_view text, std::vector<std::string>&
 void PagedTextEdit::Close() {
     _Pages.clear();
     _Buttons = {};
+    _ScrollButtons = {};
     _Page = 0;
     _Editing = _TooLong = false;
-#ifndef __3DS__
     _ReadingArea = {};
     _FirstLine = _MaxFirstLine = 0;
-#endif
 }
 
 unsigned PagedTextEdit::RoomForPage() const {
@@ -342,13 +341,22 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
         if (in.ConsoleText->Accepted) SetPage(in.ConsoleText->Value);
         return {};
     }
+    if (in.PointerCancelled) {
+        AppInput cancel;
+        cancel.DesktopPointer = true;
+        cancel.TouchX = cancel.TouchY = -1;
+        for (auto& button : _Buttons) button.Update(cancel);
+        for (auto& button : _ScrollButtons) button.Update(cancel);
+        return {};
+    }
     if (_Editing) return {};
-#ifndef __3DS__
     const int scroll = in.ReadingScroll + (_ReadingArea.Contains(in.TouchX, in.TouchY) ? in.WheelY : 0);
     const int direction = ((in.Down & BTN_DOWN) != 0) - ((in.Down & BTN_UP) != 0);
-    _FirstLine = std::clamp(_FirstLine - scroll * 3 + direction, 0, _MaxFirstLine);
+    const bool up = _ScrollButtons[0].Update(in);
+    const bool down = _ScrollButtons[1].Update(in);
+    _FirstLine = std::clamp(_FirstLine - scroll * 3 + direction + 3 * (int(down) - int(up)),
+                            0, _MaxFirstLine);
     const size_t previousPage = _Page;
-#endif
     enum Control { Previous, Next, Edit, Apply, Cancel };
     int target = -1;
     for (size_t i = 0; i < _Buttons.size(); ++i)
@@ -367,9 +375,10 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
         }
         _TooLong = false;
     }
-#ifndef __3DS__
-    if (_Page != previousPage) _FirstLine = _MaxFirstLine = 0;
-#endif
+    if (_Page != previousPage) {
+        _FirstLine = _MaxFirstLine = 0;
+        _ScrollButtons = {};
+    }
     if (target == Edit && CanEditPage()) {
         if (!systemKeyboard) _Editing = true;
         else {
@@ -415,6 +424,7 @@ void PagedTextEdit::Draw(Canvas& c, bool desktop) {
     const int foot = panel.Bottom() - (desktop ? 66 : 42);
 #ifndef __3DS__
     if (desktop) {
+        _ScrollButtons = {};
         original::InstallTextBackendIfNeeded();
         c.FillRect(panel, RGBA(9, 21, 56));
         c.StrokeRect(panel.X, panel.Y, panel.W, panel.H, RGBA(107, 142, 177));
@@ -461,9 +471,32 @@ void PagedTextEdit::Draw(Canvas& c, bool desktop) {
         c.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 8, col::TextBlue);
         TextCenteredUTF8(c, TS1Size::S12, Rect(panel.X, panel.Y + 5, w, 18),
                          FitUTF8(TS1Size::S12, _Label, w - 12), col::TextGold);
-        const auto lines = WrapUTF8(TS1Size::S10, page, w - 20);
-        for (int y = panel.Y + 30, line = 0; y + 12 < foot && line < int(lines.size()); y += 12, ++line)
-            TextUTF8(c, TS1Size::S10, panel.X + 10, y, lines[size_t(line)], col::Text);
+        _ReadingArea = Rect(panel.X + 10, panel.Y + 30, w - 20, foot - panel.Y - 30);
+        constexpr int lineHeight = 12;
+        constexpr int scrollGutter = 24;
+        const int capacity = std::max(0, (_ReadingArea.H - 1) / lineHeight);
+        auto lines = WrapUTF8(TS1Size::S10, page, _ReadingArea.W);
+        if (capacity > 0 && int(lines.size()) > capacity)
+            lines = WrapUTF8(TS1Size::S10, page, _ReadingArea.W - scrollGutter);
+        const int visible = std::min(capacity, int(lines.size()));
+        _MaxFirstLine = capacity > 0 ? int(lines.size()) - visible : 0;
+        _FirstLine = std::clamp(_FirstLine, 0, _MaxFirstLine);
+        for (int line = 0; line < visible; ++line)
+            TextUTF8(c, TS1Size::S10, _ReadingArea.X, _ReadingArea.Y + line * lineHeight,
+                     lines[size_t(_FirstLine + line)], col::Text);
+        if (_MaxFirstLine > 0) {
+            constexpr int arrowHeight = 20;
+            const int x = _ReadingArea.Right() - 22;
+            _ScrollButtons[0].R = Rect(x, _ReadingArea.Y, 22, arrowHeight);
+            _ScrollButtons[1].R = Rect(x, _ReadingArea.Bottom() - arrowHeight, 22, arrowHeight);
+            _ScrollButtons[0].Label = "^";
+            _ScrollButtons[1].Label = "v";
+            _ScrollButtons[0].Disabled = _FirstLine == 0;
+            _ScrollButtons[1].Disabled = _FirstLine == _MaxFirstLine;
+            for (const auto& button : _ScrollButtons) button.Draw(c, true);
+        } else {
+            _ScrollButtons = {};
+        }
         TextCenteredUTF8(c, TS1Size::S10, Rect(panel.X, foot - 1, w, 15),
                          FitUTF8(TS1Size::S10, position, w - 12), col::TextBlue);
     }
@@ -632,9 +665,10 @@ bool FrontDialog::Update(const AppInput& in) {
     if (!Open) return false;
     if(in.DesktopPointer||in.PointerCancelled)_Pointer=in.PointerCancelled||in.TouchX<0||in.TouchY<0?std::nullopt:std::optional<std::array<int,2>>{{in.TouchX,in.TouchY}};
     if(in.PointerCancelled){
-        AppInput cancelled;cancelled.DesktopPointer=true;cancelled.TouchX=cancelled.TouchY=-1;
+        AppInput cancelled;cancelled.DesktopPointer=true;cancelled.PointerCancelled=true;cancelled.TouchX=cancelled.TouchY=-1;
         for(auto& b:Buttons)b.Update(cancelled);
         for(auto& b:Choices)b.Update(cancelled);
+        if (_PagedText.IsOpen()) _PagedText.Update(cancelled, !_Desktop);
         return true;
     }
     const bool editingPages = _PagedText.IsOpen();

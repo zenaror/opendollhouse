@@ -534,6 +534,80 @@ static void compact_details_reader() {
     require(imported=="Family6.fam","a completed page gesture must select the first family on the new page");
     std::puts("compact lot and family details: 129-byte title, 512+ byte description, eighth resident and biography, and touch scrolling");
 }
+
+static void compact_paged_description_reader() {
+    using namespace simapp::front;
+    std::string description;
+    for (int line = 1; line < 15; ++line)
+        description += "Prefix " + std::to_string(line) + "\n";
+    const std::string lastLine = "END-15";
+    description += lastLine;
+    require(description.size() < PagedTextEdit::DefaultPageBytes, "fixture crossed a logical page boundary");
+
+    FrontDialog dialog;
+    Canvas screen(320, 240);
+    bool accepted = false;
+    std::string received;
+    dialog.ShowLotDetails("Lot", "Old description", "Lot details", {"Save", "No", "Cancel"},
+        [&](int choice, const std::string&, const std::string& text) {
+            accepted = choice == 0;
+            received = text;
+        });
+    const auto draw = [&] {
+        screen.Clear(RGBA(40, 60, 80));
+        require(dialog.Draw(screen), "compact lot description editor did not draw");
+    };
+    const auto key = [&](uint32_t down) {
+        AppInput input;
+        input.Down = down;
+        dialog.Update(input);
+    };
+    draw();
+    dialog.Update(pointer(60, 111, true));
+    dialog.Update(pointer(60, 111, false, true));
+    draw();
+    cas::CASQueueScriptedText(description);
+    key(BTN_A);
+    draw();
+
+    Canvas witness(320, 240);
+    TextUTF8(witness, TS1Size::S10, 18, 170, lastLine, col::Text);
+    size_t ink = 0;
+    const auto visibleInk = [&] {
+        size_t count = 0;
+        for (size_t i = 0; i < witness.Px.size(); ++i)
+            if (witness.Px[i] == col::Text && screen.Px[i] == col::Text) ++count;
+        return count;
+    };
+    for (const auto pixel : witness.Px) if (pixel == col::Text) ++ink;
+    const auto first = screen.Px;
+    require(ink > 0 && visibleInk() < ink, "last-line witness already visible before scrolling");
+    for (int i = 0; i < 3; ++i) key(BTN_DOWN);
+    draw();
+    require(visibleInk() == ink, "the fifteenth line was unreachable within the 512-byte page");
+    const auto last = screen.Px;
+    for (int i = 0; i < 3; ++i) key(BTN_UP);
+    draw();
+    require(screen.Px == first, "scrolling up did not restore the first lines");
+
+    dialog.Update(pointer(291, 180, true));
+    AppInput cancel;
+    cancel.PointerCancelled = true;
+    dialog.Update(cancel);
+    dialog.Update(pointer(291, 180, false, true));
+    draw();
+    require(screen.Px == first, "canceled scroll touch changed the preview");
+    dialog.Update(pointer(291, 180, true));
+    dialog.Update(pointer(291, 180, false, true));
+    draw();
+    require(screen.Px == last, "touch scrolling did not reach the same final lines");
+
+    key(BTN_X);
+    draw();
+    key(BTN_A);
+    require(accepted && received == description, "reading the edited description changed the saved bytes");
+    std::puts("compact lot description: line 15 after applet, scroll/cancel and byte-exact confirmation");
+}
 int main(){try{
  for(auto size:{std::pair{800,600},std::pair{1024,768},std::pair{1280,720}}){
   PieMenu menu;menu.Desktop=true;PieChoice chosen;
@@ -558,5 +632,6 @@ int main(){try{
  compact_combined_pie_input();
  portable_text_pages();
  compact_details_reader();
+ compact_paged_description_reader();
  return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"desktop pie pointer failed: %s\n",e.what());return 1;}}

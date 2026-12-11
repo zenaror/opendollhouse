@@ -83,9 +83,7 @@ public:
     void Close();
     void Draw(Canvas& c, bool desktop);
     Rect ReadingArea() const {
-#ifndef __3DS__
         if (IsOpen() && !_Editing && _MaxFirstLine > 0) return _ReadingArea;
-#endif
         return {};
     }
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
@@ -95,15 +93,14 @@ private:
     std::string _Label;
     std::vector<std::string> _Pages;
     std::array<TextButton,5> _Buttons;
+    std::array<TextButton,2> _ScrollButtons;
     size_t _Page = 0;
     unsigned _MaxBytes = 0, _MaxCharacters = 0;
     bool _Multiline = false;
     bool _Editing = false;
     bool _TooLong = false;
-#ifndef __3DS__
     Rect _ReadingArea;
     int _FirstLine = 0, _MaxFirstLine = 0;
-#endif
     unsigned RoomForPage() const;
     unsigned KeyboardLimit() const;
     std::size_t CharacterRoomForPage() const;
