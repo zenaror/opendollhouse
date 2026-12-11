@@ -4,6 +4,7 @@ if(NOT VITASDK)
   message(FATAL_ERROR "Use VitaSDK's vita.toolchain.cmake")
 endif()
 include("${VITASDK}/share/vita.cmake" REQUIRED)
+option(ODH_VITA_BRIDGE_DIAGNOSTICS "Expose Vita test-session reports to PluginDevVita" OFF)
 set(ODH_BUILD_DESKTOP OFF CACHE BOOL "" FORCE)
 set(ODH_BUILD_LEGACY_TOOLS OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -21,6 +22,11 @@ add_executable(opendollhouse VitaMain.cpp StdioCapture.cpp PrintfFormatCompat.cp
   "${CMAKE_CURRENT_LIST_DIR}/../../../tools/reference_patch_setup.cpp")
 target_compile_features(opendollhouse PRIVATE cxx_std_17)
 target_compile_definitions(opendollhouse PRIVATE SDL_MAIN_HANDLED ODH_PLATFORM_VITA)
+set(odh_vita_name "OpenDollhouse")
+if(ODH_VITA_BRIDGE_DIAGNOSTICS)
+  target_compile_definitions(opendollhouse PRIVATE ODH_VITA_BRIDGE_DIAGNOSTICS)
+  set(odh_vita_name "OpenDollhouse Diagnostics")
+endif()
 target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub)
 # The installed Vita newlib does not support the C99 z/j/t printf lengths.
 # Keep this ABI adapter local to this executable, including static dependencies.
@@ -44,5 +50,5 @@ foreach(odh_notice IN LISTS odh_engine_notices)
   get_filename_component(odh_leaf "${odh_notice}" NAME)
   list(APPEND odh_notices FILE "${odh_notice}" "licenses/${odh_leaf}")
 endforeach()
-vita_create_vpk(OpenDollhouse.vpk ODH000001 eboot.bin VERSION 00.01 NAME "OpenDollhouse" ${odh_notices}
+vita_create_vpk(OpenDollhouse.vpk ODH000001 eboot.bin VERSION 00.01 NAME "${odh_vita_name}" ${odh_notices}
   FILE "${CMAKE_CURRENT_LIST_DIR}/../../../engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "thai-breaks.bin")

@@ -9,7 +9,13 @@
 // can fail before main, when C++ global constructors first allocate memory.
 int main(int argc, char** argv) {
     const char* args[] = {"OpenDollhouse", "--data-root", "ux0:/data/OpenDollhouse/game",
-        "--save-root", "ux0:/data/OpenDollhouse/saves", "--cache-dir", "ux0:/data/OpenDollhouse/cache"};
+#ifdef ODH_VITA_BRIDGE_DIAGNOSTICS
+        "--save-root", "ux0:/data/OpenDollhouse/bridge-saves",
+        "--cache-dir", "ux0:/data/OpenDollhouse/bridge-cache"};
+#else
+        "--save-root", "ux0:/data/OpenDollhouse/saves",
+        "--cache-dir", "ux0:/data/OpenDollhouse/cache"};
+#endif
     std::vector<const char*> launchArgs(std::begin(args), std::end(args));
     for (int i = 1; i < argc; ++i) launchArgs.push_back(argv[i]);
     launchArgs.push_back(nullptr);

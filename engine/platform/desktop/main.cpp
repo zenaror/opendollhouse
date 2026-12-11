@@ -299,6 +299,9 @@ void OpenSessionLog(const fs::path& path) {
     AndroidOriginalError = stderr;
     stdout = stderr = AndroidLogStream;
 #endif
+#if defined(ODH_VITA_BRIDGE_DIAGNOSTICS)
+    std::printf("[vita-bridge] title_id=ODH000001 profile=diagnostics\n");
+#endif
     ActiveSessionLog()->StartRecovery(path.parent_path().string());
 }
 
@@ -506,7 +509,19 @@ int Run(Options options) {
     }
 #endif
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
+#if defined(ODH_VITA_BRIDGE_DIAGNOSTICS)
+    // The bridge reads published logs from its development workspace. Keep
+    // game data, caches and saves outside that workspace.
+    const fs::path bridgeLogs = "ux0:/data/PluginDevVita/OpenDollhouse";
+    for (const auto* root : {&options.data, &options.saves, &options.cache}) {
+        if (odh::hostfs::contains_path(*root, bridgeLogs) || odh::hostfs::contains_path(bridgeLogs, *root))
+            throw std::runtime_error("The Vita diagnostic log directory must be separate from game data, saves and cache.");
+    }
+    odh::console::EnsureDeviceDirectory(bridgeLogs.generic_string());
+    OpenSessionLog(bridgeLogs / "opendollhouse-session.log");
+#else
     OpenSessionLog(options.cache / "opendollhouse-session.log");
+#endif
     ConsoleStage("startup");
 #else
     OpenLog(options.cache / "opendollhouse.log");
