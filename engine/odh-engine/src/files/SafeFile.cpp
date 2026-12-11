@@ -117,25 +117,27 @@ static int64_t FilePosition(FILE* stream) {
 #endif
 }
 
-static bool Fail(const std::string& path, const std::string& w, bool removeTmp, std::string* error) {
+static bool Fail(const std::string& path, const std::string& tmp, const std::string& w, bool removeTmp, std::string* error) {
     SafeFile::Failures++;
-    if (removeTmp) std::remove((path + ".new").c_str());
+    if (removeTmp) std::remove(tmp.c_str());
     Say("FAILED writing " + path + ": " + w + (removeTmp ? " (the previous file is kept)" : ""));
     if (error) *error = "Could not write " + path + " (" + w + ")";
     return false;
 }
 
 FILE* SafeFile::BeginWrite(const std::string& path, std::string* error) {
+    return BeginWriteToStage(path, path + ".new", error);
+}
+
+FILE* SafeFile::BeginWriteToStage(const std::string& path, const std::string& tmp, std::string* error) {
     Writes++;
-    const std::string tmp = path + ".new";
     std::string why;
-    // 1. the new contents go to <path>.new
     ReleaseHandles(tmp);
-    if (!RemoveIfThere(tmp, &why)) { Fail(path, why, false, error); return nullptr; }
+    if (!RemoveIfThere(tmp, &why)) { Fail(path, tmp, why, false, error); return nullptr; }
     errno = 0;
     FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) { FilePool::CloseAll(); errno = 0; f = std::fopen(tmp.c_str(), "wb"); }
-    if (!f) { Fail(path, "open " + Base(tmp) + ": " + Errno(errno), false, error); return nullptr; }
+    if (!f) { Fail(path, tmp, "open " + Base(tmp) + ": " + Errno(errno), false, error); return nullptr; }
     return f;
 }
 
@@ -146,10 +148,15 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
 
 bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bool writeOk,
                         BackupPolicy backupPolicy, int64_t expectedBytes) {
+    return EndWriteFromStage(path, path + ".new", f, error, writeOk, backupPolicy, expectedBytes);
+}
+
+bool SafeFile::EndWriteFromStage(const std::string& path, const std::string& tmp, FILE* f, std::string* error,
+                                 bool writeOk, BackupPolicy backupPolicy, int64_t expectedBytes) {
     if (f == nullptr) return false;
     const auto close = [](FILE* file) { std::fclose(file); };
     std::unique_ptr<FILE, decltype(close)> stream(f, close);
-    const std::string tmp = path + ".new", bak = path + ".bak";
+    const std::string bak = path + ".bak";
     std::string why;
     // ... complete and flushed to the card before anything else is touched
     bool ok = writeOk && !std::ferror(f);
@@ -175,9 +182,9 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
     if (ok && fsync(fileno(f)) != 0 && errno != EINVAL && errno != ENOSYS) { ok = false; e = errno; } // 3DS: FSFILE_Flush
 #endif // 3DS: fclose() below commits the file through the FS service (no fsync link dependency)
     if (std::fclose(stream.release()) != 0 && ok) { ok = false; e = errno; }
-    if (!ok) return Fail(path, "write " + Base(tmp) + ": " + Errno(e) + (e == ENOSPC ? " (SD card full?)" : ""), true, error);
+    if (!ok) return Fail(path, tmp, "write " + Base(tmp) + ": " + Errno(e) + (e == ENOSPC ? " (SD card full?)" : ""), true, error);
     const int64_t got = Size(tmp);
-    if (got < 0 || got != size) return Fail(path, "size check " + Base(tmp) + ": " + std::to_string(got) + " of " + std::to_string(size) + " bytes", true, error);
+    if (got < 0 || got != size) return Fail(path, tmp, "size check " + Base(tmp) + ": " + std::to_string(got) + " of " + std::to_string(size) + " bytes", true, error);
 
     // 2. nothing of ours may hold the file open (the 3DS refuses to delete / rename an open file)
     ReleaseHandles(path);
@@ -186,14 +193,14 @@ bool SafeFile::EndWrite(const std::string& path, FILE* f, std::string* error, bo
     // 3. the current file becomes the backup (never a rename onto an existing file: FSUSER_RenameFile refuses it)
     bool hadOld = Exists(path);
     if (hadOld) {
-        if (!RemoveIfThere(bak, &why)) return Fail(path, why, true, error);
-        if (!RenameRetry(path, bak, &why)) return Fail(path, why, true, error);
+        if (!RemoveIfThere(bak, &why)) return Fail(path, tmp, why, true, error);
+        if (!RenameRetry(path, bak, &why)) return Fail(path, tmp, why, true, error);
     }
     // 4. the new file takes its place
     if (!RenameRetry(tmp, path, &why)) {
         std::string w2;
         if (hadOld && !RenameRetry(bak, path, &w2)) why += "; restoring the backup failed too (" + w2 + "), the next start restores it";
-        return Fail(path, why, false, error);
+        return Fail(path, tmp, why, false, error);
     }
     // 5. done: the backup goes (a leftover is harmless: Recover() removes it once <path> validates)
     if (hadOld && backupPolicy == BackupPolicy::RemoveAfterPublish && std::remove(bak.c_str()) != 0)
@@ -206,6 +213,14 @@ bool SafeFile::Write(const std::string& path, const void* data, size_t size, std
     if (f == nullptr) return false;
     bool ok = size == 0 || std::fwrite(data, 1, size, f) == size;
     return EndWrite(path, f, error, ok, BackupPolicy::RemoveAfterPublish, static_cast<int64_t>(size));
+}
+
+bool SafeFile::WriteConfirmedText(const std::string& path, const std::string& text, std::string* error) {
+    const auto stage = path + ".pending";
+    FILE* f = BeginWriteToStage(path, stage, error);
+    if (!f) return false;
+    const bool ok = text.empty() || std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    return EndWriteFromStage(path, stage, f, error, ok, BackupPolicy::RemoveAfterPublish, static_cast<int64_t>(text.size()));
 }
 
 // ------------------------------------------------------------------------------------------------- recovery

@@ -136,12 +136,36 @@ int main(int argc, char** argv) {
         require(!simapp::WriteHandheldLanguage(rejected.string(), 17),
                 "The staged choice unexpectedly published over a directory");
         require(!simapp::ReadHandheldLanguage(rejected.string()) &&
-                readFile(rejected / "language.txt.new.damaged") == "17\n",
+                readFile(rejected / "language.txt.pending.damaged") == "17\n",
                 "A failed confirmation became the selected language after reopening");
         fs::remove(rejected / "language.txt");
         require(simapp::WriteHandheldLanguage(rejected.string(), 15) &&
                 simapp::ReadHandheldLanguage(rejected.string()) == 15,
                 "A rejected confirmation blocked the next valid choice");
+
+        const auto saturated = fixture / "saturated-publication";
+        fs::create_directories(saturated / "language.txt");
+        const auto checkArchives = [&](bool create) {
+            for (const auto* stage : {".new", ".pending"}) {
+                for (int slot = 1; slot <= 100; ++slot) {
+                    const auto record = std::string("language.txt") + stage + ".damaged" +
+                                        (slot == 1 ? "" : std::to_string(slot));
+                    if (create) writeFile(saturated / record, record);
+                    else require(readFile(saturated / record) == record, "A previous rejected record was overwritten");
+                }
+            }
+        };
+        checkArchives(true);
+        require(!simapp::WriteHandheldLanguage(saturated.string(), 17) &&
+                !simapp::ReadHandheldLanguage(saturated.string()),
+                "A rejected choice was accepted on reopening with full quarantine");
+        require(readFile(saturated / "language.txt.pending") == "17\n",
+                "A rejected stage could not be recovered for diagnosis");
+        fs::remove(saturated / "language.txt");
+        require(simapp::WriteHandheldLanguage(saturated.string(), 15) &&
+                simapp::ReadHandheldLanguage(saturated.string()) == 15,
+                "Full quarantine blocked a later successful publication");
+        checkArchives(false);
 
         for (size_t i = 0; i < odh_host::game_languages.size(); ++i) {
             const auto selected = odh_host::parse_game_language(odh_host::game_languages[i].tag);

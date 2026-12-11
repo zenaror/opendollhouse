@@ -74,10 +74,8 @@ inline bool WriteHandheldLanguage(const std::string& saveRoot, std::uint8_t code
     // If recovery failed, writing could remove the sole valid .new record.
     if (state == SafeFile::Result::Damaged ||
         (state == SafeFile::Result::Missing && ReadHandheldLanguage(saveRoot))) return false;
-    if (SafeFile::WriteText(path, std::to_string(code) + "\n")) return true;
-    // A failed confirmation reported to the picker is not an interrupted
-    // transaction. Keep its staged bytes away from the startup recovery paths.
-    const auto stage = path + ".new";
+    if (SafeFile::WriteConfirmedText(path, std::to_string(code) + "\n")) return true;
+    const auto stage = path + ".pending";
     if (SafeFile::Exists(stage) && !PreserveHandheldLanguageRecord(stage))
         std::printf("[language] could not move the rejected choice from %s\n", stage.c_str());
     return false;

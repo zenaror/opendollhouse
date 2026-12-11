@@ -54,6 +54,9 @@ public:
     static bool WriteText(const std::string& path, const std::string& text, std::string* error = nullptr) {
         return Write(path, text.data(), text.size(), error);
     }
+    /// A confirmation is eligible for recovery only after it reaches the
+    /// primary path. The .pending stage is never a recovery candidate.
+    static bool WriteConfirmedText(const std::string& path, const std::string& text, std::string* error = nullptr);
 
     /// Whether `data` is a complete IFF file: the header, then chunks that tile the file (a partial chunk at the end
     /// = truncated), every rsmp entry pointing at a chunk inside the file; requiredType (e.g. "NBRS") must be there.
@@ -87,6 +90,10 @@ public:
     static std::function<void(const std::string&)> Log;
     /// Writes since start (tests).
     static uint64_t Writes, Failures, Recovered;
+private:
+    static FILE* BeginWriteToStage(const std::string& path, const std::string& stage, std::string* error);
+    static bool EndWriteFromStage(const std::string& path, const std::string& stage, FILE* f, std::string* error,
+                                  bool writeOk, BackupPolicy backupPolicy, int64_t expectedBytes);
 };
 
 }} // namespace FSO::Files
