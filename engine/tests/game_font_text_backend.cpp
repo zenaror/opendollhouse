@@ -90,6 +90,16 @@ int main(){try{
             mixedShaping[0].Visual.find("123") != std::string::npos &&
             mixedShaping[0].Visual.find("LATIN") != std::string::npos,
             "A line with mixed Arabic, Indic, Western digits and Latin must keep each directional run");
+    const auto arabic = paint("سلام", 14, 3);
+    int leftInk = int(frame.width), rightInk = -1;
+    for (size_t pixel = 0; pixel < arabic.size(); ++pixel) {
+        if (arabic[pixel] == sentinel) continue;
+        const int x = int(pixel % frame.width);
+        leftInk = std::min(leftInk, x);
+        rightInk = std::max(rightInk, x);
+    }
+    require(leftInk > int(frame.width / 2) && rightInk - leftInk >= 18,
+            "The unwrapped Arabic label must align to its RTL edge at a readable scale");
     Canvas wideGlyph(110, 40), clippedGlyph(24, 40);
     const auto white = simapp::RGBA(255, 255, 255);
     TextUTF8(wideGlyph, FontId::Title, 5, 5, "\uFDFD", white);

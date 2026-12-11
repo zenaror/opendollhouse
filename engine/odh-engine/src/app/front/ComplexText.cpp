@@ -47,7 +47,6 @@ struct Face {
     std::unique_ptr<uint8_t[]> Bytes;
     HbFont Font{nullptr, hb_font_destroy};
     stbtt_fontinfo Outline{};
-    int Ascent = 0;
 
     bool Load(const FontData& data) {
         std::unique_ptr<uint8_t[]> bytes(new (std::nothrow) uint8_t[data.Size]);
@@ -63,7 +62,6 @@ struct Face {
         hb_face_destroy(face);
         hb_blob_destroy(blob);
         hb_ot_font_set_funcs(Font.get());
-        stbtt_GetFontVMetrics(&Outline, &Ascent, nullptr, nullptr);
         Bytes = std::move(bytes);
         Data = &data;
         return true;
@@ -89,22 +87,26 @@ constexpr int MaskSide = 48;
 struct Mask {
     const FontData* Font = nullptr;
     uint32_t Glyph = 0;
-    int Height = 0;
+    int Size = 0;
     int Left = 0, Top = 0, Width = 0, Rows = 0;
     std::array<uint8_t, MaskSide * MaskSide> Pixels;
 };
 
-const Mask* GlyphMask(const FontData& font, const Face*& outline, uint32_t id, int height) {
+float OutlineScale(const Face& face, int size) {
+    return stbtt_ScaleForMappingEmToPixels(&face.Outline, float(size) / 64);
+}
+
+const Mask* GlyphMask(const FontData& font, const Face*& outline, uint32_t id, int size) {
     static std::array<Mask, 48> masks{};
     const auto fontSlot = size_t(&font - fonts);
-    auto& mask = masks[(id * 29u + height * 17u + fontSlot * 11u) % masks.size()];
-    if (mask.Font == &font && mask.Glyph == id && mask.Height == height) return &mask;
+    auto& mask = masks[(id * 29u + unsigned(size) * 17u + fontSlot * 11u) % masks.size()];
+    if (mask.Font == &font && mask.Glyph == id && mask.Size == size) return &mask;
     if (!outline) outline = GetFace(font.Script);
     if (!outline) return nullptr;
-    const float scale = stbtt_ScaleForPixelHeight(&outline->Outline, height);
+    const float scale = OutlineScale(*outline, size);
     mask.Font = &font;
     mask.Glyph = id;
-    mask.Height = height;
+    mask.Size = size;
     int right, bottom;
     stbtt_GetGlyphBitmapBox(&outline->Outline, id, scale, scale, &mask.Left, &mask.Top, &right, &bottom);
     mask.Width = std::max(0, right - mask.Left);
@@ -129,7 +131,7 @@ void PaintOversize(Canvas& canvas, const Face& face, const Mask& mask, int x, in
     stbtt_vertex* vertices = nullptr;
     const int count = stbtt_GetGlyphShape(&face.Outline, mask.Glyph, &vertices);
     if (count <= 0) return;
-    const float scale = stbtt_ScaleForPixelHeight(&face.Outline, mask.Height);
+    const float scale = OutlineScale(face, mask.Size);
     static std::array<uint8_t, MaskSide * MaskSide> tile;
     for (int row = std::max(0, -y); row < std::min(mask.Rows, canvas.Height - y); row += MaskSide) {
         for (int col = std::max(0, -x); col < std::min(mask.Width, canvas.Width - x); col += MaskSide) {
@@ -183,10 +185,24 @@ std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScrip
     unsigned count = 0;
     const auto* info = hb_buffer_get_glyph_infos(buffer.get(), &count);
     const auto* positions = hb_buffer_get_glyph_positions(buffer.get(), nullptr);
-    const float scale = stbtt_ScaleForPixelHeight(&face->Outline, height);
+    int top = 0, bottom = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        int glyphBottom, glyphTop;
+        if (stbtt_GetGlyphBox(&face->Outline, info[i].codepoint, nullptr, &glyphBottom, nullptr, &glyphTop)) {
+            bottom = std::min(bottom, glyphBottom + positions[i].y_offset);
+            top = std::max(top, glyphTop + positions[i].y_offset);
+        }
+    }
+    // Use the UI's nominal size and only reduce it for a run whose ink
+    // including combining marks is taller than the available line.
+    const int nominal = height * 64;
+    const float ink = float(top - bottom) * OutlineScale(*face, nominal);
+    const int size = std::max(1, ink > height ? int(nominal * height / ink) : nominal);
+    const float scale = OutlineScale(*face, size);
     auto shaped = std::make_shared<ComplexRun>();
     shaped->Glyphs.reserve(count);
-    shaped->Baseline = int(std::lround(face->Ascent * scale));
+    shaped->Baseline = int(std::lround((height + float(top + bottom) * scale) / 2));
+    shaped->RasterSize = size;
     for (unsigned i = 0; i < count; ++i) {
         const auto& position = positions[i];
         const float advance = position.x_advance * scale;
@@ -201,13 +217,13 @@ std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScrip
 }
 
 void PaintComplexRun(Canvas& canvas, const ComplexRun& run, SBScript script,
-                     int x, int y, int height, uint32_t color) {
+                     int x, int y, uint32_t color) {
     const auto* font = FindFont(script);
     if (!font) return;
     const Face* outline = nullptr;
     const int baseline = y + run.Baseline;
     for (const auto& glyph : run.Glyphs) {
-        const auto* mask = GlyphMask(*font, outline, glyph.Id, height);
+        const auto* mask = GlyphMask(*font, outline, glyph.Id, run.RasterSize);
         if (!mask) return;
         const int left = x + int(std::lround(glyph.X)) + mask->Left;
         const int top = baseline - int(std::lround(glyph.Y)) + mask->Top;

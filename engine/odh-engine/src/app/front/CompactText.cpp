@@ -550,7 +550,7 @@ int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uin
         for (const auto& part : parts) {
             const auto text = logical.substr(part.Offset, part.Length);
             if (auto shaped = Shape(face, text, part.Script, run.RightToLeft)) {
-                PaintComplexRun(canvas, *shaped, part.Script, x, y, LegacyHeight(face), color);
+                PaintComplexRun(canvas, *shaped, part.Script, x, y, color);
                 x += int(std::lround(shaped->Advance));
             } else if (run.RightToLeft) {
                 std::string mirrored;
@@ -709,6 +709,15 @@ UTF8GlyphCounts CountUTF8Glyphs(std::string_view text) {
 
 std::string PortableVisualOrderUTF8(std::string_view text) {
     return NeedsBidi(text) ? ReorderUTF8(text) : std::string(text);
+}
+
+bool TextRightToLeftUTF8(std::string_view text) {
+    if (!NeedsBidi(text)) return false;
+    const auto algorithm = MakeBidiAlgorithm(text);
+    const BidiParagraph paragraph(algorithm ?
+        SBAlgorithmCreateParagraph(algorithm.get(), 0, text.size(), SBLevelDefaultLTR) :
+        nullptr, SBParagraphRelease);
+    return paragraph && (SBParagraphGetBaseLevel(paragraph.get()) & 1);
 }
 
 int TextWidthUTF8(TS1Size size, std::string_view text) { return Width(size, text); }

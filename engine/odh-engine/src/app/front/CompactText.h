@@ -17,6 +17,7 @@ UTF8GlyphCounts CountUTF8Glyphs(std::string_view text);
 // Visual order of one painted line, retaining combining marks with the base.
 // Input and persistent strings remain in logical order.
 std::string PortableVisualOrderUTF8(std::string_view text);
+bool TextRightToLeftUTF8(std::string_view text);
 int TextWidthUTF8(TS1Size size, std::string_view text);
 int TextWidthUTF8(FontId font, std::string_view text);
 std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth);

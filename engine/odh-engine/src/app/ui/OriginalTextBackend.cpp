@@ -129,9 +129,10 @@ odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedTex
                 encoded.utf8 ? front::TextWidthUTF8(font, line) : front::TextW(font, line));
         int x = padding;
         if (style.centered) x += (innerWidth - width) / 2;
-        else if (!unicode.empty()) {
-            const bool right = style.right_aligned || language == 12;
-            if (right != unicode[index].RightToLeft) x += innerWidth - width;
+        else if (encoded.utf8 && !authored) {
+            const bool right = style.right_aligned || (style.wrap_lines && language == 12);
+            const bool rtl = unicode.empty() ? front::TextRightToLeftUTF8(line) : unicode[index].RightToLeft;
+            if (right != rtl) x += innerWidth - width;
         } else if (style.right_aligned) x += innerWidth - width;
         const auto color = RGBA(fg[0], fg[1], fg[2], fg[3]);
         if (authored) authored->Draw(canvas, x, y, line, color);

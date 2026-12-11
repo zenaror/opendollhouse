@@ -24,12 +24,13 @@ struct ComplexRun {
     std::vector<ComplexGlyph> Glyphs;
     float Advance = 0;
     int Baseline = 0;
+    int RasterSize = 0;
 };
 
 bool HasComplexFont(SBScript script);
 std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScript script,
                                                   bool rightToLeft, int height);
 void PaintComplexRun(Canvas& canvas, const ComplexRun& run, SBScript script,
-                     int x, int y, int height, uint32_t color);
+                     int x, int y, uint32_t color);
 
 }
