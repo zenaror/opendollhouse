@@ -318,13 +318,17 @@ std::string SafeFile::UnusedDamageBackup(const std::string& path) {
 }
 
 SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& valid, std::string* log) {
+    return Recover(path, valid, log, UINT64_MAX);
+}
+
+SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& valid, std::string* log, uint64_t maxBytes) {
     auto say = [&](const std::string& l) { Say(l); if (log) *log += l + "\n"; };
     static const char* kinds[] = { ".new", ".tmp", ".bak" }; // newest first: .new / .tmp are complete once <path> moved
     std::vector<uint8_t> data;
     bool present = Exists(path);
     if (present) {
         ReleaseHandles(path);
-        if (st::ReadAllBytes(path, data) && valid(data)) {
+        if (st::ReadAllBytes(path, data, maxBytes) && valid(data)) {
             for (const char* k : kinds) {
                 std::string p = path + k;
                 if (Exists(p) && std::remove(p.c_str()) == 0) say("removed the leftover " + p + " (" + Base(path) + " is complete)");
@@ -337,7 +341,7 @@ SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& val
         if (!Exists(cand)) continue;
         std::vector<uint8_t> c;
         ReleaseHandles(cand);
-        if (!st::ReadAllBytes(cand, c) || !valid(c)) { say("ignored " + cand + " (incomplete)"); continue; }
+        if (!st::ReadAllBytes(cand, c, maxBytes) || !valid(c)) { say("ignored " + cand + " (incomplete)"); continue; }
         std::string why;
         std::string damaged;
         if (present) {

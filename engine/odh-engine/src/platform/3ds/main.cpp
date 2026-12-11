@@ -401,10 +401,13 @@ static bool BlitCanvas(const Canvas& c, gfxScreen_t screen) {
     return true;
 }
 
+static std::atomic<bool> g_aptResumed{false};
+
 // The picker runs before localized content is opened. Its font and colors are
 // built into the app, so it also works on installations with no prepared cache.
 static std::optional<uint8_t> StartupLanguage() {
     const auto saved = ReadHandheldLanguage(SAVE_ROOT);
+    const bool invalidSettings = !saved && HasHandheldLanguageRecord(SAVE_ROOT);
     hidScanInput();
     if (saved && odh_host::has_default_neighborhood(SAVE_ROOT) && !(hidKeysHeld() & KEY_L)) {
         std::printf("[language] saved code=%u\n", unsigned(*saved));
@@ -419,6 +422,8 @@ static std::optional<uint8_t> StartupLanguage() {
     const auto navy = RGBA(12,24,68), blue = RGBA(33,69,132), white = RGBA(245,248,255);
     int selected = int(saved.value_or(1)) - 1;
     bool writeError = false, redraw = true;
+    const Rect* pressed = nullptr;
+    touchPosition touch{};
     while (aptMainLoop()) {
         if (redraw) {
             top.Clear(navy);
@@ -434,6 +439,10 @@ static std::optional<uint8_t> StartupLanguage() {
                 front::TextCenteredUTF8(top,FontId::Small,{0,171,400,24},
                     portuguese ? "Não foi possível salvar o idioma. Verifique o cartão SD."
                                : "Could not save the language. Check the SD card and retry.",white);
+            } else if (invalidSettings) {
+                front::TextCenteredUTF8(top,FontId::Small,{0,171,400,24},
+                    portuguese ? "Não foi possível ler o idioma salvo. Escolha um idioma."
+                               : "Could not read the saved language. Choose a language.",white);
             }
             bottom.Clear(navy);
             for (int n=0; n<rows*cols; ++n) {
@@ -452,18 +461,29 @@ static std::optional<uint8_t> StartupLanguage() {
         }
         gspWaitForVBlank();
         hidScanInput();
+        if (!aptIsActive() || g_aptResumed.exchange(false, std::memory_order_relaxed)) {
+            pressed = nullptr;
+            continue;
+        }
         const u32 down = hidKeysDown();
         const int before = selected;
         if (down & KEY_DUP) selected = (selected/rows)*rows + (selected%rows+rows-1)%rows;
         if (down & KEY_DDOWN) selected = (selected/rows)*rows + (selected+1)%rows;
         if (down & (KEY_DLEFT|KEY_DRIGHT)) selected = (selected+rows)%(rows*cols);
         bool accept = (down & KEY_A) != 0, back = (down & KEY_B) != 0;
+        if (hidKeysHeld() & KEY_TOUCH) hidTouchRead(&touch);
         if (down & KEY_TOUCH) {
-            touchPosition touch{};
-            hidTouchRead(&touch);
+            pressed = nullptr;
             if (touch.px < 320 && touch.py < rows*rowHeight) selected = (touch.px/160)*rows + touch.py/rowHeight;
-            else if (confirm.Contains(touch.px,touch.py)) accept = true;
-            else if (cancel.Contains(touch.px,touch.py)) back = true;
+            else if (confirm.Contains(touch.px,touch.py)) pressed = &confirm;
+            else if (cancel.Contains(touch.px,touch.py)) pressed = &cancel;
+        }
+        if (hidKeysUp() & KEY_TOUCH) {
+            if (pressed && pressed->Contains(touch.px,touch.py)) {
+                accept |= pressed == &confirm;
+                back |= pressed == &cancel;
+            }
+            pressed = nullptr;
         }
         if (back) return {};
         if (accept) {
@@ -509,7 +529,6 @@ static void PresentFrame(App& app, bool progress=false, bool frameCompleted=fals
 // FIX(sims): HOME menu / sleep. Pause the game's own sound mixing while the app is suspended (HOME menu, sleep, power
 // menu) so audio I/O does not compete with the system applets.
 static aptHookCookie g_aptCookie;
-static std::atomic<bool> g_aptResumed{false};
 static void OnAptEvent(APT_HookType hook, void*) {
     switch (hook) {
     case APTHOOK_ONSUSPEND: case APTHOOK_ONSLEEP:

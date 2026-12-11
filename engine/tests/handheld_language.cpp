@@ -75,6 +75,23 @@ int main(int argc, char** argv) {
                     "A stale sidecar overrode the confirmed language");
         }
 
+        const auto blocked = fixture / "blocked-recovery";
+        fs::create_directories(blocked / "language.txt");
+        writeFile(blocked / "language.txt.new", "14\r\n");
+        require(!simapp::WriteHandheldLanguage(blocked.string(), 15),
+                "Confirmation unexpectedly wrote over a directory");
+        require(readFile(blocked / "language.txt.new") == "14\r\n",
+                "Failed confirmation destroyed the only recoverable choice");
+        fs::remove(blocked / "language.txt");
+        require(simapp::WriteHandheldLanguage(blocked.string(), 15) &&
+                simapp::ReadHandheldLanguage(blocked.string()) == 15,
+                "Could not confirm a new choice after recovering the interrupted one");
+
+        const auto largeInvalid = readFile(preference);
+        const auto preserved = saves / "language.txt.damaged";
+        require(simapp::WriteHandheldLanguage(root, 14), "Could not replace a malformed preference");
+        require(readFile(preserved) == largeInvalid, "Confirmation discarded the raw unreadable preference");
+
         for (size_t i = 0; i < odh_host::game_languages.size(); ++i) {
             const auto selected = odh_host::parse_game_language(odh_host::game_languages[i].tag);
             require(selected && *selected == i + 1, "Picker code differs from the game's locale");

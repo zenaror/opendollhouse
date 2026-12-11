@@ -373,14 +373,14 @@ inline int64_t FileSizeAndRewind(FILE* stream, const std::string& path) {
 
 /// File.ReadAllBytes equivalent (fopen works on the 3DS sdmc).
 /// Returns false when the complete file could not be read (see LastFileError).
-inline bool ReadAllBytes(const std::string& path, std::vector<uint8_t>& out) {
+inline bool ReadAllBytes(const std::string& path, std::vector<uint8_t>& out, uint64_t maxBytes = UINT64_MAX) {
     errno = 0;
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f && RetryAfterReleasingFileHandles(errno) && ReleaseFileHandles) { ReleaseFileHandles(); errno = 0; f = std::fopen(path.c_str(), "rb"); }
     if (!f) { LastFileError = path + ": " + (errno ? std::strerror(errno) : "cannot open"); return false; }
     std::setvbuf(f, nullptr, _IONBF, 0); // one big fread
     const auto n = FileSizeAndRewind(f, path);
-    if (n < 0 || uint64_t(n) > out.max_size()) {
+    if (n < 0 || uint64_t(n) > maxBytes || uint64_t(n) > out.max_size()) {
         LastFileError = path + ": cannot get a usable size";
         std::fclose(f);
         return false;

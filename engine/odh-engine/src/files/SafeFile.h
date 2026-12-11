@@ -68,6 +68,8 @@ public:
     /// newest complete <path>.new / <path>.tmp / <path>.bak is put in its place (a damaged <path> is kept as
     /// an unused .damaged name). Missing / Damaged: recovery did not succeed. log gets one line per action.
     static Result Recover(const std::string& path, const Validator& valid, std::string* log = nullptr);
+    /// Reject oversized candidates before loading the record into memory.
+    static Result Recover(const std::string& path, const Validator& valid, std::string* log, uint64_t maxBytes);
     /// Finds a free name for a file or directory being set aside, or returns empty on failure.
     static std::string UnusedDamageBackup(const std::string& path);
     /// Recover() for every IFF in `dir` that has a .new / .tmp / .bak leftover (one directory listing). Returns the

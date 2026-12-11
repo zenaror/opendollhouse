@@ -654,10 +654,11 @@ int Run(Options options) {
     if (!options.languageExplicit) {
         const auto saveRoot = options.saves.generic_string();
         const auto saved = simapp::ReadHandheldLanguage(saveRoot);
+        const bool invalidSettings = !saved && simapp::HasHandheldLanguageRecord(saveRoot);
         const bool needsChoice = !saved || !odh_host::has_default_neighborhood(options.saves);
         if (needsChoice || options.chooseLanguage || portable.LanguageSelectionRequested()) {
             const auto chosen = odh::desktop::ChoosePortableLanguage(window.get(), renderer.get(), texture.get(),
-                portable, options.width, options.height, saved.value_or(options.language), false, recreateScreenTexture);
+                portable, options.width, options.height, saved.value_or(options.language), invalidSettings, recreateScreenTexture);
             if (!chosen) return 0;
             if (!simapp::WriteHandheldLanguage(saveRoot, *chosen))
                 throw std::runtime_error("Could not save the language in " + saveRoot + "/language.txt");
@@ -679,7 +680,7 @@ int Run(Options options) {
 #ifdef ODH_DESKTOP_LANGUAGE_SETUP
 #ifdef _WIN32
     const bool needsLanguageChoice = !savedLanguage || !odh_host::has_default_neighborhood(options.saves);
-    constexpr bool invalidSettings = false;
+    const bool invalidSettings = !savedLanguage && simapp::HasHandheldLanguageRecord(saveRoot);
 #else
     const bool needsLanguageChoice = !options.languageExplicit && languageSetup.needs_choice_for_save(options.saves);
     const bool invalidSettings = !languageSetup.readable;
