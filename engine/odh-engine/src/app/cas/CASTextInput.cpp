@@ -8,6 +8,7 @@
 #include "app/Font.h"
 #include <vector>
 #ifdef __3DS__
+#include "app/front/FrontStrings.h"
 #include <3ds.h>
 #endif
 
@@ -83,8 +84,11 @@ bool CASSystemKeyboard(const CASTextRequest& req, std::string& result) {
     if (!initial.empty()) swkbdSetInitialText(&kb, initial.c_str());
     swkbdSetValidation(&kb, req.AllowEmpty ? SWKBD_ANYTHING : SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
     if (req.Multiline) swkbdSetFeatures(&kb, SWKBD_MULTILINE);
-    swkbdSetButton(&kb, SWKBD_BUTTON_LEFT, "Cancel", false);
-    swkbdSetButton(&kb, SWKBD_BUTTON_RIGHT, "OK", true);
+    const auto& strings = front::FrontStrings::Get();
+    const auto cancel = strings.GetUTF8(152, 1, "Cancel");
+    const auto accept = strings.GetUTF8(152, 0, "OK");
+    swkbdSetButton(&kb, SWKBD_BUTTON_LEFT, cancel.c_str(), false);
+    swkbdSetButton(&kb, SWKBD_BUTTON_RIGHT, accept.c_str(), true);
     std::vector<char> buf((size_t)maxLen * 4 + 4, 0);
     SwkbdButton button = swkbdInputText(&kb, buf.data(), buf.size());
     if (button != SWKBD_BUTTON_CONFIRM && button != SWKBD_BUTTON_RIGHT) return false;
