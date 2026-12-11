@@ -332,7 +332,7 @@ static void portable_text_pages() {
     key(BTN_A);
     applet(true,std::string(513,'x'));
     Canvas rendered(320,240), expectedJapan(320,240), emptyJapan(320,240);
-    edit.Draw(rendered);
+    edit.Draw(rendered, false);
     const Rect warning(8,189,304,15);
     expectedJapan.Clear(front::col::Navy);
     emptyJapan.Clear(front::col::Navy);
@@ -356,6 +356,56 @@ static void portable_text_pages() {
     require(!key(BTN_X), "the localized length warning allowed the oversized page to commit");
     const auto cancelled=key(BTN_B);
     require(cancelled && !cancelled->Accepted, "cancelling the localized editor did not preserve the caller's data");
+    auto& desktopArt = front::FrontArt::Get().OriginalDialogTiles;
+    const auto savedArt = desktopArt;
+    const auto tileColor = RGBA(127, 48, 202);
+    desktopArt.Resize(36, 36);
+    desktopArt.Clear(tileColor);
+    std::string manyLines;
+    for (int i = 0; i < 24; ++i) manyLines += i < 12 ? "東京\n" : "Ира\n";
+    Canvas desktop(800,600);
+    using InputResult = AppInput::ConsoleTextResult;
+    const auto drawDesktop = [&] {
+        desktop.Clear(RGBA(100, 120, 140));
+        edit.Draw(desktop, true);
+    };
+    edit.Start("説明", {}, 4096, true, front::PagedTextEdit::SwitchPageBytes);
+    drawDesktop();
+    require(edit.ReadingArea().W == 0 && !edit.ActiveConsoleTextField(),
+            "An empty desktop page must draw without opening the applet or a scroll region");
+    edit.Start("説明", manyLines, 4096, true, front::PagedTextEdit::SwitchPageBytes);
+    drawDesktop();
+    require(desktop.Px[166 * desktop.Width + 137] == tileColor,
+            "The portable desktop editor did not draw the authored dialog tiles");
+    const auto firstVisiblePage = desktop.Px;
+    require(edit.ReadingArea().H > 0, "The desktop editor hid overflow inside a native page");
+    AppInput scroll;
+    scroll.ReadingScroll = -100;
+    edit.Update(scroll, false);
+    drawDesktop();
+    require(desktop.Px != firstVisiblePage, "Desktop reading input did not reveal the rest of the native page");
+    scroll.ReadingScroll = 100;
+    edit.Update(scroll, false);
+    drawDesktop();
+    require(desktop.Px == firstVisiblePage, "Desktop reading input did not return to the first line");
+
+    AppInput click;
+    click.TouchX = 400;
+    click.TouchY = 422;
+    click.TouchDown = click.Touching = true;
+    edit.Update(click, false);
+    click.TouchDown = click.Touching = false;
+    click.TouchUp = true;
+    edit.Update(click, false);
+    const auto desktopField = edit.ActiveConsoleTextField();
+    require(desktopField && desktopField->Multiline && desktopField->Value == manyLines &&
+            desktopField->MaxLength == front::PagedTextEdit::SwitchPageBytes,
+            "The visible desktop edit button did not request the bounded keyboard");
+    applet(false, "ignored");
+    const std::optional<InputResult> desktopResult = key(BTN_X);
+    require(desktopResult && desktopResult->Accepted && desktopResult->Value == manyLines,
+            "Desktop pagination changed the UTF-8 text after keyboard cancellation");
+    desktopArt = savedArt;
     STR::DefaultLangCode=previousLanguage;
     std::puts("portable applet: 4,096 bytes, page overflow refused, cancellation and UTF-8 boundary preserved");
 }

@@ -1189,7 +1189,7 @@ void CASScreen::Draw(Canvas& top, Canvas& bottom) {
         _Cfg.Desktop = true;
         DrawDesktop(top);
 #ifndef __3DS__
-        if (_PagedBio.IsOpen()) _PagedBio.Draw(top);
+        if (_PagedBio.IsOpen()) _PagedBio.Draw(top, true);
 #endif
         return;
     }

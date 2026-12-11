@@ -254,6 +254,10 @@ void PagedTextEdit::Close() {
     _Buttons = {};
     _Page = 0;
     _Editing = _TooLong = false;
+#ifndef __3DS__
+    _ReadingArea = {};
+    _FirstLine = _MaxFirstLine = 0;
+#endif
 }
 
 unsigned PagedTextEdit::RoomForPage() const {
@@ -339,6 +343,12 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
         return {};
     }
     if (_Editing) return {};
+#ifndef __3DS__
+    const int scroll = in.ReadingScroll + (_ReadingArea.Contains(in.TouchX, in.TouchY) ? in.WheelY : 0);
+    const int direction = ((in.Down & BTN_DOWN) != 0) - ((in.Down & BTN_UP) != 0);
+    _FirstLine = std::clamp(_FirstLine - scroll * 3 + direction, 0, _MaxFirstLine);
+    const size_t previousPage = _Page;
+#endif
     enum Control { Previous, Next, Edit, Apply, Cancel };
     int target = -1;
     for (size_t i = 0; i < _Buttons.size(); ++i)
@@ -357,6 +367,9 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
         }
         _TooLong = false;
     }
+#ifndef __3DS__
+    if (_Page != previousPage) _FirstLine = _MaxFirstLine = 0;
+#endif
     if (target == Edit && CanEditPage()) {
         if (!systemKeyboard) _Editing = true;
         else {
@@ -386,25 +399,74 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
     return {};
 }
 
-void PagedTextEdit::Draw(Canvas& c) {
+void PagedTextEdit::Draw(Canvas& c, bool desktop) {
     if (!IsOpen()) return;
-    const int w = std::min(c.Width - 16, 460), h = std::min(c.Height - 16, 228);
+#ifdef __3DS__
+    desktop = false;
+#endif
+    const int w = std::min(c.Width - 16, desktop ? 544 : 460);
+    const int h = std::min(c.Height - 16, desktop ? 304 : 228);
     const Rect panel((c.Width - w) / 2, (c.Height - h) / 2, w, h);
     c.Dim(0, 0, c.Width, c.Height, 90);
-    c.FillRoundRect(panel, 8, col::Navy);
-    c.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 8, col::TextBlue);
-    TextCenteredUTF8(c, TS1Size::S12, Rect(panel.X, panel.Y + 5, w, 18),
-                     FitUTF8(TS1Size::S12, _Label, w - 12), col::TextGold);
     const auto& page = _Pages[_Page];
-    const auto lines = WrapUTF8(TS1Size::S10, page, w - 20);
-    const auto foot = panel.Bottom() - 42;
-    for (int y = panel.Y + 30, line = 0; y + 12 < foot && line < int(lines.size()); y += 12, ++line)
-        TextUTF8(c, TS1Size::S10, panel.X + 10, y, lines[size_t(line)], col::Text);
-    const auto& controls=CompactSupplementalControls();
+    const auto& controls = CompactSupplementalControls();
     const auto position = _TooLong || page.size() > _PageBytes ? controls.pageTooLong
         : std::to_string(_Page + 1) + "/" + std::to_string(_Pages.size());
-    TextCenteredUTF8(c,TS1Size::S10,Rect(panel.X,foot-1,w,15),
-        FitUTF8(TS1Size::S10,position,w-12),col::TextBlue);
+    const int foot = panel.Bottom() - (desktop ? 66 : 42);
+#ifndef __3DS__
+    if (desktop) {
+        original::InstallTextBackendIfNeeded();
+        c.FillRect(panel, RGBA(9, 21, 56));
+        c.StrokeRect(panel.X, panel.Y, panel.W, panel.H, RGBA(107, 142, 177));
+        DrawOriginalDialogPanel(c, panel);
+        _ReadingArea = Rect(panel.X + 17, panel.Y + 44, w - 34, foot - panel.Y - 44);
+        c.FillRect(_ReadingArea, RGBA(4, 11, 32));
+        c.StrokeRect(_ReadingArea.X, _ReadingArea.Y, _ReadingArea.W, _ReadingArea.H, RGBA(80, 105, 147));
+
+        auto frame = original::Raster(c);
+        const int language = original::TextLanguage();
+        const auto label = [&](std::string_view text, const Rect& box) {
+            if (text.empty()) return;
+            odh_host::TextOverlayStyle style;
+            style.x = box.X;
+            style.y = box.Y;
+            style.width = box.W;
+            style.height = box.H;
+            style.font_size_px = 15;
+            style.centered = true;
+            style.background = {0, 0, 0, 0};
+            (void)odh_host::draw_text_overlay(frame, text, language, style);
+        };
+        label(_Label, Rect(panel.X + 16, panel.Y + 11, w - 32, 27));
+        odh_host::TextOverlayStyle body;
+        body.x = _ReadingArea.X;
+        body.y = _ReadingArea.Y;
+        body.width = _ReadingArea.W;
+        body.height = _ReadingArea.H;
+        body.font_size_px = 15;
+        body.padding = 6;
+        body.wrap_lines = true;
+        body.first_line = _FirstLine;
+        body.background = {0, 0, 0, 0};
+        const auto result = page.empty() ? odh_host::TextOverlayResult{}
+                                         : odh_host::draw_text_overlay(frame, page, language, body);
+        _FirstLine = int(result.first_line);
+        _MaxFirstLine = int(result.max_first_line);
+        label(position, Rect(panel.X + 16, foot, w - 32, 22));
+        original::Copy(frame, c);
+    } else
+#endif
+    {
+        c.FillRoundRect(panel, 8, col::Navy);
+        c.StrokeRoundRect(panel.X, panel.Y, panel.W, panel.H, 8, col::TextBlue);
+        TextCenteredUTF8(c, TS1Size::S12, Rect(panel.X, panel.Y + 5, w, 18),
+                         FitUTF8(TS1Size::S12, _Label, w - 12), col::TextGold);
+        const auto lines = WrapUTF8(TS1Size::S10, page, w - 20);
+        for (int y = panel.Y + 30, line = 0; y + 12 < foot && line < int(lines.size()); y += 12, ++line)
+            TextUTF8(c, TS1Size::S10, panel.X + 10, y, lines[size_t(line)], col::Text);
+        TextCenteredUTF8(c, TS1Size::S10, Rect(panel.X, foot - 1, w, 15),
+                         FitUTF8(TS1Size::S10, position, w - 12), col::TextBlue);
+    }
     auto& labels=FrontStrings::Get();
     const std::array<std::string,5> names{"<",">",controls.edit,
         labels.GetUTF8(152,0,"OK"),labels.GetUTF8(152,1,"Cancel")};
@@ -412,7 +474,8 @@ void PagedTextEdit::Draw(Canvas& c) {
     for (size_t i = 0; i < _Buttons.size(); ++i) {
         auto& b = _Buttons[i];
         b.Label = names[i];
-        b.R = Rect(panel.X + 10 + int(i) * bw, panel.Bottom() - 25, bw - 2, 20);
+        b.R = Rect(panel.X + 10 + int(i) * bw, panel.Bottom() - (desktop ? 43 : 25),
+                   bw - 2, desktop ? 33 : 20);
         b.Disabled = (i == 0 && !_Page) || (i == 1 && _Page + 1 == _Pages.size() && !CanAppendPage()) ||
             (i == 2 && !CanEditPage()) || (i == 3 && _TooLong);
         b.Draw(c, true);
@@ -557,7 +620,8 @@ bool FrontDialog::UpdateLotDetails(const AppInput& in) {
 static const int DLG_W = 280;
 
 Rect FrontDialog::ReadingArea() const {
-    if (!Open || !_Desktop || _PagedText.IsOpen()) return {};
+    if (!Open || !_Desktop) return {};
+    if (_PagedText.IsOpen()) return _PagedText.ReadingArea();
     if (_LotDetails) {
         return _LotDetails->MaxDescriptionLine > 0 && _LotDetails->Focus < 0 ? _LotDetails->Fields[1] : Rect{};
     }
@@ -886,7 +950,7 @@ void FrontDialog::DrawLotDetails(Canvas& c) {
         button.Draw(c, !_Desktop);
         x += buttonWidth + gap;
     }
-    _PagedText.Draw(c);
+    _PagedText.Draw(c, _Desktop);
 }
 
 bool FrontDialog::ButtonPos(int index, int& x, int& y) const {

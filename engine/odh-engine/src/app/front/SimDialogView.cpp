@@ -1570,7 +1570,8 @@ bool SimDialogView::Draw(LotSession& s, LotScreen& lot, Canvas& top, Canvas& bot
     _UsePagedText = true;
 #endif
     if (_PagedInput.IsOpen() && !s.Dialogs.empty() && _PagedInputOwner == dialogId) {
-        _PagedInput.Draw(bottom);
+        _PagedInput.Draw(bottom, lot.Desktop);
+        _ReadingArea = _PagedInput.ReadingArea();
         return true;
     }
     if (_CompactClothesOpen && (s.Dialogs.empty() || s.Dialogs.front().Type != 6)) {

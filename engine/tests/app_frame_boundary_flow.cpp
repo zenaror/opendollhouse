@@ -2014,17 +2014,18 @@ static int compactCasLocalization(const std::string& data, const std::string& sa
     return 0;
 }
 
-static int casUnicode(bool desktop, const std::string& data, const std::string& save) {
+static int casUnicode(bool desktop, const std::string& data, const std::string& save, bool pagedBiography = false) {
     using namespace simapp::cas;
     using namespace simapp::front;
     CASScreen::Config config;
     config.DataRoot = data;
     config.UserDataDir = save + "/UserData";
     config.Desktop = desktop;
+    if (pagedBiography) config.BiographyPageBytes = PagedTextEdit::SwitchPageBytes;
     CASScreen screen(config);
     require(screen.Ready(), "CAS Unicode fixture failed to initialize");
     Canvas top(desktop ? 800 : 400, desktop ? 600 : 240), bottom(320, 240);
-    const auto draw = [&] { screen.Draw(top, bottom); };
+    const auto draw = [&] { screen.Draw(top, pagedBiography ? top : bottom); };
     const auto press = [&](uint32_t key) { AppInput input; input.Down = key; screen.Update(input, 16); };
     const auto tap = [&](const char* id) {
         AppInput input;
@@ -2074,7 +2075,21 @@ static int casUnicode(bool desktop, const std::string& data, const std::string& 
     }
     value = bio;
     tap("bio");
-    if (desktop) {
+    if (pagedBiography) {
+        draw();
+        require(!screen.WantsTextInput() && !screen.ActiveConsoleTextField(),
+                "Switch CAS should wait for the pager's Edit action");
+        require(top.Px[210 * top.Width + 151] == RGBA(4, 11, 32),
+                "Switch CAS did not draw the desktop biography text field");
+        press(BTN_A);
+        const auto field = screen.ActiveConsoleTextField();
+        require(field && field->Multiline && field->MaxLength == PagedTextEdit::SwitchPageBytes,
+                "Switch CAS lost the native multiline keyboard contract");
+        AppInput text;
+        text.ConsoleText = AppInput::ConsoleTextResult{true, bio};
+        screen.Update(text, 16);
+        press(BTN_X);
+    } else if (desktop) {
         require(screen.WantsTextInput(), "PC biography field is not editing");
         AppInput text;
         text.TextEvents = {{AppInput::TextEvent::Type::Insert, bio}};
@@ -2090,7 +2105,16 @@ static int casUnicode(bool desktop, const std::string& data, const std::string& 
     }
     keep = false;
     tap("bio");
-    if (desktop) {
+    if (pagedBiography) {
+        draw();
+        press(BTN_A);
+        const auto field = screen.ActiveConsoleTextField();
+        require(field && field->Value == bio, "Switch CAS did not reopen with UTF-8 text");
+        AppInput cancel;
+        cancel.ConsoleText = AppInput::ConsoleTextResult{false, "ignored"};
+        screen.Update(cancel, 16);
+        press(BTN_B);
+    } else if (desktop) {
         const auto field = screen.ActiveConsoleTextField();
         require(field && field->Value == bio, "PC biography did not reopen with UTF-8 text");
         AppInput cancel;
@@ -2486,6 +2510,56 @@ static int ordinaryPopup(App& app, LotSession& lot) {
                 "The native page editor lost UTF-8 text or submitted to the wrong dialog after queue growth");
         std::cout << "PASS VM native text editor preserves the prompt on cancel and submits 4096 exact UTF-8 bytes after queue growth\n";
     }
+    return 0;
+}
+
+static int desktopVMPagedEntry(App& app, LotSession& lot, bool paged) {
+    using FSO::SimAntics::Model::VMDialogInfo;
+    using FSO::SimAntics::Primitives::VMDialogType;
+    using FSO::SimAntics::Primitives::VMDialogResult;
+    app.Speed = 0;
+    auto& actor = fixtureAdult(lot);
+    while (!lot.Dialogs.empty()) lot.RespondDialog(0);
+    VMDialogInfo prompt;
+    prompt.Operand.Type = VMDialogType::TextEntry;
+    prompt.Title = "Enter text";
+    prompt.Message = "Value returned to SimAntics";
+    prompt.Caller = &actor;
+    prompt.Block = true;
+    const auto answer = std::make_shared<VMDialogResult>();
+    answer->Type = prompt.Operand.Type;
+    actor.Thread->BlockingState = answer;
+    lot.VM()->SignalDialog(prompt);
+    app.Frame({}, 0);
+    const auto& screen = app.DesktopCanvas();
+    const auto fieldEdge = size_t(screen.Height / 2 - 90) * screen.Width + screen.Width / 2 - 252;
+    require(app.DrawnFrame().modal, "SimAntics prompt was missing");
+    require(app.WantsTextInput() != paged, "The VM fixture did not use the expected input route");
+    if (!paged) {
+        AppInput input;
+        input.TextEvents = {{AppInput::TextEvent::Type::Insert, "東京 Ира"}};
+        app.Frame(input, 0);
+        button16(app, BTN_A);
+        require(answer->Responded && answer->ResponseText == "東京 Ира",
+                "Inline PC prompt did not return the UTF-8 answer");
+        std::cout << "PASS PC answered the real VM prompt inline\n";
+        return 0;
+    }
+    button16(app, BTN_A);
+    require(screen.Px[fieldEdge] == RGBA(4, 11, 32), "Portable VM prompt did not draw the desktop editor field");
+    button16(app, BTN_B);
+    require(!answer->Responded && lot.Dialogs.size() == 1, "Cancel in the editor answered the VM");
+    button16(app, BTN_A);
+    button16(app, BTN_A);
+    const auto field = app.ActiveConsoleTextField();
+    require(field && !field->Multiline && field->Value.empty(), "VM editor did not open native single-line input");
+    AppInput entry;
+    entry.ConsoleText = AppInput::ConsoleTextResult{true, "東京 Ира"};
+    app.Frame(entry, 0);
+    button16(app, BTN_X);
+    require(answer->Responded && answer->ResponseText == "東京 Ира" && lot.Dialogs.empty(),
+            "Portable VM prompt changed the UTF-8 answer or left the prompt pending");
+    std::cout << "PASS desktop native pager cancelled and answered the real VM prompt\n";
     return 0;
 }
 
@@ -4745,10 +4819,13 @@ static int tutorialGesture(App& app, LotSession& session) {
 }
 
 int main(int argc,char**argv){try{
- require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-object-hover|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-live-assets|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-zodiac|desktop-zodiac|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details|compact-popup|desktop-popup|compact-cas-text|desktop-cas-text|compact-download-save|desktop-download-reopen|desktop-download-absent");
+ require(argc==5,"usage: frame-boundary DATA SAVE CACHE dialog|notice|travel|normal|edge|presented|vacation-picker|loading-art|audio-home|audio-downtown|audio-studio|audio-resume-studio|compact-tutorial|compact-focus|compact-object-hover|compact-catalog|compact-lighting|desktop-lighting|compact-rezone|compact-parity|compact-live-assets|compact-save|desktop-reopen|compact-wardrobe|desktop-wardrobe|compact-build-repeat|desktop-build-repeat|compact-cas-default|desktop-cas-default|compact-zodiac|desktop-zodiac|compact-visit-art|desktop-visit-art|compact-old-town-art|desktop-old-town-art|compact-spellbook|desktop-spellbook|compact-phonebook|desktop-phonebook|compact-details|desktop-details|compact-popup|desktop-popup|compact-cas-text|desktop-cas-text|switch-cas-text|desktop-vm-entry|portable-vm-entry|compact-download-save|desktop-download-reopen|desktop-download-absent");
  if(std::string(argv[4])=="loading-art")return loadingArt(argv[1]);
  const std::string mode=argv[4];
  const bool compact = mode.rfind("compact-",0)==0;
+ const bool portableVMEntry = mode == "portable-vm-entry";
+ const bool vmEntry = portableVMEntry || mode == "desktop-vm-entry";
+ const bool casText = mode == "switch-cas-text" || mode == "desktop-cas-text" || mode == "compact-cas-text";
  const bool phonebookPages = mode.rfind("phonebook-pages-",0)==0;
  const bool casReading = mode=="portable-cas-reading" || mode=="compact-cas-reading";
  const bool popupPortrait = mode=="desktop-popup-definition-portrait";
@@ -4772,7 +4849,7 @@ int main(int argc,char**argv){try{
      c.LanguageCode=workDetail ? 14 : mode=="compact-cas-thai" ? 19 : 15;
  if (buildHUD || editorHUD) c.LanguageCode = 14;
  c.PortableControls=casReading || mode=="portable-desktop-touch" || (phonebookPages && mode!="phonebook-pages-wheel");
- if (mode=="portable-pause-label" || mode=="portable-build-hud" || mode=="portable-editor-pause") c.PortableControls = true;
+ if (mode=="portable-pause-label" || mode=="portable-build-hud" || mode=="portable-editor-pause" || portableVMEntry) c.PortableControls = true;
  if(expansionDetail) {
      c.PortableControls=mode.rfind("portable-",0)==0;
      c.LanguageCode=std::stoi(mode.substr(mode.find_last_of('-')+1));
@@ -4798,11 +4875,11 @@ int main(int argc,char**argv){try{
      return casModalCapture(c.Desktop,c.DataRoot,c.SaveRoot);
  }
  if(localizedCas)return compactCasLocalization(c.DataRoot,c.SaveRoot,mode=="compact-cas-thai");
- if (mode=="desktop-cas-default" || mode=="compact-cas-default" ||
-     mode=="desktop-cas-text" || mode=="compact-cas-text") {
+ if (mode=="desktop-cas-default" || mode=="compact-cas-default" || casText) {
   int x=0,y=0;
   require(a.ScriptHousePos(69,x,y),"CAS fixture did not finish the game startup");
-  if(mode=="desktop-cas-text" || mode=="compact-cas-text") return casUnicode(c.Desktop,c.DataRoot,c.SaveRoot);
+  if(casText)
+   return casUnicode(c.Desktop,c.DataRoot,c.SaveRoot,mode=="switch-cas-text");
   return casDefault(c.Desktop,c.DataRoot,c.SaveRoot);
  }
  if (audioTest) return lotLoadingAudio(a, mode, titleMusicRequested);
@@ -4823,7 +4900,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-spellbook" || mode=="compact-spellbook" ||
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
-                           mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
+                           mode=="desktop-popup" || mode=="compact-popup" || vmEntry || phonebookPages || cancelTutorial || popupPortrait ||
                            mode=="portable-desktop-touch" || pause || buildHUD || workDetail || expansionDetail || zodiac || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
@@ -4858,6 +4935,7 @@ int main(int argc,char**argv){try{
  if(phonebookPages)return phonebookParity(a,*s,std::string_view(mode).substr(16));
  if(mode=="desktop-details" || mode=="compact-details")return catalogDetailsParity(a,*s);
  if(mode=="desktop-popup" || mode=="compact-popup")return ordinaryPopup(a,*s);
+ if(vmEntry)return desktopVMPagedEntry(a,*s,portableVMEntry);
  if(popupPortrait)return popupDefinitionPortrait(a,*s);
  if(looseDownload)return looseDownloadRoundTrip(a,*s,mode);
  if(mode=="compact-save")return compactSave(a,*s);

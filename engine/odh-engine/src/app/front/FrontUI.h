@@ -81,7 +81,13 @@ public:
                unsigned pageBytes = NativePageBytes, unsigned maxCharacters = 0);
     bool IsOpen() const { return !_Pages.empty(); }
     void Close();
-    void Draw(Canvas& c);
+    void Draw(Canvas& c, bool desktop);
+    Rect ReadingArea() const {
+#ifndef __3DS__
+        if (IsOpen() && !_Editing && _MaxFirstLine > 0) return _ReadingArea;
+#endif
+        return {};
+    }
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     std::optional<AppInput::ConsoleTextResult> Update(const AppInput& in, bool systemKeyboard);
 private:
@@ -94,6 +100,10 @@ private:
     bool _Multiline = false;
     bool _Editing = false;
     bool _TooLong = false;
+#ifndef __3DS__
+    Rect _ReadingArea;
+    int _FirstLine = 0, _MaxFirstLine = 0;
+#endif
     unsigned RoomForPage() const;
     unsigned KeyboardLimit() const;
     std::size_t CharacterRoomForPage() const;

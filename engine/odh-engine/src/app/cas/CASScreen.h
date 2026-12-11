@@ -65,7 +65,14 @@ public:
     void Draw(Canvas& top, Canvas& bottom);
 
     bool WantsTextInput() const { return _Ready && _State == State::Editing && _Cfg.Desktop && !_Dialog.Open && !_TextField.empty(); }
-    Rect DialogReadingArea() const { return _Dialog.Open ? _DialogReadingArea : Rect{}; }
+    Rect DialogReadingArea() const {
+        if (_Dialog.Open) return _DialogReadingArea;
+#ifndef __3DS__
+        return _PagedBio.ReadingArea();
+#else
+        return {};
+#endif
+    }
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool Ready() const { return _Ready; }          // catalogue + avatar data available (else Error says why)
     std::string Error;
