@@ -534,7 +534,12 @@ static std::filesystem::path PatchPathOnSD(const std::filesystem::path& selected
     return absolute ? selected : std::filesystem::path(APP_ROOT) / selected;
 }
 
-static std::optional<std::filesystem::path> StartupResourcePatches(int argc, char** argv) {
+struct StartupPatchSelection {
+    std::optional<std::filesystem::path> Root;
+    int ExitStatus = 0;
+};
+
+static StartupPatchSelection StartupResourcePatches(int argc, char** argv) {
     namespace fs = std::filesystem;
     const fs::path inbox = fs::path(APP_ROOT) / "reference-patches-import";
     const auto activate = [&](const fs::path& importSource, const fs::path& overrideRoot) {
@@ -548,9 +553,9 @@ static std::optional<std::filesystem::path> StartupResourcePatches(int argc, cha
     try {
         auto request = odh_host::reference_patch_arguments(argc, argv);
         if (!request.ImportSource.empty() || !request.OverrideRoot.empty())
-            return activate(request.ImportSource.empty() ? fs::path{} : PatchPathOnSD(request.ImportSource),
-                            request.OverrideRoot.empty() ? fs::path{} : PatchPathOnSD(request.OverrideRoot));
-        if (!menu) return activate({}, {});
+            return {activate(request.ImportSource.empty() ? fs::path{} : PatchPathOnSD(request.ImportSource),
+                             request.OverrideRoot.empty() ? fs::path{} : PatchPathOnSD(request.OverrideRoot))};
+        if (!menu) return {activate({}, {})};
     } catch (const std::exception& exception) {
         std::fprintf(stderr, "%s\n", exception.what());
         failed = true;
@@ -560,12 +565,12 @@ static std::optional<std::filesystem::path> StartupResourcePatches(int argc, cha
     while (aptMainLoop()) {
         hidScanInput();
         const auto pressed = hidKeysDown();
-        if (pressed & KEY_B) return {};
+        if (pressed & KEY_B) break;
         try {
-            if (pressed & KEY_A) return activate({}, {});
-            if (pressed & KEY_X) return activate(inbox, {});
+            if (pressed & KEY_A) return {activate({}, {})};
+            if (pressed & KEY_X) return {activate(inbox, {})};
             if (pressed & KEY_Y) {
-                if (const auto path = ChoosePatchOverride()) return activate({}, PatchPathOnSD(*path));
+                if (const auto path = ChoosePatchOverride()) return {activate({}, PatchPathOnSD(*path))};
             }
         } catch (const std::exception& exception) {
             std::fprintf(stderr, "%s\n", exception.what());
@@ -585,7 +590,7 @@ static std::optional<std::filesystem::path> StartupResourcePatches(int argc, cha
         gfxSwapBuffers();
         gspWaitForVBlank();
     }
-    return {};
+    return {std::nullopt, failed ? 1 : 0};
 }
 
 static int RunGame(bool isNew3DS, int argc, char** argv) {
@@ -610,7 +615,7 @@ static int RunGame(bool isNew3DS, int argc, char** argv) {
     }
 
     const auto resourcePatches = StartupResourcePatches(argc, argv);
-    if (!resourcePatches) return 0;
+    if (!resourcePatches.Root) return resourcePatches.ExitStatus;
 
     auto hostApp = std::make_unique<App>();
     App* app = hostApp.get();
@@ -627,7 +632,7 @@ static int RunGame(bool isNew3DS, int argc, char** argv) {
     cfg.DataRoot = DATA_ROOT;
     cfg.SaveRoot = SAVE_ROOT;
     cfg.CacheDir = CACHE_DIR;
-    cfg.ResourcePatchRoot = resourcePatches->generic_string();
+    cfg.ResourcePatchRoot = resourcePatches.Root->generic_string();
     cfg.ScrollBuffer = 64;      // 3 static layers x 464x304 x 8 bytes = 3.4 MB
     cfg.VMBudgetMs = 14.0;      // at most ~14 ms of SimAntics per frame; ultra speed degrades gracefully
     cfg.ThumbInterval = 2;      // touch-screen copy of the lot at half rate (saves ~1.5 M instructions/frame)
