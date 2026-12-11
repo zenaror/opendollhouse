@@ -552,6 +552,32 @@ static int compactTutorial(App& app, LotSession& session) {
     return 0;
 }
 
+static int compactOptionsTouchGeometry(App& app) {
+    app.Speed = 0;
+    app.Lot()->SetMode(LotScreen::Mode::Options);
+    frame16(app);
+    require(!app.Lot()->HasModalSimDialog(), "a modal obscured Options");
+    app.SetHostFocusEventsAvailable(true);
+    front::GameOptions::Get().Current = front::GameOptions::Page::Play;
+    frame16(app);
+    const auto& hits = app.Lot()->Hits;
+    const auto find = [&](const std::string& id) {
+        const auto it = std::find_if(hits.begin(), hits.end(), [&](const auto& hit) { return hit.Id == id; });
+        require(it != hits.end(), "compact play option was not visible");
+        return it->R;
+    };
+    const auto background = find("gopt_background");
+    const auto reset = find("gopt_tutorial_reset");
+    for (int y = background.Y; y < background.Bottom(); ++y)
+        for (int x = background.X; x < background.Right(); ++x)
+            require(app.Lot()->HitAt(x, y) == "gopt_background",
+                    "Another control stole a Background Simulation touch");
+    require(app.Lot()->HitAt(reset.X + 8, reset.Y + 8) == "gopt_tutorial_reset",
+            "Reset Tutorial lost its touch target");
+    std::cout << "PASS compact Background Simulation and Reset Tutorial have separate touch targets\n";
+    return 0;
+}
+
 static int cancelTutorialFromOptions(App& app, LotSession& session) {
     using namespace FSO::LotView::Model;
     // Tutorial.iff, OBJD 16807. Exercise its authored cancel tree, with no
@@ -4993,6 +5019,7 @@ int main(int argc,char**argv){try{
  auto vm=s->VM();
  if(mode=="vacation-picker")return vacationPicker(a,*s);
  if(mode=="compact-tutorial")return compactTutorial(a,*s);
+ if(mode=="compact-options-touch-geometry")return compactOptionsTouchGeometry(a);
  if(mode=="compact-residual-panels")return compactResidualPanels(a,*s);
  if(cancelTutorial)return cancelTutorialFromOptions(a,*s);
  if(mode=="compact-focus")return compactFocus(a,*s);

@@ -121,10 +121,13 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
     std::string title = Current == Page::Graphics ? T.UIUTF8(145, 7, "Graphics Options") : Current == Page::Sound ? T.UIUTF8(145, 9, "Sound Options") : T.UIUTF8(145, 11, "Play Options");
     TextUTF8(c, TS1Size::S11, r.X + 6, py, FitUTF8(TS1Size::S11, title, r.W - 12), RGBA(255, 216, 96), RGBA(0, 0, 30, 200));
     py += desktop ? 14 : 16;
+    const int col2 = r.X + r.W / 2 + 2;
     auto check = [&](int cx, int cy, const std::string& label, bool on, const std::string& id, bool disabled) {
         if (g_Check.Width > 0) DrawFrame(c, g_Check, 6, disabled ? (on ? 5 : 4) : (on ? 2 : 0), cx, cy);
         else { c.StrokeRect(cx + 1, cy + 1, 12, 12, RGBA(200, 220, 255)); if (on) c.FillRect(cx + 4, cy + 4, 6, 6, RGBA(0, 255, 255)); }
-        const auto fitted = FitUTF8(TS1Size::S10, label, std::max(0, r.W / 2 - 23));
+        int labelWidth = r.W / 2 - 23;
+        if (!desktop && cx < col2) labelWidth = std::min(labelWidth, col2 - cx - 21);
+        const auto fitted = FitUTF8(TS1Size::S10, label, std::max(0, labelWidth));
         TextUTF8(c, TS1Size::S10, cx + 17, cy + 1, fitted, disabled ? disabledColor : enabledColor, RGBA(0, 0, 30, 160));
         if (!disabled) hit(Rect(cx - 2, cy - 2, 21 + TextWidthUTF8(TS1Size::S10, fitted), 18), id);
     };
@@ -148,7 +151,6 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
             if (enabled) hit(Rect(rx, cy - 2, choiceWidth, 16), idBase + std::to_string(i));
         }
     };
-    const int col2 = r.X + r.W / 2 + 2;
     if (Current == Page::Graphics) {
         check(r.X + 6, py, T.UIUTF8(145, 14, "Anti-alias"), st.AntiAlias, "gopt_aa", !world);
         check(col2, py, T.UIUTF8(145, 17, "Shadows"), st.Shadows, "gopt_shadows", !world);
@@ -185,7 +187,8 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         check(col2, py + 54, T.UIUTF8(145, 81, "Export HTML"), st.ExportHTML, "gopt_html", false);
         const bool reset = FE && FE->Model().CanResetTutorial();
         const auto label = FitUTF8(TS1Size::S10, T.UIUTF8(153, 7, "Reset Tutorial"), r.W - 42);
-        const Rect box(r.X + 6, py + 67, std::min(r.W - 12, TextWidthUTF8(TS1Size::S10, label) + 30), 22);
+        const Rect box(r.X + 6, py + (desktop ? 67 : 72),
+                       std::min(r.W - 12, TextWidthUTF8(TS1Size::S10, label) + 30), 22);
         DrawFrame(c, g_TutorialReset, 4, reset ? 0 : 3, box.X, box.Y);
         TextUTF8(c, TS1Size::S10, box.X + 26, box.Y + 8, label,
             reset ? RGBA(255, 255, 255) : RGBA(120, 130, 170));
