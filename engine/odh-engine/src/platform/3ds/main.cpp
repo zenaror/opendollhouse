@@ -33,6 +33,7 @@
 #include <malloc.h>
 #include <new>
 #include <string>
+#include <string_view>
 #include "app/App.h"
 #include "app/front/FrontAudio.h"
 #include "app/Font.h"
@@ -421,11 +422,19 @@ static std::optional<uint8_t> StartupLanguage() {
     while (aptMainLoop()) {
         if (redraw) {
             top.Clear(navy);
-            DrawTextCentered(top,FontId::Title,{0,47,400,34},"Choose your language",white);
             const auto& lang = odh_host::game_languages[selected];
+            const bool portuguese = std::string_view(lang.tag) == "pt-BR";
+            front::TextCenteredUTF8(top,FontId::Title,{0,47,400,34},
+                portuguese ? "Escolha o idioma do jogo" : "Choose your language",white);
             front::TextCenteredUTF8(top,FontId::Bold,{0,87,400,24},std::string(lang.name)+" ("+lang.tag+")",white);
-            DrawTextCentered(top,FontId::Small,{0,139,400,24},"Use the D-pad or touch a language, then select OK.",white);
-            if (writeError) DrawTextCentered(top,FontId::Small,{0,171,400,24},"Could not save the language. Check the SD card and retry.",white);
+            front::TextCenteredUTF8(top,FontId::Small,{0,139,400,24},
+                portuguese ? "Use o direcional ou toque em um idioma. Depois, selecione OK."
+                           : "Use the D-pad or touch a language, then select OK.",white);
+            if (writeError) {
+                front::TextCenteredUTF8(top,FontId::Small,{0,171,400,24},
+                    portuguese ? "Não foi possível salvar o idioma. Verifique o cartão SD."
+                               : "Could not save the language. Check the SD card and retry.",white);
+            }
             bottom.Clear(navy);
             for (int n=0; n<rows*cols; ++n) {
                 const Rect cell((n/rows)*160+3,(n%rows)*rowHeight+1,154,rowHeight-1);
@@ -436,7 +445,7 @@ static std::optional<uint8_t> StartupLanguage() {
             bottom.FillRoundRect(confirm,4,blue);
             bottom.FillRoundRect(cancel,4,blue);
             DrawTextCentered(bottom,FontId::Bold,confirm,"A   OK",white);
-            DrawTextCentered(bottom,FontId::Bold,cancel,"B   Back",white);
+            front::TextCenteredUTF8(bottom,FontId::Bold,cancel,portuguese ? "B   Cancelar" : "B   Back",white);
             BlitCanvas(top,GFX_TOP); BlitCanvas(bottom,GFX_BOTTOM);
             gfxFlushBuffers(); gfxSwapBuffers();
             redraw = false;
@@ -456,7 +465,7 @@ static std::optional<uint8_t> StartupLanguage() {
             else if (confirm.Contains(touch.px,touch.py)) accept = true;
             else if (cancel.Contains(touch.px,touch.py)) back = true;
         }
-        if (back) return saved;
+        if (back) return {};
         if (accept) {
             const uint8_t code = uint8_t(selected+1);
             if (WriteHandheldLanguage(SAVE_ROOT,code)) {

@@ -32,7 +32,8 @@ in-memory measurements.
 
 Choose the game language on first launch. Use the D-pad or touch a language,
 then press A or tap OK. Hold L while starting the app to change this choice.
-The preference is stored in `3ds/OpenDollhouse/saves/language.txt`.
+Press B or tap Back to exit the app and keep any previous choice. The preference
+is stored in `3ds/OpenDollhouse/saves/language.txt`.
 
 To import the optional verified reference patches, place your four PIFF
 files in `3ds/OpenDollhouse/reference-patches-import`. Hold **Select**

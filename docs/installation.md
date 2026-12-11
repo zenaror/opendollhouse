@@ -63,8 +63,8 @@ and the game remembers it for later launches.
 
 To change it later, hold the **left shoulder button** while starting the game
 until the chooser appears. On Vita and New 3DS this is **L**. On Switch it is
-**L** on the left Joy-Con or Pro Controller. Canceling keeps the previous
-choice. If this is your first launch, canceling exits before opening a game.
+**L** on the left Joy-Con or Pro Controller. Canceling exits before opening a
+game and keeps any previous choice.
 
 ### Optional faster first start on Vita and Switch
 
