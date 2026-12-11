@@ -264,6 +264,34 @@ static int vacationPicker(App& app, LotSession& session) {
  return 0;
 }
 
+static int creditsPresentation(App& app) {
+    int x = 0, y = 0;
+    require(app.ScriptHousePos(69, x, y), "Credits setup needs the real neighborhood");
+    frame16(app);
+    require(app.ScriptButtonPos("credits", x, y), "the neighborhood logo is missing");
+    click16(app, x, y);
+    require(app.Front()->InSubScreen(), "the neighborhood logo did not open Credits");
+    frame16(app);
+    const auto initial = app.Top.Px;
+    const auto bandStart = size_t(app.Top.Width) * (app.Top.Height / 3);
+    const auto bandEnd = size_t(app.Top.Width) * (app.Top.Height * 5 / 6);
+    AppInput down;
+    down.Held = BTN_DOWN;
+    bool animated = false;
+    for (int i = 0; i < 200 && !animated; ++i) {
+        frame16(app, down);
+        animated = !std::equal(initial.begin() + bandStart, initial.begin() + bandEnd,
+                               app.Top.Px.begin() + bandStart);
+    }
+    require(animated, "the Credits lines never appeared on the game canvas");
+    button16(app, BTN_B);
+    frame16(app);
+    require(!app.Front()->InSubScreen() && plainMap(app.DrawnFrame()),
+            "closing Credits did not restore the map");
+    std::cout << "PASS Credits scroll on the game canvas and return to the neighborhood\n";
+    return 0;
+}
+
 static int presented(App& a){
  a.Speed=0;
  bool sawLoading=false,sawTransitionLoading=false,sawMap=false;
@@ -4991,6 +5019,7 @@ int main(int argc,char**argv){try{
  }
  if (audioTest) return lotLoadingAudio(a, mode, titleMusicRequested);
  if(mode=="presented")return presented(a);
+ if(mode=="desktop-credits" || mode=="compact-credits")return creditsPresentation(a);
  if(mode=="desktop-old-town-art" || mode=="compact-old-town-art")return oldTownArt(a);
  if(mode=="compact-rezone")return compactRezone(a);
  if(mode=="compact-retry-import" || mode=="desktop-retry-import")return retryableMapImports(a);

@@ -7,6 +7,7 @@
 #include "app/front/CASBridge.h"
 #include "app/front/FrontStrings.h"
 #include "app/front/FrontUI.h"
+#include "app/front/CompactText.h"
 #include "app/front/TS1Font.h"
 #include "app/front/ResGraphics.h"
 #include "content/ContentManager.h"
@@ -155,38 +156,55 @@ public:
     CreditsScreen() {
         auto& S = FrontStrings::Get();
         for (int i = 0; i < 200; i++) {
-            std::string s = S.Get(163, i, "\x01");
+            std::string s = S.GetUTF8(163, i, "\x01");
             if (s == "\x01") break;
             _Lines.push_back(s == "[F]" ? std::string() : s);
         }
         ResGraphics::Get().LoadScaled("kSimsLogo", 0.25f, _Logo);
     }
     bool Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom) override {
-        _T += dtMs;
+        const bool singleScreen = &top == &bottom;
+        const int scrollTop = singleScreen && _Logo.Width > 0 ? _Logo.Height + 20 : 0;
+        const int scrollBottom = singleScreen ? top.Height - 44 : top.Height;
         float speed = (in.Held & BTN_DOWN) ? 120.0f : 28.0f; // pixels per second
         _Y += speed * (float)dtMs / 1000.0f;
         top.GradientV(0, 0, top.Width, top.Height, RGBA(0, 12, 70), RGBA(0, 4, 30));
-        int lh = 18;
-        int total = (int)_Lines.size() * lh + 260;
+        constexpr int lh = 18;
+        const int total = (int)_Lines.size() * lh + scrollBottom - scrollTop + 20;
         if (_Y > total) _Y = 0;
-        int y = top.Height - (int)_Y;
+        int y = scrollBottom - (int)_Y;
         for (size_t i = 0; i < _Lines.size(); i++, y += lh) {
-            if (y < -lh || y > top.Height) continue;
+            if (y < scrollTop - lh || y >= scrollBottom) continue;
             bool head = i == 0 || (i > 0 && _Lines[i - 1].empty() && !_Lines[i].empty() && _Lines[i].find('"') == std::string::npos);
-            TextCentered(top, head ? TS1Size::S14 : TS1Size::S12, Rect(0, y, top.Width, lh), _Lines[i], head ? RGBA(255, 216, 96) : RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
+            TextCenteredUTF8(top, head ? TS1Size::S14 : TS1Size::S12, Rect(0, y, top.Width, lh), _Lines[i],
+                             head ? RGBA(255, 216, 96) : RGBA(255, 255, 255), RGBA(0, 0, 0, 200));
         }
         // fade the edges
-        for (int k = 0; k < 24; k++) { top.Dim(0, k, top.Width, 1, 256 - (24 - k) * 10); top.Dim(0, top.Height - 1 - k, top.Width, 1, 256 - (24 - k) * 10); }
-        bottom.GradientV(0, 0, bottom.Width, bottom.Height, RGBA(10, 30, 110), RGBA(0, 8, 50));
-        if (_Logo.Width > 0) bottom.Blit(_Logo.Px.data(), _Logo.Width, _Logo.Height, (bottom.Width - _Logo.Width) / 2, 30, false);
-        TextCentered(bottom, TS1Size::S10, Rect(0, 200, bottom.Width, 14), FrontStrings::Get().Get(154, 4, "Maxis is an Electronic Arts brand."), RGBA(170, 190, 230));
-        TextCentered(bottom, TS1Size::S9, Rect(0, 218, bottom.Width, 14), "Tap to return  -  hold DOWN to scroll faster", RGBA(120, 140, 190));
+        for (int k = 0; k < 24; ++k) {
+            const int brightness = 256 - (24 - k) * 10;
+            top.Dim(0, scrollTop + k, top.Width, 1, brightness);
+            top.Dim(0, scrollBottom - 1 - k, top.Width, 1, brightness);
+        }
+        if (singleScreen) {
+            top.FillRect(0, 0, top.Width, scrollTop, RGBA(0, 12, 70));
+            top.FillRect(0, scrollBottom, top.Width, top.Height - scrollBottom, RGBA(0, 4, 30));
+        } else {
+            bottom.GradientV(0, 0, bottom.Width, bottom.Height, RGBA(10, 30, 110), RGBA(0, 8, 50));
+        }
+        if (_Logo.Width > 0)
+            bottom.Blit(_Logo.Px.data(), _Logo.Width, _Logo.Height, (bottom.Width - _Logo.Width) / 2, singleScreen ? 8 : 30, false);
+        const auto& strings = FrontStrings::Get();
+        const int footer = singleScreen ? scrollBottom + 3 : 200;
+        TextCenteredUTF8(bottom, TS1Size::S10, Rect(0, footer, bottom.Width, 14),
+                         strings.GetUTF8(154, 4, "Maxis is an Electronic Arts brand."), RGBA(170, 190, 230));
+        TextCenteredUTF8(bottom, TS1Size::S9, Rect(0, footer + 18, bottom.Width, 14),
+                         singleScreen ? strings.GetUTF8(152, 1, "Cancel") : "Tap to return  -  hold DOWN to scroll faster",
+                         RGBA(120, 140, 190));
         return !(in.TouchDown || (in.Down & (BTN_A | BTN_B | BTN_START)));
     }
 private:
     std::vector<std::string> _Lines;
     Canvas _Logo;
-    double _T = 0;
     float _Y = 0;
 };
 
