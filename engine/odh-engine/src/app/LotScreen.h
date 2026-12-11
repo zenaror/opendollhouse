@@ -76,6 +76,7 @@ public:
     bool CompactLivePanelOpen() const { return TutorialLivePanelOpen; }
     Rect PortableReadingArea() const;
     bool AllowsPortableWorldTouch(int x, int y) const;
+    bool HasContinuousTerrainTool() const;
     void DrawDesktop();
     std::string DesktopCameraCursorPath() const;
 #ifndef __3DS__

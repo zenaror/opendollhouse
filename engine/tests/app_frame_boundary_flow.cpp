@@ -3254,6 +3254,7 @@ static int buildHud(App& app, LotSession& session, bool desktop, bool portable) 
     app.Frame(AppInput{}, 0);
     require(!hit("build_modifier_area").W && !hit("build_modifier_erase").W,
             "Desktop Level Terrain has no invert modifier");
+    require(!lot.HasContinuousTerrainTool(), "Level Terrain must keep the ordinary rectangle gesture");
     selectTool(1);
     app.Frame(AppInput{}, 0);
     const auto invert = hit("build_modifier_area");
@@ -3301,6 +3302,22 @@ static int buildHud(App& app, LotSession& session, bool desktop, bool portable) 
     require(build.Tap("build_undo") && arch->Terrain->Heights == raised &&
             build.Tap("build_undo") && arch->Terrain->Heights == start && session.Budget() == funds,
             "The two terrain edits must be independently undoable, including their budget changes");
+    if (portable) {
+        require(lot.HasContinuousTerrainTool(), "Lower Terrain must accept a sustained portable touch");
+        point.DesktopPointer = point.DesktopShift = point.TouchDown = point.Touching = true;
+        app.Frame(point, 16);
+        require(delta() == 10, "A terrain hold must apply its first step on press");
+        point.TouchDown = false;
+        for (int tick = 0; tick < 34; ++tick) app.Frame(point, 16);
+        require(delta() > 10, "A stationary terrain hold must repeat before release");
+        point.Touching = false;
+        point.TouchUp = true;
+        app.Frame(point, 16);
+        require(build.Tap("build_undo") && arch->Terrain->Heights == start && session.Budget() == funds,
+                "A repeated terrain stroke must undo as one edit");
+        selectTool(3);
+        require(lot.HasContinuousTerrainTool(), "Grass must accept a sustained portable touch");
+    }
     for (int category = 0; category < int(UIBuildMode::Tool::Count); ++category) {
         const auto target = hit("tool" + std::to_string(category));
         require(target.W > 0, "A Build category lost its panel target");

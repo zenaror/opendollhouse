@@ -35,6 +35,7 @@ public:
     void Release() override;
     void ObserveDesktopCtrl(bool held);
     bool DesktopLevel() const;
+    bool RepeatsWhileHeld() const { return LiveElevation() || DesktopGrass(); }
     void RefreshDesktopLevelFeedback(LotControlState& state);
     bool CapturesDesktopLevelPointer() const { return Drawing && DesktopLevel(); }
     std::optional<std::array<st::Point, 2>> DesktopLevelCorners() const;

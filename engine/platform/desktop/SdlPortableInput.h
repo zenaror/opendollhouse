@@ -161,7 +161,7 @@ public:
     }
     bool Handle(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,bool focused,
                 bool textOwner,bool holdingObject=false,const simapp::Rect& readingArea={},
-                const std::function<bool(int,int)>& worldTouch={}){
+                const std::function<bool(int,int)>& worldTouch={},bool continuousTerrain=false){
         if(!Enabled())return false;
         if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_&&switchControllerAvailable_)Open(event.cdevice.which);return true;}
         if(event.type==SDL_CONTROLLERDEVICEREMOVED){
@@ -201,7 +201,7 @@ public:
             if(!focused||inputs.Discarding())return true;
             const auto point=FingerPoint(e.x,e.y);
             if(profile_==PortableInputProfile::Android && !reading_ &&
-                AndroidWorldTouch(event,state,inputs,point,!textOwner,holdingObject,worldTouch))
+                AndroidWorldTouch(event,state,inputs,point,!textOwner,holdingObject,worldTouch,continuousTerrain))
                 return true;
             if(event.type==SDL_FINGERDOWN){
                 if(owner_!=Owner::None||!point)return true;
@@ -308,6 +308,17 @@ public:
         }
         return true;
     }
+    void CommitTerrainHold(Uint32 now,simapp::AppInput& state,InputSequence& inputs,
+                           const std::function<bool(int,int)>& canHold){
+        constexpr Uint32 cameraGestureWindowMs = 120;
+        if (!pendingWorldTouch_ || !pendingWorldTouch_->continuousTerrain || inputs.Discarding() ||
+            now - pendingWorldTouch_->started < cameraGestureWindowMs || !canHold(state.TouchX,state.TouchY))
+            return;
+        // A second finger can claim the camera before this point. After a
+        // terrain stroke starts, the first finger owns it until release.
+        pendingWorldTouch_.reset();
+        Primary(true,state,inputs);
+    }
     void Frame(double milliseconds,simapp::AppInput& state,InputSequence& inputs,bool focused,bool textOwner=false){
         if(!Enabled()||!focused||inputs.Discarding())return;
         // A mouse released while unfocused must clear suppression before its
@@ -375,7 +386,7 @@ private:
     struct Finger{SDL_TouchID Device;SDL_FingerID Id;};
     using TouchPoint = std::array<int,2>;
     struct ReadingTouch { TouchPoint anchor; int lastY; bool moved; };
-    struct PendingWorldTouch { TouchPoint anchor; Uint32 started; bool holding; };
+    struct PendingWorldTouch { TouchPoint anchor; Uint32 started; bool holding; bool continuousTerrain; };
     SDL_Window* window_;SDL_Renderer* renderer_;int width_,height_;PortableInputProfile profile_;
     SDL_GameController* pad_=nullptr;SDL_JoystickID padId_=-1;int oldCursor_=-1;
     int switchControllerDevice_=0;
@@ -407,7 +418,7 @@ private:
     }
     bool AndroidWorldTouch(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,
             const std::optional<TouchPoint>& point,bool allowed,bool holdingObject,
-            const std::function<bool(int,int)>& worldTouch){
+            const std::function<bool(int,int)>& worldTouch,bool continuousTerrain){
         const auto& e=event.tfinger;
         const bool primary=finger_&&Same(*finger_,e);
         const bool secondary=cameraFinger_&&Same(*cameraFinger_,e);
@@ -434,7 +445,7 @@ private:
         if(!pendingWorldTouch_){
             if(event.type!=SDL_FINGERDOWN || owner_!=Owner::None || !point || !canStart(*point))return false;
             finger_=Finger{e.touchId,e.fingerId};owner_=Owner::Touch;
-            pendingWorldTouch_=PendingWorldTouch{*point,e.timestamp,holdingObject};
+            pendingWorldTouch_=PendingWorldTouch{*point,e.timestamp,holdingObject,continuousTerrain&&!holdingObject};
             Use(*point,state);
             inputs.Push(state,InputSequence::Kind::State);
             return true;

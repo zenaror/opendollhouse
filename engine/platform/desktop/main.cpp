@@ -1214,9 +1214,14 @@ int Run(Options options) {
             if(event.type==SDL_WINDOWEVENT&&(event.window.event==SDL_WINDOWEVENT_SIZE_CHANGED||event.window.event==SDL_WINDOWEVENT_RESIZED))
                 portable.LogGeometry("window-size");
 #endif
+#if defined(__ANDROID__)
+            const bool continuousTerrain = event.type == SDL_FINGERDOWN && app.Lot() && app.Lot()->HasContinuousTerrainTool();
+#else
+            constexpr bool continuousTerrain = false;
+#endif
             if(portable.Handle(event,state,inputs,inputFocused(),app.WantsTextInput(),
                 app.Lot()&&app.Lot()->Holder&&app.Lot()->Holder->Holding,app.PortableReadingArea(),
-                [&](int x,int y){return app.AllowsPortableWorldTouch(x,y);}))continue;
+                [&](int x,int y){return app.AllowsPortableWorldTouch(x,y);},continuousTerrain))continue;
 #if defined(__ANDROID__)
             if ((androidInBackground || androidNeedsFrame) && event.type != SDL_QUIT) continue;
 #endif
@@ -1380,6 +1385,14 @@ int Run(Options options) {
             bool acceptsPortableInput = inputFocused();
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
             acceptsPortableInput = acceptsPortableInput && !consoleKeyboard.Field();
+#endif
+#if defined(__ANDROID__)
+            if (acceptsPortableInput && !inputs.Pending()) {
+                portable.CommitTerrainHold(SDL_GetTicks(),state,inputs,[&](int x,int y) {
+                    return app.Lot() && app.Lot()->HasContinuousTerrainTool() &&
+                           !app.WantsTextInput() && app.AllowsPortableWorldTouch(x,y);
+                });
+            }
 #endif
             if(portable.Enabled())portable.Frame(begin-last,state,inputs,acceptsPortableInput,app.WantsTextInput());
             else inputs.Push(state,InputKind::State);

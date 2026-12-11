@@ -52,6 +52,7 @@
 #include "app/buy/UIBuyMode.h"
 #include "app/buy/UIObjectHolder.h"
 #include "app/build/UIBuildMode.h"
+#include "app/build/UITerrainTools.h"
 #include "content/ContentManager.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
@@ -1114,6 +1115,12 @@ Rect LotScreen::PortableReadingArea() const {
         return OriginalPCUI::Get().CatalogReadingArea();
 #endif
     return {};
+}
+
+bool LotScreen::HasContinuousTerrainTool() const {
+    if (CurrentMode != Mode::Build) return false;
+    const auto* terrain = dynamic_cast<const UITerrainTool*>(Build->Control.get());
+    return terrain && terrain->RepeatsWhileHeld();
 }
 
 bool LotScreen::AllowsPortableWorldTouch(int x, int y) const {

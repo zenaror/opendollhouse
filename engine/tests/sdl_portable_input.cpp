@@ -104,11 +104,11 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     InputSequence queue;
     AppInput state;
     const auto world=[](int x,int y){return x>=70 && x<750 && y>=80 && y<420;};
-    const auto send=[&](Uint32 type,int id,float x,float y, Uint32 time, bool holding=true) {
+    const auto send=[&](Uint32 type,int id,float x,float y, Uint32 time, bool holding=true, bool terrain=false) {
         auto event=Finger(type,window,id,x,y);
         event.tfinger.timestamp=time;
         queue.BeginPoll();
-        input.Handle(event,state,queue,true,false,holding,{},world);
+        input.Handle(event,state,queue,true,false,holding,{},world,terrain);
         return Drain(queue);
     };
     for (int i=0; i<2; ++i) {
@@ -170,6 +170,35 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
         Check(fresh.size()==2 && fresh[0].TouchDown && fresh[1].TouchUp,
               "both cancelled finger IDs must be reusable on their next touch");
     }
+
+    const auto terrainFrame = [&](Uint32 time, bool allow = true) {
+        queue.BeginPoll();
+        input.CommitTerrainHold(time,state,queue,[&](int x,int y){return allow && world(x,y);});
+        input.Frame(16,state,queue,true);
+        return Drain(queue);
+    };
+    const auto pressed = [](const auto& packets){
+        return std::any_of(packets.begin(),packets.end(),[](const auto& item){return item.TouchDown;});
+    };
+    send(SDL_FINGERDOWN,20,.50f,.5f,5000,false,true);
+    Check(!pressed(terrainFrame(5080)), "initial touch still has a chance to become a camera gesture");
+    Check(!pressed(terrainFrame(5120,false)), "a modal that now owns the canvas must block the terrain hold");
+    Check(pressed(terrainFrame(5120)), "a stationary terrain stroke must begin before release");
+    const auto held = terrainFrame(6100);
+    const auto delivered = held.empty() ? queue.Next().Input : held.back();
+    Check(held.size() <= 1 && delivered.Touching && !delivered.TouchDown,
+          "terrain receives a sustained pointer state without a second press");
+    const auto release = send(SDL_FINGERUP,20,.50f,.5f,6150,false,true);
+    Check(release.size() == 1 && release[0].TouchUp && !release[0].Touching,
+          "releasing the terrain stroke commits only once");
+
+    send(SDL_FINGERDOWN,21,.42f,.47f,6200,false,true);
+    const auto terrainPan = send(SDL_FINGERDOWN,22,.48f,.53f,6240,false,true);
+    Check(terrainPan.size() == 1 && terrainPan[0].MouseRightDown && terrainPan[0].TouchCamera,
+          "two fingers retain the ability to pan while a terrain tool is armed");
+    Check(!pressed(terrainFrame(6400)), "the two-finger pan must not start a terrain stroke");
+    send(SDL_FINGERUP,21,.42f,.47f,6450,false,true);
+    send(SDL_FINGERUP,22,.48f,.53f,6490,false,true);
 }
 static void CheckVirtualControllerActions(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile) {
     const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
