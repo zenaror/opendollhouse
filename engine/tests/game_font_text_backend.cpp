@@ -114,6 +114,23 @@ int main(){try{
         }
     }
     require(pastCacheCell, "An oversized Arabic glyph must paint beyond the fixed mask cell");
+    for (const auto& sample : {std::pair{"မြန်မာ", size_t(6)}, std::pair{"ខ្មែរ", size_t(4)},
+                               std::pair{"ສະບາຍດີ", size_t(7)}, std::pair{"བོད་ཡིག", size_t(7)},
+                               std::pair{"ܫܠܡܐ", size_t(4)}, std::pair{"ᠮᠣᠩᠭᠣᠯ", size_t(6)},
+                               std::pair{"ߒߞߏ", size_t(3)}, std::pair{"𞤀𞤣𞤤𞤢𞤥", size_t(5)},
+                               std::pair{"ꦏꦿꦩ", size_t(2)}, std::pair{"ᬩᬮᬶ", size_t(3)}}) {
+        const auto draw = paint(sample.first, 14, sample.second);
+        Canvas direct(180, 32);
+        require(TextUTF8(direct, TS1Size::S12, 0, 0, sample.first, white) ==
+                    TextWidthUTF8(TS1Size::S12, sample.first) &&
+                std::any_of(draw.begin(), draw.end(), [&](const auto& pixel) { return pixel != sentinel; }),
+                "Contextual and reordered script runs must reach the actual portable painters");
+    }
+    for (const auto cluster : {"မြ", "ខ្មែ"}) {
+        const int advance = TextWidthUTF8(TS1Size::S12, cluster);
+        require(WrapUTF8(TS1Size::S12, cluster, advance - 1).size() == 1,
+                "An emergency wrap must keep a reordered conjunct with its marks");
+    }
     for (auto size : {TS1Size::S10, TS1Size::S14}) {
         Canvas canvas(160, 44);
         Canvas missing(160, 44);

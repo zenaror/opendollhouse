@@ -471,7 +471,7 @@ std::vector<ClusterAdvance> ClusterAdvances(Face face, std::string_view text) {
     std::vector<ClusterAdvance> result;
     for (const auto& part : ScriptParts(text)) {
         const auto input = text.substr(part.Offset, part.Length);
-        const bool rtl = part.Script == SBScriptARAB;
+        const bool rtl = part.Script != SBScriptZYYY && TextRightToLeftUTF8(input);
         if (auto shaped = Shape(face, input, part.Script, rtl); shaped && !shaped->Glyphs.empty()) {
             // HarfBuzz cluster numbers are monotone in the run direction.
             // Accumulate in logical order so wrapping cannot split a joined
@@ -696,7 +696,8 @@ UTF8GlyphCounts CountUTF8Glyphs(std::string_view text) {
     UTF8GlyphCounts counts;
     for (const auto& part : ScriptParts(text)) {
         const auto segment = text.substr(part.Offset, part.Length);
-        if (auto shaped = Shape(TS1Size::S12, segment, part.Script, part.Script == SBScriptARAB)) {
+        const bool rtl = part.Script != SBScriptZYYY && TextRightToLeftUTF8(segment);
+        if (auto shaped = Shape(TS1Size::S12, segment, part.Script, rtl)) {
             counts.visible += shaped->Glyphs.size();
         } else {
             const auto bitmap = BitmapCounts(segment);
