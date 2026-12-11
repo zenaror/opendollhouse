@@ -1549,6 +1549,44 @@ static int compactRezone(App& app) {
     return 0;
 }
 
+static int desktopVisibleQueue(App& app, LotSession& session) {
+    using FSO::SimAntics::Engine::VMQueuedAction;
+    app.Speed = 0;
+    CheatState::Get().Sweep = false;
+    require(session.Family.size() >= 2, "queue fixture needs two selectable actors");
+    auto* first = session.Family[0];
+    auto* second = session.Family[1];
+    for (auto* actor : {first, second}) {
+        require(actor && actor->Thread && actor->ObjectID != 0, "queue fixture needs a live thread");
+        auto& thread = *actor->Thread;
+        thread.Queue.clear();
+        thread.ActiveQueueBlock = 0;
+        for (uint16_t uid : {uint16_t(201), uint16_t(202)}) {
+            auto action = std::make_shared<VMQueuedAction>();
+            action->UID = uid;
+            action->Name = "Visible action " + std::to_string(uid);
+            action->IconOwner(actor);
+            thread.Queue.push_back(std::move(action));
+        }
+    }
+    session.Select(0);
+    frame16(app);
+    int x = 0, y = 0;
+    require(app.ScriptButtonPos("queue1", x, y), "waiting action has no visible desktop target");
+    session.Select(1);
+    app.Lot()->Live->Tap("queue1"); // The hits still describe the first actor.
+    require(first->Thread->Queue.size() == 2 && second->Thread->Queue.size() == 2,
+            "a stale queue hit canceled the other actor's action with the same UID");
+
+    frame16(app);
+    require(app.ScriptButtonPos("queue1", x, y), "repainting the second actor lost their waiting action");
+    click16(app, x, y);
+    require(second->Thread->Queue.size() == 1 && second->Thread->Queue.front()->UID == 201 &&
+            first->Thread->Queue.size() == 2, "desktop queue click did not cancel the displayed actor's waiting action");
+    std::cout << "PASS desktop visible queue cancels its displayed UID and rejects stale actor hits\n";
+    return 0;
+}
+
 static int compactParity(App& app, LotSession& session) {
     using namespace FSO::SimAntics::Engine;
     app.Speed = 0;
@@ -5397,7 +5435,8 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || vmEntry || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch" || pause || buildHUD || workDetail || expansionDetail || zodiac || lotAction || tutorialTouch;
+                           mode=="portable-desktop-touch" || mode=="desktop-visible-queue" ||
+                           pause || buildHUD || workDetail || expansionDetail || zodiac || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -5415,6 +5454,7 @@ int main(int argc,char**argv){try{
  if(cancelTutorial)return cancelTutorialFromOptions(a,*s);
  if(mode=="compact-focus")return compactFocus(a,*s);
  if(mode=="portable-desktop-touch")return portableDesktopTouch(a,*s);
+ if(mode=="desktop-visible-queue")return desktopVisibleQueue(a,*s);
  if(mode=="compact-object-hover")return compactObjectHover(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);

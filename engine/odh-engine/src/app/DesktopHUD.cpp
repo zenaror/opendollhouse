@@ -92,19 +92,19 @@ void LotScreen::DrawDesktop() {
         front::DrawFamilyFriendsCounter(c,std::to_string(*friends));
     if (CurrentMode == Mode::Live) {
         // The same preserved queue layout supplies drawing and current UID hits.
+        Live->_QueueOwner = selected ? selected->ObjectID : 0;
         Live->_QueueUIDs.clear();
-        for(const auto& tile:original.QueueTiles(S->SelectedSim(),c.Width,c.Height)) {
+        for(const auto& tile:original.QueueTiles(selected,c.Width,c.Height)) {
             Hit(rect(tile.box),"queue"+std::to_string(Live->_QueueUIDs.size()));
             Live->_QueueUIDs.push_back(uint16_t(tile.identity.uid));
             // Actual Complete queue hover names the queued interaction. Reuse
             // the same visible tile/authoritative action; hover never dispatches.
-            auto actor=S->SelectedSim();
-            if(actor && actor->Thread && tile.action_index<actor->Thread->Queue.size()){
-                const auto& action=actor->Thread->Queue[tile.action_index];
+            if(selected && selected->Thread && tile.action_index<selected->Thread->Queue.size()){
+                const auto& action=selected->Thread->Queue[tile.action_index];
                 if(action && action->UID==tile.identity.uid)
                     OfferDesktopHover(original::UIString(action->Name),
                         "queue:"+std::to_string(reinterpret_cast<std::uintptr_t>(action.get())),
-                        "queue:"+std::to_string(actor->ObjectID),uint64_t(tile.identity.uid),rect(tile.box));
+                        "queue:"+std::to_string(selected->ObjectID),uint64_t(tile.identity.uid),rect(tile.box));
             }
         }
     }
