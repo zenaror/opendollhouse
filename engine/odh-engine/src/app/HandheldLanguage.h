@@ -51,6 +51,13 @@ inline bool HasHandheldLanguageRecord(const std::string& saveRoot) {
     return SafeFile::Exists(path) || SafeFile::HasLeftover(path);
 }
 
+inline bool PreserveHandheldLanguageRecord(const std::string& record) {
+    const auto preserved = FSO::Files::SafeFile::UnusedDamageBackup(record);
+    if (preserved.empty() || std::rename(record.c_str(), preserved.c_str()) != 0) return false;
+    std::printf("[language] preserved record at %s\n", preserved.c_str());
+    return true;
+}
+
 inline bool WriteHandheldLanguage(const std::string& saveRoot, std::uint8_t code) {
     if (!odh_host::valid_game_language(code)) return false;
     using FSO::Files::SafeFile;
@@ -58,9 +65,7 @@ inline bool WriteHandheldLanguage(const std::string& saveRoot, std::uint8_t code
     for (const char* suffix : HandheldLanguageSuffixes) {
         const auto record = path + suffix;
         if (!SafeFile::Exists(record) || ReadHandheldLanguageFile(path, suffix)) continue;
-        const auto preserved = SafeFile::UnusedDamageBackup(record);
-        if (preserved.empty() || std::rename(record.c_str(), preserved.c_str()) != 0) return false;
-        std::printf("[language] preserved unreadable record at %s\n", preserved.c_str());
+        if (!PreserveHandheldLanguageRecord(record)) return false;
     }
     const auto state = SafeFile::Recover(path, [](const auto& data) {
         return !data.empty() && ParseHandheldLanguage(
@@ -69,6 +74,12 @@ inline bool WriteHandheldLanguage(const std::string& saveRoot, std::uint8_t code
     // If recovery failed, writing could remove the sole valid .new record.
     if (state == SafeFile::Result::Damaged ||
         (state == SafeFile::Result::Missing && ReadHandheldLanguage(saveRoot))) return false;
-    return SafeFile::WriteText(path, std::to_string(code) + "\n");
+    if (SafeFile::WriteText(path, std::to_string(code) + "\n")) return true;
+    // A failed confirmation reported to the picker is not an interrupted
+    // transaction. Keep its staged bytes away from the startup recovery paths.
+    const auto stage = path + ".new";
+    if (SafeFile::Exists(stage) && !PreserveHandheldLanguageRecord(stage))
+        std::printf("[language] could not move the rejected choice from %s\n", stage.c_str());
+    return false;
 }
 }

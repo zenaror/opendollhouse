@@ -131,6 +131,18 @@ int main(int argc, char** argv) {
                 readFile(torn / "language.txt.new.damaged") == "1",
                 "Confirmation after a torn stage lost the original bytes or failed to save");
 
+        const auto rejected = fixture / "rejected-publication";
+        fs::create_directories(rejected / "language.txt");
+        require(!simapp::WriteHandheldLanguage(rejected.string(), 17),
+                "The staged choice unexpectedly published over a directory");
+        require(!simapp::ReadHandheldLanguage(rejected.string()) &&
+                readFile(rejected / "language.txt.new.damaged") == "17\n",
+                "A failed confirmation became the selected language after reopening");
+        fs::remove(rejected / "language.txt");
+        require(simapp::WriteHandheldLanguage(rejected.string(), 15) &&
+                simapp::ReadHandheldLanguage(rejected.string()) == 15,
+                "A rejected confirmation blocked the next valid choice");
+
         for (size_t i = 0; i < odh_host::game_languages.size(); ++i) {
             const auto selected = odh_host::parse_game_language(odh_host::game_languages[i].tag);
             require(selected && *selected == i + 1, "Picker code differs from the game's locale");
