@@ -141,6 +141,44 @@ int main(){try{
         require(expected.Px == actual.Px,
                 "Marks preceding the first script-specific letter must stay in the same tatweel run");
     }
+    struct MissingMark {
+        std::string_view Base, Marked, Separated;
+        SBScript Script;
+        bool RTL;
+    };
+    for (const auto& sample : {MissingMark{"𞤣‍𞤣", "𞤣َ‍𞤣", "𞤣َ‌𞤣", SBScriptADLM, true},
+                               MissingMark{"𞤣‍𞤣", "𞤣́‍𞤣", "𞤣́‌𞤣", SBScriptADLM, true},
+                               MissingMark{"ب‍ب", "ب᷀‍ب", "ب᷀‌ب", SBScriptARAB, true},
+                               MissingMark{"क्षि", "क्षि᷀", {}, SBScriptDEVA, false},
+                               MissingMark{"𞤣‍𞤣", "𞤣َ́‍𞤣", "𞤣َ́‌𞤣", SBScriptADLM, true},
+                               MissingMark{"𞤣𞥄‍𞤣", "𞤣َ𞥄‍𞤣", "𞤣َ𞥄‌𞤣", SBScriptADLM, true},
+                               MissingMark{"𞤣͏‍𞤣", "𞤣͏َ‍𞤣", "𞤣͏َ‌𞤣", SBScriptADLM, true}}) {
+        constexpr auto size = TS1Size::S12;
+        Canvas plain(160, 36), marked(160, 36), primary(160, 36), separated(160, 36), wrapped(160, 36);
+        const int advance = TextUTF8(plain, size, 0, 0, sample.Base, white);
+        require(TextUTF8(marked, size, 0, 0, sample.Marked, white) == advance &&
+                TextWidthUTF8(size, sample.Marked) == advance,
+                "An absent nonspacing mark must not advance or unshape the rest of a run");
+        const auto run = ShapeComplexRun(sample.Marked, sample.Script, sample.RTL, TextH(size));
+        require(run && !run->FallbackMarks.empty() && !CountUTF8Glyphs(sample.Marked).missing,
+                "The fallback atlas must provide the absent mark");
+        PaintComplexRun(primary, *run, sample.Script, 0, 0, white);
+        require(primary.Px == plain.Px && marked.Px != primary.Px,
+                "The fallback mark must add ink while preserving the native forms");
+        if (!sample.Separated.empty()) {
+            TextUTF8(separated, size, 0, 0, sample.Separated, white);
+            require(separated.Px != marked.Px, "Fallback marks must preserve ZWJ/ZWNJ shaping differences");
+        }
+        const auto lines = WrapUTF8(size, sample.Marked, advance);
+        require(lines.size() == 1 && FitUTF8(size, sample.Marked, advance) == sample.Marked,
+                "A mark in the fallback face must preserve the logical text");
+        TextUTF8(wrapped, size, 0, 0, lines.front(), white);
+        require(wrapped.Px == marked.Px, "Measured line must paint with its fallback mark");
+        const std::string extra = std::string(sample.Marked) + " ZZZZZ";
+        require(FitUTF8(size, extra, advance + TextWidthUTF8(size, "...")) ==
+                    std::string(sample.Marked) + "...",
+                "Clipping must retain every byte of a fallback mark that fit before the ellipsis");
+    }
     Canvas hangulPrecomposed(160, 36), hangulDecomposed(160, 36), hangulMixed(160, 36);
     const int hangulWidth = TextUTF8(hangulPrecomposed, TS1Size::S12, 0, 0, "한글", white);
     TextUTF8(hangulDecomposed, TS1Size::S12, 0, 0, "한글", white);

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/front/ComplexText.h"
+#include "app/front/UTF8Grapheme.h"
+#include <SheenBidi/SBCodepointSequence.h>
 #include "app/Canvas.h"
 #if defined(__ELF__)
 #define HB_EXTERN __attribute__((visibility("hidden"))) extern
@@ -15,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <new>
@@ -147,6 +150,96 @@ void PaintOversize(Canvas& canvas, const Face& face, const Mask& mask, int x, in
     stbtt_FreeShape(&face.Outline, vertices);
 }
 
+struct UnshapedMark {
+    char32_t Codepoint;
+    size_t Offset;
+    size_t BaseOffset;
+};
+
+struct SourceRange {
+    size_t Begin, End;
+};
+
+std::vector<SourceRange> MissingClusters(const hb_glyph_info_t* glyphs, unsigned count,
+                                         bool rtl, size_t bytes) {
+    std::vector<SourceRange> missing;
+    size_t offset = 0;
+    bool absent = false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& glyph = glyphs[rtl ? count - 1 - i : i];
+        if (glyph.cluster != offset) {
+            if (absent) missing.push_back({offset, glyph.cluster});
+            offset = glyph.cluster;
+            absent = false;
+        }
+        absent |= glyph.codepoint == 0;
+    }
+    if (absent) missing.push_back({offset, bytes});
+    return missing;
+}
+
+std::vector<UnshapedMark> MissingMarks(hb_font_t* font, std::string_view text,
+                                       const std::vector<SourceRange>& missing) {
+    std::vector<UnshapedMark> marks;
+    const SBCodepointSequence sequence{SBStringEncodingUTF8, text.data(), text.size()};
+    auto unknown = missing.begin();
+    for (SBUInteger at = 0; at < sequence.stringLength;) {
+        const auto end = at + UTF8GraphemeLength(text.substr(at));
+        auto anchor = end;
+        while (at < end) {
+            const auto offset = at;
+            const auto code = SBCodepointSequenceGetCodepointAt(&sequence, &at);
+            if (at <= offset) return {};
+            const auto category = SBCodepointGetGeneralCategory(code);
+            hb_codepoint_t id = 0;
+            if (category == SBGeneralCategoryMN || category == SBGeneralCategoryME) {
+                while (unknown != missing.end() && unknown->End <= offset) ++unknown;
+                if (unknown != missing.end() && unknown->Begin <= offset &&
+                    anchor != end && !UnicodeDefaultIgnorable(code) &&
+                    !hb_font_get_nominal_glyph(font, code, &id)) {
+                    marks.push_back({static_cast<char32_t>(code), offset, anchor});
+                }
+            } else if (SBGeneralCategoryIsLetter(category) && hb_font_get_nominal_glyph(font, code, &id)) {
+                anchor = offset;
+            }
+        }
+    }
+    return marks;
+}
+
+void RefillWithoutMissingMarks(hb_buffer_t* buffer, std::string_view text,
+                               const std::vector<UnshapedMark>& marks) {
+    const SBCodepointSequence sequence{SBStringEncodingUTF8, text.data(), text.size()};
+    hb_buffer_clear_contents(buffer);
+    hb_buffer_set_content_type(buffer, HB_BUFFER_CONTENT_TYPE_UNICODE);
+    auto missing = marks.begin();
+    for (SBUInteger at = 0; at < sequence.stringLength;) {
+        const auto offset = at;
+        const auto code = SBCodepointSequenceGetCodepointAt(&sequence, &at);
+        if (at <= offset) break;
+        if (missing != marks.end() && missing->Offset == offset) ++missing;
+        else hb_buffer_add(buffer, code, offset);
+    }
+}
+
+template <typename Iterator>
+ComplexFallbackMark AnchorMark(Iterator begin, Iterator end, UnshapedMark mark) {
+    auto previous = std::upper_bound(begin, end, mark.BaseOffset,
+        [](size_t offset, const ComplexGlyph& glyph) { return offset < glyph.Cluster; });
+    if (previous == begin) return {mark.Codepoint, 0, 0};
+    const auto cluster = std::prev(previous)->Cluster;
+    float left = std::numeric_limits<float>::max();
+    float right = std::numeric_limits<float>::lowest();
+    while (previous != begin && std::prev(previous)->Cluster == cluster) {
+        const auto& glyph = *--previous;
+        if (glyph.Advance <= 0) continue;
+        left = std::min(left, glyph.X);
+        right = std::max(right, glyph.X + glyph.Advance);
+    }
+    return right > left ? ComplexFallbackMark{mark.Codepoint, left, right - left}
+                        : ComplexFallbackMark{mark.Codepoint, 0, 0};
+}
+
 }
 
 bool HasComplexFont(SBScript script) {
@@ -180,10 +273,26 @@ std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScrip
     // The browser/SDK keyboard sends UTF-8 in logical order. Guess the
     // Unicode script from the run, retaining joiners and combining marks.
     hb_buffer_guess_segment_properties(buffer.get());
+    hb_segment_properties_t properties;
+    hb_buffer_get_segment_properties(buffer.get(), &properties);
     hb_shape(face->Font.get(), buffer.get(), nullptr, 0);
     if (!hb_buffer_allocation_successful(buffer.get())) return {};
     unsigned count = 0;
     const auto* info = hb_buffer_get_glyph_infos(buffer.get(), &count);
+    // Leave only the missing marks to the bitmap painter. Reuse the
+    // shaping buffer and keep the original byte offsets and join controls.
+    std::vector<UnshapedMark> marks;
+    if (count && std::any_of(info, info + count, [](const hb_glyph_info_t& glyph) { return glyph.codepoint == 0; })) {
+        const auto missing = MissingClusters(info, count, rightToLeft, text.size());
+        marks = MissingMarks(face->Font.get(), text, missing);
+    }
+    if (!marks.empty()) {
+        RefillWithoutMissingMarks(buffer.get(), text, marks);
+        hb_buffer_set_segment_properties(buffer.get(), &properties);
+        hb_shape(face->Font.get(), buffer.get(), nullptr, 0);
+        if (!hb_buffer_allocation_successful(buffer.get())) return {};
+        info = hb_buffer_get_glyph_infos(buffer.get(), &count);
+    }
     const auto* positions = hb_buffer_get_glyph_positions(buffer.get(), nullptr);
     int top = 0, bottom = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -213,7 +322,12 @@ std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScrip
                                   position.y_offset * scale, advance});
         shaped->Advance += advance;
     }
-    if (cacheable && count <= 128)
+    shaped->FallbackMarks.reserve(marks.size());
+    for (const auto& mark : marks)
+        shaped->FallbackMarks.push_back(rightToLeft
+            ? AnchorMark(shaped->Glyphs.rbegin(), shaped->Glyphs.rend(), mark)
+            : AnchorMark(shaped->Glyphs.begin(), shaped->Glyphs.end(), mark));
+    if (cacheable && count + marks.size() <= 128)
         cache[next++ % cache.size()] = {std::string(text), script, rightToLeft, height, shaped};
     return shaped;
 }

@@ -589,6 +589,18 @@ int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, 
     return x;
 }
 
+void PaintFallbackMarks(Canvas& canvas, const std::vector<ComplexFallbackMark>& marks,
+                        int x, int y, int height, uint32_t color) {
+    for (const auto& mark : marks) {
+        const auto fallback = FindFallback(mark.Codepoint);
+        if (!fallback.type) continue;
+        const int sourceWidth = (fallback.type >= 3 ? fallback.type - 2 : fallback.type) * 8;
+        const int width = std::max(1, sourceWidth * height / 16);
+        const int left = x + int(std::lround(mark.Left + mark.Width / 2)) - width / 2;
+        DrawMask(&canvas, left, y, height, FallbackMask(mark.Codepoint, fallback), sourceWidth, 16, 2, color);
+    }
+}
+
 template <typename Face>
 int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color) {
     if (line.DirectionalRuns.empty()) return PaintVisual(canvas, face, x, y, line.Visual, color);
@@ -600,6 +612,7 @@ int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uin
             const auto text = logical.substr(part.Offset, part.Length);
             if (auto shaped = Shape(face, text, part.Script, run.RightToLeft)) {
                 PaintComplexRun(canvas, *shaped, part.Script, x, y, color);
+                PaintFallbackMarks(canvas, shaped->FallbackMarks, x, y, LegacyHeight(face), color);
                 x += int(std::lround(shaped->Advance));
             } else if (run.RightToLeft) {
                 std::string mirrored;
@@ -747,7 +760,9 @@ UTF8GlyphCounts CountUTF8Glyphs(std::string_view text) {
         const auto segment = text.substr(part.Offset, part.Length);
         const bool rtl = part.Script != SBScriptZYYY && TextRightToLeftUTF8(segment);
         if (auto shaped = Shape(TS1Size::S12, segment, part.Script, rtl)) {
-            counts.visible += shaped->Glyphs.size();
+            counts.visible += shaped->Glyphs.size() + shaped->FallbackMarks.size();
+            for (const auto& mark : shaped->FallbackMarks)
+                if (!FindFallback(mark.Codepoint).type) ++counts.missing;
         } else {
             const auto bitmap = BitmapCounts(segment);
             counts.visible += bitmap.visible;

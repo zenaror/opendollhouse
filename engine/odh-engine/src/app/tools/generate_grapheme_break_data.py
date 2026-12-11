@@ -45,6 +45,10 @@ def main():
         (begin, end, "true") for begin, end, prop in records(args.ucd / "emoji-data.txt")
         if prop[0] == "Extended_Pictographic"
     ), "bool")
+    lines += table("ignorableProperties", (
+        (begin, end, "true") for begin, end, prop in records(args.ucd / "DerivedCoreProperties.txt")
+        if prop[0] == "Default_Ignorable_Code_Point"
+    ), "bool")
     args.output.write_text("\n".join(lines), encoding="utf-8")
 
 

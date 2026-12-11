@@ -20,8 +20,15 @@ struct ComplexGlyph {
     float Advance;
 };
 
+struct ComplexFallbackMark {
+    char32_t Codepoint;
+    float Left;
+    float Width;
+};
+
 struct ComplexRun {
     std::vector<ComplexGlyph> Glyphs;
+    std::vector<ComplexFallbackMark> FallbackMarks;
     float Advance = 0;
     int Baseline = 0;
     int RasterSize = 0;

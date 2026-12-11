@@ -91,6 +91,10 @@ struct ClusterState {
 
 }
 
+bool UnicodeDefaultIgnorable(char32_t code) {
+    return Lookup(ignorableProperties, code);
+}
+
 size_t UTF8GraphemeLength(std::string_view text) {
     if (text.empty()) return 0;
     const SBCodepointSequence sequence{SBStringEncodingUTF8, text.data(), text.size()};
