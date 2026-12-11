@@ -24,9 +24,7 @@ namespace {
 using Id=odh_host::OriginalSettingId;
 size_t index(Id id){return static_cast<size_t>(id);}
 constexpr unsigned captions[]={14,17,20,23,28,31,44,47,50,56,59,62,65,72,75,78,81};
-constexpr const char* images[]={"AntiAlias","Shadows","Lighting","TransUI","TerrainDetail","CharDetail",
-    "SFX","Music","Vox","AutoCenter","FreeWill","EdgeScroll","SimInBack","QuickTips","AutoSnap","LivePIP","Html"};
-std::string helpArt(unsigned id){return id==16?"CPanel/PopupExportHTML.bmp":"CPanel/PopupOpt"+std::string(images[id])+".bmp";}
+std::string helpArt(unsigned id){return front::OptionHelpArt(captions[id]);}
 
 }
 DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool audio,std::optional<bool> live_free_will,const FSO::LotView::World* graphics_world,bool host_focus_events,bool portable_controls){
@@ -160,7 +158,7 @@ void DesktopOptionsPanel::Reset(){
     p_->page.reset();p_->pointer.reset();
     p_->visible_page.reset();p_->opacity=0;
     p_->help_press.reset();p_->clear_help=true;
-    auto& options=front::GameOptions::Get();options.Help.clear();options.HelpTime=0;
+    front::GameOptions::Get().ClearHelp();
 }
 void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
     InstallTextBackendIfNeeded();p_->resources(lot.PortableControls);if(!p_->actions)return;

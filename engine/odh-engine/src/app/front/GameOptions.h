@@ -31,6 +31,7 @@ struct LotDetailCapabilities {
     bool Character = false;
 };
 LotDetailCapabilities CaptureLotDetailCapabilities(const FrontSettings&, const FSO::LotView::World*);
+std::string OptionHelpArt(int caption);
 
 class GameOptions {
 public:
@@ -42,9 +43,10 @@ public:
     /// Set by a tap on Neighborhood / Save / Quit; the App takes it (TakeAction) and runs the TS1 dialogs.
     Action Pending = Action::None;
     Action TakeAction() { Action a = Pending; Pending = Action::None; return a; }
-    /// The "About ..." text of the last option touched (STR#145), for a tooltip on the top screen.
+    /// STR#145 help on the top screen. A negative timer keeps manual help open.
     std::string Help;
     double HelpTime = 0;
+    void ClearHelp();
 
     /// Draws into r; hit(rect, id) registers the touch areas ("gopt_*").
     void Draw(Canvas& c, const Rect& r, const std::function<void(const Rect&, const std::string&)>& hit,
@@ -55,6 +57,7 @@ public:
     void DrawHelp(Canvas& top, double dtMs);
 
 private:
+    Canvas _HelpIllustration;
     bool _ArtLoaded = false;
     void LoadArt();
     void Changed();

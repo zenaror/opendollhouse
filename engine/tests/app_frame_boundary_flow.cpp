@@ -595,14 +595,111 @@ static int compactOptionsTouchGeometry(App& app) {
         return it->R;
     };
     const auto background = find("gopt_background");
+    const auto caption = find("gopt_help_65");
     const auto reset = find("gopt_tutorial_reset");
     for (int y = background.Y; y < background.Bottom(); ++y)
         for (int x = background.X; x < background.Right(); ++x)
             require(app.Lot()->HitAt(x, y) == "gopt_background",
                     "Another control stole a Background Simulation touch");
+    for (int y = caption.Y; y < caption.Bottom(); ++y)
+        for (int x = caption.X; x < caption.Right(); ++x)
+            require(app.Lot()->HitAt(x, y) == "gopt_help_65",
+                    "Another control stole the Background Simulation help caption");
     require(app.Lot()->HitAt(reset.X + 8, reset.Y + 8) == "gopt_tutorial_reset",
             "Reset Tutorial lost its touch target");
-    std::cout << "PASS compact Background Simulation and Reset Tutorial have separate touch targets\n";
+    std::cout << "PASS compact Background Simulation, help caption and Reset Tutorial have separate touch targets\n";
+    return 0;
+}
+
+static int compactOptionsHelp(App& app) {
+    app.Speed = 0;
+    auto& lot = *app.Lot();
+    auto& settings = app.Front()->Settings();
+    auto& options = front::GameOptions::Get();
+    lot.SetMode(LotScreen::Mode::Options);
+    options.Current = front::GameOptions::Page::Play;
+    options.Help.clear();
+    options.HelpTime = 0;
+    settings.QuickTips = settings.EdgeScrolling = false;
+    app.Front()->SaveSettings();
+    frame16(app);
+    const auto path = app.Front()->SaveRoot() + "/sims_options.txt";
+    const auto optionsBytes = [&] {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto hit = [&](const char* id) {
+        const auto it = std::find_if(lot.Hits.begin(), lot.Hits.end(),
+                                    [&](const auto& item) { return item.Id == id; });
+        if (it == lot.Hits.end()) throw std::runtime_error(std::string("missing options hit: ") + id);
+        return it->R;
+    };
+    const auto tapHit = [&](const char* id) {
+        const auto r = hit(id);
+        touch16(app, r.X + r.W / 2, r.Y + r.H / 2);
+    };
+    const auto verifyHelp = [&](int caption, const std::vector<uint32_t>& previous) {
+        const auto& text = GameText::Get();
+        require(options.Help == text.UIUTF8(145, caption + 1, "", false) + "\n" +
+                                text.UIUTF8(145, caption + 2, "", false) &&
+                options.HelpTime < 0 && app.Top.Px != previous,
+                "visible caption did not open original manual help with Quick Tips off");
+    };
+
+    const auto before = optionsBytes();
+    require(!before.empty(), "manual help fixture needs a disposable writable profile");
+    const auto visible = app.Top.Px;
+    const auto edge = hit("gopt_edgescroll");
+    touch16(app, edge.X + 19, edge.Y + edge.H / 2);
+    require(!settings.EdgeScrolling && optionsBytes() == before,
+            "touching the Edge Scrolling caption changed or saved the preference");
+    verifyHelp(62, visible);
+    tapHit("gopt_help_62");
+    require(options.Help.empty(), "touching the same caption did not close manual help");
+    Canvas closed(app.Top.Width, app.Top.Height);
+    closed.Clear(RGBA(24, 32, 40));
+    const auto closedBackground = closed.Px;
+    options.DrawHelp(closed, 16);
+    require(closed.Px == closedBackground, "closing manual help left its overlay visible");
+    tapHit("gopt_edgescroll");
+    front::FrontSettings saved;
+    saved.Load(path, false, true);
+    require(settings.EdgeScrolling && saved.EdgeScrolling && !saved.QuickTips,
+            "checkbox did not persist its change independently of help");
+
+    tapHit("gopt_graphics");
+    const auto graphicOptions = optionsBytes();
+    const auto graphics = app.Top.Px;
+    tapHit("gopt_help_31");
+    verifyHelp(31, graphics);
+    require(optionsBytes() == graphicOptions, "radio caption changed a saved preference");
+    const int detail = (settings.CharacterDetail + 1) % 3;
+    tapHit(("gopt_chardetail" + std::to_string(detail)).c_str());
+    saved.Load(path, false, true);
+    require(settings.CharacterDetail == detail && saved.CharacterDetail == detail,
+            "radio did not persist a selection");
+
+    tapHit("gopt_sound");
+    require(options.Help.empty(), "page switch left stale manual help");
+    const auto soundOptions = optionsBytes();
+    const auto sound = app.Top.Px;
+    tapHit("gopt_help_44");
+    verifyHelp(44, sound);
+    require(optionsBytes() == soundOptions, "volume caption changed a saved preference");
+    for (int step = 0; step <= 10; ++step) {
+        const auto id = "gopt_sl_fx_" + std::to_string(step);
+        const auto r = hit(id.c_str());
+        for (int x = r.X; x < r.Right(); ++x)
+            require(lot.HitAt(x, r.Y + r.H / 2) == id, "another control stole a slider step");
+    }
+    tapHit("gopt_sl_fx_3");
+    saved.Load(path, false, true);
+    require(settings.SoundVolume == 30 && saved.SoundVolume == 30,
+            "slider did not persist its independent change");
+    lot.SetMode(LotScreen::Mode::Live);
+    frame16(app);
+    require(options.Help.empty(), "manual help remained after leaving Options");
+    std::cout << "PASS compact checkbox, radio and volume manual help and independent persistence\n";
     return 0;
 }
 
@@ -5058,7 +5155,7 @@ int main(int argc,char**argv){try{
  }
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
- if (audioTest) {
+ if (audioTest || mode=="compact-options-help") {
      c.InitAudio = [&](bool, int) {
          simaudio::GameAudio::Config sound;
          sound.DataRoot = c.DataRoot;
@@ -5116,6 +5213,7 @@ int main(int argc,char**argv){try{
  if(mode=="vacation-picker")return vacationPicker(a,*s);
  if(mode=="compact-tutorial")return compactTutorial(a,*s);
  if(mode=="compact-options-touch-geometry")return compactOptionsTouchGeometry(a);
+ if(mode=="compact-options-help")return compactOptionsHelp(a);
  if(mode=="compact-preview-coordinates")return compactPreviewCoordinates(a);
  if(mode=="compact-residual-panels")return compactResidualPanels(a,*s);
  if(cancelTutorial)return cancelTutorialFromOptions(a,*s);
