@@ -44,6 +44,18 @@ establish device behavior; touch, half orientation, controls, suspension,
 resume and performance need physical retesting. Do not treat compilation as
 parity with Linux.
 
+### Lot resolution
+
+The Vita uses a reduced scene buffer at medium and near zoom by default to
+reduce memory use and frame time. To use the same scene resolution and sprite
+detail as the PC, quit OpenDollhouse and create an empty file named
+`native-lot-resolution` in `ux0:/data/OpenDollhouse/saves`. Restart the game.
+Remove the file and restart to restore the reduced profile. The app reads the
+marker once before opening any lot. The session log reports the active preset.
+
+The native preset increases the cost of moving the camera and of some zoom
+changes. Its frame time and memory on physical hardware still need measurement.
+
 ## Text conversion and relinking
 
 Some VitaSDK installations have the `iconv.h` header without the library that

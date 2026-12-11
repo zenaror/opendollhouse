@@ -993,7 +993,10 @@ int Run(Options options) {
     std::printf("[portable-perf] VM budget %.0f ms per frame\n", config.VMBudgetMs);
 #endif
 #if defined(ODH_PLATFORM_VITA)
-    config.HalfResolutionLot = true;
+    std::error_code lotResolutionError;
+    config.HalfResolutionLot = !fs::is_regular_file(options.saves / "native-lot-resolution", lotResolutionError);
+    std::printf("[portable-perf] Vita lot resolution preset: %s\n",
+                config.HalfResolutionLot ? "reduced" : "native");
 #endif
     config.LogSteps = true;
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
