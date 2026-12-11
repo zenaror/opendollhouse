@@ -3,7 +3,7 @@
 The fallback uses HarfBuzz 8.3.0 under the license in
 [engine notices](../../../LICENSES/HarfBuzz.txt). The included sources are the dependency
 closure of upstream `src/harfbuzz.cc` with `HB_TINY` enabled, checked with GNU
-C++ and devkitARM. The upstream archive
+C++, MinGW and devkitARM. The upstream archive
 [`harfbuzz-8.3.0.tar.gz`](https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/refs/tags/8.3.0)
 has SHA-256 `6a093165442348d99f3307480ea87ed83bdabaf642cdd9548cff6b329e93bfac`.
 The font rasterizer is `stb_truetype.h` from stb commit

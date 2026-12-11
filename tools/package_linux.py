@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = ('engine', 'include', 'src', 'tools', 'native', 'cmake', 'tests')
 THAI_DICTIONARY = 'engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin'
 SOURCE_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.inc', '.in', '.cmake', '.py', '.sh', '.s', '.S', '.rc', '.vert', '.frag', '.java', '.xml', '.txt', '.inl', '.patch'}
+# The portable Noto atlas is regenerated from licensed fonts, then represented
+# as hexadecimal C++ data. Keep the ordinary source limit for other files.
+PORTABLE_FONT_ATLAS = 'engine/odh-engine/src/third_party/portable_shaping/fonts.inc'
 NOTICE_FILES = (
     'LICENSE', 'NOTICE.md',
     'engine/odh-engine/LICENSE', 'engine/odh-engine/CREDITS.md',
@@ -170,7 +173,8 @@ def source_snapshot(repo, epoch):
                 continue
             source_path(repo, rel)
             if path.is_file() and (path.suffix in SOURCE_SUFFIXES or path.name in {'CMakeLists.txt', 'Makefile', 'README.md', 'LICENSE', 'COPYING'}):
-                if path.stat().st_size > 8 * 1024 * 1024:
+                limit_mib = 12 if rel.as_posix() == PORTABLE_FONT_ATLAS else 8
+                if path.stat().st_size > limit_mib * 1024 * 1024:
                     raise ValueError('unexpected large source: ' + str(rel))
                 selected.append((str(rel), source_bytes(repo, rel),
                                  0o755 if path.suffix in {'.sh', '.py'} and path.stat().st_mode & 0o111 else 0o644))
