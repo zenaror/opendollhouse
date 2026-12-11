@@ -217,7 +217,7 @@ int main(){try{
         TextUTF8(wrapped, size, 0, 0, lines.front(), white);
         require(wrapped.Px == joined.Px, "Wrapping dropped contextual shaping or fallback glyphs");
     }
-    for (const std::string_view cluster : {"👍🏽", "🇧🇷", "👩‍👩‍👧‍👦", "بा", "بः", "ب𝅥", "ب〮", " ́"}) {
+    for (const std::string_view cluster : {"👍🏽", "🇧🇷", "👩‍👩‍👧‍👦", "👍🏽\u0301", "🇧🇷\u0301", "👩‍👩‍👧‍👦\u0301", "بा", "بः", "ب𝅥", "ب〮", " ́"}) {
         const std::string prefix = "WWWWWWWWWWWWA";
         const auto text = prefix + std::string(cluster) + "WWWWWB";
         const auto clusterBegin = prefix.size();
@@ -255,6 +255,19 @@ int main(){try{
         require(width == TextWidthUTF8(size, composed) && CountUTF8Glyphs(composed).visible == 1 &&
                 !CountUTF8Glyphs(composed).missing && emoji.Px != split.Px,
                 "Emoji ligatures must use a single sprite and keep the unjoined control distinct");
+        Canvas marked(160, 36), markedSplit(160, 36), variation(160, 36);
+        const auto withMark = std::string(composed) + "\u0301";
+        const auto splitWithMark = std::string(separated) + "\u0301";
+        const auto withVariation = std::string(composed) + "\uFE0F";
+        require(TextUTF8(marked, size, 0, 0, withMark, white) == width && TextWidthUTF8(size, withMark) == width,
+                "A combining mark must leave the composed emoji advance intact");
+        TextUTF8(markedSplit, size, 0, 0, splitWithMark, white);
+        require(marked.Px != emoji.Px && marked.Px != markedSplit.Px &&
+                CountUTF8Glyphs(withMark).visible == 2 && !CountUTF8Glyphs(withMark).missing,
+                "The emoji and its appended mark must both remain visible");
+        require(TextUTF8(variation, size, 0, 0, withVariation, white) == width && variation.Px == emoji.Px &&
+                CountUTF8Glyphs(withVariation).visible == 1,
+                "An appended redundant emoji selector may not break composition");
         const auto phrase = std::string("ב") + composed + "ב";
         TextUTF8(rtl, size, 0, 0, phrase, white);
         const auto prefixWidth = TextWidthUTF8(size, "ב");
@@ -266,6 +279,15 @@ int main(){try{
         require(CountUTF8Glyphs(phrase).visible == 3 && sameArt,
                 "The RTL painter must preserve the composed emoji art");
     }
+    constexpr auto emojiSize = TS1Size::S12;
+    Canvas continuedFamily(160, 36), interruptedFamily(160, 36);
+    const auto prefixFamily = "👩‍👩‍👧\u200C👦";
+    const auto partialWidth = TextUTF8(continuedFamily, emojiSize, 0, 0, prefixFamily, white);
+    TextUTF8(interruptedFamily, emojiSize, 0, 0, "👩\u200C👩\u200C👧\u200C👦", white);
+    require(CountUTF8Glyphs(prefixFamily).visible == 2 &&
+            partialWidth == TextWidthUTF8(emojiSize, "👩‍👩‍👧") + TextWidthUTF8(emojiSize, "👦") &&
+            continuedFamily.Px != interruptedFamily.Px,
+            "A trailing ZWNJ must keep the known family prefix and the following separate glyph");
     Canvas hangulPrecomposed(160, 36), hangulDecomposed(160, 36), hangulMixed(160, 36);
     const int hangulWidth = TextUTF8(hangulPrecomposed, TS1Size::S12, 0, 0, "한글", white);
     TextUTF8(hangulDecomposed, TS1Size::S12, 0, 0, "한글", white);

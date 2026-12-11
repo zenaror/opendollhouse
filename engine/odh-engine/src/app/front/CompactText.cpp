@@ -47,14 +47,15 @@ Scalar ReadScalar(std::string_view text) {
 
 Scalar ReadBitmapScalar(std::string_view text) {
     auto scalar = ReadScalar(text);
-    if (scalar.length < text.size() && (scalar.value == U'#' || scalar.value == U'*' ||
+    if (scalar.length < text.size() && uint8_t(text[scalar.length]) >= 0x80 &&
+        (scalar.value == U'#' || scalar.value == U'*' ||
         (scalar.value >= U'0' && scalar.value <= U'9') || scalar.value == 0xA9 || scalar.value == 0xAE ||
         (scalar.value >= 0x2000 && scalar.value <= 0x3299) ||
         (scalar.value >= 0x1F000 && scalar.value <= 0x1FFFF))) {
-        const size_t bytes = UTF8GraphemeLength(text);
-        if (bytes > scalar.length) {
-            if (const auto id = EmojiSequenceSprite(text.substr(0, bytes))) return {scalar.value, bytes, id};
-        }
+        // Every atlas key is itself a single extended grapheme. Match only
+        // its bytes, leaving appended marks and other text for normal drawing.
+        const auto emoji = MatchEmojiSequence(text);
+        if (emoji.Sprite) return {scalar.value, emoji.Bytes, emoji.Sprite};
     }
     // Compose modern Hangul for glyph lookup. Length still describes the
     // original UTF-8, so wrapping and clipping keep the whole syllable.

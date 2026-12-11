@@ -36,11 +36,26 @@ const Image* Unpack(uint16_t id) {
 
 }
 
-uint16_t EmojiSequenceSprite(std::string_view grapheme) {
-    const auto* found = std::lower_bound(std::begin(sequences), std::end(sequences), grapheme,
-        [](const EmojiSequence& entry, std::string_view input) { return Key(entry) < input; });
-    if (found == std::end(sequences) || Key(*found) != grapheme) return 0;
-    return found->Sprite + 1;
+EmojiMatch MatchEmojiSequence(std::string_view text) {
+    constexpr auto maxBytes = [] {
+        size_t length = 0;
+        for (const auto& entry : sequences) length = std::max(length, size_t(entry.Length));
+        return length;
+    }();
+    auto key = text.substr(0, maxBytes);
+    while (key.size() > 1) {
+        const auto* found = std::lower_bound(std::begin(sequences), std::end(sequences), key,
+            [](const EmojiSequence& entry, std::string_view input) { return Key(entry) < input; });
+        if (found != std::end(sequences) && Key(*found) == key)
+            return {uint16_t(found->Sprite + 1), key.size()};
+        if (found == std::begin(sequences)) break;
+        // A matching prefix sorts before the input. Any longer prefix
+        // would sort after its nearest predecessor and cannot be present.
+        const auto predecessor = Key(*std::prev(found));
+        const auto common = std::mismatch(key.begin(), key.end(), predecessor.begin(), predecessor.end()).first;
+        key = key.substr(0, common - key.begin());
+    }
+    return {};
 }
 
 void PaintEmojiSprite(Canvas& canvas, uint16_t id, int x, int y, int size) {
