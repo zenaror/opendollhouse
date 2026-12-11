@@ -70,8 +70,9 @@ inline std::optional<uint8_t> ChoosePortableLanguage(SDL_Window* window,SDL_Rend
         if((e.type==SDL_WINDOWEVENT && e.window.windowID==windowID) ||
            e.type==SDL_APP_WILLENTERBACKGROUND || e.type==SDL_CONTROLLERDEVICEREMOVED){
             dirty=true;
-            if(!focused || e.type!=SDL_WINDOWEVENT || e.window.event==SDL_WINDOWEVENT_FOCUS_LOST){
-                pressedRow.reset();pressedButton=-1;stick=0;portable.Reset(state);
+            const bool focusLost = e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST;
+            if(!focused || e.type!=SDL_WINDOWEVENT || focusLost){
+                pressedRow.reset();pressedButton=-1;stick=0;portable.Reset(state, focusLost);
             }
         }
         if(e.type==SDL_CONTROLLERBUTTONDOWN || e.type==SDL_CONTROLLERBUTTONUP){

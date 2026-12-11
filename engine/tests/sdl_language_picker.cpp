@@ -148,6 +148,25 @@ int main() try {
         Check(SDL_PushEvent(&touch) == 1 && SDL_PushEvent(&quit) == 1, "could not enqueue touch up and timeout escape");
         Check(ChoosePortableLanguage(window.get(), renderer.get(), texture.get(), portable, 800, 600, 14, false,
                                      resetTexture) == 19, "touch could not select and confirm Thai");
+
+        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+        touch.type = SDL_FINGERDOWN;
+        Check(SDL_PushEvent(&touch) == 1, "could not enqueue a touch before losing focus");
+        SDL_Event focus{};
+        focus.type = SDL_WINDOWEVENT;
+        focus.window.windowID = id;
+        focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+        Check(SDL_PushEvent(&focus) == 1, "could not enqueue focus loss");
+        focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+        Check(SDL_PushEvent(&focus) == 1, "could not enqueue focus regain");
+        // A system focus change can end the old touch stream without delivering UP.
+        touch.tfinger.fingerId = 2;
+        touch.tfinger.y = (56 + 14 * 25 + 10) / 600.f;
+        Check(SDL_PushEvent(&touch) == 1, "could not enqueue a new touch after focus regain");
+        touch.type = SDL_FINGERUP;
+        Check(SDL_PushEvent(&touch) == 1 && SDL_PushEvent(&quit) == 1, "could not end the new touch");
+        Check(ChoosePortableLanguage(window.get(), renderer.get(), texture.get(), portable, 800, 600, 14, false,
+                                     resetTexture) == 15, "focus loss without UP blocked the next touch");
     }
     Check(SDL_JoystickDetachVirtual(device) == 0, SDL_GetError());
     std::cout << "Portable language picker: 20 native labels, keyboard, controller, touch and texture recovery on Switch and Vita profiles\n";
