@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/front/CompactText.h"
 #include "app/front/ComplexText.h"
+#include "app/front/EmojiText.h"
+#include "app/front/UTF8Grapheme.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/ThaiLineBreaks.h"
 #include "linux_text_codec.hpp"
@@ -12,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 #include <zlib.h>
 
 namespace simapp::front {
@@ -20,6 +23,7 @@ namespace {
 struct Scalar {
     char32_t value;
     size_t length;
+    uint16_t emoji = 0;
 };
 
 Scalar ReadScalar(std::string_view text) {
@@ -43,6 +47,15 @@ Scalar ReadScalar(std::string_view text) {
 
 Scalar ReadBitmapScalar(std::string_view text) {
     auto scalar = ReadScalar(text);
+    if (scalar.length < text.size() && (scalar.value == U'#' || scalar.value == U'*' ||
+        (scalar.value >= U'0' && scalar.value <= U'9') || scalar.value == 0xA9 || scalar.value == 0xAE ||
+        (scalar.value >= 0x2000 && scalar.value <= 0x3299) ||
+        (scalar.value >= 0x1F000 && scalar.value <= 0x1FFFF))) {
+        const size_t bytes = UTF8GraphemeLength(text);
+        if (bytes > scalar.length) {
+            if (const auto id = EmojiSequenceSprite(text.substr(0, bytes))) return {scalar.value, bytes, id};
+        }
+    }
     // Compose modern Hangul for glyph lookup. Length still describes the
     // original UTF-8, so wrapping and clipping keep the whole syllable.
     constexpr char32_t L = 0x1100, V = 0x1161, T = 0x11A7, S = 0xAC00;
@@ -181,33 +194,21 @@ void AppendScalar(std::string& text, char32_t scalar) {
 }
 
 void AppendRTLRun(std::string& visual, std::string_view run) {
-    // Reorder base characters right-to-left while keeping each base and its
-    // attached marks together. UAX #9 resolves directional runs and mirrors
-    // punctuation, and the bitmap renderer draws the marks over the base.
-    size_t end = run.size();
-    while (end) {
-        size_t begin = end - 1;
-        while (begin && (uint8_t(run[begin]) & 0xC0) == 0x80) --begin;
-        const auto scalar = ReadScalar(run.substr(begin, end - begin));
-        const auto kind = SBCodepointGetGeneralCategory(scalar.value);
-        if ((kind == SBGeneralCategoryMN || kind == SBGeneralCategoryME) && begin) {
-            const size_t tail = end;
-            auto starter = begin;
-            while (starter) {
-                --starter;
-                while (starter && (uint8_t(run[starter]) & 0xC0) == 0x80) --starter;
-                const auto base = ReadScalar(run.substr(starter, begin - starter));
-                if (!SBGeneralCategoryIsMark(SBCodepointGetGeneralCategory(base.value))) break;
-            }
-            const auto base = ReadScalar(run.substr(starter, tail - starter));
-            const auto mirror = SBCodepointGetMirror(base.value);
-            AppendScalar(visual, mirror ? mirror : base.value);
-            visual += run.substr(starter + base.length, tail - starter - base.length);
-            end = starter;
-        } else {
+    // Reverse the RTL run by grapheme, keeping emoji joiners and modifiers
+    // in their original order. Apply bidi mirroring within each cluster.
+    std::vector<std::string_view> clusters;
+    while (!run.empty()) {
+        const auto bytes = UTF8GraphemeLength(run);
+        clusters.push_back(run.substr(0, bytes));
+        run.remove_prefix(bytes);
+    }
+    for (auto it = clusters.rbegin(); it != clusters.rend(); ++it) {
+        auto cluster = *it;
+        while (!cluster.empty()) {
+            const auto scalar = ReadScalar(cluster);
             const auto mirror = SBCodepointGetMirror(scalar.value);
             AppendScalar(visual, mirror ? mirror : scalar.value);
-            end = begin;
+            cluster.remove_prefix(scalar.length);
         }
     }
 }
@@ -418,7 +419,13 @@ int DrawMask(Canvas* canvas, int x, int y, int lineHeight, const uint8_t* rows,
 
 template <typename Face>
 int Glyph(Canvas* canvas, Face face, int x, int y, int previousWidth, Scalar scalar,
-          std::string_view bytes, uint32_t color, UTF8GlyphCounts* counts = nullptr) {
+          std::string_view bytes, uint32_t color, UTF8GlyphCounts* counts = nullptr, bool shadow = false) {
+    if (scalar.emoji) {
+        if (counts) ++counts->visible;
+        const int size = LegacyHeight(face);
+        if (canvas && !shadow) PaintEmojiSprite(*canvas, scalar.emoji, x, y, size);
+        return size + 1;
+    }
     if (FormatCharacter(scalar.value)) return 0;
     if (counts && scalar.value >= 0x20) ++counts->visible;
     const int digit = FontByte(scalar.value);
@@ -551,6 +558,20 @@ std::vector<ClusterAdvance> ClusterAdvances(Face face, std::string_view text) {
             }
         }
     }
+    // OpenType clusters protect ligatures inside a font run. Also keep
+    // extended graphemes that cross script/face boundaries indivisible.
+    size_t kept = 0, boundary = 0;
+    for (const auto unit : result) {
+        while (boundary < unit.Offset)
+            boundary += UTF8GraphemeLength(text.substr(boundary));
+        if (kept && boundary != unit.Offset) {
+            result[kept - 1].Length += unit.Length;
+            result[kept - 1].Width += unit.Width;
+        } else {
+            result[kept++] = unit;
+        }
+    }
+    result.resize(kept);
     return result;
 }
 
@@ -561,7 +582,7 @@ const ClusterAdvance* ClusterAt(const std::vector<ClusterAdvance>& clusters, siz
 }
 
 template <typename Face>
-int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, uint32_t color) {
+int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, uint32_t color, bool shadow = false) {
     int previousWidth = 0;
     bool thaiBase = false, thaiTone = false;
     while (!text.empty()) {
@@ -575,7 +596,7 @@ int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, 
             Glyph(&canvas, face, x, dotY, previousWidth, {0x0E4D, 3}, "\xE0\xB9\x8D", color);
             advance = Glyph(&canvas, face, x, y, previousWidth, {0x0E32, 3}, "\xE0\xB8\xB2", color);
         } else {
-            advance = Glyph(&canvas, face, x, y, previousWidth, scalar, text.substr(0, scalar.length), color);
+            advance = Glyph(&canvas, face, x, y, previousWidth, scalar, text.substr(0, scalar.length), color, nullptr, shadow);
         }
         x += advance;
         if (advance) {
@@ -621,8 +642,8 @@ void PaintFallbackMarks(Canvas& canvas, const std::vector<ComplexFallbackMark>& 
 }
 
 template <typename Face>
-int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color) {
-    if (line.DirectionalRuns.empty()) return PaintVisual(canvas, face, x, y, line.Visual, color);
+int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color, bool shadow = false) {
+    if (line.DirectionalRuns.empty()) return PaintVisual(canvas, face, x, y, line.Visual, color, shadow);
     for (const auto& run : line.DirectionalRuns) {
         const auto logical = std::string_view(line.Logical).substr(run.Offset, run.Length);
         auto parts = ScriptParts(logical);
@@ -637,9 +658,9 @@ int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uin
             } else if (run.RightToLeft) {
                 std::string mirrored;
                 AppendRTLRun(mirrored, text);
-                x = PaintVisual(canvas, face, x, y, mirrored, color);
+                x = PaintVisual(canvas, face, x, y, mirrored, color, shadow);
             } else {
-                x = PaintVisual(canvas, face, x, y, text, color);
+                x = PaintVisual(canvas, face, x, y, text, color, shadow);
             }
         }
     }
@@ -650,12 +671,12 @@ template <typename Face>
 int Draw(Canvas& canvas, Face face, int x, int y, std::string_view logical, uint32_t color, uint32_t shadow) {
     if (NeedsShaping(logical)) {
         const auto line = ShapeableLine(logical);
-        if (shadow >> 24) PaintLine(canvas, face, x + 1, y + 1, line, shadow);
+        if (shadow >> 24) PaintLine(canvas, face, x + 1, y + 1, line, shadow, true);
         return PaintLine(canvas, face, x, y, line, color);
     }
     std::string temporary;
     const auto visual = VisualLine(logical, temporary);
-    if (shadow >> 24) PaintVisual(canvas, face, x + 1, y + 1, visual, shadow);
+    if (shadow >> 24) PaintVisual(canvas, face, x + 1, y + 1, visual, shadow, true);
     return PaintVisual(canvas, face, x, y, visual, color);
 }
 
@@ -683,10 +704,10 @@ std::string Clip(Face face, std::string_view text, int maxWidth) {
     size_t position = 0;
     int width = 0;
     while (position < text.size()) {
-        const auto scalar = ReadBitmapScalar(text.substr(position));
-        width += Glyph(nullptr, face, 0, 0, 0, scalar, text.substr(position, scalar.length), 0);
+        const auto bytes = UTF8GraphemeLength(text.substr(position));
+        width += BitmapWidth(face, text.substr(position, bytes));
         if (width > available) break;
-        position += scalar.length;
+        position += bytes;
     }
     return std::string(text.substr(0, position)) + std::string(dots);
 }
@@ -706,15 +727,16 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
         bool thaiBase = false;
         while (position < text.size()) {
             const auto scalar = ReadBitmapScalar(text.substr(position));
-            if (position > start && ((scalar.value == U' ' || scalar.value == U'\t') ||
-                std::binary_search(thaiBreaks.begin(), thaiBreaks.end(), position))) lastBreak = position;
             const auto* cluster = shaping ? ClusterAt(clusters, position) : nullptr;
-            const int advance = cluster ? cluster->Width :
-                Glyph(nullptr, face, 0, 0, 0, scalar, text.substr(position, scalar.length), 0);
+            const auto bytes = cluster ? cluster->Length : UTF8GraphemeLength(text.substr(position));
+            const bool whiteSpace = bytes == 1 && (scalar.value == U' ' || scalar.value == U'\t');
+            if (position > start && (whiteSpace ||
+                std::binary_search(thaiBreaks.begin(), thaiBreaks.end(), position))) lastBreak = position;
+            const int advance = cluster ? cluster->Width : BitmapWidth(face, text.substr(position, bytes));
             if (advance && width + advance > maxWidth && position > start && !(thaiBase && scalar.value == 0x0E33)) break;
             width += advance;
             if (advance) thaiBase = scalar.value >= 0x0E01 && scalar.value <= 0x0E2E;
-            position += cluster ? cluster->Length : scalar.length;
+            position += bytes;
         }
         if (position < text.size() && lastBreak != std::string_view::npos) position = lastBreak;
         if (shaping) {
@@ -735,7 +757,8 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
         AppendVisualLine(line.Visual, text, paragraph.get(), start, position - start,
                          shaping ? &line.DirectionalRuns : nullptr, start);
         start = position;
-        while (start < text.size() && (text[start] == ' ' || text[start] == '\t')) ++start;
+        while (start < text.size() && (text[start] == ' ' || text[start] == '\t') &&
+               UTF8GraphemeLength(text.substr(start)) == 1) ++start;
     }
     if (text.empty()) result.emplace_back();
 }
@@ -755,7 +778,7 @@ std::vector<UTF8Line> WrapLines(Face face, std::string_view text, int maxWidth) 
 
 template <typename Face>
 int DrawLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow) {
-    if (shadow >> 24) PaintLine(canvas, face, x + 1, y + 1, line, shadow);
+    if (shadow >> 24) PaintLine(canvas, face, x + 1, y + 1, line, shadow, true);
     return PaintLine(canvas, face, x, y, line, color);
 }
 

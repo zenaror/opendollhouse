@@ -217,6 +217,55 @@ int main(){try{
         TextUTF8(wrapped, size, 0, 0, lines.front(), white);
         require(wrapped.Px == joined.Px, "Wrapping dropped contextual shaping or fallback glyphs");
     }
+    for (const std::string_view cluster : {"👍🏽", "🇧🇷", "👩‍👩‍👧‍👦", "بा", "بः", "ب𝅥", "ب〮", " ́"}) {
+        const std::string prefix = "WWWWWWWWWWWWA";
+        const auto text = prefix + std::string(cluster) + "WWWWWB";
+        const auto clusterBegin = prefix.size();
+        const auto clusterEnd = clusterBegin + cluster.size();
+        const auto boundary = [&](size_t byte) { return byte <= clusterBegin || byte >= clusterEnd; };
+        constexpr auto size = TS1Size::S12;
+        const int full = TextWidthUTF8(size, text);
+        bool wrapsAtCluster = false, clipsAtCluster = false;
+        for (int width = 1; width < full; ++width) {
+            size_t bytes = 0;
+            for (const auto& line : WrapUTF8(size, text, width)) {
+                bytes += line.Logical.empty() ? line.Visual.size() : line.Logical.size();
+                require(boundary(bytes), "Wrapping must not split an extended grapheme");
+                wrapsAtCluster |= bytes == clusterBegin || bytes == clusterEnd;
+            }
+            require(bytes == text.size(), "A marked space may not be removed as wrapping whitespace");
+            const auto fitted = FitUTF8(size, text, width);
+            if (fitted.empty()) continue;
+            require(fitted.size() >= 3 && fitted.substr(fitted.size() - 3) == "...",
+                    "Overflowing grapheme control must be recut with an ellipsis");
+            const auto retained = fitted.size() - 3;
+            require(boundary(retained) && fitted.compare(0, retained, text, 0, retained) == 0,
+                    "Clipping must keep a complete grapheme and preserve its original bytes");
+            clipsAtCluster |= retained == clusterBegin || retained == clusterEnd;
+        }
+        require(wrapsAtCluster && clipsAtCluster, "Grapheme regression did not reach its wrapping and clipping edges");
+    }
+    for (const auto& [composed, separated] : {std::pair{"👍🏽", "👍\u200C🏽"},
+                                                std::pair{"🇧🇷", "🇧\u200C🇷"},
+                                                std::pair{"👩‍👩‍👧‍👦", "👩\u200C👩\u200C👧\u200C👦"}}) {
+        constexpr auto size = TS1Size::S12;
+        Canvas emoji(160, 36), split(160, 36), rtl(160, 36);
+        const auto width = TextUTF8(emoji, size, 0, 0, composed, white);
+        TextUTF8(split, size, 0, 0, separated, white);
+        require(width == TextWidthUTF8(size, composed) && CountUTF8Glyphs(composed).visible == 1 &&
+                !CountUTF8Glyphs(composed).missing && emoji.Px != split.Px,
+                "Emoji ligatures must use a single sprite and keep the unjoined control distinct");
+        const auto phrase = std::string("ב") + composed + "ב";
+        TextUTF8(rtl, size, 0, 0, phrase, white);
+        const auto prefixWidth = TextWidthUTF8(size, "ב");
+        const auto side = TextH(size);
+        bool sameArt = true;
+        for (int row = 0; row < side; ++row)
+            for (int col = 0; col < side; ++col)
+                sameArt &= rtl.Px[row * rtl.Width + prefixWidth + col] == emoji.Px[row * emoji.Width + col];
+        require(CountUTF8Glyphs(phrase).visible == 3 && sameArt,
+                "The RTL painter must preserve the composed emoji art");
+    }
     Canvas hangulPrecomposed(160, 36), hangulDecomposed(160, 36), hangulMixed(160, 36);
     const int hangulWidth = TextUTF8(hangulPrecomposed, TS1Size::S12, 0, 0, "한글", white);
     TextUTF8(hangulDecomposed, TS1Size::S12, 0, 0, "한글", white);

@@ -36,6 +36,7 @@ NOTICE_FILES = (
     'engine/odh-engine/LICENSES/HarfBuzz.txt',
     'engine/odh-engine/LICENSES/stb-truetype.txt',
     'engine/odh-engine/LICENSES/Noto-Sans-portable.txt',
+    'engine/odh-engine/LICENSES/OFL-1.1-NotoColorEmoji.txt',
 )
 
 

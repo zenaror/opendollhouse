@@ -24,3 +24,21 @@ keeps its authored faces and delegates the complex runs listed in
 `pack.py` to the embedded fonts. The text, indices, and serialized data retain
 logical UTF-8 order. Font loading and shaping use the UI thread; there are no
 font file reads during rendering.
+
+The portable emoji sprites come from Noto Color Emoji 2.047 under
+[SIL OFL 1.1](../../../LICENSES/OFL-1.1-NotoColorEmoji.txt). The input
+NotoColorEmoji.ttf has SHA-256
+`93cdc4ee9aa40e2afceecc63da0ca05ec7aab4bec991ece51a6b52389f48a477`.
+The Unicode [Emoji 16.0 sequence list](https://www.unicode.org/Public/emoji/16.0/emoji-test.txt)
+has SHA-256 `24f0c534e86cf142e2496953e8f0e46a3e702392911eddcd29c6cced85139697`.
+Build the generator on the host with FreeType, HarfBuzz and zlib:
+
+```sh
+c++ -std=c++17 -O2 pack-emoji.cpp $(pkg-config --cflags --libs harfbuzz freetype2 zlib) -o pack-emoji
+./pack-emoji NotoColorEmoji.ttf emoji-test.txt EmojiData.inc
+```
+
+The generator assigns an RGBA4444 sprite to each multi-codepoint sequence that
+shapes into one color glyph. The runtime measures and draws the result once
+per grapheme, preserving authored scalar glyphs. Its four-entry decoded cache
+uses 3,212 bytes on ARM11. It does not load a font or PNG file during rendering.

@@ -97,6 +97,8 @@ bool UnicodeDefaultIgnorable(char32_t code) {
 
 size_t UTF8GraphemeLength(std::string_view text) {
     if (text.empty()) return 0;
+    const auto printableAscii = [](unsigned char byte) { return byte >= 0x20 && byte <= 0x7E; };
+    if (printableAscii(text.front()) && (text.size() == 1 || printableAscii(text[1]))) return 1;
     const SBCodepointSequence sequence{SBStringEncodingUTF8, text.data(), text.size()};
     SBUInteger next = 0;
     ClusterState state;
