@@ -1828,7 +1828,6 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
     else if (CompactDestinationInput(in)) { _CompactPressedHouse = -1; cancelToolbar(); }
     else {
         if ((in.Down & BTN_Y) && _PopupPages > 1) _PopupPage = (_PopupPage + 1) % _PopupPages;
-        bool consumed = false;
         const AppInput canceled;
         const auto& bannerInput = in.PointerCancelled ? canceled : in;
         const UIButton* target = nullptr;
@@ -1849,6 +1848,9 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
                 }
             }
         }
+        // Releasing on the toolbar cannot confirm a lot underneath it,
+        // including when no toolbar button captured the original press.
+        const bool overToolbar = target || in.TouchY < BAR_H;
         AppInput outside = bannerInput;
         outside.TouchDown = false;
         outside.TouchX = outside.TouchY = -1000;
@@ -1857,14 +1859,12 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
             if (&b == target && (b.Pressed() || bannerInput.TouchDown)) {
                 _Tip = original::UIString(b.Tooltip);
                 _TipTime = 2000;
-                consumed = true;
             }
             if (b.Id == "bulldoze") b.Selected = _Mode == Mode::Evict;
-            if (click) { const auto id = b.Id; OnButton(id); consumed = true; break; }
+            if (click) { const auto id = b.Id; OnButton(id); break; }
         }
         if (_FE->RequestedLot >= 0) return;
-        if (in.TouchDown && in.TouchY < BAR_H) consumed = true; // the banner
-        if (!consumed && in.TouchDown && !in.PointerCancelled) {
+        if (!overToolbar && in.TouchDown && !in.PointerCancelled) {
             int i = LotAtBottom(in.TouchX, in.TouchY);
             if (i >= 0) {
                 if (i == _Sel) _CompactPressedHouse = M.Lots[size_t(i)].House;
@@ -1878,7 +1878,7 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
         if (in.TouchUp) {
             const int pressed = _CompactPressedHouse;
             _CompactPressedHouse = -1;
-            if (!consumed && pressed >= 0 && pressed == SelectedHouse() && in.TouchY >= BAR_H &&
+            if (!overToolbar && pressed >= 0 && pressed == SelectedHouse() &&
                 LotAtBottom(in.TouchX, in.TouchY) == _Sel) {
                 const bool picking = Picking();
                 Activate(_Sel);

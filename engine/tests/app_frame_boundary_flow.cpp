@@ -1426,6 +1426,25 @@ static int compactMapToolbarTargets(App& app, const std::string& cacheDirectory)
     frame(306,28,false);
     frame(306,28,true);
     require(map.Describe().find("mode 0") != std::string::npos, "Rezone did not leave its tool mode");
+    auto& lots = app.Front()->Model().Lots;
+    auto lot = std::find_if(lots.begin(), lots.end(), [](const auto& record) { return record.House == 9; });
+    require(lot != lots.end(), "toolbar fixture lost the residential lot");
+    std::iter_swap(lot, std::prev(lots.end()));
+    lots.back().X = 710;
+    lots.back().Y = 86;
+    lots.back().Thumb.Resize(40, 40);
+    lots.back().Thumb.Clear(RGBA(255, 255, 255));
+    map.SelectHouse(9);
+    frame(288,40,false);
+    frame(296,40,true);
+    require(!map.Dialog.Open && app.Front()->RequestedLot < 0,
+            "a lot click was confirmed through an overlapping toolbar button");
+    frame(288,40,false);
+    frame(288,40,true);
+    require(map.Dialog.Open || app.Front()->RequestedLot == 9,
+            "the uncovered part of the lot no longer activates");
+    app.Front()->RequestedLot = -1;
+    map.Enter(front::Area::Neighbourhood);
     frame(306,4,false);
     frame(306,4,true);
     require(map.Dialog.Open, "the visible Quit button lost its normal action");
