@@ -1326,6 +1326,46 @@ static int retryableMapImports(App& app) {
     return 0;
 }
 
+static int compactMapToolbarTargets(App& app, const std::string& cacheDirectory) {
+    int x=0, y=0;
+    require(app.ScriptHousePos(9,x,y) && app.Front()->Model().Unleashed(),
+            "toolbar fallback fixture needs a neighborhood with Rezone");
+    require(!front::ResGraphics::Get().Open(cacheDirectory + "/missing-toolbar-art"),
+            "toolbar fixture unexpectedly found UI artwork");
+    front::NeighbourhoodScreen map(app.Front());
+    map.Enter(front::Area::Neighbourhood);
+    Canvas bottom(App::BOT_W,App::BOT_H);
+    const auto frame = [&](int px, int py, bool release) {
+        AppInput contact;
+        contact.TouchX=px;
+        contact.TouchY=py;
+        contact.TouchDown=contact.Touching=!release;
+        contact.TouchUp=release;
+        map.Frame(contact,16,app.Top,bottom);
+    };
+    frame(293,28,false);
+    frame(293,28,true);
+    require(!map.Dialog.Open && map.Describe().find("mode 3") != std::string::npos,
+            "Quit stole the touch on the visible top edge of Rezone");
+    map.Enter(front::Area::Neighbourhood);
+    frame(306,25,false);
+    frame(306,28,true);
+    require(!map.Dialog.Open && map.Describe().find("mode 0") != std::string::npos,
+            "releasing over a neighboring toolbar button confirmed an old target");
+    frame(306,27,false);
+    frame(306,27,true);
+    require(!map.Dialog.Open && map.Describe().find("mode 3") != std::string::npos,
+            "toolbar margin did not choose the closest visible button");
+    frame(306,28,false);
+    frame(306,28,true);
+    require(map.Describe().find("mode 0") != std::string::npos, "Rezone did not leave its tool mode");
+    frame(306,4,false);
+    frame(306,4,true);
+    require(map.Dialog.Open, "the visible Quit button lost its normal action");
+    std::cout << "PASS compact toolbar visual hit, margin priority, cross-target release and Quit\n";
+    return 0;
+}
+
 static int compactRezone(App& app) {
     front::FrontDialog choices;
     Canvas bottom(App::BOT_W, App::BOT_H);
@@ -5186,6 +5226,7 @@ int main(int argc,char**argv){try{
  if(mode=="desktop-credits" || mode=="compact-credits")return creditsPresentation(a);
  if(mode=="desktop-old-town-art" || mode=="compact-old-town-art")return oldTownArt(a);
  if(mode=="compact-rezone")return compactRezone(a);
+ if(mode=="compact-map-toolbar-targets")return compactMapToolbarTargets(a,c.CacheDir);
  if(mode=="compact-retry-import" || mode=="desktop-retry-import")return retryableMapImports(a);
  if(mode=="compact-map-gesture" || mode=="desktop-map-gesture")return mapPointerGesture(a);
  if(mode=="compact-parity"){

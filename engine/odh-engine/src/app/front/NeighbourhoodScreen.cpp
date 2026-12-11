@@ -22,6 +22,7 @@
 #include <array>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <cmath>
@@ -1817,25 +1818,49 @@ void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Ca
     if(_FE->IsDesktop()){FrameDesktop(in,top,dtMs);return;}
 #endif
     // ---------------- input (dialog > picker > banner > map)
+    const auto cancelToolbar = [&] {
+        for (auto& button : _Buttons) button.Update(AppInput{});
+    };
     if (in.TouchDown || in.PointerCancelled) _CompactPressedHouse = -1;
     if (Dialog.Open || Picker.Open) _CompactFilterPressed = -1;
-    if (Dialog.Open) { _CompactPressedHouse = -1; Dialog.Update(in); }
-    else if (Picker.Open) { _CompactPressedHouse = -1; Picker.Update(in); }
-    else if (CompactDestinationInput(in)) _CompactPressedHouse = -1;
+    if (Dialog.Open) { _CompactPressedHouse = -1; cancelToolbar(); Dialog.Update(in); }
+    else if (Picker.Open) { _CompactPressedHouse = -1; cancelToolbar(); Picker.Update(in); }
+    else if (CompactDestinationInput(in)) { _CompactPressedHouse = -1; cancelToolbar(); }
     else {
         if ((in.Down & BTN_Y) && _PopupPages > 1) _PopupPage = (_PopupPage + 1) % _PopupPages;
         bool consumed = false;
         const AppInput canceled;
         const auto& bannerInput = in.PointerCancelled ? canceled : in;
+        const UIButton* target = nullptr;
+        if (bannerInput.TouchDown || bannerInput.Touching || bannerInput.TouchUp) {
+            int bestDistance = std::numeric_limits<int>::max();
+            for (auto it = _Buttons.rbegin(); it != _Buttons.rend(); ++it) {
+                const auto& button = *it;
+                if (!button.Visible || !button.Bounds().Contains(in.TouchX, in.TouchY)) continue;
+                const Rect visible(button.X, button.Y, button.Width(), button.Height());
+                const int dx = in.TouchX - std::clamp(in.TouchX, visible.X, visible.Right() - 1);
+                const int dy = in.TouchY - std::clamp(in.TouchY, visible.Y, visible.Bottom() - 1);
+                const int distance = dx * dx + dy * dy;
+                // Exact coverage wins over the touch margin, and ties follow paint order.
+                if (distance < bestDistance) {
+                    target = &button;
+                    bestDistance = distance;
+                    if (distance == 0) break;
+                }
+            }
+        }
+        AppInput outside = bannerInput;
+        outside.TouchDown = false;
+        outside.TouchX = outside.TouchY = -1000;
         for (auto& b : _Buttons) {
-            bool click = b.Update(bannerInput);
-            if (b.Pressed() || (bannerInput.TouchDown && b.Bounds().Contains(in.TouchX, in.TouchY))) {
+            const bool click = b.Update(&b == target ? bannerInput : outside);
+            if (&b == target && (b.Pressed() || bannerInput.TouchDown)) {
                 _Tip = original::UIString(b.Tooltip);
                 _TipTime = 2000;
                 consumed = true;
             }
             if (b.Id == "bulldoze") b.Selected = _Mode == Mode::Evict;
-            if (click) { OnButton(b.Id); consumed = true; break; }
+            if (click) { const auto id = b.Id; OnButton(id); consumed = true; break; }
         }
         if (_FE->RequestedLot >= 0) return;
         if (in.TouchDown && in.TouchY < BAR_H) consumed = true; // the banner
