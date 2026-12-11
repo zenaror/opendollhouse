@@ -160,7 +160,7 @@ public:
     void DrawTouchView(Canvas& c, const Rect& r);
     void UpdateTouchThumbnail(const uint32_t* pixels, int width, int height, const Rect& area);
     bool ViewToTop(int bx, int by, int& tx, int& ty) const;
-    void TopToView(float tx, float ty, int& bx, int& by) const;
+    void TopToView(int tx, int ty, int& bx, int& by) const;
 
     // pointer = top-screen "mouse" fed by the stylus in the touch view or by the cursor + A
     int CursorX = TOP_W / 2, CursorY = TOP_H / 2;

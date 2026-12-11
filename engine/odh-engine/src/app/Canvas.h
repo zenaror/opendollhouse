@@ -71,6 +71,8 @@ public:
     /// Copies (with scaling, box-averaged) a 32-bit image into dst rect; blend: use the source alpha.
     void BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bool blend = false,
                     ScaleSamples* samples = nullptr);
+    /// Maps a destination pixel's center to a source pixel, as sampled by BlitScaled.
+    static int CenteredScaleSample(int position, int source, int target);
     /// Copies a 32-bit image at x,y (alpha blended unless opaque).
     void Blit(const uint32_t* src, int sw, int sh, int x, int y, bool blend = true);
 

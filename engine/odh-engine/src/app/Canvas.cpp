@@ -137,10 +137,12 @@ void Canvas::Dim(int x, int y, int w, int h, int mul) {
     }
 }
 
+int Canvas::CenteredScaleSample(int position, int source, int target) {
+    return std::clamp(int((2 * int64_t(position) + 1) * source / (2 * int64_t(target))), 0, source - 1);
+}
+
 static std::array<int, 2> ScalePair(int position, int source, int target) {
-    const int64_t twice = 2 * int64_t(position);
-    return {int(twice * source / (2 * int64_t(target))),
-            std::min(source - 1, int((twice + 1) * source / (2 * int64_t(target))))};
+    return {int(int64_t(position) * source / target), Canvas::CenteredScaleSample(position, source, target)};
 }
 
 void Canvas::ScaleSamples::Prepare(int sw, int sh, int dw, int dh) {

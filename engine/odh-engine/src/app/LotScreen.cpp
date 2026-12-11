@@ -640,7 +640,7 @@ void LotScreen::DrawTouchView(Canvas& c, const Rect& area) {
     c.Blit(ViewThumb.Px.data(), ViewThumb.Width, ViewThumb.Height, r.X, r.Y, false);
     c.StrokeRect(r.X - 1, r.Y - 1, r.W + 2, r.H + 2, RGBA(90, 100, 190));
     if (CursorShown) {
-        int px, py; TopToView((float)CursorX, (float)CursorY, px, py);
+        int px, py; TopToView(CursorX, CursorY, px, py);
         c.Line(px - 3, py, px + 3, py, RGBA(255, 255, 255, 200));
         c.Line(px, py - 3, px, py + 3, RGBA(255, 255, 255, 200));
     }
@@ -649,6 +649,11 @@ void LotScreen::DrawTouchView(Canvas& c, const Rect& area) {
 
 bool LotScreen::ViewToTop(int bx, int by, int& tx, int& ty) const {
     if (ViewScale <= 0) return false;
+    if (!Desktop && ViewRect.W > 0 && ViewRect.H > 0) {
+        tx = Canvas::CenteredScaleSample(bx - ViewRect.X, Top->Width, ViewRect.W);
+        ty = Canvas::CenteredScaleSample(by - ViewRect.Y, Top->Height, ViewRect.H);
+        return true;
+    }
     tx = (int)std::lround((bx - ViewRect.X) / ViewScale);
     ty = (int)std::lround((by - ViewRect.Y) / ViewScale);
     tx = std::max(0, std::min(Top->Width - 1, tx));
@@ -656,7 +661,12 @@ bool LotScreen::ViewToTop(int bx, int by, int& tx, int& ty) const {
     return true;
 }
 
-void LotScreen::TopToView(float tx, float ty, int& bx, int& by) const {
+void LotScreen::TopToView(int tx, int ty, int& bx, int& by) const {
+    if (!Desktop && ViewRect.W > 0 && ViewRect.H > 0) {
+        bx = ViewRect.X + Canvas::CenteredScaleSample(tx, ViewRect.W, Top->Width);
+        by = ViewRect.Y + Canvas::CenteredScaleSample(ty, ViewRect.H, Top->Height);
+        return;
+    }
     bx = ViewRect.X + (int)std::lround(tx * ViewScale);
     by = ViewRect.Y + (int)std::lround(ty * ViewScale);
 }
@@ -2165,7 +2175,7 @@ bool LotScreen::ScriptObjectPos(const std::string& name, int& x, int& y, std::st
                 if (std::max(std::abs(dx), std::abs(dy)) != rad) continue;
                 int tx = (int)cx + dx, ty = (int)cy + dy;
                 if (tx < 0 || ty < 0 || tx >= Top->Width || ty >= Top->Height) continue;
-                int bx, by; TopToView((float)tx, (float)ty, bx, by);
+                int bx, by; TopToView(tx, ty, bx, by);
                 int rtx, rty; ViewToTop(bx, by, rtx, rty);
                 auto hit = s.PickDisplayObject(rtx, rty);
                 if (hit.ObjectID == 0) continue;

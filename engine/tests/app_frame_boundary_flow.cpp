@@ -631,6 +631,32 @@ static int cancelTutorialFromOptions(App& app, LotSession& session) {
     return 0;
 }
 
+static int compactPreviewCoordinates(App& app) {
+    app.Speed = 0;
+    frame16(app);
+    const auto& lot = *app.Lot();
+    const auto view = lot.ViewRect;
+    require(view.W > 0 && view.H > 0, "the compact scene preview was not drawn");
+    const auto centerSample = [](int pixel, int display, int scene) {
+        return int((2LL * pixel + 1) * scene / (2LL * display));
+    };
+    for (int y = 0; y < view.H; ++y) {
+        for (int x = 0; x < view.W; ++x) {
+            int tx, ty, bx, by;
+            require(lot.ViewToTop(view.X + x, view.Y + y, tx, ty), "a preview pixel lost its touch target");
+            require(tx == centerSample(x, view.W, app.Top.Width) &&
+                    ty == centerSample(y, view.H, app.Top.Height),
+                    "compact preview touch did not use the thumbnail's sampled scene pixel");
+            lot.TopToView(tx, ty, bx, by);
+            require(bx == view.X + x && by == view.Y + y,
+                    "the compact cursor mapped back to a different preview pixel");
+        }
+    }
+    std::cout << "PASS compact preview picking and cursor agree on all "
+              << view.W * view.H << " preview pixels\n";
+    return 0;
+}
+
 static int compactFocus(App& app, LotSession& session) {
     struct PointerProbe final : UICustomLotControl {
         int presses = 0, releases = 0, cancellations = 0;
@@ -5090,6 +5116,7 @@ int main(int argc,char**argv){try{
  if(mode=="vacation-picker")return vacationPicker(a,*s);
  if(mode=="compact-tutorial")return compactTutorial(a,*s);
  if(mode=="compact-options-touch-geometry")return compactOptionsTouchGeometry(a);
+ if(mode=="compact-preview-coordinates")return compactPreviewCoordinates(a);
  if(mode=="compact-residual-panels")return compactResidualPanels(a,*s);
  if(cancelTutorial)return cancelTutorialFromOptions(a,*s);
  if(mode=="compact-focus")return compactFocus(a,*s);
