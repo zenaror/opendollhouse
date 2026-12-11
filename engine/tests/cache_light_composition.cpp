@@ -450,6 +450,11 @@ void OriginalFractionalSprite(){
           simapp::PickObjectAt(pickerWorld,nullptr,x,y,0).ObjectID==0&&
           !pickerWorld.Batch().OBJIDMode,
           "desktop picking keeps its coverage and restores the batch mode");
+    const int scaledHitX = 2 * (x + 1), scaledHitY = 2 * y;
+    const auto insideTolerance = simapp::PickObjectAt(pickerWorld,nullptr,scaledHitX-3,scaledHitY,3,2);
+    const auto outsideTolerance = simapp::PickObjectAt(pickerWorld,nullptr,scaledHitX-4,scaledHitY,3,2);
+    Check(insideTolerance.ObjectID==317 && insideTolerance.Distance==3 && outsideTolerance.ObjectID==0,
+          "scaled picking must preserve the display radius and the pointer offset within a scene texel");
 }
 void OriginalObjectPosition(){
     Fixture f(false,false);

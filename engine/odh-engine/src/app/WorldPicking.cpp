@@ -56,13 +56,23 @@ st::Vector2 TileToScreen(World& world, const st::Vector3& tile) {
     return st::Vector2(p.X, p.Y);
 }
 
-PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int x, int y, int radius) {
+PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int displayX, int displayY, int displayRadius, int displayScale) {
     PickResult best;
     auto bp = world.GetBlueprint();
     if (bp == nullptr) return best;
     auto& state = world.State;
     auto batch = state._2D;
+    const int x = displayX / displayScale;
+    const int y = displayY / displayScale;
+    const int radius = (displayRadius + displayScale - 1) / displayScale;
     const int n = 2 * radius + 1;
+    // Each scene texel covers a block of display pixels. Rank the nearest
+    // pixel inside the block so lowering the scene resolution keeps the
+    // same tolerance and preserves the pointer's position within the block.
+    const auto displayDistance = [displayScale](int texel, int pointer) {
+        const int first = texel * displayScale;
+        return std::abs(pointer - std::clamp(pointer, first, first + displayScale - 1));
+    };
     const float INF = std::numeric_limits<float>::infinity();
     const float EPS = 0.75f; // world units (a tile is 3)
 
@@ -80,7 +90,8 @@ PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int x, int y
             if (!(d < INF)) continue;
             int px = x - radius + xx, py = y - radius + yy;
             if (d > frameDepth(px, py) + EPS) continue; // hidden behind something drawn in the frame
-            int dist = std::max(std::abs(xx - radius), std::abs(yy - radius));
+            const int dist = std::max(displayDistance(px, displayX), displayDistance(py, displayY));
+            if (dist > displayRadius) continue;
             if (dist < nearDist || (dist == nearDist && d < nearDepth)) { nearDist = dist; nearDepth = d; }
         }
         if (nearDist == (1 << 30)) return;

@@ -2304,8 +2304,7 @@ static void ToChoices(const std::vector<VMPieMenuInteraction>& menu, std::vector
 }
 
 PickResult LotSession::PickDisplayObject(int x, int y, int radius) {
-    return PickObjectAt(*_World, &Frame, x / SceneScale(), y / SceneScale(),
-                        (radius + SceneScale() - 1) / SceneScale());
+    return PickObjectAt(*_World, &Frame, x, y, radius, SceneScale());
 }
 
 VMEntity* LotSession::PieTargetAt(int x, int y, std::vector<PieChoice>& pie, bool& isGoto, int16_t& pickedId) {

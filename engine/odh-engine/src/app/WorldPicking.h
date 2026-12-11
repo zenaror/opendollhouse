@@ -31,7 +31,7 @@ struct PickResult {
     int16_t ObjectID = 0;     // 0 = nothing
     bool IsAvatar = false;
     float Depth = 0;          // world depth (smaller = nearer)
-    int Distance = 0;         // pixels from the tap point to the nearest covered pixel
+    int Distance = 0;         // display pixels from the tap point to the nearest covered pixel
 };
 
 /// The Vitaboy camera World::DrawAvatarComponents uses for a view of the world's current size.
@@ -40,9 +40,10 @@ FSO::Vitaboy::WorldCamera MakeAvatarCamera(FSO::LotView::World& world);
 /// Screen pixel of a tile-space point (x, y in tiles, z = height in tiles), matching what World::Draw paints.
 st::Vector2 TileToScreen(FSO::LotView::World& world, const st::Vector3& tile);
 
-/// Picks the entity at view pixel (x, y). `lastFrame` (optional) is the framebuffer World::Draw last painted
+/// Picks the entity at display pixel (x, y), with a radius in display pixels.
+/// `lastFrame` (optional) is the scene framebuffer World::Draw last painted
 /// (its depth buffer is used for occlusion by walls/floors/other objects).
-PickResult PickObjectAt(FSO::LotView::World& world, const FSO::LotView::Framebuffer* lastFrame, int x, int y, int radius = 3);
+PickResult PickObjectAt(FSO::LotView::World& world, const FSO::LotView::Framebuffer* lastFrame, int x, int y, int radius = 3, int displayScale = 1);
 
 // Reuse the selected object's actual current sprite/alpha/depth, without a
 // second scene pick or any changes to the simulation/frame used for picking.
