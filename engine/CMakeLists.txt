@@ -267,6 +267,8 @@ set(ODH_ENGINE_SOURCES
   odh-engine/src/app/front/SaveOverlay.cpp
   odh-engine/src/app/front/SimDialogView.cpp
   odh-engine/src/app/front/CompactText.cpp
+  odh-engine/src/app/front/ComplexText.cpp
+  odh-engine/src/app/front/PortableHarfBuzz.cpp
   odh-engine/src/app/front/ThaiLineBreaks.cpp
   odh-engine/src/common/PortableBidiLibrary.c
   odh-engine/src/app/front/Spellbook.cpp

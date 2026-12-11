@@ -33,6 +33,9 @@ unidentified authors. Do not infer a new license from a file's directory.
 | xxHash32 via xxHashSharp | Seok-Ju Yun; original C implementation by Yann Collet; BSD 2-Clause | `engine/odh-engine/src/files/Hash.cpp` and `Hash.h`; full text in `engine/odh-engine/LICENSES/BSD-2-Clause-xxHashSharp.txt`. |
 | minimp3 | lieff and contributors; CC0 1.0 dedication | `engine/odh-engine/src/third_party/minimp3/minimp3.h` and `LICENSE`. |
 | stb_image_write | Sean Barrett and contributors (MIT) | `engine/odh-engine/src/third_party/stb/stb_image_write.h` and `engine/odh-engine/LICENSES/MIT-stb-image-write.txt`. |
+| HarfBuzz | The HarfBuzz authors (MIT-style terms) | `engine/odh-engine/src/third_party/portable_shaping/harfbuzz/` and `engine/odh-engine/LICENSES/HarfBuzz.txt`. |
+| stb_truetype | Sean Barrett and contributors (MIT) | `engine/odh-engine/src/third_party/portable_shaping/stb_truetype.h` and `engine/odh-engine/LICENSES/stb-truetype.txt`. |
+| Noto Sans shaping fonts | Google and the Noto contributors (SIL OFL 1.1) | `engine/odh-engine/src/third_party/portable_shaping/fonts.inc` and `engine/odh-engine/LICENSES/Noto-Sans-portable.txt`. |
 | Inter glyphs | The Inter Project Authors; SIL OFL 1.1 | `engine/odh-engine/src/app/FontData.h`; full text in `engine/odh-engine/LICENSES/OFL-1.1-Inter.txt`. Glyph data retains the font's license. |
 
 The original Sims3DS credits also describe 3DS artwork, tools and a web builder

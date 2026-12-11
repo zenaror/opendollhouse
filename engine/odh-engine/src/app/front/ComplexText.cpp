@@ -1,0 +1,224 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "app/front/ComplexText.h"
+#include "app/Canvas.h"
+#if defined(__ELF__)
+#define HB_EXTERN __attribute__((visibility("hidden"))) extern
+#endif
+#include "third_party/portable_shaping/harfbuzz/hb.h"
+#include "third_party/portable_shaping/harfbuzz/hb-ot.h"
+#undef HB_EXTERN
+
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "third_party/portable_shaping/stb_truetype.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <new>
+#include <string>
+#include <zlib.h>
+
+namespace simapp::front {
+namespace {
+
+struct FontData {
+    SBScript Script;
+    const uint8_t* Packed;
+    size_t PackedSize;
+    size_t Size;
+};
+
+#include "third_party/portable_shaping/fonts.inc"
+
+const FontData* FindFont(SBScript script) {
+    const auto it = std::find_if(std::begin(fonts), std::end(fonts),
+        [script](const FontData& font) { return font.Script == script; });
+    return it == std::end(fonts) ? nullptr : it;
+}
+
+using HbFont = std::unique_ptr<hb_font_t, decltype(&hb_font_destroy)>;
+using HbBuffer = std::unique_ptr<hb_buffer_t, decltype(&hb_buffer_destroy)>;
+
+struct Face {
+    const FontData* Data = nullptr;
+    std::unique_ptr<uint8_t[]> Bytes;
+    HbFont Font{nullptr, hb_font_destroy};
+    stbtt_fontinfo Outline{};
+    int Ascent = 0;
+
+    bool Load(const FontData& data) {
+        std::unique_ptr<uint8_t[]> bytes(new (std::nothrow) uint8_t[data.Size]);
+        if (!bytes) return false;
+        uLongf size = data.Size;
+        if (uncompress(bytes.get(), &size, data.Packed, data.PackedSize) != Z_OK ||
+            size != data.Size || !stbtt_InitFont(&Outline, bytes.get(), 0)) return false;
+        auto* blob = hb_blob_create_or_fail(reinterpret_cast<const char*>(bytes.get()), size,
+                                           HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+        if (!blob) return false;
+        auto* face = hb_face_create(blob, 0);
+        Font.reset(hb_font_create(face));
+        hb_face_destroy(face);
+        hb_blob_destroy(blob);
+        hb_ot_font_set_funcs(Font.get());
+        stbtt_GetFontVMetrics(&Outline, &Ascent, nullptr, nullptr);
+        Bytes = std::move(bytes);
+        Data = &data;
+        return true;
+    }
+};
+
+const Face* GetFace(SBScript script) {
+    // Independent font payloads are in read-only program data. Keep only two
+    // unpacked fonts so a switch of script never needs to read from the card.
+    static std::array<Face, 2> faces;
+    static size_t next = 0;
+    const auto* data = FindFont(script);
+    if (!data) return nullptr;
+    for (const auto& face : faces) if (face.Data == data) return &face;
+    auto& face = faces[next++ % faces.size()];
+    face.Font.reset();
+    face.Bytes.reset();
+    face.Data = nullptr;
+    return face.Load(*data) ? &face : nullptr;
+}
+
+constexpr int MaskSide = 48;
+struct Mask {
+    const FontData* Font = nullptr;
+    uint32_t Glyph = 0;
+    int Height = 0;
+    int Left = 0, Top = 0, Width = 0, Rows = 0;
+    std::array<uint8_t, MaskSide * MaskSide> Pixels;
+};
+
+const Mask* GlyphMask(const FontData& font, const Face*& outline, uint32_t id, int height) {
+    static std::array<Mask, 48> masks{};
+    const auto fontSlot = size_t(&font - fonts);
+    auto& mask = masks[(id * 29u + height * 17u + fontSlot * 11u) % masks.size()];
+    if (mask.Font == &font && mask.Glyph == id && mask.Height == height) return &mask;
+    if (!outline) outline = GetFace(font.Script);
+    if (!outline) return nullptr;
+    const float scale = stbtt_ScaleForPixelHeight(&outline->Outline, height);
+    mask.Font = &font;
+    mask.Glyph = id;
+    mask.Height = height;
+    int right, bottom;
+    stbtt_GetGlyphBitmapBox(&outline->Outline, id, scale, scale, &mask.Left, &mask.Top, &right, &bottom);
+    mask.Width = std::max(0, right - mask.Left);
+    mask.Rows = std::max(0, bottom - mask.Top);
+    if (mask.Width && mask.Rows && mask.Width <= MaskSide && mask.Rows <= MaskSide) {
+        mask.Pixels.fill(0);
+        stbtt_MakeGlyphBitmap(&outline->Outline, mask.Pixels.data(), mask.Width, mask.Rows,
+                             MaskSide, scale, scale, id);
+    }
+    return &mask;
+}
+
+void BlendMask(Canvas& canvas, int x, int y, uint32_t color, int width, int rows, const uint8_t* pixels) {
+    for (int row = 0; row < rows; ++row)
+        for (int col = 0; col < width; ++col)
+            canvas.BlendA(x + col, y + row, color, pixels[row * MaskSide + col]);
+}
+
+void PaintOversize(Canvas& canvas, const Face& face, const Mask& mask, int x, int y, uint32_t color) {
+    // A long Arabic presentation-form ligature can be wider than a cache
+    // cell. Rasterize only its visible tiles with the same TrueType origin.
+    stbtt_vertex* vertices = nullptr;
+    const int count = stbtt_GetGlyphShape(&face.Outline, mask.Glyph, &vertices);
+    if (count <= 0) return;
+    const float scale = stbtt_ScaleForPixelHeight(&face.Outline, mask.Height);
+    static std::array<uint8_t, MaskSide * MaskSide> tile;
+    for (int row = std::max(0, -y); row < std::min(mask.Rows, canvas.Height - y); row += MaskSide) {
+        for (int col = std::max(0, -x); col < std::min(mask.Width, canvas.Width - x); col += MaskSide) {
+            const int width = std::min({MaskSide, mask.Width - col, canvas.Width - x - col});
+            const int rows = std::min({MaskSide, mask.Rows - row, canvas.Height - y - row});
+            tile.fill(0);
+            stbtt__bitmap bitmap{width, rows, MaskSide, tile.data()};
+            stbtt_Rasterize(&bitmap, 0.35f, vertices, count, scale, scale, 0, 0,
+                            mask.Left + col, mask.Top + row, 1, face.Outline.userdata);
+            BlendMask(canvas, x + col, y + row, color, width, rows, tile.data());
+        }
+    }
+    stbtt_FreeShape(&face.Outline, vertices);
+}
+
+}
+
+bool HasComplexFont(SBScript script) {
+    return FindFont(script) != nullptr;
+}
+
+std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScript script,
+                                                  bool rightToLeft, int height) {
+    if (text.empty() || text.size() > size_t(std::numeric_limits<int>::max())) return {};
+    struct CachedRun {
+        std::string Text;
+        SBScript Script = SBScriptZYYY;
+        bool RightToLeft = false;
+        int Height = 0;
+        std::shared_ptr<const ComplexRun> Run;
+    };
+    static std::array<CachedRun, 8> cache;
+    static size_t next = 0;
+    const bool cacheable = text.size() <= 256;
+    if (cacheable) {
+        for (const auto& item : cache) {
+            if (item.Script == script && item.Height == height && item.RightToLeft == rightToLeft &&
+                item.Text == text) return item.Run;
+        }
+    }
+    const auto* face = GetFace(script);
+    if (!face) return {};
+    const HbBuffer buffer(hb_buffer_create(), hb_buffer_destroy);
+    hb_buffer_add_utf8(buffer.get(), text.data(), int(text.size()), 0, int(text.size()));
+    hb_buffer_set_direction(buffer.get(), rightToLeft ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+    // The browser/SDK keyboard sends UTF-8 in logical order. Guess the
+    // Unicode script from the run, retaining joiners and combining marks.
+    hb_buffer_guess_segment_properties(buffer.get());
+    hb_shape(face->Font.get(), buffer.get(), nullptr, 0);
+    if (!hb_buffer_allocation_successful(buffer.get())) return {};
+    unsigned count = 0;
+    const auto* info = hb_buffer_get_glyph_infos(buffer.get(), &count);
+    const auto* positions = hb_buffer_get_glyph_positions(buffer.get(), nullptr);
+    const float scale = stbtt_ScaleForPixelHeight(&face->Outline, height);
+    auto shaped = std::make_shared<ComplexRun>();
+    shaped->Glyphs.reserve(count);
+    shaped->Baseline = int(std::lround(face->Ascent * scale));
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& position = positions[i];
+        const float advance = position.x_advance * scale;
+        shaped->Glyphs.push_back({info[i].codepoint, info[i].cluster,
+                                  shaped->Advance + position.x_offset * scale,
+                                  position.y_offset * scale, advance});
+        shaped->Advance += advance;
+    }
+    if (cacheable && count <= 128)
+        cache[next++ % cache.size()] = {std::string(text), script, rightToLeft, height, shaped};
+    return shaped;
+}
+
+void PaintComplexRun(Canvas& canvas, const ComplexRun& run, SBScript script,
+                     int x, int y, int height, uint32_t color) {
+    const auto* font = FindFont(script);
+    if (!font) return;
+    const Face* outline = nullptr;
+    const int baseline = y + run.Baseline;
+    for (const auto& glyph : run.Glyphs) {
+        const auto* mask = GlyphMask(*font, outline, glyph.Id, height);
+        if (!mask) return;
+        const int left = x + int(std::lround(glyph.X)) + mask->Left;
+        const int top = baseline - int(std::lround(glyph.Y)) + mask->Top;
+        if (mask->Width > MaskSide || mask->Rows > MaskSide) {
+            if (!outline) outline = GetFace(script);
+            if (!outline) return;
+            PaintOversize(canvas, *outline, *mask, left, top, color);
+        } else {
+            BlendMask(canvas, left, top, color, mask->Width, mask->Rows, mask->Pixels.data());
+        }
+    }
+}
+
+}

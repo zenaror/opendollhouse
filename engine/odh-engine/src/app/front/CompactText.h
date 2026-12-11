@@ -23,10 +23,18 @@ std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth);
 std::string FitUTF8(FontId font, std::string_view text, int maxWidth);
 // Wrapped lines are already in visual order. The source text stays logical
 // so editing and serialization never depend on the presentation.
+struct UTF8DirectionalRun {
+    std::string Logical;
+    bool RightToLeft;
+};
 struct UTF8Line {
     std::string Visual;
     bool RightToLeft = false;
+    // Contextual shaping needs the logical order within each directional run.
+    // Runs, when present, are ordered from left to right on the canvas.
+    std::vector<UTF8DirectionalRun> DirectionalRuns;
 };
+int TextWidthUTF8(TS1Size size, const UTF8Line& line);
 std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth);
 std::vector<UTF8Line> WrapUTF8(FontId font, std::string_view text, int maxWidth);
 int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow = 0);

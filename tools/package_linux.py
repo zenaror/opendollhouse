@@ -29,6 +29,9 @@ NOTICE_FILES = (
     'engine/odh-engine/LICENSES/LGPL-2.1-TLWG-ThaiDictionary.txt',
     'engine/odh-engine/src/third_party/minimp3/LICENSE',
     'engine/odh-engine/LICENSES/MIT-stb-image-write.txt',
+    'engine/odh-engine/LICENSES/HarfBuzz.txt',
+    'engine/odh-engine/LICENSES/stb-truetype.txt',
+    'engine/odh-engine/LICENSES/Noto-Sans-portable.txt',
 )
 
 

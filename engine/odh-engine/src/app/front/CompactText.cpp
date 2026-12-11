@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/front/CompactText.h"
+#include "app/front/ComplexText.h"
 #include "app/front/ResGraphics.h"
 #include "app/front/ThaiLineBreaks.h"
 #include "linux_text_codec.hpp"
 #include <SheenBidi/SheenBidi.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iterator>
 #include <memory>
 #include <stdexcept>
@@ -63,6 +65,43 @@ bool FormatCharacter(char32_t code) {
     return code == 0x061C || (code >= 0x200B && code <= 0x200F) ||
            (code >= 0x202A && code <= 0x202E) || (code >= 0x2060 && code <= 0x2069) ||
            (code >= 0xFE00 && code <= 0xFE0F) || (code >= 0xE0100 && code <= 0xE01EF);
+}
+
+SBScript ComplexScript(char32_t code) {
+    if (code < 0x0600) return SBScriptZYYY;
+    const auto script = SBCodepointGetScript(code);
+    return HasComplexFont(script) ? script : SBScriptZYYY;
+}
+
+bool NeedsShaping(std::string_view text) {
+    while (!text.empty()) {
+        const auto scalar = ReadScalar(text);
+        if (ComplexScript(scalar.value) != SBScriptZYYY) return true;
+        text.remove_prefix(scalar.length);
+    }
+    return false;
+}
+
+struct ScriptPart {
+    size_t Offset;
+    size_t Length;
+    SBScript Script;
+};
+
+std::vector<ScriptPart> ScriptParts(std::string_view text) {
+    std::vector<ScriptPart> parts;
+    for (size_t pos = 0; pos < text.size();) {
+        const auto scalar = ReadScalar(text.substr(pos));
+        auto script = ComplexScript(scalar.value);
+        if (!parts.empty() && parts.back().Script != SBScriptZYYY &&
+            (scalar.value == 0x200C || scalar.value == 0x200D ||
+             SBCodepointGetScript(scalar.value) == SBScriptZINH)) script = parts.back().Script;
+        if (parts.empty() || parts.back().Script != script)
+            parts.push_back({pos, 0, script});
+        parts.back().Length += scalar.length;
+        pos += scalar.length;
+    }
+    return parts;
 }
 
 bool NeedsBidi(std::string_view text) {
@@ -133,20 +172,43 @@ BidiAlgorithm MakeBidiAlgorithm(std::string_view text) {
     return BidiAlgorithm(SBAlgorithmCreate(&input), SBAlgorithmRelease);
 }
 
-void AppendVisualLine(std::string& visual, std::string_view text, SBParagraphRef paragraph, size_t start, size_t length) {
+void AppendVisualLine(std::string& visual, std::string_view text, SBParagraphRef paragraph, size_t start,
+                      size_t length, std::vector<UTF8DirectionalRun>* directional = nullptr) {
     if (!length) return;
     const BidiLine line(paragraph ? SBParagraphCreateLine(paragraph, start, length) : nullptr, SBLineRelease);
     if (!line) {
         visual += text.substr(start, length);
+        if (directional) directional->push_back({std::string(text.substr(start, length)), false});
         return;
     }
     const auto* runs = SBLineGetRunsPtr(line.get());
     const auto count = SBLineGetRunCount(line.get());
     for (size_t i = 0; i < count; ++i) {
         const auto part = text.substr(runs[i].offset, runs[i].length);
-        if (runs[i].level & 1) AppendRTLRun(visual, part);
+        const bool rtl = (runs[i].level & 1) != 0;
+        if (directional) directional->push_back({std::string(part), rtl});
+        if (rtl) AppendRTLRun(visual, part);
         else visual += part;
     }
+}
+
+UTF8Line ShapeableLine(std::string_view text) {
+    const auto algorithm = NeedsBidi(text) ? MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
+    UTF8Line line;
+    for (size_t start = 0; start < text.size();) {
+        const BidiParagraph paragraph(algorithm ?
+            SBAlgorithmCreateParagraph(algorithm.get(), start, text.size() - start, SBLevelDefaultLTR) :
+            nullptr, SBParagraphRelease);
+        const size_t length = paragraph ? SBParagraphGetLength(paragraph.get()) : 0;
+        if (!start) line.RightToLeft = paragraph && (SBParagraphGetBaseLevel(paragraph.get()) & 1);
+        if (!length) {
+            AppendVisualLine(line.Visual, text, nullptr, start, text.size() - start, &line.DirectionalRuns);
+            break;
+        }
+        AppendVisualLine(line.Visual, text, paragraph.get(), start, length, &line.DirectionalRuns);
+        start += length;
+    }
+    return line;
 }
 
 std::string ReorderUTF8(std::string_view text) {
@@ -347,7 +409,7 @@ int Glyph(Canvas* canvas, Face face, int x, int y, int previousWidth, Scalar sca
 }
 
 template <typename Face>
-int Width(Face face, std::string_view text) {
+int BitmapWidth(Face face, std::string_view text) {
     int width = 0;
     while (!text.empty()) {
         const auto scalar = ReadScalar(text);
@@ -355,6 +417,97 @@ int Width(Face face, std::string_view text) {
         text.remove_prefix(scalar.length);
     }
     return width;
+}
+
+UTF8GlyphCounts BitmapCounts(std::string_view text) {
+    UTF8GlyphCounts counts;
+    while (!text.empty()) {
+        const auto scalar = ReadScalar(text);
+        Glyph(nullptr, TS1Size::S12, 0, 0, 0, scalar, text.substr(0, scalar.length), 0, &counts);
+        text.remove_prefix(scalar.length);
+    }
+    return counts;
+}
+
+template <typename Face>
+std::shared_ptr<const ComplexRun> Shape(Face face, std::string_view text, SBScript script, bool rtl) {
+    if (script == SBScriptZYYY) return {};
+    auto shaped = ShapeComplexRun(text, script, rtl, LegacyHeight(face));
+    if (shaped && std::any_of(shaped->Glyphs.begin(), shaped->Glyphs.end(),
+                             [](const ComplexGlyph& glyph) { return glyph.Id == 0; })) return {};
+    return shaped;
+}
+
+template <typename Face>
+int LineWidth(Face face, const UTF8Line& line) {
+    if (line.DirectionalRuns.empty()) return BitmapWidth(face, line.Visual);
+    int width = 0;
+    for (const auto& run : line.DirectionalRuns) {
+        const std::string_view logical = run.Logical;
+        for (const auto& part : ScriptParts(logical)) {
+            const auto text = logical.substr(part.Offset, part.Length);
+            if (auto shaped = Shape(face, text, part.Script, run.RightToLeft))
+                width += int(std::lround(shaped->Advance));
+            else
+                width += BitmapWidth(face, text);
+        }
+    }
+    return width;
+}
+
+template <typename Face>
+int Width(Face face, std::string_view text) {
+    return NeedsShaping(text) ? LineWidth(face, ShapeableLine(text)) : BitmapWidth(face, text);
+}
+
+struct ClusterAdvance {
+    size_t Offset;
+    size_t Length;
+    int Width;
+};
+
+template <typename Face>
+std::vector<ClusterAdvance> ClusterAdvances(Face face, std::string_view text) {
+    std::vector<ClusterAdvance> result;
+    for (const auto& part : ScriptParts(text)) {
+        const auto input = text.substr(part.Offset, part.Length);
+        const bool rtl = part.Script == SBScriptARAB;
+        if (auto shaped = Shape(face, input, part.Script, rtl); shaped && !shaped->Glyphs.empty()) {
+            // HarfBuzz cluster numbers are monotone in the run direction.
+            // Accumulate in logical order so wrapping cannot split a joined
+            // consonant, mark sequence or ligature.
+            const auto& glyphs = shaped->Glyphs;
+            size_t start = 0, previous = (rtl ? glyphs.back() : glyphs.front()).Cluster;
+            float advance = 0, consumed = 0;
+            for (size_t i = 0; i < glyphs.size(); ++i) {
+                const auto& glyph = glyphs[rtl ? glyphs.size() - 1 - i : i];
+                if (glyph.Cluster != previous) {
+                    result.push_back({part.Offset + start, glyph.Cluster - start,
+                                      int(std::lround(consumed + advance) - std::lround(consumed))});
+                    consumed += advance;
+                    advance = 0;
+                    start = previous = glyph.Cluster;
+                }
+                advance += glyph.Advance;
+            }
+            result.push_back({part.Offset + start, part.Length - start,
+                              int(std::lround(consumed + advance) - std::lround(consumed))});
+        } else {
+            for (size_t pos = 0; pos < input.size();) {
+                const auto scalar = ReadScalar(input.substr(pos));
+                const int width = Glyph(nullptr, face, 0, 0, 0, scalar, input.substr(pos, scalar.length), 0);
+                result.push_back({part.Offset + pos, scalar.length, width});
+                pos += scalar.length;
+            }
+        }
+    }
+    return result;
+}
+
+const ClusterAdvance* ClusterAt(const std::vector<ClusterAdvance>& clusters, size_t pos) {
+    const auto found = std::lower_bound(clusters.begin(), clusters.end(), pos,
+        [](const ClusterAdvance& cluster, size_t offset) { return cluster.Offset < offset; });
+    return found != clusters.end() && found->Offset == pos ? &*found : nullptr;
 }
 
 template <typename Face>
@@ -388,7 +541,36 @@ int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, 
 }
 
 template <typename Face>
+int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color) {
+    if (line.DirectionalRuns.empty()) return PaintVisual(canvas, face, x, y, line.Visual, color);
+    for (const auto& run : line.DirectionalRuns) {
+        const std::string_view logical = run.Logical;
+        auto parts = ScriptParts(logical);
+        if (run.RightToLeft) std::reverse(parts.begin(), parts.end());
+        for (const auto& part : parts) {
+            const auto text = logical.substr(part.Offset, part.Length);
+            if (auto shaped = Shape(face, text, part.Script, run.RightToLeft)) {
+                PaintComplexRun(canvas, *shaped, part.Script, x, y, LegacyHeight(face), color);
+                x += int(std::lround(shaped->Advance));
+            } else if (run.RightToLeft) {
+                std::string mirrored;
+                AppendRTLRun(mirrored, text);
+                x = PaintVisual(canvas, face, x, y, mirrored, color);
+            } else {
+                x = PaintVisual(canvas, face, x, y, text, color);
+            }
+        }
+    }
+    return x;
+}
+
+template <typename Face>
 int Draw(Canvas& canvas, Face face, int x, int y, std::string_view logical, uint32_t color, uint32_t shadow) {
+    if (NeedsShaping(logical)) {
+        const auto line = ShapeableLine(logical);
+        if (shadow >> 24) PaintLine(canvas, face, x + 1, y + 1, line, shadow);
+        return PaintLine(canvas, face, x, y, line, color);
+    }
     std::string temporary;
     const auto visual = VisualLine(logical, temporary);
     if (shadow >> 24) PaintVisual(canvas, face, x + 1, y + 1, visual, shadow);
@@ -407,6 +589,15 @@ std::string Clip(Face face, std::string_view text, int maxWidth) {
     constexpr std::string_view dots = "...";
     const int available = maxWidth - Width(face, dots);
     if (available < 0) return {};
+    if (NeedsShaping(text)) {
+        size_t end = 0;
+        for (const auto& cluster : ClusterAdvances(face, text)) {
+            const size_t next = cluster.Offset + cluster.Length;
+            if (Width(face, text.substr(0, next)) > available) break;
+            end = next;
+        }
+        return std::string(text.substr(0, end)) + std::string(dots);
+    }
     size_t position = 0;
     int width = 0;
     while (position < text.size()) {
@@ -425,6 +616,8 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
                                              : nullptr, SBParagraphRelease);
     const bool rtl = paragraph && (SBParagraphGetBaseLevel(paragraph.get()) & 1);
     const auto thaiBreaks = ThaiLineBreaks(text);
+    const bool shaping = NeedsShaping(text);
+    const auto clusters = shaping ? ClusterAdvances(face, text) : std::vector<ClusterAdvance>{};
     for (size_t start = 0; start < text.size();) {
         size_t position = start, lastBreak = std::string_view::npos;
         int width = 0;
@@ -433,16 +626,31 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
             const auto scalar = ReadScalar(text.substr(position));
             if (position > start && ((scalar.value == U' ' || scalar.value == U'\t') ||
                 std::binary_search(thaiBreaks.begin(), thaiBreaks.end(), position))) lastBreak = position;
-            const int advance = Glyph(nullptr, face, 0, 0, 0, scalar, text.substr(position, scalar.length), 0);
+            const auto* cluster = shaping ? ClusterAt(clusters, position) : nullptr;
+            const int advance = cluster ? cluster->Width :
+                Glyph(nullptr, face, 0, 0, 0, scalar, text.substr(position, scalar.length), 0);
             if (advance && width + advance > maxWidth && position > start && !(thaiBase && scalar.value == 0x0E33)) break;
             width += advance;
             if (advance) thaiBase = scalar.value >= 0x0E01 && scalar.value <= 0x0E2E;
-            position += scalar.length;
+            position += cluster ? cluster->Length : scalar.length;
         }
         if (position < text.size() && lastBreak != std::string_view::npos) position = lastBreak;
+        if (shaping) {
+            // Ending an Arabic line can change its final joining form and
+            // advance. Check the measured line again with that context.
+            auto cut = std::lower_bound(clusters.begin(), clusters.end(), position,
+                [](const ClusterAdvance& cluster, size_t offset) { return cluster.Offset < offset; });
+            while (Width(face, text.substr(start, position - start)) > maxWidth && cut != clusters.begin()) {
+                const size_t preceding = std::prev(cut)->Offset;
+                if (preceding <= start) break;
+                position = preceding;
+                --cut;
+            }
+        }
         auto& line = result.emplace_back();
         line.RightToLeft = rtl;
-        AppendVisualLine(line.Visual, text, paragraph.get(), start, position - start);
+        AppendVisualLine(line.Visual, text, paragraph.get(), start, position - start,
+                         shaping ? &line.DirectionalRuns : nullptr);
         start = position;
         while (start < text.size() && (text[start] == ' ' || text[start] == '\t')) ++start;
     }
@@ -464,8 +672,8 @@ std::vector<UTF8Line> WrapLines(Face face, std::string_view text, int maxWidth) 
 
 template <typename Face>
 int DrawLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow) {
-    if (shadow >> 24) PaintVisual(canvas, face, x + 1, y + 1, line.Visual, shadow);
-    return PaintVisual(canvas, face, x, y, line.Visual, color);
+    if (shadow >> 24) PaintLine(canvas, face, x + 1, y + 1, line, shadow);
+    return PaintLine(canvas, face, x, y, line, color);
 }
 
 }
@@ -484,11 +692,17 @@ std::optional<std::string> CompactFontBytes(std::string_view text) {
 }
 
 UTF8GlyphCounts CountUTF8Glyphs(std::string_view text) {
+    if (!NeedsShaping(text)) return BitmapCounts(text);
     UTF8GlyphCounts counts;
-    while (!text.empty()) {
-        const auto scalar = ReadScalar(text);
-        Glyph(nullptr, TS1Size::S12, 0, 0, 0, scalar, text.substr(0, scalar.length), 0, &counts);
-        text.remove_prefix(scalar.length);
+    for (const auto& part : ScriptParts(text)) {
+        const auto segment = text.substr(part.Offset, part.Length);
+        if (auto shaped = Shape(TS1Size::S12, segment, part.Script, part.Script == SBScriptARAB)) {
+            counts.visible += shaped->Glyphs.size();
+        } else {
+            const auto bitmap = BitmapCounts(segment);
+            counts.visible += bitmap.visible;
+            counts.missing += bitmap.missing;
+        }
     }
     return counts;
 }
@@ -498,6 +712,7 @@ std::string PortableVisualOrderUTF8(std::string_view text) {
 }
 
 int TextWidthUTF8(TS1Size size, std::string_view text) { return Width(size, text); }
+int TextWidthUTF8(TS1Size size, const UTF8Line& line) { return LineWidth(size, line); }
 int TextWidthUTF8(FontId font, std::string_view text) { return Width(font, text); }
 std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth) { return Clip(size, text, maxWidth); }
 std::string FitUTF8(FontId font, std::string_view text, int maxWidth) { return Clip(font, text, maxWidth); }
@@ -510,7 +725,7 @@ int TextUTF8(Canvas& canvas, FontId font, int x, int y, const UTF8Line& line, ui
     return DrawLine(canvas, font, x, y, line, color, shadow);
 }
 void TextCenteredUTF8(Canvas& canvas, TS1Size size, const Rect& rect, const UTF8Line& line, uint32_t color, uint32_t shadow) {
-    const int x = rect.X + std::max(0, (rect.W - Width(size, line.Visual)) / 2);
+    const int x = rect.X + std::max(0, (rect.W - LineWidth(size, line)) / 2);
     const int y = rect.Y + (rect.H - LegacyHeight(size)) / 2;
     DrawLine(canvas, size, x, y, line, color, shadow);
 }

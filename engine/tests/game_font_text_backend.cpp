@@ -54,6 +54,56 @@ int main(){try{
     using namespace simapp::front;
     using simapp::Canvas;
     using simapp::FontId;
+    // These are submitted as valid UTF-8 by the VM. The first samples form
+    // a contextual ligature or conjunct. Spaces in the controls break it.
+    struct ShapingCase {
+        const char* Text;
+        size_t Glyphs;
+        const char* Separated;
+        size_t SeparatedGlyphs;
+    };
+    for (const auto& sample : {
+             ShapingCase{"سلام", 3, "س ل ا م", 7},
+             ShapingCase{"क्षि", 2, "क ष ि", 6},
+             ShapingCase{"ক্ষি", 2, "ক ষ ি", 6}}) {
+        require(paint(sample.Text, 14, sample.Glyphs) !=
+                paint(sample.Separated, 14, sample.SeparatedGlyphs),
+                "Contextual shaping must reach the portable raster frame");
+        const auto color = simapp::RGBA(255, 255, 255);
+        Canvas direct(200, 28), wrapped(200, 28);
+        const int advance = TextWidthUTF8(TS1Size::S12, sample.Text);
+        const auto lines = WrapUTF8(TS1Size::S12, sample.Text, advance);
+        require(lines.size() == 1 && TextWidthUTF8(TS1Size::S12, lines[0]) == advance &&
+                TextUTF8(wrapped, TS1Size::S12, 4, 2, lines[0], color) ==
+                    TextUTF8(direct, TS1Size::S12, 4, 2, sample.Text, color) &&
+                wrapped.Px == direct.Px,
+                "Wrapping and width measurement must use the same contextual glyphs as drawing");
+        if (sample.Glyphs == 2) {
+            const auto clipped = FitUTF8(TS1Size::S12, sample.Text, advance - 1);
+            require(WrapUTF8(TS1Size::S12, sample.Text, advance - 1).size() == 1 &&
+                    (clipped.empty() || clipped == "..."),
+                    "A narrow panel must not split an Indic conjunct or detach its vowel");
+        }
+    }
+    const auto mixedShaping = WrapUTF8(TS1Size::S12, "سلام (123) क्षि LATIN", 200);
+    require(mixedShaping.size() == 1 && mixedShaping[0].RightToLeft &&
+            mixedShaping[0].Visual.find("123") != std::string::npos &&
+            mixedShaping[0].Visual.find("LATIN") != std::string::npos,
+            "A line with mixed Arabic, Indic, Western digits and Latin must keep each directional run");
+    Canvas wideGlyph(110, 40), clippedGlyph(24, 40);
+    const auto white = simapp::RGBA(255, 255, 255);
+    TextUTF8(wideGlyph, FontId::Title, 5, 5, "\uFDFD", white);
+    TextUTF8(clippedGlyph, FontId::Title, -50, 5, "\uFDFD", white);
+    bool pastCacheCell = false;
+    for (int y = 0; y < clippedGlyph.Height; ++y) {
+        for (int x = 0; x < clippedGlyph.Width; ++x) {
+            const auto full = wideGlyph.Px[size_t(y) * wideGlyph.Width + x + 55];
+            require(full == clippedGlyph.Px[size_t(y) * clippedGlyph.Width + x],
+                    "Clipping an oversized Arabic glyph must preserve its visible pixels");
+            pastCacheCell |= full != wideGlyph.Px.front();
+        }
+    }
+    require(pastCacheCell, "An oversized Arabic glyph must paint beyond the fixed mask cell");
     for (auto size : {TS1Size::S10, TS1Size::S14}) {
         Canvas canvas(160, 44);
         Canvas missing(160, 44);

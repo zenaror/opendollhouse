@@ -44,7 +44,7 @@ odh_host::TextOverlayExtent Measure(std::string_view text,uint8_t,int pixels,int
     int width = 0;
     if (encoded.utf8) {
         const auto lines = front::WrapUTF8(font, encoded.bytes, available);
-        for (const auto& line : lines) width = std::max(width, front::TextWidthUTF8(font, line.Visual));
+        for (const auto& line : lines) width = std::max(width, front::TextWidthUTF8(font, line));
         return {width, int(lines.size()) * lineHeight};
     }
     const auto lines = front::Wrap(font, encoded.bytes, available);
@@ -125,7 +125,8 @@ odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedTex
         if (y + height <= padding) continue;
         const auto& line = unicode.empty() ? lines[index] : unicode[index].Visual;
         const int width = authored ? authored->Width(line) :
-            (encoded.utf8 ? front::TextWidthUTF8(font, line) : front::TextW(font, line));
+            (!unicode.empty() ? front::TextWidthUTF8(font, unicode[index]) :
+                encoded.utf8 ? front::TextWidthUTF8(font, line) : front::TextW(font, line));
         int x = padding;
         if (style.centered) x += (innerWidth - width) / 2;
         else if (!unicode.empty()) {
