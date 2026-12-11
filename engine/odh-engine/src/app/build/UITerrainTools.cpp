@@ -227,7 +227,7 @@ void UITerrainTool::MouseDown(LotControlState& state) {
     StartX = x; StartY = y;
     HeldFrames = 0;
     if (LiveElevation()) {
-        NextElevationStep = *DesktopClock + 400;
+        NextElevationStep = *DesktopClock + 400 - state.TerrainPressDelayMs;
         ElevationRevision.reset();
         LastPlaced = false;
         LastCost = 0;
@@ -341,7 +341,9 @@ void UITerrainTool::Update(LotControlState& state, bool scrolled) {
                     GrassHeldX = tile->X;
                     GrassHeldY = tile->Y;
                     GrassHeldDelta = delta;
-                    NextGrassRepeat = now + repeatMs;
+                    const double pressDelay = GrassInitialPulse ? state.TerrainPressDelayMs : 0;
+                    pulses = int(std::min(26.0, pulses + std::floor(pressDelay / repeatMs)));
+                    NextGrassRepeat = now + repeatMs - std::fmod(pressDelay, repeatMs);
                 } else if (now >= NextGrassRepeat) {
                     const double due = 1 + std::floor((now - NextGrassRepeat) / repeatMs);
                     NextGrassRepeat += due * repeatMs;

@@ -506,6 +506,7 @@ void LotScreen::SetMode(Mode m) {
     if (m == CurrentMode) return;
     if(!Desktop){
         _CompactSaleTarget.reset();
+        _CompactLiveTouch.reset();
         ClearCompactObjectHover();
         auto* frontend=front::GameOptions::Get().FE;
         if(_CompactPaneDrawn&&frontend&&frontend->Settings().InterfaceEffects&&
@@ -871,12 +872,12 @@ void LotScreen::TrackBudget() {
 
 // ======================================================================= input
 
-void LotScreen::OpenPieAt(int tx, int ty) {
+void LotScreen::OpenPieAt(int tx, int ty, const LiveTouchTarget* capture) {
     std::vector<PieChoice> pie;
     bool isGoto = false;
     int16_t picked = 0;
     double t0 = NowMs ? NowMs() : 0;
-    auto target = S->PieTargetAt(tx, ty, pie, isGoto, picked);
+    auto target = S->PieTargetAt(tx, ty, pie, isGoto, picked, capture);
     PickMsLast = NowMs ? NowMs() - t0 : 0;
     if (target == nullptr) { if (Log) *Log += "tap: nothing\n"; return; }
     std::string title = isGoto ? std::string("") :
@@ -1142,6 +1143,29 @@ bool LotScreen::AllowsPortableWorldTouch(int x, int y) const {
 #endif
 }
 
+LiveTouchTarget LotScreen::CaptureLiveTouch(int x, int y) {
+    LiveTouchTarget target;
+#ifndef __3DS__
+    if (Desktop) {
+        if (!_LiveTouchLifetime) _LiveTouchLifetime = std::make_shared<const std::uint8_t>(0);
+        target.Lot = _LiveTouchLifetime;
+    }
+#endif
+    const auto hit = S->PickDisplayObject(x,y);
+    auto& world = S->World()->State;
+    const auto tile = world.WorldSpace.GetTileAtPosWithScroll(S->ScenePoint(x,y));
+    auto* object = S->VM()->GetObjectById(hit.ObjectID);
+    target.Actor = S->SelectedSim();
+    target.Entity = object;
+    target.MenuEntity = object && object->MultitileGroup
+        ? object->MultitileGroup->GetInteractionGroupLeader(object) : object;
+    target.ObjectID = hit.ObjectID;
+    target.TileX = int16_t(std::floor(tile.X));
+    target.TileY = int16_t(std::floor(tile.Y));
+    target.Level = int8_t(world.Level());
+    return target;
+}
+
 #ifndef __3DS__
 std::optional<QueueTouchTarget> LotScreen::PortableQueueTouchTarget(int x, int y) const {
     if (!Desktop || !PortableControls || CurrentMode != Mode::Live || Pie.IsOpen ||
@@ -1207,6 +1231,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         if (frontOwnsPointer || in.PointerCancelled || Pie.IsOpen) Options->CancelCompactTouch();
         if (frontOwnsPointer || Pie.IsOpen) {
             _CompactSaleTarget.reset();
+            _CompactLiveTouch.reset();
             ClearCompactObjectHover();
             if (frontInputCaptured && CurrentMode == Mode::Live) {
                 P = {};
@@ -1250,6 +1275,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     if (!Desktop && in.PointerCancelled) {
         ClearCompactObjectHover();
         _CompactSaleTarget.reset();
+        _CompactLiveTouch.reset();
         P = {};
         _ViewTouch = _ViewDragging = _ABtnHeld = false;
         CutFollow = false;
@@ -1266,6 +1292,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     if (PointerMovedAt < 0) PointerMovedAt = Time; // ADDED(sims): the idle time starts with the lot
     auto& s = *S;
     P.Down = P.Up = P.Click = false;
+    P.TerrainPressDelayMs = 0;
     // ADDED(sims): pointer visibility -- the stylus hides the top-screen pointer; it only counts down its idle time
     // in live mode with nothing modal open. The cut follows the active input (set below); default: keep the last cut.
     if (in.TouchDown || in.Touching) HidePointer();
@@ -1277,6 +1304,16 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         _ViewTouch = false;
         return;
     }
+#ifndef __3DS__
+    if (in.LiveTouchPick) {
+        P = {};
+        const auto lot = in.LiveTouchPick->Lot.lock();
+        if (in.TouchDown && lot && lot == _LiveTouchLifetime && !frontInputCaptured &&
+            CurrentMode == Mode::Live && AllowsPortableWorldTouch(in.TouchX,in.TouchY))
+            OpenPieAt(in.TouchX,in.TouchY,&*in.LiveTouchPick);
+        return;
+    }
+#endif
     // ---------------- modal: pie menu
     if (Pie.IsOpen) {
         PieChoice choice;
@@ -1461,7 +1498,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         const bool detailsVisible = DesktopDetailsVisible();
         const int lotBottom = detailsVisible ? Top->Height - 100 : Top->Height;
 #ifndef __3DS__
-        P.Active = hit.empty() && DesktopWorldPointer(in.TouchX,in.TouchY);
+        P.Active = !in.TouchAwaitingLivePick && hit.empty() && DesktopWorldPointer(in.TouchX,in.TouchY);
         const auto needsPanel=detailsVisible&&CurrentMode==Mode::Live&&Live->CurrentTab==UILiveMode::Tab::Mood?
             original::DesktopNeedsPanelBounds(Top->Width,Top->Height,s):std::nullopt;
 #else
@@ -1476,6 +1513,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         const bool secondary=in.MouseRightHeld || in.MouseRightDown;
         const bool levelCapture = CurrentMode == Mode::Build && Build->CapturesDesktopLevelPointer();
         P.Down = P.Active && in.TouchDown && !secondary;
+        if (P.Down) P.TerrainPressDelayMs = in.TerrainPressDelayMs;
         P.Held = (P.Active || levelCapture) && in.Touching && !secondary;
         P.Up = (P.Active || levelCapture) && in.TouchUp && !secondary;
         P.Click = P.Down;
@@ -1550,8 +1588,15 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         return;
     }
     P.Shift = CurrentMode == Mode::Buy && (in.Held & BTN_SELECT);
+    const bool livePanelOwnsCancel = CurrentMode == Mode::Live && (in.Down & BTN_B) &&
+        !CompactWorldPointerOwned();
     HandleButtons(in);
     if (LeaveRequested || QuitRequested) return;
+    if (livePanelOwnsCancel && CompactWorldPointerOwned()) {
+        P = {};
+        _ABtnHeld = false;
+        return;
+    }
     auto panel = PanelOf(this);
 
     // ---------------- cursor (circle pad) + scrolling (C-stick, edge scroll)
@@ -1593,10 +1638,16 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
     if (in.TouchDown) {
         std::string id = HitAt(in.TouchX, in.TouchY);
         _CompactSaleTarget.reset();
+        _CompactLiveTouch.reset();
         if (id == "view") {
             if (CurrentMode == Mode::Live && !CompactWorldPointerOwned()) return;
             _ViewTouch = true; _ViewDragging = false;
             _TouchStartX = _TouchLastX = in.TouchX; _TouchStartY = _TouchLastY = in.TouchY;
+            if (CurrentMode == Mode::Live) {
+                int x, y;
+                ViewToTop(in.TouchX,in.TouchY,x,y);
+                _CompactLiveTouch = CaptureLiveTouch(x,y);
+            }
         } else if (id == "hold_sell") {
             if (Holder->Holding) _CompactSaleTarget.emplace(Holder->Holding->MoveTarget, Holder->Holding->GUID);
         } else if (!id.empty()) {
@@ -1633,11 +1684,26 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
             }
             if (in.TouchUp) {
                 _ViewTouch = false;
-                if (!_ViewDragging) {
+                if (_CompactLiveTouch) {
+                    P = {};
+                    const int travel = std::abs(in.TouchX-_TouchStartX) + std::abs(in.TouchY-_TouchStartY);
+                    if (!_ViewDragging && travel <= 6 && CurrentMode == Mode::Live &&
+                        CompactWorldPointerOwned() && HitAt(in.TouchX,in.TouchY) == "view") {
+                        CursorX=tx; CursorY=ty; CursorShown=false;
+                        OpenPieAt(tx,ty,&*_CompactLiveTouch);
+                    }
+                    _CompactLiveTouch.reset();
+                } else if (!_ViewDragging && CurrentMode != Mode::Live) {
                     CursorX = tx; CursorY = ty; CursorShown = false;
                     P.Active = true; P.FromTouch = true; P.X = tx; P.Y = ty; P.Click = true; P.Down = P.Up = true; P.Held = false;
                 }
             }
+        } else if (CurrentMode == Mode::Build && Build->Control &&
+                   HitAt(in.TouchX, in.TouchY) != "view" && !Build->CapturesDesktopLevelPointer()) {
+            // Crossing into the toolbar cancels a tool stroke, as on the PC.
+            _ViewTouch = false;
+            CutFollow = false;
+            P = {};
         } else {
             P.Active = true; P.FromTouch = true; P.X = tx; P.Y = ty;
             P.Down = in.TouchDown; P.Held = in.Touching; P.Up = in.TouchUp; P.Click = in.TouchUp;

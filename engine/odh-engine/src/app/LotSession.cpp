@@ -11,6 +11,7 @@
 #include "files/LoadProgress.h"
 #include <algorithm>
 #include "app/LotSession.h"
+#include "app/Input.h"
 #include "app/build/PackedBuildField.h"
 #include "app/front/GameOptions.h"
 #include "app/front/FrontEnd.h"
@@ -2307,18 +2308,21 @@ PickResult LotSession::PickDisplayObject(int x, int y, int radius) {
     return PickObjectAt(*_World, &Frame, x, y, radius, SceneScale());
 }
 
-VMEntity* LotSession::PieTargetAt(int x, int y, std::vector<PieChoice>& pie, bool& isGoto, int16_t& pickedId) {
+VMEntity* LotSession::PieTargetAt(int x, int y, std::vector<PieChoice>& pie, bool& isGoto,
+                                 int16_t& pickedId, const LiveTouchTarget* capture) {
     pie.clear();
     isGoto = false;
     pickedId = 0;
     auto active = SelectedSim();
     if (active == nullptr) return nullptr;
-    auto hit = PickDisplayObject(x, y);
-    pickedId = hit.ObjectID;
+    if (capture && capture->Actor != active) return nullptr;
+    pickedId = capture ? capture->ObjectID : PickDisplayObject(x, y).ObjectID;
     VMEntity* obj = nullptr;
-    if (hit.ObjectID > 0) {
-        obj = _VM->GetObjectById(hit.ObjectID);
+    if (pickedId > 0) {
+        obj = _VM->GetObjectById(pickedId);
+        if (capture && (!obj || obj != capture->Entity || obj->Dead)) return nullptr;
         if (obj != nullptr && obj->MultitileGroup != nullptr) obj = obj->MultitileGroup->GetInteractionGroupLeader(obj);
+        if (capture && (obj != capture->MenuEntity || (obj && obj->Dead))) return nullptr;
         if (obj != nullptr) {
             ToChoices(obj->GetPieMenu(_VM.get(), active, false), pie);
             if (!pie.empty() || dynamic_cast<VMAvatar*>(obj) != nullptr) return obj;
@@ -2326,12 +2330,17 @@ VMEntity* LotSession::PieTargetAt(int x, int y, std::vector<PieChoice>& pie, boo
     }
     // empty floor (or an object without interactions): the goto object on that tile, if walkable
     if (GotoObject == nullptr) return obj;
-    auto tile = _World->State.WorldSpace.GetTileAtPosWithScroll(ScenePoint(x, y));
-    LotTilePos targetPos = LotTilePos::FromBigTile((int16_t)std::floor(tile.X), (int16_t)std::floor(tile.Y), _World->State.Level());
+    LotTilePos targetPos;
+    if (capture) {
+        targetPos = LotTilePos::FromBigTile(capture->TileX, capture->TileY, capture->Level);
+    } else {
+        const auto tile = _World->State.WorldSpace.GetTileAtPosWithScroll(ScenePoint(x, y));
+        targetPos = LotTilePos::FromBigTile((int16_t)std::floor(tile.X), (int16_t)std::floor(tile.Y), _World->State.Level());
+    }
     if (_Ctx->IsOutOfBounds(targetPos) || _Ctx->SolidToAvatars(targetPos).Solid) targetPos = LotTilePos::OUT_OF_WORLD;
     GotoObject->SetPosition(targetPos, Direction::NORTH, _Ctx.get());
     if (GotoObject->Position() == LotTilePos::OUT_OF_WORLD) return obj;
-    if (obj != nullptr && hit.ObjectID > 0) return obj; // tapped an object with no interactions: no "go here" (FreeSims: error tooltip)
+    if (obj != nullptr && pickedId > 0) return obj; // tapped an object with no interactions: no "go here" (FreeSims: error tooltip)
     ToChoices(GotoObject->GetPieMenu(_VM.get(), active, false), pie);
     isGoto = true;
     return GotoObject;

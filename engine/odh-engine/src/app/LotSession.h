@@ -30,6 +30,7 @@ namespace Files { namespace Formats { namespace IFF { class IffFile; } } }
 namespace simapp {
 
 struct PickResult;
+struct LiveTouchTarget;
 
 /// One pie menu choice (C# UIPieMenuItem / VMPieMenuInteraction).
 struct PieChoice {
@@ -213,7 +214,8 @@ public:
     // ---- interaction (FreeSims UILotControl.OnMouse / UIPieMenu) ----
     /// Picks what is under top-screen pixel (x,y). Returns the interaction target (group leader) or the goto
     /// object for an empty walkable tile, and fills its pie menu for the selected Sim (may be empty).
-    FSO::SimAntics::VMEntity* PieTargetAt(int x, int y, std::vector<PieChoice>& pie, bool& isGoto, int16_t& pickedId);
+    FSO::SimAntics::VMEntity* PieTargetAt(int x, int y, std::vector<PieChoice>& pie, bool& isGoto,
+                                       int16_t& pickedId, const LiveTouchTarget* capture = nullptr);
     /// VMNetInteractionCmd / VMNetGotoCmd: queue the choice on the selected Sim.
     bool PushInteraction(FSO::SimAntics::VMEntity* target, bool isGoto, const PieChoice& choice);
     /// VMNetInteractionCancelCmd (UIInteractionQueue click).

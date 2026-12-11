@@ -207,9 +207,11 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     const auto started = terrainFrame(5120);
     Check(pressed(started) && started.front().TouchDown && started.front().TouchX == initialTerrainX,
           "a sustained terrain stroke must begin at its original position before release");
+    Check(started.front().TerrainPressDelayMs == 120,
+          "terrain repeat starts at contact even when arbitration delays the first press");
     const auto held = terrainFrame(6100);
     const auto delivered = held.empty() ? queue.Next().Input : held.back();
-    Check(held.size() <= 1 && delivered.Touching && !delivered.TouchDown && delivered.TouchX == newTerrainX,
+    Check(held.size() <= 1 && delivered.TerrainPressDelayMs == 0 && delivered.Touching && !delivered.TouchDown && delivered.TouchX == newTerrainX,
           "terrain receives a sustained pointer state without a second press");
     const auto release = send(SDL_FINGERUP,20,.50f,.5f,6150,false,true);
     Check(release.size() == 1 && release[0].TouchUp && !release[0].Touching,
@@ -232,6 +234,43 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     Check(ownRelease.size()==2 && ownRelease[0].TouchDown && ownRelease[1].TouchUp,
           "the original world contact still owns the click");
 }
+static void CheckAndroidLiveTouch(SDL_Window* window, SDL_Renderer* renderer) {
+    SdlPortableInput input(window,renderer,800,600,PortableInputProfile::Android,false);
+    InputSequence queue;
+    AppInput state;
+    int picks=0;
+    int16_t object=85;
+    const auto pick = [&](int,int) -> std::optional<simapp::LiveTouchTarget> {
+        ++picks;
+        simapp::LiveTouchTarget target;
+        target.ObjectID=object;
+        return target;
+    };
+    const auto send = [&](Uint32 type, SDL_FingerID finger, float x, Uint32 time) {
+        queue.BeginPoll();
+        auto event=Finger(type,window,finger,x,.5f);
+        event.tfinger.timestamp=time;
+        input.Handle(event,state,queue,true,false,false,{},[](int,int){return true;},false,{},pick);
+        return Drain(queue);
+    };
+    const auto initial=send(SDL_FINGERDOWN,40,.50f,1000);
+    Check(picks==1 && initial.size()==1 && !initial[0].TouchDown && !initial[0].LiveTouchPick &&
+          initial[0].TouchAwaitingLivePick && queue.Next().Input.TouchAwaitingLivePick,
+          "live touch snapshots the rendered target without dispatching during pan arbitration");
+    object=17;
+    const auto tap=send(SDL_FINGERUP,40,.50f,1060);
+    Check(picks==1 && tap.size()==2 && tap[0].TouchDown && tap[0].LiveTouchPick &&
+          tap[0].LiveTouchPick->ObjectID==85 && !tap[0].TouchAwaitingLivePick &&
+          tap[1].TouchUp && !tap[1].LiveTouchPick,
+          "the delayed press carries the original target exactly once");
+    send(SDL_FINGERDOWN,41,.50f,2000);
+    const auto pan=send(SDL_FINGERDOWN,42,.57f,2040);
+    Check(picks==2 && pan.size()==1 && pan[0].TouchCamera && !pan[0].LiveTouchPick && !pan[0].TouchDown,
+          "a second finger discards the pending interaction and keeps only the camera");
+    send(SDL_FINGERUP,41,.50f,2060);
+    send(SDL_FINGERUP,42,.57f,2070);
+}
+
 static void CheckAndroidQueueTouch(SDL_Window* window, SDL_Renderer* renderer) {
     SdlPortableInput input(window,renderer,800,600,PortableInputProfile::Android,false);
     InputSequence queue;
@@ -562,6 +601,7 @@ int main(){SDL_SetMainReady();try{
     CheckTouchAfterBackground(window.get(), renderer.get(), PortableInputProfile::Vita, 0);
     CheckTouchAfterBackground(window.get(), renderer.get(), PortableInputProfile::Vita, 1);
     CheckAndroidWorldTouch(window.get(),renderer.get());
+    CheckAndroidLiveTouch(window.get(),renderer.get());
     CheckAndroidQueueTouch(window.get(),renderer.get());
  const auto box=PortableCanvas::Fit(1280,720,800,600);Check(box.Box.x==160&&box.Box.y==0&&box.Box.w==960&&box.Box.h==720,"uniform letterbox");
  Check(box.Point(.5,.5,1280,720)==std::optional<std::array<int,2>>({400,300}),"center maps once");

@@ -504,6 +504,7 @@ void UIBuildMode::PointerUpdate() {
         ControlState.ShiftDown = Shift;
         if (!L->Desktop && terrain) terrain->ObserveDesktopCtrl(ControlState.CtrlDown);
         ControlState.PointerHeld = P.Active && !P.Up && (P.Down || P.Held);
+        ControlState.TerrainPressDelayMs = P.TerrainPressDelayMs;
         // TS1(sims): the terrain tool keeps raising while the stylus is held: it needs Update every frame
         if (P.Down) {
             Control->MouseDown(ControlState);

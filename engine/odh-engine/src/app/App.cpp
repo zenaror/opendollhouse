@@ -105,6 +105,13 @@ std::optional<QueueTouchTarget> App::PortableQueueTouchTarget(int x, int y) cons
         return {};
     return _Lot->PortableQueueTouchTarget(x, y);
 }
+
+std::optional<LiveTouchTarget> App::CapturePortableLiveTouch(int x, int y) {
+    if (!AllowsPortableWorldTouch(x, y) || PortableReadingArea().Contains(x, y) ||
+        _Lot->CurrentMode != LotScreen::Mode::Live)
+        return {};
+    return _Lot->CaptureLiveTouch(x, y);
+}
 #endif
 
 std::optional<ConsoleTextField> App::ActiveConsoleTextField() const {
@@ -560,6 +567,10 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
 #ifndef __3DS__
     if (in.QueueTouchCancel && PortableReadingArea().Contains(in.TouchX, in.TouchY))
         in.QueueTouchCancel.reset();
+    if (in.LiveTouchPick && PortableReadingArea().Contains(in.TouchX, in.TouchY)) {
+        in.LiveTouchPick.reset();
+        in.TouchDown = in.Touching = false;
+    }
 #endif
     if (_Cfg.Desktop && in.MouseRightDown && !in.TouchCamera) in.Down |= BTN_B;
     if (_DesktopQuitPending && _Mode != Mode::Loading) {

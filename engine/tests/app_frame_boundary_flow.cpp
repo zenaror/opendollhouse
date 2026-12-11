@@ -181,18 +181,30 @@ static int worldLighting(App& app, LotSession& session) {
     }
     world.FreeCenter = false;
 
-    auto& options = front::GameOptions::Get();
     if (!app.IsDesktop()) {
-        const auto oldLighting = settings.Lighting;
-        require(options.Tap("gopt_lighting"), "Compact Lighting option unavailable");
+        const auto previousMode=app.Lot()->CurrentMode;
+        app.Lot()->SetMode(LotScreen::Mode::Options);
         frame16(app);
+        const auto touchOption = [&](const char* id) {
+            int x=0,y=0;
+            require(app.ScriptButtonPos(id,x,y), "compact graphics option has no visible target");
+            touch16(app,x,y);
+        };
+        int x=0,y=0;
+        if (!app.ScriptButtonPos("gopt_lighting",x,y)) touchOption("gopt_graphics");
+        const auto oldLighting = settings.Lighting;
+        touchOption("gopt_lighting");
         require(state.ObjectLighting != oldLighting && state.AvatarSourceFrame.Bound &&
                 state.OriginalRoofLighting, "Object lighting changed the avatar or roof lighting path");
-        require(options.Tap("gopt_lighting"), "Could not restore compact Lighting");
-        require(options.Tap("gopt_chardetail0") && state.CharacterDetail == 0 &&
+        touchOption("gopt_lighting");
+        require(state.ObjectLighting == oldLighting, "Could not restore compact Lighting");
+        touchOption("gopt_chardetail0");
+        require(state.CharacterDetail == 0 &&
                 blueprint.RoofComp.GetRawCharacterDetail() == 0, "Compact Low did not reach the materials");
-        require(options.Tap("gopt_chardetail2") && state.CharacterDetail == 2 &&
+        touchOption("gopt_chardetail2");
+        require(state.CharacterDetail == 2 &&
                 blueprint.RoofComp.GetRawCharacterDetail() == 2, "Compact High did not reach the materials");
+        app.Lot()->SetMode(previousMode);
     }
 
     session.ShowRoof();
@@ -901,7 +913,29 @@ static int compactFocus(App& app, LotSession& session) {
     frame16(app, release);
     require(events->presses == 2 && events->releases == 1 && events->cancellations == 1,
             "fresh gesture did not reach the preserved Build tool exactly once");
-    std::cout << "PASS compact Build focus loss cancels one capture without confirming it\n";
+    for (const bool releaseImmediately : {false, true}) {
+        const int cancellations = events->cancellations;
+        frame16(app, press);
+        AppInput outside;
+        outside.TouchX = x;
+        outside.TouchY = lot->ViewRect.Bottom();
+        require(lot->HitAt(outside.TouchX, outside.TouchY) != "view",
+                "fixture needs a point outside the lot preview");
+        if (!releaseImmediately) {
+            outside.Touching = true;
+            frame16(app, outside);
+            auto reenter = release;
+            reenter.TouchUp = false;
+            reenter.Touching = true;
+            frame16(app, reenter);
+        }
+        outside.Touching = false;
+        outside.TouchUp = true;
+        frame16(app, releaseImmediately ? outside : release);
+        require(events->releases == 1 && events->cancellations == cancellations + 1,
+                "leaving the compact preview must cancel the Build stroke even across reentry");
+    }
+    std::cout << "PASS compact Build cancels on focus loss and exit from the preview\n";
     return 0;
 }
 
@@ -977,6 +1011,7 @@ static int portableDesktopTouch(App& app,LotSession& session) {
         return delta;
     };
     lot.Buy->DesktopQueryVisible=false;
+    const auto initialFacing=holder.Holding->Dir;
     const auto pcDelta=drag(false);
     require(holder.Holding && holder.Holding->GUID==guid,"PC pan lost the ordinary catalog preview");
     const auto pcPosition=holder.Holding->TilePos;
@@ -985,6 +1020,7 @@ static int portableDesktopTouch(App& app,LotSession& session) {
     session.World()->State.CenterTile(center);
     require(lot.Buy->Select(selected),"fixture could not reopen the same description after the PC pan");
     frame16(app);
+    holder.Holding->Dir=initialFacing;
     const auto touchDelta=drag(true);
     require(session.Budget()==50000 && holder.Holding && holder.Holding->GUID==guid &&
             !holder.Holding->Clicked && !lot.Buy->DesktopQueryVisible,
@@ -1268,6 +1304,97 @@ static int compactObjectHover(App& app, LotSession& session) {
     require(!lot.Pie.IsOpen, "cancel did not close the halo target menu");
     std::cout << "PASS compact object pick indicator, modal ownership and controller halo at "
               << haloX << ',' << haloY << " -> " << haloTarget->ObjectID << '\n';
+    return 0;
+}
+
+static int movingLiveTouch(App& app, LotSession& session) {
+    using FSO::SimAntics::VMEntity;
+    app.Speed=0;
+    CheatState::Get().Sweep=false;
+    auto& lot=*app.Lot();
+    auto* vm=session.VM();
+    auto* actor=session.SelectedSim();
+    require(actor, "moving Live touch fixture needs a selected Sim");
+    frame16(app);
+    struct Contact { int x, y, topX, topY; };
+    const auto locate = [&](VMEntity* entity) -> std::optional<Contact> {
+        float drawnX=0, drawnY=0;
+        if (!session.EntityScreenPos(entity,drawnX,drawnY,.75f)) return {};
+        const auto bounds=app.IsDesktop() ? Rect(0,0,app.Top.Width,app.Top.Height) : lot.ViewRect;
+        for (int y=bounds.Y+3; y<bounds.Bottom()-3; y+=4)
+            for (int x=bounds.X+3; x<bounds.Right()-3; x+=4) {
+                int topX=x, topY=y;
+                if (app.IsDesktop()) {
+                    if (!app.AllowsPortableWorldTouch(x,y)) continue;
+                } else if (lot.HitAt(x,y)!="view" || !lot.ViewToTop(x,y,topX,topY)) continue;
+                if (std::abs(topX-drawnX)>100 || std::abs(topY-drawnY)>100) continue;
+                if (session.PickDisplayObject(topX,topY).ObjectID==entity->ObjectID)
+                    return Contact{x,y,topX,topY};
+            }
+        return {};
+    };
+    VMEntity* target=nullptr;
+    std::optional<Contact> contact;
+    for (auto* candidate : session.Family) {
+        if (!candidate || candidate==actor || candidate->Dead ||
+            candidate->GetPieMenu(vm,actor,false).empty()) continue;
+        if ((contact=locate(candidate))) { target=candidate; break; }
+    }
+    require(target && contact, "moving Live touch fixture needs a visible second Sim with interactions");
+    const auto point=*contact;
+    if (!app.IsDesktop()) {
+        lot.CursorX=point.topX; lot.CursorY=point.topY;
+        button16(app,BTN_A);
+        require(lot.Pie.IsOpen && lot.PieTarget==target,"A must pick immediately");
+        button16(app,BTN_B);
+    }
+    const auto begin = [&](const Contact& where) {
+        AppInput input;
+        input.DesktopPointer=app.IsDesktop();
+        input.TouchX=where.x; input.TouchY=where.y;
+        if (app.IsDesktop()) {
+            input.LiveTouchPick=app.CapturePortableLiveTouch(where.x,where.y);
+            require(input.LiveTouchPick && input.LiveTouchPick->Entity==target, "wrong Android press target");
+        } else {
+            input.TouchDown=input.Touching=true;
+            frame16(app,input);
+        }
+        require(!lot.Pie.IsOpen, "the first contact must allow camera arbitration");
+        return input;
+    };
+    const auto finish = [&](AppInput input) {
+        input.TouchDown=input.Touching=app.IsDesktop();
+        input.TouchUp=!app.IsDesktop();
+        frame16(app,input);
+    };
+    const auto captured=begin(point);
+    const auto start=target->Position();
+    for (const auto& [dx,dy] : {std::pair{3,0}, std::pair{-3,0}, std::pair{0,3}, std::pair{0,-3},
+                               std::pair{7,0}, std::pair{-7,0}, std::pair{0,7}, std::pair{0,-7}}) {
+        target->SetPosition(FSO::LotView::Model::LotTilePos::FromBigTile(start.TileX()+dx,start.TileY()+dy,start.Level),
+                            target->Direction(), session.Context());
+        frame16(app);
+        if (target->Position()!=start && target->Position().Level>0 &&
+            session.PickDisplayObject(point.topX,point.topY).ObjectID!=target->ObjectID) break;
+    }
+    require(target->Position()!=start && target->Position().Level>0 &&
+            session.PickDisplayObject(point.topX,point.topY).ObjectID!=target->ObjectID,
+            "the pressed Sim must move off the pressed pixels");
+    finish(captured);
+    require(lot.Pie.IsOpen && lot.PieTarget==target, "a delayed tap must keep the Sim seen at press time");
+    lot.Pie.Close();
+    lot.PieTarget=nullptr;
+
+    target->SetPosition(start,target->Direction(),session.Context());
+    frame16(app);
+    contact=locate(target);
+    require(contact.has_value(), "restored Sim must be reachable for the stale target control");
+    const auto removed=begin(*contact);
+    vm->RemoveEntity(target);
+    frame16(app);
+    finish(removed);
+    require(!lot.Pie.IsOpen, "a removed target must not retarget the press to floor or another Sim");
+    std::cout<<"PASS Live touch preserves a moved Sim and discards a removed target\n";
     return 0;
 }
 
@@ -1655,6 +1782,21 @@ static int compactParity(App& app, LotSession& session) {
     require(app.ScriptButtonPos("mode_live", liveX, liveY), "Live mode icon is missing");
     int needX = 0, needY = 0;
     require(app.ScriptButtonPos("compact_detail_need_0", needX, needY), "a visible need must offer its help");
+    int chairX = 0, chairY = 0;
+    require(app.Lot()->ScriptObjectPos("chair", chairX, chairY, nullptr) &&
+            app.Lot()->ViewToTop(chairX, chairY, app.Lot()->CursorX, app.Lot()->CursorY),
+            "compact button fixture needs an actionable chair under the cursor");
+    touch16(app, needX, needY);
+    AppInput dismiss;
+    dismiss.Down = dismiss.Held = BTN_A | BTN_B;
+    frame16(app, dismiss);
+    require(app.Lot()->CompactWorldPointerOwned() && !app.Lot()->Pie.IsOpen,
+            "dismissing compact help must not give the same packet's A press to the world");
+    frame16(app);
+    button16(app, BTN_A);
+    require(app.Lot()->Pie.IsOpen, "a fresh A press must open the world menu after dismissing help");
+    button16(app, BTN_B);
+    require(app.ScriptButtonPos("compact_detail_need_0", needX, needY), "need help must remain available");
     touch16(app, needX, needY);
     require(!app.Lot()->CompactWorldPointerOwned(), "the visible help should own compact input");
     touch16(app, liveX, liveY);
@@ -3429,17 +3571,24 @@ static int buildHud(App& app, LotSession& session, bool desktop, bool portable) 
             "The two terrain edits must be independently undoable, including their budget changes");
     if (portable) {
         require(lot.HasContinuousTerrainTool(), "Lower Terrain must accept a sustained portable touch");
-        point.DesktopPointer = point.DesktopShift = point.TouchDown = point.Touching = true;
-        app.Frame(point, 16);
-        require(delta() == 10, "A terrain hold must apply its first step on press");
-        point.TouchDown = false;
-        for (int tick = 0; tick < 34; ++tick) app.Frame(point, 16);
-        require(delta() > 10, "A stationary terrain hold must repeat before release");
-        point.Touching = false;
-        point.TouchUp = true;
-        app.Frame(point, 16);
-        require(build.Tap("build_undo") && arch->Terrain->Heights == start && session.Budget() == funds,
-                "A repeated terrain stroke must undo as one edit");
+        const auto hold = [&](uint32_t pressDelay) {
+            auto contact = point;
+            contact.DesktopPointer = contact.DesktopShift = contact.TouchDown = contact.Touching = true;
+            contact.TerrainPressDelayMs = pressDelay;
+            app.Frame(contact, 16);
+            require(delta() == 10, "A terrain hold must apply its first step on press");
+            contact.TouchDown = false;
+            contact.TerrainPressDelayMs = 0;
+            for (uint32_t elapsed = pressDelay; elapsed < 432; elapsed += 16) app.Frame(contact, 16);
+            require(delta() == 20, "A stationary terrain hold must repeat at the PC threshold");
+            contact.Touching = false;
+            contact.TouchUp = true;
+            app.Frame(contact, 16);
+            require(build.Tap("build_undo") && arch->Terrain->Heights == start && session.Budget() == funds,
+                    "A repeated terrain stroke must undo as one edit");
+        };
+        hold(0);
+        hold(120);
         selectTool(3);
         require(lot.HasContinuousTerrainTool(), "Grass must accept a sustained portable touch");
     }
@@ -5468,6 +5617,7 @@ int main(int argc,char**argv){try{
      c.LanguageCode=workDetail ? 14 : mode=="compact-cas-thai" ? 19 : 15;
  if (buildHUD || editorHUD) c.LanguageCode = 14;
  c.PortableControls=casReading || mode=="portable-desktop-touch" || mode=="portable-queue-touch" ||
+                    mode=="portable-moving-live-touch" ||
                     (phonebookPages && mode!="phonebook-pages-wheel");
  if (mode=="portable-pause-label" || mode=="portable-build-hud" || mode=="portable-editor-pause" || portableVMEntry) c.PortableControls = true;
  if(expansionDetail) {
@@ -5524,6 +5674,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || vmEntry || phonebookPages || cancelTutorial || popupPortrait ||
                            mode=="portable-desktop-touch" || mode=="desktop-visible-queue" || mode=="portable-queue-touch" ||
+                           mode=="portable-moving-live-touch" || mode=="compact-moving-live-touch" ||
                            pause || buildHUD || workDetail || expansionDetail || zodiac || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
@@ -5543,6 +5694,7 @@ int main(int argc,char**argv){try{
  if(mode=="compact-focus")return compactFocus(a,*s);
  if(mode=="portable-desktop-touch")return portableDesktopTouch(a,*s);
  if(mode=="desktop-visible-queue" || mode=="portable-queue-touch")return desktopVisibleQueue(a,*s,c.PortableControls);
+ if(mode=="portable-moving-live-touch" || mode=="compact-moving-live-touch")return movingLiveTouch(a,*s);
  if(mode=="compact-object-hover")return compactObjectHover(a,*s);
  if(mode=="compact-catalog")return compactCatalog(a,*s);
  if(mode=="compact-parity")return compactParity(a,*s);

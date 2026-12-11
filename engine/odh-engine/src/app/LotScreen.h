@@ -80,6 +80,7 @@ public:
     std::optional<QueueTouchTarget> PortableQueueTouchTarget(int x, int y) const;
     bool DesktopVisibleQueueAt(int x, int y) const;
 #endif
+    LiveTouchTarget CaptureLiveTouch(int x, int y);
     bool HasContinuousTerrainTool() const;
     void DrawDesktop();
     std::string DesktopCameraCursorPath() const;
@@ -183,7 +184,7 @@ public:
     bool CutFollow = true; int CutX = TOP_W / 2, CutY = TOP_H / 2;
     bool CutReproject = false;
     bool CutBorderBlocked = false;
-    struct Pointer { bool Active = false, Down = false, Held = false, Up = false, Click = false, FromTouch = false, Shift = false; int X = 0, Y = 0; };
+    struct Pointer { bool Active = false, Down = false, Held = false, Up = false, Click = false, FromTouch = false, Shift = false; int X = 0, Y = 0; uint32_t TerrainPressDelayMs = 0; };
     Pointer P;
 
     // money pop-ups ("+§50" floating up, TS1)
@@ -206,7 +207,7 @@ public:
     FSO::SimAntics::VMEntity* PieTarget = nullptr;
     bool PieGoto = false;
     float PieMarkX = -1, PieMarkY = -1;
-    void OpenPieAt(int tx, int ty);
+    void OpenPieAt(int tx, int ty, const LiveTouchTarget* capture = nullptr);
     double PickMsLast = 0;
     std::function<double()> NowMs;
 
@@ -231,6 +232,9 @@ public:
     static constexpr int CompactTutorialFooterHeight = 27;
 
 private:
+#ifndef __3DS__
+    std::shared_ptr<const std::uint8_t> _LiveTouchLifetime;
+#endif
     bool _CompactFrontCaptured = false;
     bool _CompactHoveredObject = false;
     uint32_t _CompactHoverScroll = 0;
@@ -260,6 +264,7 @@ private:
     std::map<uint64_t, std::unique_ptr<Canvas>> _Faces;
     bool _ViewTouch = false, _ViewDragging = false, _TouchInView = false;
     std::optional<std::pair<int16_t, uint32_t>> _CompactSaleTarget;
+    std::optional<LiveTouchTarget> _CompactLiveTouch;
     int _TouchStartX = 0, _TouchStartY = 0, _TouchLastX = 0, _TouchLastY = 0;
     bool _ABtnHeld = false;
 

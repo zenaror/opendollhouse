@@ -91,6 +91,7 @@ public:
     bool AllowsPortableWorldTouch(int x, int y) const;
 #ifndef __3DS__
     std::optional<QueueTouchTarget> PortableQueueTouchTarget(int x, int y) const;
+    std::optional<LiveTouchTarget> CapturePortableLiveTouch(int x, int y);
 #endif
     std::optional<ConsoleTextField> ActiveConsoleTextField() const;
     bool IsDesktop() const { return _Cfg.Desktop; }

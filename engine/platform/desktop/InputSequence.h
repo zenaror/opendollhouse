@@ -103,6 +103,7 @@ private:
     }
     static bool SameState(const simapp::AppInput& a,const simapp::AppInput& b) {
         return a.TouchX==b.TouchX && a.TouchY==b.TouchY && a.Touching==b.Touching && a.MouseRightHeld==b.MouseRightHeld && a.TouchCamera==b.TouchCamera && a.Held==b.Held &&
+            a.TouchAwaitingLivePick==b.TouchAwaitingLivePick &&
             a.DesktopCtrl==b.DesktopCtrl && a.DesktopShift==b.DesktopShift &&
             a.CircleX==b.CircleX && a.CircleY==b.CircleY && a.CStickX==b.CStickX && a.CStickY==b.CStickY;
     }
@@ -111,6 +112,7 @@ private:
         state.DesktopPointer=true;
         state.TouchX=input.TouchX;state.TouchY=input.TouchY;state.Touching=input.Touching;
         state.MouseRightHeld=input.MouseRightHeld;state.TouchCamera=input.TouchCamera&&input.MouseRightHeld;
+        state.TouchAwaitingLivePick=input.TouchAwaitingLivePick;
         state.Held=input.Held;state.DesktopCtrl=input.DesktopCtrl;state.DesktopShift=input.DesktopShift;
         state.CircleX=input.CircleX;state.CircleY=input.CircleY;
         state.CStickX=input.CStickX;state.CStickY=input.CStickY;

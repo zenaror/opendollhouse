@@ -18,6 +18,7 @@ struct LotControlState {
     bool ShiftDown = false;   // C# Keys.LeftShift
     bool CtrlDown = false;    // C# Keys.LeftControl
     bool PointerHeld = false;
+    uint32_t TerrainPressDelayMs = 0;
     // output for the UI (C# set UIState.Tooltip)
     std::string Tooltip;
     bool TooltipError = false;

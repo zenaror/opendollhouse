@@ -18,6 +18,7 @@
 #ifndef __3DS__
 namespace FSO::SimAntics::Engine { class VMQueuedAction; }
 #endif
+namespace FSO::SimAntics { class VMEntity; }
 
 namespace simapp {
 
@@ -58,6 +59,18 @@ struct QueueTouchTarget {
 };
 #endif
 
+struct LiveTouchTarget {
+#ifndef __3DS__
+    std::weak_ptr<const std::uint8_t> Lot;
+#endif
+    const FSO::SimAntics::VMEntity* Actor = nullptr;
+    const FSO::SimAntics::VMEntity* Entity = nullptr;
+    const FSO::SimAntics::VMEntity* MenuEntity = nullptr;
+    int16_t ObjectID = 0;
+    int16_t TileX = 0, TileY = 0;
+    int8_t Level = 0;
+};
+
 struct AppInput {
     // Desktop pointers use native pixels in the sole PC canvas. The Touch fields
     // carry the primary mouse button without converting through a 3DS viewport.
@@ -69,6 +82,8 @@ struct AppInput {
     bool MouseRightDown = false, MouseRightHeld = false, MouseRightUp = false;
     // A two-finger Android drag uses the camera's secondary pointer only.
     bool TouchCamera = false;
+    // Time spent recognizing a touch before its terrain press was delivered.
+    uint32_t TerrainPressDelayMs = 0;
     int WheelY = 0;
     // Portable reading scroll uses the active painted text viewport, which
     // need not be under the controller cursor. Positive is towards the top.
@@ -76,6 +91,9 @@ struct AppInput {
 #ifndef __3DS__
     // An ordered touch release only cancels the same visible action it pressed.
     std::optional<QueueTouchTarget> QueueTouchCancel;
+    // Live touch remembers the rendered pick made before gesture arbitration.
+    bool TouchAwaitingLivePick = false;
+    std::optional<LiveTouchTarget> LiveTouchPick;
 #endif
     // Ordered edits preserve typing followed by Backspace/Enter in one frame.
     struct TextEvent {

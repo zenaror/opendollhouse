@@ -162,7 +162,8 @@ public:
     bool Handle(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,bool focused,
                 bool textOwner,bool holdingObject=false,const simapp::Rect& readingArea={},
                 const std::function<bool(int,int)>& worldTouch={},bool continuousTerrain=false,
-                const std::function<std::optional<simapp::QueueTouchTarget>(int,int)>& queueTarget={}){
+                const std::function<std::optional<simapp::QueueTouchTarget>(int,int)>& queueTarget={},
+                const std::function<std::optional<simapp::LiveTouchTarget>(int,int)>& liveTarget={}){
         if(!Enabled())return false;
         if(event.type==SDL_CONTROLLERDEVICEADDED){if(!pad_&&switchControllerAvailable_)Open(event.cdevice.which);return true;}
         if(event.type==SDL_CONTROLLERDEVICEREMOVED){
@@ -202,7 +203,8 @@ public:
             if(!focused||inputs.Discarding())return true;
             const auto point=FingerPoint(e.x,e.y);
             if(profile_==PortableInputProfile::Android && !reading_ &&
-                AndroidWorldTouch(event,state,inputs,point,!textOwner,holdingObject,readingArea,worldTouch,continuousTerrain))
+                AndroidWorldTouch(event,state,inputs,point,!textOwner,holdingObject,readingArea,
+                                  worldTouch,continuousTerrain,liveTarget))
                 return true;
             if(event.type==SDL_FINGERDOWN){
                 if(owner_!=Owner::None||!point)return true;
@@ -337,13 +339,14 @@ public:
             now - pendingWorldTouch_->started < cameraGestureWindowMs || !canHold(state.TouchX,state.TouchY))
             return;
         const auto anchor = pendingWorldTouch_->anchor;
+        const auto pressDelay = now - pendingWorldTouch_->started;
         if (!canHold(anchor[0],anchor[1])) return;
         const TouchPoint current{state.TouchX,state.TouchY};
         // A second finger can claim the camera before this point. After a
         // terrain stroke starts, the first finger owns it until release.
         pendingWorldTouch_.reset();
         Use(anchor,state);
-        Primary(true,state,inputs);
+        Primary(true,state,inputs,pressDelay);
         Use(current,state);
     }
     void Frame(double milliseconds,simapp::AppInput& state,InputSequence& inputs,bool focused,bool textOwner=false){
@@ -381,6 +384,7 @@ public:
                 y_=std::clamp(y_+ry*480.*dt,0.,double(height_-1));
             }
         }
+        state.TouchAwaitingLivePick=pendingWorldTouch_ && pendingWorldTouch_->livePick.has_value();
         SetPoint(state);inputs.Push(state,InputSequence::Kind::State);
     }
     // Upload only the tiny cursor rectangle after the full canvas upload. The
@@ -414,7 +418,12 @@ private:
     using TouchPoint = std::array<int,2>;
     struct ReadingTouch { TouchPoint anchor; int lastY; bool moved; };
     struct PendingQueueTouch { simapp::QueueTouchTarget target; Uint32 started; bool eligible; };
-    struct PendingWorldTouch { TouchPoint anchor; Uint32 started; bool holding; bool continuousTerrain; };
+    struct PendingWorldTouch {
+        TouchPoint anchor;
+        Uint32 started;
+        bool holding, continuousTerrain;
+        std::optional<simapp::LiveTouchTarget> livePick;
+    };
     SDL_Window* window_;SDL_Renderer* renderer_;int width_,height_;PortableInputProfile profile_;
     SDL_GameController* pad_=nullptr;SDL_JoystickID padId_=-1;int oldCursor_=-1;
     int switchControllerDevice_=0;
@@ -447,7 +456,8 @@ private:
     }
     bool AndroidWorldTouch(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,
             const std::optional<TouchPoint>& point,bool allowed,bool holdingObject,
-            const simapp::Rect& readingArea,const std::function<bool(int,int)>& worldTouch,bool continuousTerrain){
+            const simapp::Rect& readingArea,const std::function<bool(int,int)>& worldTouch,bool continuousTerrain,
+            const std::function<std::optional<simapp::LiveTouchTarget>(int,int)>& liveTarget){
         const auto& e=event.tfinger;
         const bool primary=finger_&&Same(*finger_,e);
         const bool secondary=cameraFinger_&&Same(*cameraFinger_,e);
@@ -474,7 +484,9 @@ private:
         if(!pendingWorldTouch_){
             if(event.type!=SDL_FINGERDOWN || owner_!=Owner::None || !point || !canStart(*point))return false;
             finger_=Finger{e.touchId,e.fingerId};owner_=Owner::Touch;
-            pendingWorldTouch_=PendingWorldTouch{*point,e.timestamp,holdingObject,continuousTerrain&&!holdingObject};
+            const auto picked=liveTarget && !holdingObject ? liveTarget((*point)[0],(*point)[1]) : std::nullopt;
+            pendingWorldTouch_=PendingWorldTouch{*point,e.timestamp,holdingObject,continuousTerrain&&!holdingObject,picked};
+            state.TouchAwaitingLivePick=picked.has_value();
             Use(*point,state);
             inputs.Push(state,InputSequence::Kind::State);
             return true;
@@ -486,6 +498,7 @@ private:
                 canStart(pending.anchor) && canStart(*point) && canStart({(pending.anchor[0]+(*point)[0])/2,
                     (pending.anchor[1]+(*point)[1])/2})){
                 pendingWorldTouch_.reset();
+                state.TouchAwaitingLivePick=false;
                 cameraFinger_=Finger{e.touchId,e.fingerId};
                 panFirst_=pending.anchor;panSecond_=*point;
                 Use(PanCenter(),state);
@@ -506,12 +519,16 @@ private:
             return true;
         }
         pendingWorldTouch_.reset();
+        state.TouchAwaitingLivePick=false;
         constexpr Uint32 repeatHoldMs=450;
         const bool repeat=up && !dragged && pending.holding && holdingObject && e.timestamp-pending.started>=repeatHoldMs;
         // Arbitration delays the press, but its target is still where the finger landed.
         Use(pending.anchor,state);
         if(repeat)state.DesktopShift=true;
-        Primary(true,state,inputs);
+        state.LiveTouchPick=pending.livePick;
+        const auto pressDelay = pending.continuousTerrain ? e.timestamp - pending.started : 0;
+        Primary(true,state,inputs,pressDelay);
+        state.LiveTouchPick.reset();
         Use(*point,state);
         if(up){
             Primary(false,state,inputs);
@@ -531,6 +548,7 @@ private:
         reading_.reset();
         queueTouch_.reset();
         pendingWorldTouch_.reset();
+        state.TouchAwaitingLivePick=false;
         pointerInside_=false;
         SetPoint(state);
         state.Touching=false;
@@ -553,8 +571,13 @@ private:
         buttons_.fill(false);
         padBlocked_=true;
     }
-    void Primary(bool down,simapp::AppInput& state,InputSequence& inputs){
-        state.Touching=down;auto input=state;input.TouchDown=down;input.TouchUp=!down;inputs.Push(input,InputSequence::Kind::Action);
+    void Primary(bool down,simapp::AppInput& state,InputSequence& inputs,Uint32 terrainPressDelayMs=0){
+        state.Touching=down;
+        auto input=state;
+        input.TouchDown=down;
+        input.TouchUp=!down;
+        input.TerrainPressDelayMs=terrainPressDelayMs;
+        inputs.Push(input,InputSequence::Kind::Action);
     }
     void ControllerPrimary(bool down,simapp::AppInput& state,InputSequence& inputs){
         if(down){if(owner_!=Owner::None)return;owner_=Owner::Controller;padPrimary_=true;pointerInside_=true;SetPoint(state);Primary(true,state,inputs);}
