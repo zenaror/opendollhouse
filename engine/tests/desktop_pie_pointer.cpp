@@ -69,6 +69,38 @@ static void compact_menu_pages() {
     std::puts("compact menu: 145 actions, central portrait, touch and directional page commits");
 }
 
+static void compact_menu_wide_labels() {
+    std::vector<PieChoice> choices(10);
+    for (size_t i = 0; i < choices.size(); ++i) {
+        choices[i].Name = "Action " + std::to_string(100 + i) + " with a long localized label";
+        choices[i].ID = uint8_t(i);
+    }
+    PieMenu menu;
+    PieChoice result;
+    const auto tap = [&](int x, int y) {
+        require(menu.Input(pointer(x,y,true),result,0)==PieMenu::Result::None,
+                "touch press activated an action");
+        return menu.Input(pointer(x,y,false,true),result,0);
+    };
+    const Rect area(0,0,320,240);
+    for (size_t i = 0; i < choices.size(); ++i) {
+        menu.Open(choices, "Actions", area);
+        require(menu.VisibleLabels().size()==8, "overlapping radial labels must use the compact pages");
+        if (i>=8) require(tap(220,220)==PieMenu::Result::Navigated, "touch did not open the second page");
+        int x=0, y=0;
+        require(menu.FindItem(std::to_string(100+i),x,y), "action is absent from its page");
+        require(tap(x,y)==PieMenu::Result::Chosen && result.ID==i,
+                "touch chose a different action from the visible label");
+    }
+
+    choices.resize(3);
+    for (size_t i = 0; i < choices.size(); ++i) choices[i].Name = "Action " + std::to_string(100+i);
+    menu.Open(choices, "Actions", area);
+    int x=0, y=0;
+    require(menu.FindItem("100",x,y) && x==160 && y<100,
+            "short compact menus should remain radial");
+}
+
 static void compact_combined_pie_input() {
     using Result = PieMenu::Result;
     std::vector<PieChoice> choices(3);
@@ -522,6 +554,7 @@ int main(){try{
   std::printf("desktop pie pointer %dx%d: open/release, choose, submenu, outside, focus cancellation, right cancel pass\n",size.first,size.second);
  }
  compact_menu_pages();
+ compact_menu_wide_labels();
  compact_combined_pie_input();
  portable_text_pages();
  compact_details_reader();

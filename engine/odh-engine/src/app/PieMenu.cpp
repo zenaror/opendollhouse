@@ -25,6 +25,7 @@
 namespace simapp {
 
 static const int CENTER_R = 17;
+static constexpr int CompactChoiceSlop = 2;
 enum PieHit { PieOutside = -1, PieCenter = -2, PiePrevious = -3, PieNext = -4, PieInvalid = -5 };
 
 void PieMenu::Close() {
@@ -103,8 +104,7 @@ void PieMenu::Layout() {
     CX = Area.X + Area.W / 2;
     CY = Area.Y + Area.H / 2 + 6;
     int n = (int)Current->Children.size();
-    PageSize = n > 10 ? 8 : n;
-    PageFirst = PageSize ? PageSelection / PageSize * PageSize : 0;
+    PageFirst = PageSize = 0;
     if (n == 0) return;
     const int h = 19;
     if (n <= 10) {
@@ -125,19 +125,32 @@ void PieMenu::Layout() {
             else if (c < -0.2f) x = px - w + 12;
             x = std::max(Area.X + 2, std::min(Area.Right() - w - 2, x));
             int y = std::max(Area.Y + 18, std::min(Area.Bottom() - h - 2, py - h / 2));
-            ItemRects.push_back(Rect(x, y, w, h));
+            const Rect rect(x, y, w, h);
+            // Keep the visual labels and their touch margins disjoint.
+            const int gap = 2 * CompactChoiceSlop;
+            if (std::any_of(ItemRects.begin(), ItemRects.end(), [&](const Rect& other) {
+                return rect.X < other.Right() + gap && other.X < rect.Right() + gap &&
+                       rect.Y < other.Bottom() + gap && other.Y < rect.Bottom() + gap;
+            })) break;
+            ItemRects.push_back(rect);
         }
-    } else {
-        // Keep the central portrait and leave full-height targets on every page.
-        constexpr int rows = 4, step = 30;
-        const int width = (Area.W - 78) / 2;
-        for (size_t i = 0; i < std::min(PageSize, size_t(n) - PageFirst); ++i) {
-            const int x = i < rows ? Area.X + 4 : Area.Right() - width - 4;
-            ItemRects.emplace_back(x, CY - (rows * step) / 2 + int(i % rows) * step, width, 24);
+        if (ItemRects.size() == size_t(n)) {
+            PageSize = n;
+            return;
         }
-        if (PageFirst) PreviousRect = Rect(CX - 72, Area.Bottom() - 32, 38, 24);
-        if (PageFirst + PageSize < size_t(n)) NextRect = Rect(CX + 34, Area.Bottom() - 32, 38, 24);
+        ItemRects.clear();
     }
+    // Keep the central portrait and leave full-height targets on every page.
+    constexpr int rows = 4, step = 30;
+    PageSize = std::min(n, 2 * rows);
+    PageFirst = PageSelection / PageSize * PageSize;
+    const int width = (Area.W - 78) / 2;
+    for (size_t i = 0; i < std::min(PageSize, size_t(n) - PageFirst); ++i) {
+        const int x = i < rows ? Area.X + 4 : Area.Right() - width - 4;
+        ItemRects.emplace_back(x, CY - (rows * step) / 2 + int(i % rows) * step, width, 24);
+    }
+    if (PageFirst) PreviousRect = Rect(CX - 72, Area.Bottom() - 32, 38, 24);
+    if (PageFirst + PageSize < size_t(n)) NextRect = Rect(CX + 34, Area.Bottom() - 32, 38, 24);
 }
 
 PieMenu::Result PieMenu::Back() {
@@ -170,7 +183,8 @@ int PieMenu::HitCompact(int x, int y) const {
     if (NextRect.W && NextRect.Contains(x, y)) return PieNext;
     for (size_t i = 0; i < ItemRects.size(); ++i) {
         const auto& r = ItemRects[i];
-        if (Rect(r.X - 2, r.Y - 2, r.W + 4, r.H + 4).Contains(x, y)) return int(i);
+        if (Rect(r.X - CompactChoiceSlop, r.Y - CompactChoiceSlop,
+                 r.W + 2 * CompactChoiceSlop, r.H + 2 * CompactChoiceSlop).Contains(x, y)) return int(i);
     }
     const int dx = x - CX, dy = y - CY;
     return dx * dx + dy * dy <= (CENTER_R + 4) * (CENTER_R + 4) ? PieCenter : PieOutside;
