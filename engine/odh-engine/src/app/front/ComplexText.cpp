@@ -189,8 +189,10 @@ std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScrip
     for (unsigned i = 0; i < count; ++i) {
         int glyphBottom, glyphTop;
         if (stbtt_GetGlyphBox(&face->Outline, info[i].codepoint, nullptr, &glyphBottom, nullptr, &glyphTop)) {
-            bottom = std::min(bottom, glyphBottom + positions[i].y_offset);
-            top = std::max(top, glyphTop + positions[i].y_offset);
+            // The SDKs can typedef HarfBuzz's 32-bit position as int or long.
+            const auto offset = int(positions[i].y_offset);
+            bottom = std::min(bottom, glyphBottom + offset);
+            top = std::max(top, glyphTop + offset);
         }
     }
     // Use the UI's nominal size and only reduce it for a run whose ink
