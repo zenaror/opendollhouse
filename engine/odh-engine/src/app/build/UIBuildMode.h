@@ -25,6 +25,8 @@
 
 namespace simapp {
 
+namespace front { struct UTF8Line; }
+
 class UIBuildMode : public UIModePanel {
 public:
     // TS1(sims): Terrain / Water (pool) / Roof appended so the "toolN" ids stay stable; drawn in TS1's order
@@ -75,6 +77,10 @@ private:
     bool _PortableErase = false, _PortableShift = false;
     bool _ArmCatalogSelection = false;
     bool _RevealCatalogSelection = false;
+    static constexpr int CompactHelpRows = 3;
+    int _CompactHelpPage = 0, _CompactHelpLastPage = 0, _CompactHelpWidth = 0;
+    uint8_t _CompactHelpLanguage = 0;
+    std::vector<front::UTF8Line> _CompactHelpLines;
     std::array<uint64_t, size_t(Tool::Count)> _DesktopCatalogSelections{};
     int _DesktopTerrainSelection = -1; // Authored tool ID, independent of catalog order.
     int _LastTileX = -9999, _LastTileY = -9999;
@@ -86,6 +92,7 @@ private:
     bool DesktopCatalogTool() const;
     void RestoreDesktopSelection();
     void DrawSubTools(Canvas& c, const Rect& grid);
+    bool PageCompactHelp(int step);
     void DrawRoofPanel(Canvas& c, const Rect& grid);
     void DrawTerrainMarkers(Canvas& top);
     void DrawTerrainCursor(Canvas& top, st::Point position, bool vertex, int graphic);

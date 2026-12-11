@@ -128,6 +128,8 @@ void UIBuildMode::ReleaseControl() {
     _ActiveElement = nullptr;
     Erase = Shift = false;
     _PortableErase = _PortableShift = false;
+    _CompactHelpPage = _CompactHelpLastPage = _CompactHelpWidth = 0;
+    _CompactHelpLines.clear();
     // the architecture preview has to be dropped (paused game: tick the architecture once)
     L->S->Context()->Architecture()->Tick();
 }
@@ -350,6 +352,8 @@ void UIBuildMode::SetRoof(float pitch, int style) {
 }
 
 bool UIBuildMode::Tap(const std::string& id) {
+    if (id == "terrain_help_prev") return PageCompactHelp(-1);
+    if (id == "terrain_help_next") return PageCompactHelp(1);
     if (id == "build_undo" || id == "build_redo") {
         const auto& held = L->Holder->Holding;
         if (_WasHeld || (held && held->IsBought())) return false;
@@ -429,8 +433,13 @@ bool UIBuildMode::Buttons(const AppInput& in) {
         return false;
     }
     if (Control) {
+        const int pageStep = int(bool(in.Down & BTN_RIGHT)) - int(bool(in.Down & BTN_LEFT));
+        if (pageStep && PageCompactHelp(pageStep)) return true;
         if (in.Down & BTN_Y) Erase = !Erase;
-        if (in.Down & BTN_X) Shift = !Shift;
+        if (in.Down & BTN_X) {
+            const auto* terrain = dynamic_cast<const UITerrainTool*>(Control.get());
+            if (!terrain || !terrain->DesktopLevel()) Shift = !Shift;
+        }
         if (in.Down & BTN_B) { ReleaseControl(); Selection = -1; SubSelection = -1; return true; }
         return false;
     }
@@ -438,6 +447,12 @@ bool UIBuildMode::Buttons(const AppInput& in) {
     if ((in.Down & BTN_RIGHT) && Page + 1 < _Pages) Page++;
     if ((in.Down & BTN_LEFT) && Page > 0) Page--;
     return false;
+}
+
+bool UIBuildMode::PageCompactHelp(int step) {
+    if (L->Desktop || !Control || !_CompactHelpLastPage) return false;
+    _CompactHelpPage = std::clamp(_CompactHelpPage + step, 0, _CompactHelpLastPage);
+    return true;
 }
 
 bool UIBuildMode::CapturesDesktopLevelPointer() const {
@@ -669,8 +684,9 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         }
         // drawing toolbar: Erase (C# Ctrl), Rectangle / Fill (C# Shift), Done
         bool wall = dynamic_cast<UIWallPlacer*>(Control.get()) != nullptr;
-        bool terrain = dynamic_cast<UITerrainTool*>(Control.get()) != nullptr;
+        const auto* terrain = dynamic_cast<const UITerrainTool*>(Control.get());
         bool pool = CurrentTool == Tool::Pool;
+        const bool hasAreaModifier = !pool && (!terrain || !terrain->DesktopLevel());
         Rect er(tb.X + 4, tb.Y + 4, 64, 28), sr(tb.X + 72, tb.Y + 4, 72, 28), dr(tb.Right() - 70, tb.Y + 4, 64, 28);
         history(tb.Right() - 127, tb.Y + 8);
         const auto remove = front::FrontStrings::Get().GetUTF8(144, 4, "Delete");
@@ -679,8 +695,13 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         if (!terrain) {
             front::TextCenteredUTF8(c, FontId::Bold, er, front::FitUTF8(FontId::Bold, remove, er.W - 4), theme::TextBright);
             L->Hit(er, "draw_erase");
+        } else if (_CompactHelpLastPage) {
+            L->DrawArtButton(c, Rect(er.X, er.Y, 30, er.H), {}, 1,
+                false, _CompactHelpPage == 0, "<", "terrain_help_prev");
+            L->DrawArtButton(c, Rect(er.X + 34, er.Y, 30, er.H), {}, 1,
+                false, _CompactHelpPage == _CompactHelpLastPage, ">", "terrain_help_next");
         } else c.FillRoundRect(er, 6, RGBA(6, 10, 60));
-        if (!pool) {
+        if (hasAreaModifier) {
             c.FillRoundRect(sr, 6, Shift ? RGBA(30, 120, 170) : theme::ButtonBg);
             front::TextCenteredUTF8(c, FontId::Bold, sr, front::FitUTF8(FontId::Bold, area, sr.W - 4), theme::TextBright);
             L->Hit(sr, "draw_shift");
@@ -695,7 +716,7 @@ void UIBuildMode::Draw(Canvas& c, const Rect& a) {
         front::TextUTF8(c, FontId::Small, tb.X + 6, tb.Y + 37, front::FitUTF8(FontId::Small, name, tb.W - 12), RGBA(255, 230, 120));
         std::string bindings;
         if (!terrain) bindings = "Y  " + remove;
-        if (!pool) bindings += "    X  " + area;
+        if (hasAreaModifier) bindings += "    X  " + area;
         front::TextUTF8(c, FontId::Small, tb.X + 6, tb.Y + 51, bindings, RGBA(120, 130, 200));
         return;
     }
@@ -980,16 +1001,36 @@ void UIBuildMode::DrawTop(Canvas& top) {
         if (!L->Desktop && !_ActiveElement && SubSelection >= 0 && SubSelection < (int)SubTools.size()) {
             // TS1(sims): the sub-tool's popup picture + Build.iff description (TS1 catalogue popups)
             auto& t = SubTools[(size_t)SubSelection];
-            Rect p(4, L->CursorY > 150 ? 4 : 240 - 66, 392, 62);
+            constexpr auto bodyFont = front::TS1Size::S10;
+            const int lineHeight = front::TextH(bodyFont) + 1;
+            const int panelHeight = 36 + CompactHelpRows * lineHeight;
+            const Rect p(4, L->CursorY > top.Height * 5 / 8 ? 4 : top.Height - panelHeight - 4,
+                         top.Width - 8, panelHeight);
             top.FillRoundRect(p, 6, RGBA(8, 12, 70, 225));
             top.StrokeRoundRect(p.X, p.Y, p.W, p.H, 6, RGBA(140, 150, 230));
             UIGraphics::Get().DrawImage(top, t.Popup, Rect(p.X + 4, p.Y + 4, 75, 54));
-            int tx = p.X + 84;
+            const int tx = p.X + 84;
+            const int width = p.Right() - tx - 6;
             std::string head = original::UIString(t.Name) + (t.Price > 0 ? "   " + original::LegacyToUTF8(UIUCP::Money(t.Price), 1) : std::string());
-            front::TextUTF8(top, FontId::Bold, tx, p.Y + 3, front::FitUTF8(FontId::Bold, head, p.Right() - tx - 6), RGBA(255, 230, 120));
-            auto lines = front::WrapUTF8(FontId::Small, original::UIString(t.Desc.substr(0, t.Desc.find("\r"))), p.Right() - tx - 6);
-            int yy = p.Y + 18;
-            for (size_t i = 0; i < lines.size() && i < 3; i++) { front::TextUTF8(top, FontId::Small, tx, yy, lines[i], theme::TextBright); yy += LineHeight(FontId::Small); }
+            front::TextUTF8(top, FontId::Bold, tx, p.Y + 3, front::FitUTF8(FontId::Bold, head, width), RGBA(255, 230, 120));
+            const auto language = original::TextLanguage();
+            if (_CompactHelpWidth != width || _CompactHelpLanguage != language) {
+                _CompactHelpWidth = width;
+                _CompactHelpLanguage = language;
+                _CompactHelpLines = front::WrapOverlayUTF8(bodyFont, original::UIString(t.Desc), width);
+                _CompactHelpLastPage = _CompactHelpLines.empty() ? 0 :
+                    (int(_CompactHelpLines.size()) - 1) / CompactHelpRows;
+                _CompactHelpPage = std::clamp(_CompactHelpPage, 0, _CompactHelpLastPage);
+            }
+            const int first = _CompactHelpPage * CompactHelpRows;
+            for (int row = 0; row < CompactHelpRows && first + row < int(_CompactHelpLines.size()); ++row)
+                front::TextUTF8(top, bodyFont, tx, p.Y + 18 + row * lineHeight,
+                    _CompactHelpLines[size_t(first + row)], theme::TextBright);
+            if (_CompactHelpLastPage) {
+                const auto indicator = "</>   " + std::to_string(_CompactHelpPage + 1) + " / " +
+                    std::to_string(_CompactHelpLastPage + 1);
+                front::TextUTF8(top, front::TS1Size::S9, tx, p.Bottom() - 15, indicator, theme::TextYellow);
+            }
         }
         return;
     }

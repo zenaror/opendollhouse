@@ -2707,7 +2707,60 @@ static int buildHud(App& app, LotSession& session, bool desktop, bool portable) 
     captureBuildHud(app.Top, "terrain-selected.ppm");
     require((overlay.Px == blank) == desktop, "The terrain card belongs only to the compact viewport");
     if (!desktop) {
-        std::cout << "PASS compact selected terrain card retained\n";
+        const auto card = [&] {
+            overlay.Clear(RGBA(4, 9, 21));
+            build.DrawTop(overlay);
+            return overlay.Px;
+        };
+        const auto open = [&](int id) {
+            selectTool(id);
+            frame16(app);
+            require(hit("terrain_help_next").W > 0 && !hit("terrain_help_prev").W,
+                    "An authored terrain guide must open on its first page");
+        };
+        for (int id : {0,1,2,3}) {
+            open(id);
+            const int selected = build.SubSelection;
+            require((hit("draw_shift").W > 0) == (id != 2),
+                    "Only terrain tools that act on Invert should display it");
+            const auto first = card();
+            button16(app, BTN_RIGHT);
+            require(card() != first && hit("terrain_help_prev").W > 0,
+                    "D-pad must reach the rest of the authored terrain guide");
+            const auto previous = hit("terrain_help_prev");
+            touch16(app, previous.X + previous.W / 2, previous.Y + previous.H / 2);
+            require(card() == first && build.SubSelection == selected && build.Control,
+                    "Paging by touch must retain the active compact terrain tool");
+        }
+        open(1);
+        const auto brush = build.SubSelection;
+        const auto authored = build.SubTools[size_t(brush)].Desc;
+        const auto lastPage = [&](const char* tail) {
+            build.SubTools[size_t(brush)].Desc = authored + "\r" + std::string(500, 'A') + "\r" + tail;
+            open(1);
+            int pages = 1;
+            while (hit("terrain_help_next").W > 0 && pages < 100) {
+                button16(app, BTN_RIGHT);
+                ++pages;
+            }
+            require(pages > 2 && pages < 100 && build.SubSelection == brush && build.Control,
+                    "The final guide page must remain reachable without losing the brush");
+            const auto last = card();
+            button16(app, BTN_RIGHT);
+            require(card() == last, "Advancing beyond the final terrain page must be inert");
+            return last;
+        };
+        require(lastPage("TAIL ONE") != lastPage("TAIL TWO"),
+                "The last page must paint different text beyond the authored paragraph and long token");
+        build.SubTools[size_t(brush)].Desc = authored;
+        open(1);
+        button16(app, BTN_RIGHT);
+        captureBuildHud(app.Top, "terrain-help-page-2.ppm");
+        lot.SetMode(LotScreen::Mode::Buy);
+        frame16(app);
+        require(!hit("terrain_help_prev").W && !hit("terrain_help_next").W,
+                "Terrain help controls must disappear after changing modes");
+        std::cout << "PASS compact selected terrain card retained, D-pad and touch pages reach full text\n";
         return 0;
     }
 
