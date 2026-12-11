@@ -179,6 +179,44 @@ int main(){try{
                     std::string(sample.Marked) + "...",
                 "Clipping must retain every byte of a fallback mark that fit before the ellipsis");
     }
+    struct MarkBoundary {
+        std::string_view Base, Marked, Separated;
+    };
+    for (const auto& sample : {MarkBoundary{"𞥑𞤣‍𞤣", "𞥑́𞤣‍𞤣", "𞥑́𞤣‌𞤣"},
+                               MarkBoundary{"١ب‍ب", "١᷀ب‍ب", "١᷀ب‌ب"},
+                               MarkBoundary{"ب؜‍ب", "ب؜᷀‍ب", "ب؜᷀‌ب"}}) {
+        constexpr auto size = TS1Size::S12;
+        Canvas base(160, 36), marked(160, 36), separated(160, 36);
+        const auto advance = TextUTF8(base, size, 0, 0, sample.Base, white);
+        require(TextUTF8(marked, size, 0, 0, sample.Marked, white) == advance &&
+                TextWidthUTF8(size, sample.Marked) == advance,
+                "A fallback mark following a digit or directional control is still nonspacing");
+        TextUTF8(separated, size, 0, 0, sample.Separated, white);
+        require(marked.Px != base.Px && marked.Px != separated.Px && !CountUTF8Glyphs(sample.Marked).missing,
+                "A fallback mark at a cluster boundary must preserve the word's joining and remain visible");
+    }
+    for (const auto& [joinedText, separatedText] : {std::pair{"بܫ", "ب\u200Cܫ"},
+                                                     std::pair{"ܫب", "ܫ\u200Cب"},
+                                                     std::pair{"A\u200Dب", "A\u200Cب"},
+                                                     std::pair{"1\u200Dب", "1\u200Cب"},
+                                                     std::pair{"ב\u200Dب", "ב\u200Cب"},
+                                                     std::pair{"بा\u200Dب", "بा\u200Cب"},
+                                                     std::pair{"ب\U0001D165\u200Dب", "ب\U0001D165\u200Cب"},
+                                                     std::pair{"ب\u0870\u200Dب", "ب\u0870\u200Cب"}}) {
+        constexpr auto size = TS1Size::S12;
+        Canvas joined(160, 36), separated(160, 36), wrapped(160, 36);
+        const int width = TextUTF8(joined, size, 0, 0, joinedText, white);
+        TextUTF8(separated, size, 0, 0, separatedText, white);
+        require(joined.Px != separated.Px,
+                "Shaping context must reach characters across font and bidirectional runs");
+        require(TextWidthUTF8(size, joinedText) == width &&
+                FitUTF8(size, joinedText, width) == joinedText,
+                "Measuring and clipping must share the context used by the painter");
+        const auto lines = WrapUTF8(size, joinedText, width);
+        require(lines.size() == 1, "Measured joining text did not fit one line");
+        TextUTF8(wrapped, size, 0, 0, lines.front(), white);
+        require(wrapped.Px == joined.Px, "Wrapping dropped contextual shaping or fallback glyphs");
+    }
     Canvas hangulPrecomposed(160, 36), hangulDecomposed(160, 36), hangulMixed(160, 36);
     const int hangulWidth = TextUTF8(hangulPrecomposed, TS1Size::S12, 0, 0, "한글", white);
     TextUTF8(hangulDecomposed, TS1Size::S12, 0, 0, "한글", white);

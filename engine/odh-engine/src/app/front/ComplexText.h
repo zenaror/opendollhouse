@@ -14,6 +14,7 @@ namespace simapp::front {
 
 struct ComplexGlyph {
     uint32_t Id;
+    char32_t Fallback = 0;
     size_t Cluster;
     float X;
     float Y;
@@ -32,11 +33,14 @@ struct ComplexRun {
     float Advance = 0;
     int Baseline = 0;
     int RasterSize = 0;
+    bool HasMissingGlyphs = false;
 };
 
 bool HasComplexFont(SBScript script);
 std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view text, SBScript script,
                                                   bool rightToLeft, int height);
+std::shared_ptr<const ComplexRun> ShapeComplexRun(std::string_view context, size_t offset, size_t length,
+                                                  SBScript script, bool rightToLeft, int height);
 void PaintComplexRun(Canvas& canvas, const ComplexRun& run, SBScript script,
                      int x, int y, uint32_t color);
 

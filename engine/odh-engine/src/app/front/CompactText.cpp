@@ -222,12 +222,13 @@ BidiAlgorithm MakeBidiAlgorithm(std::string_view text) {
 }
 
 void AppendVisualLine(std::string& visual, std::string_view text, SBParagraphRef paragraph, size_t start,
-                      size_t length, std::vector<UTF8DirectionalRun>* directional = nullptr) {
+                      size_t length, std::vector<UTF8DirectionalRun>* directional = nullptr,
+                      size_t logicalStart = 0) {
     if (!length) return;
     const BidiLine line(paragraph ? SBParagraphCreateLine(paragraph, start, length) : nullptr, SBLineRelease);
     if (!line) {
         visual += text.substr(start, length);
-        if (directional) directional->push_back({std::string(text.substr(start, length)), false});
+        if (directional) directional->push_back({start - logicalStart, length, false});
         return;
     }
     const auto* runs = SBLineGetRunsPtr(line.get());
@@ -235,7 +236,7 @@ void AppendVisualLine(std::string& visual, std::string_view text, SBParagraphRef
     for (size_t i = 0; i < count; ++i) {
         const auto part = text.substr(runs[i].offset, runs[i].length);
         const bool rtl = (runs[i].level & 1) != 0;
-        if (directional) directional->push_back({std::string(part), rtl});
+        if (directional) directional->push_back({runs[i].offset - logicalStart, runs[i].length, rtl});
         if (rtl) AppendRTLRun(visual, part);
         else visual += part;
     }
@@ -244,6 +245,7 @@ void AppendVisualLine(std::string& visual, std::string_view text, SBParagraphRef
 UTF8Line ShapeableLine(std::string_view text) {
     const auto algorithm = NeedsBidi(text) ? MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
     UTF8Line line;
+    line.Logical.assign(text);
     for (size_t start = 0; start < text.size();) {
         const BidiParagraph paragraph(algorithm ?
             SBAlgorithmCreateParagraph(algorithm.get(), start, text.size() - start, SBLevelDefaultLTR) :
@@ -398,9 +400,10 @@ void DrawLegacy(Canvas& canvas, FontId font, int x, int y, const std::string& te
 }
 
 int DrawMask(Canvas* canvas, int x, int y, int lineHeight, const uint8_t* rows,
-             int sourceWidth, int sourceHeight, int stride, uint32_t color) {
+             int sourceWidth, int sourceHeight, int stride, uint32_t color, int limit = 0) {
     const int height = std::max(1, lineHeight);
-    const int width = std::max(1, sourceWidth * height / sourceHeight);
+    const int naturalWidth = std::max(1, sourceWidth * height / sourceHeight);
+    const int width = limit ? std::min(limit, naturalWidth) : naturalWidth;
     if (canvas && rows) {
         for (int py = 0; py < height; ++py) {
             const auto* row = rows + (py * sourceHeight / height) * stride;
@@ -479,12 +482,10 @@ UTF8GlyphCounts BitmapCounts(std::string_view text) {
 }
 
 template <typename Face>
-std::shared_ptr<const ComplexRun> Shape(Face face, std::string_view text, SBScript script, bool rtl) {
+std::shared_ptr<const ComplexRun> Shape(Face face, std::string_view context, size_t offset,
+                                       size_t length, SBScript script, bool rtl) {
     if (script == SBScriptZYYY) return {};
-    auto shaped = ShapeComplexRun(text, script, rtl, LegacyHeight(face));
-    if (shaped && std::any_of(shaped->Glyphs.begin(), shaped->Glyphs.end(),
-                             [](const ComplexGlyph& glyph) { return glyph.Id == 0; })) return {};
-    return shaped;
+    return ShapeComplexRun(context, offset, length, script, rtl, LegacyHeight(face));
 }
 
 template <typename Face>
@@ -492,10 +493,10 @@ int LineWidth(Face face, const UTF8Line& line) {
     if (line.DirectionalRuns.empty()) return BitmapWidth(face, line.Visual);
     int width = 0;
     for (const auto& run : line.DirectionalRuns) {
-        const std::string_view logical = run.Logical;
+        const auto logical = std::string_view(line.Logical).substr(run.Offset, run.Length);
         for (const auto& part : ScriptParts(logical)) {
             const auto text = logical.substr(part.Offset, part.Length);
-            if (auto shaped = Shape(face, text, part.Script, run.RightToLeft))
+            if (auto shaped = Shape(face, line.Logical, run.Offset + part.Offset, part.Length, part.Script, run.RightToLeft))
                 width += int(std::lround(shaped->Advance));
             else
                 width += BitmapWidth(face, text);
@@ -521,7 +522,7 @@ std::vector<ClusterAdvance> ClusterAdvances(Face face, std::string_view text) {
     for (const auto& part : ScriptParts(text)) {
         const auto input = text.substr(part.Offset, part.Length);
         const bool rtl = part.Script != SBScriptZYYY && TextRightToLeftUTF8(input);
-        if (auto shaped = Shape(face, input, part.Script, rtl); shaped && !shaped->Glyphs.empty()) {
+        if (auto shaped = Shape(face, text, part.Offset, part.Length, part.Script, rtl); shaped && !shaped->Glyphs.empty()) {
             // HarfBuzz cluster numbers are monotone in the run direction.
             // Accumulate in logical order so wrapping cannot split a joined
             // consonant, mark sequence or ligature.
@@ -589,6 +590,24 @@ int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, 
     return x;
 }
 
+template <typename Face>
+void PaintMissingGlyphs(Canvas& canvas, Face face, const ComplexRun& shaped,
+                        int x, int y, uint32_t color) {
+    for (const auto& glyph : shaped.Glyphs) {
+        if (glyph.Id) continue;
+        const auto fallback = FindFallback(glyph.Fallback);
+        const int left = x + int(std::lround(glyph.X));
+        if (!fallback.type) {
+            DrawLegacy(canvas, face, left, y, "?", color);
+            continue;
+        }
+        const int height = LegacyHeight(face);
+        const int sourceWidth = (fallback.type >= 3 ? fallback.type - 2 : fallback.type) * 8;
+        DrawMask(&canvas, left, y, height, FallbackMask(glyph.Fallback, fallback), sourceWidth, 16, 2,
+                 color, std::max(1, int(std::lround(glyph.Advance))));
+    }
+}
+
 void PaintFallbackMarks(Canvas& canvas, const std::vector<ComplexFallbackMark>& marks,
                         int x, int y, int height, uint32_t color) {
     for (const auto& mark : marks) {
@@ -605,13 +624,14 @@ template <typename Face>
 int PaintLine(Canvas& canvas, Face face, int x, int y, const UTF8Line& line, uint32_t color) {
     if (line.DirectionalRuns.empty()) return PaintVisual(canvas, face, x, y, line.Visual, color);
     for (const auto& run : line.DirectionalRuns) {
-        const std::string_view logical = run.Logical;
+        const auto logical = std::string_view(line.Logical).substr(run.Offset, run.Length);
         auto parts = ScriptParts(logical);
         if (run.RightToLeft) std::reverse(parts.begin(), parts.end());
         for (const auto& part : parts) {
             const auto text = logical.substr(part.Offset, part.Length);
-            if (auto shaped = Shape(face, text, part.Script, run.RightToLeft)) {
+            if (auto shaped = Shape(face, line.Logical, run.Offset + part.Offset, part.Length, part.Script, run.RightToLeft)) {
                 PaintComplexRun(canvas, *shaped, part.Script, x, y, color);
+                if (shaped->HasMissingGlyphs) PaintMissingGlyphs(canvas, face, *shaped, x, y, color);
                 PaintFallbackMarks(canvas, shaped->FallbackMarks, x, y, LegacyHeight(face), color);
                 x += int(std::lround(shaped->Advance));
             } else if (run.RightToLeft) {
@@ -711,8 +731,9 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
         }
         auto& line = result.emplace_back();
         line.RightToLeft = rtl;
+        if (shaping) line.Logical.assign(text.substr(start, position - start));
         AppendVisualLine(line.Visual, text, paragraph.get(), start, position - start,
-                         shaping ? &line.DirectionalRuns : nullptr);
+                         shaping ? &line.DirectionalRuns : nullptr, start);
         start = position;
         while (start < text.size() && (text[start] == ' ' || text[start] == '\t')) ++start;
     }
@@ -759,8 +780,12 @@ UTF8GlyphCounts CountUTF8Glyphs(std::string_view text) {
     for (const auto& part : ScriptParts(text)) {
         const auto segment = text.substr(part.Offset, part.Length);
         const bool rtl = part.Script != SBScriptZYYY && TextRightToLeftUTF8(segment);
-        if (auto shaped = Shape(TS1Size::S12, segment, part.Script, rtl)) {
+        if (auto shaped = Shape(TS1Size::S12, text, part.Offset, part.Length, part.Script, rtl)) {
             counts.visible += shaped->Glyphs.size() + shaped->FallbackMarks.size();
+            if (shaped->HasMissingGlyphs) {
+                for (const auto& glyph : shaped->Glyphs)
+                    if (!glyph.Id && !FindFallback(glyph.Fallback).type) ++counts.missing;
+            }
             for (const auto& mark : shaped->FallbackMarks)
                 if (!FindFallback(mark.Codepoint).type) ++counts.missing;
         } else {
