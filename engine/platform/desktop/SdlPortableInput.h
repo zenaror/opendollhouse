@@ -91,7 +91,7 @@ public:
         UpdateShift(state);
     }
     // Caller cancellation (focus, leave, overflow) also clears portable capture.
-    void Reset(const simapp::AppInput& state){
+    void Reset(const simapp::AppInput& state, bool touchStreamInterrupted = false){
         if(owner_==Owner::Touch)blockedFinger_=finger_;
         if(cameraFinger_)blockedCameraFinger_=cameraFinger_;
         pendingWorldTouch_.reset();cameraFinger_.reset();
@@ -99,6 +99,13 @@ public:
         for(size_t side=0;side<rear_.size();++side){
             if(rear_[side])blockedRear_[side]=rear_[side];
             rear_[side].reset();
+        }
+        if (touchStreamInterrupted) {
+            // A suspend or native applet can end the SDL touch stream without
+            // publishing UP. Motion and release still require a new owner.
+            blockedFinger_.reset();
+            blockedCameraFinger_.reset();
+            for (auto& finger : blockedRear_) finger.reset();
         }
         owner_=Owner::None;finger_.reset();reading_.reset();ResetControllerState();pointerInside_=false;
         keyboardShift_=false;
@@ -165,7 +172,7 @@ public:
             if(pad_&&event.cdevice.which==padId_)CancelController(state,inputs);
             return true;
         }
-        if(event.type==SDL_APP_WILLENTERBACKGROUND){active_=false;Cancel(state,inputs);return true;}
+        if(event.type==SDL_APP_WILLENTERBACKGROUND){active_=false;Cancel(state,inputs,true);return true;}
         if(event.type==SDL_APP_DIDENTERFOREGROUND){active_=true;return true;}
         const bool touch=event.type==SDL_FINGERDOWN||event.type==SDL_FINGERMOTION||event.type==SDL_FINGERUP;
         const bool controller=event.type==SDL_CONTROLLERAXISMOTION||event.type==SDL_CONTROLLERBUTTONDOWN||event.type==SDL_CONTROLLERBUTTONUP;
@@ -395,8 +402,8 @@ private:
         int w=0,h=0;SDL_GetWindowSize(window_,&w,&h);if(w<=0||h<=0)return {};
         return FingerPoint(double(x)/w,double(y)/h);
     }
-    void Cancel(simapp::AppInput& state,InputSequence& inputs){
-        Reset(state);state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;inputs.Cancel();
+    void Cancel(simapp::AppInput& state,InputSequence& inputs,bool touchStreamInterrupted=false){
+        Reset(state,touchStreamInterrupted);state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;inputs.Cancel();
     }
     bool AndroidWorldTouch(const SDL_Event& event,simapp::AppInput& state,InputSequence& inputs,
             const std::optional<TouchPoint>& point,bool allowed,bool holdingObject,

@@ -1030,11 +1030,11 @@ int Run(Options options) {
     const bool traceInput=std::getenv("ODH_TRACE_INPUT")!=nullptr;
     unsigned traceLines=0;
     const Uint32 windowId=SDL_GetWindowID(window.get());
-    auto resetCapture=[&](const char* reason) {
+    auto resetCapture=[&](const char* reason, bool touchStreamInterrupted = false) {
         if(traceInput && traceLines++<256)std::printf("[desktop-input] cancel=%s queued=%zu observedHeld=%d\n",reason,inputs.Pending(),int(state.Touching));
         suppressPrimary=suppressPrimary || state.Touching;
         suppressSecondary=suppressSecondary || state.MouseRightHeld;
-        inputs.Cancel();keyboard.fill(false);portable.Reset(state);
+        inputs.Cancel();keyboard.fill(false);portable.Reset(state,touchStreamInterrupted);
         state=simapp::AppInput();state.DesktopPointer=true;state.TouchX=state.TouchY=-1;
     };
 #if defined(ODH_PLATFORM_SWITCH) || defined(ODH_PLATFORM_VITA)
@@ -1049,7 +1049,7 @@ int Run(Options options) {
     bool wasNativeFocused = true;
     const auto syncNativeFocus = [&] {
         const bool focused = nativeFocused();
-        if (wasNativeFocused && !focused) resetCapture("console system focus lost");
+        if (wasNativeFocused && !focused) resetCapture("console system focus lost", true);
         wasNativeFocused = focused;
         app.SetHostFocused(focused);
     };
@@ -1301,7 +1301,7 @@ int Run(Options options) {
             case SDL_WINDOWEVENT:
                 if(event.window.windowID==windowId &&
                    (event.window.event==SDL_WINDOWEVENT_FOCUS_LOST || event.window.event==SDL_WINDOWEVENT_LEAVE))
-                    resetCapture("focus/pointer left window");
+                    resetCapture("focus/pointer left window", event.window.event==SDL_WINDOWEVENT_FOCUS_LOST);
                 break;
             default: break;
             }
@@ -1519,7 +1519,7 @@ int Run(Options options) {
         }
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
         if (consoleField && consoleField->OpenKeyboard && !consoleKeyboard.Field() && inputFocused() && !app.QuitRequested) {
-            resetCapture("console keyboard opened");
+            resetCapture("console keyboard opened", true);
             consoleKeyboard.Open(*consoleField);
 #if defined(ODH_PLATFORM_SWITCH)
             // swkbdShow runs a modal applet. Do not spend that interval

@@ -44,6 +44,36 @@ static void CheckAndroidSurfacePointer(SDL_Window* window, SDL_Renderer* rendere
     Check(queue.Pending() == 1 && queue.Next().Input.TouchDown && state.TouchX > presented.x,
           "fresh Android gesture does not require a release from the lost Surface");
 }
+static void CheckTouchAfterBackground(SDL_Window* window, SDL_Renderer* renderer,
+                                       PortableInputProfile profile, SDL_TouchID device) {
+    SdlPortableInput input(window, renderer, 800, 600, profile, false);
+    InputSequence queue;
+    AppInput state;
+    const auto touch = [&](Uint32 type, int id, bool focused = true) {
+        input.Handle(Finger(type, window, id, .65f, .45f, device), state, queue, focused, false);
+        return Drain(queue);
+    };
+    Check(touch(SDL_FINGERDOWN, 1).front().TouchDown, "the initial touch owns capture");
+    SDL_Event event{};
+    event.type = SDL_APP_WILLENTERBACKGROUND;
+    input.Handle(event, state, queue, true, false);
+    const auto cancellation = Drain(queue);
+    Check(cancellation.size() == 1 && cancellation.front().PointerCancelled && !state.Touching,
+          "background must cancel once without choosing the control");
+    event.type = SDL_APP_DIDENTERFOREGROUND;
+    input.Handle(event, state, queue, false, false);
+    queue.BeginPoll();
+    Check(touch(SDL_FINGERMOTION, 1).empty(), "stale motion cannot restore capture");
+    const auto fresh = touch(SDL_FINGERDOWN, 2);
+    Check(fresh.size() == 1 && fresh.front().TouchDown,
+          "fresh touch after foreground must work when the old release was lost");
+    Check(touch(SDL_FINGERUP, 1).empty() && state.Touching,
+          "a delayed release must not release the newly owned touch");
+    const auto released = touch(SDL_FINGERUP, 2);
+    Check(released.size() == 1 && released.front().TouchUp && !state.Touching,
+          "the new touch retains its own release");
+}
+
 static void CheckTouchExit(SDL_Window* window, SDL_Renderer* renderer, PortableInputProfile profile,
                            bool motionBeforeRelease) {
     SdlPortableInput input(window,renderer,800,600,profile,false);
@@ -416,6 +446,9 @@ int main(){SDL_SetMainReady();try{
         CheckTouchExit(window.get(),renderer.get(),profile,false);
         CheckTouchExit(window.get(),renderer.get(),profile,true);
     }
+    CheckTouchAfterBackground(window.get(), renderer.get(), PortableInputProfile::Switch, 0);
+    CheckTouchAfterBackground(window.get(), renderer.get(), PortableInputProfile::Vita, 0);
+    CheckTouchAfterBackground(window.get(), renderer.get(), PortableInputProfile::Vita, 1);
     CheckAndroidWorldTouch(window.get(),renderer.get());
  const auto box=PortableCanvas::Fit(1280,720,800,600);Check(box.Box.x==160&&box.Box.y==0&&box.Box.w==960&&box.Box.h==720,"uniform letterbox");
  Check(box.Point(.5,.5,1280,720)==std::optional<std::array<int,2>>({400,300}),"center maps once");
