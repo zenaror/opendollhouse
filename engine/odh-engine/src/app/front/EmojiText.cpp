@@ -34,15 +34,15 @@ const Image* Unpack(uint16_t id) {
     return &entry.Pixels;
 }
 
-}
+constexpr auto MaxSequenceBytes = [] {
+    size_t length = 0;
+    for (const auto& entry : sequences) length = std::max(length, size_t(entry.Length));
+    return length;
+}();
+constexpr std::string_view EmojiSelector = "\xEF\xB8\x8F";
+constexpr std::string_view SelectedJoiner = "\xEF\xB8\x8F\xE2\x80\x8D";
 
-EmojiMatch MatchEmojiSequence(std::string_view text) {
-    constexpr auto maxBytes = [] {
-        size_t length = 0;
-        for (const auto& entry : sequences) length = std::max(length, size_t(entry.Length));
-        return length;
-    }();
-    auto key = text.substr(0, maxBytes);
+EmojiMatch MatchPackedSequence(std::string_view key) {
     while (key.size() > 1) {
         const auto* found = std::lower_bound(std::begin(sequences), std::end(sequences), key,
             [](const EmojiSequence& entry, std::string_view input) { return Key(entry) < input; });
@@ -56,6 +56,52 @@ EmojiMatch MatchEmojiSequence(std::string_view text) {
         key = key.substr(0, common - key.begin());
     }
     return {};
+}
+
+bool CanSkipSelector(std::string_view text, size_t index) {
+    if (index >= EmojiSelector.size() &&
+        text.substr(index - EmojiSelector.size(), EmojiSelector.size()) == EmojiSelector) return false;
+    if (index >= 4 && text.substr(index - 4, 3) == "\xF0\x9F\x8F") {
+        const auto last = uint8_t(text[index - 1]);
+        if (last >= 0xBB && last <= 0xBF) return false;
+    }
+    return true;
+}
+
+size_t NextSelectedByte(std::string_view text, size_t offset) {
+    if (text.compare(offset, SelectedJoiner.size(), SelectedJoiner) == 0 && CanSkipSelector(text, offset))
+        return offset + EmojiSelector.size();
+    return offset;
+}
+
+EmojiMatch MatchSelectedJoiners(std::string_view text) {
+    std::array<char, MaxSequenceBytes> bytes;
+    size_t count = 0;
+    for (size_t i = 0; i < text.size() && count < bytes.size();) {
+        i = NextSelectedByte(text, i);
+        bytes[count++] = text[i++];
+    }
+    auto match = MatchPackedSequence({bytes.data(), count});
+    // Translate the accepted prefix back to input bytes without retaining
+    // a second buffer or consuming selectors from the next token.
+    size_t inputBytes = 0;
+    for (size_t i = 0; i < match.Bytes; ++i)
+        inputBytes = NextSelectedByte(text, inputBytes) + 1;
+    match.Bytes = inputBytes;
+    return match;
+}
+
+}
+
+EmojiMatch MatchEmojiSequence(std::string_view text) {
+    const auto exact = MatchPackedSequence(text.substr(0, MaxSequenceBytes));
+    // The packed table has a matching unqualified spelling for each ZWJ
+    // sequence. A base can carry one VS16 before a joiner. VS15, modifiers
+    // with a trailing selector and repeated selectors can split the run.
+    const auto bounded = text.substr(0, MaxSequenceBytes * 2);
+    if (bounded.find(SelectedJoiner) == std::string_view::npos) return exact;
+    const auto optionalSelectors = MatchSelectedJoiners(bounded);
+    return optionalSelectors.Bytes > exact.Bytes ? optionalSelectors : exact;
 }
 
 void PaintEmojiSprite(Canvas& canvas, uint16_t id, int x, int y, int size) {

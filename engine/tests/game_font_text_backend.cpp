@@ -288,6 +288,29 @@ int main(){try{
             partialWidth == TextWidthUTF8(emojiSize, "👩‍👩‍👧") + TextWidthUTF8(emojiSize, "👦") &&
             continuedFamily.Px != interruptedFamily.Px,
             "A trailing ZWNJ must keep the known family prefix and the following separate glyph");
+    struct SelectorSample { const char* Base; const char* Variant; bool Same; };
+    for (const auto& sample : {SelectorSample{"👩‍👩‍👧‍👦", "👩‍👩\uFE0F‍👧‍👦", true},
+                               SelectorSample{"👩‍👩‍👧‍👦", "👩\uFE0F‍👩\uFE0F‍👧\uFE0F‍👦", true},
+                               SelectorSample{"🐈‍⬛", "🐈\uFE0F‍⬛", true},
+                               SelectorSample{"🏳‍🌈", "🏳\uFE0F‍🌈", true},
+                               SelectorSample{"👩‍👩‍👧‍👦", "👩\uFE0F\uFE0F‍👩‍👧‍👦", false},
+                               SelectorSample{"👩‍👩‍👧‍👦", "👩‍👩\uFE0E‍👧‍👦", false},
+                               SelectorSample{"👩‍👩‍👧‍👦", "👩‍👩\u034F‍👧‍👦", false},
+                               SelectorSample{"👩‍👩‍👧‍👦", "👩‍👩\u200C‍👧‍👦", false},
+                               SelectorSample{"👩🏽‍⚕️", "👩🏽\uFE0F‍⚕️", false},
+                               SelectorSample{"🇧🇷", "🇧\uFE0F🇷", false},
+                               SelectorSample{"👍🏽", "👍\uFE0F🏽", false}}) {
+        Canvas base(160, 36), variant(160, 36);
+        const auto baseWidth = TextUTF8(base, emojiSize, 0, 0, sample.Base, white);
+        const auto variantWidth = TextUTF8(variant, emojiSize, 0, 0, sample.Variant, white);
+        require((base.Px == variant.Px) == sample.Same,
+                "Only a valid emoji presentation selector may preserve the composed art");
+        if (sample.Same) {
+            require(baseWidth == variantWidth && TextWidthUTF8(emojiSize, sample.Variant) == variantWidth &&
+                    CountUTF8Glyphs(sample.Variant).visible == 1 && !CountUTF8Glyphs(sample.Variant).missing,
+                    "A selector inside a composed emoji must have no extra advance or glyph");
+        }
+    }
     Canvas hangulPrecomposed(160, 36), hangulDecomposed(160, 36), hangulMixed(160, 36);
     const int hangulWidth = TextUTF8(hangulPrecomposed, TS1Size::S12, 0, 0, "한글", white);
     TextUTF8(hangulDecomposed, TS1Size::S12, 0, 0, "한글", white);
