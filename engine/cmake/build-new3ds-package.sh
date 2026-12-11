@@ -103,16 +103,20 @@ for p in [*list((root/'engine/platform/new3ds').rglob('*')),root/'engine/cmake/b
 (out/'source-inputs-before.json').write_text(json.dumps(files,indent=2)+'\n')
 PY
 make -C "$odh_build/src/platform/3ds" -j"${ODH_BUILD_JOBS:-2}" TARGET=opendollhouse APP_TITLE=OpenDollhouse APP_DESCRIPTION='Native engine - requires your own game data' APP_AUTHOR='OpenDollhouse and Sims3DS contributors'
-mkdir -p "$odh_build/package/3ds/OpenDollhouse/licenses"
-cp "$odh_build/src/platform/3ds/opendollhouse.3dsx" "$odh_build/src/platform/3ds/opendollhouse.smdh" "$odh_build/package/3ds/OpenDollhouse/"
-cp "$odh_root/engine/odh-engine/LICENSE" "$odh_root/engine/odh-engine/CREDITS.md" "$odh_root/engine/odh-engine/LICENSES/"* "$odh_build/package/3ds/OpenDollhouse/licenses/"
-cp "$odh_root/engine/odh-engine/src/third_party/minimp3/LICENSE" "$odh_build/package/3ds/OpenDollhouse/licenses/minimp3.txt"
-cp "$odh_root/engine/platform/new3ds/licenses/"* "$odh_build/package/3ds/OpenDollhouse/licenses/"
-cp "$odh_root/engine/platform/new3ds/README.md" "$odh_build/package/3ds/OpenDollhouse/README.md"
-cp "$odh_root/engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "$odh_build/package/3ds/OpenDollhouse/thai-breaks.bin"
-python3 - "$odh_root" "$odh_build" <<'PY'
+odh_package_dir=$(mktemp -d "$odh_build/.new3ds-package.XXXXXXXX")
+trap 'rm -rf -- "$odh_package_dir"' EXIT
+odh_payload="$odh_package_dir/payload"
+odh_app="$odh_payload/3ds/OpenDollhouse"
+mkdir -p "$odh_app/licenses"
+cp "$odh_build/src/platform/3ds/opendollhouse.3dsx" "$odh_build/src/platform/3ds/opendollhouse.smdh" "$odh_app/"
+cp "$odh_root/engine/odh-engine/LICENSE" "$odh_root/engine/odh-engine/CREDITS.md" "$odh_root/engine/odh-engine/LICENSES/"* "$odh_app/licenses/"
+cp "$odh_root/engine/odh-engine/src/third_party/minimp3/LICENSE" "$odh_app/licenses/minimp3.txt"
+cp "$odh_root/engine/platform/new3ds/licenses/"* "$odh_app/licenses/"
+cp "$odh_root/engine/platform/new3ds/README.md" "$odh_app/README.md"
+cp "$odh_root/engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "$odh_app/thai-breaks.bin"
+python3 - "$odh_root" "$odh_build" "$odh_payload" <<'PY'
 import pathlib,sys,json,hashlib
-root,out=map(pathlib.Path,sys.argv[1:])
+root,out,pkg=map(pathlib.Path,sys.argv[1:])
 before=json.loads((out/'source-inputs-before.json').read_text())
 paths=set(before)
 for directory in ('engine/odh-engine/src','include/odh','engine/platform/new3ds','engine/odh-engine/LICENSES'):
@@ -120,7 +124,9 @@ for directory in ('engine/odh-engine/src','include/odh','engine/platform/new3ds'
 after={path:hashlib.sha256((root/path).read_bytes()).hexdigest() for path in sorted(paths) if (root/path).is_file()}
 (out/'source-inputs-after.json').write_text(json.dumps(after,indent=2)+'\n')
 if before!=after:raise SystemExit('Sources changed during build: rerun incrementally before accepting this package.')
-pkg=out/'package';manifest={str(p.relative_to(pkg)):hashlib.sha256(p.read_bytes()).hexdigest() for p in pkg.rglob('*') if p.is_file() and p.name!='MANIFEST.json'};(pkg/'MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')
+manifest={str(p.relative_to(pkg)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(pkg.rglob('*')) if p.is_file()};(pkg/'MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')
 PY
-(cd "$odh_build/package" && zip -qr "$odh_build/OpenDollhouse-new3ds.zip" .)
+odh_zip_name=OpenDollhouse-new3ds.zip
+(cd "$odh_payload" && zip -qr "$odh_package_dir/$odh_zip_name" .)
+mv -fT -- "$odh_package_dir/$odh_zip_name" "$odh_build/$odh_zip_name"
 printf 'Built %s (no emulator/hardware execution implied).\n' "$odh_build/OpenDollhouse-new3ds.zip"
