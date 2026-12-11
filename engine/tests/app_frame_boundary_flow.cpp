@@ -2905,6 +2905,100 @@ static int editorPauseLayout(App& app, bool portable) {
     return 0;
 }
 
+static int desktopExpansionDetail(App& app, LotSession& session, bool portable, uint8_t language) {
+    using PD = FSO::SimAntics::Model::VMPersonDataVariable;
+    auto& actor=fixtureAdult(session);
+    session.Select(session.IndexOfFamily(&actor));
+    app.Speed=0;
+    auto& lot=*app.Lot();
+    lot.Live->Expanded=true;
+    auto draw=[&] { app.Frame(AppInput{},0); };
+    auto hit=[&](std::string_view id) {
+        auto button=std::find_if(lot.Hits.begin(),lot.Hits.end(),[&](const auto& item){return item.Id==id;});
+        return button==lot.Hits.end()?Rect{}:button->R;
+    };
+    auto tap=[&](std::string_view id) {
+        const auto box=hit(id);
+        require(box.W>0,std::string(id).c_str());
+        require(lot.HitAt(box.X+box.W/2,box.Y+box.H/2)==id, "desktop expansion control is obscured");
+        // Keep the fixture paused while driving each press and release.
+        // House 69 otherwise schedules a notice unrelated to this HUD flow.
+        session.Dialogs.clear();
+        click(app,box.X+box.W/2,box.Y+box.H/2);
+        draw();
+    };
+    auto noCompactDetail=[&] {
+        return std::none_of(lot.Hits.begin(),lot.Hits.end(),[](const auto& item){
+            return item.Id.rfind("compact_detail_",0)==0;
+        });
+    };
+    auto& content=*FSO::Content::Content::Get();
+    auto& neighborhood=*content.Neighborhood;
+    auto& items=neighborhood.InitInventoryForNID(actor.GetPersonData(PD::NeighborId));
+    items.clear();
+    auto add=[&](int type,uint32_t guid) {
+        auto& item=items.emplace_back();
+        item.Type=type; item.GUID=guid; item.Count=2;
+    };
+    auto& catalog=UICatalog::Get();
+    if(!catalog.Ready())catalog.Init(content.CacheDir);
+    uint32_t gift=0;
+    for(int category=0;category<8 && !gift;++category) {
+        for(const auto* object:catalog.ByFunction(category,-1)) {
+            const bool sorts_after_fixture_items=object->GUID>=0x7fff0000u && object->GUID<0x80000000u;
+            const auto text=original::ReadInventoryCatalogText(content.WorldObjects->Get(object->GUID,true));
+            if(text.name.empty() || text.description.empty() || sorts_after_fixture_items)continue;
+            gift=object->GUID;
+            break;
+        }
+    }
+    require(gift!=0,"fixture needs a real gift detail from the catalog");
+    add(0,gift);
+    for(uint32_t i=0;i<12;++i)add(0,0x7fff0000u+i); // Missing object assets.
+    add(7,0x99E81BECu);
+    draw();
+    tap("tab_inv");
+    require(noCompactDetail() && hit("pc_inv_item0").W>0 && hit("pc_inv_next").W>0,
+            "single-screen Inventory must expose the desktop grid, item and pager");
+    tap("pc_inv_item1");
+    require(!hit("pc_inv_close").W && noCompactDetail(),"unresolved gift must not draw an empty detail");
+    tap("pc_inv_item0");
+    require(hit("pc_inv_close").W>0,"desktop gift detail should open");
+    tap("pc_inv_close");
+    require(!hit("pc_inv_close").W,"desktop gift detail should close");
+    tap("pc_inv_next");
+    require(!hit("pc_inv_item0").W && hit("pc_inv_prev").W>0,"desktop gift page did not advance");
+    tap("pc_inv_prev");
+    tap("pc_inv_sort1");
+    require(!hit("pc_inv_item0").W && hit("pc_inv_item13").W>0 && !hit("pc_inv_prev").W,
+            "desktop magic filter must reset the page and show the magic item");
+
+    actor.SetPersonData(PD::JobType,0);
+    actor.SetPersonData(PD(80),400);
+    actor.SetPersonData(PD(81),2);
+    tap("tab_job");
+    require(noCompactDetail() && hit("pc_fame_level").W>0,"single-screen Fame must expose its desktop detail");
+    tap("pc_fame_level");
+    require(hit("pc_fame_close").W>0,"desktop Fame detail should open");
+    tap("pc_fame_close");
+    require(!hit("pc_fame_close").W,"desktop Fame detail should close");
+
+    auto partial=original::CaptureDesktopFame(session);
+    partial.title.reset();
+    partial.level_title.reset();
+    require(partial.level_description && !partial.level_description->empty(),
+            "fixture needs the authored Fame description");
+    Canvas incomplete(app.UI().Width,app.UI().Height);
+    original::DesktopFameSelection detail;
+    detail.Reconcile(partial);
+    detail.level_open=true;
+    lot.Hits.clear();
+    require(original::DrawDesktopFame(incomplete,lot,partial,detail) && hit("pc_fame_close").W>0,
+            "missing Fame headings must leave the authored description open");
+    std::cout<<"PASS desktop Inventory and Fame language="<<int(language)<<" portable="<<portable<<'\n';
+    return 0;
+}
+
 static int liveWorkDetail(App& app, LotSession& session, bool desktop) {
     using PD = FSO::SimAntics::Model::VMPersonDataVariable;
     auto& actor = fixtureAdult(session);
@@ -4665,6 +4759,7 @@ int main(int argc,char**argv){try{
  const bool editorHUD = mode=="desktop-editor-pause" || mode=="portable-editor-pause";
  const bool zodiac = mode=="desktop-zodiac" || mode=="compact-zodiac";
  const bool workDetail = mode=="compact-live-work" || mode=="desktop-live-work";
+ const bool expansionDetail = mode.rfind("desktop-expansion-",0)==0 || mode.rfind("portable-expansion-",0)==0;
  const bool lotAction = mode=="compact-lot-gesture" || mode=="desktop-lot-gesture";
  const bool tutorialTouch = mode=="compact-tutorial-gesture" || mode=="desktop-tutorial-gesture";
  // Compact fixtures exercise presentation and input without independent
@@ -4678,6 +4773,10 @@ int main(int argc,char**argv){try{
  if (buildHUD || editorHUD) c.LanguageCode = 14;
  c.PortableControls=casReading || mode=="portable-desktop-touch" || (phonebookPages && mode!="phonebook-pages-wheel");
  if (mode=="portable-pause-label" || mode=="portable-build-hud" || mode=="portable-editor-pause") c.PortableControls = true;
+ if(expansionDetail) {
+     c.PortableControls=mode.rfind("portable-",0)==0;
+     c.LanguageCode=std::stoi(mode.substr(mode.find_last_of('-')+1));
+ }
  const bool audioTest = mode == "audio-home" || mode == "audio-downtown" ||
                         mode == "audio-studio" || mode == "audio-resume-studio";
  if (audioTest) {
@@ -4725,7 +4824,7 @@ int main(int argc,char**argv){try{
                            mode=="desktop-phonebook" || mode=="compact-phonebook" ||
                            mode=="desktop-details" || mode=="compact-details" ||
                            mode=="desktop-popup" || mode=="compact-popup" || phonebookPages || cancelTutorial || popupPortrait ||
-                           mode=="portable-desktop-touch" || pause || buildHUD || workDetail || zodiac || lotAction || tutorialTouch;
+                           mode=="portable-desktop-touch" || pause || buildHUD || workDetail || expansionDetail || zodiac || lotAction || tutorialTouch;
  const int house=(compact || lighting || crossSave || newLotChecks)?69:mode=="vacation-picker"?5:9;
  int x=0,y=0;for(int i=0;i<240&&!a.ScriptHousePos(house,x,y);++i)a.Frame(AppInput{},0);require(a.ScriptHousePos(house,x,y),"house missing");click(a,x,y);
  if(compact && a.CurrentMode()==App::Mode::Front)click(a,x,y);
@@ -4750,6 +4849,7 @@ int main(int argc,char**argv){try{
  if(buildHUD)return buildHud(a,*s,c.Desktop,c.PortableControls);
  if(zodiac)return liveZodiac(a,*s,c.Desktop);
  if(workDetail)return liveWorkDetail(a,*s,c.Desktop);
+ if(expansionDetail)return desktopExpansionDetail(a,*s,c.PortableControls,c.LanguageCode);
  if(mode=="desktop-wardrobe" || mode=="compact-wardrobe")return wardrobe(a,*s);
  if(mode=="desktop-build-repeat" || mode=="compact-build-repeat")return buildRepeat(a,*s);
  if(mode=="desktop-visit-art" || mode=="compact-visit-art")return visitArt(a,*s);

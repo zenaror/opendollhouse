@@ -222,8 +222,14 @@ int main() {
         require(bool(fame)&&fame->stars.W==80&&fame->stars.H==16);
         require(fame->skill_bars[0].X==732&&fame->skill_bars[5].Y==750);
     }
-    require(!DesktopOriginalFameLayout(1024,768,15));
-    require(!DesktopOriginalInventoryLayout(1024,768,20));
+    for (const auto language : {14, 15, 17, 18, 19, 20}) {
+        const auto fame=DesktopOriginalFameLayout(1024,768,language);
+        const auto inventory=DesktopOriginalInventoryLayout(1024,768,language);
+        require(fame && fame->level.W>0 && fame->level.Bottom()<=768);
+        require(inventory && inventory->cells.size()==9 && inventory->cells.back().Right()<=1024);
+    }
+    require(!DesktopOriginalFameLayout(1024,768,0));
+    require(!DesktopOriginalInventoryLayout(1024,768,21));
     odh_host::CatalogInfoContent text_popup;text_popup.name="Original help";
     text_popup.description="Description";text_popup.text_only_live=true;
     const auto live_popup=odh_host::catalog_info_layout(1024,768,text_popup,[](std::string_view,int){return 11;});

@@ -102,9 +102,7 @@ struct DesktopFameSelection {
         if(neighbor_id!=snapshot.neighbor_id){neighbor_id=snapshot.neighbor_id;level_open=false;popup.Close();}
     }
 };
-// Default-language PC geometry from original0052bc54/0052cae6 and its
-// initializers. Asian150px variants explicitly remain unsupported until the
-// surrounding panel/world viewport uses their matching measured geometry.
+// Fit all languages into the desktop HUD's shared control-panel geometry.
 struct DesktopFameLayout {
     Rect title,stars,level,friends;
     std::array<Rect,6> skill_labels,skill_bars;

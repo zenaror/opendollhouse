@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #ifndef __3DS__
 #include "app/ui/DesktopExpansionPanels.h"
+#include "app/Theme.h"
 #include "app/ui/LivePanelAssets.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "app/ui/OriginalPCUI.h"
@@ -12,12 +13,13 @@
 #include "original_ui_art.hpp"
 #include "linux_text_renderer.hpp"
 #include "catalog_info_text.hpp"
+#include "odh/game_languages.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace simapp { namespace original {
 std::optional<DesktopFameLayout> DesktopOriginalFameLayout(int width,int height,std::uint8_t language) {
-    if(!language||language>20||language==15||language>=17)return {};
+    if(!odh_host::valid_game_language(language))return {};
     const auto common=odh_host::original_control_panel_layout(width,height);
     auto rect=[&](int x,int y,int w,int h) {
         return Rect(common.right_content.x+int(std::lround(x*common.scale)),
@@ -95,7 +97,7 @@ bool DrawDesktopFame(Canvas& canvas,LotScreen& screen,const DesktopFameSnapshot&
     state.Reconcile(snapshot);
     const auto layout=DesktopOriginalFameLayout(canvas.Width,canvas.Height,snapshot.language);
     auto content=FSO::Content::Content::Get();
-    if(!snapshot.has_selected_person||!snapshot.title||!snapshot.half_stars||!layout||!content){state.ClosePopup();return false;}
+    if(!snapshot.has_selected_person||!snapshot.half_stars||!layout||!content){state.ClosePopup();return false;}
     static std::unique_ptr<FameArt> resources;
     if(!resources||resources->root!=content->SimsCompleteDir)
         resources=std::make_unique<FameArt>(content->SimsCompleteDir);
@@ -110,26 +112,31 @@ bool DrawDesktopFame(Canvas& canvas,LotScreen& screen,const DesktopFameSnapshot&
         style.foreground={195,205,205,255};
         style.right_aligned=right;(void)odh_host::draw_text_overlay(frame,value,snapshot.language,style);
     };
-    auto image=[&](const char* key,const Rect& target,std::optional<odh::UiBitmapRect> crop={}) {
+    auto bar_image=[&](const char* key,const Rect& target,std::array<uint8_t,4> fallback,
+                       std::optional<odh::UiBitmapRect> crop={}) {
         if(const auto* bitmap=resources->images.find(key))
             odh::blit_color_keyed_bitmap(frame,*bitmap,box(target),crop,{255,0,255});
+        else for(int y=std::max(0,target.Y);y<std::min(canvas.Height,target.Bottom());++y)
+            for(int x=std::max(0,target.X);x<std::min(canvas.Width,target.Right());++x)
+                frame.pixels[std::size_t(y)*frame.width+x]=fallback;
     };
+    constexpr std::array<uint8_t,4> bar_off{0,0,60,255},bar_on{0,202,223,255};
     if(snapshot.title)text(*snapshot.title,layout->title,true);
     if(snapshot.level_name)text(*snapshot.level_name,layout->level);
     if(snapshot.half_stars) {
-        image("cpanel\\Backgrounds\\FameSubBarsOff.bmp",layout->stars);
+        bar_image("cpanel\\Backgrounds\\FameSubBarsOff.bmp",layout->stars,bar_off);
         const auto half=std::clamp(int(*snapshot.half_stars),0,10);
         if(half){auto target=layout->stars;target.W=target.W*half/10;
-            image("cpanel\\FameSubBars.bmp",target,odh::UiBitmapRect{0,0,half*8,16});}
+            bar_image("cpanel\\FameSubBars.bmp",target,bar_on,odh::UiBitmapRect{0,0,half*8,16});}
     }
     for(std::size_t i=0;i<6;++i) {
         text(snapshot.skill_names[i],layout->skill_labels[i],false,true);
         const auto bar=layout->skill_bars[i];
-        image("cpanel\\Backgrounds\\JobSubBarsOff.bmp",bar);
+        bar_image("cpanel\\Backgrounds\\JobSubBarsOff.bmp",bar,bar_off);
         if(snapshot.skills[i]) {
             const auto points=std::clamp(int(*snapshot.skills[i]),0,1000)/100;
             if(points){auto target=bar;target.W=bar.W*points/10;
-                image("cpanel\\JobSubBars.bmp",target,odh::UiBitmapRect{0,0,points*4,11});}
+                bar_image("cpanel\\JobSubBars.bmp",target,bar_on,odh::UiBitmapRect{0,0,points*4,11});}
         }
         // Required markers are the original pale brackets, not filled
         // invented skill values. No threshold is synthesized when absent.
@@ -157,14 +164,18 @@ bool DrawDesktopFame(Canvas& canvas,LotScreen& screen,const DesktopFameSnapshot&
         text(value,layout->friends);
     }
     for(std::size_t i=0;i<canvas.Px.size();++i){const auto& p=frame.pixels[i];canvas.Px[i]=RGBA(p[0],p[1],p[2],p[3]);}
-    if(snapshot.level_title)
+    const bool has_level_title = snapshot.level_title && !snapshot.level_title->empty();
+    const bool has_level_detail = has_level_title ||
+        (snapshot.level_description && !snapshot.level_description->empty());
+    if(has_level_title)
         screen.OfferDesktopHover(*snapshot.level_title,"fame-level","fame",0,layout->level);
-    screen.Hit(layout->level,"pc_fame_level");
-    if(state.level_open&&snapshot.level_title&&snapshot.level_description){
+    if(has_level_detail)screen.Hit(layout->level,"pc_fame_level");
+    else state.ClosePopup();
+    if(state.level_open&&has_level_detail){
         if (state.popup.root != content->SimsCompleteDir) state.activity_previews.clear();
         odh_host::CatalogInfoContent info;
-        info.name = *snapshot.level_title;
-        info.description = *snapshot.level_description;
+        info.name = has_level_title ? *snapshot.level_title : snapshot.level_name.value_or("");
+        info.description = snapshot.level_description.value_or("");
         info.live_language = snapshot.language;
         const auto rank = std::size_t(*snapshot.half_stars);
         if (rank < fame_activity_previews.size()) {
@@ -184,7 +195,7 @@ bool DrawDesktopFame(Canvas& canvas,LotScreen& screen,const DesktopFameSnapshot&
     return true;
 }
 std::optional<DesktopInventoryLayout> DesktopOriginalInventoryLayout(int width,int height,std::uint8_t language) {
-    if(!language||language>20||language==15||language>=17)return {};
+    if(!odh_host::valid_game_language(language))return {};
     const auto common=odh_host::original_control_panel_layout(width,height);
     // Native original screenshot1024: sort button origin522,701. The outer
     // inventory container starts two pixels before the common content inset.
@@ -215,7 +226,13 @@ bool DrawDesktopInventory(Canvas& canvas,LotScreen& screen,const DesktopInventor
     // Existing original button painter uses authored four-state strips at1:1.
     static const char* artwork[]{"cpanel/Buttons/InventoryGiftSort.bmp","cpanel/Buttons/InventoryMagicSort.bmp","cpanel/Buttons/InventoryOtherSort.bmp"};
     for(int n=0;n<3;++n){
-        UIGraphics::Get().DrawButton(canvas,artwork[n],int(state.sort())==n?ButtonState::Highlight:ButtonState::Normal,layout->sorts[n]);
+        const auto& rect=layout->sorts[n];
+        const bool selected=int(state.sort())==n;
+        if(!UIGraphics::Get().DrawButton(canvas,artwork[n],selected?ButtonState::Highlight:ButtonState::Normal,rect)){
+            canvas.FillRoundRect(rect,3,selected?RGBA(30,120,170):theme::ButtonBg);
+            for(int mark=0;mark<=n;++mark)
+                canvas.FillCircle(rect.X+rect.W/2+(2*mark-n)*3,rect.Y+rect.H/2,1,theme::TextBright);
+        }
         screen.Hit(layout->sorts[n],"pc_inv_sort"+std::to_string(n));
     }
     InstallTextBackendIfNeeded();
@@ -262,18 +279,24 @@ bool DrawDesktopInventory(Canvas& canvas,LotScreen& screen,const DesktopInventor
         if(item.name)screen.OfferDesktopHover(*item.name,"inventory:"+std::to_string(source),"inventory",source,cell);
     }
     for(std::size_t i=0;i<canvas.Px.size();++i){const auto& p=frame.pixels[i];canvas.Px[i]=RGBA(p[0],p[1],p[2],p[3]);}
-    if(state.page()){
-        UIGraphics::Get().DrawButton(canvas,"cpanel/Buttons/ScrollLeft.bmp",ButtonState::Normal,layout->previous);
-        screen.Hit(layout->previous,"pc_inv_prev");
-    }
-    if(first+layout->cells.size()<visible.size()){
-        UIGraphics::Get().DrawButton(canvas,"cpanel/Buttons/ScrollRight.bmp",ButtonState::Normal,layout->next);
-        screen.Hit(layout->next,"pc_inv_next");
-    }
+    const auto page_button=[&](const Rect& rect,const char* art,const char* id,bool previous){
+        if(!UIGraphics::Get().DrawButton(canvas,art,ButtonState::Normal,rect)){
+            canvas.FillRoundRect(rect,2,theme::ButtonBg);
+            const int middle=rect.Y+rect.H/2;
+            const int point=previous?rect.X+1:rect.Right()-2;
+            const int base=previous?rect.Right()-2:rect.X+1;
+            canvas.FillTriangle(point,middle,base,middle-4,base,middle+4,theme::TextBright);
+        }
+        screen.Hit(rect,id);
+    };
+    if(state.page())page_button(layout->previous,"cpanel/Buttons/ScrollLeft.bmp","pc_inv_prev",true);
+    if(first+layout->cells.size()<visible.size())
+        page_button(layout->next,"cpanel/Buttons/ScrollRight.bmp","pc_inv_next",false);
     if(state.popup_open()&&state.selected_source()) {
         const auto found=std::find_if(snapshot.items->begin(),snapshot.items->end(),[&](const auto& item){return item.source_index==*state.selected_source();});
-        if(found!=snapshot.items->end()&&(found->name||found->description)) {
-            const auto content=FSO::Content::Content::Get();
+        const auto content=FSO::Content::Content::Get();
+        if(content&&found!=snapshot.items->end()&&
+           ((found->name&&!found->name->empty())||(found->description&&!found->description->empty()))) {
             odh_host::CatalogInfoContent info;
             info.name = found->name.value_or("");
             info.description = found->description.value_or("");
@@ -282,7 +305,7 @@ bool DrawDesktopInventory(Canvas& canvas,LotScreen& screen,const DesktopInventor
                 "inventory:"+std::to_string(snapshot.neighbor_id.value_or(-1))+":"+std::to_string(found->type)+":"+std::to_string(found->guid),
                 info);
             screen.Hit(popup,"pc_inv_close");
-        }else state.popup.Close();
+        }else state.ClosePopup();
     }else state.popup.Close();
     return true;
 }

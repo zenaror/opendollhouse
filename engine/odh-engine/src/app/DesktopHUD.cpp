@@ -121,7 +121,6 @@ void LotScreen::DrawDesktop() {
         Hit(Rect(layout.tabs[3].x,layout.tabs[5].y,layout.tabs[5].width,layout.tabs[5].height),"tab_inv");
         original::OfferDesktopLiveTabHelp(c,*this);
         auto sim=S->SelectedSim();
-        Rect detail(528,520+dy,265,78);
         if (sim) {
             using Tab=UILiveMode::Tab;
             if (Live->CurrentTab==Tab::Mood) {
@@ -130,8 +129,7 @@ void LotScreen::DrawDesktop() {
                 original::DrawDesktopNeedsPanel(c,*S,changes);
                 original::OfferDesktopNeedsHelp(c,*this);
             } else if(Live->CurrentTab==Tab::Inventory) {
-                if(!original::DrawDesktopInventory(c,*this,original::CaptureDesktopInventory(*S),Live->_DesktopInventory))
-                    Live->DrawInventory(c,detail,sim);
+                original::DrawDesktopInventory(c,*this,original::CaptureDesktopInventory(*S),Live->_DesktopInventory);
             }
             // Original004cffcb auto-selects Fame only with no normal job
             // and positive fame score. The static fame_ui debug gate was not
@@ -139,8 +137,7 @@ void LotScreen::DrawDesktop() {
             else if(Live->CurrentTab==Tab::Job&&!sim->IsPet()&&
                 sim->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::JobType)==0&&
                 sim->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable(80))>0) {
-                if(!original::DrawDesktopFame(c,*this,original::CaptureDesktopFame(*S),Live->_DesktopFame))
-                    Live->DrawJob(c,detail,sim);
+                original::DrawDesktopFame(c,*this,original::CaptureDesktopFame(*S),Live->_DesktopFame);
             }
             else original::DrawDesktopLivePanel(c,*this,state.live_tab,
                 original::DesktopLiveSnapshot(*S,state.live_tab,Live->_RelationshipFilter),
