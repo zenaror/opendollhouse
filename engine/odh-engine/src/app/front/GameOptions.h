@@ -17,6 +17,7 @@
 // (volumes) and to FrontEnd::SettingsChanged (free will / autonomy hook for the simulation).
 #pragma once
 #include <functional>
+#include <optional>
 #include <string>
 #include "app/Canvas.h"
 #include "app/front/FrontEnd.h"
@@ -47,9 +48,10 @@ public:
 
     /// Draws into r; hit(rect, id) registers the touch areas ("gopt_*").
     void Draw(Canvas& c, const Rect& r, const std::function<void(const Rect&, const std::string&)>& hit,
-              bool showSave, const FSO::LotView::World*);
+              bool showSave, const FSO::LotView::World*, std::optional<bool> liveFreeWill = std::nullopt);
     /// A tap on a "gopt_*" id. Returns false for ids that are not ours.
-    bool Tap(const std::string& id, const FSO::LotView::World* world = nullptr);
+    bool Tap(const std::string& id, const FSO::LotView::World* world = nullptr,
+             std::optional<bool> liveFreeWill = std::nullopt);
     void DrawHelp(Canvas& top, double dtMs);
 
 private:

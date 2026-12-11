@@ -23,6 +23,7 @@
 #include "app/App.h"
 #undef private
 #include "app/front/GameOptions.h"
+#include "app/LotSession.h"
 using namespace simapp;using namespace simapp::original;
 using Id=odh_host::OriginalSettingId;
 void need(bool v,const char* why){if(!v)throw std::runtime_error(why);}
@@ -134,7 +135,7 @@ int main(){try{
     std::set<std::string> portableHits;
     FSO::LotView::World settingsWorld;
     portable.Draw(portableCanvas,Rect(0,0,400,320),
-        [&](const Rect&,const std::string& id){portableHits.insert(id);},true,&settingsWorld);
+        [&](const Rect&,const std::string& id){portableHits.insert(id);},true,&settingsWorld,false);
     need(portableHits.count("gopt_freewill")&&portableHits.count("gopt_quicktips"),
         "portable Play Options should offer supported controls");
     need(!portableHits.count("gopt_autonomy0")&&!portableHits.count("gopt_tutorial_reset")&&
@@ -145,6 +146,13 @@ int main(){try{
     need(!portable.Tap("gopt_snapshot")&&!portable.Tap("gopt_pip")&&
         !st.AutoSnapshot&&st.LivePIP&&portable.Help.empty(),
         "unsupported portable commands should preserve loaded preferences");
+    portableHits.clear();
+    portable.Draw(portableCanvas,Rect(0,0,400,320),
+        [&](const Rect&,const std::string& id){portableHits.insert(id);},true,&settingsWorld);
+    const auto beforeFreeWill = st.FreeWill;
+    need(!portableHits.count("gopt_freewill") && !portable.Tap("gopt_freewill",&settingsWorld) &&
+         st.FreeWill == beforeFreeWill && portable.Help.empty(),
+         "unavailable compact Free Will has no touch target, and injected input cannot change preferences");
     front::FrontEnd legacyCompact;
     legacyCompact._Cfg.SaveRoot=dir.string();
     legacyCompact._Cfg.Desktop=false;
@@ -152,7 +160,7 @@ int main(){try{
     legacyCompact.Settings().AutonomyLevel=0;
     legacyCompact.Settings().QuickTips=false;
     portable.FE=&legacyCompact;
-    need(portable.Tap("gopt_freewill")&&legacyCompact.Settings().FreeWill&&
+    need(portable.Tap("gopt_freewill",&settingsWorld,false)&&legacyCompact.Settings().FreeWill&&
         legacyCompact.Settings().AutonomyLevel==0&&portable.Help.empty(),
         "compact Free Will preserves the legacy numeric setting and respects disabled tips");
     portable.FE=&fe;
@@ -188,11 +196,11 @@ int main(){try{
     const auto absent=CaptureDesktopOptions(st,false,{});
     need(!ApplyDesktopOption(st,{Id::music,22},absent.capabilities)&&!ApplyDesktopOption(st,{Id::free_will,0},absent.capabilities),"unavailable audio/VM consumers refuse editing");
     need(!absent.state.values[size_t(Id::free_will)] && st.FreeWill,"hidden Free Will leaves the stored preference untouched");
-    using simapp::original::ShowsDesktopFreeWill;
-    need(!ShowsDesktopFreeWill(21,{})&&!ShowsDesktopFreeWill(86,{})&&!ShowsDesktopFreeWill(94,1),
+    const auto showsFreeWill = simapp::LotSession::ShowsFreeWillOption;
+    need(!showsFreeWill(21,{})&&!showsFreeWill(86,{})&&!showsFreeWill(94,1),
         "Downtown, Studio and public Magic Town hide the Free Will checkbox");
-    need(ShowsDesktopFreeWill(5,0)&&ShowsDesktopFreeWill(61,1)&&ShowsDesktopFreeWill(46,{})&&
-        ShowsDesktopFreeWill(94,0),"residential zoning, Old Town and Vacation show Free Will");
+    need(showsFreeWill(5,0)&&showsFreeWill(61,1)&&showsFreeWill(46,{})&&
+        showsFreeWill(94,0),"residential zoning, Old Town and Vacation show Free Will");
     need(ApplyDesktopOption(st,{Id::edge_scrolling,0},snapshot.capabilities)&&!st.EdgeScrolling,"native camera preference can be disabled");
     need(!ApplyDesktopOption(st,{Id::edge_scrolling,2},snapshot.capabilities)&&!st.EdgeScrolling,"malformed camera preference refuses mutation");
     st.Save((dir/"saved.txt").string());front::FrontSettings reopened;reopened.Load((dir/"saved.txt").string());

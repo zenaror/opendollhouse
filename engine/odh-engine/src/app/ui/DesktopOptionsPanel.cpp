@@ -16,8 +16,6 @@
 #include "app/ui/OriginalTextBackend.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "content/ContentManager.h"
-#include "content/TS1NeighbourProvider.h"
-#include "simantics/engine/VMTS1Travel.h"
 #include "original_options_view.hpp"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -30,29 +28,6 @@ constexpr const char* images[]={"AntiAlias","Shadows","Lighting","TransUI","Terr
     "SFX","Music","Vox","AutoCenter","FreeWill","EdgeScroll","SimInBack","QuickTips","AutoSnap","LivePIP","Html"};
 std::string helpArt(unsigned id){return id==16?"CPanel/PopupExportHTML.bmp":"CPanel/PopupOpt"+std::string(images[id])+".bmp";}
 
-std::optional<bool> LiveFreeWill(LotSession* session) {
-    const auto* vm = session ? session->VM() : nullptr;
-    if (!vm) return std::nullopt;
-    const auto* content = FSO::Content::Content::Get();
-    const auto* hood = content ? content->Neighborhood.get() : nullptr;
-    const int house = session->HouseNumber;
-    std::optional<int16_t> zoning;
-    if (hood) {
-        const auto lot = hood->ZoningDictionary.find(int16_t(house));
-        if (lot != hood->ZoningDictionary.end()) zoning = lot->second;
-    }
-    if (!ShowsDesktopFreeWill(house,zoning)) return std::nullopt;
-    return vm->FreeWillEnabled;
-}
-}
-bool ShowsDesktopFreeWill(int house, std::optional<int16_t> zoning) {
-    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
-    // DVD 0x5177bf: residential zoning takes precedence. The play page
-    // hides this row on the three visit maps handled by 0x517830.
-    if (house==0 || zoning==0) return true;
-    if (VMTS1Travel::IsDowntownLot(house) || VMTS1Travel::IsStudioTownLot(house) ||
-        VMTS1Travel::IsMagicTownVisitLot(house)) return false;
-    return zoning==1 || VMTS1Travel::IsVacationLot(house);
 }
 DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings& st,bool audio,std::optional<bool> live_free_will,const FSO::LotView::World* graphics_world,bool host_focus_events,bool portable_controls){
     DesktopOptionsSnapshot out;
@@ -196,7 +171,7 @@ void DesktopOptionsPanel::Draw(Canvas& canvas,LotScreen& lot){
         p_->help_press.reset();
     }
     auto fe=front::GameOptions::Get().FE;
-    DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents(),lot.PortableControls);
+    DesktopOptionsSnapshot snapshot;if(fe)snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S ? lot.S->FreeWillOption() : std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents(),lot.PortableControls);
     p_->update(lot.Time,fe && fe->Settings().InterfaceEffects);
     snapshot.capabilities[index(Id::tutorial_reset)]=fe &&
         p_->visible_page==odh_host::OriginalSettingsPage::play && fe->Model().CanResetTutorial();
@@ -270,7 +245,7 @@ void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
     p_->resources(lot.PortableControls);auto fe=front::GameOptions::Get().FE;if(!p_->settings || !fe || !lot.Top){p_->pointer.reset();return;}
     p_->update(lot.Time,fe->Settings().InterfaceEffects);
     if(!p_->pageAcceptsInput())return;
-    auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),LiveFreeWill(lot.S),lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents(),lot.PortableControls);
+    auto snapshot=CaptureDesktopOptions(fe->Settings(),front::FrontAudioAvailable(),lot.S ? lot.S->FreeWillOption() : std::nullopt,lot.S?lot.S->World():nullptr,fe->HasHostFocusEvents(),lot.PortableControls);
     snapshot.capabilities[index(Id::tutorial_reset)]=*p_->page==odh_host::OriginalSettingsPage::play &&
         fe->Model().CanResetTutorial();
     const auto layout=p_->settings->layout(lot.Top->Width,lot.Top->Height,*p_->page,

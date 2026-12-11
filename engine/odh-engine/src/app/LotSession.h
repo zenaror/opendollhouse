@@ -115,6 +115,8 @@ public:
     bool CanEditLot() const;
     int VisitLeaveTextTable() const;
     bool CanSaveFromOptions() const { return VisitLeaveTextTable() == 0; }
+    static bool ShowsFreeWillOption(int house, std::optional<int16_t> zoning);
+    std::optional<bool> FreeWillOption() const;
     bool HasFamilyBudget() const { return CanEnterLive(); }
     bool IsLotEditor() const { return !_AllowsLive && !_PreparingDemolition; }
     bool IsPublicEditor() const { return _PublicEditor; }

@@ -73,7 +73,7 @@ void GameOptions::Changed() {
 }
 
 void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(const Rect&, const std::string&)>& hit,
-                       bool showSave, const FSO::LotView::World* world) {
+                       bool showSave, const FSO::LotView::World* world, std::optional<bool> liveFreeWill) {
     LoadArt();
     const bool desktop = FE && FE->IsDesktop();
     Rect r = area;
@@ -174,7 +174,7 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
         }
     } else {
         check(r.X + 6, py, T.UIUTF8(145, 56, "Auto-Centering"), st.AutoCentering, "gopt_autocenter", !world);
-        check(col2, py, T.UIUTF8(145, 59, "Free Will"), st.FreeWill, "gopt_freewill", false);
+        if (liveFreeWill) check(col2, py, T.UIUTF8(145, 59, "Free Will"), *liveFreeWill, "gopt_freewill", false);
         check(r.X + 6, py + 18, T.UIUTF8(145, 62, "Edge Scrolling"), st.EdgeScrolling, "gopt_edgescroll", false);
         check(col2, py + 18, T.UIUTF8(145, 72, "Quick Tips"), st.QuickTips, "gopt_quicktips", !world);
         // Keep these legacy profile values visible as disabled controls.
@@ -193,9 +193,10 @@ void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(con
     }
 }
 
-bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world) {
+bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, std::optional<bool> liveFreeWill) {
     if (id.rfind("gopt_", 0) != 0) return false;
     if (id == "gopt_snapshot" || id == "gopt_pip") return false;
+    if (id == "gopt_freewill" && !liveFreeWill) return false;
     if (!world && (id == "gopt_aa" || id == "gopt_shadows" || id == "gopt_lighting" ||
                    id == "gopt_autocenter" || id == "gopt_quicktips")) return false;
     if (id.rfind("gopt_sl_", 0) == 0 && !FrontAudioAvailable()) return false;
@@ -239,7 +240,7 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world) {
     }
     else if (id == "gopt_autocenter") { st.AutoCentering = !st.AutoCentering; help(56); Changed(); }
     else if (id == "gopt_freewill") {
-        st.FreeWill = !st.FreeWill;
+        st.FreeWill = !*liveFreeWill;
         help(59);
         Changed();
     }

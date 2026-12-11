@@ -1157,9 +1157,37 @@ static int compactParity(App& app, LotSession& session) {
     require(settings.AutonomyLevel == 0 && settings.FreeWill && session.VM()->FreeWillEnabled,
             "the explicit Free Will setting lost to the legacy numeric field on entry");
     auto& options = front::GameOptions::Get();
-    require(options.Tap("gopt_freewill") && !session.VM()->FreeWillEnabled, "turning Free Will off did not reach the VM");
-    require(options.Tap("gopt_freewill") && session.VM()->FreeWillEnabled && settings.AutonomyLevel == 0,
+    require(options.Tap("gopt_freewill", session.World(), session.FreeWillOption()) && !session.VM()->FreeWillEnabled,
+            "turning Free Will off did not reach the VM");
+    require(options.Tap("gopt_freewill", session.World(), session.FreeWillOption()) &&
+            session.VM()->FreeWillEnabled && settings.AutonomyLevel == 0,
             "turning Free Will on did not reach the VM or rewrote the legacy field");
+    const auto home = session.HouseNumber;
+    auto& zoning = FSO::Content::Content::Get()->Neighborhood->ZoningDictionary;
+    const auto currentGlobal = session.VM()->GetGlobalValue(30);
+    const auto checkFreeWill = [&](int16_t house, int16_t zone, bool available) {
+        const auto it = zoning.find(house);
+        const std::optional<int16_t> old = it == zoning.end() ? std::nullopt : std::optional<int16_t>(it->second);
+        zoning[house] = zone;
+        session.HouseNumber = house;
+        const auto capability = session.FreeWillOption();
+        require(capability.has_value() == available, "compact Free Will does not match lot zoning");
+        if (!available) {
+            require(!options.Tap("gopt_freewill", session.World(), capability) && settings.FreeWill &&
+                    session.VM()->FreeWillEnabled && session.VM()->GetGlobalValue(30) == currentGlobal,
+                    "Free Will touched the preference or VM in a locked public lot");
+        }
+        if (old) zoning[house] = *old;
+        else zoning.erase(house);
+    };
+    checkFreeWill(21, 1, false);
+    checkFreeWill(86, 1, false);
+    checkFreeWill(94, 1, false);
+    checkFreeWill(5, 0, true);
+    checkFreeWill(61, 1, true);
+    checkFreeWill(46, 1, true);
+    checkFreeWill(94, 0, true);
+    session.HouseNumber = home;
 
     auto* person = session.SelectedSim();
     require(person && person->Thread, "queue fixture needs a selected resident");

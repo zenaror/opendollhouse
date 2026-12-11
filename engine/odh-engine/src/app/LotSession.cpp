@@ -233,6 +233,27 @@ struct LotSession::BuildEdit {
 
 LotSession::LotSession() {}
 
+bool LotSession::ShowsFreeWillOption(int house, std::optional<int16_t> zoning) {
+    using Engine::Utils::VMTS1Travel;
+    if (house == 0 || zoning == 0) return true;
+    if (VMTS1Travel::IsDowntownLot(house) || VMTS1Travel::IsStudioTownLot(house) ||
+        VMTS1Travel::IsMagicTownVisitLot(house)) return false;
+    return zoning == 1 || VMTS1Travel::IsVacationLot(house);
+}
+
+std::optional<bool> LotSession::FreeWillOption() const {
+    if (!_VM) return std::nullopt;
+    const auto* content = FSO::Content::Content::Get();
+    const auto* hood = content ? content->Neighborhood.get() : nullptr;
+    std::optional<int16_t> zoning;
+    if (hood) {
+        const auto lot = hood->ZoningDictionary.find(int16_t(HouseNumber));
+        if (lot != hood->ZoningDictionary.end()) zoning = lot->second;
+    }
+    if (!ShowsFreeWillOption(HouseNumber, zoning)) return std::nullopt;
+    return _VM->FreeWillEnabled;
+}
+
 void LotSession::ApplyFreeWillPreference(bool enabled) {
     _FreeWillPreference = enabled;
     if (_VM) _VM->ApplyTS1FreeWillPreference(enabled);

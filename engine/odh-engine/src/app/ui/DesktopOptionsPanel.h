@@ -12,7 +12,6 @@ struct DesktopOptionsSnapshot {
     odh_host::OriginalSettingsState state;
     odh_host::OriginalSettingsCapabilities capabilities{};
 };
-bool ShowsDesktopFreeWill(int house, std::optional<int16_t> zoning);
 // Observed persisted preferences, with capabilities requiring current consumers.
 DesktopOptionsSnapshot CaptureDesktopOptions(const front::FrontSettings&,bool audio,std::optional<bool> live_free_will,
     const FSO::LotView::World* graphics_world=nullptr,bool host_focus_events=false,bool portable_controls=false);

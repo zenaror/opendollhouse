@@ -93,14 +93,17 @@ void UIOptionsPanel::Draw(Canvas& c, const Rect& a) {
     // ---- game: TS1's Options panel (Neighborhood / Save / Quit, Graphics / Sound / Play pages) from the front end
     // (src/app/front/GameOptions.h); its actions (save dialogs, leaving the lot) are run by the App (front/AppFlow.cpp).
     front::GameOptions::Get().Draw(c, Rect(a.X, y - 6, a.W, a.Bottom() - (y - 6)),
-        [this](const Rect& r, const std::string& id) { L->Hit(r, id); }, s.CanSaveFromOptions(), s.World());
+        [this](const Rect& r, const std::string& id) { L->Hit(r, id); },
+        s.CanSaveFromOptions(), s.World(), s.FreeWillOption());
 }
 
 bool UIOptionsPanel::Tap(const std::string& id) {
 #ifndef __3DS__
     if(L->Desktop)return _Desktop->Tap(id,L->Time);
 #endif
-    if (front::GameOptions::Get().Tap(id, L->S ? L->S->World() : nullptr)) return true; // "gopt_*"
+    auto* session = L->S;
+    if (front::GameOptions::Get().Tap(id, session ? session->World() : nullptr,
+                                    session ? session->FreeWillOption() : std::nullopt)) return true; // "gopt_*"
     auto& s = *L->S;
     if (id == "opt_rotl") L->RotateCamera(-1);
     else if (id == "opt_rotr") L->RotateCamera(+1);
