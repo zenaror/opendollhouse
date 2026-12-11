@@ -4634,6 +4634,87 @@ static int mapPointerGesture(App& app) {
         }
     }
     std::cout << "PASS family bin passes the visible selection to move and archive callbacks\n";
+    if (!desktop) {
+        AppInput leavePicker;
+        leavePicker.Down = BTN_B;
+        map.Frame(leavePicker, 16, top, bottom);
+        require(!map.Picking(), "The previous Vacation filter fixture must finish");
+        const int touchX = 160, touchY = 140;
+        const auto setLots = [&](bool bothExact) {
+            // Touch at map (400,350). The later lot is drawn in front but
+            // can contribute only a nearby pixel in the first two cases.
+            auto& model = frontend->Model();
+            auto exact = model.Lots.front();
+            auto near = model.Lots.back();
+            require(exact.House != near.House, "The fixture needs two distinct lots");
+            exact.X = 400;
+            near.X = bothExact ? 400 : 403;
+            exact.Y = near.Y = 350;
+            exact.Thumb.Resize(1, 1);
+            near.Thumb.Resize(1, 1);
+            exact.Thumb.Clear(RGBA(255, 0, 0));
+            near.Thumb.Clear(RGBA(0, 255, 0));
+            exact.Community = near.Community = true;
+            exact.Exists = near.Exists = true;
+            model.Lots = {std::move(exact), std::move(near)};
+        };
+        const auto tap = [&] {
+            AppInput touch;
+            touch.TouchX = touchX;
+            touch.TouchY = touchY;
+            touch.TouchDown = touch.Touching = true;
+            map.Frame(touch, 16, top, bottom);
+            touch.TouchDown = touch.Touching = false;
+            touch.TouchUp = true;
+            map.Frame(touch, 16, top, bottom);
+        };
+        map.Enter(front::Area::Neighbourhood);
+        setLots(false);
+        const auto exactHome = frontend->Model().Lots.front().House;
+        map.SelectHouse(frontend->Model().Lots.back().House);
+        tap();
+        require(map.SelectedHouse() == exactHome && frontend->RequestedLot == -1,
+                "A nearby lot stole the exact compact map touch");
+        tap();
+        require(frontend->RequestedLot == exactHome, "The exact compact map lot did not open");
+        frontend->RequestedLot = -1;
+
+        beginPick();
+        destination = -2;
+        setLots(false);
+        const auto exactDestination = frontend->Model().Lots.front().House;
+        map.SelectHouse(frontend->Model().Lots.back().House);
+        tap();
+        require(map.SelectedHouse() == exactDestination && destination == -2,
+                "A nearby lot stole the exact Vacation destination touch");
+        tap();
+        require(destination == exactDestination, "The exact Vacation destination was not returned");
+
+        map.Enter(front::Area::Neighbourhood);
+        setLots(true);
+        const auto foreground = frontend->Model().Lots.back().House;
+        map.SelectHouse(frontend->Model().Lots.front().House);
+        tap();
+        require(map.SelectedHouse() == foreground, "Exact overlaps must pick the front lot");
+        frontend->Model().Lots.back().X += 3;
+        frontend->Model().Lots.front().X += 12;
+        tap();
+        require(frontend->RequestedLot == foreground, "The nearby hit fallback must still work");
+        frontend->RequestedLot = -1;
+        auto& axial = frontend->Model().Lots.front();
+        auto& diagonal = frontend->Model().Lots.back();
+        axial.X = 397;
+        diagonal.Y = 353;
+        map.SelectHouse(foreground);
+        tap();
+        require(map.SelectedHouse() == axial.House && frontend->RequestedLot == -1,
+                "A further diagonal halo hit stole a nearer axial hit");
+        diagonal.Y = 350;
+        tap();
+        require(map.SelectedHouse() == foreground && frontend->RequestedLot == -1,
+                "Equally close halo hits must pick the front lot");
+        std::cout << "PASS exact compact map and Vacation destinations outrank a neighbor's nearby pixels\n";
+    }
     return 0;
 }
 

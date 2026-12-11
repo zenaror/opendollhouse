@@ -923,15 +923,31 @@ void NeighbourhoodScreen::SelectHouse(int house) {
 int NeighbourhoodScreen::LotAtBottom(int x, int y) const {
     auto& M = _FE->Model();
     int mx = (int)(x / BS), my = (int)(y / BS);
-    // front-most lot whose picture has a pixel at (or right next to) the touch
-    for (int i = (int)M.Lots.size() - 1; i >= 0; i--) {
-        auto& l = M.Lots[(size_t)i];
-        for (int dy = -3; dy <= 3; dy += 3) for (int dx = -3; dx <= 3; dx += 3) {
-            int px = mx + dx - l.X, py = my + dy - l.Y;
-            if (px < 0 || py < 0 || px >= l.Thumb.Width || py >= l.Thumb.Height) continue;
-            if ((l.Thumb.Px[(size_t)py * l.Thumb.Width + px] >> 24) > 0) return i;
+    const auto opaqueAt = [](const LotInfo& lot, int mapX, int mapY) {
+        const int x = mapX - lot.X;
+        const int y = mapY - lot.Y;
+        return x >= 0 && y >= 0 && x < lot.Thumb.Width && y < lot.Thumb.Height &&
+               (lot.Thumb.Px[size_t(y) * lot.Thumb.Width + x] >> 24) > 0;
+    };
+    // A pixel under the finger wins over the touch margin. Inside the
+    // margin, compare distances before breaking ties by draw order.
+    int nearby = -1;
+    constexpr int margin = 3;
+    int nearbyDistance = 2 * margin * margin + 1;
+    for (int i = int(M.Lots.size()) - 1; i >= 0; --i) {
+        const auto& lot = M.Lots[size_t(i)];
+        if (opaqueAt(lot, mx, my)) return i;
+        for (int dy = -margin; dy <= margin; dy += margin) {
+            for (int dx = -margin; dx <= margin; dx += margin) {
+                const int distance = dx * dx + dy * dy;
+                if (distance && distance < nearbyDistance && opaqueAt(lot, mx + dx, my + dy)) {
+                    nearby = i;
+                    nearbyDistance = distance;
+                }
+            }
         }
     }
+    if (nearby >= 0) return nearby;
     // the closest lot centre within 14 touch pixels (small or hidden pictures)
     int best = -1, bestD = 14 * 14;
     for (int i = 0; i < (int)M.Lots.size(); i++) {
