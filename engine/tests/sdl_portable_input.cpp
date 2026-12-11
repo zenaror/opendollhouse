@@ -127,6 +127,18 @@ static void CheckAndroidWorldTouch(SDL_Window* window, SDL_Renderer* renderer) {
     Check(ui.size()==1 && ui[0].TouchDown && !ui[0].TouchCamera,"HUD keeps immediate single-finger presses");
     send(SDL_FINGERUP,3,.50f,.94f,3300);
 
+    const float worldEdge=419.5f/600, hudEdge=420.5f/600;
+    send(SDL_FINGERDOWN,30,.50f,worldEdge,3310,false);
+    const auto crossed=send(SDL_FINGERUP,30,.50f,hudEdge,3320,false);
+    Check(crossed.size()==2 && crossed[0].TouchDown && crossed[0].TouchY==419 &&
+          crossed[1].TouchUp && crossed[1].TouchY==420,
+          "world press retains its origin when a short release crosses into the HUD");
+    const auto hudPress=send(SDL_FINGERDOWN,31,.50f,hudEdge,3330,false);
+    const auto hudRelease=send(SDL_FINGERUP,31,.50f,worldEdge,3340,false);
+    Check(hudPress.size()==1 && hudPress[0].TouchDown && hudPress[0].TouchY==420 &&
+          hudRelease.size()==1 && hudRelease[0].TouchUp && hudRelease[0].TouchY==419,
+          "a press beginning in the HUD still receives its immediate edge and actual release");
+
     send(SDL_FINGERDOWN,10,.42f,.47f,3500);
     const auto start=send(SDL_FINGERDOWN,11,.48f,.53f,3520);
     Check(start.size()==1 && start[0].TouchCamera && start[0].MouseRightDown && !start[0].TouchDown,

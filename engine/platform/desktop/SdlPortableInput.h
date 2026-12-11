@@ -479,7 +479,8 @@ private:
         pendingWorldTouch_.reset();
         constexpr Uint32 repeatHoldMs=450;
         const bool repeat=up && !dragged && pending.holding && holdingObject && e.timestamp-pending.started>=repeatHoldMs;
-        Use(dragged?pending.anchor:*point,state);
+        // Arbitration delays the press, but its target is still where the finger landed.
+        Use(pending.anchor,state);
         if(repeat)state.DesktopShift=true;
         Primary(true,state,inputs);
         Use(*point,state);
