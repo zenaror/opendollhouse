@@ -190,6 +190,45 @@ static void portable_text_pages() {
     edit.Start("Biografia",unicode,4096,true);
     const auto kept = key(BTN_X);
     require(kept && kept->Value==unicode, "UTF-8 was broken at a native keyboard page boundary");
+    for (unsigned cap : {front::PagedTextEdit::SwitchPageBytes, front::PagedTextEdit::DefaultPageBytes}) {
+        const std::string prefix(cap-4, 'A');
+        for (std::string cluster : {"क्षि", "한", "👩‍🔬", "🇧🇷"}) {
+            const auto text = prefix + cluster;
+            edit.Start("Free text", text, 4096, false, cap);
+            key(BTN_A);
+            require(edit.ActiveConsoleTextField() && edit.ActiveConsoleTextField()->Value == prefix,
+                    "The page boundary separated part of a grapheme from the rest");
+            applet(false,{});
+            key(BTN_RIGHT);
+            key(BTN_A);
+            require(edit.ActiveConsoleTextField() && edit.ActiveConsoleTextField()->Value == cluster,
+                    "Reopening the next page must return the intact grapheme");
+            applet(false,{});
+            const auto receivedCluster = key(BTN_X);
+            require(receivedCluster && receivedCluster->Value == text, "Pagination changed the logical UTF-8 bytes");
+        }
+        const std::string early(cap-1,'A');
+        edit.Start("Page seam", early + "aAB", 4096, false, cap);
+        key(BTN_RIGHT);
+        key(BTN_A);
+        require(edit.ActiveConsoleTextField() && edit.ActiveConsoleTextField()->Value == "AB",
+                "The page seam test did not begin with the expected prefill");
+        applet(true,"\u0301AB");
+        key(BTN_A);
+        require(edit.ActiveConsoleTextField() && edit.ActiveConsoleTextField()->Value == "a\u0301AB",
+                "A joining mark added while editing must repaginate both sides of the seam");
+        applet(false,{});
+        const auto joined = key(BTN_X);
+        require(joined && joined->Value == early + "a\u0301AB", "Repagination lost an edit at the page seam");
+    }
+    std::string overlong = "a";
+    for (unsigned i=0; i<front::PagedTextEdit::SwitchPageBytes; ++i) overlong += "\u0301";
+    edit.Start("Large grapheme", overlong, 4096, false, front::PagedTextEdit::SwitchPageBytes);
+    key(BTN_A);
+    require(!edit.ActiveConsoleTextField(), "The native applet must not receive a grapheme beyond its prefill capacity");
+    const auto untouchedOverlong = key(BTN_X);
+    require(untouchedOverlong && untouchedOverlong->Value == overlong,
+            "The portable editor truncated an existing grapheme beyond its applet capacity");
     // Exercise the shorter Switch prefill across supplementary characters and
     // a later page. Try an oversized result before accepting the original.
     std::string longBio = "あ";

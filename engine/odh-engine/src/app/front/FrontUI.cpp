@@ -6,6 +6,7 @@
 // sims front end — see FrontUI.h. TS1(sims).
 #include "app/front/CompactControlText.h"
 #include "app/front/FrontUI.h"
+#include "app/front/UTF8Grapheme.h"
 #include <iterator>
 #include "app/front/CompactText.h"
 #include "app/cas/CASTextInput.h"
@@ -237,10 +238,12 @@ void PagedTextEdit::Start(std::string label, const std::string& value, unsigned 
 
 void PagedTextEdit::AppendPages(std::string_view text, std::vector<std::string>& pages) const {
     while (!text.empty()) {
-        const size_t capacity = std::min<size_t>(text.size(), _PageBytes);
-        size_t bytes = capacity;
-        while (bytes && bytes < text.size() && (uint8_t(text[bytes]) & 0xc0) == 0x80) --bytes;
-        if (!bytes) bytes = capacity; // consume malformed legacy data without looping
+        size_t bytes = 0;
+        do {
+            const auto cluster = UTF8GraphemeLength(text.substr(bytes));
+            if (bytes && cluster > _PageBytes - bytes) break;
+            bytes += cluster;
+        } while (bytes < text.size() && bytes < _PageBytes);
         pages.emplace_back(text.substr(0, bytes));
         text.remove_prefix(bytes);
     }
@@ -273,11 +276,19 @@ bool PagedTextEdit::CanAppendPage() const {
         (!_MaxCharacters || cas::UTF8Characters(page) < CharacterRoomForPage());
 }
 
+bool PagedTextEdit::CanEditPage() const {
+    // Preserve an indivisible cluster that exceeds the conservative native
+    // prefill limit. The player can read and submit it without truncation.
+    return _Pages[_Page].size() <= _PageBytes && RoomForPage() != 0;
+}
+
 unsigned PagedTextEdit::KeyboardLimit() const {
     // Leave editing room when the prefill reaches the page boundary. Three
-    // bytes may be unused when the next UTF-8 character spans the boundary.
+    // bytes may be unused on a final UTF-8 page. An earlier page may leave
+    // more space unused to keep the next grapheme intact.
     const auto nearBoundary = _Pages[_Page].size() + 3 >= _PageBytes;
-    return std::min(RoomForPage(), nearBoundary ? 2 * _PageBytes : _PageBytes);
+    return std::min(RoomForPage(),
+                    nearBoundary || _Page + 1 < _Pages.size() ? 2 * _PageBytes : _PageBytes);
 }
 
 void PagedTextEdit::SetPage(std::string text) {
@@ -295,19 +306,24 @@ void PagedTextEdit::SetPage(std::string text) {
     text = cas::LimitEditedText(_Pages[_Page], std::move(text), byteRoom, cas::TextUnits::Bytes);
     _TooLong = text.size() > byteRoom;
     if (_TooLong) return;
-    if (text.size() <= _PageBytes) {
-        _Pages[_Page] = std::move(text);
-        return;
+    // Recompute both seams: a mark added at either edge can join a grapheme
+    // that was on another page. Resume at the edited logical byte position.
+    std::string field;
+    size_t editedOffset = 0;
+    for (size_t i = 0; i < _Pages.size(); ++i) {
+        if (i == _Page) {
+            editedOffset = field.size();
+            field += text;
+        } else {
+            field += _Pages[i];
+        }
     }
-    // Native keyboards count characters or UTF-16 units. A valid edit can
-    // consume more UTF-8 bytes than its prefill page. Repartition the edited
-    // page and the remainder of the field before reopening the keyboard.
-    for (size_t i = _Page + 1; i < _Pages.size(); ++i) text += _Pages[i];
-    std::vector<std::string> suffix;
-    AppendPages(text, suffix);
-    _Pages.reserve(_Page + suffix.size());
-    _Pages.resize(_Page);
-    _Pages.insert(_Pages.end(), std::make_move_iterator(suffix.begin()), std::make_move_iterator(suffix.end()));
+    _Pages.clear();
+    AppendPages(field, _Pages);
+    if (_Pages.empty()) _Pages.emplace_back();
+    _Page = 0;
+    while (_Page + 1 < _Pages.size() && editedOffset >= _Pages[_Page].size())
+        editedOffset -= _Pages[_Page++].size();
 }
 
 std::optional<ConsoleTextField> PagedTextEdit::ActiveConsoleTextField() const {
@@ -341,7 +357,7 @@ std::optional<AppInput::ConsoleTextResult> PagedTextEdit::Update(const AppInput&
         }
         _TooLong = false;
     }
-    if (target == Edit && RoomForPage()) {
+    if (target == Edit && CanEditPage()) {
         if (!systemKeyboard) _Editing = true;
         else {
             cas::CASTextRequest request;
@@ -385,7 +401,7 @@ void PagedTextEdit::Draw(Canvas& c) {
     for (int y = panel.Y + 30, line = 0; y + 12 < foot && line < int(lines.size()); y += 12, ++line)
         TextUTF8(c, TS1Size::S10, panel.X + 10, y, lines[size_t(line)], col::Text);
     const auto& controls=CompactSupplementalControls();
-    const auto position = _TooLong ? controls.pageTooLong
+    const auto position = _TooLong || page.size() > _PageBytes ? controls.pageTooLong
         : std::to_string(_Page + 1) + "/" + std::to_string(_Pages.size());
     TextCenteredUTF8(c,TS1Size::S10,Rect(panel.X,foot-1,w,15),
         FitUTF8(TS1Size::S10,position,w-12),col::TextBlue);
@@ -398,7 +414,7 @@ void PagedTextEdit::Draw(Canvas& c) {
         b.Label = names[i];
         b.R = Rect(panel.X + 10 + int(i) * bw, panel.Bottom() - 25, bw - 2, 20);
         b.Disabled = (i == 0 && !_Page) || (i == 1 && _Page + 1 == _Pages.size() && !CanAppendPage()) ||
-            (i == 2 && !RoomForPage()) || (i == 3 && _TooLong);
+            (i == 2 && !CanEditPage()) || (i == 3 && _TooLong);
         b.Draw(c, true);
     }
 }

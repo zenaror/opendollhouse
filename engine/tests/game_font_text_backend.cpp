@@ -114,6 +114,29 @@ int main(){try{
         }
     }
     require(pastCacheCell, "An oversized Arabic glyph must paint beyond the fixed mask cell");
+    for (const auto& sample : {std::pair{"بـب", "ب‌ـ‌ب"}, std::pair{"سـلام", "س‌ـ‌لام"},
+                               std::pair{"ܫـܠܡܐ", "ܫ‌ـ‌ܠܡܐ"}}) {
+        Canvas joined(160, 36), separated(160, 36), wrapped(160, 36);
+        const int advance = TextUTF8(joined, TS1Size::S12, 0, 0, sample.first, white);
+        TextUTF8(separated, TS1Size::S12, 0, 0, sample.second, white);
+        const auto lines = WrapUTF8(TS1Size::S12, sample.first, advance);
+        require(lines.size() == 1, "Joined tatweel did not fit its measured advance");
+        TextUTF8(wrapped, TS1Size::S12, 0, 0, lines[0], white);
+        require(joined.Px != separated.Px && joined.Px == wrapped.Px &&
+                TextWidthUTF8(TS1Size::S12, sample.first) == advance,
+                "Tatweel must join the surrounding run unless a join control explicitly breaks it");
+    }
+    Canvas hangulPrecomposed(160, 36), hangulDecomposed(160, 36), hangulMixed(160, 36);
+    const int hangulWidth = TextUTF8(hangulPrecomposed, TS1Size::S12, 0, 0, "한글", white);
+    TextUTF8(hangulDecomposed, TS1Size::S12, 0, 0, "한글", white);
+    TextUTF8(hangulMixed, TS1Size::S12, 0, 0, "한글", white);
+    const auto hangulCounts = CountUTF8Glyphs("한글");
+    const auto hangulLines = WrapUTF8(TS1Size::S12, "한글", TextWidthUTF8(TS1Size::S12, "한"));
+    require(hangulPrecomposed.Px == hangulDecomposed.Px && hangulDecomposed.Px == hangulMixed.Px &&
+            hangulWidth == TextWidthUTF8(TS1Size::S12, "한글") &&
+            hangulCounts.visible == 2 && !hangulCounts.missing && hangulLines.size() == 2 &&
+            hangulLines[0].Visual == "한" && hangulLines[1].Visual == "글",
+            "Hangul Jamo must compose for measurement and painting while wrapping preserves their bytes");
     for (const auto& sample : {std::pair{"မြန်မာ", size_t(6)}, std::pair{"ខ្មែរ", size_t(4)},
                                std::pair{"ສະບາຍດີ", size_t(7)}, std::pair{"བོད་ཡིག", size_t(7)},
                                std::pair{"ܫܠܡܐ", size_t(4)}, std::pair{"ᠮᠣᠩᠭᠣᠯ", size_t(6)},

@@ -29,6 +29,7 @@ NOTICE_FILES = (
     'engine/odh-engine/LICENSES/OFL-1.1-OpenDollhouseFallback.txt',
     'engine/odh-engine/LICENSES/Apache-2.0-SheenBidi.txt',
     'engine/odh-engine/LICENSES/Unicode-3.0-ThaiWordList.txt',
+    'engine/odh-engine/LICENSES/Unicode-3.0-GraphemeBreak.txt',
     'engine/odh-engine/LICENSES/LGPL-2.1-TLWG-ThaiDictionary.txt',
     'engine/odh-engine/src/third_party/minimp3/LICENSE',
     'engine/odh-engine/LICENSES/MIT-stb-image-write.txt',

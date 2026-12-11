@@ -97,6 +97,7 @@ private:
     unsigned RoomForPage() const;
     unsigned KeyboardLimit() const;
     std::size_t CharacterRoomForPage() const;
+    bool CanEditPage() const;
     bool CanAppendPage() const;
     void AppendPages(std::string_view text, std::vector<std::string>& pages) const;
     void SetPage(std::string text);

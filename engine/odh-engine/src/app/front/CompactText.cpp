@@ -41,6 +41,30 @@ Scalar ReadScalar(std::string_view text) {
     return {code, length};
 }
 
+Scalar ReadBitmapScalar(std::string_view text) {
+    auto scalar = ReadScalar(text);
+    // Compose modern Hangul for glyph lookup. Length still describes the
+    // original UTF-8, so wrapping and clipping keep the whole syllable.
+    constexpr char32_t L = 0x1100, V = 0x1161, T = 0x11A7, S = 0xAC00;
+    constexpr char32_t vowels = 21, trails = 28, syllables = 19 * vowels * trails;
+    if (scalar.value >= L && scalar.value < L + 19 && scalar.length < text.size()) {
+        const auto vowel = ReadScalar(text.substr(scalar.length));
+        if (vowel.value >= V && vowel.value < V + vowels) {
+            scalar.value = S + ((scalar.value - L) * vowels + vowel.value - V) * trails;
+            scalar.length += vowel.length;
+        }
+    }
+    if (scalar.value >= S && scalar.value < S + syllables &&
+        (scalar.value - S) % trails == 0 && scalar.length < text.size()) {
+        const auto trail = ReadScalar(text.substr(scalar.length));
+        if (trail.value > T && trail.value < T + trails) {
+            scalar.value += trail.value - T;
+            scalar.length += trail.length;
+        }
+    }
+    return scalar;
+}
+
 constexpr int NoByte = -1;
 
 int FontByte(char32_t code) {
@@ -69,6 +93,7 @@ bool FormatCharacter(char32_t code) {
 
 SBScript ComplexScript(char32_t code) {
     if (code < 0x0600) return SBScriptZYYY;
+    if (code == 0x0640) return SBScriptARAB;
     const auto script = SBCodepointGetScript(code);
     return HasComplexFont(script) ? script : SBScriptZYYY;
 }
@@ -88,11 +113,33 @@ struct ScriptPart {
     SBScript Script;
 };
 
+bool ScriptUsesTatweel(SBScript script) {
+    // The supported shaping faces whose Unicode Script_Extensions include
+    // U+0640. It is a joining glyph even though its Script value is Common.
+    return script == SBScriptARAB || script == SBScriptSYRC || script == SBScriptADLM;
+}
+
 std::vector<ScriptPart> ScriptParts(std::string_view text) {
     std::vector<ScriptPart> parts;
     for (size_t pos = 0; pos < text.size();) {
         const auto scalar = ReadScalar(text.substr(pos));
         auto script = ComplexScript(scalar.value);
+        if (scalar.value == 0x0640) {
+            if (!parts.empty() && ScriptUsesTatweel(parts.back().Script)) {
+                script = parts.back().Script;
+            } else {
+                for (size_t next = pos + scalar.length; next < text.size();) {
+                    const auto following = ReadScalar(text.substr(next));
+                    if (following.value == 0x0640) {
+                        next += following.length;
+                        continue;
+                    }
+                    const auto followingScript = ComplexScript(following.value);
+                    if (ScriptUsesTatweel(followingScript)) script = followingScript;
+                    break;
+                }
+            }
+        }
         if (!parts.empty() && parts.back().Script != SBScriptZYYY &&
             (scalar.value == 0x200C || scalar.value == 0x200D ||
              SBCodepointGetScript(scalar.value) == SBScriptZINH)) script = parts.back().Script;
@@ -412,7 +459,7 @@ template <typename Face>
 int BitmapWidth(Face face, std::string_view text) {
     int width = 0;
     while (!text.empty()) {
-        const auto scalar = ReadScalar(text);
+        const auto scalar = ReadBitmapScalar(text);
         width += Glyph(nullptr, face, 0, 0, 0, scalar, text.substr(0, scalar.length), 0);
         text.remove_prefix(scalar.length);
     }
@@ -422,7 +469,7 @@ int BitmapWidth(Face face, std::string_view text) {
 UTF8GlyphCounts BitmapCounts(std::string_view text) {
     UTF8GlyphCounts counts;
     while (!text.empty()) {
-        const auto scalar = ReadScalar(text);
+        const auto scalar = ReadBitmapScalar(text);
         Glyph(nullptr, TS1Size::S12, 0, 0, 0, scalar, text.substr(0, scalar.length), 0, &counts);
         text.remove_prefix(scalar.length);
     }
@@ -494,7 +541,7 @@ std::vector<ClusterAdvance> ClusterAdvances(Face face, std::string_view text) {
                               int(std::lround(consumed + advance) - std::lround(consumed))});
         } else {
             for (size_t pos = 0; pos < input.size();) {
-                const auto scalar = ReadScalar(input.substr(pos));
+                const auto scalar = ReadBitmapScalar(input.substr(pos));
                 const int width = Glyph(nullptr, face, 0, 0, 0, scalar, input.substr(pos, scalar.length), 0);
                 result.push_back({part.Offset + pos, scalar.length, width});
                 pos += scalar.length;
@@ -515,7 +562,7 @@ int PaintVisual(Canvas& canvas, Face face, int x, int y, std::string_view text, 
     int previousWidth = 0;
     bool thaiBase = false, thaiTone = false;
     while (!text.empty()) {
-        const auto scalar = ReadScalar(text);
+        const auto scalar = ReadBitmapScalar(text);
         int advance = 0;
         if (thaiBase && scalar.value == 0x0E33) {
             // Sara Am adds a following vowel and a dot above the preceding
@@ -601,7 +648,7 @@ std::string Clip(Face face, std::string_view text, int maxWidth) {
     size_t position = 0;
     int width = 0;
     while (position < text.size()) {
-        const auto scalar = ReadScalar(text.substr(position));
+        const auto scalar = ReadBitmapScalar(text.substr(position));
         width += Glyph(nullptr, face, 0, 0, 0, scalar, text.substr(position, scalar.length), 0);
         if (width > available) break;
         position += scalar.length;
@@ -623,7 +670,7 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
         int width = 0;
         bool thaiBase = false;
         while (position < text.size()) {
-            const auto scalar = ReadScalar(text.substr(position));
+            const auto scalar = ReadBitmapScalar(text.substr(position));
             if (position > start && ((scalar.value == U' ' || scalar.value == U'\t') ||
                 std::binary_search(thaiBreaks.begin(), thaiBreaks.end(), position))) lastBreak = position;
             const auto* cluster = shaping ? ClusterAt(clusters, position) : nullptr;
