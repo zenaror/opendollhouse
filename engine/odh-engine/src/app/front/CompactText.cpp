@@ -713,12 +713,29 @@ std::string Clip(Face face, std::string_view text, int maxWidth) {
     return std::string(text.substr(0, position)) + std::string(dots);
 }
 
+std::optional<bool> FirstStrongDirection(std::string_view text) {
+    unsigned isolates = 0;
+    while (!text.empty()) {
+        const auto scalar = ReadScalar(text);
+        text.remove_prefix(scalar.length);
+        const auto type = SBCodepointGetBidiType(scalar.value);
+        if (type == SBBidiTypeB) isolates = 0;
+        if (type == SBBidiTypeLRI || type == SBBidiTypeRLI || type == SBBidiTypeFSI) ++isolates;
+        if (type == SBBidiTypePDI && isolates) --isolates;
+        if (isolates) continue;
+        if (type == SBBidiTypeR || type == SBBidiTypeAL) return true;
+        if (type == SBBidiTypeL) return false;
+    }
+    return std::nullopt;
+}
+
 template <typename Face>
-void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view text, int maxWidth) {
-    const auto algorithm = NeedsBidi(text) ? MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
-    const BidiParagraph paragraph(algorithm ? SBAlgorithmCreateParagraph(algorithm.get(), 0, text.size(), SBLevelDefaultLTR)
+void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view text, int maxWidth, bool fallbackRtl) {
+    const auto algorithm = fallbackRtl || NeedsBidi(text) ? MakeBidiAlgorithm(text) : BidiAlgorithm(nullptr, SBAlgorithmRelease);
+    const BidiParagraph paragraph(algorithm ? SBAlgorithmCreateParagraph(algorithm.get(), 0, text.size(),
+                                                  fallbackRtl ? SBLevelDefaultRTL : SBLevelDefaultLTR)
                                              : nullptr, SBParagraphRelease);
-    const bool rtl = paragraph && (SBParagraphGetBaseLevel(paragraph.get()) & 1);
+    const bool rtl = paragraph ? (SBParagraphGetBaseLevel(paragraph.get()) & 1) != 0 : fallbackRtl;
     const auto thaiBreaks = ThaiLineBreaks(text);
     const bool shaping = NeedsShaping(text);
     const auto clusters = shaping ? ClusterAdvances(face, text) : std::vector<ClusterAdvance>{};
@@ -765,11 +782,16 @@ void WrapParagraph(std::vector<UTF8Line>& result, Face face, std::string_view te
 }
 
 template <typename Face>
-std::vector<UTF8Line> WrapLines(Face face, std::string_view text, int maxWidth) {
+std::vector<UTF8Line> WrapLines(Face face, std::string_view text, int maxWidth, bool inheritParagraphDirection = false) {
     std::vector<UTF8Line> result;
+    // Match Pango's auto direction for the SDL overlay: a neutral paragraph
+    // inherits its predecessor, or the first strong direction in the layout.
+    bool fallbackRtl = inheritParagraphDirection && FirstStrongDirection(text).value_or(false);
     while (!text.empty()) {
         const auto end = text.find_first_of("\r\n");
-        WrapParagraph(result, face, text.substr(0, end), maxWidth);
+        const auto paragraph = text.substr(0, end);
+        if (inheritParagraphDirection) fallbackRtl = FirstStrongDirection(paragraph).value_or(fallbackRtl);
+        WrapParagraph(result, face, paragraph, maxWidth, fallbackRtl);
         if (end == std::string_view::npos) break;
         const bool crlf = end + 1 < text.size() && text[end] == '\r' && text[end + 1] == '\n';
         text.remove_prefix(end + (crlf ? 2 : 1));
@@ -839,7 +861,9 @@ int TextWidthUTF8(TS1Size size, const UTF8Line& line) { return LineWidth(size, l
 int TextWidthUTF8(FontId font, std::string_view text) { return Width(font, text); }
 std::string FitUTF8(TS1Size size, std::string_view text, int maxWidth) { return Clip(size, text, maxWidth); }
 std::string FitUTF8(FontId font, std::string_view text, int maxWidth) { return Clip(font, text, maxWidth); }
-std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth) { return WrapLines(size, text, maxWidth); }
+std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth, bool inheritParagraphDirection) {
+    return WrapLines(size, text, maxWidth, inheritParagraphDirection);
+}
 std::vector<UTF8Line> WrapUTF8(FontId font, std::string_view text, int maxWidth) { return WrapLines(font, text, maxWidth); }
 int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow) {
     return DrawLine(canvas, size, x, y, line, color, shadow);

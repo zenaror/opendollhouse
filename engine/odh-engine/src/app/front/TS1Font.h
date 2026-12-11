@@ -68,7 +68,7 @@ const TS1Font* PictureDialogTitleFont();
 const TS1Font* ConfirmationFont();
 std::vector<std::string> Wrap(const TS1Font&, const std::string&, int maxWidth);
 #endif
-std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth);
+std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth, bool splitLongWords = false);
 std::string Fit(TS1Size s, const std::string& text, int maxWidth);
 
 }}

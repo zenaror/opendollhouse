@@ -324,8 +324,8 @@ static std::vector<std::string> WrapLines(const std::string& text,int maxWidth,
     return lines;
 }
 
-std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth) {
-    return WrapLines(text,maxWidth,[s](const std::string& line){return TextW(s,line);},false);
+std::vector<std::string> Wrap(TS1Size s, const std::string& text, int maxWidth, bool splitLongWords) {
+    return WrapLines(text,maxWidth,[s](const std::string& line){return TextW(s,line);},splitLongWords);
 }
 
 #ifndef __3DS__

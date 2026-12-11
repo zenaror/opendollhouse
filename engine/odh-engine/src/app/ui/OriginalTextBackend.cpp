@@ -43,11 +43,11 @@ odh_host::TextOverlayExtent Measure(std::string_view text,uint8_t,int pixels,int
     const int lineHeight = std::max(1, front::TextH(font));
     int width = 0;
     if (encoded.utf8) {
-        const auto lines = front::WrapUTF8(font, encoded.bytes, available);
+        const auto lines = front::WrapUTF8(font, encoded.bytes, available, true);
         for (const auto& line : lines) width = std::max(width, front::TextWidthUTF8(font, line));
         return {width, int(lines.size()) * lineHeight};
     }
-    const auto lines = front::Wrap(font, encoded.bytes, available);
+    const auto lines = front::Wrap(font, encoded.bytes, available, true);
     for (const auto& line : lines) width = std::max(width, front::TextW(font, line));
     return {width, int(lines.size()) * lineHeight};
 }
@@ -92,12 +92,14 @@ odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedTex
     const int innerWidth=std::max(1,style.width-2*padding),innerHeight=std::max(0,style.height-2*padding);
     std::vector<std::string> lines;
     std::vector<front::UTF8Line> unicode;
+    bool singleLineRtl = false;
     if (authored) lines = front::Wrap(*authored, encoded.bytes, innerWidth);
-    else if (style.wrap_lines && encoded.utf8) unicode = front::WrapUTF8(font, encoded.bytes, innerWidth);
-    else if (style.wrap_lines) lines = front::Wrap(font, encoded.bytes, innerWidth);
+    else if (style.wrap_lines && encoded.utf8) unicode = front::WrapUTF8(font, encoded.bytes, innerWidth, true);
+    else if (style.wrap_lines) lines = front::Wrap(font, encoded.bytes, innerWidth, true);
     else {
         auto singleLine = encoded.bytes;
         for (auto& ch : singleLine) if (ch == '\r' || ch == '\n') ch = ' ';
+        singleLineRtl = encoded.utf8 && front::TextRightToLeftUTF8(singleLine);
         lines.push_back(encoded.utf8 ? front::FitUTF8(font, singleLine, innerWidth) : front::Fit(font, singleLine, innerWidth));
     }
     result.line_count = lines.size() + unicode.size();
@@ -129,9 +131,9 @@ odh_host::TextOverlayResult DrawEncoded(odh::RasterFrame& frame,const EncodedTex
                 encoded.utf8 ? front::TextWidthUTF8(font, line) : front::TextW(font, line));
         int x = padding;
         if (style.centered) x += (innerWidth - width) / 2;
-        else if (encoded.utf8 && !authored) {
-            const bool right = style.right_aligned || (style.wrap_lines && language == 12);
-            const bool rtl = unicode.empty() ? front::TextRightToLeftUTF8(line) : unicode[index].RightToLeft;
+        else if (!authored) {
+            const bool right = style.right_aligned || language == 12;
+            const bool rtl = unicode.empty() ? singleLineRtl : unicode[index].RightToLeft;
             if (right != rtl) x += innerWidth - width;
         } else if (style.right_aligned) x += innerWidth - width;
         const auto color = RGBA(fg[0], fg[1], fg[2], fg[3]);

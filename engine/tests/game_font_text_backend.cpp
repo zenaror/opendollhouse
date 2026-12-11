@@ -55,6 +55,54 @@ int main(){try{
     using namespace simapp::front;
     using simapp::Canvas;
     using simapp::FontId;
+    for (const bool wrap : {false, true}) {
+        const auto inkSide = [&](std::string_view text, uint8_t language) {
+            odh::RasterFrame overlay;
+            overlay.width = 320;
+            overlay.height = 48;
+            overlay.pixels.assign(320 * 48, sentinel);
+            auto options = style;
+            options.x = options.y = 0;
+            options.width = 320;
+            options.height = 48;
+            options.wrap_lines = wrap;
+            backend.draw(overlay, text, language, options);
+            int left = 320, right = -1;
+            for (size_t index = 0; index < overlay.pixels.size(); ++index) {
+                if (overlay.pixels[index] == sentinel) continue;
+                const int x = int(index % overlay.width);
+                left = std::min(left, x);
+                right = std::max(right, x);
+            }
+            if (left > 160) return 1;
+            if (right >= 0 && right < 160) return -1;
+            return 0;
+        };
+        require(inkSide("Alice", 1) == -1 && inkSide("שלום", 1) == 1 &&
+                inkSide("Alice", 12) == 1 && inkSide("שלום", 12) == -1 &&
+                inkSide("Alice שלום", 12) == 1,
+                "Hebrew interface alignment must respect the paragraph direction in both layout modes");
+    }
+    const auto neutralLines = WrapUTF8(TS1Size::S12, "123\nשלום\n456\nAlice\n789", 300, true);
+    require(neutralLines.size() == 5 && neutralLines[0].RightToLeft &&
+            neutralLines[1].RightToLeft && neutralLines[2].RightToLeft &&
+            !neutralLines[3].RightToLeft && !neutralLines[4].RightToLeft,
+            "Neutral lines must inherit the first direction or the preceding paragraph direction");
+    auto longStyle = style;
+    longStyle.width = 74;
+    longStyle.wrap_lines = true;
+    const std::string unbroken(199, 'W');
+    const auto longExtent = backend.measure(unbroken, 1, longStyle.font_size_px, 70);
+    std::fill(frame.pixels.begin(), frame.pixels.end(), sentinel);
+    const auto firstTokenPage = backend.draw(frame, unbroken, 1, longStyle);
+    const auto firstPixels = frame.pixels;
+    longStyle.first_line = firstTokenPage.max_first_line;
+    std::fill(frame.pixels.begin(), frame.pixels.end(), sentinel);
+    const auto lastPage = backend.draw(frame, unbroken, 1, longStyle);
+    require(firstTokenPage.line_count > 1 && longExtent.width <= 70 && firstTokenPage.has_more &&
+            lastPage.visible_lines > 0 && lastPage.first_line == firstTokenPage.max_first_line &&
+            !lastPage.has_more && frame.pixels != firstPixels,
+            "A long ASCII token must break and remain reachable on the final page");
     // These are submitted as valid UTF-8 by the VM. The first samples form
     // a contextual ligature or conjunct. Spaces in the controls break it.
     struct ShapingCase {
@@ -469,6 +517,33 @@ int main(){try{
     const auto referenceEdit = editLongDescription();
     const auto defaultBackend = odh_host::set_text_overlay_backend(backend);
     require(editLongDescription() == referenceEdit, "The portable fallback and PC must commit the same mixed text edit");
+    {
+        std::string description;
+        for (int n = 0; n < 12; ++n) description += "abcdefghijklmnopqrstuvwxyz0123456789";
+        FrontDialog details;
+        Canvas field(800, 600);
+        std::string accepted;
+        details.ShowLotDetails("Lot", description, "Lot details", {"Save", "Cancel"},
+            [&](int choice, const std::string&, const std::string& value) {
+                if (choice == 0) accepted = value;
+            });
+        require(details.Draw(field) && details.ReadingArea().H > 0,
+                "A long ASCII token must expose the lot description reading area");
+        const auto first = field.Px;
+        const auto readingArea = details.ReadingArea();
+        simapp::AppInput scroll;
+        scroll.WheelY = -100;
+        scroll.TouchX = readingArea.X + 1;
+        scroll.TouchY = readingArea.Y + 1;
+        details.Update(scroll);
+        field.Clear(simapp::RGBA(0, 0, 0));
+        require(details.Draw(field) && field.Px != first,
+                "Scrolling to the end of a long ASCII lot description must reveal more text");
+        simapp::AppInput save;
+        save.Down = simapp::BTN_A;
+        details.Update(save);
+        require(accepted == description, "Rendering and scrolling must preserve every byte saved by Lot Details");
+    }
     odh_host::set_text_overlay_backend(defaultBackend);
     std::cout << "Hebrew long edit: Home/End viewport and logical Left/Delete/Insert round-trip\n";
     FrontDialog dialog;

@@ -37,7 +37,8 @@ struct UTF8Line {
     std::string Logical;
 };
 int TextWidthUTF8(TS1Size size, const UTF8Line& line);
-std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth);
+std::vector<UTF8Line> WrapUTF8(TS1Size size, std::string_view text, int maxWidth,
+                               bool inheritParagraphDirection = false);
 std::vector<UTF8Line> WrapUTF8(FontId font, std::string_view text, int maxWidth);
 int TextUTF8(Canvas& canvas, TS1Size size, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow = 0);
 int TextUTF8(Canvas& canvas, FontId font, int x, int y, const UTF8Line& line, uint32_t color, uint32_t shadow = 0);
