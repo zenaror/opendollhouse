@@ -1359,7 +1359,7 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
 #ifndef __3DS__
     if (Desktop && in.TouchCamera) {
         // Camera capture must not pass through the right button's edit,
-        // selection or cancel actions. Keep the held preview on its tile.
+        // selection or cancel actions.
         P.Down=P.Held=P.Up=P.Click=false;
         CutFollow=false;
         const bool canvas=AllowsPortableWorldTouch(in.TouchX,in.TouchY);
@@ -1369,6 +1369,11 @@ void LotScreen::Input(const AppInput& in, double dtMs, double timeMs, [[maybe_un
         }
         const auto motion=Camera.Update(in,canvas,!canvas,false,{},dtMs);
         ApplyDesktopCameraMotion(motion);
+        // Reproject only the held preview, as the PC does after camera motion.
+        // A newly valid facing can determine the result of a later placement.
+        if (canvas && Holder->Holding &&
+            (CurrentMode == Mode::Buy || CurrentMode == Mode::Build))
+            Holder->Update(in.TouchX,in.TouchY,false);
         if (motion.right_drag) {
             odh_host::OriginalCursorPolicyInput cursor;
             cursor.domain=odh_host::OriginalCursorDomain::world_canvas;

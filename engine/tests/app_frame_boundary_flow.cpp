@@ -979,15 +979,19 @@ static int portableDesktopTouch(App& app,LotSession& session) {
     lot.Buy->DesktopQueryVisible=false;
     const auto pcDelta=drag(false);
     require(holder.Holding && holder.Holding->GUID==guid,"PC pan lost the ordinary catalog preview");
+    const auto pcPosition=holder.Holding->TilePos;
+    const auto pcFacing=holder.Holding->Dir;
+    const auto pcValidity=holder.Holding->CanPlace;
     session.World()->State.CenterTile(center);
     require(lot.Buy->Select(selected),"fixture could not reopen the same description after the PC pan");
     frame16(app);
-    const auto direction=holder.Holding->Dir;
-    const auto preview=holder.Holding->TilePos;
     const auto touchDelta=drag(true);
-    require(session.Budget()==50000 && holder.Holding && holder.Holding->TilePos==preview &&
-            holder.Holding->Dir==direction && !holder.Holding->Clicked && !lot.Buy->DesktopQueryVisible,
-            "two-finger camera capture moved or placed a held object");
+    require(session.Budget()==50000 && holder.Holding && holder.Holding->GUID==guid &&
+            !holder.Holding->Clicked && !lot.Buy->DesktopQueryVisible,
+            "a two-finger pan must keep the object in hand and avoid a purchase");
+    require(holder.Holding->TilePos==pcPosition && holder.Holding->Dir==pcFacing &&
+            holder.Holding->CanPlace==pcValidity,
+            "the held preview after a two-finger pan must match the PC camera gesture");
     std::cout<<"camera movement touch "<<touchDelta.X<<' '<<touchDelta.Y<<" PC "<<pcDelta.X<<' '<<pcDelta.Y<<'\n';
     require(pcDelta!=st::Vector2{} && std::abs(pcDelta.X-touchDelta.X)<.0001 &&
             std::abs(pcDelta.Y-touchDelta.Y)<.0001,
