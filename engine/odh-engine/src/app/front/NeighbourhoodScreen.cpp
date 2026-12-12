@@ -1584,9 +1584,7 @@ void NeighbourhoodScreen::GoToNeighbourhood(int n) {
         Dialog.Show("Error", err, { "OK" }, nullptr);
         return;
     }
-    auto proposed = _FE->Settings();
-    proposed.LastNeighbourhood = n;
-    const bool saved = _FE->ApplySettings(proposed);
+    const bool saved = _FE->SaveSettings();
     Enter(Area::Neighbourhood);
     if (!saved) {
         auto& text = FrontStrings::Get();

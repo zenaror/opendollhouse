@@ -337,6 +337,17 @@ SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& val
 }
 
 SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& valid, std::string* log, uint64_t maxBytes) {
+    return RecoverImpl(path, valid, valid, false, log, maxBytes);
+}
+
+SafeFile::Result SafeFile::RecoverConfirmedText(const std::string& path, const Validator& complete,
+                                               const Validator& validBackup) {
+    return RecoverImpl(path, complete, validBackup, Size(path + ".pending") >= 0, nullptr, UINT64_MAX);
+}
+
+SafeFile::Result SafeFile::RecoverImpl(const std::string& path, const Validator& valid,
+                                      const Validator& validBackup, bool backupOnly,
+                                      std::string* log, uint64_t maxBytes) {
     auto say = [&](const std::string& l) { Say(l); if (log) *log += l + "\n"; };
     static const char* kinds[] = { ".new", ".tmp", ".bak" }; // newest first: .new / .tmp are complete once <path> moved
     std::vector<uint8_t> data;
@@ -352,11 +363,16 @@ SafeFile::Result SafeFile::Recover(const std::string& path, const Validator& val
         }
     }
     for (const char* k : kinds) {
+        const bool backup = std::strcmp(k, ".bak") == 0;
+        if (backupOnly && !backup) continue;
         std::string cand = path + k;
         if (!Exists(cand)) continue;
         std::vector<uint8_t> c;
         ReleaseHandles(cand);
-        if (!st::ReadAllBytes(cand, c, maxBytes) || !valid(c)) { say("ignored " + cand + " (incomplete)"); continue; }
+        if (!st::ReadAllBytes(cand, c, maxBytes) || !(backup ? validBackup : valid)(c)) {
+            say("ignored " + cand + " (incomplete)");
+            continue;
+        }
         std::string why;
         std::string damaged;
         if (present) {

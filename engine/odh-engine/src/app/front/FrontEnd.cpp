@@ -39,6 +39,29 @@ bool CompleteOptionsWrite(const std::vector<uint8_t>& bytes) {
     const auto result = std::from_chars(lastLine.data() + sizeof(LastNeighbourhoodKey) - 1, end, neighbourhood);
     return result.ec == std::errc{} && result.ptr == end;
 }
+
+bool ReadableOptionsBackup(const std::vector<uint8_t>& bytes) {
+    if (CompleteOptionsWrite(bytes)) return true;
+    // A backup is the former primary. Older profiles had plain key/value
+    // entries and no footer, but an empty or binary file is not a profile.
+    if (bytes.empty() || std::any_of(bytes.begin(), bytes.end(), [](uint8_t c) {
+        return c < 32 && c != '\n' && c != '\r' && c != '\t';
+    })) return false;
+    std::istringstream lines(std::string(bytes.begin(), bytes.end()));
+    std::string line;
+    while (std::getline(lines, line)) {
+        const auto equals = line.find('=');
+        if (equals == std::string::npos || equals == 0 || equals > 63 ||
+            line.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != equals)
+            continue;
+        const auto first = line.find_first_not_of(" \t", equals + 1);
+        if (first == std::string::npos) continue;
+        const auto* begin = line.data() + first + (line[first] == '+');
+        int value;
+        if (std::from_chars(begin, line.data() + line.size(), value).ec == std::errc{}) return true;
+    }
+    return false;
+}
 }
 
 void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool compactGraphics) {
@@ -58,7 +81,7 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
     FILE* f = fopen(path.c_str(), "r");
     using FSO::Files::SafeFile;
     if (!f && SafeFile::HasLeftover(path) && !SafeFile::Exists(path) &&
-        SafeFile::Recover(path, CompleteOptionsWrite) == SafeFile::Result::Restored) {
+        SafeFile::RecoverConfirmedText(path, CompleteOptionsWrite, ReadableOptionsBackup) == SafeFile::Result::Restored) {
         f = fopen(path.c_str(), "r");
     }
     if (!f) return;
@@ -253,11 +276,13 @@ bool FrontEnd::SaveSettings() {
 }
 
 bool FrontEnd::ApplySettings(const FrontSettings& proposed) {
-    if (!proposed.Save(_Cfg.SaveRoot + "/sims_options.txt")) {
+    auto toSave = proposed;
+    if (_Model.Current >= 0) toSave.LastNeighbourhood = _Model.Current;
+    if (!toSave.Save(_Cfg.SaveRoot + "/sims_options.txt")) {
         if (SettingsSaveFailed) SettingsSaveFailed();
         return false;
     }
-    _Settings = proposed;
+    _Settings = toSave;
     if (SettingsChanged) SettingsChanged(_Settings);
     return true;
 }

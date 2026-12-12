@@ -73,6 +73,11 @@ public:
     static Result Recover(const std::string& path, const Validator& valid, std::string* log = nullptr);
     /// Reject oversized candidates before loading the record into memory.
     static Result Recover(const std::string& path, const Validator& valid, std::string* log, uint64_t maxBytes);
+    /// Recover text written by both the legacy and confirmed writers. A
+    /// remaining .pending identifies an unconfirmed write, so only .bak can
+    /// restore the previous primary. Backups may have an older valid format.
+    static Result RecoverConfirmedText(const std::string& path, const Validator& complete,
+                                       const Validator& validBackup);
     /// Finds a free name for a file or directory being set aside, or returns empty on failure.
     static std::string UnusedDamageBackup(const std::string& path);
     /// Recover() for every IFF in `dir` that has a .new / .tmp / .bak leftover (one directory listing). Returns the
@@ -91,6 +96,9 @@ public:
     /// Writes since start (tests).
     static uint64_t Writes, Failures, Recovered;
 private:
+    static Result RecoverImpl(const std::string& path, const Validator& valid,
+                              const Validator& validBackup, bool backupOnly,
+                              std::string* log, uint64_t maxBytes);
     static FILE* BeginWriteToStage(const std::string& path, const std::string& stage, std::string* error);
     static bool EndWriteFromStage(const std::string& path, const std::string& stage, FILE* f, std::string* error,
                                   bool writeOk, BackupPolicy backupPolicy, int64_t expectedBytes);

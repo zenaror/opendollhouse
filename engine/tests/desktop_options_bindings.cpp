@@ -244,6 +244,19 @@ int main(){try{
     front::FrontSettings installedSave;installedSave.Load(preferences.string());
     need(installedSave.MusicVolume==70&&read(preferences)==newSettings,
          "existing preferences take precedence over an uncommitted write");
+    const auto confirmedStage=dir/"interrupted-options.txt.pending";
+    std::filesystem::rename(preferences, backup);
+    { std::ofstream stage(confirmedStage); stage << oldSettings; }
+    front::FrontSettings resumedConfirmed;
+    resumedConfirmed.Load(preferences.string());
+    need(resumedConfirmed.MusicVolume==70 && read(preferences)==newSettings,
+         "an interrupted confirmed write restores its backup ahead of stale legacy staging");
+    std::filesystem::remove(preferences);
+    { std::ofstream legacy(backup); legacy << "MusicVolume=27"; }
+    front::FrontSettings resumedLegacy;
+    resumedLegacy.Load(preferences.string());
+    need(resumedLegacy.MusicVolume==27 && read(preferences)=="MusicVolume=27",
+         "the former primary can be recovered from backup in the legacy schema");
     // Exercise the native preference -> App settings callback -> actual World
     // consumer and rasterizer. No content, simulation updates or game saves.
     App app;
@@ -268,26 +281,33 @@ int main(){try{
     { std::ofstream keep(blockedStage/"keep"); keep << "occupied"; }
     int notified = 0;
     app._Front->SettingsSaveFailed = [&] { ++notified; };
+    const auto previousNeighbourhood = graphics.LastNeighbourhood;
+    app._Front->Model().Current = previousNeighbourhood + 1;
+    need(!app._Front->SaveSettings() && notified == 1 &&
+        graphics.LastNeighbourhood == previousNeighbourhood && read(liveOptions) == liveBefore,
+        "a failed save does not publish the newly opened neighborhood");
     auto proposed = graphics;
     proposed.AntiAlias = false;
-    need(!app._Front->ApplySettings(proposed) && notified == 1 &&
+    need(!app._Front->ApplySettings(proposed) && notified == 2 &&
         graphics.AntiAlias && world.State.OriginalSpriteAntialiasing && read(liveOptions) == liveBefore,
         "a blocked options write warns and leaves the preference, renderer and disk unchanged");
     front::GameOptions compact;
     compact.FE = app._Front.get();
     const bool previousEffects = graphics.InterfaceEffects;
-    need(compact.Tap("gopt_effects", &world) && notified == 2 &&
+    need(compact.Tap("gopt_effects", &world) && notified == 3 &&
         graphics.InterfaceEffects == previousEffects && read(liveOptions) == liveBefore,
         "the compact options panel warns and keeps its previous value on a blocked write");
     std::filesystem::remove(blockedStage/"keep");
     std::filesystem::remove(blockedStage);
-    need(app._Front->ApplySettings(proposed) && notified == 2 &&
+    need(app._Front->ApplySettings(proposed) && notified == 3 &&
         !graphics.AntiAlias && !world.State.OriginalSpriteAntialiasing,
         "a retry publishes the option and updates the actual renderer after successful write");
     { std::ofstream stage(blockedStage); stage << liveBefore; }
     front::FrontSettings resumedAfterFailure;
     resumedAfterFailure.Load(liveOptions.string());
-    need(!resumedAfterFailure.AntiAlias, "unpublished options must not override the last saved preference");
+    need(!resumedAfterFailure.AntiAlias &&
+        resumedAfterFailure.LastNeighbourhood == app._Front->Model().Current,
+        "a later option save remembers the open neighborhood and ignores unpublished options");
     graphics.AntiAlias=false;
     app._Front->SaveSettings();
     front::FrontSettings antialiasReopened;
