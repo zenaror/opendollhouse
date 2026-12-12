@@ -613,8 +613,15 @@ void CASScreen::OnButtons(const AppInput& in) {
     int n = (int)_Family.Members.size();
     if (n > 0 && (d & BTN_LEFT)) _Selected = _Selected <= 0 ? n - 1 : _Selected - 1;
     if (n > 0 && (d & BTN_RIGHT)) _Selected = (_Selected + 1) % n;
-    if (d & BTN_X) { if (n < CASFamilyDesc::MaxMembers) BeginEdit(-1); return; }
-    if (d & BTN_A) { if (_Selected >= 0 && _Selected < n) BeginEdit(_Selected); else if (n < CASFamilyDesc::MaxMembers) BeginEdit(-1); return; }
+    if (d & BTN_X) {
+        if (ControlEnabled(odh_host::CasControl::add)) BeginEdit(-1);
+        return;
+    }
+    if (d & BTN_A) {
+        if (_Selected >= 0 && _Selected < n) BeginEdit(_Selected);
+        else if (ControlEnabled(odh_host::CasControl::add)) BeginEdit(-1);
+        return;
+    }
     if (d & BTN_Y) { if (_Selected >= 0 && _Selected < n) OnTap("delete", 0, 0); return; }
     if (d & BTN_SELECT) EditText("familyname");
     if (d & BTN_START) RequestDone();

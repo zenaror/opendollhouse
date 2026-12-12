@@ -2226,6 +2226,19 @@ static int casDefault(bool desktop, const std::string& data, const std::string& 
         leaveName.TextCancel = true;
         screen.Update(leaveName, 16);
     }
+    const auto unnamed = screen.Describe();
+    for (auto button : {BTN_X, BTN_A}) {
+        press(button);
+        require(screen.Describe() == unnamed, "an unnamed family must stay on the family page");
+    }
+    press(BTN_SELECT);
+    if (desktop) {
+        AppInput surname;
+        surname.TextEvents.push_back({AppInput::TextEvent::Type::Insert, "Parity"});
+        surname.TextEvents.push_back({AppInput::TextEvent::Type::Accept, {}});
+        screen.Update(surname, 16);
+    }
+    require(screen.Describe() != unnamed, "the family surname must be confirmed before Add");
     press(BTN_X);
     if (desktop) {
         require(screen.WantsTextInput(), "First name field did not open in CAS");
