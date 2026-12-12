@@ -23,9 +23,18 @@ that kit alongside the VPK because the text-conversion library is statically
 linked under the LGPL. This is not a public release and still needs package,
 emulator and device validation.
 
-## Diagnostic VPK
+## PluginDevVita logs
 
-For a PluginDevVita session, set `ODH_VITA_BRIDGE_DIAGNOSTICS=ON` for the same
+The regular VPK checks the local bridge once at startup. When the bridge is
+active and its log directory is available, the game publishes its reports under
+`ux0:/data/PluginDevVita/OpenDollhouse`. Otherwise it uses
+`ux0:/data/OpenDollhouse/cache`. A session uses one destination for checkpoints,
+recovery and the final report. Restart the game after enabling or disabling the
+bridge. The regular VPK uses the usual saves in both cases.
+
+### Diagnostic VPK
+
+For an isolated diagnostic profile, set `ODH_VITA_BRIDGE_DIAGNOSTICS=ON` for the same
 build script. The default output directory is then `build/vita-bridge-app`.
 The VPK is named **OpenDollhouse Diagnostics** on the device. It uses the same
 title ID, `ODH000001`, so keep the regular VPK available to restore afterward.

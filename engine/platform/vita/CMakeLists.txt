@@ -18,7 +18,7 @@ set(Iconv_IS_BUILT_IN FALSE CACHE BOOL "Use the Vita static conversion library" 
 set(Iconv_INCLUDE_DIR "${ODH_VITA_ICONV_ROOT}/include" CACHE PATH "Vita iconv header" FORCE)
 set(Iconv_LIBRARY "${ODH_VITA_ICONV_ROOT}/lib/libiconv.a" CACHE FILEPATH "Vita iconv library" FORCE)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../.." "${CMAKE_BINARY_DIR}/engine-root")
-add_executable(opendollhouse VitaMain.cpp StdioCapture.cpp PrintfFormatCompat.cpp ../desktop/SdlAudio.cpp
+add_executable(opendollhouse VitaMain.cpp DevBridge.cpp StdioCapture.cpp PrintfFormatCompat.cpp ../desktop/SdlAudio.cpp
   "${CMAKE_CURRENT_LIST_DIR}/../../../tools/reference_patch_setup.cpp")
 target_compile_features(opendollhouse PRIVATE cxx_std_17)
 target_compile_definitions(opendollhouse PRIVATE SDL_MAIN_HANDLED ODH_PLATFORM_VITA)
@@ -27,7 +27,7 @@ if(ODH_VITA_BRIDGE_DIAGNOSTICS)
   target_compile_definitions(opendollhouse PRIVATE ODH_VITA_BRIDGE_DIAGNOSTICS)
   set(odh_vita_name "OpenDollhouse Diagnostics")
 endif()
-target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub)
+target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub SceNet_stub SceSysmodule_stub)
 # The installed Vita newlib does not support the C99 z/j/t printf lengths.
 # Keep this ABI adapter local to this executable, including static dependencies.
 # vita-elf-create appends SCE metadata to the executable segment. Reserve a

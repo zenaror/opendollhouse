@@ -46,6 +46,7 @@
 #include <psp2/appmgr.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
+#include "../vita/DevBridge.h"
 #include "../vita/StdioCapture.h"
 #elif defined(ODH_PLATFORM_SWITCH)
 #include <switch.h>
@@ -509,18 +510,32 @@ int Run(Options options) {
     }
 #endif
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
-#if defined(ODH_VITA_BRIDGE_DIAGNOSTICS)
-    // The bridge reads published logs from its development workspace. Keep
-    // game data, caches and saves outside that workspace.
+    fs::path logDirectory = options.cache;
+#if defined(ODH_PLATFORM_VITA)
+    // Choose one sink at startup for the recovery, archive and final reports.
     const fs::path bridgeLogs = "ux0:/data/PluginDevVita/OpenDollhouse";
-    for (const auto* root : {&options.data, &options.saves, &options.cache}) {
-        if (odh::hostfs::contains_path(*root, bridgeLogs) || odh::hostfs::contains_path(bridgeLogs, *root))
-            throw std::runtime_error("The Vita diagnostic log directory must be separate from game data, saves and cache.");
-    }
-    odh::console::EnsureDeviceDirectory(bridgeLogs.generic_string());
-    OpenSessionLog(bridgeLogs / "opendollhouse-session.log");
+    const auto roots = {options.data, options.saves, options.cache};
+    const bool separate = std::none_of(roots.begin(), roots.end(), [&](const auto& root) {
+        return odh::hostfs::contains_path(root, bridgeLogs) || odh::hostfs::contains_path(bridgeLogs, root);
+    });
+#if defined(ODH_VITA_BRIDGE_DIAGNOSTICS)
+    const bool useBridge = true;
 #else
-    OpenSessionLog(options.cache / "opendollhouse-session.log");
+    const bool useBridge = separate && odh::vita::DevBridgeActive();
+#endif
+    if (useBridge && separate) {
+        try {
+            odh::console::EnsureDeviceDirectory(bridgeLogs.generic_string());
+            logDirectory = bridgeLogs;
+        } catch (const std::runtime_error&) {
+            // An unavailable development directory must not prevent launch.
+        }
+    }
+#endif
+    OpenSessionLog(logDirectory / "opendollhouse-session.log");
+#if defined(ODH_PLATFORM_VITA)
+    std::printf("[vita-bridge] title_id=ODH000001 log_destination=%s\n",
+                logDirectory == bridgeLogs ? "bridge" : "cache");
 #endif
     ConsoleStage("startup");
 #else
