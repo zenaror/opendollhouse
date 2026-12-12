@@ -77,7 +77,10 @@ public:
 
     // Before starting resource readers and audio. Keep the last interrupted
     // session across relaunch, independently of the last completed TXT.
-    void StartRecovery(const std::string& directory) noexcept try {
+    bool StartRecovery(const std::string& directory) noexcept try {
+        // At startup a second attempt may choose a fallback directory.
+        RecoveryPath.clear();
+        ArchiveDirectory.clear();
         Started = std::time(nullptr);
         StartupTick = static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count());
         const std::string completed = directory + "/opendollhouse-session.log";
@@ -92,13 +95,18 @@ public:
             // Publish the copy before replacing the active report. If either
             // write fails there is still a validated copy of the old session.
             if ((HasSessionEvidence(interrupted) || !HasSessionEvidence(ReadCheckpoint(previous))) &&
-                !FSO::Files::SafeFile::Write(previous, interrupted.data(), interrupted.size())) return;
+                !FSO::Files::SafeFile::Write(previous, interrupted.data(), interrupted.size())) return false;
         }
         RecoveryPath = active;
-        if (WriteCheckpoint(CheckpointStage::Startup)) ++CheckpointPublications;
-        else ++CheckpointFailures;
+        if (!WriteCheckpoint(CheckpointStage::Startup)) {
+            ++CheckpointFailures;
+            return false;
+        }
+        ++CheckpointPublications;
+        return true;
     } catch (...) {
         // The game can still start when the cache cannot be written.
+        return false;
     }
 
     void RequestFirstLoadCheckpoint() noexcept {

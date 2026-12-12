@@ -64,6 +64,35 @@ static void Append(SessionLog& log, std::string_view line) { log.Append(line.dat
 static constexpr auto Ready = [](auto publish) noexcept { return publish(); };
 static constexpr auto Busy = [](auto) noexcept { return false; };
 
+static void TestStartupFallback(const fs::path& root) {
+    const auto primary = root / "primary";
+    const auto fallback = root / "cache";
+    const auto stagingCollision = primary / (std::string(Active) + ".new");
+    fs::create_directories(stagingCollision);
+    fs::create_directories(fallback);
+    Write(stagingCollision / "sentinel", "pre-existing entry");
+    Write(primary / Exported, "previous complete report");
+
+    SessionLog log;
+    Append(log, "startup lines before destination selection\n");
+    Check(!log.StartRecovery(primary.string()), "startup must report a publication failure");
+    Check(log.StartRecovery(fallback.string()), "startup must publish to a writable fallback");
+    Append(log, "frames after selecting the cache\n");
+    log.RequestCheckpoint(SessionLog::CheckpointStage::CompletedFrame);
+    Check(log.ServiceRecovery(0, Ready), "later checkpoints must use the selected fallback");
+    const auto recovery = Read(fallback / Active);
+    Check(recovery.find("frames after selecting the cache") != std::string::npos,
+          "the selected checkpoint must contain the captured frames");
+    Check(log.Export((fallback / Exported).string(), nullptr), "final report must use the fallback");
+    const auto completed = Read(fallback / Exported);
+    Check(completed.find("startup lines before destination selection") != std::string::npos &&
+              completed.find("frames after selecting the cache") != std::string::npos,
+          "the selected report must retain the entire startup capture");
+    Check(!fs::exists(primary / Active) && Read(stagingCollision / "sentinel") == "pre-existing entry" &&
+              Read(primary / Exported) == "previous complete report",
+          "fallback must preserve the previous destination");
+}
+
 class Stream : public simaudio::AudioStream {
 public:
     int Channels() const override { return 1; }
@@ -787,6 +816,7 @@ int main(int argc, char** argv) try {
     Check(argc == 2, "expected an output directory");
     const fs::path root = fs::path(argv[1]) / "portable-session-log-fixture";
     fs::remove_all(root);
+    TestStartupFallback(root / "startup-fallback");
     TestMixerWindow(root / "mixer");
     TestContinuousStreaming(root / "continuous");
     TestCheckpoints(root / "normal");

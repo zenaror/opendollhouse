@@ -277,7 +277,7 @@ odh::console::SessionLog* ActiveSessionLog() noexcept {
 #endif
 }
 
-void OpenSessionLog(const fs::path& path) {
+void OpenSessionLog(const fs::path& path, const fs::path& fallback = {}) {
     SessionLogPath = path.string();
 #if defined(ODH_PLATFORM_VITA)
     odh::vita::CaptureStdio();
@@ -303,7 +303,11 @@ void OpenSessionLog(const fs::path& path) {
 #if defined(ODH_VITA_BRIDGE_DIAGNOSTICS)
     std::printf("[vita-bridge] title_id=ODH000001 profile=diagnostics\n");
 #endif
-    ActiveSessionLog()->StartRecovery(path.parent_path().string());
+    auto& log = *ActiveSessionLog();
+    if (!log.StartRecovery(path.parent_path().string()) && !fallback.empty() && fallback != path) {
+        SessionLogPath = fallback.string();
+        log.StartRecovery(fallback.parent_path().string());
+    }
 }
 
 void ExportSessionLog() {
@@ -532,10 +536,13 @@ int Run(Options options) {
         }
     }
 #endif
-    OpenSessionLog(logDirectory / "opendollhouse-session.log");
 #if defined(ODH_PLATFORM_VITA)
+    const auto bridgeLog = bridgeLogs / "opendollhouse-session.log";
+    OpenSessionLog(logDirectory / bridgeLog.filename(), options.cache / bridgeLog.filename());
     std::printf("[vita-bridge] title_id=ODH000001 log_destination=%s\n",
-                logDirectory == bridgeLogs ? "bridge" : "cache");
+                SessionLogPath == bridgeLog.string() ? "bridge" : "cache");
+#else
+    OpenSessionLog(logDirectory / "opendollhouse-session.log");
 #endif
     ConsoleStage("startup");
 #else
