@@ -82,11 +82,10 @@ static void DrawFrame(Canvas& c, const Canvas& strip, int frames, int frame, int
     }
 }
 
-void GameOptions::Changed() {
-    if (!FE) return;
-    auto& st = FE->Settings();
-    FrontVolumes(st.SoundVolume, st.MusicVolume, st.VoxVolume);
-    FE->SaveSettings(); // also fires FrontEnd::SettingsChanged (free will / autonomy for the simulation)
+bool GameOptions::Changed(const FrontSettings& proposed) {
+    if (!FE || !FE->ApplySettings(proposed)) return false;
+    FrontVolumes(proposed.SoundVolume, proposed.MusicVolume, proposed.VoxVolume);
+    return true;
 }
 
 void GameOptions::Draw(Canvas& c, const Rect& area, const std::function<void(const Rect&, const std::string&)>& hit,
@@ -277,8 +276,7 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, s
     if (id == "gopt_background" && (!FE || !FE->HasHostFocusEvents())) return false;
     if (id == "gopt_tutorial_reset" && (!FE || !FE->Model().CanResetTutorial())) return false;
     const auto& T = GameText::Get();
-    FrontSettings dummy;
-    FrontSettings& st = FE ? FE->Settings() : dummy;
+    FrontSettings st = FE ? FE->Settings() : FrontSettings{};
     if (id.rfind("gopt_terrain", 0) == 0 && !CaptureLotDetailCapabilities(st, world).Terrain) return false;
     if (id.rfind("gopt_chardetail", 0) == 0 && !CaptureLotDetailCapabilities(st, world).Character) return false;
     auto help = [&](int titleIdx) {
@@ -303,8 +301,7 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, s
         int& volume = channel == "fx" ? st.SoundVolume : channel == "music" ? st.MusicVolume : st.VoxVolume;
         if (volume != step * 10) {
             volume = step * 10;
-            help(channel == "fx" ? 44 : channel == "music" ? 47 : 50);
-            Changed();
+            if (Changed(st)) help(channel == "fx" ? 44 : channel == "music" ? 47 : 50);
         }
         return true;
     }
@@ -316,24 +313,23 @@ bool GameOptions::Tap(const std::string& id, const FSO::LotView::World* world, s
     else if (id == "gopt_graphics") togglePage(Page::Graphics);
     else if (id == "gopt_sound") togglePage(Page::Sound);
     else if (id == "gopt_play") togglePage(Page::Play);
-    else if (id == "gopt_aa") { st.AntiAlias = !st.AntiAlias; help(14); Changed(); }
-    else if (id == "gopt_shadows") { st.Shadows = !st.Shadows; help(17); Changed(); }
-    else if (id == "gopt_lighting") { st.Lighting = !st.Lighting; help(20); Changed(); }
-    else if (id == "gopt_effects") { st.InterfaceEffects = !st.InterfaceEffects; help(23); Changed(); }
-    else if (id.rfind("gopt_terrain", 0) == 0) { st.TerrainDetail = atoi(id.c_str() + 12); help(28); Changed(); }
+    else if (id == "gopt_aa") { st.AntiAlias = !st.AntiAlias; if (Changed(st)) help(14); }
+    else if (id == "gopt_shadows") { st.Shadows = !st.Shadows; if (Changed(st)) help(17); }
+    else if (id == "gopt_lighting") { st.Lighting = !st.Lighting; if (Changed(st)) help(20); }
+    else if (id == "gopt_effects") { st.InterfaceEffects = !st.InterfaceEffects; if (Changed(st)) help(23); }
+    else if (id.rfind("gopt_terrain", 0) == 0) { st.TerrainDetail = atoi(id.c_str() + 12); if (Changed(st)) help(28); }
     else if (id.rfind("gopt_chardetail", 0) == 0) {
-        if (st.ApplyCharacterDetail(atoi(id.c_str() + 15))) { help(31); Changed(); }
+        if (st.ApplyCharacterDetail(atoi(id.c_str() + 15)) && Changed(st)) help(31);
     }
-    else if (id == "gopt_autocenter") { st.AutoCentering = !st.AutoCentering; help(56); Changed(); }
+    else if (id == "gopt_autocenter") { st.AutoCentering = !st.AutoCentering; if (Changed(st)) help(56); }
     else if (id == "gopt_freewill") {
         st.FreeWill = !*liveFreeWill;
-        help(59);
-        Changed();
+        if (Changed(st)) help(59);
     }
-    else if (id == "gopt_edgescroll") { st.EdgeScrolling = !st.EdgeScrolling; help(62); Changed(); }
-    else if (id == "gopt_background") { st.BackgroundSimulation = !st.BackgroundSimulation; help(65); Changed(); }
-    else if (id == "gopt_html") { st.ExportHTML = !st.ExportHTML; help(81); Changed(); }
-    else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; help(72); Changed(); }
+    else if (id == "gopt_edgescroll") { st.EdgeScrolling = !st.EdgeScrolling; if (Changed(st)) help(62); }
+    else if (id == "gopt_background") { st.BackgroundSimulation = !st.BackgroundSimulation; if (Changed(st)) help(65); }
+    else if (id == "gopt_html") { st.ExportHTML = !st.ExportHTML; if (Changed(st)) help(81); }
+    else if (id == "gopt_quicktips") { st.QuickTips = !st.QuickTips; if (Changed(st)) help(72); }
     return true;
 }
 

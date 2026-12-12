@@ -17,6 +17,7 @@
 #include "files/LoadProgress.h"
 #include <cstdio>
 #include <cstdlib>
+#include <sstream>
 #include <string_view>
 
 namespace simapp { namespace front {
@@ -153,24 +154,36 @@ void FrontSettings::Load(const std::string& path, bool handheldGraphics, bool co
     }
 }
 
-void FrontSettings::Save(const std::string& path) const {
-    FILE* f = FSO::Files::SafeFile::BeginWrite(path); // FIX(sims) SAVE: the crash-safe writer
-    if (!f) return;
-    fputs(OptionsHeader, f);
-    fprintf(f, "OptionsVersion=1\n");
-    if (HandheldGraphics) fprintf(f, "HandheldGraphicsVersion=4\n");
-    if (CompactGraphics) fprintf(f, "CompactAntialiasPreference=1\n");
-    fprintf(f, "AntiAlias=%d\n", AntiAlias);
-    fprintf(f, "Shadows=%d\nLighting=%d\nInterfaceEffects=%d\nTerrainDetail=%d\nCharacterDetail=%d\n", Shadows, Lighting, InterfaceEffects, TerrainDetail, CharacterDetail);
-    fprintf(f, "SoundVolume=%d\nMusicVolume=%d\nVoxVolume=%d\n", SoundVolume, MusicVolume, VoxVolume);
-    fprintf(f, "AutoCentering=%d\nFreeWill=%d\nEdgeScrolling=%d\nQuickTips=%d\nAutoSnapshot=%d\nLivePIP=%d\nAutonomyLevel=%d\n", AutoCentering, FreeWill, EdgeScrolling, QuickTips, AutoSnapshot, LivePIP, AutonomyLevel);
-    fprintf(f, "BackgroundSimulation=%d\n", BackgroundSimulation);
+bool FrontSettings::Save(const std::string& path) const {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << OptionsHeader << "OptionsVersion=1\n";
+    if (HandheldGraphics) out << "HandheldGraphicsVersion=4\n";
+    if (CompactGraphics) out << "CompactAntialiasPreference=1\n";
+    out << "AntiAlias=" << AntiAlias << '\n'
+        << "Shadows=" << Shadows << '\n'
+        << "Lighting=" << Lighting << '\n'
+        << "InterfaceEffects=" << InterfaceEffects << '\n'
+        << "TerrainDetail=" << TerrainDetail << '\n'
+        << "CharacterDetail=" << CharacterDetail << '\n'
+        << "SoundVolume=" << SoundVolume << '\n'
+        << "MusicVolume=" << MusicVolume << '\n'
+        << "VoxVolume=" << VoxVolume << '\n'
+        << "AutoCentering=" << AutoCentering << '\n'
+        << "FreeWill=" << FreeWill << '\n'
+        << "EdgeScrolling=" << EdgeScrolling << '\n'
+        << "QuickTips=" << QuickTips << '\n'
+        << "AutoSnapshot=" << AutoSnapshot << '\n'
+        << "LivePIP=" << LivePIP << '\n'
+        << "AutonomyLevel=" << AutonomyLevel << '\n'
+        << "BackgroundSimulation=" << BackgroundSimulation << '\n';
 #ifdef __3DS__
-    fprintf(f, "CompactHtmlPreference=1\n");
+    out << "CompactHtmlPreference=1\n";
 #endif
-    fprintf(f, "ExportHTML=%d\n", ExportHTML);
-    fprintf(f, "PlayIntro=%d\n%s%d\n", PlayIntro, LastNeighbourhoodKey, LastNeighbourhood);
-    FSO::Files::SafeFile::EndWrite(path, f);
+    out << "ExportHTML=" << ExportHTML << '\n'
+        << "PlayIntro=" << PlayIntro << '\n'
+        << LastNeighbourhoodKey << LastNeighbourhood << '\n';
+    return out && FSO::Files::SafeFile::WriteConfirmedText(path, out.str());
 }
 
 // ======================================================================= front end
@@ -235,9 +248,18 @@ void FrontEnd::AdvanceBootCaption() {
     _LastBootFrameMs = now;
 }
 
-void FrontEnd::SaveSettings() {
-    _Settings.Save(_Cfg.SaveRoot + "/sims_options.txt");
+bool FrontEnd::SaveSettings() {
+    return ApplySettings(_Settings);
+}
+
+bool FrontEnd::ApplySettings(const FrontSettings& proposed) {
+    if (!proposed.Save(_Cfg.SaveRoot + "/sims_options.txt")) {
+        if (SettingsSaveFailed) SettingsSaveFailed();
+        return false;
+    }
+    _Settings = proposed;
     if (SettingsChanged) SettingsChanged(_Settings);
+    return true;
 }
 
 /// One boot step per call (the loading screen animates between them). Steps: plan the save area, copy it,

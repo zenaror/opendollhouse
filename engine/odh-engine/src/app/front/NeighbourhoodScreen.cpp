@@ -1584,9 +1584,16 @@ void NeighbourhoodScreen::GoToNeighbourhood(int n) {
         Dialog.Show("Error", err, { "OK" }, nullptr);
         return;
     }
-    _FE->Settings().LastNeighbourhood = n;
-    _FE->SaveSettings();
+    auto proposed = _FE->Settings();
+    proposed.LastNeighbourhood = n;
+    const bool saved = _FE->ApplySettings(proposed);
     Enter(Area::Neighbourhood);
+    if (!saved) {
+        auto& text = FrontStrings::Get();
+        Dialog.Show(text.Get(131, 10, "Error"),
+            InterfaceText("Could not remember this neighborhood.", "Não foi possível guardar esta vizinhança."),
+            {text.Get(152, 0, "OK")}, nullptr);
+    }
     _FE->Log += "neighbourhood " + std::to_string(n + 1) + "\n";
 }
 

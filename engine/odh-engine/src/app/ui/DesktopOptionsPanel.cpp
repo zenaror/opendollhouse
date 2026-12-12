@@ -268,9 +268,10 @@ void DesktopOptionsPanel::Input(const AppInput& in,LotScreen& lot){
         front::GameOptions::Get().Pending=front::GameOptions::Action::ResetTutorial;
         return;
     }
-    if(event && ApplyDesktopOption(fe->Settings(),*event,snapshot.capabilities)){
-        const auto& st=fe->Settings();front::FrontVolumes(st.SoundVolume,st.MusicVolume,st.VoxVolume);
-        fe->SaveSettings(); // Existing SafeFile persistence + actual current-VM FreeWill callback.
+    if (event) {
+        auto proposed = fe->Settings();
+        if (ApplyDesktopOption(proposed, *event, snapshot.capabilities) && fe->ApplySettings(proposed))
+            front::FrontVolumes(proposed.SoundVolume, proposed.MusicVolume, proposed.VoxVolume);
     }
 }
 bool DesktopOptionsPanel::Tap(const std::string& id,double timeMs){

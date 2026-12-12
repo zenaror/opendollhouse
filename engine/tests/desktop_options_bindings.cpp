@@ -260,6 +260,34 @@ int main(){try{
     app.ApplyPlaySettings(); // Same boundary invoked after each successful lot load.
     need(!world.DrawAvatarShadows&&world.State.OriginalSpriteAntialiasing,
         "loaded desktop preferences reach the current World");
+    const auto liveOptions = dir/"sims_options.txt";
+    need(app._Front->SaveSettings(),"write baseline before injecting a preferences failure");
+    const auto liveBefore = read(liveOptions);
+    const auto blockedStage = dir/"sims_options.txt.pending";
+    std::filesystem::create_directory(blockedStage);
+    { std::ofstream keep(blockedStage/"keep"); keep << "occupied"; }
+    int notified = 0;
+    app._Front->SettingsSaveFailed = [&] { ++notified; };
+    auto proposed = graphics;
+    proposed.AntiAlias = false;
+    need(!app._Front->ApplySettings(proposed) && notified == 1 &&
+        graphics.AntiAlias && world.State.OriginalSpriteAntialiasing && read(liveOptions) == liveBefore,
+        "a blocked options write warns and leaves the preference, renderer and disk unchanged");
+    front::GameOptions compact;
+    compact.FE = app._Front.get();
+    const bool previousEffects = graphics.InterfaceEffects;
+    need(compact.Tap("gopt_effects", &world) && notified == 2 &&
+        graphics.InterfaceEffects == previousEffects && read(liveOptions) == liveBefore,
+        "the compact options panel warns and keeps its previous value on a blocked write");
+    std::filesystem::remove(blockedStage/"keep");
+    std::filesystem::remove(blockedStage);
+    need(app._Front->ApplySettings(proposed) && notified == 2 &&
+        !graphics.AntiAlias && !world.State.OriginalSpriteAntialiasing,
+        "a retry publishes the option and updates the actual renderer after successful write");
+    { std::ofstream stage(blockedStage); stage << liveBefore; }
+    front::FrontSettings resumedAfterFailure;
+    resumedAfterFailure.Load(liveOptions.string());
+    need(!resumedAfterFailure.AntiAlias, "unpublished options must not override the last saved preference");
     graphics.AntiAlias=false;
     app._Front->SaveSettings();
     front::FrontSettings antialiasReopened;

@@ -443,6 +443,13 @@ bool App::FrontBoot() {
     _LotDialog.reset(new front::FrontDialog());
     _SimDialog.reset(new front::SimDialogView());
     _Front->SettingsChanged = [this](const front::FrontSettings&) { ApplyPlaySettings(); };
+    _Front->SettingsSaveFailed = [this] {
+        if (_Mode != Mode::Live) return;
+        auto& text = front::FrontStrings::Get();
+        _LotDialog->Show(text.Get(131, 10, "Error"),
+            front::InterfaceText("Could not save the options.", "Não foi possível salvar as opções."),
+            {text.Get(152, 0, "OK")}, nullptr);
+    };
     front::GameOptions::Get().FE = _Front.get();
     _Front->Music = front::FrontMusic;
     _Front->Sound = front::FrontSound;

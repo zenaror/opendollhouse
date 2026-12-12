@@ -62,7 +62,7 @@ private:
     size_t _HelpFirstLine = 0;
     bool _ArtLoaded = false;
     void LoadArt();
-    void Changed();
+    bool Changed(const FrontSettings& proposed);
 };
 
 }}

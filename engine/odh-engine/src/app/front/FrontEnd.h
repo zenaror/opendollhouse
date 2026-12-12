@@ -63,7 +63,7 @@ struct FrontSettings {
     int LastNeighbourhood = 0;
 
     void Load(const std::string& path, bool handheldGraphics = false, bool compactGraphics = false);
-    void Save(const std::string& path) const;
+    bool Save(const std::string& path) const;
 };
 
 /// A full-screen sub screen run by the front end (Create-A-Sim, credits...).
@@ -102,6 +102,7 @@ public:
     std::function<void(const std::string&)> Music;        // Music/Modes/<name> ("Nhood", "Load", "dt_nhood"... "" = stop)
     std::function<void(const std::string&)> Sound;        // UI sound events (FreeSims UISounds names, e.g. "ui_nhood_click")
     std::function<void(const FrontSettings&)> SettingsChanged;
+    std::function<void()> SettingsSaveFailed;
     /// ADDED(sims): the intro's soundtrack: play the file ("" = stop); returns the output latency (ms) or < 0 = silent.
     std::function<double(const std::string&)> IntroSound;
     /// Blocking content boot (Content::Init); the App passes its own so it keeps owning the engine set-up.
@@ -157,7 +158,8 @@ public:
     NhoodModel& Model() { return _Model; }
     FrontSettings& Settings() { return _Settings; }
     unsigned OptionsTooltipDelayMs() const { return _OptionsTooltipDelayMs; }
-    void SaveSettings();
+    bool SaveSettings();
+    bool ApplySettings(const FrontSettings& proposed);
     const std::string& SaveRoot() const { return _Cfg.SaveRoot; }
 
     /// TS1(sims): the boot loading screen with a progress line (redrawn during the blocking content boot).
