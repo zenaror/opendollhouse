@@ -164,8 +164,8 @@ Execution on native Windows still needs confirmation.
 
 ## macOS: Apple Silicon and Intel
 
-The v0.0.1 download is for Intel Macs. If you received the separate Apple
-Silicon test build, the same installation steps apply.
+Choose the package for your Mac from the [latest release](https://github.com/zenaror/opendollhouse/releases/latest).
+Both packages use the same installation steps.
 
 | Mac | Package |
 | --- | --- |
@@ -284,9 +284,8 @@ Use the front screen for touch and the two halves of the rear touchpad for
 triggers. See [Vita controls](controls.md#vita-rear-touchpad) and
 [performance on the console](status.md#other-platforms).
 
-The source files and `SUPORTE-relink` files supplied with the VPK support
-development and redistribution. You do not need to install them to play;
-keep them if you share the complete package.
+The console corresponding-source archive contains the source and relink
+materials for building or redistributing the Vita port.
 
 ## New Nintendo 3DS
 
@@ -324,8 +323,9 @@ still need confirmation.
 
 ## Nintendo Switch
 
-Use **`OpenDollhouse-Switch-debug.tar.gz`**. It contains one game to install;
-`SUPORTE-relink` is a development supplement.
+Use **`OpenDollhouse-Switch-debug.tar.gz`**. The console corresponding-source
+archive contains the source and relink materials for building or redistributing
+the Switch port.
 
 1. Use a homebrew environment capable of opening `.nro` files.
 2. Extract the package's `switch/OpenDollhouse` folder to the SD card root.

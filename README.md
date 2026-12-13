@@ -6,10 +6,9 @@ An independent **C/C++** engine for playing The Sims 1 with files from your own
 installation. The project aims to preserve the look and experience of the
 original PC game, including its seven expansion packs.
 
-**This is the first experimental version, milestone 1.** It is playable on
-Linux, with bugs and differences still present. Simitone is the functional
-reference for this milestone; compatibility is not complete. See the
-[current status and limitations](docs/status.md).
+OpenDollhouse is experimental. See the
+[current status and limitations](docs/status.md) for what has been tested on
+each platform.
 
 ## Start playing
 
@@ -19,7 +18,7 @@ folder: an ISO alone is not enough. The engine does not require the original
 executable or an inserted CD. Full Legacy Collection compatibility has not yet
 been confirmed.
 
-1. Download the package for your system from the [v0.0.1 release](https://github.com/zenaror/opendollhouse/releases/tag/v0.0.1).
+1. Download the package for your system from the [latest release](https://github.com/zenaror/opendollhouse/releases/latest).
 2. On Linux and Windows, extract the entire `odl-launcher` folder into the game
    installation, next to `GameData` and `UIGraphics`. On macOS, keep the
    `odh-launcher` folder name used by the package.
@@ -28,9 +27,8 @@ been confirmed.
 
 **[Installation instructions for each platform →](docs/installation.md)**
 
-The release includes Linux, Windows, Intel Mac, Android, New 3DS, Vita and
-Switch downloads. An Apple Silicon test build exists separately. Old 3DS
-support is a future goal. Testing varies by device.
+Download packages are available for Linux, Windows, macOS (Intel and Apple
+Silicon), Android, New Nintendo 3DS, PlayStation Vita and Nintendo Switch.
 See [which package to use](docs/testing-builds.md).
 
 ## Playing and getting help

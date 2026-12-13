@@ -1,14 +1,12 @@
 # Current status
 
-OpenDollhouse is at **milestone 1**, its first experimental version. It is
-playable on Linux: open a family, perform actions, buy and build, save, exit and
-continue. Those playthroughs were tested, but they do not cover every possible
-situation in a saved game.
+The [latest release](https://github.com/zenaror/opendollhouse/releases/latest) includes the
+Milestone 2.1 work. On Linux, tested playthroughs cover opening a family, taking
+actions, buying and building, saving, exiting and continuing. See the platform
+table below for other package coverage.
 
-This milestone aims to combine functionality from the Simitone references
-while preserving the PC The Sims experience. **Bugs and differences remain;
-this version is not a complete reproduction of the original game.** New
-expansions and a mod programming interface are not part of the current delivery.
+The project aims to preserve the original PC The Sims experience. Compatibility
+with the original game and existing saved games is still incomplete.
 
 ## What to expect when playing
 
@@ -26,8 +24,7 @@ expansions and a mod programming interface are not part of the current delivery.
   executable or with other engine versions.
 
 If you encounter a problem, see [how to report it](troubleshooting.md#report-a-problem).
-A fix in one build does not mean an older package for another platform already
-includes it; check the package date.
+Use packages from the same release when comparing platforms.
 
 ## Other platforms
 
