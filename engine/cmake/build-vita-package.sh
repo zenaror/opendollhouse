@@ -26,7 +26,8 @@ cmake --build "$odh_build/zlib" --target install --parallel "${ODH_BUILD_JOBS:-2
 cmake -S "$odh_sdl" -B "$odh_build/SDL2" "${odh_common[@]}" -DVITA=ON -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF
 cmake --build "$odh_build/SDL2" --target install --parallel "${ODH_BUILD_JOBS:-2}"
 ODH_VITA_BUILD_ROOT="$odh_build" "$odh_root/engine/cmake/prepare-vita-iconv.sh"
-cmake -S "$odh_root/engine/platform/vita" -B "$odh_build/app" "${odh_common[@]}" "-DCMAKE_PREFIX_PATH=$odh_prefix" "-DSDL2_DIR=$odh_prefix/lib/cmake/SDL2" "-DZLIB_ROOT=$odh_prefix" "-DODH_SDL_SOURCE=$odh_sdl" "-DODH_ZLIB_SOURCE=$odh_zlib" "-DODH_VITA_ICONV_ROOT=$odh_prefix" "-DODH_VITA_BRIDGE_DIAGNOSTICS=$odh_bridge"
+cmake -S "$odh_root/engine/platform/vita" -B "$odh_build/app" "${odh_common[@]}" "-DCMAKE_PREFIX_PATH=$odh_prefix" "-DSDL2_DIR=$odh_prefix/lib/cmake/SDL2" "-DZLIB_ROOT=$odh_prefix" "-DODH_SDL_SOURCE=$odh_sdl" "-DODH_ZLIB_SOURCE=$odh_zlib" "-DODH_VITA_ICONV_ROOT=$odh_prefix" "-DODH_VITA_BRIDGE_DIAGNOSTICS=$odh_bridge" \
+  "-DODH_VITA_LIVEAREA_DIR=${ODH_VITA_LIVEAREA_DIR:-}"
 cmake --build "$odh_build/app" --parallel "${ODH_BUILD_JOBS:-2}"
 python3 "$odh_root/engine/platform/vita/create-relink-kit.py" "$odh_build" "$VITASDK"
 printf 'Experimental package: %s\n' "$odh_build/app/OpenDollhouse.vpk"

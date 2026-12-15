@@ -27,6 +27,7 @@ Notable changes for players and contributors, following
   more ports can import and select patch profiles.
 - Windows remembers the selected language. Portable logs recover a bounded
   tail from the last completed checkpoint after a crash.
+- Vita builds include the LiveArea icon, background, Start panel and launch image.
 
 - New 3DS shows the original illustrations in SimAntics pop-ups and
   displays Unicode text in their titles, messages and buttons, and in
