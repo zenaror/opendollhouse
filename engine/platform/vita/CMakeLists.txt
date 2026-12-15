@@ -50,5 +50,17 @@ foreach(odh_notice IN LISTS odh_engine_notices)
   get_filename_component(odh_leaf "${odh_notice}" NAME)
   list(APPEND odh_notices FILE "${odh_notice}" "licenses/${odh_leaf}")
 endforeach()
-vita_create_vpk(OpenDollhouse.vpk ODH000001 eboot.bin VERSION 00.01 NAME "${odh_vita_name}" ${odh_notices}
+set(ODH_VITA_LIVEAREA_DIR "" CACHE PATH "Override the bundled Vita LiveArea artwork directory")
+set(odh_livearea_dir "${CMAKE_CURRENT_LIST_DIR}/livearea-art")
+if(ODH_VITA_LIVEAREA_DIR)
+  set(odh_livearea_dir "${ODH_VITA_LIVEAREA_DIR}")
+endif()
+set(odh_livearea)
+foreach(odh_asset IN ITEMS icon0.png pic0.png livearea/contents/bg0.png
+    livearea/contents/startup.png livearea/contents/template.xml)
+  set(odh_staged_asset "${CMAKE_CURRENT_BINARY_DIR}/livearea-art/${odh_asset}")
+  configure_file("${odh_livearea_dir}/${odh_asset}" "${odh_staged_asset}" COPYONLY)
+  list(APPEND odh_livearea FILE "${odh_staged_asset}" "sce_sys/${odh_asset}")
+endforeach()
+vita_create_vpk(OpenDollhouse.vpk ODH000001 eboot.bin VERSION 00.01 NAME "${odh_vita_name}" ${odh_notices} ${odh_livearea}
   FILE "${CMAKE_CURRENT_LIST_DIR}/../../../engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "thai-breaks.bin")

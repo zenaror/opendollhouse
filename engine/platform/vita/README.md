@@ -1,8 +1,8 @@
 # Experimental PS Vita adapter
 
 This adapter builds the same C++ engine and SDL application for a single screen.
-It does not include commercial data. Building a VPK does not establish device
-execution, memory use or performance.
+The player supplies the game installation separately. Building a VPK does not
+establish device execution, memory use or performance.
 
 ## Building on Linux
 
@@ -22,6 +22,11 @@ script also produces `build/vita-app/OpenDollhouse-Vita-relink.tar.gz`; distribu
 that kit alongside the VPK because the text-conversion library is statically
 linked under the LGPL. This is not a public release and still needs package,
 emulator and device validation.
+
+The VPK includes the bundled LiveArea artwork from `livearea-art/` by default.
+To replace it for a local build, set `ODH_VITA_LIVEAREA_DIR` to a directory with
+the same layout and indexed 8-bit PNGs. Use a separate `ODH_VITA_BUILD_ROOT`
+for the customized package.
 
 ## PluginDevVita logs
 
