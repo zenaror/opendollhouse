@@ -49,6 +49,13 @@ The shared C++ engine is in `engine/odh-engine/`. Platform adapters are in
 see the [contributor guides](docs/ai_agents/README.md).
 Playing a prepared package does not require a compiler or .NET.
 
+## How AI is used
+
+AI assistants, including OpenAI Codex, help develop OpenDollhouse. We use
+them to investigate how the original game behaves, write and review code,
+run tests, and draft documentation. The project maintainers set the goals
+and decide what to ship.
+
 ## Credits and license
 
 The engine incorporates code from Sims3DS and draws on Simitone, FreeSims and FreeSO as references.
