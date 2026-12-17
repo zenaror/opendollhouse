@@ -119,9 +119,16 @@ library and regenerate the package using your VitaSDK:
 VITASDK="/path/to/vitasdk" python3 relink.py
 ```
 
-The output is `app/OpenDollhouse-modified.vpk`. To rebuild the library, see the
-kit's `README.txt`. Preserve the kit and sources when sharing the VPK;
+The output is `app/OpenDollhouse-modified.vpk`. It preserves all files from the
+kit's base VPK except the relinked executable. `RELINK.json` records the
+compiler version and the hashes of the base VPK and its members. To rebuild the
+library, see the kit's `README.txt`. Preserve the kit and sources when sharing the VPK;
 providing only the executable does not preserve this option.
+
+When updating only the LiveArea of an existing build, regenerate the kit from
+that build with `create-relink-kit.py BUILD_ROOT VITASDK --base-vpk UPDATED.vpk`.
+The replacement must include all five LiveArea files. The generator checks
+that the executable, title metadata and all other files match the built VPK.
 
 `tests/iconv` builds the real codec and links a small executable with the Vita
 toolchain and `--no-undefined`. That link test does not run conversions on the
