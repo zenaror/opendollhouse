@@ -274,6 +274,16 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     if (TravelFlow(in, dtMs, flowConsumed)) return;
     if (!flowConsumed && _SimDialog->Update(s, in)) flowConsumed = true; // TS1 dialogs, both screens
     if (_PendingLeave) { int p = _PendingLeave; _PendingLeave = 0; FinishLeave(p == 1 || p == 3, p >= 3); return; }
+    // The original closes a plain OK notice by itself after about 36 s on screen (measured on the DVD: Cidade da
+    // Magia, Studio Town, the taxi and Vacation tips); questions and tutorial text wait for an answer.
+    if (!s.Dialogs.empty()) {
+        const auto& front = s.Dialogs.front();
+        const bool notice = front.Type == uint8_t(FSO::SimAntics::Primitives::VMDialogType::Message) && front.Block &&
+                            !front.Tutorial && !front.HasYes && !front.HasNo && !front.HasCancel;
+        const uint64_t id = s.FrontDialogPresentationId();
+        if (!notice || id != _NoticeId) { _NoticeId = notice ? id : 0; _NoticeMs = 0; }
+        else if ((_NoticeMs += dtMs) >= 36000.0) { _NoticeId = 0; _NoticeMs = 0; s.RespondDialog(0, std::string()); }
+    } else { _NoticeId = 0; _NoticeMs = 0; }
     lot.DesktopPendingHelpOnly = !s.Dialogs.empty() &&
         s.Dialogs.front().Type == 4 && !s.Dialogs.front().Block &&
         (s.Dialogs.front().Tutorial || _SimDialog->PendingHelpOnly());

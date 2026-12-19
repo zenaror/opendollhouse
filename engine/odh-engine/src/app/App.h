@@ -237,6 +237,8 @@ private:
     double _UpdateAccum = 0;
     FSO::Common::TS1::DispatchCadence _TS1Cadence;
     uint64_t _TS1AppliedRawSpeedRevision = 0;
+    uint64_t _NoticeId = 0; // front OK notice being timed, see App::Frame
+    double _NoticeMs = 0;
     void LiveFrame(const AppInput& in, double dtMs);
     // TS1(sims): L+R chord: a shoulder press waits a few frames to see whether the other shoulder joins it
     uint32_t _ShoulderPending = 0;
