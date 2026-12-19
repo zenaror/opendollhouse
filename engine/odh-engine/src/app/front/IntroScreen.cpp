@@ -102,30 +102,50 @@ void LoadingScreen::LoadBootLabels() {
     auto& S = FrontStrings::Get();
     _Copyright = S.Get(154, 5, "\xA9 2000-2005 Electronic Arts Inc. All Rights Reserved.");
     _Brand = S.Get(154, 4, "Maxis is an Electronic Arts brand.");
-    // C#: PreloadLabels = 155/6..9. TS1(sims): the game's full set of the funny ones, in the game's order.
+    // The original game picks each caption from the init step that is running (Sims.exe: step tag -> STR#155),
+    // never from a clock. The visible ones occur in this order while the main window is built:
+    // main, lobj, ocns, hous, snds, hvwr, flrs, vtby, fglb, cpnl.
     _PreloadLabels.clear();
-    for (int i : { 4, 5, 6, 7, 8, 9, 10, 11, 14 }) _PreloadLabels.push_back(S.Get(155, i, ""));
+    for (int i : { 4, 5, 16, 6, 7, 8, 14, 9, 10, 11 }) _PreloadLabels.push_back(S.Get(155, i, ""));
     _PreloadLabels.erase(std::remove(_PreloadLabels.begin(), _PreloadLabels.end(), std::string()), _PreloadLabels.end());
     if (_PreloadLabels.empty()) _PreloadLabels = { "Reticulating Splines", "Interpreting Family Values", "Fabricating Imaginary Infrastructure" };
     _CurrentPreloadLabel = 0;
-    _CaptionTimeMs = 0;
+    _TargetLabel = 0;
+    _Progress = 0;
     _InTween = false;
+    _TweenT = 0;
     _Label1.clear();
     _Label2 = _PreloadLabels.front();
 }
 
+// Captions follow boot progress in a fixed order, like a progress bar: they never repeat. Each change
+// slides for 1000 ms (the original's entry/exit tweens); a jump over several steps slides through them.
+void LoadingScreen::SetProgress(float p) {
+    _Progress = std::min(1.0f, std::max(_Progress, p));
+    if (_PreloadLabels.empty()) return;
+    const int n = static_cast<int>(_PreloadLabels.size());
+    const int target = _Progress >= 1.0f ? n - 1 : std::min(n - 1, static_cast<int>(_Progress * n));
+    _TargetLabel = std::max(_TargetLabel, target);
+}
+
 void LoadingScreen::AdvanceBootCaption(double dtMs) {
     if (_PreloadLabels.empty()) return;
-    constexpr double interval = 2900.0, transition = 900.0;
-    const double cycle = interval * _PreloadLabels.size();
-    _CaptionTimeMs = std::fmod(_CaptionTimeMs + std::max(0.0, dtMs), cycle);
-    const size_t index = size_t(_CaptionTimeMs / interval);
-    _CurrentPreloadLabel = static_cast<int>(index);
-    const double dwell = std::fmod(_CaptionTimeMs, interval);
-    _InTween = _PreloadLabels.size() > 1 && dwell >= interval - transition;
-    _TweenT = _InTween ? (dwell - (interval - transition)) / transition : 0;
-    _Label1 = _InTween ? _PreloadLabels[index] : std::string();
-    _Label2 = _PreloadLabels[_InTween ? (index + 1) % _PreloadLabels.size() : index];
+    constexpr double transition = 1000.0;
+    if (!_InTween && _CurrentPreloadLabel < _TargetLabel) {
+        _InTween = true;
+        _TweenT = 0;
+    }
+    if (_InTween) {
+        _TweenT += std::max(0.0, dtMs) / transition;
+        if (_TweenT >= 1.0) {
+            _InTween = false;
+            _TweenT = 0;
+            ++_CurrentPreloadLabel;
+        }
+    }
+    const size_t cur = static_cast<size_t>(_CurrentPreloadLabel);
+    _Label1 = _InTween ? _PreloadLabels[cur] : std::string();
+    _Label2 = _PreloadLabels[_InTween ? cur + 1 : cur];
 }
 
 // The expansion artwork is a complete frame. Startup's copyright and rolling
@@ -177,6 +197,87 @@ void DrawLotLoadBar(Canvas& bottom, float fraction) {
     const int width=int((bar.W-4)*std::clamp(fraction,0.0f,1.0f));
     if(width>0) bottom.GradientV(bar.X+2,bar.Y+2,width,bar.H-4,RGBA(120,230,255),RGBA(30,110,200));
     bottom.StrokeRoundRect(bar.X,bar.Y,bar.W,bar.H,4,RGBA(90,130,210));
+}
+
+// The original's cWinProgressPictureDialog (Sims.exe 0x525cfd): shown while an expansion fills its town with NPCs.
+// Picture (kSocialPopupIcon / kDialogVILogo / kCelebPoolPic / kFanPoolPic / kMagicPoolPic), a title and a body from
+// the expansion's STR# (211 Hot Date, 230 Vacation, 271 Superstar, 272 Magic Town; entries 1/2 for a new town, 3/4
+// for a top-up, fans 5/6 and 7/8), and a bar along the bottom (20 px in, 20 px high, 15 px above the edge) that
+// fills with the number of NPCs made out of the number missing.
+void DrawPopulationDialog(Canvas& top, int kind, bool renewal, size_t done, size_t total) {
+    struct Def { int table; const char* picture; int title[2]; int body[2]; };
+    static const Def defs[] = {
+        {211, "kSocialPopupIcon", {1, 3}, {2, 4}}, // Hot Date
+        {230, "kDialogVILogo",    {1, 3}, {2, 4}}, // Vacation
+        {271, "kCelebPoolPic",    {1, 3}, {2, 4}}, // Superstar celebrities
+        {271, "kFanPoolPic",      {5, 7}, {6, 8}}, // Superstar fans
+        {272, "kMagicPoolPic",    {1, 1}, {2, 4}}, // Magic Town (its renewal title entry is empty)
+    };
+    if (kind < 0 || kind >= int(sizeof defs / sizeof defs[0])) return;
+    const Def& d = defs[kind];
+    auto& S = FrontStrings::Get();
+    const std::string title = S.Get(d.table, d.title[renewal ? 1 : 0], "");
+    const std::string body = S.Get(d.table, d.body[renewal ? 1 : 0], "");
+    const bool compact = top.Width < 600;
+    const TS1Size titleSize = (compact || TextW(TS1Size::S14, title) > 276) ? TS1Size::S12 : TS1Size::S14, bodySize = compact ? TS1Size::S9 : TS1Size::S14;
+    const uint32_t ink = RGBA(192, 206, 203); // the original's title and body colour (measured on the DVD build)
+    Canvas art;
+    if (ResGraphics::Get().Load(d.picture, art) && art.Width > 0 && art.Height > 0) {
+        const int limit = compact ? 70 : 110;
+        if (art.Width > limit || art.Height > limit) {
+            const float f = std::min(float(limit) / art.Width, float(limit) / art.Height);
+            Canvas scaled;
+            Resample(art, scaled, std::max(1, int(art.Width * f + .5f)), std::max(1, int(art.Height * f + .5f)));
+            art = std::move(scaled);
+        }
+    }
+    // Layout measured on the DVD build at 800x600: a 460x216 box centred on the screen, picture at the left, the
+    // title centred over the text column, the text left-aligned on a 23 px pitch, then the progress bar 20 px in
+    // from each side, 20 px high and 15 px above the bottom edge. Lines below the picture use the full width.
+    const int lineH = compact ? 12 : 23, margin = compact ? 9 : 25;
+    const int colX = compact ? margin + art.Width + margin : 161, rightPad = compact ? 9 : 24;
+    const int textTop = compact ? 24 : 49, picTop = compact ? 9 : 29;
+    const int picBottom = picTop + art.Height;
+    int colW = compact ? 140 : 276;
+    if (compact) {
+        int bestScore = 1 << 30;
+        const int maxText = std::max(60, top.Width - 16 - colX - rightPad);
+        for (int w = std::min(maxText, 120); w <= std::min(maxText, 420); w += 4) {
+            const int h = int(Wrap(bodySize, body, w).size()) * lineH;
+            const int score = std::abs(w * 100 / std::max(h, 1) - 240);
+            if (score < bestScore) { bestScore = score; colW = w; }
+        }
+    }
+    const int W = std::min(top.Width - 16, colX + colW + rightPad);
+    const int fullW = W - margin - rightPad;
+    auto beside = Wrap(bodySize, body, colW);
+    std::vector<std::pair<std::string, bool>> lines; // text, uses the full width
+    const int besideRows = std::max(0, (picBottom - textTop + lineH - 1) / lineH);
+    std::string rest;
+    for (size_t i = 0; i < beside.size(); i++) {
+        if (int(i) < besideRows || besideRows == 0) lines.push_back({beside[i], false});
+        else rest += (rest.empty() ? "" : " ") + beside[i];
+    }
+    if (!rest.empty()) for (auto& l : Wrap(bodySize, rest, fullW)) lines.push_back({l, true});
+    const int barH = 20, barGap = compact ? 12 : 14;
+    const int H = std::min(top.Height - 16, std::max(compact ? 150 : 216, textTop + int(lines.size()) * lineH + 18 + barH + barGap));
+    const Rect box((top.Width - W) / 2, (top.Height - H) / 2, W, H);
+    DrawOriginalDialogPanel(top, box);
+    if (art.Width) BlitImage(top, art, box.X + margin, box.Y + picTop);
+    if (!title.empty())
+        TextCentered(top, titleSize, Rect(box.X + colX, box.Y + (compact ? 5 : 14), colW, 18), Fit(titleSize, title, colW), ink, RGBA(0, 0, 0, 200));
+    int y = box.Y + textTop;
+    for (const auto& line : lines) {
+        if (y + lineH > box.Y + H - barGap - barH - 4) break;
+        const int x = line.second ? box.X + margin : box.X + colX;
+        Text(top, bodySize, x, y, line.first, ink, RGBA(0, 0, 0, 200));
+        y += lineH;
+    }
+    const Rect bar(box.X + 20, box.Y + H - barGap - barH, W - 40, barH);
+    top.FillRect(bar.X, bar.Y, bar.W, bar.H, RGBA(0, 4, 144));
+    const float f = total ? std::clamp(float(done) / float(total), 0.0f, 1.0f) : 0.0f;
+    const int fill = int(bar.W * f);
+    if (fill > 0) top.FillRect(bar.X, bar.Y, fill, bar.H, RGBA(1, 16, 193));
 }
 
 void LoadingScreen::Draw(Canvas& top, Canvas& bottom) {

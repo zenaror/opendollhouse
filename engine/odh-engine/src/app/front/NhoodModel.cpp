@@ -278,18 +278,8 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
         prov->InitSpecific(index);if(prov->MainResource)prov->LoadCharacters();return false;
     }
     if(registered)FSO::Files::LoadProgress::Step("front: registered "+std::to_string(registered)+" missing person templates");
-    bool studioPublished = false;
-    if (!FSO::SimAntics::Engine::Utils::VMTS1Travel::InitializeStudioPopulation(*prov, studioPublished, error))
-        return false;
-    if (studioPublished) {
-        prov->InitSpecific(index);
-        if (!prov->MainResource) {
-            error = "Could not reopen " + prov->UserPath + "/Neighborhood.iff";
-            return false;
-        }
-        prov->LoadCharacters();
-        if (world) world->RebuildIndexes();
-    }
+    // Studio Town's celebrities and fans are made when the player enters Studio Town (EnsureStudioPopulation),
+    // as the original does when that screen opens, not while the neighbourhood is being opened.
     Current = index;
     UserDir = prov->UserPath;
     _TutorialTemplate = FSO::Content::WorldContentFiles::Find(UserDir, "Tutorial.FAM");
@@ -297,6 +287,24 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
     Dirty = false;
     RefreshFamilies();
     LoadDescriptions();
+    return true;
+}
+
+bool NhoodModel::EnsureStudioPopulation(std::string& error) {
+    auto content = FSO::Content::Content::Get();
+    auto* prov = content ? content->Neighborhood.get() : nullptr;
+    if (!prov || Current < 0) return true;
+    bool published = false;
+    if (!FSO::SimAntics::Engine::Utils::VMTS1Travel::InitializeStudioPopulation(*prov, published, error)) return false;
+    if (!published) return true;
+    prov->InitSpecific(Current);
+    if (!prov->MainResource) {
+        error = "Could not reopen " + prov->UserPath + "/Neighborhood.iff";
+        return false;
+    }
+    prov->LoadCharacters();
+    if (auto* world = content->WorldObjects.get()) world->RebuildIndexes();
+    RefreshFamilies();
     return true;
 }
 

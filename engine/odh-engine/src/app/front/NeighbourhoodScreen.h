@@ -46,6 +46,10 @@ public:
     Area CurrentArea() const { return _Area; }
     const FramePresentation& DrawnFrame() const { return _DrawnFrame; }
     void Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom);
+    void FrameBody(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom);
+    void PopulateArea();
+    void PopulateBeforeDowntown();
+    bool _PopulatePending = false;
     /// Rebuilds the lot layer after the families changed.
     void RefreshLots();
     void OpenImport(); // TS1(sims): Import Family (.FAM)

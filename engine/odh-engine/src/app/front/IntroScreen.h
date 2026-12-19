@@ -44,14 +44,19 @@ private:
 // Begin a lot transition once. A null picture keeps the outgoing neighborhood.
 void DrawLotLoadStart(Canvas& top, Canvas& bottom, const char* picture, bool showIndicator);
 void DrawLotLoadBar(Canvas& bottom, float fraction);
+/// The expansion "filling the town" dialog (picture, title, text, progress bar) over `top`.
+void DrawPopulationDialog(Canvas& top, int kind, bool renewal, size_t done, size_t total);
 
 class LoadingScreen {
 public:
     void Init(bool desktop); // load only the image used on this display
     void LoadBootLabels();
     void AdvanceBootCaption(double dtMs);
-    void SetProgress(float p) { _Progress = p; }
+    void SetProgress(float p);
     void Draw(Canvas& top, Canvas& bottom);
+    int CaptionIndex() const { return _CurrentPreloadLabel; }
+    int CaptionCount() const { return static_cast<int>(_PreloadLabels.size()); }
+    bool CaptionSliding() const { return _InTween; }
     std::string CurrentStep;   // the file / step being worked on (touch screen)
 
 private:
@@ -60,7 +65,7 @@ private:
     int _CurrentPreloadLabel = 0;
     bool _InTween = false;
     double _TweenT = 0;
-    double _CaptionTimeMs = 0;
+    int _TargetLabel = 0;
     std::string _Label1, _Label2;
     float _Progress = 0;
     std::string _Copyright, _Brand;

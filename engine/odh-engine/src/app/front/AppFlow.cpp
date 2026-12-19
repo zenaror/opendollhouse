@@ -525,6 +525,7 @@ void App::RemoveLoadHooks() {
     FSO::Files::FsOps::OnOp = nullptr;
     FSO::Files::LoadProgress::StepSink = {};
     FSO::Files::LoadProgress::ProgressSink = {};
+    FSO::Files::LoadProgress::PopulationSink = {};
 }
 
 static std::string FsDelta(const FSO::Files::FsOps& a, const FSO::Files::FsOps& b, const FSO::Files::IOStats& ia, const FSO::Files::IOStats& ib) {
@@ -606,6 +607,17 @@ void App::InstallLoadHooks() {
                     (unsigned long long)io.Seeks);
         std::fflush(stdout);
         _LastLogLine = Now();
+    };
+    // The expansion town-filling dialog (original: picture + progress bar). It is drawn over the loading frame that
+    // is up, once per NPC, so the wait is visible instead of a frozen screen.
+    LoadProgress::PopulationSink = [this](int kind, bool renewal, size_t done, size_t total) {
+        _Population = {done < total, kind, renewal, done, total};
+        if (!Present) return;
+        const bool wasActive = _Population.Active;
+        _Population.Active = true; // draw the final full bar once
+        _LastProgressDraw = Now();
+        LoadProgressFrame(std::string(), -1.0f);
+        _Population.Active = wasActive;
     };
     LoadProgress::ProgressSink = [this](const std::string& what, size_t done, size_t total) {
         double now = Now();
@@ -734,9 +746,12 @@ void App::LoadProgressFrame(const std::string& text, float fraction) {
             _DrawnFrame.scene = FramePresentation::Scene::Loading;
             _DrawnFrame.house = _LoadHouse;
         }
+    } else if (_Mode == Mode::Front && _Population.Active) {
+        // the neighbourhood screen was just drawn into Top; the dialog goes over it
     } else {
         return;
     }
+    if (_Population.Active) front::DrawPopulationDialog(Top, _Population.Kind, _Population.Renewal, _Population.Done, _Population.Total);
     Present();
 }
 

@@ -163,6 +163,8 @@ public:
     /// The house's big picture (BMP_ 512, 'Thumbnail', roof on) as saved by the game.
     static bool HousePicture(const std::string& userDir, int house, Canvas& out);
     /// FIX(sims) FB1: the selected lot's open picture (BMP 512, no roof) at map scale.
+    /// Superstar: makes the celebrity and fan families the first time Studio Town is entered (a no-op afterwards).
+    bool EnsureStudioPopulation(std::string& error);
     bool OpenPicture(const LotInfo& lot, Canvas& out) const;
 
 private:

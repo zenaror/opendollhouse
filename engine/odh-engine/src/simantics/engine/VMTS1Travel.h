@@ -155,7 +155,7 @@ public:
     /// Hot Date downtownies (family 2000: one of each TemplateNPCs HDT_ archetype per gender + HDT_Generic ones),
     /// Vacation tourist families 3000..3004 (HDT_Generic, adults + children), Magic Town townies (family 6000,
     /// MMClownieGeneric). Names from GameData/Live.iff. Topped up once per neighbourhood, saved with it.
-    static constexpr int DOWNTOWNIES = 20, DOWNTOWN_ARCHETYPES = 12, TOURIST_FAMILIES = 5, MAGIC_TOWNIES = 16;
+    static constexpr int DOWNTOWNIES = 30, DOWNTOWN_ARCHETYPES = 12, TOURIST_FAMILIES = 10, MAGIC_TOWNIES = 30;
     static int EnsureDowntownies(VM* vm, std::vector<std::string>* log = nullptr);
     static int EnsureTourists(VM* vm, std::vector<std::string>* log = nullptr);
     static int EnsureMagicTownies(VM* vm, std::vector<std::string>* log = nullptr);

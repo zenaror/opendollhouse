@@ -1,3 +1,4 @@
+#include "simantics/engine/VMTS1Travel.h"
 #include "odh/neighborhood_tutorial_arrow.hpp"
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -638,6 +639,7 @@ void NeighbourhoodScreen::Enter(Area a) {
     _CompactPressedHouse = -1;
     _CompactFilterPressed = -1;
     _ManualCam = false;
+    _PopulatePending = true;
 #ifndef __3DS__
     if(!_FE->IsDesktop())
 #endif
@@ -1684,7 +1686,7 @@ void NeighbourhoodScreen::OnButton(const std::string& id, bool quitShortcut) {
     if (id == "import") {
         SetToolMode(Mode::Normal); OpenImport(); return;
     }
-    if (id == "downtown") { Enter(Area::Downtown); return; }
+    if (id == "downtown") { PopulateBeforeDowntown(); Enter(Area::Downtown); return; }
     if (id == "vacation") { Enter(Area::Vacation); return; }
     if (id == "studiotown") { Enter(Area::StudioTown); return; }
     if (id == "magictown") { Enter(Area::MagicTown); return; }
@@ -1815,6 +1817,34 @@ void NeighbourhoodScreen::DrawCompactDestinationFilters(Canvas& canvas) {
 }
 
 void NeighbourhoodScreen::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom) {
+    FrameBody(in, dtMs, top, bottom);
+    // The original fills an expansion town with its NPCs when that town's screen opens, behind a picture dialog
+    // with a progress bar. The map is already drawn at this point, so the dialog sits on the town itself.
+    if (_PopulatePending) { _PopulatePending = false; PopulateArea(); }
+}
+
+void NeighbourhoodScreen::PopulateArea() {
+    // Same moments as the original: Superstar's celebrities and fans, then Makin' Magic's townies, when the
+    // neighbourhood screen opens; each dialog is a no-op once its NPCs exist.
+    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
+    if (_Area != Area::Neighbourhood) return;
+    std::string error;
+    if (!_FE->Model().EnsureStudioPopulation(error)) {
+        std::printf("[front] Studio Town population: %s\n", error.c_str());
+        _FE->Log += "Studio Town population failed: " + error + "\n";
+    }
+    VMTS1Travel::EnsureTownies(nullptr, 90);
+}
+
+void NeighbourhoodScreen::PopulateBeforeDowntown() {
+    // Selecting Downtown fills Hot Date's townies and then Vacation's tourists, each behind its own dialog over
+    // the screen the player is leaving; only then does the area change.
+    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
+    VMTS1Travel::EnsureTownies(nullptr, 21);
+    VMTS1Travel::EnsureTownies(nullptr, 40);
+}
+
+void NeighbourhoodScreen::FrameBody(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom) {
     _DrawnFrame = {};
     auto& M = _FE->Model();
     _Time += dtMs;

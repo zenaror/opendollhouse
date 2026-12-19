@@ -51,6 +51,7 @@ double SdCostModel::CpuFactor = 22.0;
 std::function<void(const std::string&)> LoadProgress::StepSink;
 std::string LoadProgress::Current;
 std::function<void(const std::string&, size_t, size_t)> LoadProgress::ProgressSink;
+std::function<void(int, bool, size_t, size_t)> LoadProgress::PopulationSink;
 // lets st::ReadAllBytes (src/core/io.h, header only) free the pool's handles when an fopen fails
 static struct RegisterRelease { RegisterRelease() { st::ReleaseFileHandles = []() { FilePool::CloseAll(); }; } } g_RegisterRelease;
 

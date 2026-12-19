@@ -184,6 +184,7 @@ private:
     void InstallLoadHooks();
     void RemoveLoadHooks();
     void LoadProgressFrame(const std::string& text, float fraction);
+    struct PopulationDialogState { bool Active = false; int Kind = 0; bool Renewal = false; size_t Done = 0, Total = 0; } _Population;
     /// FIX(sims) FB1: ticks the sound VM during a blocking lot load (the load loop starts and keeps playing).
     void PumpLoadAudio();
     void RefreshLotAmbience();

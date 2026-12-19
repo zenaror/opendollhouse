@@ -5,6 +5,7 @@
  */
 // TS1(sims): see VMTS1Travel.h. RequestLotSwitch / VerifyFamily / ActivateFamily / the sim data helpers are
 // translated from FreeSO (VMGenericTS1Call ChangeToLotInTemp0, VMTS1LotState); Arrive is new.
+#include "files/LoadProgress.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/primitives/VMTS1Budget.h"
 #include "simantics/engine/VMThread.h"
@@ -955,6 +956,20 @@ struct TownieMaker {
     std::set<uint32_t> avoid;
     std::map<int16_t, int> perFamily;
     int made = 0;
+    // The original shows its picture + progress dialog while it fills a town (see LoadProgress::Population).
+    int16_t popFamily = -1;
+    int popKind = -1; bool popRenewal = false; size_t popTotal = 0, popDone = 0;
+    void BeginPopulation(int kind, bool renewal, size_t total, int16_t family = -1) {
+        popFamily = family; popKind = kind; popRenewal = renewal; popTotal = total; popDone = 0;
+        if (total) FSO::Files::LoadProgress::Population(kind, renewal, 0, total);
+    }
+    void StepPopulation() {
+        if (popTotal && popDone < popTotal) FSO::Files::LoadProgress::Population(popKind, popRenewal, ++popDone, popTotal);
+    }
+    void EndPopulation() {
+        if (popTotal && popDone < popTotal) FSO::Files::LoadProgress::Population(popKind, popRenewal, popTotal, popTotal);
+        popTotal = 0;
+    }
     STRLangCode nameLanguage = STRLangCode::EnglishUS;
     uint8_t actualNameLanguage = 1;
 
@@ -972,8 +987,12 @@ struct TownieMaker {
     }
     bool Init(VM* v) {
         prov = VMTS1Neighbourhood::Provider();
-        if (v == nullptr || prov == nullptr || prov->Neighbors == nullptr) return false;
-        nextRandom = [v](uint64_t max) { return v->Context->NextRandom(max); };
+        if (prov == nullptr || prov->Neighbors == nullptr) return false;
+        if (v != nullptr) nextRandom = [v](uint64_t max) { return v->Context->NextRandom(max); };
+        else { // the front end fills a town when its screen opens, before any lot (and VM) exists
+            static std::mt19937_64 generator{std::random_device{}()};
+            nextRandom = [](uint64_t max) { return max ? generator() % max : 0; };
+        }
         for (const auto& n : prov->Neighbors->Entries) {
             if (n->Unknown1 != 1) continue;
             avoid.insert(n->GUID);
@@ -1051,6 +1070,7 @@ struct TownieMaker {
         avoid.insert(nc.GUID);
         perFamily[family]++;
         made++;
+        if (family == popFamily) StepPopulation();
         return n;
     }
     std::optional<CAS::CASSimDesc> RandomSim(CAS::CASAge age, CAS::CASGender gender, int maleNames,
@@ -1225,6 +1245,10 @@ bool VMTS1Travel::InitializeStudioPopulation(FSO::Content::TS1::TS1NeighborhoodP
     for (const auto& cohort : cohorts) {
         auto& group = members[cohort.Family];
         auto& females = femaleMembers[cohort.Family];
+        const size_t startedWith = group.size();
+        const int popKind = cohort.Family == 5000 ? FSO::Files::LoadProgress::Celebrities : FSO::Files::LoadProgress::Fans;
+        if (group.size() < size_t(cohort.Population))
+            FSO::Files::LoadProgress::Population(popKind, startedWith > 0, 0, size_t(cohort.Population) - startedWith);
         while (group.size() < size_t(cohort.Population)) {
             const auto gender = females < 7 ? CAS::CASGender::Female : CAS::CASGender::Male;
             const auto& skins = skinsByGender[int(gender)];
@@ -1271,6 +1295,8 @@ bool VMTS1Travel::InitializeStudioPopulation(FSO::Content::TS1::TS1NeighborhoodP
             females += gender == CAS::CASGender::Female;
             group.push_back(row->GUID);
             additions.Entries.push_back(std::move(row));
+            FSO::Files::LoadProgress::Population(popKind, startedWith > 0, group.size() - startedWith,
+                                                 size_t(cohort.Population) - startedWith);
         }
     }
     if (!additions.Entries.empty() && !TS1NeighbourhoodWriter::AppendRoster(savedRoster->Data, additions, &error))
@@ -1334,6 +1360,7 @@ int VMTS1Travel::EnsureDowntownies(VM* vm, std::vector<std::string>* log)
     if (!tm.Init(vm)) return 0;
     if (tm.perFamily[FAMILY_DOWNTOWN] >= DOWNTOWNIES) return 0;
     int start = tm.perFamily[FAMILY_DOWNTOWN];
+    tm.BeginPopulation(FSO::Files::LoadProgress::HotDate, start > 0, size_t(DOWNTOWNIES - start), FAMILY_DOWNTOWN);
     for (int i = start; i < DOWNTOWNIES && tm.perFamily[FAMILY_DOWNTOWN] < DOWNTOWNIES; i++) {
         if (i < DOWNTOWN_ARCHETYPES) {
             // one archetype of each kind per gender (kind i % 6, female for the first six), random skin tone
@@ -1365,6 +1392,7 @@ int VMTS1Travel::EnsureDowntownies(VM* vm, std::vector<std::string>* log)
         }
         if (tm.MakeRandom(HDT_GENERIC_GUID, FAMILY_DOWNTOWN, CAS::CASAge::Adult, 150, 151) == nullptr) break;
     }
+    tm.EndPopulation();
     if (log && tm.made > 0) {
         char buf[160];
         snprintf(buf, sizeof buf, "Downtown townies: %d created (now %d)", tm.made, tm.perFamily[FAMILY_DOWNTOWN]);
@@ -1384,7 +1412,9 @@ int VMTS1Travel::EnsureTourists(VM* vm, std::vector<std::string>* log)
     if (content == nullptr || content->WorldObjects->Get(HDT_GENERIC_GUID, true) == nullptr) return 0;
     TownieMaker tm;
     if (!tm.Init(vm)) return 0;
-    int families = 0;
+    int families = 0, existing = 0;
+    for (int f = 0; f < TOURIST_FAMILIES; f++) existing += tm.perFamily[(int16_t)(3000 + f)] > 0;
+    tm.BeginPopulation(FSO::Files::LoadProgress::Vacation, existing > 0, size_t(TOURIST_FAMILIES - existing)); // one step per family
     for (int f = 0; f < TOURIST_FAMILIES; f++) {
         int16_t fam = (int16_t)(3000 + f);
         if (tm.perFamily[fam] > 0) continue;
@@ -1399,7 +1429,9 @@ int VMTS1Travel::EnsureTourists(VM* vm, std::vector<std::string>* log)
         }
         if (!ok) break;
         families++;
+        tm.StepPopulation();
     }
+    tm.EndPopulation();
     if (log && tm.made > 0) {
         char buf[160];
         snprintf(buf, sizeof buf, "Vacation tourists: %d created in %d families", tm.made, families);
@@ -1420,8 +1452,11 @@ int VMTS1Travel::EnsureMagicTownies(VM* vm, std::vector<std::string>* log)
     if (content == nullptr || content->WorldObjects->Get(MM_GENERIC_GUID, true) == nullptr) return 0;
     TownieMaker tm;
     if (!tm.Init(vm)) return 0;
+    const int existing = tm.perFamily[FAMILY_MAGIC];
+    tm.BeginPopulation(FSO::Files::LoadProgress::MagicTown, existing > 0, size_t(std::max(0, MAGIC_TOWNIES - existing)), FAMILY_MAGIC);
     while (tm.perFamily[FAMILY_MAGIC] < MAGIC_TOWNIES)
         if (tm.MakeRandom(MM_GENERIC_GUID, FAMILY_MAGIC, CAS::CASAge::Adult, 181, 182) == nullptr) break;
+    tm.EndPopulation();
     if (log && tm.made > 0) {
         char buf[160];
         snprintf(buf, sizeof buf, "Magic Town townies: %d created (now %d)", tm.made, tm.perFamily[FAMILY_MAGIC]);

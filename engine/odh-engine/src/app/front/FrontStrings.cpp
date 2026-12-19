@@ -24,7 +24,7 @@ FrontStrings& FrontStrings::Get() {
 }
 
 void FrontStrings::Load(const std::string& gameDataDir) {
-    static const int tables[] = { 128, 129, 131, 163, 132, 133, 134, 143, 144, 145, 151, 152, 153, 154, 155, 169, 170, 171, 172, 173, 174, 212, 213, 220, 221, 225, 250, 251, 260, 261 };
+    static const int tables[] = { 128, 129, 131, 163, 132, 133, 134, 143, 144, 145, 151, 152, 153, 154, 155, 169, 170, 171, 172, 173, 174, 211, 212, 213, 220, 221, 225, 230, 250, 251, 260, 261, 271, 272 };
     _Strings.clear();
     try {
         FSO::Files::Formats::IFF::IffFile iff(gameDataDir + "/UIText.iff");
