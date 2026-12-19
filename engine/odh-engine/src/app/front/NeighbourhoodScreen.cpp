@@ -346,9 +346,32 @@ DestinationFilterGroup DestinationFilters(Area area) {
 }
 
 constexpr size_t firstDestinationFilterTarget = 20;
+// The original's destination picker: round 50x52 buttons on a bar whose bumps sit every 50 px, centred on the map.
 Rect DestinationFilterBox(int index, int count) {
-    const int step = (MAP_W - 30) / count;
-    return Rect(18 + index * step, 26, step - 6, 23);
+    return Rect(MAP_W / 2 - count * 25 + 2 + index * 50, 17, 50, 52);
+}
+// Artwork of a category: its round toolbar button (NghUI) and its map marker (cpanel).
+const char* DestinationFilterArt(uint16_t feature, bool marker) {
+    switch (feature) {
+    case 0x0010: return marker ? "FilterDogCat" : "FilterDogCatBtn";
+    case 0x0020: return marker ? "FilterSmallAnimal" : "FilterSmallAnimalBtn";
+    case 0x0008: return marker ? "FilterShopping" : "FilterShoppingBtn";
+    case 0x0004: return marker ? "FilterGardening" : "FilterGardeningBtn";
+    case 0x0002: return marker ? "FilterFood" : "FilterFoodBtn";
+    case 0x0040: return marker ? "FilterPark" : "FilterRecreationBtn";
+    case 0x0001: return marker ? "FilterLodging" : "FilterLodgingBtn";
+    case 0x0080: return marker ? "FilterSpa" : "FilterSpaBtn";
+    case 0x0100: return marker ? "FilterMovie" : "FilterMovieBtn";
+    case 0x0200: return marker ? "FilterModel" : "FilterModelBtn";
+    case 0x0400: return marker ? "FilterMusic" : "FilterMusicBtn";
+    case 0x0800: return marker ? "FilterMagic" : "FilterMagicBtn";
+    case 0x1000: return marker ? "FilterRides" : "FilterRidesBtn";
+    }
+    return nullptr;
+}
+std::string DestinationFilterKey(uint16_t feature, bool marker) {
+    const char* leaf = DestinationFilterArt(feature, marker);
+    return leaf ? std::string(marker ? "cpanel/" : "NghUI/") + leaf + ".bmp" : std::string();
 }
 const Rect compactFilterButton(208, 3, 108, 20);
 Rect CompactFilterRow(int index) {
@@ -403,7 +426,16 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
         "Downtown/Return.bmp","Downtown/Bulldoze.bmp","Downtown/Import.bmp","VIsland/Import.bmp",
         "Studiotown/Return.bmp","Studiotown/Bulldoze.bmp","Studiotown/import.bmp",
         "Magicland/Return.bmp","Magicland/Bulldoze.bmp","Magicland/Import.bmp","Nbhd/HotSpotPopupBkg.bmp",
-        "Nbhd/HotSpotPopupBkgAlpha.bmp","Nbhd/HotspotPopupTiler.TGA","CPanel/People/PeopleTemplate.bmp"});
+        "Nbhd/HotSpotPopupBkgAlpha.bmp","Nbhd/HotspotPopupTiler.TGA","CPanel/People/PeopleTemplate.bmp"},
+        [] {
+            std::vector<std::string> names{"NghUI/filter_toolbar_Unleashed.bmp","NghUI/filter_toolbar_Studiotown.bmp"};
+            for (const auto* group : {&travelFilters, &magicFilters})
+                for (const auto& filter : *group)
+                    for (const bool marker : {false, true}) names.push_back(DestinationFilterKey(filter.feature, marker));
+            for (const auto& filter : studioFilters)
+                for (const bool marker : {false, true}) names.push_back(DestinationFilterKey(filter.feature, marker));
+            return names;
+        }());
 }
 void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtMs){
     if(!_Original)PrepareDesktopPresentation();auto owner=_Original;auto& p=*owner;auto& view=p.View;auto& map=p.Map;
@@ -493,11 +525,12 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     if (view.import_destination >= 0) view.pointer.reset();
     view.advance(map,dtMs);
     view.destination_markers.clear();
+    std::vector<std::array<int, 2>> pickMarkers;
     if (view.picking_destination && p.SelectedFilter >= 0) {
         const auto feature = filters.Options[p.SelectedFilter].feature;
         for (const auto& lot : M.Lots)
             if (lot.Community && (lot.DestinationFeatures & feature))
-                view.destination_markers.push_back({lot.CX, std::max(60, lot.CY - 27)});
+                pickMarkers.push_back({lot.CX, lot.CY});
     }
     if(Picker.Open){
         if (separateMap) top.Clear(RGBA(0,0,45));
@@ -520,6 +553,36 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
             auto face=p.Faces.find(guid);return face==p.Faces.end()?nullptr:&face->second;});
     if (separateMap && _DesktopMapCanvas.Width == 0) _DesktopMapCanvas.Resize(MAP_W, MAP_H);
     auto& mapCanvas = separateMap ? _DesktopMapCanvas : top;
+    if (view.picking_destination && p.Art) {
+        const std::array<uint8_t, 3> key{255, 0, 255};
+        if (const auto* bar = p.Art->find(_Area == Area::StudioTown ? "NghUI/filter_toolbar_Studiotown.bmp"
+                                                                      : "NghUI/filter_toolbar_Unleashed.bmp"))
+            odh::blit_color_keyed_bitmap(frame, *bar, {0, 0, int(bar->width), int(bar->height)}, std::nullopt, key);
+        // Markers of the chosen category stand above their lots: frame 0, or 1 under the pointer.
+        if (p.SelectedFilter >= 0)
+            if (const auto* mark = p.Art->find(DestinationFilterKey(filters.Options[p.SelectedFilter].feature, true))) {
+                const int span = int(mark->width) / 3;
+                for (const auto& at : pickMarkers) {
+                    const int x = at[0] - span / 2, y = std::max(56, at[1] - 62);
+                    const bool hot = view.pointer && !Dialog.Open &&
+                        std::abs((*view.pointer)[0] - at[0]) <= span / 3 && (*view.pointer)[1] >= y && (*view.pointer)[1] <= y + 48;
+                    odh::blit_color_keyed_bitmap(frame, *mark, {x, y, span, int(mark->height)},
+                        odh::UiBitmapRect{(hot ? 1 : 0) * span, 0, span, int(mark->height)}, key);
+                }
+            }
+        for (int index = 0; index < filters.Count; ++index) {
+            const auto& filter = filters.Options[index];
+            const auto* icon = p.Art->find(DestinationFilterKey(filter.feature, false));
+            if (!icon) continue;
+            const auto box = DestinationFilterBox(index, filters.Count);
+            const bool active = (availableFeatures & filter.feature) != 0;
+            const bool hover = !Dialog.Open && view.pointer && box.Contains((*view.pointer)[0], (*view.pointer)[1]);
+            const int state = !active ? 3 : p.SelectedFilter == index ? 2 : hover ? 1 : 0;
+            const int span = int(icon->width) / 4;
+            odh::blit_color_keyed_bitmap(frame, *icon, {box.X, box.Y, span, int(icon->height)},
+                odh::UiBitmapRect{state * span, 0, span, int(icon->height)}, key);
+        }
+    }
     original::Copy(frame,mapCanvas);
     if (view.picking_destination) {
         auto& strings = FrontStrings::Get();
@@ -530,19 +593,13 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
             const auto& filter = filters.Options[index];
             const auto box = DestinationFilterBox(index, filters.Count);
             const bool active = (availableFeatures & filter.feature) != 0;
-            const bool selected = p.SelectedFilter == index;
             const auto label = strings.Get(171,filter.label,filter.fallback);
             auto caption = label;
-            if (language == 14) caption = filter.portugueseCaption;
-            else if (language == 1) caption = filter.englishCaption;
+            (void)active; (void)caption;
             if (!Dialog.Open && view.pointer && box.Contains((*view.pointer)[0],(*view.pointer)[1])) {
                 hint = label;
                 hintCenter = box.X + box.W / 2;
             }
-            mapCanvas.FillRoundRect(box,4,selected ? RGBA(20,100,125) : RGBA(18,26,57));
-            if (selected) mapCanvas.StrokeRoundRect(box.X,box.Y,box.W,box.H,4,RGBA(50,205,222));
-            TextCentered(mapCanvas,TS1Size::S10,box,Fit(TS1Size::S10,caption,box.W-8),
-                active ? RGBA(245,248,252) : RGBA(141,150,177));
         }
         TextCentered(mapCanvas,TS1Size::S12,Rect(130,0,540,24),Fit(TS1Size::S12,_PickTitle,380),
             RGBA(255,255,255),RGBA(0,0,35,200));

@@ -327,8 +327,11 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
     button("rotleft",l.rotate_left,0);button("rotright",l.rotate_right,0);
     button("zoomin",l.zoom_in,0);button("zoomout",l.zoom_out,0);
     button("nocut",l.walls_up,!state.walls_down&&!state.cutaway.value_or(false)&&!state.roof.value_or(false)?1:0);button("nowall",l.walls_down,state.walls_down?1:0);
-    button("lev2",l.level_up,state.can_level_up?(state.can_level_up.value()?0:3):3);
-    button("lev1",l.level_down,state.can_level_down?(state.can_level_down.value()?0:3):3);
+    // The original lights the button of the story being shown: the first-story button when the story below cannot be
+    // reached (we are on it), the second-story button when only the story below can be.
+    const bool can_up=state.can_level_up.value_or(false),can_down=state.can_level_down.value_or(false);
+    button("lev2",l.level_up,state.can_level_up?(can_up?0:(can_down?1:3)):3);
+    button("lev1",l.level_down,state.can_level_down?(can_down?0:1):3);
     button("levroof",l.roof,state.roof?(*state.roof?1:0):3);button("dynacut",l.walls_cutaway,state.cutaway?(*state.cutaway?1:0):3);
     button("camera",l.camera,mode==OriginalPanelMode::photo?1:3);button("options",l.options,state.options_enabled?(state.options_open?1:0):3);
     if(const auto* pause=art_.find("cpanel\\buttons\\pause.bmp")){
