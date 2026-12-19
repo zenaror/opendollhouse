@@ -483,7 +483,7 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
                 }
             }
         }
-        const bool show_community_bounds = picking_destination && (map.mode == 1 || map.mode == 4);
+        const bool show_community_bounds = picking_destination && (map.mode == 1 || map.mode == 4 || map.mode == 7);
         if (rezoning || show_community_bounds || import_destination >= 0) for (const auto& house : map.houses) {
             if (import_destination >= 0 && house.house != import_destination) continue;
             const auto marker=std::find_if(map.markers.begin(),map.markers.end(),[&](const auto& m){return m.location.house==house.house;});
