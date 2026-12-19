@@ -212,6 +212,7 @@ void DrawPopulationDialog(Canvas& top, int kind, bool renewal, size_t done, size
         {271, "kCelebPoolPic",    {1, 3}, {2, 4}}, // Superstar celebrities
         {271, "kFanPoolPic",      {5, 7}, {6, 8}}, // Superstar fans
         {272, "kMagicPoolPic",    {1, 1}, {2, 4}}, // Magic Town (its renewal title entry is empty)
+        {270, "kNghPic",          {0, 0}, {1, 1}}, // Unleashed welcome (Old Town families being installed)
     };
     if (kind < 0 || kind >= int(sizeof defs / sizeof defs[0])) return;
     const Def& d = defs[kind];
@@ -265,7 +266,7 @@ void DrawPopulationDialog(Canvas& top, int kind, bool renewal, size_t done, size
     DrawOriginalDialogPanel(top, box);
     if (art.Width) BlitImage(top, art, box.X + margin, box.Y + picTop);
     if (!title.empty())
-        TextCentered(top, titleSize, Rect(box.X + colX, box.Y + (compact ? 5 : 14), colW, 18), Fit(titleSize, title, colW), ink, RGBA(0, 0, 0, 200));
+        TextCentered(top, titleSize, Rect(box.X + colX - 8, box.Y + (compact ? 5 : 14), colW + 8 + rightPad - 4, 18), Fit(titleSize, title, colW + rightPad), ink, RGBA(0, 0, 0, 200));
     int y = box.Y + textTop;
     for (const auto& line : lines) {
         if (y + lineH > box.Y + H - barGap - barH - 4) break;

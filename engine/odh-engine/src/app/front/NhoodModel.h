@@ -165,6 +165,9 @@ public:
     /// FIX(sims) FB1: the selected lot's open picture (BMP 512, no roof) at map scale.
     /// Superstar: makes the celebrity and fan families the first time Studio Town is entered (a no-op afterwards).
     bool EnsureStudioPopulation(std::string& error);
+    /// Unleashed: installs the template families of a new neighbourhood (reported as the welcome dialog's progress).
+    bool InstallDeferredTemplates(const UserDataSetup& setup, std::string& error);
+    bool TemplatesDeferred = false;
     bool OpenPicture(const LotInfo& lot, Canvas& out) const;
 
 private:

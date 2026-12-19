@@ -252,21 +252,9 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
     }
     // Installation defaults belong to a newly created neighbourhood only.
     // Neither missing native markers nor absent template GUIDs prove newness.
-    if (setup.TemplateFamiliesPending(index)) {
-        const auto rs = FSO::Content::TS1::TS1FamilyImport::InstallTemplates(prov->UserPath, setup.DataRoot(), true);
-        bool complete = true, changed = false;
-        for (const auto& r : rs) { complete = complete && r.Ok; changed = changed || (r.Ok && !r.Skipped); }
-        if (!complete || !setup.CompleteTemplateFamilies(index)) {
-            error = "Could not finish preparing the new neighbourhood's template families.";
-            return false;
-        }
-        if (changed) {
-            prov->InitSpecific(index);
-            if (prov->MainResource == nullptr) { error = "Could not open " + prov->UserPath + "/Neighborhood.iff"; return false; }
-            prov->LoadCharacters();
-            if (world != nullptr) world->RebuildIndexes();
-        }
-    }
+    // The original installs the Unleashed template families behind its welcome dialog once the neighbourhood
+    // screen is up (see InstallDeferredTemplates), so a new neighbourhood only records that this is pending.
+    TemplatesDeferred = setup.TemplateFamiliesPending(index);
     // Reconcile after this neighbourhood's characters/templates are registered,
     // before publishing family lists or exposing the neighbourhood selector.
     size_t registered=0;
@@ -285,6 +273,36 @@ bool NhoodModel::Switch(int index, const UserDataSetup& setup, std::string& erro
     _TutorialTemplate = FSO::Content::WorldContentFiles::Find(UserDir, "Tutorial.FAM");
     _PendingHomePurchase = {};
     Dirty = false;
+    RefreshFamilies();
+    LoadDescriptions();
+    return true;
+}
+
+bool NhoodModel::InstallDeferredTemplates(const UserDataSetup& setup, std::string& error) {
+    auto content = FSO::Content::Content::Get();
+    auto* prov = content ? content->Neighborhood.get() : nullptr;
+    if (!TemplatesDeferred || !prov || Current < 0) return true;
+    const int index = Current;
+    TemplatesDeferred = false;
+    if (!setup.TemplateFamiliesPending(index)) return true;
+    auto world = content->WorldObjects.get();
+    const auto rs = FSO::Content::TS1::TS1FamilyImport::InstallTemplates(prov->UserPath, setup.DataRoot(), true,
+        [](size_t done, size_t total) { FSO::Files::LoadProgress::Population(FSO::Files::LoadProgress::Unleashed, false, done, total); });
+    bool complete = true, changed = false;
+    for (const auto& r : rs) { complete = complete && r.Ok; changed = changed || (r.Ok && !r.Skipped); }
+    if (!complete || !setup.CompleteTemplateFamilies(index)) {
+        error = "Could not finish preparing the new neighbourhood's template families.";
+        return false;
+    }
+    if (changed) {
+        prov->InitSpecific(index);
+        if (prov->MainResource == nullptr) { error = "Could not open " + prov->UserPath + "/Neighborhood.iff"; return false; }
+        prov->LoadCharacters();
+        if (world != nullptr) world->RebuildIndexes();
+    }
+    size_t registered = 0;
+    if (!prov->AddMissingNeighbors(FSO::Content::TS1::PreparePersonTemplate, registered, error)) return false;
+    if (registered && !FSO::Content::TS1::TS1NeighbourhoodWriter::SaveRoster(prov, prov->UserPath + "/Neighborhood.iff", &error)) return false;
     RefreshFamilies();
     LoadDescriptions();
     return true;

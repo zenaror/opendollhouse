@@ -25,7 +25,7 @@ struct LoadProgress {
 
     /// NPC population being generated (the original's picture + progress bar dialog). `kind` is a PopulationKind,
     /// `renewal` is a top-up of an existing town rather than a new one. done == total ends the dialog.
-    enum PopulationKind { HotDate = 0, Vacation = 1, Celebrities = 2, Fans = 3, MagicTown = 4 };
+    enum PopulationKind { HotDate = 0, Vacation = 1, Celebrities = 2, Fans = 3, MagicTown = 4, Unleashed = 5 };
     static void Population(int kind, bool renewal, size_t done, size_t total) { if (PopulationSink) PopulationSink(kind, renewal, done, total); }
     static std::function<void(int, bool, size_t, size_t)> PopulationSink;
 

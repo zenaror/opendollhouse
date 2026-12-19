@@ -1784,7 +1784,8 @@ std::vector<TS1FamilyImport::Result> TS1FamilyImport::ApplyPendingPatches(const 
     return out;
 }
 
-std::vector<TS1FamilyImport::Result> TS1FamilyImport::InstallTemplates(const std::string& userDir, const std::string& installRoot, bool bootstrapRecovery) {
+std::vector<TS1FamilyImport::Result> TS1FamilyImport::InstallTemplates(const std::string& userDir, const std::string& installRoot, bool bootstrapRecovery,
+                                                                        const std::function<void(size_t, size_t)>& progress) {
     std::vector<Result> out;
     auto dir = installRoot + "/TemplateFamilyUnleashed";
     auto files = WorldContentFiles::List(dir);
@@ -1792,13 +1793,17 @@ std::vector<TS1FamilyImport::Result> TS1FamilyImport::InstallTemplates(const std
         for (auto n : { "Burb_11.FAM", "Charming_13.FAM", "Goth Sr_12.FAM", "Hick_10.FAM", "Kat_6.FAM", "Strays_4000.FAM" })
             if (Exists(dir + "/" + n)) files.push_back(n);
     std::sort(files.begin(), files.end());
+    size_t total = 0, done = 0;
+    for (auto& f : files) if (Lower(f).size() >= 4 && Lower(f).substr(Lower(f).size() - 4) == ".fam") total++;
+    if (progress) progress(0, total);
     for (auto& f : files) {
         if (Lower(f).size() < 4 || Lower(f).substr(Lower(f).size() - 4) != ".fam") continue;
         TS1FamFile fam;
         Result r;
-        if (!Read(dir + "/" + f, fam, &r.Error)) { out.push_back(r); continue; }
+        if (!Read(dir + "/" + f, fam, &r.Error)) { out.push_back(r); if (progress) progress(++done, total); continue; }
         Options options; options.BootstrapRecovery = bootstrapRecovery; options.TemplateRoot = installRoot;
         out.push_back(Import(userDir, fam, options));
+        if (progress) progress(++done, total);
     }
     return out;
 }

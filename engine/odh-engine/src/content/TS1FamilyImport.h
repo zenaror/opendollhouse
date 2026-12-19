@@ -32,6 +32,7 @@
 // Content::Neighborhood must have this userDir loaded (it supplies the template iffs and is updated: call
 // Neighborhood->InitSpecific + LoadCharacters afterwards, as after Create-A-Family).
 #pragma once
+#include <functional>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -127,7 +128,8 @@ public:
     // completed source as .applied. An exact installed-template receipt may
     // repair its byte-identical installer lot; deleted/moved/edited state wins.
     static std::vector<Result> ApplyPendingPatches(const std::string& userDir, const std::string& installRoot = "");
-    static std::vector<Result> InstallTemplates(const std::string& userDir, const std::string& installRoot, bool bootstrapRecovery = false);
+    static std::vector<Result> InstallTemplates(const std::string& userDir, const std::string& installRoot, bool bootstrapRecovery = false,
+                                                const std::function<void(size_t done, size_t total)>& progress = {});
 };
 
 }}}

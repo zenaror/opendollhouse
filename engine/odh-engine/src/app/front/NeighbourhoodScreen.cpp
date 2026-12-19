@@ -1829,6 +1829,12 @@ void NeighbourhoodScreen::PopulateArea() {
     using FSO::SimAntics::Engine::Utils::VMTS1Travel;
     if (_Area != Area::Neighbourhood) return;
     std::string error;
+    if (_FE->Model().TemplatesDeferred) {
+        const bool ok = _FE->Model().InstallDeferredTemplates(_FE->_Setup, error);
+        if (!ok) { std::printf("[front] Unleashed families: %s\n", error.c_str()); _FE->Log += "Unleashed families failed: " + error + "\n"; }
+        Enter(Area::Neighbourhood); // the new families and their lots are on the map now; Enter re-arms the other dialogs
+        return;
+    }
     if (!_FE->Model().EnsureStudioPopulation(error)) {
         std::printf("[front] Studio Town population: %s\n", error.c_str());
         _FE->Log += "Studio Town population failed: " + error + "\n";
