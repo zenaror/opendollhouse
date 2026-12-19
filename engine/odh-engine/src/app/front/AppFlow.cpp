@@ -1056,6 +1056,19 @@ bool App::LotFlow(const AppInput& in) {
                     [this](int result) { if (result == 0) _PendingLeave = 2; }, -1, illustration);
                 return true;
             }
+            if (uneditedEditorLot && _Session->IsPublicEditor()) {
+                // The original shows the lot's name and description when leaving a community lot opened for editing,
+                // even without changes: with the save question on the neighbourhood map's lots, with only OK on Magic
+                // Town's.
+                if (_Session->HouseNumber >= 90 && _Session->HouseNumber <= 99) {
+                    const auto details = _Front->Model().LotDetails(_Session->HouseNumber);
+                    _LotDialog->ShowLotDetails(details.first, details.second, std::string(), { T.Get(152, 0, "OK") },
+                        [this](int, const std::string&, const std::string&) { _PendingLeave = 2; });
+                } else {
+                    editorSaveDialog(T.Get(153, 4, "Do you want to save the game?"), ync);
+                }
+                return true;
+            }
             if (uneditedEditorLot) {
                 _PendingLeave = 2;
                 return true;
