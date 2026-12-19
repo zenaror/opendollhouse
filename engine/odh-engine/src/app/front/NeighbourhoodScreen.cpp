@@ -964,9 +964,10 @@ int NeighbourhoodScreen::LotAtBottom(int x, int y) const {
 
 void NeighbourhoodScreen::EnterLot(int house) {
     Sound("ui_nhood_click");
-    // As in the original, opening a lot also fills Hot Date's townies and Vacation's tourists first, behind their
-    // dialogs over this map, and only then loads the lot.
-    PopulateBeforeDowntown();
+    // As in the original, opening a lot on the neighbourhood map (a house or a community lot) also fills Hot Date's
+    // townies and Vacation's tourists first, behind their dialogs over this map, and only then loads the lot. Lots
+    // opened from Studio Town or Magic Town's own map load directly.
+    if (_Area == Area::Neighbourhood) PopulateBeforeDowntown();
     _FE->RequestedLot = house;
     _FE->Log += "enter lot " + std::to_string(house) + "\n";
 }
