@@ -555,6 +555,17 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     auto& mapCanvas = separateMap ? _DesktopMapCanvas : top;
     if (view.picking_destination && p.Art) {
         const std::array<uint8_t, 3> key{255, 0, 255};
+        // The original frames the map in dark blue: 15 px on each side and at the bottom.
+        {
+            const int w = int(frame.width), h = int(frame.height);
+            const auto paint = [&](int x, int y, uint8_t g, uint8_t b) {
+                if (x >= 0 && y >= 0 && x < w && y < h) frame.pixels[std::size_t(y) * w + x] = {0, g, b, 255};
+            };
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < 15; ++x) { paint(x, y, uint8_t(10 + y / 40), uint8_t(92 + y / 30)); paint(w - 1 - x, y, uint8_t(26 + y / 40), uint8_t(100 + y / 25)); }
+            for (int y = h - 15; y < h; ++y)
+                for (int x = 0; x < w; ++x) paint(x, y, uint8_t(y == h - 1 ? 18 : 34), uint8_t(y == h - 1 ? 80 : 122));
+        }
         if (const auto* bar = p.Art->find(_Area == Area::StudioTown ? "NghUI/filter_toolbar_Studiotown.bmp"
                                                                       : "NghUI/filter_toolbar_Unleashed.bmp"))
             odh::blit_color_keyed_bitmap(frame, *bar, {0, 0, int(bar->width), int(bar->height)}, std::nullopt, key);
