@@ -1468,6 +1468,13 @@ int VMTS1Travel::EnsureMagicTownies(VM* vm, std::vector<std::string>* log)
 int VMTS1Travel::EnsureTownies(VM* vm, int house, std::vector<std::string>* log)
 {
     int made = 0;
+    // As in the original, arriving by taxi, bus or phone fills the townies without a population dialog: only the
+    // neighbourhood map (vm == nullptr) shows them, before it opens a lot.
+    struct QuietPopulation {
+        std::function<void(int, bool, size_t, size_t)> saved;
+        explicit QuietPopulation(bool quiet) { if (quiet) { saved = FSO::Files::LoadProgress::PopulationSink; FSO::Files::LoadProgress::PopulationSink = nullptr; } }
+        ~QuietPopulation() { if (saved) FSO::Files::LoadProgress::PopulationSink = saved; }
+    } quiet(vm != nullptr);
     bool downtown = house >= 21 && house <= 39, vacation = house >= 40 && house <= 49, oldTown = house >= 50 && house <= 80;
     if (downtown || oldTown) made += EnsureDowntownies(vm, log);
     if (vacation || oldTown) made += EnsureTourists(vm, log);
