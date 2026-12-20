@@ -77,6 +77,17 @@ public:
     static IOStats Stats;
 };
 
+#if defined(__vita__)
+void EnableVitaSpritePayloadCache(std::string installRoot);
+void ConfigureVitaSpritePrefetch(std::string manifest, std::string recording);
+size_t VitaSpritePayloadCount();
+void RecordVitaSpritePayloads(size_t first, int house);
+void PublishVitaSpritePayloads();
+void WarmVitaSpritePayloadCache(int house);
+bool ReadVitaSpritePayload(const std::string& path, int64_t offset, size_t len,
+                          std::vector<uint8_t>& out, std::string* err, bool sprite2);
+#endif
+
 /// A directory entry with its type taken from the directory read itself (dirent d_type; a stat only when unknown).
 struct DirEntry {
     std::string Name;

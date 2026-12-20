@@ -11,6 +11,7 @@
 #include "files/LoadProgress.h"
 #include <algorithm>
 #include "app/LotSession.h"
+#include "common/VitaLotTrace.h"
 #include "app/Input.h"
 #include "app/build/PackedBuildField.h"
 #include "app/front/GameOptions.h"
@@ -1715,6 +1716,10 @@ void LotSession::RespondDialog(int code, const std::string& text) {
 }
 
 void LotSession::Draw() {
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    const auto prepareStart = trace::Enabled ? trace::Now() : 0;
+#endif
     if (WallsMode == 0 && _CutUsesRoomSelection) {
         if (_CutHeightVersion != CurrentCutHeightVersion()) UpdateCutaway();
         const auto liveTarget = GetLiveCutTarget();
@@ -1726,10 +1731,17 @@ void LotSession::Draw() {
         }
     }
     if (_VM && _VM->Context) _VM->Context->PrepareVisualLighting();
+#if defined(__vita__)
+    const auto drawStart = trace::Enabled ? trace::Now() : 0;
+    if (trace::Enabled) trace::Current.WorldPrepare += drawStart - prepareStart;
+#endif
 #if defined(__vita__) || defined(__SWITCH__)
     _World->Draw(Frame, true);
 #else
     _World->Draw(Frame);
+#endif
+#if defined(__vita__)
+    if (trace::Enabled) trace::Current.WorldDraw += trace::Now() - drawStart;
 #endif
 }
 

@@ -9,11 +9,15 @@
 #include "world/utils/MosaicDepth.h"
 #include "world/WorldState.h"
 #include "common/TS1/TS1TerrainLighting.h"
+#include "common/VitaLotTrace.h"
 #include "world/model/Blueprint.h"
 #include "world/utils/_2DWorldBatch.h"
 #include "content/ContentManager.h"
 #include "content/WorldFloorProvider.h"
 #include "files/formats/iff/chunks/SPR2.h"
+#if defined(__vita__)
+#include "files/FilePool.h"
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +27,10 @@
 #include <algorithm>
 
 namespace FSO { namespace LotView {
+
+#if defined(__vita__)
+namespace vitaTrace = FSO::Common::VitaLotTrace;
+#endif
 
 using namespace FSO::LotView::Model;
 using namespace FSO::LotView::Components;
@@ -257,6 +265,12 @@ bool World2D::PrepareResolvedGroups(bool& memberChanged) {
 
 void World2D::PreDraw(WorldState& state) {
     if (Blueprint == nullptr) return;
+#if defined(__vita__)
+    auto& trace = vitaTrace::Current.PreDraw;
+    const auto start = vitaTrace::Enabled ? vitaTrace::Now() : 0;
+    const auto ioBefore = vitaTrace::Enabled ? FSO::Files::FilePool::Stats : FSO::Files::IOStats{};
+    const vitaTrace::WorldFileScope files;
+#endif
     auto pxOffset = state.WorldSpace.GetScreenOffset();
     pxOffset = st::Vector2(-pxOffset.X, -pxOffset.Y);
     auto& damage = Blueprint->Damage;
@@ -298,6 +312,13 @@ void World2D::PreDraw(WorldState& state) {
 
     WorldObjectRenderInfo* info = nullptr;
     for (auto& item : damage) {
+#if defined(__vita__)
+        if (vitaTrace::Enabled) {
+            trace.ZoomChanges += item.Type == BlueprintDamageType::ZOOM || item.Type == BlueprintDamageType::PRECISE_ZOOM;
+            trace.RotationChanges += item.Type == BlueprintDamageType::ROTATE;
+            trace.ScrollChanges += item.Type == BlueprintDamageType::SCROLL;
+        }
+#endif
         switch (item.Type) {
             case BlueprintDamageType::ROTATE:
             case BlueprintDamageType::ZOOM:
@@ -559,6 +580,14 @@ void World2D::PreDraw(WorldState& state) {
         buf.WorldPosition = st::Vector3(state.CenterTile().X, state.CenterTile().Y, 0);
     }
 
+#if defined(__vita__)
+    if (vitaTrace::Enabled) {
+        trace.BeforeLayers += vitaTrace::Now() - start;
+        trace.Zoom = int(state.Zoom());
+        trace.Width = bw;
+        trace.Height = bh;
+    }
+#endif
     for (int l = 0; l < 3; l++) {
         if (redraw[l]) { RenderLayer(l, state, nullptr); StaticRedraws++; }
         else for (auto& r : strips) { RenderLayer(l, state, &r); StripRedraws++; StripPixels += (int64_t)r.Width * r.Height; }
@@ -657,6 +686,15 @@ void World2D::PreDraw(WorldState& state) {
     } else HaveObjectView = false;
     CompositeValid = true;
     _2d->Target = nullptr;
+#if defined(__vita__)
+    if (vitaTrace::Enabled) {
+        const auto& io = FSO::Files::FilePool::Stats;
+        trace.ReadBytes += io.BytesRead - ioBefore.BytesRead;
+        trace.Reads += io.Reads - ioBefore.Reads;
+        trace.Opens += io.Opens - ioBefore.Opens;
+        trace.Seeks += io.Seeks - ioBefore.Seeks;
+    }
+#endif
 }
 
 // World-pixel bounds of the walls whose cut changed since the wall layer was rendered.
@@ -802,6 +840,16 @@ st::Vector2 World2D::GetBufferOrigin(const st::Vector2& px) const {
 }
 
 void World2D::RenderLayer(int layer, WorldState& state, const st::Rectangle* clip) {
+#if defined(__vita__)
+    auto& trace = vitaTrace::Current.PreDraw;
+    auto& rebuild = clip ? trace.Partial[layer] : trace.Full[layer];
+    vitaTrace::PhaseTimer layerTime(rebuild.Time);
+    if (vitaTrace::Enabled) {
+        ++rebuild.Calls;
+        rebuild.Pixels += clip ? std::uint64_t(clip->Width) * clip->Height
+                               : std::uint64_t(Composite.Width) * Composite.Height;
+    }
+#endif
     auto _2d = state._2D;
     auto& buf = LayerBuffer(layer);
     auto& fb = buf.Buffer;
@@ -921,6 +969,9 @@ void World2D::ShiftBuffer(Framebuffer& fb, int32_t sx, int32_t sy) {
 
 // drawSimpleRestoreDepth: copies a cached layer (colour + absolute depth) into dst with the depth test.
 void World2D::MergeLayer(const Framebuffer& src, Framebuffer& dst, const st::Rectangle& rect) const {
+#if defined(__vita__)
+    vitaTrace::PhaseTimer mergeTime(vitaTrace::Current.PreDraw.Merge);
+#endif
     const uint16_t* rooms = src.Room.empty() ? nullptr : src.Room.data();
     int32_t x0 = std::max<int32_t>(0, rect.X), y0 = std::max<int32_t>(0, rect.Y);
     int32_t x1 = std::min(std::min(src.Width, dst.Width), rect.X + rect.Width), y1 = std::min(std::min(src.Height, dst.Height), rect.Y + rect.Height);
@@ -1004,6 +1055,9 @@ bool World2D::PrepareObjectShadowMasks(int zoom) {
 
 void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
     if (!RenderShadows || !ShadowMasks || !VisualLight) return;
+#if defined(__vita__)
+    vitaTrace::PhaseTimer shadowTime(vitaTrace::Current.PreDraw.Shadows);
+#endif
     using FSO::Common::TS1::PresentVisual565;
     using FSO::Common::TS1::GroundShadowCoordinate;
     using FSO::Common::TS1::GroundShadowReceiverLimit;
@@ -1086,6 +1140,14 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
 }
 
 void World2D::ResolveComposite(const st::Rectangle& rect, WorldState& state) {
+#if defined(__vita__)
+    auto& trace = vitaTrace::Current.PreDraw;
+    vitaTrace::PhaseTimer replayTime(trace.Replay);
+    if (vitaTrace::Enabled) {
+        ++trace.Replays;
+        trace.ReplayPixels += std::uint64_t(rect.Width) * rect.Height;
+    }
+#endif
     auto* batch = state._2D;
     struct Restore {
         WorldState& State; Framebuffer& Target; Utils::_2DWorldBatch& Batch;
@@ -1130,6 +1192,9 @@ void World2D::ResolveComposite(const st::Rectangle& rect, WorldState& state) {
 }
 
 void World2D::BuildComposite(const st::Rectangle& rect, WorldState& state) {
+#if defined(__vita__)
+    vitaTrace::PhaseTimer compositeTime(vitaTrace::Current.PreDraw.Composite);
+#endif
     RetainedTarget = nullptr;
     Composite.ClearRect(rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height, ClearColor);
     MergeLayer(StaticFloor.Buffer, Composite, rect);

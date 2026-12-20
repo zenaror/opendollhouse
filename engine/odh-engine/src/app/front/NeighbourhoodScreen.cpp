@@ -7,6 +7,7 @@
  */
 // sims front end — see NeighbourhoodScreen.h. TS1(sims).
 #include "app/front/NeighbourhoodScreen.h"
+#include "common/VitaLotTrace.h"
 #include "app/front/LotSave.h"
 #include "app/ui/UIGraphics.h"
 #include "content/WorldContentFiles.h"
@@ -443,6 +444,10 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
         }());
 }
 void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtMs){
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    if (trace::Enabled) trace::Map.Measured = true;
+#endif
     if(!_Original)PrepareDesktopPresentation();auto owner=_Original;auto& p=*owner;auto& view=p.View;auto& map=p.Map;
     auto& M=_FE->Model();
     const auto filters = DestinationFilters(_Area);
@@ -485,13 +490,25 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
     if(Dialog.Open){view.activation.reset();Dialog.Update(in);}
     else if(Picker.Open){view.activation.reset();Picker.Update(in);}
     else {
+#if defined(__vita__)
+        const auto pickStarted = trace::Enabled ? trace::Now() : 0;
+#endif
         int index=-1;
         if (view.pointer && (*view.pointer)[1] >= 52) {
             auto hovered = odh_host::pick_map_lot(map, (*view.pointer)[0], (*view.pointer)[1]);
             if (hovered) for (size_t i=0;i<M.Lots.size();++i) if(M.Lots[i].House==*hovered){index=int(i);break;}
         }
+#if defined(__vita__)
+        if (trace::Enabled) {
+            trace::Map.Pick += trace::Now() - pickStarted;
+            trace::Map.HoverChanged |= index != _Sel;
+        }
+#endif
         if(index!=_Sel){_Sel=index;if(index>=0)Sound("ui_nhood_rollover");}
         auto click=view.activation.click(input,controlAt);
+#if defined(__vita__)
+        if (trace::Enabled) trace::Map.Selected |= bool(click);
+#endif
         if(click){auto target=controlAt((*click)[0],(*click)[1]);
             if(target){
                 if(*target>=100){for(size_t i=0;i<M.Lots.size();++i)if(M.Lots[i].House==int(*target-100)){Activate(int(i));break;}}
@@ -543,6 +560,9 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
         RecordDrawnFrame(Dialog.Draw(top));
         return;
     }
+#if defined(__vita__)
+    const auto drawStarted = trace::Enabled ? trace::Now() : 0;
+#endif
     auto frame=view.draw(map,p.Art.get(),original::LegacyToUTF8(FrontStrings::Get().Get(152,1,"Cancel")),original::TextLanguage(),M.Current+1,
         [&](uint16_t house){
             odh_host::NeighborhoodHoverText text;
@@ -599,7 +619,14 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
                 odh::UiBitmapRect{state * span, 0, span, int(icon->height)}, key);
         }
     }
+#if defined(__vita__)
+    const auto copyStarted = trace::Enabled ? trace::Now() : 0;
+    if (trace::Enabled) trace::Map.Draw += copyStarted - drawStarted;
+#endif
     original::Copy(frame,mapCanvas);
+#if defined(__vita__)
+    if (trace::Enabled) trace::Map.Copy += trace::Now() - copyStarted;
+#endif
     if (view.picking_destination) {
         auto& strings = FrontStrings::Get();
         const auto language = original::TextLanguage();

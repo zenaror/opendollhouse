@@ -508,6 +508,15 @@ static void CheckCanvasUpload() {
     upload.Invalidate();
     verify(pixels.size()*4);
     verify(0);
+
+    upload = SdlCanvasUpload(SdlCanvasUpload::Region::FullFrame);
+    verify(pixels.size()*sizeof(Uint32));
+    verify(pixels.size()*sizeof(Uint32));
+    Check(SDL_UpdateTexture(texture.get(),&cursor,fakeCursor,4*4)==0,"paint cursor for full upload");
+    upload.paintedCursor=cursor;
+    Check(upload.Upload(texture.get(),pixels,w,h,true) && upload.paintedCursor.w==0,
+          "full upload invalidates the retained cursor so presentation can repaint it");
+    verify(pixels.size()*sizeof(Uint32));
 }
 // Replace the backing pixels without changing the logical size, just as a
 // device reset can. A target reset may also retain no usable base.

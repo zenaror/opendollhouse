@@ -12,9 +12,15 @@
 #include "odh/installed_directory.hpp"
 #include "core/io.h"
 #include "files/LoadProgress.h"
+#include "files/SafeFile.h"
+#include "common/VitaLotTrace.h"
 #include <cerrno>
 #include <climits>
 #if defined(__vita__)
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <memory>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #endif
@@ -56,6 +62,31 @@ std::function<void(int, bool, size_t, size_t)> LoadProgress::PopulationSink;
 static struct RegisterRelease { RegisterRelease() { st::ReleaseFileHandles = []() { FilePool::CloseAll(); }; } } g_RegisterRelease;
 
 namespace {
+enum class FileOperation { Open, Read, Seek };
+
+template <typename Operation>
+auto TimeFileOperation(FileOperation kind, Operation operation) {
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    if (auto* sample = trace::WorldFileOperations) {
+        const auto start = trace::Now();
+        auto result = operation();
+        const int savedError = errno;
+        const auto elapsed = trace::Now() - start;
+        switch (kind) {
+            case FileOperation::Open: sample->OpenTime += elapsed; break;
+            case FileOperation::Read: sample->ReadTime += elapsed; break;
+            case FileOperation::Seek: sample->SeekTime += elapsed; break;
+        }
+        errno = savedError;
+        return result;
+    }
+#else
+    (void)kind;
+#endif
+    return operation();
+}
+
 struct Slot {
     std::string Path;
     FILE* F = nullptr;
@@ -132,7 +163,7 @@ Slot* Acquire(const std::string& path, std::string* err) {
 } // namespace
 
 FILE* OpenBuffered(const char* path, const char* mode) {
-    FILE* f = std::fopen(path, mode);
+    FILE* f = TimeFileOperation(FileOperation::Open, [&] { return std::fopen(path, mode); });
     FilePool::Stats.Opens++;
     if (f != nullptr && FilePool::BufferSize > 0) std::setvbuf(f, nullptr, _IOFBF, FilePool::BufferSize);
     return f;
@@ -148,7 +179,7 @@ int64_t FilePool::ReadAt(const std::string& path, int64_t offset, void* dst, siz
 #if defined(__vita__)
     if (s->LargeReader >= 0 || offset > LONG_MAX || uint64_t(len) > uint64_t(LONG_MAX - offset)) {
         if (s->LargeReader < 0) {
-            s->LargeReader = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
+            s->LargeReader = TimeFileOperation(FileOperation::Open, [&] { return sceIoOpen(path.c_str(), SCE_O_RDONLY, 0); });
             Stats.Opens++;
             if (s->LargeReader < 0) {
                 Stats.OpenFailures++;
@@ -161,7 +192,9 @@ int64_t FilePool::ReadAt(const std::string& path, int64_t offset, void* dst, siz
         size_t done = 0;
         while (done < len) {
             const auto chunk = static_cast<unsigned>(std::min<size_t>(len - done, INT_MAX));
-            const int got = sceIoPread(s->LargeReader, static_cast<uint8_t*>(dst) + done, chunk, offset + done);
+            const int got = TimeFileOperation(FileOperation::Read, [&] {
+                return sceIoPread(s->LargeReader, static_cast<uint8_t*>(dst) + done, chunk, offset + done);
+            });
             Stats.Reads++;
             if (got < 0) {
                 if (err) *err = path + ": sceIoPread failed (" + std::to_string(got) + ")";
@@ -178,7 +211,9 @@ int64_t FilePool::ReadAt(const std::string& path, int64_t offset, void* dst, siz
 #if defined(_WIN32)
         const int status = _fseeki64(s->F, offset, SEEK_SET);
 #elif defined(__vita__)
-        const int status = std::fseek(s->F, static_cast<long>(offset), SEEK_SET); // range checked above
+        const int status = TimeFileOperation(FileOperation::Seek, [&] {
+            return std::fseek(s->F, static_cast<long>(offset), SEEK_SET); // range checked above
+        });
 #else
         const int status = fseeko(s->F, static_cast<off_t>(offset), SEEK_SET);
 #endif
@@ -190,7 +225,7 @@ int64_t FilePool::ReadAt(const std::string& path, int64_t offset, void* dst, siz
         Stats.Seeks++;
         s->Pos = offset;
     }
-    size_t got = len ? std::fread(dst, 1, len, s->F) : 0;
+    size_t got = len ? TimeFileOperation(FileOperation::Read, [&] { return std::fread(dst, 1, len, s->F); }) : 0;
     Stats.Reads++;
     Stats.BytesRead += got;
     s->Pos = got == len ? offset + (int64_t)got : -1; // EOF / error: re-seek next time
@@ -205,6 +240,173 @@ bool FilePool::ReadAt(const std::string& path, int64_t offset, size_t len, std::
     out.resize((size_t)got);
     return true;
 }
+
+#if defined(__vita__)
+namespace {
+struct VitaSpritePayloadCache {
+    struct Entry {
+        int64_t Offset;
+        size_t Start, PathSize, PayloadSize;
+    };
+    // The diagnostic retains the first working set. Once full, new reads fall
+    // through to FilePool so the first zoom remains available for the return.
+    std::array<uint8_t, 2 * 1024 * 1024> Bytes;
+    std::array<Entry, 1024> Entries;
+    size_t Used = 0, Count = 0;
+
+    bool Fits(const std::string& path, size_t payloadSize) const {
+        const auto available = Bytes.size() - Used;
+        return Count < Entries.size() && path.size() <= available && payloadSize <= available - path.size();
+    }
+
+    const Entry* Find(const std::string& path, int64_t offset, size_t length) const {
+        for (size_t i = 0; i < Count; ++i) {
+            const auto& entry = Entries[i];
+            if (entry.Offset == offset && entry.PayloadSize == length && entry.PathSize == path.size() &&
+                std::memcmp(Bytes.data() + entry.Start, path.data(), path.size()) == 0) return &entry;
+        }
+        return nullptr;
+    }
+
+    void Insert(const std::string& path, int64_t offset, const std::vector<uint8_t>& payload) {
+        if (!Fits(path, payload.size())) return;
+        Entries[Count++] = {offset, Used, path.size(), payload.size()};
+        std::memcpy(Bytes.data() + Used, path.data(), path.size());
+        std::memcpy(Bytes.data() + Used + path.size(), payload.data(), payload.size());
+        Used += path.size() + payload.size();
+    }
+};
+
+std::unique_ptr<VitaSpritePayloadCache> vitaSpriteCache;
+std::string vitaSpriteRoot;
+std::string vitaSpriteManifest;
+std::string vitaSpriteRecording;
+struct VitaSpriteRecording {
+    size_t First = 0, End = 0;
+    int House = 0;
+};
+VitaSpriteRecording pendingSpriteRecording;
+
+bool ValidRelativeSpritePath(const std::string& name) {
+    if (name.empty() || name.front() == '/' || name.find('\0') != std::string::npos ||
+        name.find_first_of(":\\\t\r\n") != std::string::npos) return false;
+    for (const auto& component : std::filesystem::path(name)) {
+        if (component == "." || component == "..") return false;
+    }
+    return true;
+}
+}
+
+void EnableVitaSpritePayloadCache(std::string installRoot) {
+    if (installRoot.empty()) return;
+    if (installRoot.back() != '/') installRoot += '/';
+    vitaSpriteRoot = std::move(installRoot);
+    pendingSpriteRecording = {};
+    vitaSpriteCache.reset(new (std::nothrow) VitaSpritePayloadCache);
+    std::printf("[vita-sprite-cache] enabled=%d allocation_bytes=%zu\n",
+                int(bool(vitaSpriteCache)), vitaSpriteCache ? sizeof(VitaSpritePayloadCache) : size_t(0));
+}
+
+void ConfigureVitaSpritePrefetch(std::string manifest, std::string recording) {
+    vitaSpriteManifest = std::move(manifest);
+    vitaSpriteRecording = std::move(recording);
+}
+
+size_t VitaSpritePayloadCount() {
+    return vitaSpriteCache ? vitaSpriteCache->Count : 0;
+}
+
+void RecordVitaSpritePayloads(size_t first, int house) {
+    if (!vitaSpriteCache || vitaSpriteRecording.empty() || pendingSpriteRecording.End ||
+        first >= vitaSpriteCache->Count) return;
+    // Cache entries are append-only. Retain only indices during gameplay.
+    pendingSpriteRecording = {first, vitaSpriteCache->Count, house};
+}
+
+void PublishVitaSpritePayloads() {
+    if (!vitaSpriteCache || vitaSpriteRecording.empty() || !pendingSpriteRecording.End) return;
+    const auto& cache = *vitaSpriteCache;
+    const auto pending = pendingSpriteRecording;
+    constexpr size_t maxManifestBytes = 96 * 1024;
+    std::string text = "ODH_VITA_SPRITE_1 " + std::to_string(pending.House) + '\n';
+    bool fits = true;
+    for (size_t i = pending.First; i < pending.End; ++i) {
+        const auto& entry = cache.Entries[i];
+        const char* path = reinterpret_cast<const char*>(cache.Bytes.data() + entry.Start);
+        const std::string relative(path + vitaSpriteRoot.size(), entry.PathSize - vitaSpriteRoot.size());
+        if (!ValidRelativeSpritePath(relative)) continue;
+        const auto row = std::to_string(entry.Offset) + '\t' + std::to_string(entry.PayloadSize) + '\t' + relative + '\n';
+        if (row.size() > maxManifestBytes - text.size()) { fits = false; break; }
+        text += row;
+    }
+    // Publish a bounded manifest outside the measured frame; keep the previous file on failure.
+    const bool written = fits && SafeFile::WriteText(vitaSpriteRecording, text);
+    std::printf("[vita-sprite-record] house=%d observed=%zu written=%d\n", pending.House,
+                pending.End - pending.First, int(written));
+    if (written) {
+        vitaSpriteRecording.clear();
+        pendingSpriteRecording = {};
+    }
+}
+
+void WarmVitaSpritePayloadCache(int house) {
+    PublishVitaSpritePayloads();
+    if (!vitaSpriteCache || vitaSpriteManifest.empty()) return;
+    constexpr auto MaxManifestBytes = 96 * 1024;
+    constexpr auto MaxPayloadBytes = 256 * 1024;
+    constexpr auto BudgetUs = 2200000;
+    std::ifstream in(vitaSpriteManifest, std::ios::binary | std::ios::ate);
+    if (!in || in.tellg() < 0 || in.tellg() > MaxManifestBytes) return;
+    in.seekg(0);
+    std::string header;
+    if (!std::getline(in, header) || header != "ODH_VITA_SPRITE_1 " + std::to_string(house)) return;
+
+    const auto start = FSO::Common::VitaLotTrace::Now();
+    auto& cache = *vitaSpriteCache;
+    const auto first = cache.Count;
+    const auto previousBytes = cache.Used;
+    std::string line;
+    std::vector<uint8_t> payload;
+    while (FSO::Common::VitaLotTrace::Now() - start < BudgetUs && std::getline(in, line)) {
+        int64_t offset;
+        size_t len;
+        std::string relative;
+        std::istringstream row(line);
+        if (!(row >> offset) || row.get() != '\t' || !(row >> len) || row.get() != '\t' ||
+            !std::getline(row, relative) || !ValidRelativeSpritePath(relative) ||
+            offset < 0 || !len || len > MaxPayloadBytes) continue;
+        const auto path = vitaSpriteRoot + relative;
+        if (!cache.Fits(path, len) || cache.Find(path, offset, len)) continue;
+        if (FilePool::ReadAt(path, offset, len, payload) && payload.size() == len) cache.Insert(path, offset, payload);
+    }
+    std::printf("[vita-sprite-warm] house=%d entries=%zu retained_bytes=%zu wall_ms=%.2f\n", house,
+        cache.Count - first, cache.Used - previousBytes, (FSO::Common::VitaLotTrace::Now() - start) / 1000.0);
+}
+
+bool ReadVitaSpritePayload(const std::string& path, int64_t offset, size_t len,
+                          std::vector<uint8_t>& out, std::string* err, bool sprite2) {
+    auto* sample = FSO::Common::VitaLotTrace::WorldFileOperations;
+    if (!sample) return FilePool::ReadAt(path, offset, len, out, err);
+    ++(sprite2 ? sample->Sprite2Reads : sample->SpriteReads);
+    auto* cache = vitaSpriteCache.get();
+    const bool eligible = cache && len && offset >= 0 && path.compare(0, vitaSpriteRoot.size(), vitaSpriteRoot) == 0 &&
+        ValidRelativeSpritePath(path.substr(vitaSpriteRoot.size()));
+    if (eligible) {
+        if (const auto* entry = cache->Find(path, offset, len)) {
+            const auto* bytes = cache->Bytes.data() + entry->Start + entry->PathSize;
+            out.assign(bytes, bytes + len);
+            ++sample->SpriteHits;
+            sample->SpriteHitBytes += len;
+            sample->SpriteCacheBytes = cache->Used;
+            return true;
+        }
+    }
+    const bool loaded = FilePool::ReadAt(path, offset, len, out, err);
+    if (eligible && loaded && out.size() == len) cache->Insert(path, offset, out);
+    if (cache) sample->SpriteCacheBytes = cache->Used;
+    return loaded;
+}
+#endif
 
 int64_t FilePool::Size(const std::string& path, std::string* err) {
     Slot* s = Acquire(path, err);
@@ -239,13 +441,13 @@ int FilePool::OpenCount() { return g_ShutDown ? 0 : (int)g_Slots.size(); }
 
 bool ReadWholeFile(const std::string& path, std::vector<uint8_t>& out, std::string* err) {
     errno = 0;
-    FILE* f = std::fopen(path.c_str(), "rb");
+    FILE* f = TimeFileOperation(FileOperation::Open, [&] { return std::fopen(path.c_str(), "rb"); });
     FilePool::Stats.Opens++;
     if (f == nullptr && st::RetryAfterReleasingFileHandles(errno) && FilePool::OpenCount() > 0) {
         // out of handles: release the pool's and retry once
         FilePool::CloseAll();
         errno = 0;
-        f = std::fopen(path.c_str(), "rb");
+        f = TimeFileOperation(FileOperation::Open, [&] { return std::fopen(path.c_str(), "rb"); });
         FilePool::Stats.Opens++;
     }
     if (f == nullptr) {
@@ -267,7 +469,9 @@ bool ReadWholeFile(const std::string& path, std::vector<uint8_t>& out, std::stri
         std::fclose(f);
         throw std::runtime_error(path + ": out of memory reading " + std::to_string(len) + " bytes");
     }
-    size_t rd = len > 0 ? std::fread(out.data(), 1, (size_t)len, f) : 0;
+    size_t rd = len > 0 ? TimeFileOperation(FileOperation::Read, [&] {
+        return std::fread(out.data(), 1, (size_t)len, f);
+    }) : 0;
     FilePool::Stats.Reads++;
     FilePool::Stats.BytesRead += rd;
     int e = errno;

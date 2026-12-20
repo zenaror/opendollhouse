@@ -7,6 +7,7 @@
 #include <cstring>
 #include <new>
 #include <vector>
+#include "common/VitaLotTrace.h"
 
 #if defined(ODH_PLATFORM_VITA) && defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -18,7 +19,7 @@ namespace odh::desktop {
 // canvas so every overlay, transition and loading screen follows the same rules.
 class SdlCanvasUpload {
 public:
-    enum class Region { Bounds, FullWidthBands };
+    enum class Region { Bounds, FullWidthBands, FullFrame };
     explicit SdlCanvasUpload(Region region = Region::Bounds) : region_(region) {}
     SDL_Rect paintedCursor{};
     std::uint64_t bytes = 0;
@@ -29,11 +30,12 @@ public:
                 bool keepPaintedCursor = false) {
         if (width <= 0 || height <= 0 || pixels.size() != std::size_t(width) * height)
             return false;
+        const bool compareBase = region_ != Region::FullFrame;
         if (width != width_ || height != height_) {
             width_ = width;
             height_ = height;
             valid_ = false;
-            if (!noCache_) {
+            if (compareBase && !noCache_) {
                 try { previous_.resize(pixels.size()); }
                 catch (const std::bad_alloc&) { noCache_ = true; }
             }
@@ -48,13 +50,28 @@ public:
         auto write = [&](const SDL_Rect& area) {
             const auto first = std::size_t(area.y) * width + area.x;
             const auto rowBytes = area.w * sizeof(Uint32);
-            if (SDL_UpdateTexture(texture, &area, pixels.data() + first, width * sizeof(Uint32)) != 0) {
+#if defined(ODH_PLATFORM_VITA)
+            namespace trace = FSO::Common::VitaLotTrace;
+            const auto transferStart = trace::Enabled ? trace::Now() : 0;
+#endif
+            const int status = SDL_UpdateTexture(texture, &area, pixels.data() + first, width * sizeof(Uint32));
+#if defined(ODH_PLATFORM_VITA)
+            const auto transferEnd = trace::Enabled ? trace::Now() : 0;
+            if (trace::Enabled) {
+                trace::Canvas.Transfer += transferEnd - transferStart;
+                ++trace::Canvas.Regions;
+            }
+#endif
+            if (status != 0) {
                 valid_ = false;
                 return false;
             }
             if (SDL_HasIntersection(&area, &retainedCursor)) retainedCursor = {};
             bytes += rowBytes * area.h;
-            if (!noCache_) {
+            if (compareBase && !noCache_) {
+#if defined(ODH_PLATFORM_VITA)
+                const auto mirrorStart = trace::Enabled ? trace::Now() : 0;
+#endif
                 if (area.w == width) {
                     std::memcpy(previous_.data() + first, pixels.data() + first, rowBytes * area.h);
                 } else {
@@ -63,7 +80,13 @@ public:
                         std::memcpy(previous_.data() + row, pixels.data() + row, rowBytes);
                     }
                 }
+#if defined(ODH_PLATFORM_VITA)
+                if (trace::Enabled) trace::Canvas.Mirror += trace::Now() - mirrorStart;
+#endif
             }
+#if defined(ODH_PLATFORM_VITA)
+            if (trace::Enabled) trace::Canvas.Bytes += rowBytes * area.h;
+#endif
             return true;
         };
         // For a pan or a transition, uploading once is cheaper than looking
@@ -79,7 +102,7 @@ public:
             }
             return true;
         };
-        if (!valid_ || noCache_ || broadChange()) {
+        if (!compareBase || !valid_ || noCache_ || broadChange()) {
             if (!write({0, 0, width, height})) return false;
             valid_ = true;
         } else {

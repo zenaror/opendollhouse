@@ -12,6 +12,10 @@
 #include <string>
 #include <string_view>
 #include "app/App.h"
+#include "common/VitaLotTrace.h"
+#if defined(ODH_PLATFORM_VITA)
+#include <psp2/power.h>
+#endif
 #include "app/front/FrontEnd.h"
 #include "app/front/FrontAudio.h"
 #include "audio/GameAudio.h"
@@ -743,11 +747,14 @@ int Run(Options options) {
 #endif
 #endif
     simapp::App app;
-#if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
-    odh::desktop::SdlCanvasUpload canvasUpload;
 #if defined(ODH_PLATFORM_VITA) && defined(ODH_PORTABLE_DIAGNOSTICS)
+    std::error_code canvasMarkerError;
+    const bool vitaFullCanvas = fs::is_regular_file(options.saves / "vita-canvas-full", canvasMarkerError);
+    using CanvasRegion = odh::desktop::SdlCanvasUpload::Region;
+    odh::desktop::SdlCanvasUpload canvasUpload(vitaFullCanvas ? CanvasRegion::FullFrame : CanvasRegion::Bounds);
     double vitaCanvasUploadMs = 0.0;
-#endif
+#elif defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
+    odh::desktop::SdlCanvasUpload canvasUpload;
 #elif defined(__ANDROID__)
     odh::desktop::SdlCanvasUpload canvasUpload(odh::desktop::SdlCanvasUpload::Region::FullWidthBands);
     const bool useCanvasBands = options.canvasBands && options.width == 800 && options.height == 600;
@@ -763,6 +770,76 @@ int Run(Options options) {
 #endif
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
     odh::desktop::ConsoleFrameWindow performance(NowMs());
+#if defined(ODH_PLATFORM_VITA)
+    namespace lotTrace = FSO::Common::VitaLotTrace;
+    struct {
+        double Pick=0, Draw=0, Copy=0, Cursor=0, Hover=0;
+        unsigned Frames=0, Moves=0, Early=0, Hovers=0, Selections=0;
+    } mapProbe;
+    std::error_code traceMarkerError;
+    lotTrace::Enabled = fs::is_regular_file(options.saves / "vita-lot-trace", traceMarkerError);
+    if (lotTrace::Enabled) {
+        std::puts("[vita-lot-trace] enabled");
+        if (fs::is_regular_file(options.saves / "vita-sprite-cache", traceMarkerError)) {
+            FSO::Files::EnableVitaSpritePayloadCache(options.data.generic_string());
+            const auto manifest = options.saves / "vita-sprite-warm.tsv";
+            const auto recording = fs::is_regular_file(options.saves / "vita-sprite-record", traceMarkerError)
+                ? (options.saves / "vita-sprite-observed.tsv").generic_string() : std::string{};
+            FSO::Files::ConfigureVitaSpritePrefetch(
+                fs::is_regular_file(manifest, traceMarkerError) ? manifest.generic_string() : std::string{}, recording);
+        }
+    }
+    struct LotTracePeak {
+        lotTrace::Sample Phases;
+        double Work = 0, Vm = 0, World = 0;
+        int Frame = -1, House = -1;
+
+        void Report(const char* phase, bool includeRebuild = false) {
+            if (Frame < 0) return;
+            std::printf("[vita-lot-trace] peak=%s frame=%d house=%d work_ms=%.2f vm_ms=%.2f world_ms=%.2f "
+                "passes=%u owner_ms=%.2f owner_max_ms=%.2f arch_ms=%.2f entity_ms=%.2f entity_id=%d guid=%08x "
+                "camera_cut_ms=%.2f world_prepare_ms=%.2f world_draw_ms=%.2f "
+                "world_predraw_ms=%.2f world_raster_ms=%.2f\n",
+                phase, Frame, House, Work, Vm, World, Phases.OwnerPasses, Phases.OwnerTotal / 1000.0,
+                Phases.OwnerMax / 1000.0, Phases.ArchitectureTotal / 1000.0, Phases.EntityMax / 1000.0,
+                int(Phases.EntityId), unsigned(Phases.EntityGuid), Phases.CameraCut / 1000.0,
+                Phases.WorldPrepare / 1000.0, Phases.WorldDraw / 1000.0,
+                Phases.WorldPreDraw / 1000.0, Phases.WorldRaster / 1000.0);
+            if (includeRebuild) {
+                const auto& rebuild = Phases.PreDraw;
+                std::printf("[vita-world-rebuild] frame=%d house=%d zoom=%d buffer=%dx%d damage_zoom=%u damage_rotation=%u damage_scroll=%u "
+                    "object_updates_ms=%.2f world2d_ms=%.2f before_layers_ms=%.2f composite_ms=%.2f "
+                    "pool_open_ms=%.2f pool_seek_ms=%.2f pool_read_ms=%.2f pool_opens=%llu pool_seeks=%llu pool_reads=%llu pool_bytes=%llu\n",
+                    Frame, House, rebuild.Zoom, rebuild.Width, rebuild.Height,
+                    rebuild.ZoomChanges, rebuild.RotationChanges, rebuild.ScrollChanges,
+                    rebuild.ObjectUpdates / 1000.0, rebuild.World2D / 1000.0, rebuild.BeforeLayers / 1000.0,
+                    rebuild.Composite / 1000.0, rebuild.OpenTime / 1000.0, rebuild.SeekTime / 1000.0,
+                    rebuild.ReadTime / 1000.0, static_cast<unsigned long long>(rebuild.Opens),
+                    static_cast<unsigned long long>(rebuild.Seeks), static_cast<unsigned long long>(rebuild.Reads),
+                    static_cast<unsigned long long>(rebuild.ReadBytes));
+                std::printf("[vita-sprite-payload] frame=%d spr=%llu spr2=%llu hits=%llu hit_bytes=%llu retained_bytes=%llu\n",
+                    Frame, static_cast<unsigned long long>(rebuild.SpriteReads),
+                    static_cast<unsigned long long>(rebuild.Sprite2Reads), static_cast<unsigned long long>(rebuild.SpriteHits),
+                    static_cast<unsigned long long>(rebuild.SpriteHitBytes), static_cast<unsigned long long>(rebuild.SpriteCacheBytes));
+                // Shadows can run inside replay; the shadow total includes both callers.
+                std::printf("[vita-world-composite] frame=%d merge_ms=%.2f replay_ms=%.2f shadows_inclusive_ms=%.2f replays=%u replay_pixels=%llu\n",
+                    Frame, rebuild.Merge / 1000.0, rebuild.Replay / 1000.0, rebuild.Shadows / 1000.0,
+                    rebuild.Replays, static_cast<unsigned long long>(rebuild.ReplayPixels));
+                constexpr const char* layers[] = {"floor", "walls", "objects"};
+                for (std::size_t i = 0; i < rebuild.Full.size(); ++i) {
+                    const auto& full = rebuild.Full[i];
+                    const auto& partial = rebuild.Partial[i];
+                    if (!full.Calls && !partial.Calls) continue;
+                    std::printf("[vita-world-layer] frame=%d layer=%s full_calls=%u full_pixels=%llu full_ms=%.2f "
+                        "partial_calls=%u partial_pixels=%llu partial_ms=%.2f\n",
+                        Frame, layers[i], full.Calls, static_cast<unsigned long long>(full.Pixels), full.Time / 1000.0,
+                        partial.Calls, static_cast<unsigned long long>(partial.Pixels), partial.Time / 1000.0);
+                }
+            }
+            *this = {};
+        }
+    } vitaVmPeak, vitaWorldPeak;
+#endif
     auto performanceIo = FSO::Files::FilePool::Stats;
 #if defined(ODH_PLATFORM_VITA) || defined(__ANDROID__)
     struct {
@@ -846,6 +923,35 @@ int Run(Options options) {
             static_cast<unsigned long long>(performance.Presents));
         canvasUpload.bytes = fullCanvasBytes = 0;
 #endif
+#if defined(ODH_PLATFORM_VITA)
+        if (lotTrace::Enabled) {
+            vitaVmPeak.Report("vm");
+            vitaWorldPeak.Report("world", true);
+            if (mapProbe.Frames) {
+                std::printf("[vita-map] frames=%u moves=%u early_cursor=%u hover_changes=%u selections=%u "
+                    "pick_avg_ms=%.2f draw_avg_ms=%.2f copy_avg_ms=%.2f cursor_submit_avg_ms=%.2f hover_submit_avg_ms=%.2f "
+                    "arm_mhz=%d bus_mhz=%d gpu_mhz=%d xbar_mhz=%d\n",
+                    mapProbe.Frames, mapProbe.Moves, mapProbe.Early, mapProbe.Hovers, mapProbe.Selections,
+                    mapProbe.Pick / mapProbe.Frames, mapProbe.Draw / mapProbe.Frames, mapProbe.Copy / mapProbe.Frames,
+                    mapProbe.Cursor / std::max(1u, mapProbe.Moves), mapProbe.Hover / std::max(1u, mapProbe.Hovers),
+                    scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency(),
+                    scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
+                mapProbe = {};
+            }
+            const auto& canvasTrace = lotTrace::Canvas;
+            if (canvasTrace.Calls) {
+                const auto accounted = canvasTrace.Transfer + canvasTrace.Mirror;
+                const auto other = canvasTrace.Total > accounted ? canvasTrace.Total - accounted : 0;
+                const double denominator = 1000.0 * canvasTrace.Calls;
+                std::printf("[vita-canvas-trace] phase=%s mode=%s calls=%u no_ops=%u regions=%u bytes=%llu "
+                    "total_avg_ms=%.2f transfer_avg_ms=%.2f mirror_avg_ms=%.2f other_avg_ms=%.2f\n",
+                    phase, vitaFullCanvas ? "full" : "bounds", canvasTrace.Calls, canvasTrace.NoOps, canvasTrace.Regions,
+                    static_cast<unsigned long long>(canvasTrace.Bytes), canvasTrace.Total / denominator,
+                    canvasTrace.Transfer / denominator, canvasTrace.Mirror / denominator, other / denominator);
+                lotTrace::Canvas = {};
+            }
+        }
+#endif
         std::fflush(stdout); // preserve the latest sample if the next step fails
         performance.Reset(now); performanceIo = io;
     };
@@ -887,10 +993,17 @@ int Run(Options options) {
                     paintedPoint.y == cursorInput.TouchY;
 #if defined(ODH_PLATFORM_VITA) && defined(ODH_PORTABLE_DIAGNOSTICS)
                 const double canvasStarted = NowMs();
+                const auto bytesBefore = canvasUpload.bytes;
 #endif
                 uploaded = canvasUpload.Upload(texture.get(), canvas.Px, canvas.Width, canvas.Height, keepCursor);
 #if defined(ODH_PLATFORM_VITA) && defined(ODH_PORTABLE_DIAGNOSTICS)
-                vitaCanvasUploadMs += NowMs() - canvasStarted;
+                const double canvasElapsed = NowMs() - canvasStarted;
+                vitaCanvasUploadMs += canvasElapsed;
+                if (lotTrace::Enabled) {
+                    lotTrace::Canvas.Total += static_cast<std::uint64_t>(canvasElapsed * 1000 + 0.5);
+                    ++lotTrace::Canvas.Calls;
+                    if (uploaded && canvasUpload.bytes == bytesBefore) ++lotTrace::Canvas.NoOps;
+                }
 #endif
                 paintedCursor = &canvasUpload.paintedCursor;
                 drawCursor = drawCursor && paintedCursor->w == 0;
@@ -1426,6 +1539,12 @@ int Run(Options options) {
         inputDiagnostics.QueuePeak=std::max(inputDiagnostics.QueuePeak,inputs.Pending());
 #endif
         auto packet=inputs.Next();
+#if defined(ODH_PLATFORM_VITA)
+        const bool mapPointerMoved = lotTrace::Enabled &&
+            (cursorInput.TouchX != packet.Input.TouchX || cursorInput.TouchY != packet.Input.TouchY);
+        const double mapInputDelivered = lotTrace::Enabled ? NowMs() : 0;
+        double mapEarlyCursor = 0;
+#endif
 #if defined(ODH_PLATFORM_VITA) || defined(__ANDROID__)
         ++inputDiagnostics.Delivered;
         inputDiagnostics.TouchX=packet.Input.TouchX;inputDiagnostics.TouchY=packet.Input.TouchY;
@@ -1466,6 +1585,9 @@ int Run(Options options) {
             paintedImage = softwareCursor;
             paintedPoint = {packet.Input.TouchX, packet.Input.TouchY};
             SDL_RenderPresent(renderer.get());
+#if defined(ODH_PLATFORM_VITA)
+            if (mapPointerMoved) mapEarlyCursor = NowMs() - mapInputDelivered;
+#endif
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
             performance.Presentation(uploadDone-uploadStarted,NowMs()-uploadDone);
 #endif
@@ -1481,6 +1603,10 @@ int Run(Options options) {
         app.SetHostFocused(!androidInBackground && SDL_GetKeyboardFocus()==window.get());
 #elif !defined(ODH_PLATFORM_VITA) && !defined(ODH_PLATFORM_SWITCH)
         app.SetHostFocused(SDL_GetKeyboardFocus()==window.get());
+#endif
+#if defined(ODH_PLATFORM_VITA) && defined(ODH_PORTABLE_DIAGNOSTICS)
+        if (lotTrace::Enabled) { lotTrace::Current = {}; lotTrace::Map = {}; }
+        const auto spritePayloadsBeforeFrame = lotTrace::Enabled ? FSO::Files::VitaSpritePayloadCount() : 0;
 #endif
         app.Frame(packet.Input, elapsed);
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
@@ -1531,6 +1657,33 @@ int Run(Options options) {
         present();
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
         const double completedWork = NowMs() - begin;
+#if defined(ODH_PLATFORM_VITA)
+        const auto& traceFrame = app.DrawnFrame();
+        if (lotTrace::Enabled && lotTrace::Map.Measured && !renderFailed &&
+            traceFrame.scene == simapp::FramePresentation::Scene::Map) {
+            const auto& timings = lotTrace::Map;
+            const double submit = NowMs() - mapInputDelivered;
+            ++mapProbe.Frames;
+            mapProbe.Pick += timings.Pick / 1000.0;
+            mapProbe.Draw += timings.Draw / 1000.0;
+            mapProbe.Copy += timings.Copy / 1000.0;
+            mapProbe.Selections += timings.Selected;
+            if (mapPointerMoved) {
+                ++mapProbe.Moves;
+                mapProbe.Early += mapEarlyCursor > 0;
+                mapProbe.Cursor += mapEarlyCursor > 0 ? mapEarlyCursor : submit;
+            }
+            if (timings.HoverChanged) { ++mapProbe.Hovers; mapProbe.Hover += submit; }
+        }
+        if (lotTrace::Enabled && traceFrame.scene == simapp::FramePresentation::Scene::Lot) {
+            const auto& stats = app.Stats;
+            const LotTracePeak peak{lotTrace::Current, completedWork, stats.Vm, stats.World, frame, traceFrame.house};
+            if (stats.Vm > vitaVmPeak.Vm) vitaVmPeak = peak;
+            if (stats.World > vitaWorldPeak.World) vitaWorldPeak = peak;
+            if (lotTrace::Current.PreDraw.Zoom == 1 && lotTrace::Current.PreDraw.ZoomChanges == 1)
+                FSO::Files::RecordVitaSpritePayloads(spritePayloadsBeforeFrame, traceFrame.house);
+        }
+#endif
         performance.Frame(completedWork, app.Stats.Total, app.Stats.Vm, app.Stats.World, app.Stats.Ui,
             static_cast<uint64_t>(std::max(0, app.Stats.Updates)));
 #if !defined(__ANDROID__)
@@ -1594,6 +1747,9 @@ int Run(Options options) {
     }
 #if defined(ODH_PORTABLE_DIAGNOSTICS)
     performanceReport("exit", true);
+#if defined(ODH_PLATFORM_VITA)
+    FSO::Files::PublishVitaSpritePayloads();
+#endif
 #endif
 #if defined(ODH_PLATFORM_VITA) || defined(ODH_PLATFORM_SWITCH)
     consoleKeyboard.Close();

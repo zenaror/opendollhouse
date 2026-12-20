@@ -6,6 +6,7 @@
  */
 // FSO.SimAntics.VM
 #include "simantics/VM.h"
+#include "common/VitaLotTrace.h"
 #include "simantics/utils/VMLotDemolitionScope.h"
 #include "simantics/utils/VMTS1ObjectAge.h"
 #include "simantics/model/VMStackObjectVariable.h"
@@ -388,7 +389,14 @@ void VM::InternalTick() {
     if (TS1) publishClock();
     else advanceClock();
 
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    const auto architectureStart = trace::Enabled ? trace::Now() : 0;
+#endif
     Context->Architecture()->Tick();
+#if defined(__vita__)
+    if (trace::Enabled) trace::Current.ArchitectureTotal += trace::Now() - architectureStart;
+#endif
 
     std::vector<VMTS1RemovalRequest> legacyWaits;
     if (TS1) {
@@ -432,7 +440,23 @@ void VM::InternalTick() {
                 {
                     TS1DispatchingThread = obj->Thread.get();
                     OwnerThread runningThread{TS1DispatchingThread};
+#if defined(__vita__)
+                    const auto entityStart = trace::Enabled ? trace::Now() : 0;
+                    const auto id = trace::Enabled ? obj->ObjectID : 0;
+                    const auto guid = trace::Enabled && obj->Object && obj->Object->OBJ
+                        ? obj->Object->OBJ->GUID : 0;
+#endif
                     obj->Tick();
+#if defined(__vita__)
+                    if (trace::Enabled) {
+                        const auto elapsed = trace::Now() - entityStart;
+                        if (elapsed > trace::Current.EntityMax) {
+                            trace::Current.EntityMax = elapsed;
+                            trace::Current.EntityId = id;
+                            trace::Current.EntityGuid = guid;
+                        }
+                    }
+#endif
                 }
                 if (obj->TS1SchedulerState & TS1BreakpointPending) {
                     TS1InterruptedSlot = obj->ObjectID;

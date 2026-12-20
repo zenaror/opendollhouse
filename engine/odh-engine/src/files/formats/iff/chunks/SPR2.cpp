@@ -182,7 +182,12 @@ void SPR2Frame::DecodeIfRequired()
         if (ToDecode.empty() && SrcOffset >= 0) // FIX(sims): compressed bytes are read back from the file
         {
             std::string err;
-            if (!FSO::Files::FilePool::ReadAt(Parent->ChunkParent->SourcePath, SrcOffset, SrcSize, ToDecode, &err))
+#if defined(__vita__)
+            const bool loaded = FSO::Files::ReadVitaSpritePayload(Parent->ChunkParent->SourcePath, SrcOffset, SrcSize, ToDecode, &err, true);
+#else
+            const bool loaded = FSO::Files::FilePool::ReadAt(Parent->ChunkParent->SourcePath, SrcOffset, SrcSize, ToDecode, &err);
+#endif
+            if (!loaded)
             {
                 ToDecode.clear();
                 HasToDecode = false; // an unreadable frame stays empty (as a broken frame would)

@@ -5,6 +5,7 @@
  */
 // FSO.LotView.World (World/World.cs)
 #include "world/World.h"
+#include "common/VitaLotTrace.h"
 #include "world/utils/MosaicDepth.h"
 #include "world/utils/AvatarRasterOffset.h"
 #include "vitaboy/AvatarRenderer.h"
@@ -209,9 +210,17 @@ void World::PreDraw() {
     State.OutsideColor = Blueprint->OutsideColor;
     State.TerrainPeriod = State.RenderingThumbnail ? 0 :
         (Blueprint->VisualLight.Enabled ? Blueprint->VisualLight.Period : -1);
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    const auto objectUpdateStart = trace::Enabled ? trace::Now() : 0;
+#endif
     for (auto ent : Blueprint->Objects) {
         ent->Update(State);
     }
+#if defined(__vita__)
+    if (trace::Enabled) trace::Current.PreDraw.ObjectUpdates += trace::Now() - objectUpdateStart;
+    trace::PhaseTimer world2DTime(trace::Current.PreDraw.World2D);
+#endif
 
     //For all the tiles in the dirty list, re-render them
     _2DWorld.PreDraw(State);
@@ -224,9 +233,20 @@ void World::Draw(Framebuffer& target, bool retain) {
         if (Blueprint != nullptr) Blueprint->Damage.push_back(BlueprintDamage(BlueprintDamageType::PRECISE_ZOOM)); // buffer size changed
     }
     FrameCounter++;
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    const auto preDrawStart = trace::Enabled ? trace::Now() : 0;
+#endif
     PreDraw();
+#if defined(__vita__)
+    const auto rasterStart = trace::Enabled ? trace::Now() : 0;
+    if (trace::Enabled) trace::Current.WorldPreDraw += rasterStart - preDrawStart;
+#endif
     if (HasInit == false) { target.Clear(ClearColor); return; }
     InternalDraw(target, retain && !AvatarDrawHook);
+#if defined(__vita__)
+    if (trace::Enabled) trace::Current.WorldRaster += trace::Now() - rasterStart;
+#endif
 }
 
 static FSO::Vitaboy::WorldCamera LotAvatarCamera(WorldState& state, const Framebuffer& target) {

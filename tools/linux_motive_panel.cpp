@@ -77,6 +77,16 @@ OriginalMotivePanelGeometry standard_motive_geometry(std::uint32_t width,const O
         out.labels[i].height=std::max(7,int(std::lround(12*scale)));
         out.meters[i]={out.labels[i].x,out.labels[i].y+out.labels[i].height+1,
             std::max(3,out.labels[i].width),std::max(2,int(std::lround(5*scale)))};
+#if defined(__vita__)
+        // Let longer labels use the gap between columns without moving the meters.
+        auto& label = out.labels[i];
+        const int extra = std::min({int(std::lround(16 * scale)), label.x - out.panel.x,
+            int(width) - label.x - label.width});
+        if (extra > 0) {
+            label.x -= extra;
+            label.width += 2 * extra;
+        }
+#endif
     }
     return out;
 }

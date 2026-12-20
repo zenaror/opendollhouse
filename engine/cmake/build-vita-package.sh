@@ -20,7 +20,10 @@ odh_prefix="$odh_build/deps"
 for odh_required in "$VITASDK/share/vita.toolchain.cmake" "$odh_sdl/CMakeLists.txt" "$odh_zlib/CMakeLists.txt"; do
   [[ -f "$odh_required" ]] || { printf 'Missing dependency: %s\n' "$odh_required" >&2; exit 2; }
 done
-odh_common=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$odh_prefix")
+odh_ccache=$(command -v ccache || true)
+odh_common=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$odh_prefix"
+  "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER-$odh_ccache}"
+  "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER-$odh_ccache}")
 cmake -S "$odh_zlib" -B "$odh_build/zlib" "${odh_common[@]}" -DZLIB_BUILD_EXAMPLES=OFF
 cmake --build "$odh_build/zlib" --target install --parallel "${ODH_BUILD_JOBS:-2}"
 cmake -S "$odh_sdl" -B "$odh_build/SDL2" "${odh_common[@]}" -DVITA=ON -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF

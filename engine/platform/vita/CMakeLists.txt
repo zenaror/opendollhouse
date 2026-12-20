@@ -27,7 +27,7 @@ if(ODH_VITA_BRIDGE_DIAGNOSTICS)
   target_compile_definitions(opendollhouse PRIVATE ODH_VITA_BRIDGE_DIAGNOSTICS)
   set(odh_vita_name "OpenDollhouse Diagnostics")
 endif()
-target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub SceNet_stub SceSysmodule_stub)
+target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub SceNet_stub SceSysmodule_stub ScePower_stub)
 # The installed Vita newlib does not support the C99 z/j/t printf lengths.
 # Keep this ABI adapter local to this executable, including static dependencies.
 # vita-elf-create appends SCE metadata to the executable segment. Reserve a
@@ -38,17 +38,17 @@ target_link_options(opendollhouse PRIVATE
   "-Wl,--wrap=printf,--wrap=fprintf,--wrap=sprintf,--wrap=snprintf,--wrap=vprintf,--wrap=vfprintf,--wrap=vsprintf,--wrap=vsnprintf")
 vita_create_self(eboot.bin opendollhouse UNSAFE)
 set(odh_notices
-  FILE "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/LICENSE" "licenses/Sims3DS-MPL-2.0.txt"
-  FILE "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/CREDITS.md" "licenses/Sims3DS-CREDITS.md"
-  FILE "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/src/third_party/minimp3/LICENSE" "licenses/minimp3.txt"
-  FILE "${ODH_SDL_SOURCE}/LICENSE.txt" "licenses/SDL2.txt"
-  FILE "${ODH_ZLIB_SOURCE}/LICENSE" "licenses/zlib.txt"
-  FILE "${ODH_VITA_ICONV_ROOT}/share/licenses/libiconv-LGPL-2.1.txt" "licenses/libiconv-LGPL-2.1.txt"
-  FILE "${ODH_VITA_ICONV_ROOT}/share/licenses/libiconv-source.txt" "licenses/libiconv-source.txt")
+  "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/LICENSE" "licenses/Sims3DS-MPL-2.0.txt"
+  "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/CREDITS.md" "licenses/Sims3DS-CREDITS.md"
+  "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/src/third_party/minimp3/LICENSE" "licenses/minimp3.txt"
+  "${ODH_SDL_SOURCE}/LICENSE.txt" "licenses/SDL2.txt"
+  "${ODH_ZLIB_SOURCE}/LICENSE" "licenses/zlib.txt"
+  "${ODH_VITA_ICONV_ROOT}/share/licenses/libiconv-LGPL-2.1.txt" "licenses/libiconv-LGPL-2.1.txt"
+  "${ODH_VITA_ICONV_ROOT}/share/licenses/libiconv-source.txt" "licenses/libiconv-source.txt")
 file(GLOB odh_engine_notices "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/LICENSES/*" "${CMAKE_CURRENT_LIST_DIR}/licenses/*")
 foreach(odh_notice IN LISTS odh_engine_notices)
   get_filename_component(odh_leaf "${odh_notice}" NAME)
-  list(APPEND odh_notices FILE "${odh_notice}" "licenses/${odh_leaf}")
+  list(APPEND odh_notices "${odh_notice}" "licenses/${odh_leaf}")
 endforeach()
 set(ODH_VITA_LIVEAREA_DIR "" CACHE PATH "Override the bundled Vita LiveArea artwork directory")
 set(odh_livearea_dir "${CMAKE_CURRENT_LIST_DIR}/livearea-art")
@@ -60,7 +60,30 @@ foreach(odh_asset IN ITEMS icon0.png pic0.png livearea/contents/bg0.png
     livearea/contents/startup.png livearea/contents/template.xml)
   set(odh_staged_asset "${CMAKE_CURRENT_BINARY_DIR}/livearea-art/${odh_asset}")
   configure_file("${odh_livearea_dir}/${odh_asset}" "${odh_staged_asset}" COPYONLY)
-  list(APPEND odh_livearea FILE "${odh_staged_asset}" "sce_sys/${odh_asset}")
+  list(APPEND odh_livearea "${odh_staged_asset}" "sce_sys/${odh_asset}")
 endforeach()
-vita_create_vpk(OpenDollhouse.vpk ODH000001 eboot.bin VERSION 00.01 NAME "${odh_vita_name}" ${odh_notices} ${odh_livearea}
-  FILE "${CMAKE_CURRENT_LIST_DIR}/../../../engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "thai-breaks.bin")
+# The SDK's vita_create_vpk flattens file paths into a space-separated string.
+# Keep resource arguments as a CMake list so builds on a path containing spaces work.
+set(odh_vpk_files ${odh_notices} ${odh_livearea}
+  "${CMAKE_CURRENT_LIST_DIR}/../../../engine/odh-engine/src/third_party/thai_dictionary/thai-breaks.bin" "thai-breaks.bin")
+set(odh_vpk_args)
+set(odh_vpk_deps)
+while(odh_vpk_files)
+  list(POP_FRONT odh_vpk_files odh_source odh_destination)
+  list(APPEND odh_vpk_args -a "${odh_source}=${odh_destination}")
+  list(APPEND odh_vpk_deps "${odh_source}")
+endwhile()
+separate_arguments(odh_sfo_flags NATIVE_COMMAND "${VITA_MKSFOEX_FLAGS}")
+separate_arguments(odh_pack_flags NATIVE_COMMAND "${VITA_PACK_VPK_FLAGS}")
+set(odh_param "${CMAKE_CURRENT_BINARY_DIR}/OpenDollhouse.vpk_param.sfo")
+set(odh_exec "${CMAKE_CURRENT_BINARY_DIR}/eboot.bin")
+set(odh_vpk "${CMAKE_CURRENT_BINARY_DIR}/OpenDollhouse.vpk")
+add_custom_command(OUTPUT "${odh_param}"
+  COMMAND "${VITA_MKSFOEX}" ${odh_sfo_flags} -s APP_VER=00.01 -s TITLE_ID=ODH000001 "${odh_vita_name}" "${odh_param}"
+  DEPENDS "${odh_exec}" VERBATIM)
+add_custom_command(OUTPUT "${odh_vpk}"
+  COMMAND "${VITA_PACK_VPK}" ${odh_pack_flags} ${odh_vpk_args} -s "${odh_param}" -b "${odh_exec}" "${odh_vpk}.out"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${odh_vpk}.out" "${odh_vpk}"
+  DEPENDS "${odh_param}" "${odh_exec}" ${odh_vpk_deps} VERBATIM)
+add_custom_target(OpenDollhouse.vpk-vpk ALL DEPENDS "${odh_vpk}")
+add_dependencies(OpenDollhouse.vpk-vpk eboot.bin-self)

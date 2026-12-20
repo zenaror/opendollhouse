@@ -5,8 +5,12 @@
  */
 // sims app — see App.h
 #include "app/App.h"
+#include "common/VitaLotTrace.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "files/LoadProgress.h"
+#if defined(__vita__)
+#include "files/FilePool.h"
+#endif
 #include <new>
 #include "audio/GameAudio.h"
 #include "hit/HITTVOn.h"
@@ -387,7 +391,19 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         if (!HostPausesSimulation() && cheat.Sweep && !blockingDialog() && (!modal || restricted)) {
             _TS1Cadence.BeginFrame(dtMs);
             while (_TS1Cadence.TakePass()) {
+#if defined(__vita__)
+                namespace trace = FSO::Common::VitaLotTrace;
+                const auto passStart = trace::Enabled ? trace::Now() : 0;
+#endif
                 s.Update(1, true);
+#if defined(__vita__)
+                if (trace::Enabled) {
+                    const auto elapsed = trace::Now() - passStart;
+                    trace::Current.OwnerTotal += elapsed;
+                    trace::Current.OwnerMax = std::max(trace::Current.OwnerMax, elapsed);
+                    ++trace::Current.OwnerPasses;
+                }
+#endif
                 ++done;
                 if (_TravelPending || s.VM()->Departure.caller || blockingDialog()) break;
                 if (_Cfg.VMBudgetMs > 0 && (Now() - t0) > _Cfg.VMBudgetMs) break;
@@ -446,6 +462,10 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
 
     // ---------------- render
     double t1 = Now();
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    const auto cameraStart = trace::Enabled ? trace::Now() : 0;
+#endif
     lot.ConstrainCamera();
     // FreeSims: walls cut around the mouse. ADDED(sims): around the pointer or the stylus, whichever is in use;
     // with the pointer hidden and no touch the last cut stays.
@@ -463,6 +483,9 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     }
     if (s.World()->State.OriginalAvatarLighting)
         s.World()->State.AvatarLightClockMs = uint32_t(uint64_t(std::max(0.0, _Time)));
+#if defined(__vita__)
+    if (trace::Enabled) trace::Current.CameraCut += trace::Now() - cameraStart;
+#endif
     s.Draw();
     Stats.World = Now() - t1;
     entryMark("world");
@@ -553,6 +576,9 @@ void App::EnterLoadedLot() {
     // A speed chosen on another lot must not override this lot's saved pause.
     CheatState::Get().SetTS1RawSimSpeed(760);
     Speed = _Session->CanEnterLive() && _Session->VM()->GetGlobalValue(17) == 0 ? 1 : 0;
+#if defined(__vita__)
+    FSO::Files::WarmVitaSpritePayloadCache(_LoadHouse);
+#endif
     _Mode = Mode::Live;
     FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": first frame");
     _TraceFirstLotFrame = _Cfg.LotOpenProbe != nullptr;
