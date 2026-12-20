@@ -37,9 +37,11 @@ odh::BitmapImage read_ui_tga(const odh::View& view,const odh::BitmapLimits& limi
     if(view.size()!=end){
         constexpr std::array<char,18> signature{{'T','R','U','E','V','I','S','I','O','N','-','X','F','I','L','E','.',0}};
         std::array<char,18> actual{};
-        if(view.size()!=end+26||view.le32(end)||view.le32(end+4))
+        // Some map sprites (Magic Town mist) carry a TrueVision extension
+        // area before the footer; its payload is metadata we ignore.
+        if(view.size()<end+26)
             throw odh::FormatError("unsupported original UI TGA trailing data");
-        view.read(end+8,actual.data(),actual.size());
+        view.read(view.size()-18,actual.data(),actual.size());
         if(actual!=signature)throw odh::FormatError("original UI TGA footer signature invalid");
     }
     image.pixels.resize(static_cast<std::size_t>(count));

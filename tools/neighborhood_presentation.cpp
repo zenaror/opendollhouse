@@ -66,6 +66,96 @@ void fade_keyed(odh::RasterFrame& frame,const odh::BitmapImage& image,odh::UiBit
     odh::blit_color_keyed_bitmap(frame,faded,box,std::nullopt,{255,0,255});
 }
 }
+
+namespace {
+// Ambient map life, measured from the original (Sims.exe + captures): Studio Town
+// traffic, the Magic Town balloon and mist, and the Nessie sprites.
+constexpr double kPi=3.14159265358979323846;
+const odh::BitmapImage* ambient_art(const OriginalUiArt* art,const std::string& key){return art?art->find(key):nullptr;}
+void ambient_blit(odh::RasterFrame& frame,const odh::BitmapImage& image,int x,int y,float opacity=1,float scale=1){
+    fade_keyed(frame,image,{x,y,int(image.width*scale),int(image.height*scale)},opacity);
+}
+// Distance travelled by a stop-and-go lane at time t (seconds).
+double lane_travel(double t,double period,double moving,double vmax){
+    t=std::max(0.0,t);
+    const double n=std::floor(t/period),tau=t-n*period;
+    const double per=vmax*moving/2;
+    const double part=tau<=moving?vmax*(tau/2-moving/(4*kPi)*std::sin(2*kPi*tau/moving)):per;
+    return n*per+part;
+}
+void draw_studio_traffic(odh::RasterFrame& frame,const OriginalUiArt* art,double time_ms){
+    struct Lane{int c;bool leftward;double spacing,period,moving,vmax,phase;};
+    static constexpr Lane lanes[]{
+        {738,true,38,6.0,2.4,40,0.0},{750,true,45,7.0,2.6,38,1.7},{762,true,45,5.5,2.2,42,3.1},
+        {786,false,75,6.5,2.5,40,0.9},{798,false,95,7.5,2.6,38,2.3},{810,false,125,5.0,2.2,42,4.0}};
+    struct Car{int x,y;const odh::BitmapImage* image;};
+    std::vector<Car> cars;
+    const double t=time_ms/1000.0;
+    unsigned lane_index=0;
+    for(const auto& lane:lanes){
+        const int high=830,low=3*(lane.c-600)-30;
+        const double length=double(high-low);
+        const int count=std::max(1,int(length/lane.spacing));
+        for(int j=0;j<count;++j){
+            const double delay=(count-1-j)*0.4;
+            const double p=std::fmod(j*lane.spacing+lane_travel(t+lane.phase-delay,lane.period,lane.moving,lane.vmax),length);
+            const int x=lane.leftward?high-int(p):low+int(p);
+            const unsigned hash=(lane_index*131u+unsigned(j))*2654435761u;
+            const unsigned type=(hash>>16)%9;
+            const auto* image=ambient_art(art,"Studiotown/Nhood_superstar_car"+std::to_string(type*2+(lane.leftward?0:1))+".bmp");
+            if(image)cars.push_back({x,lane.c-x/3,image});
+        }
+        ++lane_index;
+    }
+    std::sort(cars.begin(),cars.end(),[](const Car& a,const Car& b){return a.y<b.y;});
+    for(const auto& car:cars){
+        if(car.y<52)continue;
+        ambient_blit(frame,*car.image,car.x,car.y);
+    }
+}
+void draw_magic_town_sky(odh::RasterFrame& frame,const OriginalUiArt* art,double time_ms){
+    const double t=time_ms/1000.0;
+    if(const auto* shadow=ambient_art(art,"Magicland/Nhood_balloon_shadow.tga")){
+        const double p=std::fmod(t/61.0,1.0),a=2*kPi*p;
+        ambient_blit(frame,*shadow,int(428-198*std::sin(a))-29+4,int(318+100*std::cos(a))-17+30,0.6f);
+    }
+    {
+        const double p=std::fmod(t/61.0,1.0),a=2*kPi*p;
+        const int sprite=int(std::floor(8+16*p+0.4))%16+1;
+        if(const auto* balloon=ambient_art(art,"Magicland/Nhood_balloon"+std::to_string(sprite)+".bmp"))
+            ambient_blit(frame,*balloon,int(428-198*std::sin(a))-29,int(318+100*std::cos(a))-17);
+    }
+    static constexpr const char* mists[]{"A","B","C"};
+    static constexpr int origins[3][2]{{20,50},{160,90},{250,50}};
+    for(int i=0;i<3;++i){
+        const auto* mist=ambient_art(art,std::string("Magicland/DScreen_mist")+mists[i]+".tga");
+        if(!mist)continue;
+        const double cycle=std::fmod(t/18.0+i/3.0,1.0);
+        const double s=std::sin(kPi*cycle);
+        const float opacity=float(0.8*s*s);
+        ambient_blit(frame,*mist,origins[i][0]+int(t*5.0+i*40)%90-45,origins[i][1]-int(t*2.0+i*20)%40+20,opacity,1.8f);
+    }
+}
+// The monster follows FUN_0056c499/FUN_0054d5e9: it surfaces over three wave ticks,
+// swims (-2,+1) per tick until x<=345, then submerges over two more.
+void draw_nessie(odh::RasterFrame& frame,const OriginalUiArt* art,double time_ms){
+    constexpr double tick_ms=250,first_ms=150000,period_ms=240000;
+    if(time_ms<first_ms)return;
+    const double since=std::fmod(time_ms-first_ms,period_ms);
+    const long tick=long(since/tick_ms);
+    int x=531,y=438,sprite;
+    if(tick==0)sprite=1;else if(tick==1)sprite=2;else{
+        const long moves=std::min<long>(tick-2,93);
+        x-=int(2*moves);y+=int(moves);
+        if(tick-2<=93)sprite=3;
+        else if(tick-2==94)sprite=2;
+        else if(tick-2==95)sprite=1;
+        else return;
+    }
+    if(const auto* image=ambient_art(art,"Nbhd/ness0"+std::to_string(sprite)+".bmp"))
+        ambient_blit(frame,*image,x,y);
+}
+}
 NeighborhoodOverlay::NeighborhoodOverlay(odh::BitmapImage image):image_(std::move(image)){
     // Other images retain the checked general compositor.
     if(image_.bit_count==32 || image_.width>800 || image_.height>600 ||
@@ -467,7 +557,10 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
             const auto paint=[&](size_t n,float opacity){animation.frames[index(n)].draw(frame,animation.x,animation.y,opacity);};
             paint(step,1);paint(step+1,float(cycle-step));
         }
+        if(map.mode==1)draw_nessie(frame,art,time_ms);
+        if(map.mode==5)draw_studio_traffic(frame,art,time_ms);
         for(const auto& image:map.foreground)image.draw(frame,0,0,1);
+        if(map.mode==7)draw_magic_town_sky(frame,art,time_ms);
         if (show_tutorial_guide) draw_tutorial_guide(frame, map);
         if (picking_destination) for (const auto& center : destination_markers) {
             constexpr int radius = 7;
