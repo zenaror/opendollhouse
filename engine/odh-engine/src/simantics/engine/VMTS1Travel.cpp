@@ -1479,6 +1479,25 @@ int VMTS1Travel::EnsureTownies(VM* vm, int house, std::vector<std::string>* log)
     if (downtown || oldTown) made += EnsureDowntownies(vm, log);
     if (vacation || oldTown) made += EnsureTourists(vm, log);
     if (house >= 90 && house <= 99) made += EnsureMagicTownies(vm, log);
+    // Front-end population happens outside a lot save. Persist its new roster
+    // before the player can leave the map or quit; retry a failed publication
+    // on a later front-end population request without making duplicate NPCs.
+    if (!vm) {
+        static std::set<std::string> pendingRosters;
+        if (auto* provider = VMTS1Neighbourhood::Provider()) {
+            const auto path = provider->UserPath + "/Neighborhood.iff";
+            if (made > 0) pendingRosters.insert(path);
+            if (pendingRosters.count(path)) {
+                std::string error;
+                if (FSO::Content::TS1::TS1NeighbourhoodWriter::SaveRoster(provider, path, &error))
+                    pendingRosters.erase(path);
+                else {
+                    std::fprintf(stderr, "townies: unable to publish the neighbourhood roster: %s\n", error.c_str());
+                    if (log) log->push_back("Townie roster publication failed: " + error);
+                }
+            }
+        }
+    }
     return made;
 }
 
