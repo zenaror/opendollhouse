@@ -428,7 +428,8 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
         "Magicland/Return.bmp","Magicland/Bulldoze.bmp","Magicland/Import.bmp","Nbhd/HotSpotPopupBkg.bmp",
         "Nbhd/HotSpotPopupBkgAlpha.bmp","Nbhd/HotspotPopupTiler.TGA","CPanel/People/PeopleTemplate.bmp"},
         [] {
-            std::vector<std::string> names{"NghUI/filter_toolbar_Unleashed.bmp","NghUI/filter_toolbar_Studiotown.bmp"};
+            std::vector<std::string> names{"NghUI/filter_toolbar_Unleashed.bmp","NghUI/filter_toolbar_Studiotown.bmp",
+                "CPanel/TutHigh.bmp"};
             for (int i = 0; i < 18; ++i) names.push_back("Studiotown/Nhood_superstar_car" + std::to_string(i) + ".bmp");
             for (int i = 1; i <= 16; ++i) names.push_back("Magicland/Nhood_balloon" + std::to_string(i) + ".bmp");
             for (const char* n : {"Magicland/Nhood_balloon_shadow.tga","Magicland/DScreen_mistA.tga","Magicland/DScreen_mistB.tga","Magicland/DScreen_mistC.tga"}) names.push_back(n);

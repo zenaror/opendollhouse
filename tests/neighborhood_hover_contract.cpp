@@ -61,8 +61,28 @@ int main(){
         view.show_tutorial_guide = false;
         require(render().pixels[guide_pixel] == map.frame.pixels[guide_pixel],
                 "dismissed guide must leave the map pixel alone");
+        // A supplied three-frame strip takes precedence over the generic fallback.
+        odh::BitmapImage strip{};strip.width=150;strip.height=50;strip.bit_count=24;
+        strip.pixels.assign(150*50,{255,0,255,255});
+        const std::array<std::array<uint8_t,4>,3> colors{{{12,34,56,255},{78,90,12,255},{34,56,78,255}}};
+        for (unsigned index=0;index<colors.size();++index)
+            strip.pixels[20*150+index*50+25]=colors[index];
+        OriginalUiArt supplied({{"cpanel/TutHigh.bmp",strip}});
+        const auto render_strip=[&]{return view.draw(map,&supplied,"Cancel",1,1,provider,{},{},{});};
+        const auto strip_pixel=std::size_t(276)*800+320;
+        view.show_tutorial_guide = true;
+        view.time_ms=0;
+        require(render_strip().pixels[strip_pixel]==colors[0],"tutorial must load frame zero from the supplied strip");
+        require(render_strip().pixels[guide_pixel]==map.frame.pixels[guide_pixel],"source key must preserve map and suppress fallback");
+        for (const auto index : {1,2,1,0}) {
+            view.advance(map,170);
+            require(render_strip().pixels[strip_pixel]==colors[std::size_t(index)],"tutorial strip must animate in ping-pong order");
+        }
+        view.show_tutorial_guide=false;
+        require(render_strip().pixels[strip_pixel]==map.frame.pixels[strip_pixel],"dismissed guide must hide supplied art");
         view.show_tutorial_guide = true;
         map.markers[0].file_exists = false;
+        require(render_strip().pixels[strip_pixel]==map.frame.pixels[strip_pixel],"missing lot must hide supplied art");
         require(render().pixels[guide_pixel] == map.frame.pixels[guide_pixel],
                 "guide must not point to a missing lot");
         view.pointer = std::array<std::int32_t,2>{320,300};

@@ -518,10 +518,24 @@ std::optional<std::size_t> NeighborhoodMapPresentation::target_at(const Prepared
     if(const auto house=pick_map_lot(map,x,y))return 100+*house;
     return {};
 }
-static void draw_tutorial_guide(odh::RasterFrame& frame, const PreparedNeighborhoodMap& map) {
+static void draw_tutorial_guide(odh::RasterFrame& frame, const PreparedNeighborhoodMap& map,
+        const OriginalUiArt* art, double elapsed_ms) {
+    const auto* strip = art ? art->find("CPanel/TutHigh.bmp") : nullptr;
+    const bool valid_strip = strip && strip->width >= 3 && strip->width % 3 == 0 && strip->height;
+    // Use the same three-frame ping-pong cadence as the in-lot tutorial highlight.
+    constexpr int frames[]{0, 1, 2, 1};
+    const auto phase = static_cast<std::size_t>(std::fmod(elapsed_ms * 6.0 / 1000.0, 4.0));
     for (const auto& marker : map.markers) {
         if (!marker.file_exists || std::find(map.tutorial_houses.begin(), map.tutorial_houses.end(),
             marker.location.house) == map.tutorial_houses.end()) continue;
+        if (valid_strip) {
+            const int width = static_cast<int>(strip->width / 3);
+            const int height = static_cast<int>(strip->height);
+            odh::blit_color_keyed_bitmap(frame, *strip,
+                {marker.location.x - width / 2, marker.location.y - height + 6, width, height},
+                odh::UiBitmapRect{frames[phase] * width, 0, width, height}, {255, 0, 255});
+            continue;
+        }
         paint_tutorial_arrow(marker.location.x,marker.location.y,[&](int x,int y,bool rim) {
             if (x < 0 || x >= int(frame.width) || y < 52 || y >= int(frame.height)) return;
             frame.pixels[std::size_t(y) * frame.width + x] = rim
@@ -561,7 +575,7 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
         if(map.mode==5)draw_studio_traffic(frame,art,time_ms);
         for(const auto& image:map.foreground)image.draw(frame,0,0,1);
         if(map.mode==7)draw_magic_town_sky(frame,art,time_ms);
-        if (show_tutorial_guide) draw_tutorial_guide(frame, map);
+        if (show_tutorial_guide) draw_tutorial_guide(frame, map, art, time_ms);
         if (picking_destination) for (const auto& center : destination_markers) {
             constexpr int radius = 7;
             for (int y = std::max(52, center[1] - radius); y <= std::min(int(frame.height) - 1, center[1] + radius); ++y) {
