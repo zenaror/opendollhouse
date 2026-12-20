@@ -158,6 +158,43 @@ void fixture(){TemporaryDirectory temporary;const auto game=temporary.path/"game
         auto footer=tga(2,2);footer.append(8,'\0');footer.append("TRUEVISION-XFILE.",18);
         auto entries=ui;entries.push_back({key,footer});write(game/"UIGraphics/UIGraphics.far",far(entries));
         const OriginalUiArt image(game,{key});require(image.at(key).remaining_bytes==26,"original TGA standard footer retained");
+        auto extended=tga(2,2);
+        const auto pixel_end=static_cast<std::uint32_t>(extended.size());
+        put(extended,495,2);
+        extended.append(493,'\0');
+        const auto footer_offset=extended.size();
+        put(extended,pixel_end,4);
+        put(extended,0,4);
+        extended.append("TRUEVISION-XFILE.",18);
+        entries.back().second=extended;write(game/"UIGraphics/UIGraphics.far",far(entries));
+        {
+            const OriginalUiArt with_metadata(game,{key});
+            const auto& decoded=with_metadata.at(key);
+            require(decoded.remaining_bytes==521&&decoded.pixels==image.at(key).pixels,
+                "TGA extension metadata must leave RGBA pixels unchanged");
+        }
+        for(unsigned invalid=0;invalid<4;++invalid){
+            auto broken=extended;
+            if(invalid==0)at(broken,footer_offset,pixel_end-1,4);
+            if(invalid==1)at(broken,pixel_end,496,2);
+            if(invalid==2)at(broken,footer_offset,0,4);
+            if(invalid==3)at(broken,footer_offset+4,footer_offset-1,4);
+            entries.back().second=broken;write(game/"UIGraphics/UIGraphics.far",far(entries));
+            require(throws_format([&]{OriginalUiArt bad(game,{key});}),"invalid TGA metadata extent rejected");
+        }
+        auto developer=tga(2,2);
+        put(developer,0,2); // Empty developer directory.
+        put(developer,0,4);
+        put(developer,pixel_end,4);
+        developer.append("TRUEVISION-XFILE.",18);
+        entries.back().second=developer;write(game/"UIGraphics/UIGraphics.far",far(entries));
+        {
+            const OriginalUiArt with_metadata(game,{key});
+            require(with_metadata.at(key).pixels==image.at(key).pixels,"TGA developer metadata is ignored");
+        }
+        at(developer,pixel_end,1,2);
+        entries.back().second=developer;write(game/"UIGraphics/UIGraphics.far",far(entries));
+        require(throws_format([&]{OriginalUiArt bad(game,{key});}),"truncated developer directory rejected");
         write(game/"UIGraphics/UIGraphics.far",far(ui));
     }
     {

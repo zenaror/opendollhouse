@@ -32,17 +32,37 @@ odh::BitmapImage read_ui_tga(const odh::View& view,const odh::BitmapLimits& limi
     if(!image.width||!image.height||image.width>limits.width||image.height>limits.height||
        count>limits.pixels||count>image.pixels.max_size()||end>view.size())
         throw odh::FormatError("original UI TGA extent exceeds its payload or pixel budget");
-    // Original files have the standard26-byte footer. Extension/developer
-    // areas are outside this profile; a truncated/unknown tail is rejected.
+    // TGA 2.0 may have metadata between the pixels and its 26-byte footer.
+    // Validate the declared extent, but leave the raw RGBA pixels unchanged.
     if(view.size()!=end){
         constexpr std::array<char,18> signature{{'T','R','U','E','V','I','S','I','O','N','-','X','F','I','L','E','.',0}};
         std::array<char,18> actual{};
-        // Some map sprites (Magic Town mist) carry a TrueVision extension
-        // area before the footer; its payload is metadata we ignore.
         if(view.size()<end+26)
             throw odh::FormatError("unsupported original UI TGA trailing data");
         view.read(view.size()-18,actual.data(),actual.size());
         if(actual!=signature)throw odh::FormatError("original UI TGA footer signature invalid");
+        const auto footer = view.size() - 26;
+        const auto extension = view.le32(footer);
+        const auto developer = view.le32(footer + 4);
+        if (!extension && !developer && footer != end)
+            throw odh::FormatError("unreferenced original UI TGA trailing data");
+        const auto metadata_header_fits = [end, footer](std::uint64_t offset) {
+            return offset >= end && offset <= footer && footer - offset >= 2;
+        };
+        if (extension) {
+            if (!metadata_header_fits(extension))
+                throw odh::FormatError("original UI TGA extension offset invalid");
+            const auto size = view.le16(extension);
+            if (size < 495 || size > footer - extension)
+                throw odh::FormatError("original UI TGA extension extent invalid");
+        }
+        if (developer) {
+            if (!metadata_header_fits(developer))
+                throw odh::FormatError("original UI TGA developer offset invalid");
+            const auto size = std::uint64_t{2} + std::uint64_t{10} * view.le16(developer);
+            if (size > footer - developer)
+                throw odh::FormatError("original UI TGA developer directory truncated");
+        }
     }
     image.pixels.resize(static_cast<std::size_t>(count));
     std::vector<std::uint8_t> row(static_cast<std::size_t>(image.width)*4);
