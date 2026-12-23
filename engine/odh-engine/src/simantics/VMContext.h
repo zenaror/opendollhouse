@@ -68,6 +68,15 @@ public:
     static bool IncrementalEnvironmentObjects;
     static bool UseIncrementalEnvironmentObjects();
     static bool EventEnvironmentObjects;
+    // Native portable renderer: keep the per-room visual occupancy and
+    // object lighting inputs synchronized with the existing object events.
+    static bool PortableVisualEvents;
+    static bool UsePortableVisualEvents();
+    struct VisualEventTrace {
+        uint64_t Collects=0, Rebuilds=0, CountInputs=0, GraphicsInputs=0, Fallbacks=0;
+        uint64_t GridBuilds=0, GridReused=0;
+    };
+    static VisualEventTrace VisualEventsTrace;
     // Vita-only opt-in for avoiding redundant entity RTTI and family scans.
     static bool PortableCastAdmission;
     static bool UseEventEnvironmentObjects();
@@ -213,13 +222,16 @@ private:
     std::unique_ptr<EnvironmentObjectCache> EnvironmentCache;
     bool UpdateEnvironmentObjectsIncrementally();
     struct VisualCounts {
-        std::array<int, 2048> People;
-        std::array<int, 2048> Lamps;
+        std::array<int, 2048> People{};
+        std::array<int, 2048> Lamps{};
     };
+    struct VisualCountCache;
+    std::unique_ptr<VisualCountCache> PortableVisualCounts;
     // One workspace per game-thread context. The initial render can visit
     // actors before collecting its own snapshot, on a 32 KiB ARM11 stack.
     std::unique_ptr<VisualCounts> VisualCountScratch;
     const VisualCounts& CollectVisualCounts(bool refreshGraphics = false);
+    void ScanVisualCounts(VisualCounts& counts, bool refreshGraphics, bool verifyGraphics = false);
     std::vector<size_t> SpatialRoomIndices;
     bool _UsesDebugSeed = false;
     Entities::VMMultitileGroup* CreateObjectInstanceImpl(uint32_t guid,

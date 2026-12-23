@@ -56,8 +56,11 @@ static void Palette(){
     Check(DirectVisualFactor(0,false,true,1,1)==0,"zero-amount lamp suppresses overhead floor");
 }
 
-static void Producer(){
+static void Producer(bool indexed=false){
     VM::UseWorld(false);
+    VMContext::EventEnvironmentObjects = indexed;
+    VMContext::PortableVisualEvents = indexed;
+    VMContext::VisualEventsTrace = {};
     FSO::LotView::Model::Blueprint bp(7,7);
     VMContext ctx(nullptr);VM vm(&ctx,nullptr);vm.TS1=true;ctx.Blueprint=&bp;
     ctx.Architecture(std::make_unique<VMArchitecture>(7,7,&bp,&ctx));
@@ -85,7 +88,13 @@ static void Producer(){
     human.SetPersonData(VMPersonDataVariable::Gender,0);pet.SetPersonData(VMPersonDataVariable::Gender,2);
     human.Position(LotTilePos(56,56,1));pet.Position(LotTilePos(56,56,1));lamp.Position(LotTilePos(56,56,1));
     human.SetValue(VMStackObjectVariable::Room,3);pet.SetValue(VMStackObjectVariable::Room,3);lamp.SetValue(VMStackObjectVariable::Room,3);
-    vm.Entities={&human,&pet};ctx.EnvironmentObjectsDirty=ctx.VisualLightingDirty=true;
+    if(indexed){
+        // The indexed visual roster also contains temporary ghost entities.
+        // They must contribute exactly as they do in the original scan.
+        human.GhostImage=pet.GhostImage=true;
+        vm.AddEntity(&human);vm.AddEntity(&pet);
+    }else vm.Entities={&human,&pet};
+    ctx.EnvironmentObjectsDirty=ctx.VisualLightingDirty=true;
     const auto seed=ctx.RandomSeed;const auto clock=ctx.Clock->MinuteFractions;
     ctx.PrepareVisualLighting();
     Check(ctx.VisualOverhead[1]&&bp.VisualLight.Tones[inside*2]==25,"human entry raises overhead in native graphical room 3");
@@ -95,8 +104,21 @@ static void Producer(){
     human.Position(LotTilePos(24,24,1));ctx.ObserveVisualActor(&human);ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
     Check(ctx.VisualOverhead[1]&&bp.VisualLight.Tones[inside*2]==25,"pet retains overhead after human exit");
     lamp.SetValue(VMStackObjectVariable::FlagField2,0x400);lamp.SetValue(VMStackObjectVariable::LightingContribution,0);
-    vm.Entities.push_back(&lamp);ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
+    if(indexed)vm.AddEntity(&lamp);else vm.Entities.push_back(&lamp);
+    ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
     Check(bp.VisualLight.Tones[inside*2]==16,"admitted zero-contribution lamp counts");
+    if(indexed){
+        VM::UseWorld(true);
+        lamp.WorldUI=std::make_unique<FSO::LotView::Components::ObjectComponent>(&lampObject);
+        lamp.SetValue(VMStackObjectVariable::LightingContribution,-1);
+        ctx.PrepareVisualLighting();
+        Check(lamp.WorldUI->Room==65535,"notified luminous sprite uses its own light");
+        lamp.SetValue(VMStackObjectVariable::LightingContribution,0);
+        ctx.PrepareVisualLighting();
+        Check(lamp.WorldUI->Room==3,"notified light removal restores room lighting");
+        lamp.WorldUI.reset();
+        VM::UseWorld(false);
+    }
     const auto beforeHold=bp.VisualLight.Grid;
     const auto logicalFactor=ctx.EnvironmentRooms[inside].LightFactor;
     const auto baseSpatial=ctx.SpatialLights.Maps;
@@ -119,7 +141,20 @@ static void Producer(){
     human.Position(LotTilePos(56,56,1));ctx.ObserveVisualActor(&human);ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
     human.Position(LotTilePos(24,24,1));ctx.ObserveVisualActor(&human);ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
     Check(!ctx.VisualOverhead[1],"last human leaves an otherwise empty room");
-    vm.Entities.erase(std::find(vm.Entities.begin(),vm.Entities.end(),&lamp));
+    if(indexed){
+        const auto oldId=lamp.ObjectID;
+        vm.RemoveEntity(&lamp);
+        lamp.Dead=false;
+        lamp.SetValue(VMStackObjectVariable::Hidden,1);
+        vm.AddEntity(&lamp);
+        Check(lamp.ObjectID==oldId,"fixture should reuse the removed object ID");
+        ctx.PrepareVisualLighting();
+        Check(ctx.EnvironmentRooms[inside].VisualLamps==0,"hidden replacement removes cached lamp contribution");
+        lamp.SetValue(VMStackObjectVariable::Hidden,0);
+        ctx.PrepareVisualLighting();
+        Check(ctx.EnvironmentRooms[inside].VisualLamps>0,"visible replacement restores lamp contribution");
+        vm.RemoveEntity(&lamp);
+    }else vm.Entities.erase(std::find(vm.Entities.begin(),vm.Entities.end(),&lamp));
     pet.Position(LotTilePos(56,56,1));ctx.ObserveVisualActor(&pet);ctx.VisualLightingDirty=true;ctx.PrepareVisualLighting();
     Check(!ctx.VisualOverhead[1]&&bp.VisualLight.Tones[inside*2]==16,"pet-only initial room stays dark");
     const auto publication=bp.VisualLight.Generation;
@@ -182,8 +217,14 @@ static void Producer(){
     lampDef.ObjectType=OBJDType::Portal;lamp.RefreshLight();
     Check(lamp.WorldUI->Room==3,"portal contribution does not bypass ambient cap");
     VM::UseWorld(false);
+    if(indexed){
+        const auto& trace=VMContext::VisualEventsTrace;
+        Check(trace.Collects>0 && trace.Fallbacks==0,"indexed visual events must stay on their event path");
+        Check(trace.GridBuilds>0 && trace.GridReused>0,"visual grid should be rebuilt on edits and reused for unchanged inputs");
+    }
     vm.Entities.clear();
+    VMContext::EventEnvironmentObjects=VMContext::PortableVisualEvents=false;
 }
 
-int main(){try{Palette();Producer();std::puts("TS1 ambient palette, record binding and visual producer passed");return 0;}
+int main(){try{Palette();Producer();Producer(true);std::puts("TS1 ambient palette, record binding and visual producer passed");return 0;}
 catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}

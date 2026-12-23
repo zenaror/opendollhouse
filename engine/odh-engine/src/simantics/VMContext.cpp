@@ -44,6 +44,8 @@ using Engine::VMPrimitiveRegistration;
 bool VMContext::UseWorld = true;
 bool VMContext::IncrementalEnvironmentObjects = false;
 bool VMContext::EventEnvironmentObjects = false;
+bool VMContext::PortableVisualEvents = false;
+VMContext::VisualEventTrace VMContext::VisualEventsTrace{};
 bool VMContext::PortableCastAdmission = false;
 VMContext::EnvironmentInputTrace VMContext::EnvironmentTrace{};
 
@@ -68,6 +70,31 @@ bool VMContext::UseEventEnvironmentObjects() {
     if(hostOptIn)EventEnvironmentObjects=true;
 #endif
     return EventEnvironmentObjects;
+}
+
+bool VMContext::UsePortableVisualEvents() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const bool hostOptIn = [] {
+        const char* value = std::getenv("ODH_TS1_VISUAL_EVENTS");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    if (hostOptIn) PortableVisualEvents = true;
+#endif
+    // The room-light collector shares the proven position, lifecycle and
+    // object-data notifications, but consumes them at its own cadence.
+    return PortableVisualEvents && UseEventEnvironmentObjects();
+}
+
+static bool VerifyPortableVisualEvents() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const bool verify = [] {
+        const char* value = std::getenv("ODH_TS1_VISUAL_EVENTS_VERIFY");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return verify;
+#else
+    return false;
+#endif
 }
 
 // Valid only for the geometry generation that owns the immutable tile visits.
@@ -180,12 +207,143 @@ struct VMContext::EnvironmentObjectCache {
     }
 };
 
+// Rendering only needs counts of people and active lamps per canonical room.
+// Keep those contributions separately from the logical environment scores:
+// people may cross rooms before the next environment score refresh.
+struct VMContext::VisualCountCache {
+    using Visits = EnvironmentObjectCache::Visits;
+    struct Contribution {
+        const Visits* Tiles = nullptr;
+        bool Person = false, Lamp = false;
+        bool operator==(const Contribution& other) const {
+            return Tiles == other.Tiles && Person == other.Person && Lamp == other.Lamp;
+        }
+    };
+    struct Slot {
+        int16_t ID = 0;
+        Contribution Value;
+    };
+    VisualCounts Counts;
+    EnvironmentObjectCache::Events Changes, GraphicsChanges;
+    std::vector<Slot> Slots;
+    // Renderer-only work buffers; a repeated room palette does not
+    // regenerate every tile in the lot.
+    std::vector<uint8_t> TonesScratch, IntensitiesScratch, GridScratch;
+    std::vector<uint8_t> GridRoomBytes, NextGridRoomBytes;
+    uint64_t Geometry = 0;
+    const VMArchitecture* Architecture = nullptr;
+    size_t EntityCount = 0;
+
+    static Contribution Read(const VMContext& context, VMEntity* entity) {
+        if (!entity || entity->Dead || !entity->Object || !entity->Object->OBJ ||
+            entity->GetValue(VMStackObjectVariable::Hidden) != 0 ||
+            entity->GetValue(VMStackObjectVariable::Room) < 0) return {};
+        const auto type = entity->Object->OBJ->ObjectType;
+        const auto position = entity->Position();
+        if (position.Level < 1 || size_t(position.Level) > context.EnvironmentTileRooms.size()) return {};
+        const auto* arch = context.Architecture();
+        const int x = position.TileX(), y = position.TileY();
+        if (x < 0 || y < 0 || x >= arch->Width || y >= arch->Height) return {};
+        const bool person = type == OBJDType::Person;
+        const bool lamp = x > 0 && y > 0 && x < arch->Width - 1 && y < arch->Height - 1 &&
+            type != OBJDType::Portal && (uint16_t(entity->GetValue(VMStackObjectVariable::FlagField2)) & 0x400);
+        if (!person && !lamp) return {};
+        const auto& tiles = context.EnvironmentTileRooms[position.Level - 1];
+        const auto found = tiles.find(y * arch->Width + x);
+        if (found == tiles.end()) return {};
+        return {&found->second, person, lamp};
+    }
+
+    void Apply(const VMContext& context, const Contribution& value, int direction) {
+        if (!value.Tiles) return;
+        for (const auto& visit : *value.Tiles) {
+            const auto id = context.EnvironmentRooms[visit.first].CanonicalID;
+            const auto weight = int(visit.second) * direction;
+            if (value.Person) Counts.People[id] += weight;
+            if (value.Lamp) Counts.Lamps[id] += weight;
+        }
+    }
+
+    bool Update(VMContext& context) {
+        auto& vm = *context.VM;
+        const auto entityCount = vm.Entities.size();
+        // Only the indexed, live object table participates. Test fixtures,
+        // temporary preview rosters and table replacements can use the
+        // original scan without interpreting an ambiguous object ID.
+        constexpr size_t maxSlots = 8192;
+        if (entityCount > maxSlots) return false;
+        const bool rebuild = Changes.Rebuild || Geometry != context.VisualGeometryVersion ||
+            Architecture != context.Architecture() || (Changes.Count == 0 && EntityCount != entityCount);
+        if (rebuild) {
+            ++VisualEventsTrace.Rebuilds;
+            VisualEventsTrace.CountInputs += entityCount;
+            Counts.People.fill(0);
+            Counts.Lamps.fill(0);
+            Slots.clear();
+            int16_t last = 0;
+            for (auto* entity : vm.Entities) {
+                if (!entity || entity->ObjectID <= last || vm.GetObjectById(entity->ObjectID) != entity) return false;
+                last = entity->ObjectID;
+                const auto value = Read(context, entity);
+                if (!value.Tiles) continue;
+                Slots.push_back({last, value});
+                Apply(context, value, 1);
+            }
+            Geometry = context.VisualGeometryVersion;
+            Architecture = context.Architecture();
+            GraphicsChanges.Rebuild = true;
+        } else {
+            VisualEventsTrace.CountInputs += Changes.Count;
+            const auto byId = [](const Slot& slot, int16_t id) { return slot.ID < id; };
+            for (const auto id : Changes) {
+                const auto value = Read(context, vm.GetObjectById(id));
+                auto slot = std::lower_bound(Slots.begin(), Slots.end(), id, byId);
+                if (slot != Slots.end() && slot->ID == id) {
+                    if (slot->Value == value) continue;
+                    Apply(context, slot->Value, -1);
+                    if (!value.Tiles) { Slots.erase(slot); continue; }
+                    slot->Value = value;
+                } else {
+                    if (!value.Tiles) continue;
+                    Slots.insert(slot, {id, value});
+                }
+                Apply(context, value, 1);
+            }
+        }
+        EntityCount = entityCount;
+        Changes.Clear();
+        return true;
+    }
+
+    void RefreshGraphics(VMContext& context) {
+        const auto refresh = [](VMEntity* entity) {
+            if (auto* object = dynamic_cast<VMGameObject*>(entity)) object->RefreshLight();
+        };
+        if (GraphicsChanges.Rebuild) {
+            VisualEventsTrace.GraphicsInputs += context.VM->Entities.size();
+            for (auto* entity : context.VM->Entities) refresh(entity);
+        } else {
+            VisualEventsTrace.GraphicsInputs += GraphicsChanges.Count;
+            for (const auto id : GraphicsChanges) refresh(context.VM->GetObjectById(id));
+        }
+        GraphicsChanges.Clear();
+    }
+};
+
 void VMContext::MarkEnvironmentObject(int16_t objectId) noexcept {
     if(EnvironmentCache && EnvironmentCache->Changes)EnvironmentCache->Changes->Mark(objectId);
+    if (PortableVisualCounts) {
+        PortableVisualCounts->Changes.Mark(objectId);
+        PortableVisualCounts->GraphicsChanges.Mark(objectId);
+    }
 }
 
 void VMContext::InvalidateEnvironmentObjectInputs() noexcept {
     if(EnvironmentCache && EnvironmentCache->Changes)EnvironmentCache->Changes->Rebuild=true;
+    if (PortableVisualCounts) {
+        PortableVisualCounts->Changes.Rebuild = true;
+        PortableVisualCounts->GraphicsChanges.Rebuild = true;
+    }
 }
 
 bool VMContext::UpdateEnvironmentObjectsIncrementally() {
@@ -658,14 +816,18 @@ void VMContext::RefreshEnvironmentScores() {
     EnvironmentObjectsDirty = false;
 }
 
-const VMContext::VisualCounts& VMContext::CollectVisualCounts(bool refreshGraphics) {
-    if (!VisualCountScratch) VisualCountScratch = std::make_unique<VisualCounts>();
-    auto& [people, lamps] = *VisualCountScratch;
+void VMContext::ScanVisualCounts(VisualCounts& counts, bool refreshGraphics, bool verifyGraphics) {
+    auto& [people, lamps] = counts;
     people.fill(0);
     lamps.fill(0);
     const auto* arch = Architecture();
     for (auto* ent : VM->Entities) {
-        if (refreshGraphics) if (auto* object = dynamic_cast<VMGameObject*>(ent)) object->RefreshLight();
+        if (refreshGraphics) if (auto* object = dynamic_cast<VMGameObject*>(ent)) {
+            const auto before = verifyGraphics && object->WorldUI ? object->WorldUI->Room : 0;
+            object->RefreshLight();
+            if (verifyGraphics && object->WorldUI && before != object->WorldUI->Room)
+                throw std::runtime_error("Visual object lighting event was missed");
+        }
         if (!ent || ent->Dead || !ent->Object || !ent->Object->OBJ ||
             ent->GetValue(VMStackObjectVariable::Hidden) != 0 || ent->GetValue(VMStackObjectVariable::Room) < 0) continue;
         const auto pos = ent->Position();
@@ -683,6 +845,32 @@ const VMContext::VisualCounts& VMContext::CollectVisualCounts(bool refreshGraphi
                 (uint16_t(ent->GetValue(VMStackObjectVariable::FlagField2)) & 0x400)) lamps[id] += int(visit.second);
         }
     }
+}
+
+const VMContext::VisualCounts& VMContext::CollectVisualCounts(bool refreshGraphics) {
+    if (VM->TS1 && UsePortableVisualEvents()) {
+        try {
+            if (!PortableVisualCounts) PortableVisualCounts = std::make_unique<VisualCountCache>();
+            auto& cache = *PortableVisualCounts;
+            if (cache.Update(*this)) {
+                ++VisualEventsTrace.Collects;
+                if (refreshGraphics) cache.RefreshGraphics(*this);
+                if (VerifyPortableVisualEvents()) {
+                    if (!VisualCountScratch) VisualCountScratch = std::make_unique<VisualCounts>();
+                    ScanVisualCounts(*VisualCountScratch, refreshGraphics, refreshGraphics);
+                    if (VisualCountScratch->People != cache.Counts.People || VisualCountScratch->Lamps != cache.Counts.Lamps)
+                        throw std::runtime_error("Visual occupancy events differ from the full object scan");
+                }
+                return cache.Counts;
+            }
+        } catch (const std::bad_alloc&) {
+            // The ordinary scan can run without the retained event workspace.
+        }
+        ++VisualEventsTrace.Fallbacks;
+    }
+    PortableVisualCounts.reset();
+    if (!VisualCountScratch) VisualCountScratch = std::make_unique<VisualCounts>();
+    ScanVisualCounts(*VisualCountScratch, refreshGraphics);
     return *VisualCountScratch;
 }
 
@@ -1071,9 +1259,19 @@ void VMContext::PrepareVisualLighting() {
     if (EnvironmentRooms.size() * 2 > Common::TS1::VisualLighting::JunctionKey - Common::TS1::VisualLighting::FirstKey ||
         Blueprint->Light.size() >= Common::TS1::VisualLighting::FirstKey)
         throw std::runtime_error("TS1 visual sample capacity exceeded");
-    std::vector<uint8_t> tones(EnvironmentRooms.size() * 2);
-    std::vector<uint8_t> intensities(EnvironmentRooms.size() * 2);
-    std::vector<uint8_t> grid(size_t(2) * arch->Width * arch->Height, 0);
+    // Under the native profile the published grid is independent of the
+    // scratch buffers. Never rebuild it if the exact sequence of room bytes
+    // and geometry have stayed the same, including overlapping tile visits.
+    auto* cache = PortableVisualCounts.get();
+    std::vector<uint8_t> localTones, localIntensities, localGrid;
+    auto& tones = cache ? cache->TonesScratch : localTones;
+    auto& intensities = cache ? cache->IntensitiesScratch : localIntensities;
+    auto& grid = cache ? cache->GridScratch : localGrid;
+    tones.assign(EnvironmentRooms.size() * 2, 0);
+    intensities.assign(EnvironmentRooms.size() * 2, 0);
+    const size_t gridSize = size_t(2) * arch->Width * arch->Height;
+    if (cache) cache->NextGridRoomBytes.assign(EnvironmentRooms.size(), 0);
+    else grid.assign(gridSize, 0);
     struct HeldRoomLight {
         int Artificial = 0, Windows = 0, Lamps = 0;
         bool AdjustPalette = false;
@@ -1175,13 +1373,34 @@ void VMContext::PrepareVisualLighting() {
         if (room.Story == 1 && room.CanonicalID == 0) junctionAmbientTone = tones[i * 2 + 1];
         intensities[i * 2] = Common::TS1::VisualIntensity(float(byte * inv255), period);
         intensities[i * 2 + 1] = Common::TS1::VisualIntensity(direct, period);
-        for (const auto& tile : room.EnvironmentTileVisits)
+        if (cache) cache->NextGridRoomBytes[i] = byte;
+        else for (const auto& tile : room.EnvironmentTileVisits)
             grid[size_t(room.Story - 1) * arch->Width * arch->Height + size_t(tile.first)] = byte;
+    }
+    bool gridChanged = true;
+    if (cache) {
+        gridChanged = !wasEnabled || geometryChanged || visual.Width != arch->Width ||
+            visual.Height != arch->Height || visual.Grid.size() != gridSize ||
+            cache->GridRoomBytes != cache->NextGridRoomBytes;
+        if (gridChanged || VerifyPortableVisualEvents()) {
+            grid.assign(gridSize, 0);
+            for (size_t i = 1; i < EnvironmentRooms.size(); ++i) {
+                const auto& room = EnvironmentRooms[i];
+                for (const auto& tile : room.EnvironmentTileVisits)
+                    grid[size_t(room.Story - 1) * arch->Width * arch->Height + size_t(tile.first)] =
+                        cache->NextGridRoomBytes[i];
+            }
+            if (!gridChanged && grid != visual.Grid)
+                throw std::runtime_error("Retained visual light grid differs from room visits");
+        }
+        if (gridChanged) ++VisualEventsTrace.GridBuilds;
+        else ++VisualEventsTrace.GridReused;
     }
     // Publish one coherent renderer-owned snapshot after all allocations succeed.
     visual.Width = arch->Width; visual.Height = arch->Height;
     if (geometryChanged) { visual.Maps.swap(maps); visual.GeometryGeneration = VisualGeometryVersion; }
-    visual.Grid.swap(grid);
+    if (gridChanged) visual.Grid.swap(grid);
+    if (cache) cache->GridRoomBytes.swap(cache->NextGridRoomBytes);
     visual.Enabled = true;
     visual.Period = period;
     const bool intensityChanged = !wasEnabled || visual.Intensities != intensities;

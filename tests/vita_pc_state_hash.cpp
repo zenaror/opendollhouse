@@ -293,6 +293,7 @@ int main(int argc,char** argv) {
         double now=0;screen.NowMs=[&]{return now;};
 #ifdef ODH_EQUIVALENCE_CANDIDATE
         VMContext::EnvironmentTrace={};
+        VMContext::VisualEventsTrace={};
         const auto environmentPasses=lot.VM()->Context->EnvironmentObjectPasses;
         std::unique_ptr<odh::vita::FrameWorker> owner;
         if(profile=="worker") {
@@ -451,6 +452,15 @@ int main(int argc,char** argv) {
             static_cast<unsigned long long>(environment.Slots),static_cast<unsigned long long>(environment.Changed),
             static_cast<unsigned long long>(environment.Resets),static_cast<unsigned long long>(environment.Fallbacks),
             static_cast<unsigned long long>(environment.PeakBytes));
+        if (VMContext::UsePortableVisualEvents()) {
+            const auto& visual = VMContext::VisualEventsTrace;
+            Check(visual.Collects > 0 && visual.Fallbacks == 0, "visual events were not exercised on the indexed game roster");
+            std::printf("[visual-events-contract] collects=%llu rebuilds=%llu count_inputs=%llu graphics_inputs=%llu fallbacks=%llu grid_builds=%llu grid_reused=%llu\n",
+                static_cast<unsigned long long>(visual.Collects), static_cast<unsigned long long>(visual.Rebuilds),
+                static_cast<unsigned long long>(visual.CountInputs), static_cast<unsigned long long>(visual.GraphicsInputs),
+                static_cast<unsigned long long>(visual.Fallbacks), static_cast<unsigned long long>(visual.GridBuilds),
+                static_cast<unsigned long long>(visual.GridReused));
+        }
 #endif
         Check(bool(out) && bool(timing),"ledger write failed");
         return 0;

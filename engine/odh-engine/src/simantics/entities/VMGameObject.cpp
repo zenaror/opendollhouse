@@ -185,10 +185,12 @@ void VMGameObject::DisableIfTSOCategoryWrong(VMContext* context) {
     auto category = context->VM->TSOState()->PropertyCategory;
     auto flag = (1 << category);
     if (category == 7) flag |= 2; //money objects are allowed on welcome lots too. (fso change, disabling this is todo)
+    const auto previous = Disabled;
     if (category != 255 && obj->LotCategories > 0 && (obj->LotCategories & flag) == 0)
         Disabled |= VMGameObjectDisableFlags::LotCategoryWrong;
     else
         Disabled &= ~VMGameObjectDisableFlags::LotCategoryWrong;
+    if (VMContext::PortableVisualEvents && Disabled != previous) context->MarkEnvironmentObject(ObjectID);
 }
 
 // Begin Container SLOTs interface

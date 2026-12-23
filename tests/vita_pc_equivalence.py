@@ -73,6 +73,8 @@ def run_probe(probe: Path, root: Path, data: Path, seed: Path,
     env.pop("ODH_TS1_ENVIRONMENT_DELTA", None)
     env.pop("ODH_TS1_ENVIRONMENT_EVENTS", None)
     env.pop("ODH_TS1_ENVIRONMENT_EVENTS_VERIFY", None)
+    env.pop("ODH_TS1_VISUAL_EVENTS", None)
+    env.pop("ODH_TS1_VISUAL_EVENTS_VERIFY", None)
     marker = saves / "vita-route-grid"
     if marker.exists():
         marker.unlink()
@@ -81,12 +83,17 @@ def run_probe(probe: Path, root: Path, data: Path, seed: Path,
     if profile == "route-marker":
         marker.touch()
     engine_profile="route" if profile=="route-marker" else profile
-    if profile in ("environment-delta", "environment-events", "environment-events-checked"):
+    if profile in ("environment-delta", "environment-events", "environment-events-checked",
+                   "visual-events", "visual-events-checked"):
         env["ODH_TS1_ENVIRONMENT_DELTA"] = "1"
         if profile != "environment-delta":
             env["ODH_TS1_ENVIRONMENT_EVENTS"] = "1"
         if profile == "environment-events-checked":
             env["ODH_TS1_ENVIRONMENT_EVENTS_VERIFY"] = "1"
+        if profile.startswith("visual-events"):
+            env["ODH_TS1_VISUAL_EVENTS"] = "1"
+            if profile == "visual-events-checked":
+                env["ODH_TS1_VISUAL_EVENTS_VERIFY"] = "1"
         engine_profile = "default"
     ledger = root / "hashes.csv"
     with (root / "run.log").open("w") as log:
@@ -167,7 +174,7 @@ def main() -> int:
     parser.add_argument("--houses", type=int, nargs="+", default=[69, 85, 94, 43, 26])
     parser.add_argument("--frames", type=int, default=600)
     parser.add_argument("--profile", choices=["route", "route-marker", "prefilter", "worker", "native-hud",
-        "environment-delta", "environment-events", "environment-events-checked",
+        "environment-delta", "environment-events", "environment-events-checked", "visual-events", "visual-events-checked",
         "bound-animation", "bound-animation-checked", "model-pose", "model-pose-checked",
         "offscreen-model", "offscreen-model-camera", "rtti-admission", "native-hud-coverage", "camera-batch"], action="append", default=[])
     parser.add_argument("--keep-profiles",action="store_true",help="retain the generated save/cache copies after a successful run")

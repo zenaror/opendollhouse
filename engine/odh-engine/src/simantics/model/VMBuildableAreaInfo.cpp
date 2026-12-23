@@ -84,12 +84,15 @@ void VMBuildableAreaInfo::UpdateOverbudgetObjects(VM* vm) {
             for (auto o : obj->Objects) {
                 auto go = dynamic_cast<VMGameObject*>(o);
                 if (go != nullptr) {
+                    const auto previous = go->Disabled;
                     if (i >= limit) {
                         go->Disabled |= VMGameObjectDisableFlags::ObjectLimitExceeded;
                         go->Disabled &= ~VMGameObjectDisableFlags::ObjectLimitThreadDisable;
                         if (multInUse.find(obj) == multInUse.end() && !o->GetFlag(VMEntityFlags::Occupied) && !isPortal) go->Disabled |= VMGameObjectDisableFlags::ObjectLimitThreadDisable;
                     }
                     else go->Disabled &= ~(VMGameObjectDisableFlags::ObjectLimitExceeded | VMGameObjectDisableFlags::ObjectLimitThreadDisable);
+                    if (VMContext::PortableVisualEvents && go->Disabled != previous)
+                        vm->Context->MarkEnvironmentObject(go->ObjectID);
                 }
             }
             i++;

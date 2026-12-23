@@ -80,6 +80,13 @@ retain the game owner's regular picking path. This marker is off by default.
 entity scan with updates for notified changes, when `vita-environment-delta`
 is also enabled. It is off by default and retains the existing room-score
 refresh boundaries and full-scan fallback.
+`vita-native-visual-events` uses the same object notifications for a separate
+renderer occupancy and lighting cache. It preserves intermediate room visits,
+refreshes changed object lighting inputs, and rebuilds the visual tile grid
+only when its room bytes or geometry change. It requires
+`vita-environment-events`, is off by default, and falls back to the original
+scan if the object table cannot be indexed. The host equivalence harness checks
+the candidate against independent full scans with `--profile visual-events-checked`.
 `vita-native-continuous-scene` uses the existing asynchronous scene worker as
 a continuous consumer of immutable Life publications (world and matching HUD).
 The presenter consumes the latest completed scene without scheduling or

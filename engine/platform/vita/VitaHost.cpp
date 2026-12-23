@@ -733,6 +733,9 @@ int Run(Options options) {
     FSO::SimAntics::VMContext::EventEnvironmentObjects=
         fs::is_regular_file(options.saves/"vita-environment-events",traceMarkerError);
     std::printf("[vita-environment-events] enabled=%d\n",int(FSO::SimAntics::VMContext::EventEnvironmentObjects));
+    FSO::SimAntics::VMContext::PortableVisualEvents=
+        fs::is_regular_file(options.saves/"vita-native-visual-events",traceMarkerError);
+    std::printf("[vita-native-visual-events] enabled=%d\n",int(FSO::SimAntics::VMContext::UsePortableVisualEvents()));
     FSO::SimAntics::VMContext::PortableCastAdmission=
         fs::is_regular_file(options.saves/"vita-native-cast-admission",traceMarkerError);
     std::printf("[vita-native-cast-admission] enabled=%d\n",int(FSO::SimAntics::VMContext::PortableCastAdmission));
@@ -2283,6 +2286,7 @@ int Run(Options options) {
             // immutable publications, with their individual phase costs.
             metadata::FrameActive=false;
             const auto environmentBefore=FSO::SimAntics::VMContext::EnvironmentTrace;
+            const auto visualEventsBefore=FSO::SimAntics::VMContext::VisualEventsTrace;
             const auto animationBindingsBefore=FSO::Common::TS1AnimationBindingPolicy::Counters;
             const auto modelPoseBefore=FSO::Common::TS1ModelPosePolicy::Counters;
             owner.Start(packet.Input,std::move(ownerConfig));
@@ -2473,6 +2477,17 @@ int Run(Options options) {
                         static_cast<unsigned long long>(stats.Resets-environmentBefore.Resets),
                         static_cast<unsigned long long>(stats.Fallbacks-environmentBefore.Fallbacks),
                         static_cast<unsigned long long>(stats.PeakBytes));
+            }
+            if(cadenceLedger.Active() && FSO::SimAntics::VMContext::UsePortableVisualEvents()) {
+                const auto& stats=FSO::SimAntics::VMContext::VisualEventsTrace;
+                std::printf("[vita-native-visual-events] collects=%llu rebuilds=%llu count_inputs=%llu graphics_inputs=%llu fallbacks=%llu grid_builds=%llu grid_reused=%llu\n",
+                    static_cast<unsigned long long>(stats.Collects-visualEventsBefore.Collects),
+                    static_cast<unsigned long long>(stats.Rebuilds-visualEventsBefore.Rebuilds),
+                    static_cast<unsigned long long>(stats.CountInputs-visualEventsBefore.CountInputs),
+                    static_cast<unsigned long long>(stats.GraphicsInputs-visualEventsBefore.GraphicsInputs),
+                    static_cast<unsigned long long>(stats.Fallbacks-visualEventsBefore.Fallbacks),
+                    static_cast<unsigned long long>(stats.GridBuilds-visualEventsBefore.GridBuilds),
+                    static_cast<unsigned long long>(stats.GridReused-visualEventsBefore.GridReused));
             }
             if(cadenceLedger.Active() && FSO::Common::TS1AnimationBindingPolicy::Enabled) {
                 const auto& bindings=FSO::Common::TS1AnimationBindingPolicy::Counters;
