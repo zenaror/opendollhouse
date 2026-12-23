@@ -3,6 +3,8 @@
 #include "VitaSceneStage.h"
 #include "VitaLotProducer.h"
 #include "VitaImageLifetime.h"
+#include "common/VitaSpritePayloadCache.h"
+#include "world/utils/_2DWorldBatch.h"
 #include "core/io.h"
 #include <chrono>
 #include <condition_variable>
@@ -190,6 +192,53 @@ void CheckOwnedObjectGroups() {
     auto clippedOwned=owned.Compose(clipped);
     Check(clippedOwned->OwnedObjectSprites[0]->empty() && clippedOwned->OwnedObjectImageBytes==0,"viewport reuses a stale visible group");
     checkScenes(Scene(indexed.Compose(clipped)),Scene(clippedOwned));
+    // The same two graphics become one shared appearance, while placement,
+    // lighting and the active dynamic layer are captured independently.
+    using namespace FSO::LotView::Utils;
+    auto appearance=std::make_shared<PortableRawAppearance>();
+    PortableRawAppearanceSprite normal,dynamic;
+    normal.Sprite.Asset=a;normal.Sprite.X=1;normal.Sprite.BaseLine=3;
+    normal.DepthPosition=st::Vector3(1.25f,0.f,-.25f);
+    dynamic=normal;dynamic.Sprite.Asset=b;dynamic.Sprite.X=3;
+    dynamic.DynamicBit=65;dynamic.Luminous=true;
+    appearance->push_back(normal);appearance->push_back(dynamic);
+    _2DWorldBatch batch;
+    std::vector<st::Color> colors(65536,st::Color::White());
+    colors[7]=st::Color(100,180,210,255);batch.AmbientLight=colors.data();
+    auto rawInstances=[&](WorldRotation rotation,bool dynamicOn) {
+        WorldCamera camera;camera.Rotation=rotation;
+        batch.Begin(&camera);batch.SetScroll({-1.25f,0.5f});
+        batch.OffsetPixel({0.75f,2.25f});batch.OffsetTile({1.25f,2.f,.125f});batch.SetObjID(55);
+        auto expanded=std::make_shared<PortableRawSpriteGroup>();
+        auto instance=std::make_shared<PortableRawSpriteGroup>();
+        instance->Instance.Appearance=appearance;instance->Instance.Flags2=dynamicOn?2:0;
+        batch.PrepareRawInstance(instance->Instance,7,false,true,false);
+        for (const auto& item:*appearance) {
+            if (item.DynamicBit>=0 && !dynamicOn) continue;
+            auto sprite=item.Sprite;sprite.Opaque=true;
+            batch.PrepareRawSprite(sprite,item.DepthPosition,item.Luminous?65535:7);
+            expanded->push_back(sprite);
+        }
+        batch.End();
+        auto prepared=source({instance});auto original=source({expanded});
+        return std::make_pair(original,prepared);
+    };
+    for (auto rotation:{WorldRotation::TopLeft,WorldRotation::TopRight,WorldRotation::BottomLeft,WorldRotation::BottomRight}) {
+        for (bool dynamicOn:{false,true}) {
+            auto frames=rawInstances(rotation,dynamicOn);
+            RawSpriteComposer oldPath(true,true),newPath(true,true);
+            checkScenes(Scene(oldPath.Compose(frames.first)),Scene(newPath.Compose(frames.second)));
+        }
+    }
+    auto shared=std::make_shared<FSO::Files::VitaSpritePayloadCache>();
+    shared->Insert(path.string(),0,pixelsA);
+    shared->Insert(path.string(),pixelsA.size(),pixelsB);
+    auto prepared=rawInstances(WorldRotation::TopLeft,true);
+    RawSpriteComposer fromDisk(true,true);auto diskFrame=fromDisk.Compose(prepared.first);
+    prepared.second->WarmSpritePayloads=shared;
+    Check(std::filesystem::remove(path),"remove fixture before immutable payload read");
+    RawSpriteComposer fromWarm(true,true);
+    checkScenes(Scene(diskFrame),Scene(fromWarm.Compose(prepared.second)));
     ImageLifetime lifetime;
     {
         PortableSceneFrame imageFrame;
@@ -200,6 +249,29 @@ void CheckOwnedObjectGroups() {
         Check(lifetime.Observe(imageFrame).Added==0,"unchanged local group registered twice");
     }
     Check(lifetime.Observe(PortableSceneFrame{}).Retired.size()==1,"local image lifetime pinned after group retirement");
+}
+
+void CheckExactSnapshotVersions() {
+    PoseComposer composer([](const auto&,auto&){});
+    auto frame=[](int boneVersion,int lightVersion,uintptr_t identity) {
+        auto scene=std::make_shared<PortableSceneFrame>();
+        scene->Width=scene->Height=8;
+        auto snapshot=std::make_shared<PortableAvatarReadModel>();
+        snapshot->BoundedPoses=true;snapshot->ExactVersions=true;
+        auto& actor=snapshot->Actors.emplace_back();
+        actor.Pose.Object=1;actor.Pose.Projection=FSO::Vitaboy::Matrix::Identity();
+        actor.Pose.Bones.push_back(FSO::Vitaboy::Matrix::CreateTranslation(st::Vector3(float(boneVersion),0,0)));
+        actor.Pose.Lighting.emplace();actor.Pose.Lighting->Ambient[0]=float(lightVersion);
+        actor.Identity=identity;
+        actor.BindingIdentities={5};
+        scene->AvatarReadModel=std::move(snapshot);
+        return scene;
+    };
+    Check(composer.Compose(frame(0,0,1))->AvatarPosesBuilt==1,"initial exact pose missing");
+    Check(composer.Compose(frame(0,0,1))->AvatarPosesReused==1,"identical snapshot rebuilt pose");
+    Check(composer.Compose(frame(1,0,1))->AvatarPosesBuilt==1,"bone change reused stale pose");
+    Check(composer.Compose(frame(1,1,1))->AvatarPosesBuilt==1,"lighting change reused stale pose");
+    Check(composer.Compose(frame(1,1,2))->AvatarPosesBuilt==1,"replacement actor reused stale pose");
 }
 
 void CheckContinuousScene() {
@@ -273,6 +345,7 @@ int main() {
     try {
         CheckDisplayedHover();
         CheckOwnedObjectGroups();
+        CheckExactSnapshotVersions();
         CheckContinuousScene();
         Gate gate;
         SceneStage stage([&](const auto& input,auto& output){gate.Build(input,output);},

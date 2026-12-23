@@ -70,13 +70,17 @@ public:
         bool PortableSpriteGroups = false;
         bool PortableNativeStaticRoles = false;
         bool PortableRawObjects = false;
+        bool PortableRawInstances = false;
+        bool PortableSnapshotVersions = false;
         bool PortableNativeCensor = false;
         bool PortableTravelLoadingVariants = false;
         bool PortableDeferredSimulation = false; // Host owns scheduling of a stable Life snapshot.
         double PortableSimulationBatchMs = 0; // Explicit batch budget for the separate simulation owner.
         std::function<bool(std::shared_ptr<const FSO::LotView::PortableSceneFrame>)> WarmPortableGpu;
         std::function<void()> ReleasePortableGpu;
+        std::function<void(LotSession&)> PreparePortableLotView;
         std::function<void(LotSession&)> PreparePortableLotResources;
+        std::function<void(LotSession&)> PreparePortableSceneResources;
         std::function<double()> NowMs; // monotonic clock (for the budget and stats)
         bool ShowStats = false;        // frame timings on the top screen
         int ThumbInterval = 1;         // refresh the touch-screen copy of the lot every N frames (3DS: 2)

@@ -42,8 +42,15 @@ struct PortableAvatarReadModel {
         PortablePoseInput Pose;
         uint64_t ContextVersion = 0, PoseVersion = 0;
         bool Priority = false;
+        // Identity and fields not needed by the vertex builder, but needed
+        // for exact stage-side context validation.
+        uintptr_t Identity=0;
+        int Level=0;
+        bool CullOffscreen=false;
+        std::vector<uintptr_t> BindingIdentities;
     };
     bool BoundedPoses = false;
+    bool ExactVersions = false;
     unsigned OtherPoseCap = 3;
     std::vector<Actor> Actors;
 };

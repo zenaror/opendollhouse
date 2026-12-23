@@ -140,7 +140,7 @@ int _2DWorldBatch::VisualSampleFor(const _2DSprite& sprite,bool useJunctionAmbie
     return -1;
 }
 
-void _2DWorldBatch::PrepareRawSprite(PortableRawSprite& raw,st::Vector3 position,uint16_t room) {
+void _2DWorldBatch::PrepareRawStyle(PortableRawSprite& raw,uint16_t room) const {
     using Visual=Common::TS1::VisualLighting;
     _2DSprite sprite;
     sprite.RenderMode=_2DBatchRenderMode::Z_BUFFER;
@@ -154,12 +154,30 @@ void _2DWorldBatch::PrepareRawSprite(PortableRawSprite& raw,st::Vector3 position
         VisualLight->JunctionAmbientTone:VisualLight->Tones[sample-Visual::FirstKey];
     const auto tint=AmbientLight&&!visual&&!raw.Grayscale?AmbientLight[room]:st::Color::White();
     raw.Tint=uint32_t(tint.R)|(uint32_t(tint.G)<<8)|(uint32_t(tint.B)<<16)|(uint32_t(tint.A)<<24);
+}
+
+void _2DWorldBatch::PrepareRawSprite(PortableRawSprite& raw,st::Vector3 position,uint16_t room) {
+    PrepareRawStyle(raw,room);
     raw.X=int32_t(raw.X+PxOffset.X)-int(Scroll.X);
     raw.PixelOffsetY=PxOffset.Y;raw.ScrollY=int(Scroll.Y);raw.Object=ObjectID;
     const auto back=position+WorldOffset+BackOffForRot(WorldCamera_->Rotation);
     const auto front=back+FrontDirForRot(WorldCamera_->Rotation);
     raw.BackDepth=WorldCamera_->Depth(back);
     raw.Step=(WorldCamera_->Depth(front)-raw.BackDepth)/(255.f*.4f);
+}
+
+void _2DWorldBatch::PrepareRawInstance(PortableRawObjectInstance& instance,uint16_t room,bool rejected,bool opaque,bool fractional) const {
+    instance.Pixels=PxOffset;instance.Scroll=Scroll;instance.Object=ObjectID;
+    instance.World=WorldOffset;instance.Back=BackOffForRot(WorldCamera_->Rotation);
+    instance.Front=FrontDirForRot(WorldCamera_->Rotation);
+    WorldCamera_->GetDepthBasis(instance.Basis.X,instance.Basis.Y,instance.Basis.Z);
+    for (unsigned i=0;i<2;++i) {
+        PortableRawSprite style;
+        style.Rejected=rejected;style.Opaque=opaque;style.Fractional=fractional;
+        const auto spriteRoom=i && room!=65534 && room!=65533 ? uint16_t(65535) : room;
+        PrepareRawStyle(style,spriteRoom);
+        instance.Styles[i]={style.Tone,style.Tint,style.Rejected,style.Opaque,style.Grayscale,style.Fractional};
+    }
 }
 
 void _2DWorldBatch::Draw(_2DSprite* sprite, bool useJunctionAmbient) {

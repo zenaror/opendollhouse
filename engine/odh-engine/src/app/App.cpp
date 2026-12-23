@@ -603,6 +603,8 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         worldState.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
         worldState.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
         worldState.PortableRawObjects=_Cfg.PortableRawObjects;
+        worldState.PortableRawInstances=_Cfg.PortableRawInstances;
+        worldState.PortableSnapshotVersions=_Cfg.PortableSnapshotVersions;
         worldState.PortableNativeCensor=_Cfg.PortableNativeCensor;
         s.World()->PoseBatch=_Cfg.PortablePoses;
         s.World()->PublishAvatarReadModel=_Cfg.PortableAvatarReadModel;
@@ -767,6 +769,7 @@ void App::EnterLoadedLot() {
     // A speed chosen on another lot must not override this lot's saved pause.
     CheatState::Get().SetTS1RawSimSpeed(760);
     Speed = _Session->CanEnterLive() && _Session->VM()->GetGlobalValue(17) == 0 ? 1 : 0;
+    if (_Cfg.PreparePortableLotView) _Cfg.PreparePortableLotView(*_Session);
     if (_Cfg.PreparePortableLotResources) {
         _Cfg.PreparePortableLotResources(*_Session);
     }
@@ -781,12 +784,15 @@ void App::EnterLoadedLot() {
         _Session->World()->State.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
         _Session->World()->State.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
         _Session->World()->State.PortableRawObjects=_Cfg.PortableRawObjects;
+        _Session->World()->State.PortableRawInstances=_Cfg.PortableRawInstances;
+        _Session->World()->State.PortableSnapshotVersions=_Cfg.PortableSnapshotVersions;
         _Session->World()->PoseBatch=_Cfg.PortablePoses;
         _Session->World()->PublishAvatarReadModel=_Cfg.PortableAvatarReadModel;
         const auto* selected=_Session->SelectedSim();
         _Session->World()->State.PortablePriorityAvatar=selected?selected->ObjectID:-1;
         _Session->World()->EnablePortableScene(true);
         _Session->Draw();
+        if (_Cfg.PreparePortableSceneResources) _Cfg.PreparePortableSceneResources(*_Session);
         auto frame=_Session->World()->PortableFrame();
         if (frame && _Cfg.WarmPortableGpu && !_Cfg.WarmPortableGpu(std::move(frame))) DisablePortableGpu();
     }

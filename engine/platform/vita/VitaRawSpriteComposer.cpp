@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "VitaRawSpriteComposer.h"
+#include "common/VitaSpritePayloadCache.h"
 #include "common/TS1/TS1VisualLighting.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/SPR2.h"
@@ -157,6 +158,8 @@ void RawSpriteComposer::Reset() {
         std::printf("[vita-native-owned-sprite-groups] built=%llu reused=%llu visible_image_bytes=%lu\n",
             static_cast<unsigned long long>(_groupsBuilt),static_cast<unsigned long long>(_groupsReused),
             static_cast<unsigned long>(_ownedImageBytes));
+    if (_warmHits) std::printf("[vita-native-shared-payloads] hits=%llu\n",static_cast<unsigned long long>(_warmHits));
+    _warmHits=0;_warmPayloads.reset();
     ClearOwnedGroups();
     _groupFrame=_groupsBuilt=_groupsReused=0;
     _headers.clear();_images.clear();_lastSource.reset();_lastFrame.reset();
@@ -179,12 +182,20 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
        ((s.Asset->KnownFlags&3)!=3 || !s.Visible(s.Asset->KnownWidth,s.Asset->KnownHeight,width,height)))return {};
     if(header==_headers.end() && !s.Asset->HasHeader && s.Asset->KnownWidth>0 && s.Asset->KnownHeight>0 &&
        !s.Visible(s.Asset->KnownWidth,s.Asset->KnownHeight,width,height))return {};
-    if(!_reader)_reader=std::make_unique<Reader>();
+    PayloadView payload;
+    if (_warmPayloads) if (const auto* entry=_warmPayloads->Find(s.Asset->Path,s.Asset->Offset,s.Asset->Length)) {
+        payload={_warmPayloads->Bytes.data()+entry->Start+entry->PathSize,entry->PayloadSize};
+        ++_warmHits;
+    }
     struct ReleasePayload {
-        Reader& Source;
-        ~ReleasePayload() { Source.TrimLargePayload(); }
-    } release{*_reader};
-    auto payload=_reader->ReadAsset(*s.Asset);
+        Reader* Source=nullptr;
+        ~ReleasePayload() { if (Source) Source->TrimLargePayload(); }
+    } release;
+    if (!payload.Data) {
+        if (!_reader) _reader=std::make_unique<Reader>();
+        release.Source=_reader.get();
+        payload=_reader->ReadAsset(*s.Asset);
+    }
     st::Reader reader(payload.Data,payload.Size);
     const int w=reader.u16(),h=reader.u16();const auto encodedFlags=reader.u32();
     if (w>2048 || h>2048 || size_t(w)*h>1024*1024)throw std::runtime_error("native SPR2 dimensions exceed budget");
@@ -216,6 +227,7 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
     }
     if(source==_lastSource)return _lastFrame;
     if(source->ImageGeneration!=_sourceGeneration) {Reset();_sourceGeneration=source->ImageGeneration;}
+    _warmPayloads=source->WarmSpritePayloads;
     if(source->RawObjectSprites.size()!=source->ObjectSprites.size())throw std::runtime_error("native raw sprite group mismatch");
     if (_ownedObjectGroups) return ComposeOwned(std::move(source));
     auto frame=std::make_shared<Frame>(*source);
@@ -254,16 +266,17 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
         }
         auto group=std::make_shared<PortableSpriteGroup>();
         group->reserve(raw->size());
-        for(const auto& sprite:*raw) {
+        raw->Visit([&](const PortableRawSprite& sprite) {
             const auto image=Resolve(sprite,source->Width,source->Height);
-            if(!image)continue;
+            if(!image)return;
             const auto index=addImage(image);
             group->push_back({index,sprite.X,sprite.Y(image->height),sprite.Object,sprite.BackDepth,
                 sprite.Step,sprite.Tint,true,1});
-        }
+        });
         frame->ObjectSprites[i]=std::move(group);
     }
     frame->RawObjectSprites.clear();
+    frame->WarmSpritePayloads.reset();
     frame->ImageGeneration=_generation;
     _lastSource=std::move(source);_lastFrame=frame;
     return frame;
@@ -316,13 +329,13 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::ComposeOwned(
             }
             auto group=std::make_shared<OwnedGroup>();
             group->reserve(raw->size());
-            for (const auto& sprite:*raw) {
+            raw->Visit([&](const PortableRawSprite& sprite) {
                 const auto image=Resolve(sprite,source->Width,source->Height);
-                if (!image) continue;
+                if (!image) return;
                 PortableSceneSprite placement{0,sprite.X,sprite.Y(image->height),sprite.Object,
                     sprite.BackDepth,sprite.Step,sprite.Tint,true,1};
                 group->push_back({placement,image});
-            }
+            });
             for (const auto& item:*group) {
                 auto [ref,fresh]=_ownedImageRefs.try_emplace(item.Image.get(),0);
                 if (fresh) _ownedImageBytes+=Bytes(*item.Image);
@@ -338,6 +351,7 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::ComposeOwned(
         throw;
     }
     frame->RawObjectSprites.clear();
+    frame->WarmSpritePayloads.reset();
     frame->OwnedObjectImageBytes=_ownedImageBytes;
     frame->ImageGeneration=_generation;
     _lastSource=std::move(source);

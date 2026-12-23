@@ -132,6 +132,8 @@ public:
     bool PortableSpriteGroups = false;
     bool PortableNativeStaticRoles = false;
     bool PortableRawObjects = false;
+    bool PortableRawInstances = false;
+    bool PortableSnapshotVersions = false;
     bool PortableNativeCensor = false;
     int32_t PortablePriorityAvatar = -1;
     st::Color OutsideColor; //temporary to give this to terrain component. in future it will use ambient light texture

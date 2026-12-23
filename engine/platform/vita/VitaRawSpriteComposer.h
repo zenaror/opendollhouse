@@ -41,6 +41,8 @@ private:
     };
     struct Reader;
     std::unique_ptr<Reader> _reader;
+    std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> _warmPayloads;
+    uint64_t _warmHits=0;
     std::unordered_map<const Asset*,Header> _headers;
     std::unordered_map<Key,Entry,KeyHash> _images;
     bool _stableImageEpoch=false;

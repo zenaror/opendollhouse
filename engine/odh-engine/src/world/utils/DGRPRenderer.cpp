@@ -152,6 +152,53 @@ bool DGRPRenderer::CaptureRaw(WorldState& world,bool authoredObject,std::vector<
     return true;
 }
 
+bool DGRPRenderer::CaptureRawInstance(WorldState& world,bool authoredObject,PortableRawObjectInstance& output) {
+    if (!DrawGroup) return true;
+    if (!DrawGroup->ChunkParent || !world.PortableScene) return false;
+    const auto* image=DrawGroup->GetImage(uint32_t(_Direction),uint32_t(world.Zoom()),uint32_t(world.Rotation()));
+    if (!image) return true;
+    auto& space=world.WorldSpace;
+    const PortableSceneCollector::RawAppearanceKey key{image,uint32_t(_Direction),uint32_t(world.Rotation()),
+        DynamicSpriteBaseID,NumDynamicSprites,space.CadgeWidth,space.CadgeBaseLine,
+        space.TilePxWidthHalf,space.TilePxHeightHalf,space.OneUnitDistance};
+    auto appearance=world.PortableScene->FindRawAppearance(key);
+    if (!appearance) {
+        auto built=std::make_shared<PortableRawAppearance>();
+        built->reserve(image->Sprites.size());
+        const float rad=RadianDirection(),c=std::cos(rad),s=std::sin(rad);
+        for (const auto& sprite:image->Sprites) {
+            auto* chunk=DrawGroup->ChunkParent->Get<SPR2>(uint16_t(sprite.SpriteID));
+            if (!chunk || sprite.SpriteFrameIndex>=chunk->Frames.size()) continue;
+            auto* frame=chunk->Frames[sprite.SpriteFrameIndex].get();
+            if (!frame) continue;
+            PortableRawAppearanceSprite item;
+            if (sprite.SpriteID>=DynamicSpriteBaseID && sprite.SpriteID<uint32_t(DynamicSpriteBaseID)+NumDynamicSprites)
+                item.DynamicBit=int(sprite.SpriteID-DynamicSpriteBaseID);
+            item.Sprite.Asset=world.PortableScene->DescribeRawAsset(*chunk,*frame);
+            // A missing raw asset is recorded; only an instance with this
+            // layer visible must use the normal renderer fallback.
+            st::Vector3 center(sprite.ObjectOffset.X*(1.f/16.f),sprite.ObjectOffset.Y*(1.f/16.f),sprite.ObjectOffset.Z*(1.f/5.f));
+            center=st::Vector3(center.X*c-center.Y*s,center.X*s+center.Y*c,center.Z);
+            const auto pxOff=space.GetScreenFromTile(center);
+            item.Sprite.X=int32_t(space.CadgeWidth/2.f+sprite.SpriteOffset.X+pxOff.X);
+            item.Sprite.BaseLine=space.CadgeBaseLine;item.Sprite.SpriteOffsetY=sprite.SpriteOffset.Y;
+            item.Sprite.ProjectionY=pxOff.Y;item.Sprite.Flip=sprite.Flip();
+            item.DepthPosition=center*3.f;
+            item.Luminous=(sprite.Flags&DGRPSpriteFlags::Luminous)>0;
+            built->push_back(std::move(item));
+        }
+        appearance=std::move(built);
+        world.PortableScene->RememberRawAppearance(key,appearance);
+    }
+    output.Appearance=std::move(appearance);
+    output.Flags=DynamicSpriteFlags;output.Flags2=DynamicSpriteFlags2;
+    for (const auto& item:*output.Appearance)
+        if (output.Active(item) && !item.Sprite.Asset) return false;
+    world._2D->PrepareRawInstance(output,Room,PlacementRejected,
+        authoredObject&&world.OriginalSpriteOpaqueCoverage,authoredObject&&world.OriginalSpriteAntialiasing);
+    return true;
+}
+
 void DGRPRenderer::Draw(WorldState& world, bool authoredObject) {
     ValidateSprite(world);
     for (auto& item : Items) {

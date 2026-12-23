@@ -42,10 +42,11 @@ void PortableSceneCollector::EnableSpriteGroups(bool enabled) {
     _SpriteGroups=enabled;
 }
 
-void PortableSceneCollector::EnableRawObjects(bool enabled) {
-    if (_RawObjectsEnabled==enabled) return;
+void PortableSceneCollector::EnableRawObjects(bool enabled,bool instances) {
+    if (_RawObjectsEnabled==enabled && _RawInstancesEnabled==instances) return;
     InvalidateCommands();
     _RawObjectsEnabled=enabled;
+    _RawInstancesEnabled=instances;
 }
 
 void PortableSceneCollector::Begin(int width, int height) {
@@ -53,6 +54,7 @@ void PortableSceneCollector::Begin(int width, int height) {
     _Building = std::make_shared<PortableSceneFrame>();
     _Building->Width = width;
     _Building->Height = height;
+    _Building->WarmSpritePayloads=_WarmSpritePayloads;
     _UsedObjects.clear();
     _UsedAvatars.clear();
     ++_SceneFrame;
@@ -394,12 +396,13 @@ void PortableSceneCollector::SaveRawObject(uintptr_t identity,PortableRawSpriteG
     // dimension or visual-command change invalidates the group cache. Omit
     // completely invisible groups from the consumer's packet without
     // discarding their immutable source descriptors. Unknown headers stay.
-    const bool visible=std::any_of(packet->begin(),packet->end(),[&](const PortableRawSprite& sprite){
+    bool visible=false;
+    packet->Visit([&](const PortableRawSprite& sprite) {
+        if (visible) return;
         const auto& asset=sprite.Asset;
-        if (!asset || !asset->HasHeader) return true;
-        if ((asset->KnownFlags&3)!=3) return false;
-        return sprite.Visible(asset->KnownWidth,asset->KnownHeight,_Building->Width,_Building->Height);
-    });
+        visible=!asset || !asset->HasHeader || ((asset->KnownFlags&3)==3 &&
+            sprite.Visible(asset->KnownWidth,asset->KnownHeight,_Building->Width,_Building->Height));
+    },false);
     _Objects.erase(identity);
     _RawObjects[identity]={packet,visible};
     if (visible) {
@@ -407,6 +410,16 @@ void PortableSceneCollector::SaveRawObject(uintptr_t identity,PortableRawSpriteG
         _Building->RawObjectSprites.push_back(std::move(packet));
     }
     _UsedObjects.insert(identity);
+}
+
+std::shared_ptr<const PortableRawAppearance> PortableSceneCollector::FindRawAppearance(const RawAppearanceKey& key) const {
+    const auto found=_RawAppearances.find(key);
+    return found==_RawAppearances.end()?nullptr:found->second;
+}
+
+void PortableSceneCollector::RememberRawAppearance(const RawAppearanceKey& key,std::shared_ptr<const PortableRawAppearance> value) {
+    if (_RawAppearances.size()>=512) _RawAppearances.clear();
+    _RawAppearances.emplace(key,std::move(value));
 }
 
 std::shared_ptr<const PortableRawSpriteAsset> PortableSceneCollector::DescribeRawAsset(
@@ -457,6 +470,7 @@ void PortableSceneCollector::InvalidateCommands() {
     _Architecture.reset();
     _Objects.clear();
     _RawObjects.clear();
+    _RawAppearances.clear();
     _UsedObjects.clear();
 }
 

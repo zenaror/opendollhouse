@@ -248,6 +248,10 @@ void World::EnablePortableScene(bool enabled) {
     }
 }
 
+void World::SetPortableWarmPayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads) {
+    if (_PortableCollector) _PortableCollector->SetWarmSpritePayloads(std::move(payloads));
+}
+
 bool World::PortableSceneSupported() const {
     const char* reason = _PortableSceneFailed ? "allocation" :
         State.RenderingThumbnail ? "thumbnail" :
@@ -605,6 +609,7 @@ void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldC
     if (publishReadModel) {
         readModel=std::make_shared<PortableAvatarReadModel>();
         readModel->BoundedPoses=bool(cachedPoses);
+        readModel->ExactVersions=State.PortableSnapshotVersions;
         // The Vita renderer has a wider visible area at near zoom and can
         // refresh more non-priority actors, as in the reference native motor.
         readModel->OtherPoseCap=State.Zoom()==WorldZoom::Far?4:6;
@@ -692,7 +697,7 @@ void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldC
         size_t firstTriangle=0;
         if (platformPoses || publishReadModel) {
             auto decision=PoseDecision::Build;
-            if (cachedPoses || publishReadModel) {
+            if ((cachedPoses || publishReadModel) && !(publishReadModel && readModel->ExactVersions)) {
                 versions=PortableAvatarVersions(*ava->Avatar,viewProjectionViewport,opt,pos,ava->RadianDirection,ava->Level);
                 if (!publishReadModel)
                     decision=State.PortableScene->PlanAvatar(ava->ObjectID,versions.first,versions.second,pos,priority,true);
@@ -717,9 +722,19 @@ void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldC
                 for (const auto& binding:ava->Avatar->Bindings)
                     if (binding) snapshot.Bindings.push_back({binding->Mesh,binding->Texture,binding->OriginalMaterial,
                         binding->MeshOwner,binding->TextureOwner});
-                if (publishReadModel)
-                    readModel->Actors.push_back({std::move(snapshot),versions.first,versions.second,priority});
-                else poseInputs.push_back(std::move(snapshot));
+                if (publishReadModel) {
+                    PortableAvatarReadModel::Actor actor;
+                    actor.Pose=std::move(snapshot);
+                    actor.ContextVersion=versions.first;actor.PoseVersion=versions.second;actor.Priority=priority;
+                    if (readModel->ExactVersions) {
+                        actor.Identity=reinterpret_cast<uintptr_t>(ava->Avatar);
+                        actor.Level=ava->Level;actor.CullOffscreen=opt.CullOffscreen;
+                        actor.BindingIdentities.reserve(ava->Avatar->Bindings.size());
+                        for (const auto& binding:ava->Avatar->Bindings)
+                            actor.BindingIdentities.push_back(reinterpret_cast<uintptr_t>(binding.get()));
+                    }
+                    readModel->Actors.push_back(std::move(actor));
+                } else poseInputs.push_back(std::move(snapshot));
             }
             continue;
         }

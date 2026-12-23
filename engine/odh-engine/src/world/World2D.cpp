@@ -417,7 +417,7 @@ void World2D::CapturePortableFrame(WorldState& state,bool commandsChanged,bool t
     auto* scene=state.PortableScene;
     auto* _2d=state._2D;
     const int bw=Composite.Width,bh=Composite.Height;
-    scene->EnableRawObjects(state.PortableRawObjects);
+    scene->EnableRawObjects(state.PortableRawObjects,state.PortableRawInstances);
     scene->EnableSpriteGroups(state.PortableSpriteGroups||state.PortableRawObjects);
     scene->Begin(bw,bh);
     if (commandsChanged) scene->InvalidateCommands();
@@ -472,7 +472,8 @@ void World2D::CapturePortableFrame(WorldState& state,bool commandsChanged,bool t
             _2d->SetObjID(obj->ObjectID);
             if (state.PortableRawObjects) {
                 PortableRawSpriteGroup raw;
-                if (obj->CaptureRaw(state,raw)) {
+                const bool captured=state.PortableRawInstances?obj->CaptureRawInstance(state,raw.Instance):obj->CaptureRaw(state,raw.Sprites);
+                if (captured) {
                     _2d->End();
                     scene->SaveRawObject(identity,std::move(raw));
                     continue;

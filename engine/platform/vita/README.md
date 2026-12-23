@@ -115,6 +115,10 @@ Additional private candidates are selected independently:
 - `vita-native-deferred-sprites` publishes raw SPR2 descriptors for decoding in the native scene stage.
 - `vita-native-image-lifetime` keeps an atlas epoch stable while immutable images enter and leave the scene.
 - `vita-native-owned-object-groups` requires deferred sprites and image lifetime. It retains decoded image owners with each object group and avoids remapping retained commands through a packet-wide image index. This candidate is off by default.
+- `vita-native-instance-templates` requires owned object groups. It publishes a shared immutable DGRP appearance and instance placement, lighting and layer flags, allowing the scene stage to resolve sprite commands without accessing the game owner.
+- `vita-native-snapshot-versions` compares captured avatar context and bone matrices in the scene stage instead of hashing the source avatar on the game owner.
+- `vita-native-shared-sprite-payloads` requires instance templates. It seals the bounded loading prefetch store and passes a read-only owner to the scene stage. The ordinary reader remains available on a miss.
+- `vita-native-load-final-camera` is a private PSP2 Tooling fixture option. It selects the requested benchmark view during normal lot loading and retains the same post-entry seed marker. Load duration and the first final-camera presentation are measured separately.
 - `vita-native-avatar-mesh-cache` reuses the prepared GPU geometry of unchanged poses.
 - `vita-native-lot-sprite-prefetch` prepares bounded raw sprite requests on lot loading.
 - `vita-native-create-read-ahead` reads cold object definitions in the native I/O worker and resumes the requesting VM thread when ready.

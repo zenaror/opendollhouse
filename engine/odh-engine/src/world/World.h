@@ -82,6 +82,7 @@ public:
     // Set retain only when the caller preserves this target's colour and depth between draws.
     void Draw(Framebuffer& target, bool retain = false);
     void EnablePortableScene(bool enabled);
+    void SetPortableWarmPayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads);
     PortablePoseBatch PoseBatch;
     bool PublishAvatarReadModel = false;
     bool HasPortableScene() const { return bool(_PortableCollector); }

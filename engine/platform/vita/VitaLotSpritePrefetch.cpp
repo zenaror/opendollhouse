@@ -173,6 +173,48 @@ void PrepareRotationSpritePayloads(simapp::LotSession& lot) {
         std::fprintf(stderr,"[vita-native-rotation-prefetch] ordinary sprite reads retained: %s\n",error.what());
     }
 }
+std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePayloads(simapp::LotSession& lot) {
+    if (!FSO::Files::BeginVitaSpriteLot()) return {};
+    const auto started=Clock::now();
+    FSO::Files::LoadProgress::Step("lot "+std::to_string(lot.HouseNumber)+": scene resources");
+    constexpr size_t byteBudget=2*1024*1024;
+    constexpr double budgetMs=3000;
+    try {
+        std::vector<SpritePayloadRequest> requests;
+        std::set<std::tuple<std::string,int64_t,size_t>> seen;
+        size_t used=0;
+        // The first scene has already captured its raw descriptors inside
+        // loading. Give its visible assets priority over other rotations.
+        const auto frame=lot.World()->PortableFrame();
+        if (frame) for (const auto& group:frame->RawObjectSprites) if (group) {
+            group->Visit([&](const FSO::LotView::PortableRawSprite& sprite) {
+                const auto& asset=sprite.Asset;
+                if (!asset || asset->Path.empty() || requests.size()>=1024 ||
+                    asset->Path.size()>byteBudget-used || asset->Length>byteBudget-used-asset->Path.size()) return;
+                if (asset->HasHeader && ((asset->KnownFlags&3)!=3 ||
+                    !sprite.Visible(asset->KnownWidth,asset->KnownHeight,frame->Width,frame->Height))) return;
+                if (!seen.emplace(asset->Path,asset->Offset,asset->Length).second) return;
+                requests.push_back({asset->Path,asset->Offset,asset->Length});
+                used+=asset->Path.size()+asset->Length;
+            },false);
+        }
+        const auto visibleCount=requests.size();
+        if (used<byteBudget && requests.size()<1024) {
+            auto rotations=DiscoverRotationSpritePayloads(lot,byteBudget-used,500);
+            for (auto& request:rotations)
+                if (requests.size()<1024 && seen.emplace(request.Path,request.Offset,request.Length).second)
+                    requests.push_back(std::move(request));
+        }
+        const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+        FSO::Files::PrefetchVitaSpritePayloads(requests,budgetMs-elapsed);
+        std::printf("[vita-native-shared-prefetch] house=%d visible=%zu total=%zu discovery_ms=%.3f\n",
+            lot.HouseNumber,visibleCount,requests.size(),elapsed);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr,"[vita-native-shared-prefetch] ordinary sprite reads retained: %s\n",error.what());
+    }
+    return FSO::Files::SealVitaSpritePayloadCache();
+}
+
 void PrepareLotSpritePayloads(simapp::LotSession& lot) {
     if (!FSO::Files::BeginVitaSpriteLot()) return;
     const auto started=Clock::now();

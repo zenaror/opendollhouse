@@ -6,6 +6,8 @@
 #endif
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <type_traits>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -13,6 +15,47 @@ namespace odh::vita {
 namespace {
 using namespace FSO::LotView;
 constexpr size_t ImageBudget=12u*1024u*1024u;
+using Actor=PortableAvatarReadModel::Actor;
+
+template<class T> bool EqualBits(const T& a,const T& b) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    return std::memcmp(&a,&b,sizeof(T))==0;
+}
+bool SamePosition(const st::Vector3& a,const st::Vector3& b) {
+    return EqualBits(a.X,b.X)&&EqualBits(a.Y,b.Y)&&EqualBits(a.Z,b.Z);
+}
+bool SameMaterial(const FSO::Common::TS1::AvatarPartMaterial& a,const FSO::Common::TS1::AvatarPartMaterial& b) {
+    return a.Mode==b.Mode && a.SpecialBlend==b.SpecialBlend && a.Flags==b.Flags &&
+        EqualBits(a.Ambient,b.Ambient) && EqualBits(a.Diffuse,b.Diffuse) &&
+        EqualBits(a.Specular,b.Specular) && EqualBits(a.Emissive,b.Emissive);
+}
+bool SameLighting(const PortablePoseInput& a,const PortablePoseInput& b) {
+    if (bool(a.Lighting)!=bool(b.Lighting)) return false;
+    if (!a.Lighting) return true;
+    const auto& x=*a.Lighting;const auto& y=*b.Lighting;
+    if (x.Enabled!=y.Enabled || x.Count!=y.Count || !EqualBits(x.Ambient,y.Ambient)) return false;
+    for (size_t i=0;i<std::min(x.Count,x.Lights.size());++i)
+        if (!SamePosition(x.Lights[i].ToLight,y.Lights[i].ToLight) || !EqualBits(x.Lights[i].Diffuse,y.Lights[i].Diffuse)) return false;
+    return true;
+}
+bool SameContext(const Actor& a,const Actor& b) {
+    const auto& x=a.Pose;const auto& y=b.Pose;
+    if (a.Identity!=b.Identity||a.Level!=b.Level||a.CullOffscreen!=b.CullOffscreen||
+        a.BindingIdentities!=b.BindingIdentities||x.Width!=y.Width||x.Height!=y.Height||
+        !EqualBits(x.Projection,y.Projection)||!EqualBits(x.DepthScale,y.DepthScale)||!EqualBits(x.DepthOffset,y.DepthOffset)||
+        x.OriginalMaterials!=y.OriginalMaterials||x.Tint.PackedValue()!=y.Tint.PackedValue()||
+        x.Bindings.size()!=y.Bindings.size()||!SameLighting(x,y)) return false;
+    for (size_t i=0;i<x.Bindings.size();++i) {
+        const auto& l=x.Bindings[i];const auto& r=y.Bindings[i];
+        if(l.Geometry!=r.Geometry||l.Image!=r.Image||!SameMaterial(l.Material,r.Material)) return false;
+    }
+    return true;
+}
+bool SamePose(const PortablePoseInput& a,const PortablePoseInput& b) {
+    static_assert(sizeof(FSO::Vitaboy::Matrix)==16*sizeof(float));
+    return SamePosition(a.Position,b.Position)&&EqualBits(a.Direction,b.Direction)&&a.Bones.size()==b.Bones.size()&&
+        (a.Bones.empty()||std::memcmp(a.Bones.data(),b.Bones.data(),a.Bones.size()*sizeof(a.Bones.front()))==0);
+}
 }
 
 PoseComposer::PoseComposer(PortablePoseBatch build,bool retainMeshes,bool stableImageEpoch)
@@ -108,10 +151,14 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
     for (const auto& actor:snapshot.Actors) {
         auto decision=Decision::Build;
         const auto found=_poses.find(actor.Pose.Object);
-        if (snapshot.BoundedPoses && found!=_poses.end() && found->second.Context==actor.ContextVersion) {
+        const bool sameContext=found!=_poses.end() && (snapshot.ExactVersions?
+            found->second.Exact && SameContext(*found->second.Exact,actor):
+            !found->second.Exact && found->second.Context==actor.ContextVersion);
+        if (snapshot.BoundedPoses && sameContext) {
             const auto& cached=found->second;
             const auto dx=actor.Pose.Position.X-cached.Position.X,dy=actor.Pose.Position.Y-cached.Position.Y;
-            if (cached.Pose==actor.PoseVersion) decision=Decision::Reuse;
+            if (snapshot.ExactVersions?SamePose(cached.Exact->Pose,actor.Pose):cached.Pose==actor.PoseVersion)
+                decision=Decision::Reuse;
             else if (!actor.Priority && (!cached.Output.Triangles.empty() ||
                     (cached.Mesh && !cached.Mesh->Triangles.empty())) &&
                      otherPoses>=snapshot.OtherPoseCap && _frameNumber-cached.FrameNumber<3 &&
@@ -139,7 +186,15 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
             cached.Pose=actor.PoseVersion;
             cached.FrameNumber=_frameNumber;
             cached.Position=actor.Pose.Position;
-            cached.Output=std::move(outputs.at(built++));
+            cached.Output=std::move(outputs.at(built));
+            if (snapshot.ExactVersions) {
+                cached.Exact.emplace();
+                cached.Exact->Pose=std::move(toBuild.at(built));
+                cached.Exact->Identity=actor.Identity;cached.Exact->Level=actor.Level;
+                cached.Exact->CullOffscreen=actor.CullOffscreen;
+                cached.Exact->BindingIdentities=actor.BindingIdentities;
+            } else cached.Exact.reset();
+            ++built;
             cached.Mesh.reset();
             cached.Owners.clear();
             for (const auto& binding:actor.Pose.Bindings)

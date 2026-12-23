@@ -12,6 +12,7 @@
 #include <vector>
 
 namespace FSO::Vitaboy { class Texture; }
+namespace FSO::Files { struct VitaSpritePayloadCache; }
 namespace FSO::Files::Formats::IFF { class IffFile; namespace Chunks { class SPR2; class SPR2Frame; } }
 namespace FSO::Common::TS1 { struct VisualLighting; }
 namespace FSO::LotView {
@@ -82,7 +83,65 @@ struct PortableRawSprite {
             int64_t(X)+width>0 && int64_t(y)+height>0;
     }
 };
-using PortableRawSpriteGroup=std::vector<PortableRawSprite>;
+// A shared appearance holds graphics-relative geometry and asset identities.
+// The game owner publishes the instance's placement and lighting; the native
+// scene worker resolves its active layers and final depth from those values.
+struct PortableRawAppearanceSprite {
+    PortableRawSprite Sprite;
+    st::Vector3 DepthPosition;
+    int DynamicBit=-1;
+    bool Luminous=false;
+};
+using PortableRawAppearance=std::vector<PortableRawAppearanceSprite>;
+struct PortableRawSpriteStyle {
+    int Tone=-1;
+    uint32_t Tint=0xffffffffu;
+    bool Rejected=false,Opaque=false,Grayscale=false,Fractional=false;
+    void Apply(PortableRawSprite& sprite) const {
+        sprite.Tone=Tone;sprite.Tint=Tint;sprite.Rejected=Rejected;
+        sprite.Opaque=Opaque;sprite.Grayscale=Grayscale;sprite.Fractional=Fractional;
+    }
+};
+struct PortableRawObjectInstance {
+    std::shared_ptr<const PortableRawAppearance> Appearance;
+    uint64_t Flags=0,Flags2=0;
+    st::Vector2 Pixels,Scroll;
+    st::Vector3 World,Back,Front,Basis;
+    int32_t Object=0;
+    std::array<PortableRawSpriteStyle,2> Styles;
+    bool Active(const PortableRawAppearanceSprite& item) const {
+        if (item.DynamicBit<0) return true;
+        const auto mask=item.DynamicBit<64?Flags:Flags2;
+        return (mask&(uint64_t(1)<<(item.DynamicBit&63)))!=0;
+    }
+    PortableRawSprite Place(const PortableRawAppearanceSprite& item,bool depth=true) const {
+        auto sprite=item.Sprite;
+        Styles[item.Luminous?1:0].Apply(sprite);
+        sprite.X=int32_t(sprite.X+Pixels.X)-int(Scroll.X);
+        sprite.PixelOffsetY=Pixels.Y;sprite.ScrollY=int(Scroll.Y);sprite.Object=Object;
+        if (depth) {
+            const auto back=item.DepthPosition+World+Back;
+            const auto front=back+Front;
+            const auto project=[&](const st::Vector3& p){return -(p.X*Basis.X+p.Y*Basis.Y+p.Z*Basis.Z);};
+            sprite.BackDepth=project(back);
+            sprite.Step=(project(front)-sprite.BackDepth)/(255.f*.4f);
+        }
+        return sprite;
+    }
+};
+struct PortableRawSpriteGroup {
+    std::vector<PortableRawSprite> Sprites;
+    PortableRawObjectInstance Instance;
+    // Existing raw captures and tests keep the expanded representation.
+    void push_back(const PortableRawSprite& sprite) { Sprites.push_back(sprite); }
+    size_t size() const { return Instance.Appearance?Instance.Appearance->size():Sprites.size(); }
+    template<class Visitor> void Visit(Visitor&& visitor,bool depth=true) const {
+        if (Instance.Appearance) {
+            for (const auto& item:*Instance.Appearance)
+                if (Instance.Active(item) && item.Sprite.Asset) visitor(Instance.Place(item,depth));
+        } else for (const auto& sprite:Sprites) visitor(sprite);
+    }
+};
 
 struct PortableSceneTriangle {
     uint32_t ImageIndex = 0;
@@ -113,6 +172,7 @@ struct PortableSceneFrame {
     std::shared_ptr<const PortableSpriteGroup> ArchitectureSprites;
     std::vector<std::shared_ptr<const PortableSpriteGroup>> ObjectSprites;
     std::vector<std::shared_ptr<const PortableRawSpriteGroup>> RawObjectSprites;
+    std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> WarmSpritePayloads;
     // Aligned with ObjectSprites when present; an entry uses either the
     // ordinary image table or a locally owned group, never both.
     std::vector<std::shared_ptr<const PortableOwnedSpriteGroup>> OwnedObjectSprites;
@@ -129,7 +189,8 @@ public:
     // Opt-in host policy, set at startup before any native scene producer.
     static inline bool PrecomputeTexelAxes=false;
     void EnableSpriteGroups(bool enabled);
-    void EnableRawObjects(bool enabled);
+    void EnableRawObjects(bool enabled,bool instances=false);
+    void SetWarmSpritePayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads) { _WarmSpritePayloads=std::move(payloads); }
     void Begin(int width, int height);
     void SetTerrain(const Framebuffer& buffer);
     void Submit(const Utils::_2DSprite& sprite, const Utils::WorldCamera& camera,
@@ -153,6 +214,9 @@ public:
     bool AppendObject(uintptr_t identity);
     void SaveObject(uintptr_t identity, size_t first);
     void SaveRawObject(uintptr_t identity,PortableRawSpriteGroup group);
+    using RawAppearanceKey=std::tuple<const void*,uint32_t,uint32_t,uint16_t,uint16_t,float,float,float,float,float>;
+    std::shared_ptr<const PortableRawAppearance> FindRawAppearance(const RawAppearanceKey& key) const;
+    void RememberRawAppearance(const RawAppearanceKey& key,std::shared_ptr<const PortableRawAppearance> value);
     std::shared_ptr<const PortableRawSpriteAsset> DescribeRawAsset(
         FSO::Files::Formats::IFF::Chunks::SPR2& sprite,const FSO::Files::Formats::IFF::Chunks::SPR2Frame& frame);
     void FinishObjectGroup(size_t first);
@@ -171,6 +235,7 @@ private:
     std::map<const Vitaboy::Texture*,uint32_t> _AvatarImages;
     std::vector<std::shared_ptr<const PortableSceneImage>> _Images;
     std::shared_ptr<const PortableSceneImage> _Terrain;
+    std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> _WarmSpritePayloads;
     std::shared_ptr<const PortableSpriteGroup> _Architecture;
     std::unordered_map<uintptr_t,std::shared_ptr<const PortableSpriteGroup>> _Objects;
     struct RawObject {
@@ -178,6 +243,7 @@ private:
         bool PotentiallyVisible=false;
     };
     std::unordered_map<uintptr_t,RawObject> _RawObjects;
+    std::map<RawAppearanceKey,std::shared_ptr<const PortableRawAppearance>> _RawAppearances;
     std::unordered_map<const FSO::Files::Formats::IFF::Chunks::SPR2Frame*,std::shared_ptr<const PortableRawSpriteAsset>> _RawAssets;
     std::unordered_map<const FSO::Files::Formats::IFF::IffFile*,std::shared_ptr<const std::vector<PortableSpritePalette>>> _RawPalettes;
     std::unordered_set<uintptr_t> _UsedObjects;
@@ -190,7 +256,7 @@ private:
     std::unordered_set<int32_t> _UsedAvatars;
     uint64_t _SceneFrame=0;
     unsigned _OtherPoses=0;
-    bool _SpriteGroups=false, _RawObjectsEnabled=false;
+    bool _SpriteGroups=false, _RawObjectsEnabled=false, _RawInstancesEnabled=false;
     std::shared_ptr<PortableSceneFrame> _Building;
     std::shared_ptr<const PortableSceneFrame> _Latest;
     uint64_t _ImageGeneration = 1, _TerrainGeneration = 0;

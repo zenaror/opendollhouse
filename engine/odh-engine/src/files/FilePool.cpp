@@ -301,7 +301,8 @@ struct VitaSpriteReadWindows {
     }
 };
 std::unique_ptr<VitaSpriteReadWindows> vitaSpriteWindows;
-std::unique_ptr<VitaSpritePayloadCache> vitaSpriteCache;
+std::shared_ptr<VitaSpritePayloadCache> vitaSpriteCache;
+bool vitaSpriteSealed=false;
 bool vitaSpriteLotMode=false;
 std::string vitaSpriteRoot;
 std::string vitaSpriteManifest;
@@ -328,7 +329,9 @@ void EnableVitaSpritePayloadCache(std::string installRoot) {
     vitaSpriteRoot = std::move(installRoot);
     pendingSpriteRecording = {};
     vitaSpriteLotMode=false;
-    vitaSpriteCache.reset(new (std::nothrow) VitaSpritePayloadCache);
+    vitaSpriteSealed=false;
+    try { vitaSpriteCache=std::make_shared<VitaSpritePayloadCache>(); }
+    catch (const std::bad_alloc&) { vitaSpriteCache.reset(); }
     vitaSpriteWindows.reset(FSO::Common::VitaSpriteWindowTrace::Enabled?new (std::nothrow) VitaSpriteReadWindows:nullptr);
     std::printf("[vita-sprite-cache] enabled=%d allocation_bytes=%zu\n",
                 int(bool(vitaSpriteCache)), vitaSpriteCache ? sizeof(VitaSpritePayloadCache) : size_t(0));
@@ -380,6 +383,11 @@ bool BeginVitaSpriteLot() {
     if (!vitaSpriteCache) return false;
     PublishVitaSpritePayloads();
     if (pendingSpriteRecording.End) return false; // keep unpublished indices valid
+    if (vitaSpriteCache.use_count()>1) {
+        try { vitaSpriteCache=std::make_shared<VitaSpritePayloadCache>(); }
+        catch (const std::bad_alloc&) {vitaSpriteLotMode=false;return false;}
+    }
+    vitaSpriteSealed=false;
     vitaSpriteLotMode=true;
     vitaSpriteCache->Reset();
     if (vitaSpriteWindows) {
@@ -392,8 +400,14 @@ bool BeginVitaSpriteLot() {
     return true;
 }
 
+std::shared_ptr<const VitaSpritePayloadCache> SealVitaSpritePayloadCache() {
+    if (!vitaSpriteLotMode || !vitaSpriteCache) return {};
+    vitaSpriteSealed=true;
+    return vitaSpriteCache;
+}
+
 void PrefetchVitaSpritePayloads(const std::vector<SpritePayloadRequest>& requests,double budgetMs) {
-    if (!vitaSpriteLotMode || !vitaSpriteCache || budgetMs<=0) return;
+    if (!vitaSpriteLotMode || !vitaSpriteCache || vitaSpriteSealed || budgetMs<=0) return;
     namespace trace=FSO::Common::VitaLotTrace;
     const auto start=trace::Now();
     const auto budget=static_cast<uint64_t>(budgetMs*1000);
@@ -456,7 +470,7 @@ void PrefetchVitaSpritePayloads(const std::vector<SpritePayloadRequest>& request
 
 void WarmVitaSpritePayloadCache(int house) {
     PublishVitaSpritePayloads();
-    if (!vitaSpriteCache || vitaSpriteManifest.empty()) return;
+    if (!vitaSpriteCache || vitaSpriteSealed || vitaSpriteManifest.empty()) return;
     constexpr auto MaxManifestBytes = 96 * 1024;
     constexpr auto MaxPayloadBytes = 256 * 1024;
     constexpr auto BudgetUs = 2200000;
@@ -557,7 +571,7 @@ bool ReadVitaSpritePayload(const std::string& path, int64_t offset, size_t len,
     }
     const bool window=eligible&&vitaSpriteWindows&&vitaSpriteWindows->Read(path,offset,len,out);
     const bool loaded=window||FilePool::ReadAt(path, offset, len, out, err);
-    if ((sample||vitaSpriteLotMode)&&cache&&eligible && loaded && out.size() == len) cache->Insert(path, offset, out);
+    if (!vitaSpriteSealed && (sample||vitaSpriteLotMode)&&cache&&eligible && loaded && out.size() == len) cache->Insert(path, offset, out);
     if (sample&&cache) sample->SpriteCacheBytes = cache->Used;
     return loaded;
 }

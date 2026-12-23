@@ -24,6 +24,7 @@ private:
         FSO::LotView::PortablePoseOutput Output;
         std::shared_ptr<const FSO::LotView::PortableAvatarMesh> Mesh;
         std::vector<std::shared_ptr<const Texture>> Owners;
+        std::optional<FSO::LotView::PortableAvatarReadModel::Actor> Exact;
     };
     struct CachedImage {
         std::weak_ptr<const Texture> Owner;

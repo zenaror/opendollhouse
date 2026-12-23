@@ -253,6 +253,15 @@ bool ObjectComponent::CaptureRaw(WorldState& world,std::vector<PortableRawSprite
     return dgrp.CaptureRaw(world,AuthoredTS1Object && !world.RenderingThumbnail && Room!=65534,output);
 }
 
+bool ObjectComponent::CaptureRawInstance(WorldState& world,PortableRawObjectInstance& output) {
+    if (!DGRP) return true;
+    SyncRenderer();
+    const float lightX=Position.X+.5f,lightY=Position.Y+.5f;
+    world._2D->LightingPosition(lightX,lightY,Level,
+        blueprint?blueprint->LightingSegments(int(std::floor(lightX)),int(std::floor(lightY)),Level):0,true);
+    return dgrp.CaptureRawInstance(world,AuthoredTS1Object && !world.RenderingThumbnail && Room!=65534,output);
+}
+
 void ObjectComponent::Draw(WorldState& world) {
     auto pos = DrawPosition();
     if (!VisibleForRendering() || (!world.DrawOOB && (pos.X < -2043 && pos.Y < -2043))) return;

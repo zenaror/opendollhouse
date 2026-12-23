@@ -91,6 +91,7 @@ public:
     void Update(WorldState& world) override;
     void Draw(WorldState& world) override;
     bool CaptureRaw(WorldState& world,std::vector<PortableRawSprite>& output);
+    bool CaptureRawInstance(WorldState& world,PortableRawObjectInstance& output);
 
     static const st::Vector2 PosCenterOffsets[3];
 

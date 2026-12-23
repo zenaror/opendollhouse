@@ -34,7 +34,7 @@
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks { class SPRFrame; class SPR2Frame; } } } } }
 
-namespace FSO::LotView { class MosaicDepth; class PortableSceneCollector; struct PortableRawSprite; }
+namespace FSO::LotView { class MosaicDepth; class PortableSceneCollector; struct PortableRawSprite; struct PortableRawObjectInstance; }
 
 namespace FSO { namespace LotView { namespace Utils {
 
@@ -92,6 +92,8 @@ public:
     _2DSprite* NewSprite(_2DBatchRenderMode mode);
     void Draw(_2DSprite* sprite, bool useJunctionAmbient = false);
     void PrepareRawSprite(PortableRawSprite& raw,st::Vector3 position,uint16_t room);
+    void PrepareRawStyle(PortableRawSprite& raw,uint16_t room) const;
+    void PrepareRawInstance(PortableRawObjectInstance& instance,uint16_t room,bool rejected,bool opaque,bool fractional) const;
 
     /// Reset for a draw loop
     void Begin(WorldCamera* worldCamera);
