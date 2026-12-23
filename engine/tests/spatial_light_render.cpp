@@ -110,6 +110,32 @@ static void Fragments(){
     batch.SpatialEnabled=true;light.SpatialMaps[0][0]=SpatialCell{};auto empty=draw(true);Check(empty.HasSpatialSurface,"zero sources keeps potential dependency");
     light.SpatialMaps[0][0].Slots[0]={0,0};sprite.AbsoluteDestRect={-2,-1,4,2};sprite.SpatialFrameScreen={-2,-1};
     auto clipped=draw(false);Check(clipped.Color[0]==saturated.Color[0]&&batch.SpatialInvalidCoordinates==0,"viewport clip retains full-frame sample origin");
+    // Two separate projected samples, with only the first changing intensity.
+    sprite.AbsoluteDestRect={0,0,4,2};sprite.SpatialFrameScreen={0,0};
+    auto second=sprite;second.VisualSample=VisualLighting::FirstKey+1;
+    second.AbsoluteDestRect={4,0,4,2};second.SpatialFrameScreen={4,0};
+    light.Tones={32,16};light.Intensities={255,128};
+    auto paintBoth=[&](Framebuffer& target){
+        batch.Target=&target;batch.Begin(&camera);
+        batch.Sprites[int(sprite.RenderMode)].push_back(&sprite);
+        batch.Sprites[int(second.RenderMode)].push_back(&second);batch.End();
+    };
+    Framebuffer partial(8,2);partial.EnableRoom(true);partial.Clear(0);
+    partial.BeginSpatialDependencies(true);paintBoth(partial);partial.CaptureSpatialDependencies=false;
+    Check(partial.SpatialDependenciesValid&&partial.SpatialDependencies.size()==2,"complete spatial dependency capture");
+    const auto oldTones=light.Tones,oldIntensities=light.Intensities;
+    light.Tones[0]=31;light.Intensities[0]=248;
+    auto changed=World2D::ChangedSpatialBounds(partial,oldTones,oldIntensities,light);
+    Check(changed&&changed->X==0&&changed->Y==0&&changed->Width==4&&changed->Height==2,"one light sample invalidates only its projected bounds");
+    partial.ClearRect(0,0,4,2,0);partial.SetClip(0,0,4,2);
+    partial.BeginSpatialDependencies(false,true);paintBoth(partial);partial.ResetClip();
+    Framebuffer complete(8,2);complete.EnableRoom(true);complete.Clear(0);paintBoth(complete);
+    Check(partial.Color==complete.Color&&partial.Depth==complete.Depth&&partial.Room==complete.Room,
+        "retained spatial update must match full source repaint in color, depth and light keys");
+    auto unchanged=World2D::ChangedSpatialBounds(partial,light.Tones,light.Intensities,light);
+    Check(unchanged&&unchanged->Width==0,"unchanged spatial samples need no raster work");
+    partial.BeginSpatialDependencies(false);
+    Check(!World2D::ChangedSpatialBounds(partial,oldTones,oldIntensities,light),"incomplete geometry snapshot must fall back to full repaint");
     std::cout<<"fragment/cache/clip checks passed; samples="<<batch.SpatialSamples<<'\n';
 }
 int main(){try{Loader();Fragments();std::cout<<"spatial authored render checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

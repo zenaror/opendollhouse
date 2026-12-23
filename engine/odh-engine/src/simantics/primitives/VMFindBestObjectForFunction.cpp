@@ -11,6 +11,7 @@
 #include <memory>
 #include <algorithm>
 #include "common/TS1/TS1AutonomyFloat.h"
+#include "common/VitaLotTrace.h"
 #include "content/ContentManager.h"
 #include "core/io.h"
 #include "world/model/LotTilePos.h"
@@ -69,6 +70,20 @@ const std::array<VMStackObjectVariable, 15> VMFindBestObjectForFunction::ScoreVa
 namespace {
 
 using FSO::Common::TS1::AutonomyFloat::Round;
+#if defined(__vita__)
+using FSO::Common::VitaLotTrace::FunctionalSearchScope;
+#else
+struct FunctionalSearchScope {
+    FunctionalSearchScope(unsigned, unsigned, bool) {}
+    void Candidate() {}
+    void Eligible() {}
+    uint64_t BeginCheck() { return 0; }
+    void EndCheck(uint64_t) {}
+    uint64_t BeginInUse() { return 0; }
+    void EndInUse(uint64_t) {}
+};
+#endif
+
 
 float FunctionalDistance(const VMEntity& caller, const VMEntity& candidate) {
     using FSO::Files::Formats::IFF::Chunks::OBJDType;
@@ -88,7 +103,7 @@ float FunctionalDistance(const VMEntity& caller, const VMEntity& candidate) {
 }
 
 VMPrimitiveExitCode FindUnfilteredTS1Function(VMStackFrame& context, size_t entryIndex,
-                                            VMStackObjectVariable scoreVariable) {
+                                            VMStackObjectVariable scoreVariable, FunctionalSearchScope& trace) {
     auto* vm = context.VM();
     auto* caller = context.Caller;
     auto* globals = FSO::Content::Content::Get()->WorldObjectGlobals.get();
@@ -100,12 +115,14 @@ VMPrimitiveExitCode FindUnfilteredTS1Function(VMStackFrame& context, size_t entr
     VMEntity* best = nullptr;
     float bestScore = 0.f;
     for (auto* candidate : candidates) {
+        trace.Candidate();
         if (!candidate || candidate->Dead || candidate->GhostImage || !candidate->Object ||
             !candidate->Object->OBJ || candidate->EntryPoints.size() <= entryIndex) continue;
         if (candidate->GetValue(VMStackObjectVariable::LockoutCount) > 0 ||
             candidate->GetFlag(VMEntityFlags::Burning)) continue;
         const auto entry = candidate->EntryPoints[entryIndex];
         if (entry.ActionFunction == 0) continue;
+        trace.Eligible();
 
         const auto initialScore = candidate->GetValue(scoreVariable);
         // An object check can reject the candidate or change its score. The
@@ -127,9 +144,11 @@ VMPrimitiveExitCode FindUnfilteredTS1Function(VMStackFrame& context, size_t entr
             if (argumentCount > thread.TempRegisters.size()) continue;
             check->Args.assign(std::max<size_t>(4, argumentCount), 0);
             std::copy_n(thread.TempRegisters.begin(), argumentCount, check->Args.begin());
+            const auto checkStart = trace.BeginCheck();
             const bool accepted = thread.IsCheck
                 ? VMThread::EvaluateCheck(vm->Context, caller, check) == VMPrimitiveExitCode::RETURN_TRUE
                 : thread.RunTS1SynchronousCall(std::move(check));
+            trace.EndCheck(checkStart);
             if (!accepted) continue;
         }
         const auto score = caller->GetValue(VMStackObjectVariable::FunctionScore);
@@ -159,15 +178,18 @@ VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, 
     // disposal, washing, dining, cleaning, gardening and repair. A zero score
     // excludes the object before its authored check is consulted.
     const auto function = operand->Function;
-    if (context->VM()->TS1 && (operand->Flags & 0x0f) == 0) {
+    const bool unfiltered = context->VM()->TS1 && (operand->Flags & 0x0f) == 0 &&
+        (function == 11 || function == 14 || function == 1 || function == 2 ||
+         function == 3 || function == 6 || function == 7 || function == 12);
+    FunctionalSearchScope trace(function, operand->Flags, unfiltered);
+    if (unfiltered) {
         if (function == 11)
             return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function],
-                                            VMStackObjectVariable::DirtyLevel);
+                                            VMStackObjectVariable::DirtyLevel, trace);
         if (function == 14)
             return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function],
-                                            VMStackObjectVariable::RepairState);
-        if (function == 1 || function == 2 || function == 3 || function == 6 || function == 7 || function == 12)
-            return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function], ScoreVar[function]);
+                                            VMStackObjectVariable::RepairState, trace);
+        return FindUnfilteredTS1Function(*context, FunctionToEntryPoint[function], ScoreVar[function], trace);
     }
 
     auto& entities = context->VM()->Entities;
@@ -177,10 +199,33 @@ VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, 
 
     // C# array indexing throws IndexOutOfRangeException; .at() throws std::out_of_range.
     auto entry = VMFindBestObjectForFunction::FunctionToEntryPoint.at(operand->Function);
+    const auto flags=operand->Flags;
+    // TheSimsVita rejects the wrong side of a room and zero functional
+    // scores before evaluating a check BHAV. This is especially important
+    // for the Vacation janitor's outside-clean search. Flag 8 names a
+    // separate room reference; retain the established path for it.
+    const bool portableFiltered=context->VM()->TS1 && PortableFilteredSearch &&
+        (flags&7) && !(flags&8);
+    const auto scoreVariable=function==11?VMStackObjectVariable::DirtyLevel:
+        function==14?VMStackObjectVariable::RepairState:ScoreVar[function];
+    const auto myRoom=portableFiltered && !(flags&3) && (flags&4)?
+        context->VM()->Context->GetRoomAt(context->Caller->Position()):0;
     for (size_t i = 0; i < entities.size(); i++) {
+        trace.Candidate();
         auto ent = entities[i];
+        if (portableFiltered) {
+            const auto position=ent->Position();
+            if (ent->Dead || ent->GhostImage || position==LotTilePos::OUT_OF_WORLD) continue;
+            auto& vmContext=*context->VM()->Context;
+            const auto room=vmContext.GetRoomAt(position);
+            const bool outside=room==0 || (room<vmContext.RoomInfo.size() && vmContext.RoomInfo[room].Room.IsOutside);
+            if ((flags&3) && ((flags&1)?!outside:outside)) continue;
+            if (!(flags&3) && (flags&4) && room!=myRoom) continue;
+            if (scoreVariable!=VMStackObjectVariable::Invalid && ent->GetValue(scoreVariable)==0) continue;
+        }
         if (ent->ObjectData[(int)VMStackObjectVariable::LockoutCount] > 0) continue; //this object is not important!!!
         if (ent->EntryPoints.at(entry).ActionFunction != 0) {
+            trace.Eligible();
             // FIX(sims): Unleashed's Sycamore/Willow tree parts list their *init* tree ('init Bottom') as both the
             // condition and the action of 'wash hands' (OBJf entry 17). Evaluated as a check with me = the Sim, it ran
             // the tree's init on the Sim (placement flags lost 'on floor', movement/flags changed): after washing hands
@@ -200,8 +245,10 @@ VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, 
                     frame->StackObject = ent;
                     frame->Routine = context->VM()->Assemble(Behavior->bhav);
                     frame->Args = std::vector<int16_t>(4, 0);
+                    const auto checkStart = trace.BeginCheck();
                     auto test = VMThread::EvaluateCheck(context->VM()->Context, context->Caller, frame);
 
+                    trace.EndCheck(checkStart);
                     Execute = (test == VMPrimitiveExitCode::RETURN_TRUE);
                 } else Execute = true;
 
@@ -214,7 +261,10 @@ VMPrimitiveExitCode VMFindBestObjectForFunction::Execute(VMStackFrame* context, 
             }
 
             if (Execute) {
-                if (ent->IsInUse(context->VM()->Context, true)) continue;
+                const auto inUseStart = trace.BeginInUse();
+                const bool inUse = ent->IsInUse(context->VM()->Context, true);
+                trace.EndInUse(inUseStart);
+                if (inUse) continue;
 
                 //calculate the score for this object.
                 int32_t score = 0;

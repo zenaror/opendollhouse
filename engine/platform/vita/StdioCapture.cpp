@@ -11,6 +11,7 @@ extern "C" void __sinit(struct _reent*);
 namespace odh::vita {
 
 void CaptureStdio() {
+#if !defined(ODH_VITA_PSP2_TOOLING)
     auto* thread = __getreent();
     if (!_impure_ptr || !thread) {
         sceClibPrintf("OpenDollhouse: cannot locate Vita stdio\n");
@@ -29,6 +30,7 @@ void CaptureStdio() {
         capture(thread->_stdout, "thread-stdout");
         capture(thread->_stderr, "thread-stderr");
     }
+#endif
 }
 
 }

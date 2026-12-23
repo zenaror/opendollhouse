@@ -1014,6 +1014,20 @@ bool SaveLot(LotSession& session, std::string& error, std::string& log, LotSaveI
         error = "Cannot save until the current object-removal dispatch has finished";
         return false;
     }
+    if (session.VM() && session.VM()->PortableOwnerSweepPending()) {
+        // A portable owner pass may span several rendered frames. Complete
+        // that ordinary sweep at the existing save boundary, so the classic
+        // save never needs a process-local scan cursor.
+        try {
+            if (!session.VM()->FinishPortableOwnerSweep()) {
+                error = "Cannot save until the current portable owner sweep has finished";
+                return false;
+            }
+        } catch (const std::exception& e) {
+            error = e.what();
+            return false;
+        }
+    }
     auto content = FSO::Content::Content::Get();
     auto hood = content ? content->Neighborhood.get() : nullptr;
     if (!session.VM() || hood == nullptr) { error = "no lot"; return false; }

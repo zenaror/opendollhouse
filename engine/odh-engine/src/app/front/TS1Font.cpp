@@ -8,6 +8,9 @@
 #include "app/front/ResGraphics.h"
 #include "app/Font.h"
 #include "app/ui/RetainedRegion.h"
+#ifndef __3DS__
+#include "app/ui/PortableHudDrawList.h"
+#endif
 #include <algorithm>
 #include <cstdio>
 
@@ -146,6 +149,7 @@ static TS1Font g_FamilyCounter;
 static const int kSizes[7] = { 9, 10, 11, 12, 14, 16, 20 };
 static bool g_Loaded = false;
 static unsigned g_FontGeneration=0;
+unsigned FontGeneration(){return g_FontGeneration;}
 
 static int SlotOf(TS1Size s) {
     for (int i = 0; i < 7; i++) if (kSizes[i] == (int)s) return i;
@@ -249,6 +253,47 @@ void DrawPanelLabel(Canvas& c,TS1Size size,const Rect& box,const std::string& te
 }
 
 #ifndef __3DS__
+static bool AppendNativeLabelWithFont(native_hud::DrawList& list,const TS1Font* font,
+        const Rect& box,const std::string& text,uint32_t color,PanelLabelSlot slot,bool rightAligned) {
+    if(!font)return false;
+    struct Label {
+        const TS1Font* Font=nullptr;
+        unsigned Generation=0;
+        std::string Text;
+        uint32_t Color=0;
+        Rect Ink{};
+        int TextWidth=0;
+        std::shared_ptr<const native_hud::Image> Texture;
+    };
+    thread_local Label cache[3];
+    auto& known=cache[static_cast<unsigned>(slot)];
+    try {
+        if(known.Font!=font || known.Generation!=g_FontGeneration || known.Text!=text || known.Color!=color) {
+            const auto ink=font->InkBounds(text);
+            std::shared_ptr<const native_hud::Image> image;
+            if(ink.W>0 && ink.H>0) {
+                Canvas tile(ink.W,ink.H);
+                Canvas::TransparentScope target(tile);
+                font->Draw(tile,-ink.X,-ink.Y,text,color);
+                image=native_hud::CapturePremultiplied(ink.W,ink.H,tile.Px);
+            }
+            known={font,g_FontGeneration,text,color,ink,font->Width(text),std::move(image)};
+        }
+        if(known.Texture) {
+            const int x=box.X+(rightAligned?box.W-known.TextWidth:(box.W-known.TextWidth)/2);
+            const int y=box.Y+(box.H-font->LineHeight())/2;
+            list.Sprites.push_back({known.Texture,x+known.Ink.X,y+known.Ink.Y});
+        }
+        return true;
+    } catch(const std::bad_alloc&) {
+        return false;
+    }
+}
+bool AppendNativePanelLabel(native_hud::DrawList& list,TS1Size size,const Rect& box,
+        const std::string& text,uint32_t color,PanelLabelSlot slot) {
+    return AppendNativeLabelWithFont(list,FontFor(size),box,text,color,slot,false);
+}
+
 Rect FamilyFriendsCounterBounds(int canvasHeight) {
     const auto* font=g_Loaded&&g_FamilyCounter.Loaded()?&g_FamilyCounter:FontFor(TS1Size::S10);
     auto width=[&](const char* text){return font?font->Width(text):TextW(TS1Size::S10,text);};
@@ -256,6 +301,11 @@ Rect FamilyFriendsCounterBounds(int canvasHeight) {
     return {right-w,canvasHeight-22,w,font?font->LineHeight():TextH(TS1Size::S10)};
 }
 
+bool AppendNativeFamilyFriends(native_hud::DrawList& list,int canvasHeight,const std::string& text) {
+    const auto* font=g_Loaded&&g_FamilyCounter.Loaded()?&g_FamilyCounter:FontFor(TS1Size::S10);
+    return AppendNativeLabelWithFont(list,font,FamilyFriendsCounterBounds(canvasHeight),text,
+        RGBA(41,231,90),PanelLabelSlot::FamilyFriends,true);
+}
 void DrawFamilyFriendsCounter(Canvas& c,const std::string& text) {
     const auto* font=g_Loaded&&g_FamilyCounter.Loaded()?&g_FamilyCounter:FontFor(TS1Size::S10);
     // DVD active color 0x29e65e after its RGB565 packing and presentation.

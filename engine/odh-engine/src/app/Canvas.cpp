@@ -4,17 +4,153 @@
  * http://mozilla.org/MPL/2.0/.
  */
 #include "app/Canvas.h"
+#ifndef __3DS__
+#include "app/ui/PortableHudDrawList.h"
+#endif
 #include <algorithm>
 #include <cstdlib>
 #include <cmath>
+#include <cstring>
 
 namespace simapp {
 
-void Canvas::Clear(uint32_t c) { std::fill(Px.begin(), Px.end(), c | 0xFF000000u); }
+void Canvas::BeginTransparentFrame() {
+#ifndef __3DS__
+    _NativeHud.reset();
+#endif
+    std::fill(Px.begin(),Px.end(),0);
+    _HudCoverageValid=false;
+    if(_HudCoverageEnabled) {
+        _HudCoverageColumns=(Width+HudCellWidth-1)/HudCellWidth;
+        _HudCoverage.assign(size_t(_HudCoverageColumns)*((Height+HudCellHeight-1)/HudCellHeight),0);
+        if(_HudPacketsEnabled)_HudHints.assign(_HudCoverage.size(),{});
+        else _HudHints.clear();
+        _HudCoverageValid=true;
+    }
+    transparentBegin_=reinterpret_cast<uintptr_t>(Px.data());
+    transparentEnd_=transparentBegin_+Px.size()*sizeof(uint32_t);
+}
+
+void Canvas::EndTransparentFrame() { transparentBegin_=transparentEnd_=0; }
+
+void Canvas::Clear(uint32_t c) {
+#ifndef __3DS__
+    _NativeHud.reset();_PreviousNativeHud.reset();
+#endif
+    MarkHudCoverage({0,0,Width,Height});
+    std::fill(Px.begin(), Px.end(), c | 0xFF000000u);
+}
+
+#ifndef __3DS__
+void Canvas::PublishNativeHud(std::shared_ptr<const native_hud::DrawList> list) {
+    const auto& before=_PreviousNativeHud;
+    const bool same=list && before && list->Width==before->Width && list->Height==before->Height &&
+        list->Sprites.size()==before->Sprites.size() &&
+        std::equal(list->Sprites.begin(),list->Sprites.end(),before->Sprites.begin(),
+            [](const auto& a,const auto& b){return a.Texture==b.Texture && a.X==b.X && a.Y==b.Y && a.Width==b.Width && a.Height==b.Height && a.Color==b.Color;});
+    _NativeHud=same?before:std::move(list);
+    _PreviousNativeHud=_NativeHud;
+}
+void Canvas::MaterializeNativeHud() {
+    if(!_NativeHud) return;
+    // The HUD sprites are straight RGBA. The ordinary transparent Canvas
+    // already holds any text/menus painted above them in premultiplied form.
+    std::vector<uint32_t> base;
+    native_hud::RasterizePremultiplied(*_NativeHud,base);
+    for(size_t i=0;i<Px.size();++i) Px[i]=native_hud::Over(Px[i],base[i],true);
+    _NativeHud.reset();
+    InvalidateHudCoverage();
+}
+#endif
+
+void Canvas::MarkHudCoverage(const Rect& area) {
+    if(!_HudCoverageValid || area.W<=0 || area.H<=0)return;
+    const int left=std::max(0,area.X),top=std::max(0,area.Y);
+    const int right=std::min(Width,area.Right()),bottom=std::min(Height,area.Bottom());
+    if(left>=right || top>=bottom)return;
+    for(int y=top/HudCellHeight;y<=(bottom-1)/HudCellHeight;++y)
+        for(int x=left/HudCellWidth;x<=(right-1)/HudCellWidth;++x) {
+            const auto index=size_t(y)*_HudCoverageColumns+x;
+            _HudCoverage[index]=1;
+            if(_HudPacketsEnabled)_HudHints[index]={};
+        }
+}
+
+bool Canvas::ReplayHudPanel(const void* owner,uint64_t version,const Rect& area) {
+    if(!WantsHudPackets() || !SameHudPacket(owner,version))return false;
+    const int left=std::max(0,area.X),top=std::max(0,area.Y);
+    const int right=std::min(Width,area.Right()),bottom=std::min(Height,area.Bottom());
+    if(left>=right || top>=bottom)return false;
+    // A previously drawn headline/cursor may overlap the panel. Only
+    // replay an immutable packet into cells known to be transparent.
+    for(int y=top/HudCellHeight;y<=(bottom-1)/HudCellHeight;++y)
+        for(int x=left/HudCellWidth;x<=(right-1)/HudCellWidth;++x) {
+            const auto index=size_t(y)*_HudCoverageColumns+x;
+            if(_HudCoverage[index] || !_HudStatic.Cells[index].Known)return false;
+        }
+    for(int y=top/HudCellHeight;y<=(bottom-1)/HudCellHeight;++y)
+        for(int x=left/HudCellWidth;x<=(right-1)/HudCellWidth;++x) {
+            const auto index=size_t(y)*_HudCoverageColumns+x;
+            const auto& hint=_HudStatic.Cells[index];
+            if(hint.Cell) {
+                const int cw=std::min(HudCellWidth,Width-x*HudCellWidth);
+                const int ch=std::min(HudCellHeight,Height-y*HudCellHeight);
+                for(int row=0;row<ch;++row)
+                    std::memcpy(Px.data()+size_t(y*HudCellHeight+row)*Width+x*HudCellWidth,
+                        hint.Cell->Pixels.data()+size_t(row)*cw,size_t(cw)*4);
+            }
+            _HudCoverage[index]=1;_HudHints[index]=hint;
+        }
+    return true;
+}
+
+void Canvas::HintHudPanel(const void* owner,uint64_t version,const Rect& area) {
+    if(!WantsHudPackets()) {MarkHudCoverage(area);return;}
+    const int left=std::max(0,area.X),top=std::max(0,area.Y);
+    const int right=std::min(Width,area.Right()),bottom=std::min(Height,area.Bottom());
+    if(left>=right || top>=bottom)return;
+    if(!SameHudPacket(owner,version)) {
+        if(_HudStatic.Width!=Width || _HudStatic.Height!=Height || _HudStatic.Owner!=owner)
+            _HudStatic.Cells.assign(_HudCoverage.size(),{});
+        else for(auto& hint:_HudStatic.Cells)hint.Known=false;
+        _HudStatic.Owner=owner;_HudStatic.Version=version;
+        _HudStatic.Width=Width;_HudStatic.Height=Height;
+    }
+    for(int y=top/HudCellHeight;y<=(bottom-1)/HudCellHeight;++y)
+        for(int x=left/HudCellWidth;x<=(right-1)/HudCellWidth;++x) {
+            const auto index=size_t(y)*_HudCoverageColumns+x;
+            const bool blank=!_HudCoverage[index];
+            _HudCoverage[index]=1;
+            if(!blank) {_HudHints[index]={};continue;}
+            auto& hint=_HudStatic.Cells[index];
+            if(!hint.Known) {
+                const int cw=std::min(HudCellWidth,Width-x*HudCellWidth);
+                const int ch=std::min(HudCellHeight,Height-y*HudCellHeight);
+                const auto* source=Px.data()+size_t(y*HudCellHeight)*Width+x*HudCellWidth;
+                bool same=bool(hint.Cell),empty=true;
+                for(int row=0;row<ch;++row) {
+                    const auto* begin=source+size_t(row)*Width;
+                    empty &= std::all_of(begin,begin+cw,[](uint32_t v){return v==0;});
+                    if(same)same=std::memcmp(begin,hint.Cell->Pixels.data()+size_t(row)*cw,size_t(cw)*4)==0;
+                }
+                if(empty)hint.Cell.reset();
+                else if(!same) {
+                    auto cell=std::make_shared<odh::HudCell>();
+                    cell->Pixels.resize(size_t(cw)*ch);
+                    for(int row=0;row<ch;++row)
+                        std::memcpy(cell->Pixels.data()+size_t(row)*cw,source+size_t(row)*Width,size_t(cw)*4);
+                    hint.Cell=std::move(cell);
+                }
+                hint.Known=true;
+            }
+            _HudHints[index]=hint;
+        }
+}
 
 void Canvas::FillRect(int x, int y, int w, int h, uint32_t c) {
     int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(Width, x + w), y1 = std::min(Height, y + h);
     if (x0 >= x1 || y0 >= y1) return;
+    MarkHudCoverage({x0,y0,x1-x0,y1-y0});
     bool opaque = (c >> 24) >= 255;
     for (int yy = y0; yy < y1; yy++) {
         uint32_t* row = &Px[(size_t)yy * Width];
@@ -127,9 +263,14 @@ void Canvas::FillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint32
 
 void Canvas::Dim(int x, int y, int w, int h, int mul) {
     int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(Width, x + w), y1 = std::min(Height, y + h);
+    MarkHudCoverage({x0,y0,x1-x0,y1-y0});
     for (int yy = y0; yy < y1; yy++) {
         uint32_t* row = &Px[(size_t)yy * Width];
         for (int xx = x0; xx < x1; xx++) {
+            if (IsTransparentPixel(row[xx])) {
+                BlendPx(row[xx],RGBA(0,0,0,255-std::clamp(mul*255/256,0,255)));
+                continue;
+            }
             uint32_t p = row[xx];
             uint32_t r = ((p & 255) * mul) >> 8, g = (((p >> 8) & 255) * mul) >> 8, b = (((p >> 16) & 255) * mul) >> 8;
             row[xx] = r | (g << 8) | (b << 16) | 0xFF000000u;
@@ -162,6 +303,7 @@ void Canvas::ScaleSamples::Prepare(int sw, int sh, int dw, int dh) {
 void Canvas::BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bool blend,
                         ScaleSamples* samples) {
     if (dst.W <= 0 || dst.H <= 0 || sw <= 0 || sh <= 0) return;
+    MarkHudCoverage(dst);
     int x0 = std::max(0, dst.X), x1 = std::min(Width, dst.X + dst.W);
     if (x0 >= x1) return;
     static std::vector<std::array<int, 2>> transientColumns; // single-threaded UI
@@ -203,7 +345,9 @@ void Canvas::BlitScaled(const uint32_t* src, int sw, int sh, const Rect& dst, bo
 }
 
 void Canvas::Blit(const uint32_t* src, int sw, int sh, int x, int y, bool blend) {
-    if (!blend && x >= 0 && x + sw <= Width) {
+    if (Px.empty()) return;
+    MarkHudCoverage({x,y,sw,sh});
+    if (!blend && !IsTransparentPixel(Px.front()) && x >= 0 && x + sw <= Width) {
         for (int yy = 0; yy < sh; yy++) {
             int dy = y + yy;
             if ((unsigned)dy >= (unsigned)Height) continue;

@@ -1,6 +1,8 @@
-# Experimental PS Vita adapter
+# OpenDollhouse PS Vita
 
-This adapter builds the same C++ engine and SDL application for a single screen.
+VitaMain launches the native Vita host (VitaHost.cpp). The Vita host owns the
+platform loop, controller input, presentation and scheduling. It uses the
+shared game simulation, content, and interface assets.
 The player supplies the game installation separately. Building a VPK does not
 establish device execution, memory use or performance.
 
@@ -27,6 +29,88 @@ The VPK includes the bundled LiveArea artwork from `livearea-art/` by default.
 To replace it for a local build, set `ODH_VITA_LIVEAREA_DIR` to a directory with
 the same layout and indexed 8-bit PNGs. Use a separate `ODH_VITA_BUILD_ROOT`
 for the customized package.
+
+### Experimental retained GPU renderer
+
+The regular package still builds with the SDL Vita GXM backend. An additional
+local configuration can use VitaGL for the retained lot renderer. Configure
+`engine/platform/vita` with the same VitaSDK toolchain, zlib and iconv prefix as
+the regular build, and set `ODH_VITA_VITAGL_PREFIX` to a separate prefix containing
+VitaGL and SDL2 built with the VitaGL backend and `SDL_HAVE_YUV=0`.
+
+The tested dependency set is SDL2 2.32.8 with the VitaGL backend, VitaGL
+`2bdbe895ddc6a7e410a9ea55a8f53d8173c61ad8`, vitaShaRK 1.7, math-neon
+`0faab814782c071ff4015527f1ca955ab1ccc470`, SceShaccCgExt 1.0.1 and the VitaSDK
+pthread library. The device requires the shader compiler module (libshacccg).
+The standalone regular packaging script and relink kit cover the regular SDL
+build; an experimental VitaGL package also needs its matching dependency sources
+and relink inputs before distribution.
+
+For private A/B runs, place empty marker files in the diagnostic save directory
+before launch. `vita-world-gpu` enables the native-resolution retained world;
+`portable-frame-worker-off` runs the same renderer without the worker.
+`vita-gpu-worker-plan`, `vita-gpu-direct-hud` and `vita-gpu-pose-budget` enable
+the experimental worker draw plan, direct HUD textures and bounded pose cache,
+respectively. Remove the relevant marker and restart when comparing it off.
+`portable-frame-overlap` enables an experimental overlap of the next simulation
+job with presentation of an immutable completed Life frame. With
+`vita-studio85-trace`, `vita-pipeline-trace` records the worker and presentation
+timeline, repeat costs and observed thread scheduling in Studio85.
+`portable-frame-sema` selects the experimental kernel semaphore wakeup for the
+Vita worker. If initialization fails, it uses the regular condition variable.
+`portable-frame-scheduling` additionally pins the host, game worker and audio
+callback to separate Vita user cores and lowers the game worker's priority by
+one step. It also enables the kernel semaphore wakeup.
+`portable-frame-buffer-swap` enables the experimental HUD buffer exchange for
+stable Life frames with overlap. Input actions and transitions retain the
+immutable copied snapshot path.
+The experimental marker `portable-frame-vblank` uses the Vita display counter
+for stable two-refresh gameplay presentation and adaptive 60/30 menu pacing.
+Loading is outside that deadline. `vita-native-ready-pacer` waits for either
+the next display deadline or a completed game job before submitting a repeat,
+so a completed state can be prepared immediately.
+`vita-native-owner-ready-latch` applies this policy to the continuous Life owner:
+it polls for an available composed scene during the spare refresh interval and
+reserves time for HUD upload and drawing before presentation. It is off by
+default and requires the ready pacer.
+`vita-native-displayed-hover` lets the continuous Life owner use the immutable
+last-presented scene's sprites and meshes for passive hover. Actual clicks
+retain the game owner's regular picking path. This marker is off by default.
+`vita-environment-events` replaces the incremental environment cache's full
+entity scan with updates for notified changes, when `vita-environment-delta`
+is also enabled. It is off by default and retains the existing room-score
+refresh boundaries and full-scan fallback.
+`vita-native-continuous-scene` uses the existing asynchronous scene worker as
+a continuous consumer of immutable Life publications (world and matching HUD).
+The presenter consumes the latest completed scene without scheduling or
+waiting on its CPU composition. Input and transitions stop and drain both
+workers before returning App ownership to the host. It is off by default and
+requires the continuous Life owner and asynchronous native scene worker.
+With `ODH_VITA_PSP2_TOOLING`, `vita-native-benchmark-fixture` sets the private
+Studio85 benchmark seed and reference camera and logs read-back clocks. It is
+intended for paired diagnostics and is off by default.
+The experimental marker `vita-native-pose-pool` uses a Vita-specific geometry
+builder and two native worker threads in addition to the scene owner. It
+consumes captured visible-actor poses and keeps the ordinary pose-cache
+policy controlled by `vita-gpu-pose-budget`.
+`vita-native-deferred-poses` moves pose preparation and caching into the Vita
+scene stage. The game worker publishes frozen avatar inputs and the Vita
+presenter prepares them while the next game job runs. In this profile the
+scene plan is built after the native geometry, rather than on the game worker.
+Additional private candidates are selected independently:
+
+- `vita-native-static-roles` avoids materializing software-only static-layer bounds in the native GPU world.
+- `vita-native-world-sprite-groups` uses retained immutable object sprite packets.
+- `vita-native-avatar-mesh-cache` reuses the prepared GPU geometry of unchanged poses.
+- `vita-native-lot-sprite-prefetch` prepares bounded raw sprite requests on lot loading.
+- `vita-native-create-read-ahead` reads cold object definitions in the native I/O worker and resumes the requesting VM thread when ready.
+- `vita-native-functional-prefilter` applies the native area/score filters before functional-search checks.
+- `vita-native-adaptive-clocks` uses the Vita's normal and fast clock profiles with load and deadline hysteresis.
+- `vita-trace-lot` contains a lot number when the detailed trace is enabled; its default is 85.
+
+These markers have no effect in the desktop build. On Vita the cooperative VM
+pacing and bounded simulation debt are enabled by default and can be compared
+independently with `portable-frame-pacing-off` and `portable-frame-debt-off`.
 
 ## PluginDevVita logs
 
@@ -55,6 +139,35 @@ second writer during gameplay. To collect the published report through
 `OpenDollhouse/opendollhouse-recovery.txt`. If the game has already restarted,
 also check `OpenDollhouse/opendollhouse-previous-recovery.txt`. Fetch logs
 after the measured interval to keep bridge reads out of the frame measurements.
+
+## psp2-tooling (USB profiling)
+
+For the psp2-tooling development environment, configure with
+`-DODH_VITA_PSP2_TOOLING=ON` (or set `ODH_VITA_PSP2_TOOLING=ON` when using the
+packaging script). Leave `ODH_VITA_BRIDGE_DIAGNOSTICS=OFF`. This configuration
+keeps Release optimization, adds DWARF symbols and uses a non-ASLR SELF for
+symbolization. It leaves stdout/stderr connected to the native TTY instead of
+redirecting them to the PluginDevVita session log. Lot and save milestones and
+the normal game's log messages are available on the live console.
+
+```sh
+ODH_VITA_PSP2_TOOLING=ON bash engine/cmake/build-vita-package.sh
+```
+
+Retain the unstripped `opendollhouse` ELF from the same build as
+`eboot.bin` and the VPK. Supply this ELF for DTrace, system CPU profiles and
+core-dump symbolization. Razor provides GPU metrics externally. The default
+build output for this option is `build/vita-psp2-tooling-app`.
+
+Use explicit `--save-root` and `--cache-dir` launch arguments for isolated
+diagnostic profiles. The USB client's `launch ODH000001 [ARG...]` supports
+passing these arguments. Use the same private profile, game content, clock settings
+and gameplay markers when comparing performance. The existing optional cadence
+ledger still identifies newly published game states, repeated presentations and
+simulation ticks, which are distinct from hardware CPU/GPU metrics.
+
+See [psp2-tooling's retail documentation](https://github.com/Grarak/psp2-tooling/blob/main/RETAIL.md)
+for the USB setup, profiler and compatible firmware.
 
 ## Data and controls
 

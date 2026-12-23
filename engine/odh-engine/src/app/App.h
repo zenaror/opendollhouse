@@ -31,11 +31,14 @@
 #include "app/build/UIBuildMode.h"
 #include "app/ui/UICheatConsole.h"
 #include "common/TS1/TS1DispatchCadence.h"
+#include "world/PortablePose.h"
 
 namespace simapp { namespace front { class FrontEnd; class FrontDialog; class SimDialogView; class SaveOverlay; } }
 
 namespace FSO { namespace SimAntics { class VMEntity; } }
+namespace FSO { namespace LotView { struct PortableSceneFrame; } }
 namespace simaudio { enum class MusicMode : int; }
+namespace odh_host { struct NeighborhoodAtlasFrame; }
 
 namespace simapp {
 
@@ -50,11 +53,29 @@ public:
         bool HalfResolutionLot = false; // authored smaller sprites for a single-screen handheld
         uint8_t LanguageCode = 1;      // TS1 STR language; fixed before loading localized resources
         int DesktopWidth = 800, DesktopHeight = 600;
+        int DesktopLotWidth = 0, DesktopLotHeight = 0; // optional independent gameplay canvas
         std::string DataRoot;          // the install tree: <DataRoot>/GameData, <DataRoot>/UserData
         std::string CacheDir;          // writable (objects.cache)
         std::string ResourcePatchRoot; // optional application/user TS1 PIFF directory; never a reference checkout dependency
         int ScrollBuffer = 64;         // World2D static layer margin (px); 3 layers x (400+sb)x(240+sb)x8 bytes
         double VMBudgetMs = 0;         // max ms of VM work per frame (0 = unlimited, deterministic host runs)
+        bool PortableFramePacing = false; // Vita/3DS: cooperative TS1 owner and instruction slices.
+        bool PortableSimulationDebt = false; // limit catch-up work and slow simulation during overload.
+        bool PortableGpuWorld = false;
+        bool PortablePoseBudget = false;
+        FSO::LotView::PortablePoseBatch PortablePoses;
+        bool PortableAvatarReadModel = false;
+        bool PortablePreparedObjects = false;
+        bool PortableSpriteGroups = false;
+        bool PortableNativeStaticRoles = false;
+        bool PortableRawObjects = false;
+        bool PortableNativeCensor = false;
+        bool PortableTravelLoadingVariants = false;
+        bool PortableDeferredSimulation = false; // Host owns scheduling of a stable Life snapshot.
+        double PortableSimulationBatchMs = 0; // Explicit batch budget for the separate simulation owner.
+        std::function<bool(std::shared_ptr<const FSO::LotView::PortableSceneFrame>)> WarmPortableGpu;
+        std::function<void()> ReleasePortableGpu;
+        std::function<void(LotSession&)> PreparePortableLotResources;
         std::function<double()> NowMs; // monotonic clock (for the budget and stats)
         bool ShowStats = false;        // frame timings on the top screen
         int ThumbInterval = 1;         // refresh the touch-screen copy of the lot every N frames (3DS: 2)
@@ -78,6 +99,11 @@ public:
     bool Init(const Config& cfg);
     /// One frame: input -> simulation -> both canvases.
     void Frame(const AppInput& in, double dtMs);
+    // The host may advance the simulation after publishing a frozen Life frame.
+    // It must have exclusive App ownership until the advance has completed.
+    bool HasDeferredSimulation() const { return _DeferredSimulationMs.has_value(); }
+    void RunDeferredSimulation();
+    void CompleteDeferredSimulation();
     void SetHostFocused(bool focused) { _HostFocused = focused; }
     void SetHostFocusEventsAvailable(bool available);
     void SetHostSurfaceAvailable(bool available) { _HostSurfaceAvailable = available; }
@@ -85,6 +111,19 @@ public:
 
     Canvas Top, Bottom;
     const Canvas& DesktopCanvas() const { return Top; }
+    // Transfer a stable portable Life canvas to the presenter. Both the
+    // host and App retain the exchanged allocation until Frame completes.
+    bool ExchangePortableDesktopPixels(const std::shared_ptr<std::vector<uint32_t>>& previous);
+    // Release an outstanding frame exchange before returning ownership to the host.
+    void FinishPortableDesktopExchange() noexcept { RestoreExchangedDesktopPixels(); }
+#ifndef __3DS__
+    void EnableMapAtlas(bool enabled) { _MapAtlasEnabled=enabled; }
+    void EnablePortableHudCoverage(bool enabled) { Top.EnableHudCoverage(enabled); }
+    void EnablePortableHudPackets(bool enabled) { Top.EnableHudPackets(enabled); }
+    void EnablePortableNativeHud(bool enabled) { Top.EnableNativeHud(enabled); }
+    const odh_host::NeighborhoodAtlasFrame* MapAtlasFrame() const;
+    void MaterializeMapAtlas();
+#endif
     /// Platforms open a software keyboard only while a visible text field needs it.
     bool WantsTextInput() const;
     Rect PortableReadingArea() const;
@@ -105,6 +144,8 @@ public:
     Mode CurrentMode() const { return _Mode; }
     const FramePresentation& DrawnFrame() const { return _DrawnFrame; }
     LotSession* Session() { return _Session.get(); }
+    std::shared_ptr<const FSO::LotView::PortableSceneFrame> PortableWorldFrame() const;
+    void DisablePortableGpu();
     int Speed = 1; // 0 paused, 1 normal, 2 high, 3 ultra (TS1)
 
     struct FrameStats { double Vm = 0, World = 0, Ui = 0, Pick = 0, Total = 0; int Updates = 0; };
@@ -139,6 +180,11 @@ private:
     bool _DesktopLotCloseRequested = false;
     Mode _Mode = Mode::Boot;
     FramePresentation _DrawnFrame;
+    std::shared_ptr<const std::vector<uint32_t>> _ExchangedDesktopPixels;
+    void RestoreExchangedDesktopPixels() noexcept;
+#ifndef __3DS__
+    bool _MapAtlasEnabled=false;
+#endif
     UIStrings _Str;
     std::string _Error;
     double _Time = 0;
@@ -171,6 +217,7 @@ private:
     bool _LoadReturningHome = false;
     bool _InitialVacationSavePending = false;
     int _TravelFrom = 0;
+    const char* _TravelLoadingVariant = nullptr; // Static resource alias for the accepted departure.
     bool _TravelPending = false;
     enum class TravelSavePrompt { None, Retry, Quit };
     TravelSavePrompt _TravelSavePrompt = TravelSavePrompt::None;
@@ -236,10 +283,16 @@ private:
     bool _HostSurfaceAvailable = true;
     double _UpdateAccum = 0;
     FSO::Common::TS1::DispatchCadence _TS1Cadence;
+    FSO::Common::TS1::PortableSimulationDebt _PortableDebt;
     uint64_t _TS1AppliedRawSpeedRevision = 0;
     uint64_t _NoticeId = 0; // front OK notice being timed, see App::Frame
     double _NoticeMs = 0;
+    bool ResizeDesktopCanvas(bool lot);
     void LiveFrame(const AppInput& in, double dtMs);
+    void AdvanceLiveSimulation(LotSession& session, LotScreen& lot, double dtMs,double budgetMs);
+    bool CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const;
+    std::optional<double> _DeferredSimulationMs;
+    bool _DeferredSimulationCompleted = false;
     // TS1(sims): L+R chord: a shoulder press waits a few frames to see whether the other shoulder joins it
     uint32_t _ShoulderPending = 0;
     int _ShoulderFrames = 0;

@@ -7,6 +7,7 @@ namespace simapp {
 class Canvas;
 class LotSession;
 class LotScreen;
+namespace native_hud {struct DrawList;}
 namespace original {
 struct DesktopCareerState {
     odh_host::LiveCareerSelection selection;
@@ -18,6 +19,7 @@ struct DesktopCareerState {
 // Original needs resources and current VM values, rendered by the shared PC shaper.
 void DrawDesktopNeedsPanel(Canvas&,LotSession&);
 void DrawDesktopNeedsPanel(Canvas&,LotSession&,const std::array<int,8>& change_arrows);
+bool AppendNativeDesktopNeeds(Canvas&,LotSession&,const std::array<int,8>&,native_hud::DrawList&);
 void OfferDesktopControlHelp(Canvas&,LotScreen&);
 void OfferDesktopNeedsHelp(Canvas&,LotScreen&);
 void ToggleDesktopNeedsHelp(LotScreen&, unsigned need);

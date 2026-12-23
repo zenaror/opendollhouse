@@ -55,8 +55,23 @@ struct SdCostModel {
     static double CpuFactor;
 };
 
+// Optional raw read-ahead supplied by a platform. Decoding and content
+// ownership still belong to the normal engine thread.
+struct FileReadRange {
+    std::string Path;
+    int64_t Offset=0;
+    size_t Length=0;
+};
+class FileReadAhead {
+public:
+    virtual ~FileReadAhead()=default;
+    virtual bool CopyIfReady(const std::string& path,int64_t offset,void* dst,size_t length)=0;
+    virtual void ForgetFile(const std::string& path)=0;
+    virtual void Clear()=0;
+};
 class FilePool {
 public:
+    static void SetReadAhead(FileReadAhead* reader);
     /// Maximum simultaneously open files held by the pool.
     static int MaxOpen;
     /// stdio buffer size of pooled files (setvbuf); large sequential reads bypass it anyway.
@@ -77,7 +92,10 @@ public:
     static IOStats Stats;
 };
 
+using SpritePayloadRequest=FileReadRange;
 #if defined(__vita__)
+bool BeginVitaSpriteLot();
+void PrefetchVitaSpritePayloads(const std::vector<SpritePayloadRequest>& requests,double budgetMs);
 void EnableVitaSpritePayloadCache(std::string installRoot);
 void ConfigureVitaSpritePrefetch(std::string manifest, std::string recording);
 size_t VitaSpritePayloadCount();

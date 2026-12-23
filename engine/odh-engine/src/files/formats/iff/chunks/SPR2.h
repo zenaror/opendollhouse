@@ -79,6 +79,10 @@ public:
     // zooms (near = 4x medium) were ~27 MB on a big lot (Magic Town 96), the largest item of the lot's heap.
     int64_t SrcOffset = -1;
     uint32_t SrcSize = 0;
+    uint32_t EncodedVersion() const { return Version; }
+    uint16_t EncodedWidth = 0, EncodedHeight = 0;
+    uint32_t EncodedFlags = 0;
+    bool HasEncodedHeader = false;
     /// FIX(sims): IffFile::DetachSource: keep the compressed bytes in memory (the file is about to be rewritten).
     void DetachFromSource();
 

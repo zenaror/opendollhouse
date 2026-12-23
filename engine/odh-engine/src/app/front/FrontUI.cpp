@@ -18,6 +18,7 @@
 #include <utility>
 #ifndef __3DS__
 #include "original_win_button.hpp"
+#include "neighborhood_presentation.hpp"
 #include "app/ui/OriginalDialogArt.h"
 #include "app/ui/OriginalTextBackend.h"
 #endif
@@ -712,6 +713,62 @@ bool FrontDialog::Update(const AppInput& in) {
     return true;
 }
 
+#ifndef __3DS__
+bool FrontDialog::DrawDesktopMessage(Canvas* canvas,odh_host::NeighborhoodAtlasFrame* atlas){
+    const int width=canvas?canvas->Width:int(atlas->scene.width);
+    const int height=canvas?canvas->Height:int(atlas->scene.height);
+    odh::DialogState state;
+    state.prompt.title=original::UIString(Title);
+    state.prompt.message=original::UIString(Message);
+    state.instruction.operands[5]=Buttons.size()==1?0:Buttons.size()==2?1:2;
+    if(!Buttons.empty())state.prompt.yes=original::UIString(Buttons[0].Label);
+    if(Buttons.size()>1)state.prompt.no=original::UIString(Buttons[1].Label);
+    if(Buttons.size()>2)state.prompt.cancel=original::UIString(Buttons[2].Label);
+    auto appearance=original::DialogAppearance();
+    appearance.confirmation=_Confirmation;
+    if (_Confirmation) {
+        appearance.body_text=original::ConfirmationTextBackend(
+            state.prompt.title+" "+state.prompt.message,original::TextLanguage());
+        appearance.response_text=original::TutorialBodyTextBackend(
+            state.prompt.yes+" "+state.prompt.no+" "+state.prompt.cancel,original::TextLanguage());
+    }
+    if (_Illustration) appearance.illustration = &*_Illustration;
+    appearance.response_pointer=_Pointer;
+    for(size_t i=0;i<Buttons.size();++i)if(Buttons[i].Pressed())appearance.pressed_response=i;
+    appearance.ok=state.prompt.yes;
+    for(size_t i=0;i<Buttons.size();++i)if(Buttons[i].Pressed())state.selected_button=uint8_t(i);
+    const auto layout=odh_host::vm_message_dialog_layout(width,height,state,original::TextLanguage(),appearance);
+    if(!layout)return false;
+    for(size_t i=0;i<Buttons.size();++i){
+        const auto rect=odh_host::vm_dialog_button_rect(*layout,state.instruction.operands[5],i);
+        Buttons[i].R=Rect(rect.x,rect.y,rect.width,rect.height);
+    }
+    odh_host::TextOverlayResult result;
+    if(canvas)result=original::PaintDialog(*canvas,state,original::TextLanguage(),_FirstLine,appearance,*layout);
+    else {
+        const odh::UiBitmapRect box{layout->x,layout->y,layout->width,layout->height};
+        auto tile=atlas->scene.raster_region(box);
+        for(int row=0;row<box.height && box.y+row<int(atlas->toolbar.height);++row)
+            std::copy_n(atlas->toolbar.pixels.data()+std::size_t(box.y+row)*atlas->toolbar.width+box.x,box.width,
+                tile.pixels.data()+std::size_t(row)*tile.width);
+        result=odh_host::draw_vm_dialog_tile(tile,state,original::TextLanguage(),_FirstLine,appearance,*layout,false);
+        atlas->dialog=odh_host::NeighborhoodAtlasFrame::Popup{box,std::move(tile)};
+    }
+    _MaxFirstLine=int(result.max_first_line);_FirstLine=std::min(_FirstLine,_MaxFirstLine);
+    if (_MaxFirstLine > 0)
+        _ReadingArea = {layout->x + 12, layout->y + 26, std::max(0, layout->width - 24),
+                        std::max(0, layout->height - 78)};
+    return true;
+
+}
+bool FrontDialog::DrawAtlas(odh_host::NeighborhoodAtlasFrame& atlas){
+    _ReadingArea={};
+    if(!Open||_LotDetails||!Choices.empty())return false;
+    _Desktop=true;
+    return DrawDesktopMessage(nullptr,&atlas);
+}
+#endif
+
 bool FrontDialog::Draw(Canvas& c) {
     _ReadingArea = {};
     if (!Open) return false;
@@ -757,40 +814,7 @@ bool FrontDialog::Draw(Canvas& c) {
         }
         return true;
     }
-    if(_Desktop) {
-        odh::DialogState state;
-        state.prompt.title=original::UIString(Title);
-        state.prompt.message=original::UIString(Message);
-        state.instruction.operands[5]=Buttons.size()==1?0:Buttons.size()==2?1:2;
-        if(!Buttons.empty())state.prompt.yes=original::UIString(Buttons[0].Label);
-        if(Buttons.size()>1)state.prompt.no=original::UIString(Buttons[1].Label);
-        if(Buttons.size()>2)state.prompt.cancel=original::UIString(Buttons[2].Label);
-        auto appearance=original::DialogAppearance();
-        appearance.confirmation=_Confirmation;
-        if (_Confirmation) {
-            appearance.body_text=original::ConfirmationTextBackend(
-                state.prompt.title+" "+state.prompt.message,original::TextLanguage());
-            appearance.response_text=original::TutorialBodyTextBackend(
-                state.prompt.yes+" "+state.prompt.no+" "+state.prompt.cancel,original::TextLanguage());
-        }
-        if (_Illustration) appearance.illustration = &*_Illustration;
-        appearance.response_pointer=_Pointer;
-        for(size_t i=0;i<Buttons.size();++i)if(Buttons[i].Pressed())appearance.pressed_response=i;
-        appearance.ok=state.prompt.yes;
-        for(size_t i=0;i<Buttons.size();++i)if(Buttons[i].Pressed())state.selected_button=uint8_t(i);
-        const auto layout=odh_host::vm_message_dialog_layout(c.Width,c.Height,state,original::TextLanguage(),appearance);
-        if(!layout)return false;
-        for(size_t i=0;i<Buttons.size();++i){
-            const auto rect=odh_host::vm_dialog_button_rect(*layout,state.instruction.operands[5],i);
-            Buttons[i].R=Rect(rect.x,rect.y,rect.width,rect.height);
-        }
-        const auto result=original::PaintDialog(c,state,original::TextLanguage(),_FirstLine,appearance,*layout);
-        _MaxFirstLine=int(result.max_first_line);_FirstLine=std::min(_FirstLine,_MaxFirstLine);
-        if (_MaxFirstLine > 0)
-            _ReadingArea = {layout->x + 12, layout->y + 26, std::max(0, layout->width - 24),
-                            std::max(0, layout->height - 78)};
-        return true;
-    }
+    if(_Desktop)return DrawDesktopMessage(&c,nullptr);
 #endif
     c.Dim(0, 0, c.Width, c.Height, 120);
     const bool hasPicture = _CompactIllustration.Width > 0 && _CompactIllustration.Height > 0;

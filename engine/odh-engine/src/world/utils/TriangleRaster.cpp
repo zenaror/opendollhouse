@@ -109,7 +109,11 @@ static void DrawSampledTriangle(Framebuffer& fb, const RasterVertex& a, const Ra
     if (area < 0) { std::swap(B, C); area = -area; }
     const RasterVertex& b = *B; const RasterVertex& c = *C;
 
-    int32_t minX = std::max(std::max<int32_t>(0, fb.ClipX0), (int32_t)std::floor(std::min(a.x, std::min(b.x, c.x))));
+    // Keep the full framebuffer's scanline origin when drawing a damage
+    // rectangle. Restarting the floating-point recurrence at the clipped
+    // edge changes rounding and can select a different depth winner.
+    const int32_t scanX = std::max<int32_t>(0, (int32_t)std::floor(std::min(a.x, std::min(b.x, c.x))));
+    const int32_t minX = std::max(scanX, fb.ClipX0);
     int32_t maxX = std::min(std::min(fb.Width, fb.ClipX1) - 1, (int32_t)std::ceil(std::max(a.x, std::max(b.x, c.x))));
     int32_t minY = std::max(std::max<int32_t>(0, fb.ClipY0), (int32_t)std::floor(std::min(a.y, std::min(b.y, c.y))));
     int32_t maxY = std::min(std::min(fb.Height, fb.ClipY1) - 1, (int32_t)std::ceil(std::max(a.y, std::max(b.y, c.y))));
@@ -146,12 +150,18 @@ static void DrawSampledTriangle(Framebuffer& fb, const RasterVertex& a, const Ra
     int32_t drawn = 0;
 
     for (int32_t y = minY; y <= maxY; y++) {
-        float py = y + 0.5f, px0 = minX + 0.5f;
+        float py = y + 0.5f, px0 = scanX + 0.5f;
         float w0 = edge(b, c, px0, py), w1 = edge(c, a, px0, py), w2 = edge(a, b, px0, py);
         float dxp = px0 - a.x, dyp = py - a.y;
         float z = a.z + depthBias + zdx * dxp + zdy * dyp;
         float u = a.u + udx * dxp + udy * dyp, v = a.v + vdx * dxp + vdy * dyp;
         float lr = a.r + rdx * dxp + rdy * dyp, lg = a.g + gdx * dxp + gdy * dyp, lb = a.b + bdx * dxp + bdy * dyp;
+        // The skipped prefix still advances the same float accumulators as
+        // an unclipped draw, but must not test or write framebuffer pixels.
+        for (int32_t x = scanX; x < minX; ++x) {
+            w0 += ex0; w1 += ex1; w2 += ex2;
+            z += zdx; u += udx; v += vdx; lr += rdx; lg += gdx; lb += bdx;
+        }
         uint32_t* crow = &fb.Color[(size_t)y * fb.Width];
         float* drow = &fb.Depth[(size_t)y * fb.Width];
         uint16_t* rrow = fb.Room.empty() ? nullptr : &fb.Room[(size_t)y * fb.Width];

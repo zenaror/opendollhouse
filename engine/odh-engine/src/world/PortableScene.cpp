@@ -1,0 +1,425 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "world/PortableScene.h"
+#include "world/Framebuffer.h"
+#include "world/utils/_2DWorldBatch.h"
+#include "vitaboy/Texture.h"
+#include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/chunks/SPR2.h"
+#include "common/TS1/TS1VisualLighting.h"
+#include <algorithm>
+#include <cmath>
+
+namespace FSO::LotView {
+namespace {
+using namespace Utils;
+
+uint32_t Pack(st::Color color) {
+    return uint32_t(color.R) | (uint32_t(color.G) << 8) |
+        (uint32_t(color.B) << 16) | (uint32_t(color.A) << 24);
+}
+
+st::Color Read(const Texture2D& texture, int x, int y) {
+    const auto index = size_t(y) * texture.Width + x;
+    if (texture.Data) return texture.Data[index];
+    auto color = texture.Palette[texture.Index[index]];
+    if (texture.Alpha) color.A = texture.Alpha[index];
+    return color;
+}
+
+int Texel(double coordinate, int sourceSize, int textureSize) {
+    return std::clamp(int(std::floor(coordinate * textureSize / sourceSize)), 0, textureSize - 1);
+}
+}
+
+void PortableSceneCollector::EnableSpriteGroups(bool enabled) {
+    if (_SpriteGroups==enabled) return;
+    InvalidateCommands();
+    _SpriteGroups=enabled;
+}
+
+void PortableSceneCollector::EnableRawObjects(bool enabled) {
+    if (_RawObjectsEnabled==enabled) return;
+    InvalidateCommands();
+    _RawObjectsEnabled=enabled;
+}
+
+void PortableSceneCollector::Begin(int width, int height) {
+    if (_ResetNextFrame) InvalidateImages();
+    _Building = std::make_shared<PortableSceneFrame>();
+    _Building->Width = width;
+    _Building->Height = height;
+    _UsedObjects.clear();
+    _UsedAvatars.clear();
+    ++_SceneFrame;
+    _OtherPoses=0;
+    _Active = true;
+}
+
+void PortableSceneCollector::SetTerrain(const Framebuffer& buffer) {
+    if (!_Active) return;
+    auto image = std::make_shared<PortableSceneImage>();
+    image->width = buffer.Width;
+    image->height = buffer.Height;
+    image->rgba = buffer.Color;
+    _Terrain = std::move(image);
+    ++_TerrainGeneration;
+}
+
+uint32_t PortableSceneCollector::AddImage(std::shared_ptr<const PortableSceneImage> image) {
+    auto index = uint32_t(_Images.size());
+    _ImageBytes += image->rgba.size() * sizeof(uint32_t) + image->depth.size();
+    _Images.push_back(std::move(image));
+    // Immutable packets keep their images alive until the consumer finishes.
+    // Discard an old CPU texture cache on the next frame if animations, zoom
+    // or lighting variants exceeded the portable allocation budget.
+    constexpr size_t maximumImageBytes = 12u * 1024u * 1024u;
+    if (_ImageBytes > maximumImageBytes) _ResetNextFrame = true;
+    return index;
+}
+
+void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
+        const Utils::WorldCamera& camera, st::Vector2 scroll,
+        const st::Color* ambient, const Common::TS1::VisualLighting* light) {
+    if (!_Active) return;
+    using Visual = Common::TS1::VisualLighting;
+    auto* color = sprite.Pixel;
+    const auto& src = sprite.SrcRect;
+    const auto& dst = sprite.AbsoluteDestRect;
+    if (!color || !color->HasColor() || color->Width <= 0 || color->Height <= 0 ||
+        dst.Width <= 0 || dst.Height <= 0 || src.Width <= 0 || src.Height <= 0) return;
+    const int x = dst.X - int(scroll.X), y = dst.Y - int(scroll.Y);
+    if (x >= _Building->Width || y >= _Building->Height ||
+        x + dst.Width <= 0 || y + dst.Height <= 0) return;
+
+    const bool hasDepth = sprite.RenderMode == _2DBatchRenderMode::Z_BUFFER ||
+        sprite.RenderMode == _2DBatchRenderMode::WALL;
+    auto* depth = hasDepth && sprite.Depth && sprite.Depth->Alpha8 &&
+        sprite.Depth->Width > 0 && sprite.Depth->Height > 0 ? sprite.Depth : nullptr;
+    auto* mask = sprite.RenderMode == _2DBatchRenderMode::WALL && sprite.Mask &&
+        sprite.Mask->HasColor() && sprite.Mask->Width > 0 && sprite.Mask->Height > 0 ? sprite.Mask : nullptr;
+    const bool grayscale = hasDepth && sprite.Room == 65533;
+    const bool opaque = sprite.OriginalOpaqueObject && !sprite.PlacementRejected &&
+        !grayscale && depth && color->Palette;
+    const bool visual = light && sprite.VisualSample >= 0 &&
+        light->IsKey(uint16_t(sprite.VisualSample));
+    int tone = -1;
+    if (visual) {
+        const auto key = sprite.VisualSample;
+        tone = key == Visual::BaseKey ? 32 : key == Visual::JunctionKey ?
+            light->JunctionAmbientTone : light->Tones[key - Visual::FirstKey];
+    }
+    const bool fractional = visual && !grayscale && sprite.OriginalFractionalObject &&
+        !sprite.PlacementRejected && depth && color->Palette;
+    const SpriteKey key{color, depth, mask, src.X, src.Y, src.Width, src.Height,
+        dst.Width, dst.Height, sprite.FlipHorizontally, sprite.FlipVertically,
+        opaque, tone, grayscale, sprite.PlacementRejected, fractional};
+    auto existing = _SpriteImages.find(key);
+    uint32_t imageIndex;
+    if (existing != _SpriteImages.end()) imageIndex = existing->second;
+    else {
+        auto image = std::make_shared<PortableSceneImage>();
+        image->width = dst.Width;
+        image->height = dst.Height;
+        image->from_palette = color->Palette != nullptr;
+        const size_t pixels = size_t(dst.Width) * dst.Height;
+        image->rgba.reserve(pixels);
+        if (depth) image->depth.reserve(pixels);
+        for (int row = 0; row < dst.Height; ++row) for (int column = 0; column < dst.Width; ++column) {
+            const double u = src.X + (sprite.FlipHorizontally ? 1.0 - (column + .5) / dst.Width :
+                (column + .5) / dst.Width) * src.Width;
+            const double v = src.Y + (sprite.FlipVertically ? 1.0 - (row + .5) / dst.Height :
+                (row + .5) / dst.Height) * src.Height;
+            const int px = Texel(u, color->Width, color->Width);
+            const int py = Texel(v, color->Height, color->Height);
+            auto c = Read(*color, px, py);
+            if (mask) {
+                const int mx = Texel(u, color->Width, mask->Width);
+                const int my = Texel(v, color->Height, mask->Height);
+                c.A = Read(*mask, mx, my).A;
+            }
+            if (opaque) {
+                const auto sample = size_t(py) * color->Width + px;
+                if (c.A || (color->ZeroAlphaRunBits &&
+                    (color->ZeroAlphaRunBits[sample / 8] & (1u << (sample % 8))))) c.A = 255;
+            }
+            if (hasDepth && (c.A <= 2 || (fractional && (c.A >> 3) < 8))) c.A = 0;
+            if (visual) {
+                const auto lit = light->Transform(c, uint16_t(sprite.VisualSample));
+                c.R = lit.R; c.G = lit.G; c.B = lit.B;
+            }
+            if (grayscale || sprite.PlacementRejected) {
+                const unsigned gray = (c.R * 77u + c.G * 151u + c.B * 28u) >> 8;
+                if (sprite.PlacementRejected) {
+                    c.R = uint8_t((3 * gray + 255) / 4);
+                    c.G = c.B = uint8_t(3 * gray / 4);
+                } else c.R = c.G = c.B = uint8_t(gray);
+            }
+            image->rgba.push_back(Pack(c));
+            if (depth) {
+                const int zx = Texel(u, color->Width, depth->Width);
+                const int zy = Texel(v, color->Height, depth->Height);
+                image->depth.push_back(depth->Alpha8[size_t(zy) * depth->Width + zx]);
+            }
+        }
+        imageIndex = AddImage(std::move(image));
+        _SpriteImages.emplace(key, imageIndex);
+    }
+    const auto tint = ambient && hasDepth && !visual && !grayscale ?
+        ambient[sprite.Room] : st::Color::White();
+    const auto back = sprite.AbsoluteWorldPosition + _2DWorldBatch::BackOffForRot(camera.Rotation);
+    const auto front = back + _2DWorldBatch::FrontDirForRot(camera.Rotation);
+    float backDepth = camera.Depth(back);
+    const float step = (camera.Depth(front) - backDepth) / (255.f * .4f);
+    if (hasDepth && !depth) backDepth += 255.f * step;
+    const uint8_t order=sprite.RenderMode==_2DBatchRenderMode::NO_DEPTH?0:
+        sprite.RenderMode==_2DBatchRenderMode::Z_BUFFER?1:2;
+    _Building->Sprites.push_back({imageIndex,x,y,sprite.ObjectID,backDepth,step,Pack(tint),hasDepth,order});
+}
+
+void PortableSceneCollector::SetAvatarReadModel(std::shared_ptr<const PortableAvatarReadModel> snapshot) {
+    if (_Building) _Building->AvatarReadModel=std::move(snapshot);
+}
+
+void PortableSceneCollector::SubmitTriangle(const Vitaboy::Texture& texture,
+        PortableSceneTriangle triangle) {
+    if (!_Active || texture.Width <= 0 || texture.Height <= 0) return;
+    auto found = _AvatarImages.find(&texture);
+    if (found != _AvatarImages.end()) triangle.ImageIndex = found->second;
+    else {
+        auto image = std::make_shared<PortableSceneImage>();
+        image->width = texture.Width;
+        image->height = texture.Height;
+        image->from_palette = texture.Paletted;
+        image->rgba.reserve(size_t(texture.Width) * texture.Height);
+        for (int y = 0; y < texture.Height; ++y)
+            for (int x = 0; x < texture.Width; ++x) image->rgba.push_back(texture.Fetch(x,y));
+        triangle.ImageIndex = AddImage(std::move(image));
+        _AvatarImages.emplace(&texture, triangle.ImageIndex);
+    }
+    for (int i = 0; i < 3; ++i) {
+        triangle.U[i] *= texture.Width;
+        triangle.V[i] *= texture.Height;
+    }
+    _Building->Triangles.push_back(triangle);
+}
+
+PortableSceneCollector::AvatarPose PortableSceneCollector::PlanAvatar(int32_t identity,
+        uint64_t context, uint64_t pose, st::Vector3 position, bool priority, bool countBuild) {
+    auto found=_AvatarMeshes.find(identity);
+    if (found!=_AvatarMeshes.end() && _Building && found->second.Context==context) {
+        const auto& cached=found->second;
+        const float dx=position.X-cached.Position.X,dy=position.Y-cached.Position.Y;
+        if (cached.Pose==pose) return AvatarPose::Reuse;
+        // Selected and nearby Sims stay current. Camera, material and light
+        // changes invalidate the context, as do movement and pose age.
+        const bool deferred=!priority && !cached.Triangles.empty() && _OtherPoses>=3 &&
+            _SceneFrame-cached.LastFrame<3 && dx*dx+dy*dy<=1.f &&
+            std::abs(position.Z-cached.Position.Z)<0.5f;
+        if (deferred) return AvatarPose::Defer;
+    }
+    if (countBuild && !priority) ++_OtherPoses;
+    return AvatarPose::Build;
+}
+
+size_t PortableSceneCollector::AppendAvatar(int32_t identity, AvatarPose decision) {
+    const auto& cached=_AvatarMeshes.at(identity);
+    _Building->Triangles.insert(_Building->Triangles.end(),cached.Triangles.begin(),cached.Triangles.end());
+    _UsedAvatars.insert(identity);
+    if (decision==AvatarPose::Defer) ++_Building->AvatarPosesDeferred;
+    else ++_Building->AvatarPosesReused;
+    return cached.Triangles.size();
+}
+
+bool PortableSceneCollector::ReuseAvatar(int32_t identity, uint64_t context, uint64_t pose,
+        st::Vector3 position, bool priority, size_t& triangles) {
+    const auto decision=PlanAvatar(identity,context,pose,position,priority,false);
+    if (decision==AvatarPose::Build) return false;
+    triangles=AppendAvatar(identity,decision);
+    return true;
+}
+
+void PortableSceneCollector::SaveAvatar(int32_t identity, uint64_t context, uint64_t pose,
+        st::Vector3 position, bool priority, size_t first, bool counted) {
+    auto& cached=_AvatarMeshes[identity];
+    cached.Context=context;cached.Pose=pose;cached.LastFrame=_SceneFrame;cached.Position=position;
+    cached.Triangles.assign(_Building->Triangles.begin()+first,_Building->Triangles.end());
+    _UsedAvatars.insert(identity);
+    ++_Building->AvatarPosesBuilt;
+    if (!priority && !counted) ++_OtherPoses;
+}
+
+void PortableSceneCollector::Finish() {
+    if (!_Active) return;
+    _Building->ImageGeneration = _ImageGeneration;
+    _Building->TerrainGeneration = _TerrainGeneration;
+    _Building->Terrain = _Terrain;
+    _Building->Images = _Images;
+    _Latest = std::move(_Building);
+    for(auto it=_Objects.begin();it!=_Objects.end();) {
+        if(!_UsedObjects.count(it->first))it=_Objects.erase(it);
+        else ++it;
+    }
+    for(auto it=_RawObjects.begin();it!=_RawObjects.end();) {
+        if(!_UsedObjects.count(it->first))it=_RawObjects.erase(it);
+        else ++it;
+    }
+    for(auto it=_AvatarMeshes.begin();it!=_AvatarMeshes.end();) {
+        if(!_UsedAvatars.count(it->first))it=_AvatarMeshes.erase(it);
+        else ++it;
+    }
+    _Active = false;
+}
+
+bool PortableSceneCollector::AppendArchitecture() {
+    if (!_Architecture || !_Building) return false;
+    if (_SpriteGroups) _Building->ArchitectureSprites=_Architecture;
+    else _Building->Sprites.insert(_Building->Sprites.end(),_Architecture->begin(),_Architecture->end());
+    return true;
+}
+
+void PortableSceneCollector::SaveArchitecture() {
+    if (_SpriteGroups) {
+        _Architecture=std::make_shared<PortableSpriteGroup>(std::move(_Building->Sprites));
+        _Building->Sprites.clear();
+        _Building->ArchitectureSprites=_Architecture;
+    } else _Architecture=std::make_shared<PortableSpriteGroup>(_Building->Sprites);
+}
+
+bool PortableSceneCollector::AppendObject(uintptr_t identity) {
+    if (_RawObjectsEnabled) {
+        const auto raw=_RawObjects.find(identity);
+        if (raw!=_RawObjects.end()) {
+            if (raw->second.PotentiallyVisible) {
+                _Building->ObjectSprites.push_back(nullptr);
+                _Building->RawObjectSprites.push_back(raw->second.Group);
+            }
+            _UsedObjects.insert(identity);
+            return true;
+        }
+    }
+    auto found=_Objects.find(identity);
+    if (found==_Objects.end() || !_Building) return false;
+    if (_SpriteGroups) {
+        _Building->ObjectSprites.push_back(found->second);
+        if (_RawObjectsEnabled) _Building->RawObjectSprites.push_back(nullptr);
+    }
+    else _Building->Sprites.insert(_Building->Sprites.end(),found->second->begin(),found->second->end());
+    _UsedObjects.insert(identity);
+    return true;
+}
+
+void PortableSceneCollector::SaveObject(uintptr_t identity,size_t first) {
+    const auto begin=_Building->Sprites.begin()+first;
+    auto group=std::make_shared<PortableSpriteGroup>(begin,_Building->Sprites.end());
+    if (_SpriteGroups) {
+        // The consumer draws each batch mode globally, preserving the authored
+        // order of the objects. An unchanged object never sorts its sprites again.
+        std::stable_sort(group->begin(),group->end(),
+            [](const auto& a,const auto& b){return a.OrderMode<b.OrderMode;});
+        _Building->ObjectSprites.push_back(group);
+        if (_RawObjectsEnabled) _Building->RawObjectSprites.push_back(nullptr);
+        _Building->Sprites.erase(begin,_Building->Sprites.end());
+    }
+    _RawObjects.erase(identity);
+    _Objects[identity]=std::move(group);
+    _UsedObjects.insert(identity);
+}
+
+void PortableSceneCollector::SaveRawObject(uintptr_t identity,PortableRawSpriteGroup group) {
+    auto packet=std::make_shared<PortableRawSpriteGroup>(std::move(group));
+    // Raw screen coordinates are fixed for this captured group. A camera,
+    // dimension or visual-command change invalidates the group cache. Omit
+    // completely invisible groups from the consumer's packet without
+    // discarding their immutable source descriptors. Unknown headers stay.
+    const bool visible=std::any_of(packet->begin(),packet->end(),[&](const PortableRawSprite& sprite){
+        const auto& asset=sprite.Asset;
+        if (!asset || !asset->HasHeader) return true;
+        if ((asset->KnownFlags&3)!=3) return false;
+        return sprite.Visible(asset->KnownWidth,asset->KnownHeight,_Building->Width,_Building->Height);
+    });
+    _Objects.erase(identity);
+    _RawObjects[identity]={packet,visible};
+    if (visible) {
+        _Building->ObjectSprites.push_back(nullptr);
+        _Building->RawObjectSprites.push_back(std::move(packet));
+    }
+    _UsedObjects.insert(identity);
+}
+
+std::shared_ptr<const PortableRawSpriteAsset> PortableSceneCollector::DescribeRawAsset(
+        FSO::Files::Formats::IFF::Chunks::SPR2& sprite,const FSO::Files::Formats::IFF::Chunks::SPR2Frame& frame) {
+    auto found=_RawAssets.find(&frame);
+    if (found!=_RawAssets.end()) return found->second;
+    auto* iff=sprite.ChunkParent;
+    if (_RawAssets.size()>=2048) return {};
+    if (!iff || iff->SourcePath.empty() || sprite.AddedByPatch || !frame.PixelData.empty() ||
+        frame.SrcOffset<0 || frame.SrcSize<16 || frame.SrcSize>256*1024)
+        return {};
+    auto palettes=_RawPalettes.find(iff);
+    if (palettes==_RawPalettes.end()) {
+        auto captured=std::make_shared<std::vector<PortableSpritePalette>>();
+        for (auto* palette:iff->List<FSO::Files::Formats::IFF::Chunks::PALT>()) {
+            PortableSpritePalette entry;
+            entry.ID=palette->ChunkID;
+            std::copy_n(palette->Colors.begin(),std::min<size_t>(256,palette->Colors.size()),entry.Colors.begin());
+            captured->push_back(std::move(entry));
+        }
+        palettes=_RawPalettes.emplace(iff,std::move(captured)).first;
+    }
+    auto asset=std::make_shared<PortableRawSpriteAsset>();
+    asset->Path=iff->SourcePath;asset->Offset=frame.SrcOffset;asset->Length=frame.SrcSize;
+    asset->Version=frame.EncodedVersion();asset->DefaultPalette=sprite.DefaultPaletteID;
+    asset->KnownWidth=frame.HasEncodedHeader?frame.EncodedWidth:frame.Width;
+    asset->KnownHeight=frame.HasEncodedHeader?frame.EncodedHeight:frame.Height;
+    asset->KnownFlags=frame.EncodedFlags;asset->HasHeader=frame.HasEncodedHeader;
+    asset->Palettes=palettes->second;
+    _RawAssets.emplace(&frame,asset);
+    return asset;
+}
+
+void PortableSceneCollector::FinishObjectGroup(size_t first) {
+    // The CPU batch draws modes in three global passes, preserving submission
+    // order within a pass. The fallback captures all objects as a single group.
+    auto begin=_Building->Sprites.begin()+first;
+    std::stable_sort(begin,_Building->Sprites.end(),
+        [](const auto& a,const auto& b){return a.OrderMode<b.OrderMode;});
+    if (_SpriteGroups && begin!=_Building->Sprites.end()) {
+        _Building->ObjectSprites.push_back(std::make_shared<PortableSpriteGroup>(begin,_Building->Sprites.end()));
+        if (_RawObjectsEnabled) _Building->RawObjectSprites.push_back(nullptr);
+        _Building->Sprites.erase(begin,_Building->Sprites.end());
+    }
+}
+
+void PortableSceneCollector::InvalidateCommands() {
+    _Architecture.reset();
+    _Objects.clear();
+    _RawObjects.clear();
+    _UsedObjects.clear();
+}
+
+void PortableSceneCollector::InvalidateImages() {
+    if (_Active) {
+        _ResetNextFrame = true;
+        return;
+    }
+    _SpriteImages.clear();
+    _RawAssets.clear();_RawPalettes.clear();
+    _AvatarImages.clear();
+    _Images.clear();
+    InvalidateCommands();
+    _AvatarMeshes.clear();
+    _UsedAvatars.clear();
+    ++_ImageGeneration;
+    _ImageBytes = 0;
+    _ResetNextFrame = false;
+}
+
+void PortableSceneCollector::Invalidate() {
+    _Active = false;
+    _Building.reset();
+    _Latest.reset();
+    _Terrain.reset();
+    InvalidateImages();
+    ++_TerrainGeneration;
+}
+}

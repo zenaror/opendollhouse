@@ -186,6 +186,7 @@ set(ODH_ENGINE_SOURCES
   odh-engine/src/content/WorldWallProvider.cpp
   odh-engine/src/world/World.cpp
   odh-engine/src/world/World2D.cpp
+  odh-engine/src/world/PortableScene.cpp
   odh-engine/src/world/WorldState.cpp
   odh-engine/src/world/components/FloorComponent.cpp
   odh-engine/src/world/components/ObjectComponent.cpp
@@ -1012,6 +1013,24 @@ if(BUILD_TESTING)
   add_executable(odh-player-action-contract tests/player_action_contract.cpp)
   target_link_libraries(odh-player-action-contract PRIVATE odh_engine)
   add_test(NAME player-action-contract COMMAND odh-player-action-contract)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    find_package(Threads REQUIRED)
+    add_executable(odh-vita-scene-mailbox-contract
+      tests/vita_scene_mailbox_contract.cpp
+      platform/vita/VitaFrameWorker.cpp
+      platform/vita/VitaPoseComposer.cpp
+      platform/vita/VitaRawSpriteComposer.cpp
+      platform/vita/VitaSceneStage.cpp
+      platform/vita/VitaScenePlan.cpp
+      platform/vita/retained_renderer/render/draw_list.cpp)
+    target_include_directories(odh-vita-scene-mailbox-contract PRIVATE platform/vita platform/vita/retained_renderer)
+    target_link_libraries(odh-vita-scene-mailbox-contract PRIVATE odh_engine Threads::Threads)
+    add_test(NAME vita-scene-mailbox-contract COMMAND odh-vita-scene-mailbox-contract)
+    add_executable(odh-vita-sprite-payload-cache-contract tests/vita_sprite_payload_cache_contract.cpp)
+    target_include_directories(odh-vita-sprite-payload-cache-contract PRIVATE odh-engine/src)
+    target_compile_features(odh-vita-sprite-payload-cache-contract PRIVATE cxx_std_17)
+    add_test(NAME vita-sprite-payload-cache-contract COMMAND odh-vita-sprite-payload-cache-contract)
+  endif()
   add_executable(odh-engine-link-contract tests/engine_link_contract.cpp)
   target_link_libraries(odh-engine-link-contract PRIVATE odh_engine)
   add_test(NAME engine-link-contract COMMAND odh-engine-link-contract)

@@ -20,6 +20,7 @@
 #ifdef __vita__
 #include <climits>
 #include <psp2/io/stat.h>
+#include "common/VitaVmMetadataTrace.h"
 #elif !defined(_WIN32)
 #include <sys/types.h>
 #endif
@@ -374,12 +375,25 @@ inline int64_t FileSizeAndRewind(FILE* stream, const std::string& path) {
 /// File.ReadAllBytes equivalent (fopen works on the 3DS sdmc).
 /// Returns false when the complete file could not be read (see LastFileError).
 inline bool ReadAllBytes(const std::string& path, std::vector<uint8_t>& out, uint64_t maxBytes = UINT64_MAX) {
+    auto open=[&] {
+#if defined(__vita__)
+        namespace trace=FSO::Common::VitaVmMetadataTrace;
+        return trace::TimeDefinitionIO(trace::FileOperation::Open,[&]{return std::fopen(path.c_str(),"rb");});
+#else
+        return std::fopen(path.c_str(),"rb");
+#endif
+    };
     errno = 0;
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f && RetryAfterReleasingFileHandles(errno) && ReleaseFileHandles) { ReleaseFileHandles(); errno = 0; f = std::fopen(path.c_str(), "rb"); }
+    FILE* f = open();
+    if (!f && RetryAfterReleasingFileHandles(errno) && ReleaseFileHandles) { ReleaseFileHandles(); errno = 0; f = open(); }
     if (!f) { LastFileError = path + ": " + (errno ? std::strerror(errno) : "cannot open"); return false; }
     std::setvbuf(f, nullptr, _IONBF, 0); // one big fread
+#if defined(__vita__)
+    namespace trace=FSO::Common::VitaVmMetadataTrace;
+    const auto n = trace::TimeDefinitionIO(trace::FileOperation::Size,[&]{return FileSizeAndRewind(f,path);});
+#else
     const auto n = FileSizeAndRewind(f, path);
+#endif
     if (n < 0 || uint64_t(n) > maxBytes || uint64_t(n) > out.max_size()) {
         LastFileError = path + ": cannot get a usable size";
         std::fclose(f);
@@ -387,7 +401,13 @@ inline bool ReadAllBytes(const std::string& path, std::vector<uint8_t>& out, uin
     }
     try { out.resize((size_t)n); }
     catch (...) { std::fclose(f); throw std::runtime_error(path + ": out of memory reading " + std::to_string(n) + " bytes"); }
+#if defined(__vita__)
+    size_t got = n ? trace::TimeDefinitionIO(trace::FileOperation::Read,[&]{
+        return std::fread(out.data(),1,(size_t)n,f);
+    }) : 0;
+#else
     size_t got = n ? std::fread(out.data(), 1, (size_t)n, f) : 0;
+#endif
     const bool complete = got == out.size() && !std::ferror(f);
     std::fclose(f);
     if (!complete) {

@@ -7,6 +7,10 @@
 #include "vitaboy/Mesh.h"
 #include "vitaboy/BCFReadProxy.h"
 #include <cctype>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <new>
 
 namespace FSO { namespace Vitaboy {
 
@@ -73,6 +77,49 @@ void Mesh::Prepare(Bone* bone) {
     }
 }
 
+const std::vector<MeshBoneBounds>& Mesh::BoneBounds(size_t boneCount) {
+    if (!m_Prepared || boneCount == 0 || boneCount > 64) {
+        InvalidateMesh();
+        return m_BoneBounds;
+    }
+    if (boneCount == m_BoundsBoneCount) return m_BoneBounds;
+    m_BoundsBoneCount = boneCount;
+    m_BoneBounds.clear();
+
+    std::array<MeshBoneBounds, 64> bounds{};
+    std::array<bool, 64> assigned{};
+    auto include = [&](float index, const Vector3& v) {
+        if (!std::isfinite(index) || !std::isfinite(v.X) ||
+            !std::isfinite(v.Y) || !std::isfinite(v.Z)) return false;
+        // Match the renderer's truncation and its fallback to bone zero.
+        const int bone = index > -1.f && index < float(boneCount)
+            ? static_cast<int>(index) : 0;
+        auto& b = bounds[bone];
+        if (!assigned[bone]) {
+            b = {bone, v, v};
+            assigned[bone] = true;
+        } else {
+            b.Minimum = {std::min(b.Minimum.X, v.X), std::min(b.Minimum.Y, v.Y), std::min(b.Minimum.Z, v.Z)};
+            b.Maximum = {std::max(b.Maximum.X, v.X), std::max(b.Maximum.Y, v.Y), std::max(b.Maximum.Z, v.Z)};
+        }
+        return true;
+    };
+    for (const auto& v : VertexBuffer) {
+        const float w = v.Parameters.Z;
+        if (!(w >= 0.f && w <= 1.f) || !include(v.Parameters.X, v.Position) ||
+            (w != 0.f && !include(v.Parameters.Y, v.BvPosition)))
+            return m_BoneBounds;
+    }
+    try {
+        m_BoneBounds.reserve(std::count(assigned.begin(), assigned.end(), true));
+        for (size_t i = 0; i < boneCount; ++i)
+            if (assigned[i]) m_BoneBounds.push_back(bounds[i]);
+    } catch (const std::bad_alloc&) {
+        m_BoneBounds.clear();
+    }
+    return m_BoneBounds;
+}
+
 void Mesh::Read(const std::vector<uint8_t>& data, bool bmf, bool keepBlendNormals) {
     BinaryReadProxy io(data, bmf ? st::Endian::Little : st::Endian::Big);
     Read(io, bmf, keepBlendNormals);
@@ -90,6 +137,8 @@ void Mesh::Read(const std::vector<uint8_t>& data, bool bmf, bool keepBlendNormal
 ///   int32 realVertexCount+blendVertexCount, then real vertices then blend vertices,
 ///        each (float px,py,pz, nx,ny,nz) with x negated for XNA handedness.
 void Mesh::Read(IOProxy& io, bool bmf, bool keepBlendNormals) {
+    InvalidateMesh();
+    m_Prepared = false;
     if (bmf) {
         SkinName = io.ReadPascalString();
         TextureName = io.ReadPascalString();

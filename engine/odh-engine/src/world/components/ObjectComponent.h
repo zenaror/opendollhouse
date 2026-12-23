@@ -83,10 +83,14 @@ public:
     bool PreparedSpriteHasPartialAlpha() const { return dgrp.HasPartialAlpha(); }
 
     void ValidateSprite(WorldState& world, const st::Vector3* position = nullptr);
+    // World::PreDraw calls Update before the portable snapshot is captured.
+    // That update has already resolved container/slot placement for this view.
+    st::Vector3 PreparedDrawPosition() { return HasLast ? LastPosition : DrawPosition(); }
     st::Vector2 GetScreenPos(WorldState& world);
 
     void Update(WorldState& world) override;
     void Draw(WorldState& world) override;
+    bool CaptureRaw(WorldState& world,std::vector<PortableRawSprite>& output);
 
     static const st::Vector2 PosCenterOffsets[3];
 

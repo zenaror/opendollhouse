@@ -154,15 +154,28 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame& frame,const StatusHud& sta
                                     const std::string* localized_heading,
                                     const OriginalMotivePanelGeometry* prepared_geometry,
                                     const std::array<int,8>* change_arrows) {
+    return draw_motive_panel_layers(frame,state,language,original_panel_art,original_layout,
+        localized_labels,localized_heading,prepared_geometry,change_arrows,MotivePanelLayer::Full);
+}
+
+MotivePanelResult draw_motive_panel_layers(odh::RasterFrame& frame,const StatusHud& state,
+        std::uint8_t language,const odh::BitmapImage* original_panel_art,
+        const OriginalControlPanelLayout* original_layout,
+        const std::array<std::string,8>* localized_labels,const std::string* localized_heading,
+        const OriginalMotivePanelGeometry* prepared_geometry,const std::array<int,8>* change_arrows,
+        MotivePanelLayer layer,std::vector<MotiveMeterRect>* rectangles) {
+    const bool staticLayer=layer!=MotivePanelLayer::Meters;
+    if(rectangles && staticLayer)throw std::invalid_argument("native meter list requires the meter layer");
+    const bool meters=layer!=MotivePanelLayer::Static;
     (void)motive_labels(language);
     if(frame.width<160||frame.height<120||
-       frame.pixels.size()!=static_cast<std::size_t>(frame.width)*frame.height)
+       (!rectangles&&frame.pixels.size()!=static_cast<std::size_t>(frame.width)*frame.height))
         throw std::invalid_argument("motive panel requires a valid frame of at least 160x120");
 
     constexpr std::int32_t panel_height=96;
     const auto panel_y=static_cast<std::int32_t>(frame.height)-panel_height;
-    if(!original_layout)fill_rect(frame,0,panel_y,static_cast<std::int32_t>(frame.width),panel_height,{17,22,29,255});
-    if(original_panel_art&&!original_layout){
+    if(staticLayer&&!original_layout)fill_rect(frame,0,panel_y,static_cast<std::int32_t>(frame.width),panel_height,{17,22,29,255});
+    if(staticLayer&&original_panel_art&&!original_layout){
         const auto art_y=static_cast<std::int32_t>(frame.height)-
             static_cast<std::int32_t>(std::min<std::uint32_t>(100,original_panel_art->height));
         (void)odh::blit_color_keyed_bitmap(frame,*original_panel_art,0,art_y,{255,0,255});
@@ -174,7 +187,7 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame& frame,const StatusHud& sta
     if(geometry&&geometry->tall&&(!original_panel_art||
        original_panel_art->pixels.size()!=std::size_t(original_panel_art->width)*original_panel_art->height))
         throw std::invalid_argument("prepared tall Needs geometry requires its original artwork");
-    if(geometry&&geometry->tall) {
+    if(staticLayer&&geometry&&geometry->tall) {
         // Natural asset pixels and its alpha/corner are preserved. Only the
         // final flat column repeats when a wider desktop outgrows the art.
         odh::blit_rgba_bitmap(frame,*original_panel_art,geometry->artwork);
@@ -183,7 +196,7 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame& frame,const StatusHud& sta
             {right,geometry->artwork.y,int(frame.width)-right,geometry->artwork.height},
             odh::UiBitmapRect{int(original_panel_art->width)-1,0,1,int(original_panel_art->height)});
     }
-    if(original_layout){
+    if(staticLayer&&original_layout){
         const auto& box=geometry->title;
         TextOverlayStyle title;title.x=box.x;title.y=box.y;title.width=box.width;title.height=box.height;
         title.padding=0;title.font_size_px=geometry->title_font_size_px;
@@ -194,6 +207,10 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame& frame,const StatusHud& sta
     const auto column_width=(static_cast<std::int32_t>(frame.width)-16)/4;
     const auto row_height=38;
     MotivePanelResult result{};
+    const auto paint_meter=[&](int x,int y,int width,int height,Color color){
+        if(rectangles)rectangles->push_back({{x,y,width,height},color});
+        else fill_rect(frame,x,y,width,height,color);
+    };
     result.bar_pixels=0;
     for(std::size_t index=0;index<label_list.size();++index){
         const auto row=static_cast<std::int32_t>(index/4);
@@ -202,15 +219,18 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame& frame,const StatusHud& sta
             BuyUiRect{8+column*column_width,panel_y+4+row*row_height,column_width-4,row_height};
         const auto x=box.x,y=box.y;
         const auto label_height=geometry?box.height:17;
-        odh_host::TextOverlayStyle style;
-        style.x=x;style.y=y;style.width=std::max(1,box.width);style.height=label_height;
-        style.font_size_px=geometry?geometry->label_font_size_px:13;
-        style.padding=original_layout?0:1;
-        style.centered=original_layout!=nullptr;
-        style.foreground={232,232,255,255};style.background={17,22,29,0};
-        const auto text=draw_text_overlay(frame,localized_labels?std::string_view((*localized_labels)[index]):label_list[index],language,style);
-        result.labels_drawn++;
-        result.missing_glyphs+=text.missing_glyphs;
+        if(staticLayer) {
+            odh_host::TextOverlayStyle style;
+            style.x=x;style.y=y;style.width=std::max(1,box.width);style.height=label_height;
+            style.font_size_px=geometry?geometry->label_font_size_px:13;
+            style.padding=original_layout?0:1;
+            style.centered=original_layout!=nullptr;
+            style.foreground={232,232,255,255};style.background={17,22,29,0};
+            const auto text=draw_text_overlay(frame,localized_labels?std::string_view((*localized_labels)[index]):label_list[index],language,style);
+            result.labels_drawn++;
+            result.missing_glyphs+=text.missing_glyphs;
+        }
+        if(!meters)continue;
 
         const auto meter=geometry?geometry->meters[index]:
             BuyUiRect{x,y+label_height+2,std::max(3,box.width-2),9};
@@ -227,14 +247,14 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame& frame,const StatusHud& sta
         // Original needs are five-pixel meters, not one-pixel lines inside a
         // heavy diagnostic border. The value boundary stays a black divider.
         const auto border=original_layout?0:1;
-        if(border)fill_rect(frame,bar_x,bar_y,bar_width,bar_height,{10,12,15,255});
+        if(border)paint_meter(bar_x,bar_y,bar_width,bar_height,{10,12,15,255});
         const auto inside_height=std::max(1,bar_height-2*border),inside_width=bar_width-2*border;
-        fill_rect(frame,bar_x+border,bar_y+border,inside_width,inside_height,background);
+        paint_meter(bar_x+border,bar_y+border,inside_width,inside_height,background);
         const auto active=static_cast<std::int32_t>(inside_width*portion);
-        if(active>0){fill_rect(frame,bar_x+border,bar_y+border,active,inside_height,foreground);
+        if(active>0){paint_meter(bar_x+border,bar_y+border,active,inside_height,foreground);
             result.bar_pixels+=static_cast<std::size_t>(active)*static_cast<std::size_t>(inside_height);}
         if(original_layout&&value&&active>0&&active<inside_width)
-            fill_rect(frame,bar_x+active,bar_y,1,bar_height,{0,0,0,255});
+            paint_meter(bar_x+active,bar_y,1,bar_height,{0,0,0,255});
         if(original_layout&&value&&change_arrows){
             // Complete's observed left chevron is 3x5 pixels, rows1/2/3/2/1,
             // 4px pitch and a1px gap to the meter. The existing history owns
@@ -250,6 +270,14 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame& frame,const StatusHud& sta
                     if(change>0?col>2-std::abs(row-2):col<std::abs(row-2))continue;
                     const int x=anchor+int(std::lround(col*scale)),y=bar_y+int(std::lround(row*scale));
                     const int right=anchor+int(std::lround((col+1)*scale)),bottom=bar_y+int(std::lround((row+1)*scale));
+                    if(rectangles) {
+                        if(right>x && bottom>y) {
+                            auto tint=color;tint[3]=uint8_t(alpha);
+                            rectangles->push_back({{x,y,right-x,bottom-y},tint});
+                            result.arrow_pixels+=size_t(right-x)*(bottom-y);
+                        }
+                        continue;
+                    }
                     for(int yy=std::max(0,y);yy<std::min(int(frame.height),bottom);++yy)
                         for(int xx=std::max(0,x);xx<std::min(int(frame.width),right);++xx){
                             auto& pixel=frame.pixels[std::size_t(yy)*frame.width+xx];

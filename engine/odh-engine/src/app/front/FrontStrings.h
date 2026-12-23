@@ -10,10 +10,14 @@
 //   155 splashprogress   169/170/173/174 Downtown/Vacation/Studio Town/Magic Town screen tooltips
 //   212/213 Go Downtown / Vacation dialogs   225 change-button failure tooltips   260/261 visit mode
 #pragma once
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <map>
 #include <string>
 #include <vector>
+
+namespace FSO::Files::Formats::IFF::Chunks { class STR; }
 
 namespace simapp { namespace front {
 
@@ -24,6 +28,9 @@ public:
     std::string Get(int table, int index, const char* fallback = "") const;
     std::string GetUTF8(int table, int index, const char* fallback = "") const;
     bool Loaded() const { return !_Strings.empty(); }
+    using OptionsText=std::array<std::string,84>;
+    static OptionsText DecodeOptionsText(const FSO::Files::Formats::IFF::Chunks::STR&,uint8_t language);
+    const OptionsText* CachedOptionsText(const std::string& gameDataDir,uint8_t language) const;
     static FrontStrings& Get();
 
 private:
@@ -33,6 +40,9 @@ private:
         bool UTF8;
         mutable std::string Decoded;
     };
+    std::optional<OptionsText> _OptionsText;
+    std::string _OptionsSource;
+    uint8_t _OptionsLanguage=0;
     std::map<int, Entry> _Strings; // table * 10000 + index
 };
 

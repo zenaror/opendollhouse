@@ -18,7 +18,11 @@
 #include <vector>
 #include "app/Canvas.h"
 
-namespace simapp { namespace front {
+namespace simapp {
+#ifndef __3DS__
+namespace native_hud {struct DrawList;}
+#endif
+namespace front {
 
 class TS1Font {
 public:
@@ -50,6 +54,7 @@ enum class TS1Size { S9 = 9, S10 = 10, S11 = 11, S12 = 12, S14 = 14, S16 = 16, S
 
 /// Loads the fonts from UIGraphics (call once after ResGraphics::Open). Returns false if none could be read.
 bool LoadTS1Fonts();
+unsigned FontGeneration();
 bool TS1FontsLoaded();
 int TextW(TS1Size s, const std::string& text);
 int TextH(TS1Size s);
@@ -60,6 +65,11 @@ enum class PanelLabelSlot { Clock, Funds, FamilyFriends };
 void DrawPanelLabel(Canvas&, TS1Size, const Rect&, const std::string&, uint32_t color);
 void DrawPanelLabel(Canvas&, TS1Size, const Rect&, const std::string&, uint32_t color,
                     PanelLabelSlot, bool rightAligned = false);
+#ifndef __3DS__
+bool AppendNativePanelLabel(native_hud::DrawList&,TS1Size,const Rect&,const std::string&,uint32_t,PanelLabelSlot);
+bool AppendNativeFamilyFriends(native_hud::DrawList&,int canvasHeight,const std::string&);
+#endif
+
 #ifndef __3DS__
 Rect FamilyFriendsCounterBounds(int canvasHeight);
 void DrawFamilyFriendsCounter(Canvas&, const std::string&);

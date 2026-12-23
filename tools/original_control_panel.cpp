@@ -159,9 +159,16 @@ void OriginalControlPanelArt::draw_button(UiBitmapSurface frame,const std::strin
 void OriginalControlPanelArt::draw_portrait(RasterFrame& frame,BuyUiRect box,bool selected,const BitmapImage* head,bool authored_icon)const{
     draw_portrait_state(frame,box,selected?1:0,head,authored_icon);
 }
-void OriginalControlPanelArt::draw_portrait_state(RasterFrame& frame,BuyUiRect box,unsigned state,const BitmapImage* head,bool authored_icon)const{
-    if(art_.find("cpanel\\people\\peopletemplate.bmp"))
-        draw_button(frame,"cpanel\\people\\peopletemplate.bmp",box,state);
+namespace {
+template<class Emit>
+void paint_portrait(const OriginalControlPanelArt& art,BuyUiRect box,unsigned state,
+        const BitmapImage* head,bool authored_icon,Emit emit){
+    if(const auto* image=art.find("cpanel\\people\\peopletemplate.bmp")){
+        if(state>3||image->width<4||image->width%4)
+            throw FormatError("original four-state button strip is invalid");
+        const int width=int(image->width/4);
+        emit(*image,box,{width*int(state),0,width,int(image->height)});
+    }
     if(head){
         if(authored_icon){
             if(!head->width||!head->height||head->pixels.size()!=std::uint64_t(head->width)*head->height)
@@ -171,7 +178,7 @@ void OriginalControlPanelArt::draw_portrait_state(RasterFrame& frame,BuyUiRect b
             const auto scale=std::min(float(box.width)*41/(45*head->width),float(box.height)*41/(45*head->height));
             const int width=std::max(1,int(std::lround(head->width*scale)));
             const int height=std::max(1,int(std::lround(head->height*scale)));
-            blit(frame,*head,{box.x+(box.width-width)/2,box.y+(box.height-height)/2,width,height},
+            emit(*head,{box.x+(box.width-width)/2,box.y+(box.height-height)/2,width,height},
                 {0,0,int(head->width),int(head->height)});
             return;
         }
@@ -189,10 +196,22 @@ void OriginalControlPanelArt::draw_portrait_state(RasterFrame& frame,BuyUiRect b
         if(right>left&&bottom>top){
             const auto scale=std::min(float(box.width-2*inset)/(right-left),float(box.height-2*inset)/(bottom-top));
             const auto width=static_cast<int>(std::lround((right-left)*scale)),height=static_cast<int>(std::lround((bottom-top)*scale));
-            blit(frame,*head,{box.x+(box.width-width)/2,box.y+(box.height-height)/2,width,height},
+            emit(*head,{box.x+(box.width-width)/2,box.y+(box.height-height)/2,width,height},
                 {static_cast<int>(left),static_cast<int>(top),static_cast<int>(right-left),static_cast<int>(bottom-top)});
         }
     }
+ }
+}
+void OriginalControlPanelArt::draw_portrait_state(RasterFrame& frame,BuyUiRect box,unsigned state,const BitmapImage* head,bool authored_icon)const{
+    paint_portrait(*this,box,state,head,authored_icon,[&](const BitmapImage& image,BuyUiRect destination,BuyUiRect source){
+        blit(frame,image,destination,source);
+    });
+}
+void OriginalControlPanelArt::append_portrait_sprites(OriginalPanelSprites& sprites,BuyUiRect box,unsigned state,
+        const BitmapImage* head,bool authored_icon)const{
+    paint_portrait(*this,box,state,head,authored_icon,[&](const BitmapImage& image,BuyUiRect destination,BuyUiRect source){
+        sprites.push_back({&image,destination,source});
+    });
 }
 OriginalPanelAction OriginalControlPanelArt::hit(const OriginalControlPanelLayout& l,std::int32_t x,std::int32_t y,OriginalPanelState state)const{
     const auto visible=[&](const char* leaf,const BuyUiRect& box){
@@ -243,18 +262,31 @@ void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,
     draw(frame,mode,state,nullptr);
 }
 void OriginalControlPanelArt::draw(UiBitmapSurface frame,OriginalPanelMode mode,OriginalPanelState state,RetainedPanelArt* retained)const{
+    draw_impl(frame,mode,state,retained,nullptr);
+}
+OriginalPanelSprites OriginalControlPanelArt::sprites(std::uint32_t width,std::uint32_t height,
+        OriginalPanelMode mode,OriginalPanelState state)const{
+    OriginalPanelSprites sprites;
+    sprites.reserve(40);
+    draw_impl({width,height,nullptr,0,false},mode,state,nullptr,&sprites);
+    return sprites;
+}
+void OriginalControlPanelArt::draw_impl(UiBitmapSurface frame,OriginalPanelMode mode,OriginalPanelState state,
+        RetainedPanelArt* retained,OriginalPanelSprites* sprites)const{
     const auto l=original_control_panel_layout(frame.width,frame.height);
-    if(!frame.rgba || frame.pixel_count!=std::uint64_t(frame.width)*frame.height)
+    if(!sprites&&(!frame.rgba || frame.pixel_count!=std::uint64_t(frame.width)*frame.height))
         throw FormatError("UI bitmap destination frame is malformed");
     // Keep retained tiles within the canvas budget for this target.
     if(frame.width>RetainedPanelArt::max_width)retained=nullptr;
     if(retained)retained->begin();
     const auto paint=[&](const BitmapImage& image,BuyUiRect box,BuyUiRect crop){
-        if(retained)retained->add(image,box,crop);
+        if(sprites)sprites->push_back({&image,box,crop});
+        else if(retained)retained->add(image,box,crop);
         else blit(frame,image,box,crop);
     };
     const auto backdrop=[&](const BitmapImage& image,BuyUiRect box){
-        if(retained)retained->add(image,box,{0,0,int(image.width),int(image.height)});
+        if(sprites)sprites->push_back({&image,box,{0,0,int(image.width),int(image.height)}});
+        else if(retained)retained->add(image,box,{0,0,int(image.width),int(image.height)});
         else draw_backdrop(frame,image,box);
     };
     const auto control=[&](const std::string& key,BuyUiRect box,unsigned selected){

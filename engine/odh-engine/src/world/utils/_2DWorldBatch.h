@@ -21,6 +21,7 @@
 #pragma once
 #include <cstdint>
 #include <cmath>
+#include <array>
 #include <vector>
 #include <memory>
 #include <unordered_map>
@@ -33,13 +34,33 @@
 
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks { class SPRFrame; class SPR2Frame; } } } } }
 
-namespace FSO::LotView { class MosaicDepth; }
+namespace FSO::LotView { class MosaicDepth; class PortableSceneCollector; struct PortableRawSprite; }
 
 namespace FSO { namespace LotView { namespace Utils {
 
 class _2DWorldBatch {
 public:
     _2DWorldBatch();
+
+    // Commands after normal sprite preparation, in their original render
+    // groups. The owner invalidates them when scene inputs change. Texture
+    // cache revision also protects their non-owning texture views.
+    struct PreparedSprites {
+        std::array<std::vector<_2DSprite>,4> Commands;
+        uint64_t TextureRevision = 0;
+        st::Vector2 PixelOffset;
+        st::Vector3 TileOffset, WorldOffset;
+        int16_t ObjectID = 0;
+        int32_t DrawOrder = 0;
+        int LightX = 0, LightY = 0, LightSubX = 0, LightSubY = 0, LightStory = 0;
+        uint8_t LightSegments = 0;
+        bool HaveLightPosition = false, LightObject = false;
+        void Clear();
+    };
+    bool Empty() const { return SpriteIndex == 0; }
+    int16_t CurrentObjectID() const { return ObjectID; }
+    bool CapturePrepared(PreparedSprites& prepared) const;
+    bool ReplayPrepared(const PreparedSprites& prepared);
 
     bool OutputDepth = true;
     bool OBJIDMode = false;
@@ -59,6 +80,8 @@ public:
 
     /// The render target (back buffer or one of the static layer buffers).
     Framebuffer* Target = nullptr;
+    PortableSceneCollector* PortableCapture = nullptr;
+    uint64_t TextureGeneration() const { return TextureRevision; }
 
     void SetScroll(const st::Vector2& scroll) { Scroll = scroll; }
     st::Vector2 GetScroll() const { return Scroll; }
@@ -68,6 +91,7 @@ public:
 
     _2DSprite* NewSprite(_2DBatchRenderMode mode);
     void Draw(_2DSprite* sprite, bool useJunctionAmbient = false);
+    void PrepareRawSprite(PortableRawSprite& raw,st::Vector3 position,uint16_t room);
 
     /// Reset for a draw loop
     void Begin(WorldCamera* worldCamera);
@@ -93,6 +117,7 @@ public:
     static st::Vector3 BackOffForRot(WorldRotation rot);
 
 private:
+    int VisualSampleFor(const _2DSprite& sprite,bool useJunctionAmbient) const;
     std::vector<_2DSprite*> Sprites[4];
     std::vector<std::unique_ptr<_2DSprite>> SpritePool;
     size_t SpriteIndex = 0;
@@ -113,6 +138,7 @@ private:
 
     std::vector<std::unique_ptr<Texture2D::Coverage[]>> coveredRows;
     size_t coverageBytes = 0;
+    uint64_t TextureRevision = 1;
     void PrepareCoverage(Texture2D& tex);
 
     // scratch for the rasterizer (texel lookup per destination column/row)

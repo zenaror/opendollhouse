@@ -663,6 +663,8 @@ static int RunGame(bool isNew3DS, int argc, char** argv) {
     cfg.ResourcePatchRoot = resourcePatches.Root->generic_string();
     cfg.ScrollBuffer = 64;      // 3 static layers x 464x304 x 8 bytes = 3.4 MB
     cfg.VMBudgetMs = 14.0;      // at most ~14 ms of SimAntics per frame; ultra speed degrades gracefully
+    cfg.PortableFramePacing = true;
+    cfg.PortableSimulationDebt = true;
     cfg.ThumbInterval = 2;      // touch-screen copy of the lot at half rate (saves ~1.5 M instructions/frame)
     cfg.NowMs = NowMs;
     g_recordLotOpenHistory = isNew3DS;

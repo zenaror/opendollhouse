@@ -38,6 +38,11 @@ static void Palette(){
     Check(PackVisual565(st::Color::White(),16)==0x8410,"minimum ambient white");
     Check(PackVisual565(st::Color::Black(),16)==1,"original dim blue bias");
     Check(PackVisual565(st::Color::White(),VisualTone(1,2))==0xce59,"night visual cap");
+    for(unsigned tone=0;tone<=32;++tone)for(unsigned pixel=0;pixel<65536;++pixel){
+        const st::Color color(((pixel>>11)&31)<<3,((pixel>>5)&63)<<2,(pixel&31)<<3);
+        Check(PackVisual565Lookup(color,uint8_t(tone))==PackVisual565Scalar(color,uint8_t(tone)),
+            "retained visual palette must match all quantized DVD color and light combinations");
+    }
     for(int period=0;period<4;++period)for(int byte=0;byte<256;++byte){
         const float f=std::clamp(float(byte*(1.0f/255.0f)),.5f,period==0?1.0f:.8f);
         const auto tone=VisualTone(float(byte*(1.0f/255.0f)),period);

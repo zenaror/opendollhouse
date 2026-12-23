@@ -149,6 +149,7 @@ public:
     bool TS1ImmediateCallRunning() const { return TS1SynchronousActive; }
     bool TS1InitializerRunning() const { return TS1InitializerActive; }
     bool TS1SynchronousCallRunning() const { return TS1SynchronousActive || TS1FreshTickActive; }
+    bool CanWaitForPortableResource() const { return !IsCheck && !TS1SynchronousCallRunning() && !TS1NamedCheckActive; }
     void RunTS1FreshTick();
 
     VMThread(VMContext* context, VMEntity* entity, int32_t stackSize);
@@ -205,6 +206,7 @@ private:
     bool TS1SynchronousActive = false;
     bool TS1NamedCheckActive = false;
     bool TS1FreshTickActive = false;
+    uint64_t PortableRunInstructions = 0; // Count across cooperative yields of one natural run.
     std::shared_ptr<VMStackFrame> TS1SynchronousBoundary;
     VMEntity* Entity;
     bool ContinueExecution = false;

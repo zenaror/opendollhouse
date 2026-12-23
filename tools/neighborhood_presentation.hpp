@@ -31,6 +31,10 @@ class NeighborhoodOverlay {
 public:
     NeighborhoodOverlay(odh::BitmapImage image);
     void draw(odh::RasterFrame& target,int x,int y,float opacity) const;
+    // A renderer can retain a transparent texture instead of replaying runs.
+    odh::BitmapImage unpacked() const;
+    int width() const { return int(image_.width); }
+    int height() const { return int(image_.height); }
 private:
     struct Run {int x,y,length;};
     odh::BitmapImage image_;
@@ -63,6 +67,38 @@ struct PreparedNeighborhoodMap {
     std::vector<NeighborhoodMapAnimation> animations;
     std::vector<std::uint16_t> tutorial_houses;
 
+    // One hit rectangle per marker, in marker order. Existence is read from
+    // the current marker on selection, so a file-status change stays live.
+    struct LotHit { std::uint16_t house; odh::UiBitmapRect bounds; };
+    std::optional<std::vector<LotHit>> lot_hits;
+};
+
+// References only stable prepared map images; no per-frame copy of art or
+// depth is needed. The ordering and crop use the software map's own rules.
+struct NeighborhoodSceneSprite {
+    const odh::BitmapImage* image=nullptr;
+    const NeighborhoodOverlay* overlay=nullptr;
+    odh::UiBitmapRect box{};
+    float opacity=1;
+    std::optional<odh::UiBitmapRect> source;
+};
+struct NeighborhoodScenePlan {
+    unsigned width=0,height=0;
+    const std::vector<std::array<std::uint8_t,4>>* background=nullptr;
+    std::vector<NeighborhoodSceneSprite> sprites;
+    std::vector<NeighborhoodSceneSprite> warmSprites;
+    odh::RasterFrame raster_region(odh::UiBitmapRect) const;
+};
+struct NeighborhoodAtlasFrame {
+    std::uint64_t generation=0;
+    NeighborhoodScenePlan scene;
+    odh::RasterFrame toolbar;
+    struct Popup {
+        odh::UiBitmapRect box{};
+        odh::RasterFrame frame;
+    };
+    std::optional<Popup> popup;
+    std::optional<Popup> dialog;
 };
 
 std::optional<std::uint16_t> pick_map_lot(const PreparedNeighborhoodMap&,std::int32_t x,std::int32_t y);
@@ -130,8 +166,51 @@ struct NeighborhoodMapPresentation {
     struct RoofTransition {float value=0,start=0,target=0;double elapsed_ms=0;};
     std::map<std::uint16_t,RoofTransition> roofs;
     double time_ms=0;
+    bool use_house_region=false;
+    odh::RasterFrame house_region_scratch{};
+    // Optional presentation cache for a map owner whose art and portraits
+    // remain immutable until the presentation is prepared again.
+    bool use_hover_surface=false;
+    struct HoverSurface {
+        std::uint16_t house=0;
+        std::uint8_t language=0;
+        const OriginalUiArt* art=nullptr;
+        bool occupied=false;
+        int marker_x=0, marker_y=0;
+        std::uint32_t frame_width=0, frame_height=0;
+        NeighborhoodHoverText text;
+        std::string residents;
+        std::vector<std::uint32_t> members;
+        std::array<const odh::BitmapImage*,8> portraits{};
+        odh::UiBitmapRect box{};
+        std::vector<std::array<std::uint8_t,4>> before, after;
+    };
+    std::optional<HoverSurface> hover_surface;
+    bool use_toolbar_surface=false;
+    // Header and controls straddle the house popup in the original paint order.
+    // Each cache owns the exact top strip before and after its respective pass.
+    struct ToolbarSurface {
+        const OriginalUiArt* art=nullptr;
+        std::uint32_t width=0,height=0;
+        unsigned mode=0,neighborhood=0;
+        std::uint8_t language=0;
+        bool destination=false;
+        std::string cancel;
+        std::vector<std::pair<std::size_t,unsigned>> states;
+        std::vector<std::array<std::uint8_t,4>> before,after;
+    };
+    std::optional<ToolbarSurface> header_surface,controls_surface;
     void advance(const PreparedNeighborhoodMap&,double elapsed_ms);
     std::optional<std::size_t> target_at(const PreparedNeighborhoodMap&,int,int)const;
+    std::optional<NeighborhoodScenePlan> scene_plan(const PreparedNeighborhoodMap&,const OriginalUiArt*,bool preload=false) const;
+    odh::RasterFrame scene_toolbar(const NeighborhoodScenePlan&,const PreparedNeighborhoodMap&,const OriginalUiArt*,
+        const std::string& localized_cancel,std::uint8_t language,unsigned neighborhood_number);
+    bool scene_popup(NeighborhoodAtlasFrame&,const PreparedNeighborhoodMap&,const OriginalUiArt*,std::uint8_t language,
+        const NeighborhoodHoverTextProvider&,const NeighborhoodPortraitProvider& portraits,
+        const NeighborhoodPortraitProvider& known_portraits,const std::function<std::string(std::uint32_t)>& resident_name={});
+    void prepare_popup_text(const PreparedNeighborhoodMap&,const OriginalUiArt*,std::uint8_t language,
+        const NeighborhoodHoverTextProvider&,const NeighborhoodPortraitProvider& portraits,
+        const NeighborhoodPortraitProvider& known_portraits);
     odh::RasterFrame draw(const PreparedNeighborhoodMap&,const OriginalUiArt*,const std::string& localized_cancel,
         std::uint8_t language,unsigned neighborhood_number,const NeighborhoodHoverTextProvider&,
         const NeighborhoodPortraitProvider& portraits,const NeighborhoodPortraitProvider& known_portraits,

@@ -308,6 +308,7 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
     }
     // a lot switch was requested (taxi, boat, limo, phone): go
     if (_TravelPending || (hood != nullptr && hood->GameState.PendingLotSwitch > 0)) {
+        RestoreExchangedDesktopPixels();
         int16_t lot = _TravelPending ? _TravelRequest : hood->GameState.PendingLotSwitch;
         _TravelPending = false;
         if (hood != nullptr) hood->GameState.PendingLotSwitch = -1;
@@ -342,6 +343,59 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
             retry();
             return true;
         }
+        const char* travelLoadingVariant = nullptr;
+        if (_Cfg.PortableTravelLoadingVariants) {
+            using FSO::SimAntics::VMAvatar;
+            using FSO::SimAntics::Model::VMPersonDataVariable;
+            auto* vm = _Session->VM();
+            if (vm) {
+                const auto& departure = vm->Departure;
+                auto* traveller = dynamic_cast<VMAvatar*>(vm->GetObjectById(departure.caller));
+                if (traveller && departure.callerGUID &&
+                    traveller->Object->OBJ->GUID != departure.callerGUID)
+                    traveller = nullptr;
+                if (!traveller && hood && hood->GameState.DowntownSimGUID) {
+                    const auto guid = hood->GameState.DowntownSimGUID;
+                    const auto found = std::find_if(_Session->Family.begin(), _Session->Family.end(),
+                        [guid](const VMAvatar* sim) {
+                            return sim && !sim->Dead && sim->Object->OBJ->GUID == guid;
+                        });
+                    if (found != _Session->Family.end()) traveller = *found;
+                }
+                std::optional<bool> studioFameTrack;
+                if (traveller) {
+                    // TS1 person data 80 is fame; 56 is the ordinary career.
+                    studioFameTrack = traveller->GetPersonData(VMPersonDataVariable(80)) > 0 &&
+                        traveller->GetPersonData(VMPersonDataVariable::JobType) == 0;
+                }
+                travelLoadingVariant = front::FrontEnd::TravelLoadingVariant(
+                    house, _Session->HouseNumber, studioFameTrack, vm->GetGlobalValue(34) != 0);
+                if (travelLoadingVariant)
+                    Log += std::string("travel: selected loading art ") + travelLoadingVariant + "\n";
+            }
+        }
+#if defined(__vita__)
+        // Present the existing travel art while the departing lot is saved.
+        // Commit the travel request only after the save succeeds.
+        const bool earlyTravelLoading = _Cfg.PortableTravelLoadingVariants && _Cfg.Desktop && _Front;
+        const auto previousLoadHouse = _LoadHouse;
+        const auto previousTravelFrom = _TravelFrom;
+        const auto previousTravelVariant = _TravelLoadingVariant;
+        const bool previousLoadTravel = _LoadTravel;
+        if (earlyTravelLoading) {
+            _LoadHouse = house;
+            _TravelFrom = _Session->HouseNumber;
+            _TravelLoadingVariant = travelLoadingVariant;
+            _LoadTravel = true;
+            ResizeDesktopCanvas(false);
+            _Front->BeginLotLoading();
+            _Front->DrawTravelLoading(house, _TravelFrom, Top, UI(), travelLoadingVariant);
+            _DrawnFrame = {};
+            _DrawnFrame.scene = FramePresentation::Scene::Loading;
+            _DrawnFrame.house = house;
+            if (Present) Present();
+        }
+#endif
         // FIX(sims): like TS1, a trip from the family's home lot saves the game first (house + neighbourhood). The
         // home lot is reloaded from its house file when the family comes back, so without this everything done at
         // home since the last save (objects bought, the Makin' Magic starter kit opened, skills ...) was lost and
@@ -359,6 +413,16 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
             if (!ok) Log += "travel save failed: " + err + "\n";
             EndSaveOverlay();
             if (!ok) {
+#if defined(__vita__)
+                if (earlyTravelLoading) {
+                    _LoadHouse = previousLoadHouse;
+                    _TravelFrom = previousTravelFrom;
+                    _TravelLoadingVariant = previousTravelVariant;
+                    _LoadTravel = previousLoadTravel;
+                    ResizeDesktopCanvas(true);
+                    _Front->BeginLotLoading();
+                }
+#endif
                 Log += "travel: save before the trip failed; keeping the active lot\n";
                 retry();
                 return true;
@@ -366,6 +430,7 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
             Log += "travel: saved house and neighbourhood before the trip\n";
         }
         _TravelFrom = _Session->HouseNumber;
+        _TravelLoadingVariant = travelLoadingVariant;
         UnloadLot();
         if (restartPickerScore == simaudio::MusicMode::OldTown) front::FrontMusic("OldTownPicker");
         else if (restartPickerScore == simaudio::MusicMode::Vacation) front::FrontMusic("VacationPicker");
@@ -377,6 +442,7 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
     }
     // a lot selection dialog (types 5/7/8/11/13): the map, answered with the house number
     if (!_Session->Dialogs.empty() && front::SimDialogView::IsLotSelection(_Session->Dialogs.front().Type)) {
+        RestoreExchangedDesktopPixels();
         if (!_Front->Picking()) {
             auto& d = _Session->Dialogs.front();
             // FIX(sims) REL: the phone plugins' 'Ask for Lot' dialogs point their message at string 1 of the plugin's own
@@ -427,7 +493,8 @@ bool App::TravelFlow(const AppInput& in, double dtMs, bool inputBlocked) {
             blocked.DesktopPointer = _Cfg.Desktop;
             blocked.PointerCancelled = true;
             blocked.TouchX = blocked.TouchY = -1;
-            _Front->PickFrame(inputBlocked ? blocked : in, dtMs, Top, UI());
+            const bool resized = ResizeDesktopCanvas(false);
+            _Front->PickFrame(inputBlocked || resized ? blocked : in, dtMs, Top, UI());
             _DrawnFrame = _Front->DrawnFrame();
             if (_LotDialog && _LotDialog->Open)
                 _DrawnFrame.modal = _LotDialog->Draw(UI()) || _DrawnFrame.modal;
@@ -673,6 +740,7 @@ double App::SaveClock() const {
 }
 
 void App::BeginSaveOverlay() {
+    RestoreExchangedDesktopPixels();
     if (_Saving) return;
     std::string lotName;
     if (!_Cfg.Desktop && _Session && _Front) {
@@ -739,7 +807,7 @@ void App::LoadProgressFrame(const std::string& text, float fraction) {
         _Front->DrawBootProgress(text, fraction, Top, UI());
     } else if (_Mode == Mode::Loading && _Front) {
         const bool retainFrame = _Front->ShouldRetainLotLoadingFrame(_LoadHouse, _LoadTravel);
-        if (_LoadTravel) _Front->DrawTravelLoading(_LoadHouse, _TravelFrom, Top, UI());
+        if (_LoadTravel) _Front->DrawTravelLoading(_LoadHouse, _TravelFrom, Top, UI(), _TravelLoadingVariant);
         else _Front->DrawLotLoading(_LoadHouse, Top, UI());
         if (!retainFrame) {
             _DrawnFrame = {};
@@ -755,6 +823,15 @@ void App::LoadProgressFrame(const std::string& text, float fraction) {
     Present();
 }
 
+#ifndef __3DS__
+const odh_host::NeighborhoodAtlasFrame* App::MapAtlasFrame() const {
+    return _Mode==Mode::Front&&_Front&&_DrawnFrame.scene==FramePresentation::Scene::Map&&
+        !_DrawnFrame.cheats?_Front->AtlasFrame():nullptr;
+}
+void App::MaterializeMapAtlas(){
+    if(_Front)_Front->MaterializeAtlasFrame(Top);
+}
+#endif
 void App::FrontFrame(const AppInput& in, double dtMs) {
     _Front->Frame(in, dtMs, Top, UI());
     _DrawnFrame = _Front->DrawnFrame();
@@ -762,6 +839,7 @@ void App::FrontFrame(const AppInput& in, double dtMs) {
     if (_Front->QuitRequested) { QuitRequested = true; return; }
     if (_Front->RequestedLot >= 0) {
         _LoadHouse = _Front->RequestedLot;
+        _TravelLoadingVariant = nullptr;
         // Selecting a family's home resumes its saved visit without an extra PC screen.
         auto content=FSO::Content::Content::Get();
         auto hood=content ? content->Neighborhood.get() : nullptr;
@@ -813,6 +891,7 @@ void App::FlushTutorialCompletion(bool leaving) {
 }
 
 void App::FinishLeave(bool save, bool quit) {
+    RestoreExchangedDesktopPixels();
     if (quit && _TravelSavePrompt == TravelSavePrompt::Quit) {
         // Exit from a blocked departure without trying to write or reopen
         // the saved neighborhood in the process being closed.
@@ -858,6 +937,7 @@ void App::FinishLeave(bool save, bool quit) {
 }
 
 void App::FinishTutorialReset(bool save) {
+    RestoreExchangedDesktopPixels();
     if (!_Session || !_Front->Model().CanResetTutorial()) return;
     if (save && !SaveOpenLot(false)) return;
 

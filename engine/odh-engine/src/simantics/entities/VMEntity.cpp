@@ -82,6 +82,8 @@ bool VMEntity::GetBadNames() {
 }
 
 void VMEntity::Position(const LotTilePos& value) {
+    if(VMContext::EventEnvironmentObjects && _Position!=value && Thread && Thread->Context)
+        Thread->Context->MarkEnvironmentObject(ObjectID);
     _Position = value;
     if (UseWorld && WorldUI) WorldUI->Level = _Position.Level;
     VisualPosition(st::Vector3(_Position.x / 16.0f, _Position.y / 16.0f, (_Position.Level - 1) * 2.95f));
@@ -223,7 +225,7 @@ bool VMEntity::IsInUse(VMContext* context, bool multitile, bool stackObjSafety) 
         }
     } else {
         if (GetFlag(VMEntityFlags::Occupied)) return true;
-        for (auto ava : context->VM->Entities) {
+        for (auto ava : context->VM->AvatarQueryCandidates()) {
             if (dynamic_cast<VMAvatar*>(ava) != nullptr && ava->Thread != nullptr)
                 for (auto& item : ava->Thread->Stack) {
                     if (item->Callee == this) return true;
@@ -734,6 +736,11 @@ int16_t VMEntity::GetValue(VMStackObjectVariable var) {
 }
 
 bool VMEntity::SetValue(VMStackObjectVariable var, int16_t value) {
+    if (VMContext::EventEnvironmentObjects && (var==VMStackObjectVariable::Hidden || var==VMStackObjectVariable::Room ||
+        var==VMStackObjectVariable::RoomImpact || var==VMStackObjectVariable::FlagField2 ||
+        var==VMStackObjectVariable::LightingContribution) && Thread && Thread->Context &&
+        size_t(var)<ObjectData.size() && ObjectData[size_t(var)]!=value)
+        Thread->Context->MarkEnvironmentObject(ObjectID);
     if (Thread && Thread->Context && Object && Object->OBJ && Object->OBJ->Shadow != 0xffff &&
         Object->OBJ->ObjectType != OBJDType::Person &&
         ((var == VMStackObjectVariable::Hidden && ObjectData[int(var)] != value) ||

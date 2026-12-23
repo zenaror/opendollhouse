@@ -169,6 +169,13 @@ VMPrimitiveExitCode VMCreateObjectInstance::Execute(VMStackFrame* context, VMPri
         }
     }
     auto& world = *context->VM()->Context;
+    if (original && context->Thread && context->Thread->CanWaitForPortableResource() &&
+        context->VM()->PortableCreateReadAhead) {
+        const int16_t neighbor=(operand->Flags&4) ? context->StackObjectID() : 0;
+        const auto decision=context->VM()->PortableCreateReadAhead(*context,guid,neighbor);
+        if (decision==PortableCreateDecision::Pending) return VMPrimitiveExitCode::CONTINUE_NEXT_TICK;
+        if (decision==PortableCreateDecision::Reject) return VMPrimitiveExitCode::GOTO_FALSE;
+    }
     auto* mobj = original
         ? world.CreateTS1ScriptObjectInstance(guid,tpos,
             (operand->Flags & 0x20) ? context->StackObjectID() : 0)

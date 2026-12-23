@@ -8,6 +8,7 @@
 #include "simantics/VMContext.h"
 #include "common/TS1/TS1ObjectShadowMask.h"
 #include "common/TS1/TS1Random.h"
+#include "common/VitaLotTrace.h"
 #include "simantics/VM.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
@@ -23,9 +24,13 @@
 #include "content/TS1NeighbourProvider.h"
 #include <random>
 #include <algorithm>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace FSO { namespace SimAntics {
@@ -37,6 +42,277 @@ using FSO::LotView::Components::AvatarComponent;
 using Engine::VMPrimitiveRegistration;
 
 bool VMContext::UseWorld = true;
+bool VMContext::IncrementalEnvironmentObjects = false;
+bool VMContext::EventEnvironmentObjects = false;
+VMContext::EnvironmentInputTrace VMContext::EnvironmentTrace{};
+
+bool VMContext::UseIncrementalEnvironmentObjects() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const bool hostOptIn = [] {
+        const char* value = std::getenv("ODH_TS1_ENVIRONMENT_DELTA");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return IncrementalEnvironmentObjects || hostOptIn;
+#else
+    return IncrementalEnvironmentObjects;
+#endif
+}
+
+bool VMContext::UseEventEnvironmentObjects() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const bool hostOptIn = [] {
+        const char* value = std::getenv("ODH_TS1_ENVIRONMENT_EVENTS");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    if(hostOptIn)EventEnvironmentObjects=true;
+#endif
+    return EventEnvironmentObjects;
+}
+
+// Valid only for the geometry generation that owns the immutable tile visits.
+// A slot describes the values observed by the last logical environment refresh,
+// independent of entity lifetime, and keeps no pointer to the entity itself.
+struct VMContext::EnvironmentObjectCache {
+    using Visits = std::vector<std::pair<uint16_t, uint32_t>>;
+    struct Key {
+        LotTilePos Position;
+        int16_t Impact = 0, Light = 0;
+        bool Active = false, Lit = false, Portal = false;
+        bool operator==(const Key& other) const {
+            return Active == other.Active && (!Active ||
+                (Position == other.Position && Impact == other.Impact && Light == other.Light &&
+                 Lit == other.Lit && Portal == other.Portal));
+        }
+    };
+    struct Slot {
+        Key Value;
+        int16_t ID = 0;
+        const Visits* TileVisits = nullptr;
+    };
+    struct Totals {
+        int64_t Impact = 0, GoodObjects = 0, WindowLight = 0, ArtificialLight = 0;
+    };
+    uint64_t Geometry = 0;
+    const VMArchitecture* Architecture = nullptr;
+    std::vector<Slot> Slots;
+    std::vector<Totals> Rooms;
+    struct Events {
+        static constexpr size_t MaxDirty = 2048;
+        std::bitset<32768> Seen;
+        std::array<int16_t,MaxDirty> Dirty{};
+        size_t Count = 0;
+        bool Rebuild = true;
+
+        auto begin() const {return Dirty.begin();}
+        auto end() const {return Dirty.begin()+Count;}
+        void Clear() noexcept {
+            for(const auto id:*this)Seen.reset(size_t(id));
+            Count=0;
+            Rebuild=false;
+        }
+        void Mark(int16_t id) noexcept {
+            if(Rebuild || id<=0 || Seen.test(size_t(id)))return;
+            if(Count==MaxDirty) {Rebuild=true;return;}
+            Dirty[Count++]=id;
+            Seen.set(size_t(id));
+        }
+    };
+    std::unique_ptr<Events> Changes;
+
+    static Key ReadKey(VMEntity* entity) {
+        Key key;
+        if (!entity || entity->Dead || entity->GetValue(VMStackObjectVariable::Hidden) != 0 ||
+            entity->GetValue(VMStackObjectVariable::Room) < 0) return key;
+        key.Active = true;
+        key.Position = entity->Position();
+        key.Impact = entity->GetValue(VMStackObjectVariable::RoomImpact);
+        key.Lit = (uint16_t(entity->GetValue(VMStackObjectVariable::FlagField2)) & 0x400) != 0;
+        if (key.Lit) {
+            key.Light = entity->GetValue(VMStackObjectVariable::LightingContribution);
+            key.Portal = entity->Object && entity->Object->OBJ && entity->Object->OBJ->ObjectType == OBJDType::Portal;
+        }
+        return key;
+    }
+
+    static const Visits* FindVisits(const VMContext& context, const Key& key) {
+        if (!key.Active || !context.Architecture()) return nullptr;
+        const auto pos = key.Position;
+        if (context.GetEnvironmentRoomAt(pos) < 0 || pos.Level < 1 ||
+            size_t(pos.Level) > context.EnvironmentTileRooms.size()) return nullptr;
+        const auto& tiles = context.EnvironmentTileRooms[pos.Level - 1];
+        const auto entry = tiles.find(pos.TileY() * context.Architecture()->Width + pos.TileX());
+        return entry == tiles.end() ? nullptr : &entry->second;
+    }
+
+    void Apply(const VMContext& context, const Slot& slot, int direction) {
+        if (!slot.TileVisits) return;
+        const auto& key = slot.Value;
+        for (const auto& visit : *slot.TileVisits) {
+            const auto id = visit.first;
+            if (id == 0 || id >= Rooms.size()) continue;
+            auto& totals = Rooms[id];
+            const int64_t weight = int64_t(direction) * int32_t(visit.second);
+            if (!context.EnvironmentRooms[id].Outside || key.Impact < 0) totals.Impact += int64_t(key.Impact) * weight;
+            if (key.Impact >= 0) totals.GoodObjects += weight;
+            if (key.Lit) {
+                if (key.Portal) totals.WindowLight += int64_t(key.Light) * weight;
+                else totals.ArtificialLight += int64_t(key.Light) * weight;
+            }
+        }
+    }
+
+    bool Publish(VMContext& context) const {
+        const auto fits = [](int64_t value) {
+            return value >= std::numeric_limits<int32_t>::min() && value <= std::numeric_limits<int32_t>::max();
+        };
+        for (const auto& room : Rooms) {
+            if (!fits(room.Impact) || !fits(room.GoodObjects) || !fits(room.WindowLight) || !fits(room.ArtificialLight)) return false;
+        }
+        for (size_t i = 0; i < Rooms.size(); ++i) {
+            auto& input = context.EnvironmentRooms[i].Environment;
+            input.RoomImpact = int32_t(Rooms[i].Impact);
+            input.GoodObjectCount = int32_t(Rooms[i].GoodObjects);
+            input.WindowLight = int32_t(Rooms[i].WindowLight);
+            input.ArtificialLight = int32_t(Rooms[i].ArtificialLight);
+        }
+        return true;
+    }
+};
+
+void VMContext::MarkEnvironmentObject(int16_t objectId) noexcept {
+    if(EnvironmentCache && EnvironmentCache->Changes)EnvironmentCache->Changes->Mark(objectId);
+}
+
+void VMContext::InvalidateEnvironmentObjectInputs() noexcept {
+    if(EnvironmentCache && EnvironmentCache->Changes)EnvironmentCache->Changes->Rebuild=true;
+}
+
+bool VMContext::UpdateEnvironmentObjectsIncrementally() {
+    constexpr size_t maxCacheBytes = 256 * 1024;
+    const size_t count = VM && Architecture() ? VM->Entities.size() : 0;
+    const size_t roomCount = EnvironmentRooms.size();
+    const bool eventMode=UseEventEnvironmentObjects();
+    const size_t eventBudget=eventMode?sizeof(EnvironmentObjectCache::Events):0;
+    const size_t slotBudget=maxCacheBytes-eventBudget;
+    if (roomCount > slotBudget / sizeof(EnvironmentObjectCache::Totals) ||
+        count > (slotBudget - roomCount * sizeof(EnvironmentObjectCache::Totals)) / sizeof(EnvironmentObjectCache::Slot)) {
+        EnvironmentCache.reset();
+        ++EnvironmentTrace.Fallbacks;
+        return false;
+    }
+    try {
+        if (!EnvironmentCache) EnvironmentCache = std::make_unique<EnvironmentObjectCache>();
+        auto& cache = *EnvironmentCache;
+        const bool changedMode=bool(cache.Changes)!=eventMode;
+        if(changedMode) {
+            if(eventMode)cache.Changes=std::make_unique<EnvironmentObjectCache::Events>();
+            else cache.Changes.reset();
+        }
+        const bool rebuild=changedMode || (cache.Changes && cache.Changes->Rebuild) ||
+            cache.Geometry != VisualGeometryVersion || cache.Architecture != Architecture() ||
+            cache.Rooms.size() != EnvironmentRooms.size();
+        if (rebuild) {
+            cache.Slots.clear();
+            cache.Rooms.assign(EnvironmentRooms.size(), {});
+            cache.Geometry = VisualGeometryVersion;
+            cache.Architecture = Architecture();
+            ++EnvironmentTrace.Resets;
+        }
+        // Allow amortized growth while keeping the optional workspace bounded.
+        // Allocate before changing totals; shrinking subtracts the old tail.
+        const size_t maxSlots = (slotBudget - roomCount * sizeof(EnvironmentObjectCache::Totals)) /
+                                sizeof(EnvironmentObjectCache::Slot);
+        if (count > cache.Slots.capacity()) {
+            const size_t desired = std::max(count, cache.Slots.capacity() + cache.Slots.capacity() / 2);
+            cache.Slots.reserve(std::min(maxSlots, desired));
+        }
+        const auto update=[&](EnvironmentObjectCache::Slot& slot,VMEntity* entity) {
+            const auto key = EnvironmentObjectCache::ReadKey(entity);
+            if (key == slot.Value) return;
+            ++EnvironmentTrace.Changed;
+            cache.Apply(*this, slot, -1);
+            slot.Value = key;
+            slot.TileVisits = EnvironmentObjectCache::FindVisits(*this, key);
+            cache.Apply(*this, slot, 1);
+        };
+        if(cache.Changes && !rebuild && VM) {
+            auto& events=*cache.Changes;
+            const auto byId=[](const auto& slot,int16_t id){return slot.ID<id;};
+            // Remove retired IDs before inserting replacements so storage is
+            // bounded even when many objects are replaced in one game tick.
+            for(const auto id:events)if(!VM->GetObjectById(id)) {
+                const auto slot=std::lower_bound(cache.Slots.begin(),cache.Slots.end(),id,byId);
+                if(slot!=cache.Slots.end() && slot->ID==id) {
+                    cache.Apply(*this,*slot,-1);
+                    cache.Slots.erase(slot);
+                }
+            }
+            for(const auto id:events)if(auto* entity=VM->GetObjectById(id)) {
+                ++EnvironmentTrace.Slots;
+                auto slot=std::lower_bound(cache.Slots.begin(),cache.Slots.end(),id,byId);
+                if(slot==cache.Slots.end() || slot->ID!=id) {
+                    if(cache.Slots.size()>=count) {EnvironmentCache.reset();++EnvironmentTrace.Fallbacks;return false;}
+                    slot=cache.Slots.insert(slot,EnvironmentObjectCache::Slot{});
+                    slot->ID=id;
+                }
+                update(*slot,entity);
+            }
+            events.Clear();
+            if(cache.Slots.size()!=count) {EnvironmentCache.reset();++EnvironmentTrace.Fallbacks;return false;}
+        } else {
+            for (size_t i=count;i<cache.Slots.size();++i)cache.Apply(*this,cache.Slots[i],-1);
+            cache.Slots.resize(count);
+            EnvironmentTrace.Slots+=count;
+            for(size_t i=0;i<count;++i) {
+                auto* entity=VM->Entities[i];
+                if(cache.Changes)cache.Slots[i].ID=entity?entity->ObjectID:0;
+                update(cache.Slots[i],entity);
+            }
+            if(cache.Changes)cache.Changes->Clear();
+        }
+#if defined(__linux__) && !defined(__ANDROID__)
+        // Diagnostic assertions independently read every live entity, so an
+        // overlooked mutation cannot be disguised as a faster cache on PC.
+        static const bool verify=[] {const auto* v=std::getenv("ODH_TS1_ENVIRONMENT_EVENTS_VERIFY");return v && std::strcmp(v,"1")==0;}();
+        if(cache.Changes && verify) {
+            EnvironmentObjectCache reference;
+            reference.Rooms.resize(roomCount);
+            for(size_t i=0;i<count;++i) {
+                auto* entity=VM->Entities[i];
+                EnvironmentObjectCache::Slot fresh;
+                fresh.ID=entity?entity->ObjectID:0;
+                fresh.Value=EnvironmentObjectCache::ReadKey(entity);
+                fresh.TileVisits=EnvironmentObjectCache::FindVisits(*this,fresh.Value);
+                const auto& cached=cache.Slots[i];
+                if(cached.ID!=fresh.ID || !(cached.Value==fresh.Value) || cached.TileVisits!=fresh.TileVisits)
+                    throw std::runtime_error("Environment notification missed a changed object");
+                reference.Apply(*this,fresh,1);
+            }
+            for(size_t i=0;i<roomCount;++i) {
+                const auto& a=reference.Rooms[i];const auto& b=cache.Rooms[i];
+                if(a.Impact!=b.Impact || a.GoodObjects!=b.GoodObjects || a.WindowLight!=b.WindowLight ||
+                    a.ArtificialLight!=b.ArtificialLight)
+                    throw std::runtime_error("Environment event totals differ from a full refresh");
+            }
+        }
+#endif
+        const size_t bytes = cache.Slots.capacity() * sizeof(EnvironmentObjectCache::Slot) +
+                             cache.Rooms.capacity() * sizeof(EnvironmentObjectCache::Totals)+eventBudget;
+        if (bytes > maxCacheBytes) {
+            EnvironmentCache.reset();
+            ++EnvironmentTrace.Fallbacks;
+            return false;
+        }
+        EnvironmentTrace.PeakBytes = std::max<uint64_t>(EnvironmentTrace.PeakBytes, bytes);
+        if (cache.Publish(*this)) return true;
+    } catch (const std::bad_alloc&) {
+        // The normal full scan needs no retained workspace.
+    }
+    EnvironmentCache.reset();
+    ++EnvironmentTrace.Fallbacks;
+    return false;
+}
+
 
 // The complete engine requires both primitive tables. Keep these calls unresolved
 // here so static-library linking must pull in their real implementations. Empty
@@ -312,41 +588,53 @@ void VMContext::RefreshRoomScore(uint16_t room) {
 void VMContext::RefreshEnvironmentScores() {
     const int period = Clock ? Clock->TimeOfDay() : 0;
     if (!EnvironmentObjectsDirty && period == EnvironmentPeriod) return;
+#if defined(__vita__)
+    Common::VitaLotTrace::PhaseTimer refreshTimer(EnvironmentTrace.RefreshTime);
+    if (Common::VitaLotTrace::Enabled) ++EnvironmentTrace.Refreshes;
+#endif
     ++EnvironmentScoreRefreshes;
     if (EnvironmentObjectsDirty) {
+#if defined(__vita__)
+        Common::VitaLotTrace::PhaseTimer scanTimer(EnvironmentTrace.ScanTime);
+        if (Common::VitaLotTrace::Enabled) ++EnvironmentTrace.Scans;
+#endif
         ++EnvironmentObjectPasses;
-        for (auto& room : EnvironmentRooms) {
-            auto& input = room.Environment;
-            input.RoomImpact = input.WindowLight = input.ArtificialLight = input.GoodObjectCount = 0;
-        }
-        auto architecture = Architecture();
-        // One entity pass per coalesced invalidation; no geometry scans per actor.
-        if (VM && architecture) for (auto ent : VM->Entities) {
-            if (!ent || ent->Dead || ent->GetValue(VMStackObjectVariable::Hidden) != 0 ||
-                ent->GetValue(VMStackObjectVariable::Room) < 0) continue;
-            const auto pos = ent->Position();
-            if (GetEnvironmentRoomAt(pos) < 0 || pos.Level < 1 ||
-                size_t(pos.Level) > EnvironmentTileRooms.size()) continue;
-            const auto& tiles = EnvironmentTileRooms[pos.Level - 1];
-            const auto entries = tiles.find(pos.TileY() * architecture->Width + pos.TileX());
-            if (entries == tiles.end()) continue;
-            // The PC scans every object at a visited coordinate. A split tile
-            // can contribute to both adjacent environment rooms.
-            for (const auto& entry : entries->second) {
-                const auto id = entry.first;
-                if (id == 0 || id >= EnvironmentRooms.size()) continue;
-                auto& room = EnvironmentRooms[id];
-                const int32_t weight = int32_t(entry.second);
+        const bool incremental=VM && VM->TS1 && UseIncrementalEnvironmentObjects();
+        if (!incremental) EnvironmentCache.reset();
+        if (!incremental || !UpdateEnvironmentObjectsIncrementally()) {
+            for (auto& room : EnvironmentRooms) {
                 auto& input = room.Environment;
-                const auto impact = ent->GetValue(VMStackObjectVariable::RoomImpact);
-                if (!room.Outside || impact < 0) input.RoomImpact += impact * weight;
-                if (impact >= 0) input.GoodObjectCount += weight;
-                if ((uint16_t(ent->GetValue(VMStackObjectVariable::FlagField2)) & 0x400) != 0 &&
-                    pos.TileX() > 0 && pos.TileY() > 0 && pos.TileX() < architecture->Width - 1 &&
-                    pos.TileY() < architecture->Height - 1) {
-                    const auto light = ent->GetValue(VMStackObjectVariable::LightingContribution);
-                    if (ent->Object->OBJ->ObjectType == OBJDType::Portal) input.WindowLight += light * weight;
-                    else input.ArtificialLight += light * weight;
+                input.RoomImpact = input.WindowLight = input.ArtificialLight = input.GoodObjectCount = 0;
+            }
+            auto architecture = Architecture();
+            // One entity pass per coalesced invalidation; no geometry scans per actor.
+            if (VM && architecture) for (auto ent : VM->Entities) {
+                if (!ent || ent->Dead || ent->GetValue(VMStackObjectVariable::Hidden) != 0 ||
+                    ent->GetValue(VMStackObjectVariable::Room) < 0) continue;
+                const auto pos = ent->Position();
+                if (GetEnvironmentRoomAt(pos) < 0 || pos.Level < 1 ||
+                    size_t(pos.Level) > EnvironmentTileRooms.size()) continue;
+                const auto& tiles = EnvironmentTileRooms[pos.Level - 1];
+                const auto entries = tiles.find(pos.TileY() * architecture->Width + pos.TileX());
+                if (entries == tiles.end()) continue;
+                // The PC scans every object at a visited coordinate. A split tile
+                // can contribute to both adjacent environment rooms.
+                for (const auto& entry : entries->second) {
+                    const auto id = entry.first;
+                    if (id == 0 || id >= EnvironmentRooms.size()) continue;
+                    auto& room = EnvironmentRooms[id];
+                    const int32_t weight = int32_t(entry.second);
+                    auto& input = room.Environment;
+                    const auto impact = ent->GetValue(VMStackObjectVariable::RoomImpact);
+                    if (!room.Outside || impact < 0) input.RoomImpact += impact * weight;
+                    if (impact >= 0) input.GoodObjectCount += weight;
+                    if ((uint16_t(ent->GetValue(VMStackObjectVariable::FlagField2)) & 0x400) != 0 &&
+                        pos.TileX() > 0 && pos.TileY() > 0 && pos.TileX() < architecture->Width - 1 &&
+                        pos.TileY() < architecture->Height - 1) {
+                        const auto light = ent->GetValue(VMStackObjectVariable::LightingContribution);
+                        if (ent->Object->OBJ->ObjectType == OBJDType::Portal) input.WindowLight += light * weight;
+                        else input.ArtificialLight += light * weight;
+                    }
                 }
             }
         }
@@ -1000,6 +1288,7 @@ static bool MovedObjectAffectsEnvironment(VMContext* context, VMEntity* obj) {
 }
 
 void VMContext::RegisterObjectPos(VMEntity* obj) {
+    if(EventEnvironmentObjects)MarkEnvironmentObject(obj->ObjectID);
     VisualLightingDirty = true;
     if (obj->Object && obj->Object->OBJ && obj->Object->OBJ->ObjectType != OBJDType::Person &&
         obj->Object->OBJ->Shadow != 0xffff && !obj->GhostImage) ObjectShadowsDirty = true;
@@ -1043,6 +1332,7 @@ void VMContext::RegisterObjectPos(VMEntity* obj) {
 }
 
 void VMContext::UnregisterObjectPos(VMEntity* obj) {
+    if(EventEnvironmentObjects)MarkEnvironmentObject(obj->ObjectID);
     VisualLightingDirty = true;
     if (obj->Object && obj->Object->OBJ && obj->Object->OBJ->ObjectType != OBJDType::Person &&
         obj->Object->OBJ->Shadow != 0xffff && !obj->GhostImage) ObjectShadowsDirty = true;

@@ -464,6 +464,7 @@ void VMWorldActivator::RunTS1LoadCallbacks(FSO::SimAntics::VM* vm, bool resuming
                 data[int(VMStackObjectVariable::Direction)] = current->GetValue(VMStackObjectVariable::Direction);
                 data[int(VMStackObjectVariable::ObjectId)] = current->ObjectID;
                 data[int(VMStackObjectVariable::ObjectVersion)] = static_cast<int16_t>(definition->ObjectVersion);
+                if(VMContext::EventEnvironmentObjects)vm->Context->MarkEnvironmentObject(current->ObjectID);
                 for (size_t index = 0; index < current->AttributeData().size(); ++index)
                     current->SetAttribute(static_cast<int>(index), 0);
                 current->Thread->TempRegisters.fill(0);
@@ -1456,6 +1457,7 @@ void VMWorldActivator::RestoreSavedState(OBJM* objm, bool restoreHeadLook) {
             if (i == int(VMStackObjectVariable::Category)) ent->SetValue(VMStackObjectVariable::Category, inst.ObjectData[i]);
             else ent->ObjectData[i] = inst.ObjectData[i];
         }
+        if(VMContext::EventEnvironmentObjects)VM->Context->MarkEnvironmentObject(ent->ObjectID);
         if (gobj != nullptr) {
             for (size_t i = 0; i < inst.DynamicSpriteFlags.size() && i < 128; i++) ent->SetDynamicSpriteFlag((uint16_t)i, inst.DynamicSpriteFlags[i] != 0);
             gobj->RefreshGraphic();

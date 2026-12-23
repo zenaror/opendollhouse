@@ -25,7 +25,7 @@ struct BitmapAxis {
 };
 
 bool composite_bitmap_pixel(unsigned char* output,
-        const std::array<std::uint8_t,4>& pixel, bool rgba,
+        const std::array<std::uint8_t,4>& pixel, bool rgba, bool preserve_alpha,
         const std::optional<std::array<std::uint8_t,3>>& color_key) {
     if(color_key&&pixel[0]==(*color_key)[0]&&pixel[1]==(*color_key)[1]&&pixel[2]==(*color_key)[2])return false;
     const unsigned alpha=rgba?pixel[3]:255;
@@ -37,7 +37,7 @@ bool composite_bitmap_pixel(unsigned char* output,
         for(unsigned channel=0;channel<3;++channel)
             output[channel]=static_cast<std::uint8_t>((unsigned(pixel[channel])*alpha+
                 unsigned(output[channel])*(255-alpha)+127)/255);
-        output[3]=255;
+        output[3]=preserve_alpha?static_cast<std::uint8_t>(alpha+(unsigned(output[3])*(255-alpha)+127)/255):255;
     }
     return true;
 }
@@ -89,7 +89,7 @@ static std::size_t blit_bitmap(UiBitmapSurface destination,const BitmapImage& so
             const auto* end=output+4*static_cast<std::size_t>(right-left);
             auto sx=first_x;
             for(;output!=end;output+=4,sx.advance())
-                copied+=composite_bitmap_pixel(output,source_row[sx.index],rgba,color_key);
+                copied+=composite_bitmap_pixel(output,source_row[sx.index],rgba,destination.preserve_alpha,color_key);
         }
         return copied;
     }
@@ -104,7 +104,7 @@ static std::size_t blit_bitmap(UiBitmapSurface destination,const BitmapImage& so
             // alpha, including antialiased curved edges, over the scene.
             auto* output = destination.pixel(static_cast<std::size_t>(destination_y) * destination.width +
                 static_cast<std::size_t>(destination_x));
-            copied+=composite_bitmap_pixel(output,pixel,rgba,color_key);
+            copied+=composite_bitmap_pixel(output,pixel,rgba,destination.preserve_alpha,color_key);
         }
     }
     return copied;

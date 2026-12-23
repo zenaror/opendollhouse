@@ -628,9 +628,58 @@ void InterleavedDepth(bool original=false){
     Check(flattened.Color!=reference.Color,"flattened depth fixture did not demonstrate loss");
     Check(f.world.Composite.Color==reference.Color,"direct crop did not resolve interleaved depth");
     const auto before=f.world.Composite.Color;
+    const auto beforeDepth=f.world.Composite.Depth;
+    f.world.ReplayFloorEnabled=true;
+    f.world.ResolveComposite({0,0,64,64},f.state);
+    Check(f.world.ReplayFloorValid,"full replay should retain resolved floor");
+    Check(f.world.Composite.Color==before&&f.world.Composite.Depth==beforeDepth,"floor capture changed color/depth");
+    f.world.ResolveComposite({0,0,64,64},f.state);
+    f.world.ResolveComposite({8,8,32,32},f.state);
+    Check(f.world.Composite.Color==before&&f.world.Composite.Depth==beforeDepth,"full/partial floor reuse changed color/depth");
+    f.world.ReplayFloorEnabled=false;f.world.ReplayArchitectureEnabled=true;
+    f.world.ResolveComposite({0,0,64,64},f.state);
+    Check(f.world.ReplayFloorValid&&f.world.ReplayPrefixIncludesWalls,"full replay should retain complete architecture");
+    f.world.ResolveComposite({8,8,32,32},f.state);
+    Check(f.world.Composite.Color==before&&f.world.Composite.Depth==beforeDepth,"architecture reuse changed interleaved color/depth");
+    // Partial cache must never claim a hole between nonadjacent captures.
+    // Replaying a crop that spans the hole or extending a partially valid row
+    // must reproduce the exact original color and depth.
+    f.world.ReplayPartialEnabled=true;f.world.ReplayFloorValid=false;
+    f.world.ResolveComposite({0,0,12,64},f.state);
+    Check(f.world.ReplayFloorValid&&f.world.ReplayPrefixWithCoverage,"partial prefix capture missing");
+    f.world.ResolveComposite({28,0,28,64},f.state);
+    Check(f.world.ReplayPrefixRows[16].X==28&&f.world.ReplayPrefixRows[16].Y==56,"disjoint prefix marked uncaptured pixels");
+    f.world.ResolveComposite({32,4,16,20},f.state);
+    f.world.ResolveComposite({8,0,48,64},f.state);
+    Check(f.world.Composite.Color==before&&f.world.Composite.Depth==beforeDepth,"partial prefix changed interleaved pixels");
+    Check(f.world.ReplayPrefixRows[32].X==8&&f.world.ReplayPrefixRows[32].Y==56,"overlap did not extend prefix coverage");
+    f.world.ReplayPartialEnabled=false;
     f.object.renderInfo.Layer=WorldObjectRenderLayer::DYNAMIC;f.object.ForceDynamic=true;
-    f.world.Invalidate();Advance(f);
+    f.world.Invalidate();Check(!f.world.ReplayFloorValid,"invalidation must discard retained floor");Advance(f);
     Check(f.world.Composite.Color==before,"interleaved depth depends on static/dynamic membership");
+}
+void ReplayArchitectureRoof(){
+    Fixture f(false,false);
+    f.state.SetDimensions({256,256});f.state.CenterTile({1.5f,1.5f});
+    const auto offset=f.state.WorldSpace.GetScreenOffset();f.world.Origin=f.world.GetBufferOrigin({-offset.X,-offset.Y});
+    f.world.Composite.Resize(256,256);
+    auto& roof=f.blueprint.RoofComp;roof.blueprint=&f.blueprint;roof.ShapeDirty=roof.StyleDirty=false;
+    roof.Mips[0].Width=roof.Mips[0].Height=1;roof.Mips[0].Pixels={Framebuffer::Pack(200,200,200,255)};
+    RoofComponent::RoofQuad quad{};quad.Face=0;quad.Fascia=false;
+    quad.V[0]={{0,0,0},0,0,2};quad.V[1]={{2,0,0},1,0,2};
+    quad.V[2]={{2,2,0},1,1,2};quad.V[3]={{0,2,0},0,1,2};
+    roof.Meshes.resize(1);roof.Meshes[0].push_back(quad);
+    f.state.DrawRoofs=false;const st::Rectangle full(0,0,256,256);
+    f.world.ResolveComposite(full,f.state);const auto withoutRoof=f.world.Composite.Color;
+    f.state.DrawRoofs=true;f.world.ResolveComposite(full,f.state);
+    const auto reference=f.world.Composite;
+    Check(reference.Color!=withoutRoof,"architecture fixture needs visible roof coverage");
+    f.world.ReplayArchitectureEnabled=true;f.world.ResolveComposite(full,f.state);
+    Check(f.world.ReplayFloorValid&&f.world.ReplayPrefixIncludesWalls,"roof prefix capture missing");
+    f.world.ResolveComposite({16,16,128,128},f.state);
+    Check(f.world.Composite.Color==reference.Color&&f.world.Composite.Depth==reference.Depth,"roof prefix color/depth mismatch");
+    f.world.RenderLayer(World2D::WALL,f.state,nullptr);
+    Check(!f.world.ReplayFloorValid,"wall/roof rebuild invalidates complete architecture prefix");
 }
 void LocalMemberDamage(bool original=false){
     Fixture f(false,false);
@@ -650,6 +699,19 @@ void LocalMemberDamage(bool original=false){
     f.blueprint.Objects.insert(f.blueprint.Objects.begin(),&back);
     f.object.renderInfo.Layer=WorldObjectRenderLayer::DYNAMIC;f.object.ForceDynamic=true;
     f.world.Invalidate();Advance(f);CheckResolved(f,"local movement baseline");
+    // The resolved group covers only part of this viewport. Its complement
+    // stays cached and the group must reproduce identical color and depth.
+    Check(f.world.ResolveRegions.size()==1&&!f.world.ResolveAllObjects,"direct replay fixture needs a single region");
+    const auto group=f.world.ResolveRegions.front();
+    Check(group.Width<128||group.Height<64,"direct replay fixture must leave a complement");
+    f.world.BuildComposite({0,0,128,64},f.state);
+    const auto originalComposite=f.world.Composite;
+    f.world.BuildComposite({0,0,128,64},f.state,true);
+    Check(f.world.Composite.Color==originalComposite.Color&&f.world.Composite.Depth==originalComposite.Depth,
+        "direct partial replay must match the complete merge and replay exactly");
+    f.world.BuildComposite(group,f.state,true);
+    Check(f.world.Composite.Color==originalComposite.Color&&f.world.Composite.Depth==originalComposite.Depth,
+        "direct full-region replay must preserve neighboring pixels and depth");
     const auto alone = [&](ObjectComponent& obj) {
         Framebuffer target(128,64);target.Clear(0);f.batch.Target=&target;
         f.batch.SetScroll(f.world.Origin);auto p=obj.DrawPosition();
@@ -694,6 +756,125 @@ void LocalMemberDamage(bool original=false){
     CheckResolved(f,"combined local changes differ from full source order");
     std::cout<<"resolved local movement_pixels="<<localPixels<<" animation_pixels="<<animationPixels
              <<" simultaneous_pixels="<<simultaneousPixels<<" full_group_pixels="<<fullArea<<'\n';
+}
+void LocalTopologyDamage(bool original=false, bool retainDamage=false) {
+    Fixture f(false, false);
+    if(original) EnableOriginalAmbient(f);
+    f.state.SetDimensions({256, 128});
+    f.object.renderInfo.Layer=WorldObjectRenderLayer::DYNAMIC;
+    f.object.ForceDynamic=true;
+    ObjectComponent other(nullptr);
+    other.DGRP=&f.group; other.Room=7; other.Level=1; other.blueprint=&f.blueprint;
+    other.renderInfo.Layer=WorldObjectRenderLayer::DYNAMIC; other.ForceDynamic=true;
+    other.TileX=other.TileY=0; other.Position={0.5f, -0.5f, 0};
+    f.blueprint.Objects.push_back(&other);
+    f.world.LocalResolveTopology=!retainDamage;
+    f.world.RetainWorldDamage=retainDamage;
+    f.world.Invalidate(); Advance(f);
+    CheckResolved(f,"topology baseline");
+    const auto before=f.world.ResolveRegions;
+    Check(!before.empty()&&!f.world.ResolveAllObjects,"topology fixture has no resolved regions");
+    auto verify=[&](const char* reason){
+        Advance(f);
+        CheckResolved(f,reason);
+        const auto color=f.world.Composite.Color;
+        const auto depth=f.world.Composite.Depth;
+        f.world.BuildComposite({0,0,f.world.Composite.Width,f.world.Composite.Height},f.state);
+        Check(color==f.world.Composite.Color&&depth==f.world.Composite.Depth,reason);
+    };
+    auto previousPixels=f.world.CompositeReplayPixels;
+    f.object.CutawayHidden(true);
+    Advance(f);
+    const auto hidePixels=f.world.CompositeReplayPixels-previousPixels;
+    const auto after=f.world.ResolveRegions;
+    const bool changed=before.size()!=after.size() ||
+        !std::equal(before.begin(),before.end(),after.begin(),[](const auto& a,const auto& b){
+            return a.X==b.X&&a.Y==b.Y&&a.Width==b.Width&&a.Height==b.Height;
+        });
+    Check(changed,"topology fixture did not change coverage");
+    int64_t retainedArea=0;
+    for(const auto& r:after) retainedArea+=int64_t(r.Width)*r.Height;
+    std::cout<<"topology hide pixels="<<hidePixels<<" retained="<<retainedArea<<" before="<<before.size()<<" after="<<after.size()<<" buffer="<<f.world.Composite.Width<<"x"<<f.world.Composite.Height<<"\n";
+    Check(retainedArea>0&&hidePixels<retainedArea,"hidden member replayed unchanged region");
+    CheckResolved(f,"topology hide left stale pixels");
+    const auto hiddenColor=f.world.Composite.Color;
+    const auto hiddenDepth=f.world.Composite.Depth;
+    f.world.BuildComposite({0,0,f.world.Composite.Width,f.world.Composite.Height},f.state);
+    Check(hiddenColor==f.world.Composite.Color&&hiddenDepth==f.world.Composite.Depth,"topology hide full replay");
+    f.object.CutawayHidden(false); verify("topology reveal");
+    f.object.Position={0.5f,0,0}; verify("topology movement");
+    std::reverse(f.blueprint.Objects.begin(),f.blueprint.Objects.end()); verify("topology identity order fallback");
+    f.blueprint.Objects.pop_back(); verify("topology removal fallback");
+    f.blueprint.Objects.push_back(&f.object); verify("topology insertion fallback");
+    if (retainDamage) {
+        ObjectComponent inserted(nullptr);
+        inserted.DGRP=&f.group; inserted.Room=7; inserted.Level=1; inserted.blueprint=&f.blueprint;
+        inserted.renderInfo.Layer=WorldObjectRenderLayer::DYNAMIC; inserted.ForceDynamic=true;
+        inserted.Position={-0.25f,0.25f,0};
+        f.blueprint.Objects.insert(f.blueprint.Objects.begin(),&inserted);
+        verify("retained ordered insertion");
+        f.blueprint.Objects.erase(f.blueprint.Objects.begin()+1);
+        verify("retained interior removal");
+    }
+}
+void DisconnectedWorldDamage() {
+    Fixture f(false, false);
+    f.state.SetDimensions({512, 256});
+    f.object.renderInfo.Layer=WorldObjectRenderLayer::DYNAMIC;
+    f.object.ForceDynamic=true;
+    ObjectComponent other(nullptr);
+    other.DGRP=&f.group; other.Room=7; other.Level=1; other.blueprint=&f.blueprint;
+    other.renderInfo.Layer=WorldObjectRenderLayer::DYNAMIC; other.ForceDynamic=true;
+    other.TileX=other.TileY=0; other.Position={1.0f,-1.0f,0};
+    f.blueprint.Objects.push_back(&other);
+    f.world.RetainWorldDamage=true;
+    f.world.Invalidate(); Advance(f);
+    CheckResolved(f,"retained world baseline");
+    const auto first=f.world.PreviousObjects[0].Bounds, second=f.world.PreviousObjects[1].Bounds;
+    Check(f.world.PreviousObjects[0].Eligible&&f.world.PreviousObjects[1].Eligible&&
+          (first.Right()+16<second.Left()||second.Right()+16<first.Left()),"disconnected fixture needs two visible distant objects");
+    Framebuffer kept(512,256), fresh(512,256);
+    f.world.Draw(f.state,kept,true);
+    const auto oldPixels=f.world.CompositeReplayPixels;
+    f.object.Position={1.f/64,0,0}; other.Position={1.0f+1.f/64,-1.0f,0};
+    Advance(f);
+    const auto pixels=f.world.CompositeReplayPixels-oldPixels;
+    Check(f.world.RetainedTarget==&kept,"local damage lost the retained target");
+    f.world.Draw(f.state,kept,true);
+    f.world.Draw(f.state,fresh,false);
+    Check(kept.Color==fresh.Color&&kept.Depth==fresh.Depth,"retained target differs from fresh world draw");
+    const auto color=f.world.Composite.Color; const auto depth=f.world.Composite.Depth;
+    f.world.BuildComposite({0,0,f.world.Composite.Width,f.world.Composite.Height},f.state);
+    Check(color==f.world.Composite.Color&&depth==f.world.Composite.Depth,"disconnected damage differs from full replay");
+    CheckResolved(f,"disconnected damage differs from ordered source");
+    Check(pixels>0,"disconnected fixture must replay changed pixels");
+    std::cout<<"retained disconnected replay pixels="<<pixels<<'\n';
+}
+void PreparedSpriteCommands() {
+    Fixture f(false,true);
+    _2DWorldBatch::PreparedSprites prepared;
+    Framebuffer full(4,2), reference(4,2), replay(4,2);
+    const auto begin = [&](Framebuffer& target) {
+        target.Clear(0xff203040u);
+        f.batch.Target=&target;
+        f.batch.SetScroll(f.world.Origin);
+        f.batch.Begin(f.state.Camera());
+        f.batch.OffsetPixel({0,0}); f.batch.OffsetTile({0,0,0});
+    };
+    begin(full);f.object.Draw(f.state);
+    Check(f.batch.CapturePrepared(prepared),"prepared sprite capture");
+    Check(prepared.Commands[int(_2DBatchRenderMode::Z_BUFFER)].size()>1,"prepared sprite overlap fixture");
+    f.batch.End();
+    begin(reference);reference.SetClip(0,0,2,2);f.object.Draw(f.state);f.batch.End();
+    begin(replay);replay.SetClip(0,0,2,2);
+    Check(f.batch.ReplayPrepared(prepared),"prepared sprite replay");f.batch.End();
+    Check(reference.Color==replay.Color&&reference.Depth==replay.Depth,"prepared commands changed clipped color/depth");
+    replay.ResetClip();begin(replay);
+    Check(f.batch.ReplayPrepared(prepared),"prepared commands full replay");f.batch.End();
+    Check(full.Color==replay.Color&&full.Depth==replay.Depth,"prepared commands changed full color/depth");
+    f.batch.ClearTextureCache();begin(replay);
+    Check(!f.batch.ReplayPrepared(prepared),"prepared texture views survived texture-cache invalidation");
+    f.batch.Target=nullptr;
 }
 void GroupAllocationFallback(bool original=false){
     Fixture f(false,true);if(original)EnableOriginalAmbient(f);Advance(f);
@@ -823,5 +1004,5 @@ int main(){try{
     ObjectViewSamplesPositionOnce();
     for(bool palette:{false,true})for(bool mix:{false,true})
         for(uint32_t bg:{0xff000000u,0xff3c2814u})CacheCases(palette,mix,bg);
-    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);LocalMemberDamage();LocalMemberDamage(true);OriginalAmbientCache();MosaicFragmentOrder();OriginalFractionalSprite();OriginalLotBackdrop();OriginalObjectPosition();DiagonalWallCut();return 0;
+    Metadata();Triangle();SaturatedOutsideTint();OutsideProducerOrder();AllocationFallback();ResolvedGroups();ResolvedGroups(true);GroupAllocationFallback();GroupAllocationFallback(true);InterleavedDepth();InterleavedDepth(true);ReplayArchitectureRoof();LocalMemberDamage();LocalMemberDamage(true);LocalTopologyDamage();LocalTopologyDamage(true);LocalTopologyDamage(false,true);LocalTopologyDamage(true,true);DisconnectedWorldDamage();PreparedSpriteCommands();OriginalAmbientCache();MosaicFragmentOrder();OriginalFractionalSprite();OriginalLotBackdrop();OriginalObjectPosition();DiagonalWallCut();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -31,17 +31,23 @@ enum class PoolSegments : int {
 
 class FloorComponent : public WorldComponent {
 public:
+    FloorComponent();
+    ~FloorComponent() override;
     FSO::LotView::Model::Blueprint* blueprint = nullptr;
     bool HasDrawBound = false;          // C# Rectangle? DrawBound
     st::Rectangle DrawBound;
 
     float PreferredDrawOrder() override { return 801.0f; }
     void Draw(WorldState& world) override;
+    void ConfigurePreparedCommands(bool enabled, bool invalidate = false);
 
     static PoolSegments RotatePoolSegs(PoolSegments ps, int rotate);
     static const st::Rectangle FLOORDEST_NEAR, FLOORDEST_MED, FLOORDEST_FAR;
 
 private:
+    struct PreparedFloor;
+    std::unique_ptr<PreparedFloor> Prepared;
+    bool RetainPreparedCommands = false;
     std::vector<Utils::Texture2D>* ArchZBuffers = nullptr;
     struct PondTexture {
         std::vector<st::Color> Data;

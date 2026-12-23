@@ -14,6 +14,22 @@
 
 namespace odh::desktop {
 enum class PortableInputProfile { Disabled, Switch, Vita, Android };
+enum class VitaTouchPanel { Unknown, Front, Rear };
+inline VitaTouchPanel ClassifyVitaTouch(SDL_TouchID id) {
+    if(id==SDL_MOUSE_TOUCHID)return VitaTouchPanel::Unknown;
+#if defined(ODH_PLATFORM_VITA)
+    // SDL 2.30 uses IDs 0/1; SDL 2.32 (the vitaGL dependency) uses 1/2.
+    // The device type is the stable distinction between the panels.
+    switch (SDL_GetTouchDeviceType(id)) {
+        case SDL_TOUCH_DEVICE_DIRECT: return VitaTouchPanel::Front;
+        case SDL_TOUCH_DEVICE_INDIRECT_ABSOLUTE: return VitaTouchPanel::Rear;
+        default: return VitaTouchPanel::Unknown;
+    }
+#else
+    // Host contracts emulate the Vita's original synthetic device IDs.
+    return id==0?VitaTouchPanel::Front:id==1?VitaTouchPanel::Rear:VitaTouchPanel::Unknown;
+#endif
+}
 // Portable SDL uses one unscaled renderer target and one explicit letterbox.
 // This retains raw finger coordinates: SDL logical-size filtering otherwise
 // clamps touches in black bars to an actionable canvas edge before our loop.
@@ -86,6 +102,26 @@ public:
         std::fflush(stdout);
     }
     void InitialState(simapp::AppInput& state)const{if(Enabled())SetPoint(state);}
+    // Keep the pointer in the same physical location when front end and lot
+    // use different canvas geometry. The old gesture owner is cancelled.
+    void ResizeCanvas(int width,int height,simapp::AppInput& visual) {
+        const auto old = Canvas();
+        const bool inside = pointerInside_ && old.Box.w && old.Box.h;
+        const double physicalX = old.Box.x + x_ * old.Box.w / width_;
+        const double physicalY = old.Box.y + y_ * old.Box.h / height_;
+        Reset(visual);
+        width_ = width; height_ = height;
+        const auto next = Canvas();
+        if (next.Box.w && next.Box.h) {
+            x_ = std::clamp((physicalX-next.Box.x)*width_/next.Box.w,0.,double(width_-1));
+            y_ = std::clamp((physicalY-next.Box.y)*height_/next.Box.h,0.,double(height_-1));
+            pointerInside_ = inside && physicalX >= next.Box.x && physicalX < next.Box.x+next.Box.w &&
+                physicalY >= next.Box.y && physicalY < next.Box.y+next.Box.h;
+        } else { x_=width_/2.;y_=height_/2.; }
+        visual = simapp::AppInput();
+        visual.PointerCancelled = true;
+        SetPoint(visual);
+    }
     void SetKeyboardShift(simapp::AppInput& state,bool held) {
         keyboardShift_=held;
         UpdateShift(state);
@@ -187,10 +223,11 @@ public:
             if(e.windowID!=SDL_GetWindowID(window_)||e.touchId==SDL_MOUSE_TOUCHID)return true;
             // SDL Vita reports normalized back-panel coordinates directly,
             // without mirroring. The two rear halves are buttons, not a cursor.
-            if(profile_==PortableInputProfile::Vita&&e.touchId==1){
-                RearTouch(event,state,inputs,focused,textOwner);return true;
+            if(profile_==PortableInputProfile::Vita){
+                const auto panel=ClassifyVitaTouch(e.touchId);
+                if(panel==VitaTouchPanel::Rear){RearTouch(event,state,inputs,focused,textOwner);return true;}
+                if(panel!=VitaTouchPanel::Front)return true;
             }
-            if(profile_==PortableInputProfile::Vita&&e.touchId!=0)return true;
             // A cancelled two-finger pan can receive either release first.
             if(blockedCameraFinger_&&Same(*blockedCameraFinger_,e)){
                 if(event.type==SDL_FINGERUP)blockedCameraFinger_.reset();
@@ -401,7 +438,12 @@ public:
         const SDL_Rect rect{x,y,w,h};
         if(restoreBackground)
             return SDL_UpdateTexture(texture,&rect,canvas.data()+std::size_t(y)*width+x,width*sizeof(Uint32))==0;
+#if defined(__vita__)
+        thread_local std::vector<Uint32> pixels;
+        pixels.resize(std::size_t(w)*h);
+#else
         std::vector<Uint32> pixels(std::size_t(w)*h);
+#endif
         for(int py=0;py<h;++py)for(int px=0;px<w;++px){
             const auto at=std::size_t(y+py-oy)*image->width+(x+px-ox);auto color=canvas[std::size_t(y+py)*width+x+px];
             const auto& p=image->pixels[at];if(image->invert[at])color^=0x00ffffffu;

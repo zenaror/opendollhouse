@@ -44,6 +44,23 @@ static void CheckAndroidSurfacePointer(SDL_Window* window, SDL_Renderer* rendere
     Check(queue.Pending() == 1 && queue.Next().Input.TouchDown && state.TouchX > presented.x,
           "fresh Android gesture does not require a release from the lost Surface");
 }
+static void CheckCanvasTransition(SDL_Window* window,SDL_Renderer* renderer) {
+    SdlPortableInput input(window,renderer,800,600,PortableInputProfile::Vita,false);
+    InputSequence queue;AppInput state;
+    input.Handle(Finger(SDL_FINGERDOWN,window,21,.5f,.5f),state,queue,true,false);
+    Check(state.Touching&&state.TouchX==400&&state.TouchY==300,"center point in 4:3 canvas");
+    Drain(queue);
+    input.ResizeCanvas(960,540,state);
+    Check(state.PointerCancelled&&!state.Touching&&state.TouchX==480&&state.TouchY==270,
+        "same physical point across canvas geometry with cancellation");
+    input.Handle(Finger(SDL_FINGERMOTION,window,21,.6f,.5f),state,queue,true,false);
+    Check(!queue.Pending(),"old finger cannot restore capture after resize");
+    input.Handle(Finger(SDL_FINGERUP,window,21,.6f,.5f),state,queue,true,false);
+    Check(!queue.Pending(),"old release cannot activate gameplay");
+    input.Handle(Finger(SDL_FINGERDOWN,window,22,.5f,.5f),state,queue,true,false);
+    Check(state.Touching&&state.TouchX==480&&state.TouchY==270&&queue.Next().Input.TouchDown,
+        "fresh touch follows new geometry");
+}
 static void CheckTouchAfterBackground(SDL_Window* window, SDL_Renderer* renderer,
                                        PortableInputProfile profile, SDL_TouchID device) {
     SdlPortableInput input(window, renderer, 800, 600, profile, false);
@@ -447,8 +464,20 @@ static void CheckCanvasUpload() {
     };
     verify(pixels.size()*4);
     verify(0);
+    using Change=SdlCanvasUpload::BaseChange;
+    Change change=Change::Unknown;
+    Check(upload.Upload(texture.get(),pixels,w,h,false,&change) && change==Change::Unchanged,
+          "unchanged canvas is identified");
     const SDL_Rect cursor{240,33,4,3};
     Uint32 fakeCursor[12]{};
+    Check(SDL_UpdateTexture(texture.get(),&cursor,fakeCursor,4*4)==0,"paint cursor for trace");
+    upload.paintedCursor=cursor;
+    upload.bytes=0;
+    Check(upload.Upload(texture.get(),pixels,w,h,false,&change) && change==Change::Unchanged &&
+          upload.bytes==cursor.w*cursor.h*sizeof(Uint32),"cursor restoration does not count as a new base");
+    pixels[0]^=1;
+    Check(upload.Upload(texture.get(),pixels,w,h,false,&change) && change==Change::Changed,
+          "changed canvas is identified");
     Check(SDL_UpdateTexture(texture.get(),&cursor,fakeCursor,4*4)==0,"paint previous cursor");
     upload.paintedCursor=cursor;
     pixels[180*w+50]^=0x12;
@@ -510,6 +539,8 @@ static void CheckCanvasUpload() {
     verify(0);
 
     upload = SdlCanvasUpload(SdlCanvasUpload::Region::FullFrame);
+    Check(upload.Upload(texture.get(),pixels,w,h,false,&change) && change==Change::Unknown,
+          "full upload cannot establish equality without a retained base");
     verify(pixels.size()*sizeof(Uint32));
     verify(pixels.size()*sizeof(Uint32));
     Check(SDL_UpdateTexture(texture.get(),&cursor,fakeCursor,4*4)==0,"paint cursor for full upload");
@@ -602,6 +633,7 @@ int main(){SDL_SetMainReady();try{
  std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("input fixture",0,0,1280,720,SDL_WINDOW_SHOWN),SDL_DestroyWindow);Check(bool(window),SDL_GetError());
  std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_SOFTWARE),SDL_DestroyRenderer);Check(bool(renderer),SDL_GetError());
  CheckAndroidSurfacePointer(window.get(),renderer.get());
+ CheckCanvasTransition(window.get(),renderer.get());
     for(const auto profile : {PortableInputProfile::Switch,PortableInputProfile::Vita,PortableInputProfile::Android}) {
         CheckTouchExit(window.get(),renderer.get(),profile,false);
         CheckTouchExit(window.get(),renderer.get(),profile,true);

@@ -404,7 +404,15 @@ void TS1BCFProvider::EnsureLooseNames() {
         }
     }
     if (!cached) {
+#if defined(__vita__)
+        size_t done = 0;
+#endif
         for (auto& cmx : loose) {
+#if defined(__vita__)
+            if (ReportingSuitIndexProgress && (done % 4) == 0)
+                FSO::Files::LoadProgress::Progress("Indexing Sim files (first run only)", done, loose.size());
+            ++done;
+#endif
             std::vector<uint8_t> data;
             if (!BaseProvider->GetBytes(cmx, data)) continue;
             try {
@@ -416,6 +424,10 @@ void TS1BCFProvider::EnsureLooseNames() {
                 fprintf(stderr, "[vitaboy] bad CMX %s\n", cmx.c_str());
             }
         }
+#if defined(__vita__)
+        if (ReportingSuitIndexProgress)
+            FSO::Files::LoadProgress::Progress("Indexing Sim files (first run only)", loose.size(), loose.size());
+#endif
         if (!cachePath.empty()) {
             if (FILE* f = FSO::Files::SafeFile::BeginWrite(cachePath)) { // FIX(sims) SAVE
                 fprintf(f, "%s\n", key.c_str());
@@ -451,7 +463,15 @@ void TS1BCFProvider::CollectUnindexedHosts() {
 void TS1BCFProvider::DiscoverSuits(const std::string* wanted) {
     EnsureLooseNames();
     if (PendingSuitHosts.empty() || (wanted && SkinHostBCF.count(*wanted))) return;
+#if defined(__vita__)
+    const auto total = PendingSuitHosts.size();
+#endif
     while (!PendingSuitHosts.empty()) {
+#if defined(__vita__)
+        const auto done = total - PendingSuitHosts.size();
+        if (ReportingSuitIndexProgress && (done % 4) == 0)
+            FSO::Files::LoadProgress::Progress("Indexing Sim files (first run only)", done, total);
+#endif
         auto host = std::move(PendingSuitHosts.back());
         PendingSuitHosts.pop_back();
         std::vector<uint8_t> bytes;
@@ -474,6 +494,20 @@ const std::unordered_map<std::string, std::string>& TS1BCFProvider::AllSuitHosts
     DiscoverSuits(nullptr);
     return SkinHostBCF;
 }
+
+#if defined(__vita__)
+bool TS1BCFProvider::PrepareSuitNamesForLoading() {
+    if (LooseNamesLoaded && PendingSuitHosts.empty()) return false;
+    FSO::Files::LoadProgress::Step("avatars: suit name index");
+    struct RestoreProgress {
+        bool& Active;
+        ~RestoreProgress() { Active = false; }
+    } restore{ReportingSuitIndexProgress};
+    ReportingSuitIndexProgress = true;
+    AllSuitHosts();
+    return true;
+}
+#endif
 
 void TS1BCFProvider::SaveNames() const {
     if (!NamesCache.empty() && !SkelHostBCF.empty()) {
@@ -606,47 +640,53 @@ Skeleton* TS1BCFProvider::GetSkeleton(const std::string& name) {
 // ---------------------------------------------------------------- meshes / textures
 
 Mesh* TS1BMFProvider::Get(const std::string& name) {
+    return GetShared(name).get();
+}
+
+std::shared_ptr<Mesh> TS1BMFProvider::GetShared(const std::string& name) {
     auto key = StripExt(name, ".mesh");
     auto it = Cache.find(key);
-    if (it != Cache.end()) return it->second.get();
-    std::unique_ptr<Mesh> mesh;
+    if (it != Cache.end()) return it->second;
+    std::shared_ptr<Mesh> mesh;
     std::vector<uint8_t> data;
     // World avatar lighting poses both the base and authored blend normals.
     constexpr bool keepBlendNormals = true;
     try {
         if (BaseProvider->GetBytes(key + ".bmf", data)) {
-            mesh.reset(new Mesh());
+            mesh=std::make_shared<Mesh>();
             mesh->Read(data, true, keepBlendNormals);
         } else if (BaseProvider->GetBytes(key + ".skn", data)) {
             CMXReadProxy io(data, false);
-            mesh.reset(new Mesh());
+            mesh=std::make_shared<Mesh>();
             mesh->Read(io, true, keepBlendNormals);
         }
     } catch (...) {
         fprintf(stderr, "[vitaboy] failed to read mesh %s\n", key.c_str());
         mesh.reset();
     }
-    auto result = mesh.get();
-    Cache[key] = std::move(mesh);
-    return result;
+    Cache[key] = mesh;
+    return mesh;
 }
 
 Texture* TS1AvatarTextureProvider::Get(const std::string& name) {
+    return GetShared(name).get();
+}
+
+std::shared_ptr<Texture> TS1AvatarTextureProvider::GetShared(const std::string& name) {
     if (name.empty()) return nullptr;
     const auto key = Lower(odh::ts1_bmp_filename(name));
     auto it = Cache.find(key);
-    if (it != Cache.end()) return it->second.get();
-    std::unique_ptr<Texture> tex;
+    if (it != Cache.end()) return it->second;
+    std::shared_ptr<Texture> tex;
     std::vector<uint8_t> data;
     if (BaseProvider->GetBytes(key, data)) {
-        tex.reset(new Texture());
+        tex=std::make_shared<Texture>();
         tex->Name = name;
         if (!tex->LoadBMP(data)) tex.reset();
     }
     // STUB(3ds): ".tga" textures (TS1AvatarTextureProvider fallback) - no TGA decoder; none ship in the base game.
-    auto result = tex.get();
-    Cache[key] = std::move(tex);
-    return result;
+    Cache[key] = tex;
+    return tex;
 }
 
 size_t TS1AvatarTextureProvider::MemoryBytes() const {
@@ -670,7 +710,11 @@ size_t TS1AvatarTextureProvider::TrimForNextLot(const std::vector<std::string>& 
         kept += bytes;
         next.insert(Cache.extract(entry));
     }
-    const auto released = MemoryBytes();
+    // Removing a cache entry may leave the asset alive in a platform's
+    // immutable rendering snapshot. Report only bytes this trim can free.
+    size_t released = 0;
+    for (const auto& entry:Cache)
+        if (entry.second && entry.second.use_count()==1) released+=entry.second->MemoryBytes();
     Cache.swap(next);
     return released;
 }

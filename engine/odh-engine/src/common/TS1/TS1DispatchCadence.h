@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace FSO { namespace Common { namespace TS1 {
@@ -60,6 +61,34 @@ private:
     uint32_t _Backlog = 0, _Balance = 0;
     bool _OwnerStarted = false, _TokenStarted = false;
     double _Fraction = 0;
+};
+
+// Portable hosts may slow the simulation when rendering cannot keep up.
+// Debt is expressed in 42-ms logical tick units, independently of the
+// original desktop dispatcher's wall-clock token balance.
+class PortableSimulationDebt {
+public:
+    void Reset() { _Started = false; _Debt = 0; }
+    void BeginFrame(double elapsedMs, uint32_t period) {
+        const double rate = 42.0 / period;
+        _FrameLimit = int(std::ceil(rate * 1000.0 / 30.0 / 42.0)) + 1;
+        if (!_Started) { _Debt = 42.0; _Started = true; }
+        else if (elapsedMs >= 0) {
+            _Debt = std::min(_Debt + elapsedMs * rate, 200.0 * std::max(1.0, rate));
+        }
+    }
+    bool TakePass() {
+        if (_Debt < 42.0) return false;
+        _Debt -= 42.0;
+        return true;
+    }
+    bool HasFrameCapacity(int ownerPasses) const { return ownerPasses < _FrameLimit; }
+    float Fraction() const { return float(std::min(1.0, _Debt / 42.0)); }
+    double DebtMs() const { return _Debt; }
+private:
+    bool _Started = false;
+    double _Debt = 0;
+    int _FrameLimit = 0;
 };
 
 }}}

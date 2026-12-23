@@ -24,8 +24,12 @@ class Appearance;
 /// </summary>
 class AvatarBindingInstance {
 public:
-    FSO::Vitaboy::Mesh* Mesh = nullptr;          // owned by the content cache
-    FSO::Vitaboy::Texture* Texture = nullptr;    // owned by the content cache (C#: ITextureRef)
+    // The owned assets may outlive a cache entry when a platform has a
+    // rendered frame in flight. Keep the existing pointer views for callers.
+    std::shared_ptr<FSO::Vitaboy::Mesh> MeshOwner;
+    std::shared_ptr<FSO::Vitaboy::Texture> TextureOwner;
+    FSO::Vitaboy::Mesh* Mesh = nullptr;
+    FSO::Vitaboy::Texture* Texture = nullptr;
     FSO::Common::TS1::AvatarPartMaterial OriginalMaterial;
 };
 

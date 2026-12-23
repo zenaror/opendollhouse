@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Synthetic contract only. No installed resources, real saves or live NPC spawn.
+#include <array>
 #include "content/TS1NeighbourReconcile.h"
 #include "content/TS1NeighbourProvider.h"
 #include "content/TS1NeighbourhoodWriter.h"
@@ -302,21 +303,70 @@ int main(){fs::path dir;try{
     check(stored.Load(path,&error)&&stored.Write()==first,"idempotent publication changed bytes");
     // Exercise the actual provider, including loose templates and an orphan
     // current Character outside NBRS, not just boolean candidate labels.
-    auto personFile=[&](const std::string& file,uint32_t guid){
+    auto personFile=[&](const std::string& file,uint32_t guid,uint16_t price=0){
         fs::create_directories(fs::path(file).parent_path());
-        OBJD object;object.GUID=guid;object.ObjectType=OBJDType::Person;object.SubIndex=-1;
+        OBJD object;object.GUID=guid;object.ObjectType=OBJDType::Person;object.SubIndex=-1;object.Price=price;
         st::Writer encoded(st::Endian::Little);object.Write(nullptr,encoded);
         RawIffChunk chunk;chunk.Type="OBJD";chunk.ID=1;chunk.Data=encoded.ToArray();
         check(RawIff::WriteFileAtomic(file,RawIff::Build({chunk})),"person fixture write failed");
     };
     const auto downloadPath=(dir/"install/Downloads/person.iff").string();
-    personFile(downloadPath,0x700);check(world->AddStandaloneIff(downloadPath,true)>0,"download registration failed");
+    personFile(downloadPath,0x700,23);check(world->AddStandaloneIff(downloadPath,true)>0,"download registration failed");
+    const auto verifyIndexed = [&](uint32_t guid) {
+        const auto before=world->LoadedFileCount();
+        std::array<int16_t, 200> indexed{};
+        for (int16_t field=0;field<int16_t(indexed.size());++field)
+            check(world->ReadIndexedPersonDefinitionWord(guid,field,indexed[field]),"indexed person word missing");
+        int16_t value=0;
+        check(!world->ReadIndexedPersonDefinitionWord(guid,-1,value),"invalid field unexpectedly resolved");
+        check(world->LoadedFileCount()==before,"indexed read materialized an object file");
+        auto* actual=world->Get(guid,true);
+        check(actual&&world->LoadedFileCount()==before+1,"full OBJD was not resolved");
+        const auto* obj=actual->OBJ;
+        for (size_t field=0;field<indexed.size();++field) {
+            const auto expected=field==0?uint16_t(obj->Version%0xffffu):field==1?uint16_t(obj->Version>>16):
+                field-2<obj->RawData.size()?obj->RawData[field-2]:uint16_t(0);
+            check(indexed[field]==int16_t(expected),"indexed person word differs from full OBJD");
+        }
+        check(!world->ReadIndexedPersonDefinitionWord(guid,0,value),"loaded OBJD lost authority");
+    };
+    verifyIndexed(0x700);
+    const auto archivePath=(dir/"install/people.far").string();
+    auto archivePerson=authoredPerson(0x710,false), secondPerson=authoredPerson(0x711,false);
+    secondPerson.ID=2;
+    const auto archiveIff=RawIff::Build({archivePerson,secondPerson});
+    const std::string memberName="people.iff";
+    st::Writer far(st::Endian::Little);far.WriteCString("FAR!byAZ",8);far.WriteUInt32(1);
+    far.WriteUInt32(16+archiveIff.size());far.WriteBytes(archiveIff);far.WriteUInt32(1);
+    far.WriteUInt32(archiveIff.size());far.WriteUInt32(archiveIff.size());far.WriteUInt32(16);
+    far.WriteUInt32(memberName.size());far.WriteBytes(std::vector<uint8_t>(memberName.begin(),memberName.end()));
+    check(RawIff::WriteFileAtomic(archivePath,far.ToArray()),"archive person fixture write failed");
+    FSO::Content::WorldObjectProvider::Archive archive;
+    archive.Path=archivePath;
+    archive.Far=std::make_unique<FSO::Files::FAR1::FAR1Archive>(archivePath,false);
+    for(const auto& member:archive.Far->GetAllFarEntries())archive.EntriesByName[member.Filename]=member;
+    const auto archiveIndex=int32_t(world->Archives.size());
+    world->Archives.push_back(std::move(archive));
+    for(uint32_t guid:{0x710u,0x711u}){
+        FSO::Content::GameObjectReference ref;ref.ID=guid;ref.FileName="people";ref.Person=true;ref.FarIndex=archiveIndex;
+        world->Entries.emplace(guid,std::move(ref));
+    }
+    const auto filesBeforeArchive=world->LoadedFileCount();
+    check(world->PrepareArchivedPersonDefinitions({0x711,0x710,0x711,0x999})==2,"archive metadata preparation missed co-located person definitions");
+    check(world->LoadedFileCount()==filesBeforeArchive&&world->PrepareArchivedPersonDefinitions({0x710,0x711})==0,"metadata warm repeated work or materialized a file");
+    int16_t secondIndexed=0;check(world->ReadIndexedPersonDefinitionWord(0x711,18,secondIndexed),"second indexed person unavailable");
+    verifyIndexed(0x710);
+    auto* secondLoaded=world->Get(uint32_t(0x711),true);
+    check(secondLoaded&&secondLoaded->OBJ->RawData.size()>16&&secondIndexed==int16_t(secondLoaded->OBJ->RawData[16])&&
+        !world->ReadIndexedPersonDefinitionWord(0x711,18,secondIndexed),"archive index differs from authoritative loaded object");
     // Decode the global winner before a scoped character with identical GUID.
     auto globalObject=world->Get(uint32_t(0x700),true);check(globalObject!=nullptr,"global decode failed");
     const auto charPath=provider->UserPath+"/Characters/current.iff";
-    personFile(charPath,0x700);personFile(provider->UserPath+"/Characters/orphan.iff",0x701);
+    personFile(charPath,0x700,81);personFile(provider->UserPath+"/Characters/orphan.iff",0x701);
     personFile((dir/"install/TemplateNPCs/template.iff").string(),0x702);
     check(provider->LoadCharacters()>=2,"selected character enumeration missed loose files");
+    verifyIndexed(0x700);
+    verifyIndexed(0x701);
     check(world->Entries[0x700].FileName==charPath&&world->Get(uint32_t(0x700),true)->Resource->MainIff()->RuntimeInfo.Path==charPath,"current loose winner not decoded");
     NBRS scoped;auto savedRegistry=provider->Neighbors;provider->Neighbors=&scoped;
     check(provider->AddMissingNeighbors(prepare,added,error),"provider candidate enumeration failed");

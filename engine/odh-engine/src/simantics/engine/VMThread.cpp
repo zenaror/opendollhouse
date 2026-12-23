@@ -12,6 +12,7 @@
 #include "content/TS1NeighbourProvider.h"
 #include <algorithm>
 #include "simantics/engine/VMThread.h"
+#include "common/VitaLotTrace.h"
 #include "files/formats/iff/chunks/SLOT.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMActionCallback.h"
@@ -106,6 +107,7 @@ void VMThread::RetainTS1Frame(size_t offset, const VMStackFrame& frame) {
 }
 
 void VMThread::DropFrames(size_t keep) {
+    if (keep == 0) PortableRunInstructions = 0;
     if (keep >= Stack.size()) return;
     if (Context && Context->VM && Context->VM->TS1) {
         if (!TS1CallWords) TS1CallWords = std::make_shared<TS1CallStorage>();
@@ -813,6 +815,17 @@ void VMThread::Tick() {
 void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
     VM::TS1InterpreterScope running(*Context->VM);
     instructionBudget = std::max<int32_t>(1, std::min(instructionBudget, MAX_LOOP_COUNT));
+    auto& machine = *Context->VM;
+    const bool ordinary = machine.TS1 && instructionBudget == MAX_LOOP_COUNT &&
+        machine.TS1DispatchingThread == this && !IsCheck && !TS1SynchronousCallRunning();
+    const bool paced = ordinary && (machine.PortableFinishingSweep ||
+        (machine.PortableBudgetActive && !machine.TS1RestrictedDispatch()));
+    struct RunGuard {
+        uint64_t& Instructions;
+        bool Ordinary;
+        bool Suspended = false;
+        ~RunGuard() { if (Ordinary && !Suspended) Instructions = 0; }
+    } portableRun{PortableRunInstructions, ordinary};
 #ifdef IDE_COMPAT
     if (ThreadBreak == VMThreadBreakMode::Pause) return;
     else if (ThreadBreak == VMThreadBreakMode::Immediate) {
@@ -865,6 +878,23 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         DropFrames();
                         LastStackExitCode = VMPrimitiveExitCode::RETURN_FALSE;
                         return;
+                    }
+                    if (paced) {
+                        constexpr int32_t instructionsPerVisit = 20000;
+                        const bool instructionLimit = TicksThisFrame >= instructionsPerVisit;
+                        const bool deadline = (TicksThisFrame % 16 == 0) && machine.PortableDeadlineReached();
+                        if (instructionLimit || deadline) {
+                            PortableRunInstructions += uint64_t(TicksThisFrame);
+                            if (PortableRunInstructions >= machine.PortableInstructionLimit())
+                                throw std::runtime_error("Portable thread exceeded the neighborhood iteration limit");
+                            // The current stack and instruction pointer already describe
+                            // the next instruction. Only ordinary scheduler visits yield;
+                            // checks and synchronous factory/load calls remain atomic.
+                            if (instructionLimit) ++machine.PortablePacing.InstructionSlices;
+                            else ++machine.PortablePacing.TimeSlices;
+                            portableRun.Suspended = true;
+                            return;
+                        }
                     }
                     if (TicksThisFrame++ > instructionBudget) throw std::runtime_error("Thread entered infinite loop! ( >" + std::to_string(instructionBudget) + " primitives)");
 
@@ -1175,7 +1205,12 @@ void VMThread::ExecuteInstruction(VMStackFrame* frame) {
 
         auto operand = static_cast<Primitives::VMSubRoutineOperand*>(instruction.Operand.get());
         if (Context->VM->OnTraceInstruction) Context->VM->OnTraceInstruction(frame, opcode, 255); // ADDED(sims): diagnostics
-        ExecuteSubRoutine(frame, bhav, CodeOwner, *operand);
+        {
+#if defined(__vita__)
+            FSO::Common::VitaLotTrace::VmOperationScope scope(FSO::Common::VitaLotTrace::SubroutineOperation);
+#endif
+            ExecuteSubRoutine(frame, bhav, CodeOwner, *operand);
+        }
 #ifdef IDE_COMPAT
         if ((Stack.size() > 0 && Stack.back()->GetCurrentInstruction().Breakpoint) || ThreadBreak == VMThreadBreakMode::StepIn) {
             Breakpoint(frame);
@@ -1195,7 +1230,12 @@ void VMThread::ExecuteInstruction(VMStackFrame* frame) {
     }
 
     VMPrimitiveHandler* handler = primitive->GetHandler();
-    auto result = handler->Execute(frame, instruction.Operand.get());
+    const auto result = [&] {
+#if defined(__vita__)
+        FSO::Common::VitaLotTrace::VmOperationScope scope(opcode);
+#endif
+        return handler->Execute(frame, instruction.Operand.get());
+    }();
     if (Context->VM->OnTraceInstruction) Context->VM->OnTraceInstruction(frame, opcode, (int)result); // ADDED(sims): diagnostics
 
     HandleResult(frame, &instruction, result);

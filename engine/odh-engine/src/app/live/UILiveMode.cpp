@@ -335,7 +335,11 @@ void UILiveMode::UpdateLiveCursor() {
         if(x>=0 && y>=0 && x<frame.Width && y<frame.Height)
             scene=(scene^frame.Color[size_t(y)*frame.Width+x])*1099511628211ull;
     if(_CursorRefresh.PickDue(L->Time,p.X,p.Y,camera,scene)) {
+#if defined(__vita__)
+        const auto id=L->S->PickDisplayedHover(p.X,p.Y);
+#else
         const auto id=L->S->PickDisplayObject(p.X,p.Y).ObjectID;
+#endif
         _CursorPick.Capture(id,vm->GetObjectById(id));
     }
     auto* target=vm->GetObjectById(_CursorPick.ID());

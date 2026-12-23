@@ -5,8 +5,12 @@
 #include "neighborhood_presentation.hpp"
 #include "original_ui_art.hpp"
 #include "linux_text_renderer.hpp"
+#if defined(__vita__)
+#include "../engine/odh-engine/src/common/VitaLotTrace.h"
+#endif
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <iostream>
 namespace odh_host {
@@ -50,12 +54,32 @@ void prepare_neighborhood_presentation(PreparedNeighborhoodMap& map,const odh::B
     std::stable_sort(map.markers.begin(),map.markers.end(),[](const auto& a,const auto& b){return a.location.y<b.location.y;});
     const auto depth=[&](uint16_t house){auto marker=std::find_if(map.markers.begin(),map.markers.end(),[&](const auto& m){return m.location.house==house;});return marker==map.markers.end()?0:marker->location.y;};
     std::stable_sort(map.houses.begin(),map.houses.end(),[&](const auto& a,const auto& b){return depth(a.house)<depth(b.house);});
+    std::map<std::uint16_t, odh::UiBitmapRect> artwork_hits;
+    for (const auto& house : map.houses) artwork_hits.emplace(house.house, house.hit);
     std::vector<odh::NeighborhoodMarker> fallback;
-    for(const auto& marker:map.markers)if(marker.file_exists&&std::none_of(map.houses.begin(),map.houses.end(),[&](const auto& house){return house.house==marker.location.house;}))
-        fallback.push_back(marker); // An installed lot without usable artwork stays accessible.
+    std::vector<PreparedNeighborhoodMap::LotHit> lot_hits;
+    lot_hits.reserve(map.markers.size());
+    const auto radius = std::int64_t{6} * map.marker_scale;
+    for (const auto& marker : map.markers) {
+        const auto& location = marker.location;
+        const auto art = artwork_hits.find(location.house);
+        if (art != artwork_hits.end()) {
+            lot_hits.push_back({location.house, art->second});
+            continue;
+        }
+        if (marker.file_exists) fallback.push_back(marker);
+        const auto left = std::max<std::int64_t>(0, location.x - radius);
+        const auto top = std::max<std::int64_t>(0, location.y - radius);
+        const auto right = std::min<std::int64_t>(800, location.x + radius + 1);
+        const auto bottom = std::min<std::int64_t>(600, location.y + radius + 1);
+        if (left < right && top < bottom) {
+            lot_hits.push_back({location.house, {int(left), int(top), int(right-left), int(bottom-top)}});
+        } else lot_hits.push_back({location.house,{}});
+    }
     map.frame=odh::draw_neighborhood_map(image,fallback,map.marker_scale);
     map.background=map.frame.pixels;
     draw_map_houses(map.frame,map,std::nullopt);
+    map.lot_hits = std::move(lot_hits);
 }
 namespace {
 void fade_keyed(odh::RasterFrame& frame,const odh::BitmapImage& image,odh::UiBitmapRect box,float opacity){
@@ -83,7 +107,8 @@ double lane_travel(double t,double period,double moving,double vmax){
     const double part=tau<=moving?vmax*(tau/2-moving/(4*kPi)*std::sin(2*kPi*tau/moving)):per;
     return n*per+part;
 }
-void draw_studio_traffic(odh::RasterFrame& frame,const OriginalUiArt* art,double time_ms){
+template<typename Paint>
+void visit_studio_traffic(const OriginalUiArt* art,double time_ms,Paint paint){
     struct Lane{int c;bool leftward;double spacing,period,moving,vmax,phase;};
     static constexpr Lane lanes[]{
         {738,true,38,6.0,2.4,40,0.0},{750,true,45,7.0,2.6,38,1.7},{762,true,45,5.5,2.2,42,3.1},
@@ -110,20 +135,21 @@ void draw_studio_traffic(odh::RasterFrame& frame,const OriginalUiArt* art,double
     std::sort(cars.begin(),cars.end(),[](const Car& a,const Car& b){return a.y<b.y;});
     for(const auto& car:cars){
         if(car.y<52)continue;
-        ambient_blit(frame,*car.image,car.x,car.y);
+        paint(*car.image,car.x,car.y,1.f,1.f);
     }
 }
-void draw_magic_town_sky(odh::RasterFrame& frame,const OriginalUiArt* art,double time_ms){
+template<typename Paint>
+void visit_magic_town_sky(const OriginalUiArt* art,double time_ms,Paint paint){
     const double t=time_ms/1000.0;
     if(const auto* shadow=ambient_art(art,"Magicland/Nhood_balloon_shadow.tga")){
         const double p=std::fmod(t/61.0,1.0),a=2*kPi*p;
-        ambient_blit(frame,*shadow,int(428-198*std::sin(a))-29+4,int(318+100*std::cos(a))-17+30,0.6f);
+        paint(*shadow,int(428-198*std::sin(a))-29+4,int(318+100*std::cos(a))-17+30,0.6f,1.f);
     }
     {
         const double p=std::fmod(t/61.0,1.0),a=2*kPi*p;
         const int sprite=int(std::floor(8+16*p+0.4))%16+1;
         if(const auto* balloon=ambient_art(art,"Magicland/Nhood_balloon"+std::to_string(sprite)+".bmp"))
-            ambient_blit(frame,*balloon,int(428-198*std::sin(a))-29,int(318+100*std::cos(a))-17);
+            paint(*balloon,int(428-198*std::sin(a))-29,int(318+100*std::cos(a))-17,1.f,1.f);
     }
     static constexpr const char* mists[]{"A","B","C"};
     static constexpr int origins[3][2]{{20,50},{160,90},{250,50}};
@@ -133,12 +159,13 @@ void draw_magic_town_sky(odh::RasterFrame& frame,const OriginalUiArt* art,double
         const double cycle=std::fmod(t/18.0+i/3.0,1.0);
         const double s=std::sin(kPi*cycle);
         const float opacity=float(0.8*s*s);
-        ambient_blit(frame,*mist,origins[i][0]+int(t*5.0+i*40)%90-45,origins[i][1]-int(t*2.0+i*20)%40+20,opacity,1.8f);
+        paint(*mist,origins[i][0]+int(t*5.0+i*40)%90-45,origins[i][1]-int(t*2.0+i*20)%40+20,opacity,1.8f);
     }
 }
 // The monster follows FUN_0056c499/FUN_0054d5e9: it surfaces over three wave ticks,
 // swims (-2,+1) per tick until x<=345, then submerges over two more.
-void draw_nessie(odh::RasterFrame& frame,const OriginalUiArt* art,double time_ms){
+template<typename Paint>
+void visit_nessie(const OriginalUiArt* art,double time_ms,Paint paint){
     constexpr double tick_ms=250,first_ms=150000,period_ms=240000;
     if(time_ms<first_ms)return;
     const double since=std::fmod(time_ms-first_ms,period_ms);
@@ -153,7 +180,7 @@ void draw_nessie(odh::RasterFrame& frame,const OriginalUiArt* art,double time_ms
         else return;
     }
     if(const auto* image=ambient_art(art,"Nbhd/ness0"+std::to_string(sprite)+".bmp"))
-        ambient_blit(frame,*image,x,y);
+        paint(*image,x,y,1.f,1.f);
 }
 }
 NeighborhoodOverlay::NeighborhoodOverlay(odh::BitmapImage image):image_(std::move(image)){
@@ -219,17 +246,134 @@ void NeighborhoodOverlay::draw(odh::RasterFrame& target,int x,int y,float opacit
         }
     }
 }
-void draw_map_houses(odh::RasterFrame& frame,const PreparedNeighborhoodMap& map,std::optional<std::uint16_t> hovered,
-                     const std::map<std::uint16_t,float>* roof_openness){
-    for(const auto& house:map.houses){
-        float amount=hovered==house.house?1.0f:0.0f;
-        if(roof_openness){const auto state=roof_openness->find(house.house);amount=state==roof_openness->end()?0:state->second;}
-        if(!house.open)amount=0;
-        if(amount>0)odh::blit_color_keyed_bitmap(frame,*house.open,house.open_box,std::nullopt,{255,0,255});
-        if(amount>=1)continue;
-        if(amount<=0){odh::blit_color_keyed_bitmap(frame,house.closed,house.closed_box,std::nullopt,{255,0,255});continue;}
-        fade_keyed(frame,house.closed,house.closed_box,1-amount);
+odh::BitmapImage NeighborhoodOverlay::unpacked() const {
+    if(!packed_)return image_;
+    odh::BitmapImage result{image_.width,image_.height,32,true,{},0};
+    result.pixels.assign(std::size_t(image_.width)*image_.height,{0,0,0,0});
+    std::size_t offset=0;
+    for(const auto& run:runs_){
+        std::copy_n(image_.pixels.data()+offset,run.length,
+            result.pixels.data()+std::size_t(run.y)*image_.width+run.x);
+        offset+=run.length;
     }
+    return result;
+}
+
+odh::RasterFrame NeighborhoodScenePlan::raster_region(odh::UiBitmapRect crop) const {
+    if(!background || !width || !height || crop.x<0 || crop.y<0 || crop.width<=0 || crop.height<=0 ||
+       std::int64_t(crop.x)+crop.width>width || std::int64_t(crop.y)+crop.height>height ||
+       background->size()!=std::size_t(width)*height)
+        throw odh::FormatError("invalid map scene crop");
+    odh::RasterFrame frame{};
+    frame.width=unsigned(crop.width);frame.height=unsigned(crop.height);
+    frame.pixels.resize(std::size_t(frame.width)*frame.height);
+    for(int row=0;row<crop.height;++row)
+        std::copy_n(background->data()+std::size_t(crop.y+row)*width+crop.x,crop.width,
+                    frame.pixels.data()+std::size_t(row)*frame.width);
+    for(const auto& sprite:sprites){
+        auto box=sprite.box;box.x-=crop.x;box.y-=crop.y;
+        if(box.x>=crop.width || box.y>=crop.height || std::int64_t(box.x)+box.width<=0 ||
+           std::int64_t(box.y)+box.height<=0 || sprite.opacity<=0)continue;
+        if(sprite.overlay)sprite.overlay->draw(frame,box.x,box.y,sprite.opacity);
+        else if(sprite.source)odh::blit_color_keyed_bitmap(frame,*sprite.image,box,sprite.source,{255,0,255});
+        else if(sprite.image)fade_keyed(frame,*sprite.image,box,sprite.opacity);
+    }
+    return frame;
+}
+namespace {
+template<typename Overlay,typename Bitmap>
+void visit_scene_overlays(const PreparedNeighborhoodMap& map,const OriginalUiArt* art,double time_ms,
+        Overlay overlay,Bitmap bitmap){
+    for(const auto& animation:map.animations){
+        const auto count=animation.frames.size();if(!count||!animation.frame_ms)continue;
+        const auto total=animation.pulsates&&count>1?count*2-2:count;
+        const auto cycle=std::fmod(time_ms/double(animation.frame_ms),double(total));
+        const auto step=size_t(cycle);
+        const auto index=[&](size_t n){n%=total;return n<count?n:total-n;};
+        overlay(animation.frames[index(step)],animation.x,animation.y,1.f);
+        overlay(animation.frames[index(step+1)],animation.x,animation.y,float(cycle-step));
+    }
+    if(map.mode==1)visit_nessie(art,time_ms,bitmap);
+    if(map.mode==5)visit_studio_traffic(art,time_ms,bitmap);
+    for(const auto& image:map.foreground)overlay(image,0,0,1.f);
+    if(map.mode==7)visit_magic_town_sky(art,time_ms,bitmap);
+}
+float house_openness(const NeighborhoodHouseArt& house, std::optional<std::uint16_t> hovered,
+                     const std::map<std::uint16_t,float>* roof_openness) {
+    if (!house.open) return 0;
+    if (!roof_openness) return hovered == house.house ? 1.0f : 0.0f;
+    const auto state = roof_openness->find(house.house);
+    return state == roof_openness->end() ? 0.0f : state->second;
+}
+
+void draw_map_house(odh::RasterFrame& frame,const NeighborhoodHouseArt& house,float amount,int left,int top) {
+    const auto shift = [left,top](odh::UiBitmapRect box) {
+        box.x -= left;
+        box.y -= top;
+        return box;
+    };
+    if (amount > 0) odh::blit_color_keyed_bitmap(frame,*house.open,shift(house.open_box),std::nullopt,{255,0,255});
+    if (amount >= 1) return;
+    if (amount <= 0) {
+        odh::blit_color_keyed_bitmap(frame,house.closed,shift(house.closed_box),std::nullopt,{255,0,255});
+        return;
+    }
+    fade_keyed(frame,house.closed,shift(house.closed_box),1-amount);
+}
+
+// The prepared map already contains the complete closed-house layer. Restore
+// only the region that differs in an opening or closing roof, then replay each
+// overlapping house in the original paint order. The scratch frame preserves
+// the sampling and blending rules of the full renderer at clipped edges.
+void redraw_house_region(odh::RasterFrame& frame,odh::RasterFrame& scratch,
+                         const PreparedNeighborhoodMap& map,std::optional<std::uint16_t> hovered,
+                         const std::map<std::uint16_t,float>* roofs) {
+    const int width = int(frame.width), height = int(frame.height);
+    int left = width, top = height, right = 0, bottom = 0;
+    const auto extend = [&](odh::UiBitmapRect box) {
+        if (box.width <= 0 || box.height <= 0) return;
+        left = std::min(left,std::clamp(box.x,0,width));
+        top = std::min(top,std::clamp(box.y,0,height));
+        right = std::max(right,int(std::clamp<std::int64_t>(std::int64_t(box.x)+box.width,0,width)));
+        bottom = std::max(bottom,int(std::clamp<std::int64_t>(std::int64_t(box.y)+box.height,0,height)));
+    };
+    for (const auto& house : map.houses) {
+        if (house_openness(house,hovered,roofs) <= 0) continue;
+        extend(house.closed_box);
+        extend(house.open_box);
+    }
+    if (left >= right || top >= bottom) return;
+    scratch.width = unsigned(right-left);
+    scratch.height = unsigned(bottom-top);
+    scratch.pixels.resize(size_t(scratch.width)*scratch.height);
+    for (int y=top; y<bottom; ++y) {
+        std::copy_n(map.background.data()+size_t(y)*frame.width+left,scratch.width,
+                    scratch.pixels.data()+size_t(y-top)*scratch.width);
+    }
+    const auto intersects = [&](odh::UiBitmapRect box) {
+        return box.width > 0 && box.height > 0 &&
+            std::int64_t(box.x)+box.width > left && box.x < right &&
+            std::int64_t(box.y)+box.height > top && box.y < bottom;
+    };
+    for (const auto& house : map.houses) {
+        const float amount = house_openness(house,hovered,roofs);
+        if (!intersects(house.closed_box) && (amount <= 0 || !intersects(house.open_box))) continue;
+        draw_map_house(scratch,house,amount,left,top);
+    }
+    for (int y=top; y<bottom; ++y) {
+        std::copy_n(scratch.pixels.data()+size_t(y-top)*scratch.width,scratch.width,
+                    frame.pixels.data()+size_t(y)*frame.width+left);
+    }
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    if (trace::Enabled) trace::Map.HouseRegionPixels += std::uint64_t(scratch.width)*scratch.height;
+#endif
+}
+}
+void draw_map_houses(odh::RasterFrame& frame,const PreparedNeighborhoodMap& map,std::optional<std::uint16_t> hovered,
+                     const std::map<std::uint16_t,float>* roof_openness) {
+    for (const auto& house : map.houses)
+        draw_map_house(frame,house,house_openness(house,hovered,roof_openness),0,0);
 }
 void NeighborhoodMapPresentation::advance(const PreparedNeighborhoodMap& map,double elapsed_ms){
     if(!std::isfinite(elapsed_ms)||elapsed_ms<0)return;
@@ -246,15 +390,19 @@ void NeighborhoodMapPresentation::advance(const PreparedNeighborhoodMap& map,dou
     }
 }
 
+namespace {
+odh::UiBitmapRect occupied_popup_bounds(const odh::RasterFrame& frame,const odh::LotLocation& spot) {
+    constexpr int width=200,height=166;
+    return {std::clamp(spot.x+4,0,int(frame.width)-width),std::clamp(spot.y-height-6,0,int(frame.height)-height),width,height};
+}
+}
 // NBRS.Name identifies character files such as "user00001" and may be
 // literally "iffname" for player creations. Display only the localized CTSS
 // for a unique person definition, never the NBRS string or filename.
-void draw_house_bubble(odh::RasterFrame& frame,const OriginalUiArt* art,const odh::LotLocation& spot,
+static void draw_house_bubble_at(odh::RasterFrame& frame,const OriginalUiArt* art,odh::UiBitmapRect box,
         const NeighborhoodHoverText& text,const odh::FamilyEntry& family,
         const NeighborhoodPortraitProvider& portraits,const std::string& resident_names,std::uint8_t language){
-    constexpr int width=200,height=166;
-    const int x=std::clamp(spot.x+4,0,int(frame.width)-width);
-    const int y=std::clamp(spot.y-height-6,0,int(frame.height)-height);
+    const int x=box.x,y=box.y,width=box.width,height=box.height;
     const auto* base=art?art->find("Nbhd/HotSpotPopupBkg.bmp"):nullptr;
     const auto* alpha=art?art->find("Nbhd/HotSpotPopupBkgAlpha.bmp"):nullptr;
     const bool masked=base&&alpha&&base->width==width&&base->height==height&&alpha->width==width&&alpha->height==height;
@@ -294,15 +442,18 @@ void draw_house_bubble(odh::RasterFrame& frame,const OriginalUiArt* art,const od
         }
     }
 }
+void draw_house_bubble(odh::RasterFrame& frame,const OriginalUiArt* art,const odh::LotLocation& spot,
+        const NeighborhoodHoverText& text,const odh::FamilyEntry& family,
+        const NeighborhoodPortraitProvider& portraits,const std::string& resident_names,std::uint8_t language){
+    draw_house_bubble_at(frame,art,occupied_popup_bounds(frame,spot),text,family,portraits,resident_names,language);
+}
 
 namespace {
 // Complete Collection provides the resizable kHotspotPopupTiler (Res_Nbhd.RT).
 // Its observed vacant-house rollover is wider than the occupied portrait plate.
 // Preserve the existing FrontUI::NineSlice source mapping and authored alpha.
-void draw_vacant_lot_bubble(odh::RasterFrame& frame,const OriginalUiArt* art,
-        const odh::LotLocation& spot,const NeighborhoodHoverText& text,std::uint8_t language){
-    const auto* tile=art?art->find("Nbhd/HotspotPopupTiler.TGA"):nullptr;
-    if(!tile||!tile->width||!tile->height)return;
+odh::UiBitmapRect vacant_popup_bounds(const odh::RasterFrame& frame,const odh::LotLocation& spot,
+        const NeighborhoodHoverText& text,std::uint8_t language){
     // Original 1024x768 frame contains an unscaled 800x600 map.
     // Vacant popup painted bounds are x417..772 (356px); low-alpha
     // authored edges account for the remaining ~4px of its 360px box.
@@ -312,9 +463,18 @@ void draw_vacant_lot_bubble(odh::RasterFrame& frame,const OriginalUiArt* art,
     content_height=measure_text_overlay(text.family_summary,language,13,width-40).height;
 #endif
     const int height=std::min(std::max(190,content_height+80),int(frame.height)-52);
-    if(height<=0)return;
+    if(height<=0)return {};
     const int x=std::clamp(spot.x+4,0,int(frame.width)-width);
     const int y=std::clamp(spot.y-height-6,52,int(frame.height)-height);
+    return {x,y,width,height};
+}
+
+void draw_vacant_lot_bubble_at(odh::RasterFrame& frame,const OriginalUiArt* art,
+        odh::UiBitmapRect box,const NeighborhoodHoverText& text,std::uint8_t language){
+    const auto* tile=art?art->find("Nbhd/HotspotPopupTiler.TGA"):nullptr;
+    if(!tile||!tile->width||!tile->height)return;
+    if(box.height<=0)return;
+    const int x=box.x,y=box.y,width=box.width,height=box.height;
     const int border=std::min({30,int(tile->width)/2,int(tile->height)/2,width/2,height/2});
     for(int dy=0;dy<height;++dy){
         const int sy=dy<border?dy:dy>=height-border?int(tile->height)-(height-dy):
@@ -338,11 +498,156 @@ void draw_vacant_lot_bubble(odh::RasterFrame& frame,const OriginalUiArt* art,
     (void)text;(void)language;
 #endif
 }
+void draw_vacant_lot_bubble(odh::RasterFrame& frame,const OriginalUiArt* art,
+        const odh::LotLocation& spot,const NeighborhoodHoverText& text,std::uint8_t language){
+    draw_vacant_lot_bubble_at(frame,art,vacant_popup_bounds(frame,spot,text,language),text,language);
+}
 } // namespace
 
+namespace {
+using HoverSurface=NeighborhoodMapPresentation::HoverSurface;
+bool same_popup(const HoverSurface& surface,const odh::LotLocation& spot,const odh::RasterFrame& frame,
+                std::uint8_t language,const OriginalUiArt* art,bool occupied,const NeighborhoodHoverText& text,
+                const std::string& residents,const std::vector<std::uint32_t>& members,
+                const std::array<const odh::BitmapImage*,8>& portraits) {
+    return surface.house==spot.house && surface.marker_x==spot.x && surface.marker_y==spot.y &&
+        surface.frame_width==frame.width && surface.frame_height==frame.height &&
+        surface.language==language && surface.art==art &&
+        surface.occupied==occupied && surface.text.address==text.address &&
+        surface.text.family_summary==text.family_summary && surface.residents==residents &&
+        surface.members==members && surface.portraits==portraits;
+}
+
+bool popup_backdrop_equal(const odh::RasterFrame& frame,const HoverSurface& surface) {
+    const auto& box=surface.box;
+    if(box.width<=0 || box.height<=0 || box.x<0 || box.y<0 ||
+        std::int64_t(box.x)+box.width>frame.width || std::int64_t(box.y)+box.height>frame.height ||
+        surface.before.size()!=std::size_t(box.width)*box.height || surface.after.size()!=surface.before.size())return false;
+    for(int row=0;row<box.height;++row) {
+        const auto* current=frame.pixels.data()+std::size_t(box.y+row)*frame.width+box.x;
+        const auto* before=surface.before.data()+std::size_t(row)*box.width;
+        if(std::memcmp(current,before,std::size_t(box.width)*sizeof(*current))!=0)return false;
+    }
+    return true;
+}
+
+void capture_popup(const odh::RasterFrame& frame,odh::UiBitmapRect box,
+                   std::vector<std::array<std::uint8_t,4>>& pixels) {
+    pixels.resize(std::size_t(box.width)*box.height);
+    for(int row=0;row<box.height;++row)
+        std::copy_n(frame.pixels.data()+std::size_t(box.y+row)*frame.width+box.x,box.width,
+                    pixels.data()+std::size_t(row)*box.width);
+}
+
+HoverSurface& prepare_popup_surface(NeighborhoodMapPresentation& view,const odh::RasterFrame& frame,
+        const OriginalUiArt* art,const odh::NeighborhoodMarker& marker,const NeighborhoodHoverText& text,
+        const odh::FamilyEntry* family,const NeighborhoodPortraitProvider& portraits,const std::string& residents,
+        std::uint8_t language) {
+    const bool occupied=family!=nullptr && marker.occupied;
+    static const std::vector<std::uint32_t> empty_members;
+    const auto& members=occupied?family->family.member_guids:empty_members;
+    std::array<const odh::BitmapImage*,8> images{};
+    if(occupied && portraits)for(std::size_t i=0;i<std::min(images.size(),members.size());++i)
+        images[i]=portraits(members[i]);
+    auto& cached=view.hover_surface;
+    if(!cached || !same_popup(*cached,marker.location,frame,language,art,occupied,text,residents,members,images)) {
+        if(!cached)cached.emplace();
+        cached->before.clear();cached->after.clear();
+        cached->house=marker.location.house;cached->language=language;cached->art=art;cached->occupied=occupied;
+        cached->marker_x=marker.location.x;cached->marker_y=marker.location.y;
+        cached->frame_width=frame.width;cached->frame_height=frame.height;
+        cached->text=text;cached->residents=residents;cached->members=members;cached->portraits=images;
+        cached->box=occupied?occupied_popup_bounds(frame,marker.location):vacant_popup_bounds(frame,marker.location,text,language);
+    }
+    return *cached;
+}
+
+template<typename Draw>
+void draw_hover_surface(NeighborhoodMapPresentation& view,odh::RasterFrame& frame,
+        const OriginalUiArt* art,const odh::NeighborhoodMarker& marker,const NeighborhoodHoverText& text,
+        const odh::FamilyEntry* family,const NeighborhoodPortraitProvider& portraits,const std::string& residents,
+        std::uint8_t language,Draw draw) {
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    trace::PhaseTimer timer(trace::Map.PopupDraw);
+    if(trace::Enabled)++trace::Map.PopupDraws;
+#endif
+    if(!view.use_hover_surface) { draw(); return; }
+    auto& surface=prepare_popup_surface(view,frame,art,marker,text,family,portraits,residents,language);
+    const auto& box=surface.box;
+    if(box.width<=0 || box.height<=0 || box.x<0 || box.y<0 ||
+        std::int64_t(box.x)+box.width>frame.width || std::int64_t(box.y)+box.height>frame.height) {draw();return;}
+    if(popup_backdrop_equal(frame,surface)){
+        for(int row=0;row<box.height;++row)
+            std::copy_n(surface.after.data()+std::size_t(row)*box.width,box.width,
+                        frame.pixels.data()+std::size_t(box.y+row)*frame.width+box.x);
+#if defined(__vita__)
+        if(trace::Enabled)++trace::Map.PopupHits;
+#endif
+    }else{
+        capture_popup(frame,box,surface.before);
+        draw();
+        capture_popup(frame,box,surface.after);
+    }
+}
+
+template<typename Draw>
+void visit_map_popup(NeighborhoodMapPresentation& view,const PreparedNeighborhoodMap& map,
+        std::optional<std::uint16_t> hovered,const NeighborhoodHoverTextProvider& hover_text,
+        const NeighborhoodPortraitProvider& portraits,const NeighborhoodPortraitProvider& known_portraits,
+        const std::function<std::string(std::uint32_t)>& resident_name,Draw draw,bool preparing=false){
+    if(!hovered||(!preparing&&(!view.pointer||(*view.pointer)[1]<52)))return;
+    const auto found=std::find_if(map.effective_families.begin(),map.effective_families.end(),
+        [&](const auto& f){return f.family.house_number==*hovered;});
+    const auto* family=found==map.effective_families.end()?nullptr:&*found;
+    const auto marker=std::find_if(map.markers.begin(),map.markers.end(),
+        [&](const auto& m){return m.location.house==*hovered;});
+    if(marker==map.markers.end()||!marker->file_exists)return;
+    auto entry=view.hover_cache.try_emplace(*hovered);
+    if(entry.second){
+        if(view.hover_surface){view.hover_surface->before.clear();view.hover_surface->after.clear();}
+        if(hover_text)try{entry.first->second=hover_text(*hovered);}
+        catch(const odh::FormatError& error){
+            std::clog<<"OpenDollhouse: lot "<<*hovered<<" hover text unavailable: "<<error.what()<<'\n';
+        }
+        if(family&&marker->occupied&&entry.first->second.family_summary.empty())entry.first->second.family_summary=
+            family->display_name+"\n§ "+std::to_string(static_cast<std::int64_t>(family->family.budget)+family->family.value_in_arch);
+    }
+    if(!marker->occupied){
+        if(!entry.first->second.family_summary.empty())draw(*marker,entry.first->second,nullptr,NeighborhoodPortraitProvider{},std::string{});
+    }else if(family){
+        std::string residents;
+        if(!portraits)for(const auto guid:family->family.member_guids){
+            const auto id=map.unique_neighbors.find(guid);
+            if(id==map.unique_neighbors.end()||!id->second)continue;
+            const auto name=resident_name?resident_name(guid):std::string();
+            if(name.empty())continue;
+            if(!residents.empty())residents+=", ";
+            residents+=name;
+        }
+        draw(*marker,entry.first->second,family,known_portraits,residents);
+    }
+}
+}
+
 std::optional<std::uint16_t> pick_map_lot(const PreparedNeighborhoodMap& map,std::int32_t x,std::int32_t y){
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    trace::PhaseTimer lookup(trace::Map.HitLookup);
+    if (trace::Enabled) ++trace::Map.HitCalls;
+#endif
     if(map.houses.empty())return odh::pick_neighborhood_lot(map.markers,map.marker_scale,x,y);
     if(x<0||y<0||x>=800||y>=600)return std::nullopt;
+    if (map.lot_hits && map.lot_hits->size()==map.markers.size()) {
+        bool valid=true;
+        for (size_t i=map.markers.size();i>0;--i) {
+            const auto& marker=map.markers[i-1];
+            const auto& hit=(*map.lot_hits)[i-1];
+            if(hit.house!=marker.location.house){valid=false;break;}
+            if(marker.file_exists && hit.bounds.contains(x,y)) return hit.house;
+        }
+        if(valid)return std::nullopt;
+    }
     for(auto marker=map.markers.rbegin();marker!=map.markers.rend();++marker){
         if(!marker->file_exists)continue;
         const auto house=std::find_if(map.houses.begin(),map.houses.end(),[&](const auto& value){return value.house==marker->location.house;});
@@ -508,6 +813,146 @@ std::vector<MapControl> map_controls(const PreparedNeighborhoodMap& map,const Ne
     }
     return controls;
 }
+
+template<typename Draw>
+void draw_toolbar_pass(odh::RasterFrame& frame, bool enabled,
+        std::optional<NeighborhoodMapPresentation::ToolbarSurface>& cache,
+        const OriginalUiArt* art, unsigned mode, unsigned neighborhood, std::uint8_t language,
+        bool destination, const std::string& cancel,
+        const std::vector<std::pair<std::size_t,unsigned>>& states, Draw draw) {
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaLotTrace;
+    trace::PhaseTimer timer(trace::Map.ToolbarDraw);
+    if(trace::Enabled) ++trace::Map.ToolbarPasses;
+#endif
+    if(!enabled || frame.height < 52 || frame.width != 800) {draw();return;}
+    const auto count=std::size_t(frame.width)*52;
+    if(!cache)cache.emplace();
+    auto& surface=*cache;
+    const bool same=surface.art==art && surface.width==frame.width && surface.height==frame.height &&
+        surface.mode==mode && surface.neighborhood==neighborhood && surface.language==language &&
+        surface.destination==destination && surface.cancel==cancel && surface.states==states &&
+        surface.before.size()==count && surface.after.size()==count;
+    if(same && std::memcmp(surface.before.data(),frame.pixels.data(),count*sizeof(frame.pixels.front()))==0){
+        std::copy_n(surface.after.data(),count,frame.pixels.data());
+#if defined(__vita__)
+        if(trace::Enabled) ++trace::Map.ToolbarHits;
+#endif
+        return;
+    }
+    surface.art=art;surface.width=frame.width;surface.height=frame.height;surface.mode=mode;
+    surface.neighborhood=neighborhood;surface.language=language;surface.destination=destination;
+    surface.cancel=cancel;surface.states=states;
+    surface.before.assign(frame.pixels.begin(),frame.pixels.begin()+count);
+    draw();
+    surface.after.assign(frame.pixels.begin(),frame.pixels.begin()+count);
+}
+
+void paint_map_header(NeighborhoodMapPresentation& view,odh::RasterFrame& frame,const PreparedNeighborhoodMap& map,
+        const OriginalUiArt* art,std::uint8_t language,unsigned neighborhood_number){
+    draw_toolbar_pass(frame,view.use_toolbar_surface,view.header_surface,art,map.mode,neighborhood_number,
+        language,view.picking_destination,{}, {},[&]{
+            ui_image(frame,art,map.mode==1||map.mode==4?"NghUI/banner_neighborhood.bmp":"NghUI/banner_downtown.bmp",{0,0,800,52});
+            if(!view.picking_destination)ui_image(frame,art,"NghUI/TheSimsLogo.bmp",{5,0,70,52});
+        });
+}
+
+void paint_map_controls(NeighborhoodMapPresentation& view,odh::RasterFrame& frame,const PreparedNeighborhoodMap& map,
+        const OriginalUiArt* art,const std::string& localized_cancel,std::uint8_t language,unsigned neighborhood_number){
+    auto controls=map_controls(map,view,localized_cancel,language);
+    std::vector<std::pair<std::size_t,unsigned>> states;
+    states.reserve(controls.size());
+    for(auto& control:controls){
+        if(control.box.width==50&&art&&art->find(control.art))control.box.width=53;
+        const bool hover=view.pointer&&control.box.contains((*view.pointer)[0],(*view.pointer)[1]);
+        const bool pressed=view.activation.pressed()==control.target;
+        states.emplace_back(control.target,!control.enabled?3U:control.selected||(pressed&&hover)?1U:hover?2U:0U);
+    }
+    draw_toolbar_pass(frame,view.use_toolbar_surface,view.controls_surface,art,map.mode,neighborhood_number,
+        language,view.picking_destination,localized_cancel,states,[&]{
+            for(std::size_t i=0;i<controls.size();++i){
+                const auto& control=controls[i];
+                ui_button(frame,art,control.art,control.box,states[i].second,control.caption,language);
+            }
+            // The far-right icon is the original Internet/update control.
+            if(!view.picking_destination)ui_image(frame,art,"NghUI/InetBtn.bmp",{761,0,39,52},4);
+#ifdef ODH_HAVE_LINUX_TEXT_RENDERER
+            if(!view.picking_destination&&(map.mode==1||map.mode==4))
+                ui_caption(frame,{126,6,20,24},std::to_string(neighborhood_number),language);
+#endif
+        });
+}
+}
+
+odh::RasterFrame NeighborhoodMapPresentation::scene_toolbar(const NeighborhoodScenePlan& plan,
+        const PreparedNeighborhoodMap& map,const OriginalUiArt* art,const std::string& localized_cancel,
+        std::uint8_t language,unsigned neighborhood_number){
+    auto frame=plan.raster_region({0,0,int(plan.width),52});
+    paint_map_header(*this,frame,map,art,language,neighborhood_number);
+    paint_map_controls(*this,frame,map,art,localized_cancel,language,neighborhood_number);
+    return frame;
+}
+
+bool NeighborhoodMapPresentation::scene_popup(NeighborhoodAtlasFrame& atlas,const PreparedNeighborhoodMap& map,
+        const OriginalUiArt* art,std::uint8_t language,const NeighborhoodHoverTextProvider& hover_text,
+        const NeighborhoodPortraitProvider& portraits,const NeighborhoodPortraitProvider& known_portraits,
+        const std::function<std::string(std::uint32_t)>& resident_name){
+    bool supported=true;
+    const auto hovered=pointer?pick_map_lot(map,(*pointer)[0],(*pointer)[1]):std::nullopt;
+    visit_map_popup(*this,map,hovered,hover_text,portraits,known_portraits,resident_name,
+        [&](const odh::NeighborhoodMarker& marker,const NeighborhoodHoverText& text,const odh::FamilyEntry* family,
+            const NeighborhoodPortraitProvider& faces,const std::string& residents){
+#if defined(__vita__)
+            namespace trace=FSO::Common::VitaLotTrace;
+            trace::PhaseTimer timer(trace::Map.PopupDraw);
+            if(trace::Enabled)++trace::Map.PopupDraws;
+#endif
+            const auto box=family?occupied_popup_bounds(map.frame,marker.location):vacant_popup_bounds(map.frame,marker.location,text,language);
+            if(box.width<=0||box.height<=0)return;
+            // The original draws the header before the popup and controls after it.
+            // A popup crossing that boundary continues through the full CPU path.
+            if(box.y<52){supported=false;return;}
+            auto frame=atlas.scene.raster_region(box);
+            const odh::UiBitmapRect local{0,0,box.width,box.height};
+            const auto paint=[&]{
+                if(family)draw_house_bubble_at(frame,art,local,text,*family,faces,residents,language);
+                else draw_vacant_lot_bubble_at(frame,art,local,text,language);
+            };
+            if(use_hover_surface){
+                auto& surface=prepare_popup_surface(*this,map.frame,art,marker,text,family,faces,residents,language);
+                if(surface.before==frame.pixels&&surface.after.size()==frame.pixels.size()){
+                    frame.pixels=surface.after;
+#if defined(__vita__)
+                    if(trace::Enabled)++trace::Map.PopupHits;
+#endif
+                }else{
+                    surface.before=frame.pixels;
+                    paint();
+                    surface.after=frame.pixels;
+                }
+            }else paint();
+            atlas.popup=NeighborhoodAtlasFrame::Popup{box,std::move(frame)};
+        });
+    return supported;
+}
+void NeighborhoodMapPresentation::prepare_popup_text(const PreparedNeighborhoodMap& map,
+        const OriginalUiArt* art,std::uint8_t language,const NeighborhoodHoverTextProvider& hover_text,
+        const NeighborhoodPortraitProvider& portraits,const NeighborhoodPortraitProvider& known_portraits){
+    for(const auto& marker:map.markers){
+        if(!marker.file_exists)continue;
+        visit_map_popup(*this,map,marker.location.house,hover_text,portraits,known_portraits,{},
+            [&](const odh::NeighborhoodMarker& item,const NeighborhoodHoverText& content,const odh::FamilyEntry* family,
+                const NeighborhoodPortraitProvider& faces,const std::string& residents){
+                const auto box=family?occupied_popup_bounds(map.frame,item.location):vacant_popup_bounds(map.frame,item.location,content,language);
+                if(box.width<=0||box.height<=0)return;
+                odh::RasterFrame scratch;
+                scratch.width=box.width;scratch.height=box.height;
+                scratch.pixels.assign(size_t(box.width)*box.height,{0,0,0,255});
+                const odh::UiBitmapRect local{0,0,box.width,box.height};
+                if(family)draw_house_bubble_at(scratch,art,local,content,*family,faces,residents,language);
+                else draw_vacant_lot_bubble_at(scratch,art,local,content,language);
+            },true);
+    }
 }
 std::optional<std::size_t> NeighborhoodMapPresentation::target_at(const PreparedNeighborhoodMap& map,int x,int y)const{
     if(!picking_destination&&logo_button.contains(x,y))
@@ -518,8 +963,9 @@ std::optional<std::size_t> NeighborhoodMapPresentation::target_at(const Prepared
     if(const auto house=pick_map_lot(map,x,y))return 100+*house;
     return {};
 }
-static void draw_tutorial_guide(odh::RasterFrame& frame, const PreparedNeighborhoodMap& map,
-        const OriginalUiArt* art, double elapsed_ms) {
+template<typename Sprite,typename Fallback>
+static void visit_tutorial_guide(const PreparedNeighborhoodMap& map,const OriginalUiArt* art,
+        double elapsed_ms,Sprite sprite,Fallback fallback) {
     const auto* strip = art ? art->find("CPanel/TutHigh.bmp") : nullptr;
     const bool valid_strip = strip && strip->width >= 3 && strip->width % 3 == 0 && strip->height;
     // Use the same three-frame ping-pong cadence as the in-lot tutorial highlight.
@@ -531,18 +977,67 @@ static void draw_tutorial_guide(odh::RasterFrame& frame, const PreparedNeighborh
         if (valid_strip) {
             const int width = static_cast<int>(strip->width / 3);
             const int height = static_cast<int>(strip->height);
-            odh::blit_color_keyed_bitmap(frame, *strip,
+            sprite(*strip,
                 {marker.location.x - width / 2, marker.location.y - height + 6, width, height},
-                odh::UiBitmapRect{frames[phase] * width, 0, width, height}, {255, 0, 255});
+                {frames[phase] * width, 0, width, height});
             continue;
         }
-        paint_tutorial_arrow(marker.location.x,marker.location.y,[&](int x,int y,bool rim) {
+        fallback(marker.location.x,marker.location.y);
+    }
+}
+
+std::optional<NeighborhoodScenePlan> NeighborhoodMapPresentation::scene_plan(
+        const PreparedNeighborhoodMap& map,const OriginalUiArt* art,bool preload) const {
+    NeighborhoodScenePlan plan{map.frame.width,map.frame.height,
+        map.background.empty()?&map.frame.pixels:&map.background,{}, {}};
+    if(!map.background.empty()){
+        const auto hovered=pointer?pick_map_lot(map,(*pointer)[0],(*pointer)[1]):std::nullopt;
+        for(const auto& house:map.houses){
+            const auto state=roofs.find(house.house);
+            const float openness=!house.open?0.f:roofs.empty()?(hovered==house.house?1.f:0.f):
+                state==roofs.end()?0.f:state->second.value;
+            if(openness>0)plan.sprites.push_back({&*house.open,nullptr,house.open_box,1.f,{}});
+            if(openness<1)plan.sprites.push_back({&house.closed,nullptr,house.closed_box,1-openness,{}});
+        }
+    }
+    visit_scene_overlays(map,art,time_ms,[&](const NeighborhoodOverlay& overlay,int x,int y,float opacity){
+        if(opacity>0)plan.sprites.push_back({nullptr,&overlay,{x,y,overlay.width(),overlay.height()},opacity,{}});
+    },[&](const odh::BitmapImage& image,int x,int y,float opacity,float scale){
+        if(opacity>0)plan.sprites.push_back({&image,nullptr,{x,y,int(image.width*scale),int(image.height*scale)},opacity,{}});
+    });
+    bool supported=true;
+    if(show_tutorial_guide)visit_tutorial_guide(map,art,time_ms,
+        [&](const odh::BitmapImage& image,odh::UiBitmapRect box,odh::UiBitmapRect source){
+            plan.sprites.push_back({&image,nullptr,box,1.f,source});
+        },[&](int,int){supported=false;});
+    if(!supported)return std::nullopt;
+    if(preload){
+        for(const auto& house:map.houses){
+            plan.warmSprites.push_back({&house.closed,nullptr,house.closed_box,1.f,{}});
+            if(house.open)plan.warmSprites.push_back({&*house.open,nullptr,house.open_box,1.f,{}});
+        }
+        const auto warmOverlay=[&](const NeighborhoodOverlay& overlay){
+            plan.warmSprites.push_back({nullptr,&overlay,{0,0,overlay.width(),overlay.height()},1.f,{}});
+        };
+        for(const auto& animation:map.animations)for(const auto& overlay:animation.frames)warmOverlay(overlay);
+        for(const auto& overlay:map.foreground)warmOverlay(overlay);
+    }
+    return plan;
+}
+
+static void draw_tutorial_guide(odh::RasterFrame& frame,const PreparedNeighborhoodMap& map,
+        const OriginalUiArt* art,double elapsed_ms) {
+    visit_tutorial_guide(map,art,elapsed_ms,[&](const odh::BitmapImage& image,
+            odh::UiBitmapRect box,odh::UiBitmapRect source){
+        odh::blit_color_keyed_bitmap(frame,image,box,source,{255,0,255});
+    },[&](int mx,int my){
+        paint_tutorial_arrow(mx,my,[&](int x,int y,bool rim) {
             if (x < 0 || x >= int(frame.width) || y < 52 || y >= int(frame.height)) return;
             frame.pixels[std::size_t(y) * frame.width + x] = rim
                 ? std::array<std::uint8_t,4>{85,24,27,255}
                 : std::array<std::uint8_t,4>{229,50,44,255};
         });
-    }
+    });
 }
 
 odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap& map,const OriginalUiArt* art,
@@ -553,28 +1048,28 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
         const bool opening=roofs.empty()?hovered_lot.has_value():
             std::any_of(roofs.begin(),roofs.end(),[](const auto& roof){return roof.second.value>0;});
         const bool redraw_houses=opening&&!map.background.empty();
+        const bool region=redraw_houses && use_house_region;
         odh::RasterFrame frame{map.frame.width, map.frame.height,
-                               redraw_houses ? map.background : map.frame.pixels,
+                               redraw_houses && !region ? map.background : map.frame.pixels,
                                map.frame.depth, map.frame.tested_samples, map.frame.shaded_samples,
                                map.frame.owner_ids};
         if(redraw_houses){
             std::map<std::uint16_t,float> openness;
             for(const auto& entry:roofs)openness.emplace(entry.first,entry.second.value);
-            draw_map_houses(frame,map,hovered_lot,roofs.empty()?nullptr:&openness);
+#if defined(__vita__)
+            namespace trace = FSO::Common::VitaLotTrace;
+            trace::PhaseTimer houseTimer(trace::Map.HouseRedraw);
+            if (trace::Enabled) ++trace::Map.HouseRedraws;
+#endif
+            const auto* states=roofs.empty()?nullptr:&openness;
+            if (region) redraw_house_region(frame,house_region_scratch,map,hovered_lot,states);
+            else draw_map_houses(frame,map,hovered_lot,states);
         }
-        for(const auto& animation:map.animations){
-            const auto count=animation.frames.size();if(!count||!animation.frame_ms)continue;
-            const auto total=animation.pulsates&&count>1?count*2-2:count;
-            const auto cycle=std::fmod(time_ms/double(animation.frame_ms),double(total));
-            const auto step=size_t(cycle);
-            const auto index=[&](size_t n){n%=total;return n<count?n:total-n;};
-            const auto paint=[&](size_t n,float opacity){animation.frames[index(n)].draw(frame,animation.x,animation.y,opacity);};
-            paint(step,1);paint(step+1,float(cycle-step));
-        }
-        if(map.mode==1)draw_nessie(frame,art,time_ms);
-        if(map.mode==5)draw_studio_traffic(frame,art,time_ms);
-        for(const auto& image:map.foreground)image.draw(frame,0,0,1);
-        if(map.mode==7)draw_magic_town_sky(frame,art,time_ms);
+        visit_scene_overlays(map,art,time_ms,[&](const NeighborhoodOverlay& overlay,int x,int y,float opacity){
+            overlay.draw(frame,x,y,opacity);
+        },[&](const odh::BitmapImage& image,int x,int y,float opacity,float scale){
+            ambient_blit(frame,image,x,y,opacity,scale);
+        });
         if (show_tutorial_guide) draw_tutorial_guide(frame, map, art, time_ms);
         if (picking_destination) for (const auto& center : destination_markers) {
             constexpr int radius = 7;
@@ -614,54 +1109,16 @@ odh::RasterFrame NeighborhoodMapPresentation::draw(const PreparedNeighborhoodMap
                     if(a==b)break;const int twice=2*error;if(twice>=dy){error+=dy;a[0]+=sx;}if(twice<=dx){error+=dx;a[1]+=sy;}}
             }
         }
-        ui_image(frame,art,map.mode==1||map.mode==4?"NghUI/banner_neighborhood.bmp":"NghUI/banner_downtown.bmp",{0,0,800,52});
-        if(!picking_destination)ui_image(frame,art,"NghUI/TheSimsLogo.bmp",{5,0,70,52});
-        if(hovered_lot&&pointer&&(*pointer)[1]>=52){
-            const auto found=std::find_if(map.effective_families.begin(),map.effective_families.end(),[&](const auto& f){return f.family.house_number==*hovered_lot;});
-            const auto* family=found==map.effective_families.end()?nullptr:&*found;
-            const auto marker=std::find_if(map.markers.begin(),map.markers.end(),[&](const auto& m){return m.location.house==*hovered_lot;});
-            if(marker!=map.markers.end()&&marker->file_exists){
-                auto entry=hover_cache.try_emplace(*hovered_lot);
-                if(entry.second){
-                    if(hover_text)try{entry.first->second=hover_text(*hovered_lot);}
-                    catch(const odh::FormatError& error){
-                        std::clog<<"OpenDollhouse: lot "<<*hovered_lot<<" hover text unavailable: "<<error.what()<<'\n';
-                    }
-                    if(family&&marker->occupied&&entry.first->second.family_summary.empty())entry.first->second.family_summary=
-                        family->display_name+"\n§ "+std::to_string(static_cast<std::int64_t>(family->family.budget)+family->family.value_in_arch);
-                }
-                if(!marker->occupied){
-                    if(!entry.first->second.family_summary.empty())
-                        draw_vacant_lot_bubble(frame,art,marker->location,entry.first->second,language);
-                }else if(family){
-                    std::string residents;
-                    if(!portraits)for(const auto guid:family->family.member_guids){
-                        const auto id=map.unique_neighbors.find(guid);
-                        if(id==map.unique_neighbors.end()||!id->second)continue;
-                        const auto name=resident_name?resident_name(guid):std::string();
-                        if(name.empty())continue;
-                        if(!residents.empty())residents+=", ";
-                        residents+=name;
-                    }
-                    draw_house_bubble(frame,art,marker->location,entry.first->second,*family,known_portraits,residents,language);
-                }
-            }
-        }
-        for(const auto& control:map_controls(map,*this,localized_cancel,language)){
-            auto box=control.box;
-            if(box.width==50&&art&&art->find(control.art))box.width=53;
-            const bool hover=pointer&&box.contains((*pointer)[0],(*pointer)[1]);
-            const bool pressed=activation.pressed()==control.target;
-            ui_button(frame,art,control.art,box,!control.enabled?3U:control.selected||(pressed&&hover)?1U:hover?2U:0U,control.caption,language);
-        }
-        // The far-right original icon is the Internet/update control, not a
-        // return/quit action. Keep its authored appearance without routing it
-        // to an unrelated local action.
-        if(!picking_destination)ui_image(frame,art,"NghUI/InetBtn.bmp",{761,0,39,52},4);
-#ifdef ODH_HAVE_LINUX_TEXT_RENDERER
-        if(!picking_destination&&(map.mode==1||map.mode==4))
-            ui_caption(frame,{126,6,20,24},std::to_string(neighborhood_number),language);
-#endif
+        paint_map_header(*this,frame,map,art,language,neighborhood_number);
+        visit_map_popup(*this,map,hovered_lot,hover_text,portraits,known_portraits,resident_name,
+            [&](const odh::NeighborhoodMarker& marker,const NeighborhoodHoverText& text,const odh::FamilyEntry* family,
+                const NeighborhoodPortraitProvider& faces,const std::string& residents){
+                draw_hover_surface(*this,frame,art,marker,text,family,faces,residents,language,[&]{
+                    if(family)draw_house_bubble(frame,art,marker.location,text,*family,faces,residents,language);
+                    else draw_vacant_lot_bubble(frame,art,marker.location,text,language);
+                });
+            });
+        paint_map_controls(*this,frame,map,art,localized_cancel,language,neighborhood_number);
         return frame;
 }
 NeighborhoodHouseArt prepare_house_presentation(std::uint16_t house,const odh::LotLocation& location,

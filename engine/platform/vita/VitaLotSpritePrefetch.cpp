@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "VitaLotSpritePrefetch.h"
+#include "app/LotSession.h"
+#include "content/ContentManager.h"
+#include "files/LoadProgress.h"
+#include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/chunks/DGRP.h"
+#include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/SPR2.h"
+#include "simantics/VM.h"
+#include "simantics/entities/VMGameObject.h"
+#include "world/World.h"
+#include "world/components/ObjectComponent.h"
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <exception>
+#include <unordered_set>
+
+namespace odh::vita {
+using FSO::Files::SpritePayloadRequest;
+using namespace FSO::Files::Formats::IFF::Chunks;
+using FSO::SimAntics::VMGameObject;
+using Clock=std::chrono::steady_clock;
+
+std::vector<SpritePayloadRequest> DiscoverLotSpritePayloads(
+        simapp::LotSession& lot,size_t byteBudget,double timeBudgetMs) {
+    std::vector<SpritePayloadRequest> requests;
+    if (!lot.VM() || !lot.World() || !byteBudget || timeBudgetMs<=0) return requests;
+    const auto started=Clock::now();
+    const auto expired=[&] {
+        return std::chrono::duration<double,std::milli>(Clock::now()-started).count()>=timeBudgetMs;
+    };
+    const auto zoom=static_cast<uint32_t>(lot.World()->State.Zoom());
+    const auto rotation=static_cast<uint32_t>(lot.World()->State.Rotation());
+    struct Group {
+        FSO::Content::GameObjectResource* Resource;
+        uint16_t Base,Count;
+        uint32_t Direction;
+        DGRP* Current;
+    };
+    std::vector<Group> groups;
+    for (auto* entity:lot.VM()->Entities) {
+        auto* object=dynamic_cast<VMGameObject*>(entity);
+        if (!object || object->Dead || object->GhostImage ||
+            !object->Object || !object->Object->OBJ || !object->Object->Resource) continue;
+        const auto* view=dynamic_cast<FSO::LotView::Components::ObjectComponent*>(object->WorldUI.get());
+        if (!view) continue;
+        const auto* definition=object->Object->OBJ;
+        if (definition->NumGraphics<=1 && !definition->NumDynamicSprites) continue;
+        const auto direction=static_cast<uint32_t>(view->Direction);
+        Group group{object->Object->Resource,definition->BaseGraphicID,
+            definition->NumGraphics,direction,view->DGRP};
+        if (std::none_of(groups.begin(),groups.end(),[&](const Group& other) {
+            return group.Resource==other.Resource && group.Base==other.Base &&
+                group.Count==other.Count && group.Direction==other.Direction &&
+                group.Current==other.Current;
+        })) groups.push_back(group);
+    }
+    std::unordered_set<const SPR2Frame*> seen;
+    size_t used=0;
+    const auto collect=[&](DGRP* group,uint32_t direction) {
+        if (!group || !group->ChunkParent || expired()) return;
+        const auto* image=group->GetImage(direction,zoom,rotation);
+        if (!image) return;
+        for (const auto& sprite:image->Sprites) {
+            if (expired() || requests.size()>=1024) return;
+            auto* chunk=group->ChunkParent->Get<SPR2>(static_cast<uint16_t>(sprite.SpriteID));
+            if (!chunk || !chunk->ChunkParent || sprite.SpriteFrameIndex>=chunk->Frames.size()) continue;
+            const auto* frame=chunk->Frames[sprite.SpriteFrameIndex].get();
+            if (!frame || frame->HasColor() || frame->SrcOffset<0 || !frame->SrcSize ||
+                frame->SrcSize>256*1024 || !seen.insert(frame).second) continue;
+            const auto& path=chunk->ChunkParent->SourcePath;
+            if (path.empty() || path.size()>byteBudget-used ||
+                frame->SrcSize>byteBudget-used-path.size()) continue;
+            requests.push_back({path,frame->SrcOffset,frame->SrcSize});
+            used+=path.size()+frame->SrcSize;
+        }
+    };
+    // Current-view inactive layers first. Interleave alternative graphics
+    // across definitions so a single animated object cannot use the budget.
+    for (const auto& group:groups) {
+        if (expired() || used>=byteBudget || requests.size()>=1024) break;
+        collect(group.Current,group.Direction);
+    }
+    uint16_t maxGraphics=0;
+    for (const auto& group:groups) maxGraphics=std::max(maxGraphics,group.Count);
+    for (unsigned index=0;index<maxGraphics && !expired() && used<byteBudget && requests.size()<1024;++index) {
+        for (const auto& group:groups) {
+            if (expired() || used>=byteBudget || requests.size()>=1024) break;
+            if (index>=group.Count || unsigned(group.Base)+index>UINT16_MAX) continue;
+            auto* drawGroup=group.Resource->Get<DGRP>(static_cast<uint16_t>(group.Base+index));
+            if (drawGroup!=group.Current) collect(drawGroup,group.Direction);
+        }
+    }
+    std::printf("[vita-native-lot-prefetch] house=%d groups=%zu zoom=%u rotation=%u requests=%zu bytes=%zu discovery_ms=%.3f\n",
+        lot.HouseNumber,groups.size(),zoom,rotation,requests.size(),used,
+        std::chrono::duration<double,std::milli>(Clock::now()-started).count());
+    return requests;
+}
+#if defined(__vita__)
+void PrepareLotSpritePayloads(simapp::LotSession& lot) {
+    if (!FSO::Files::BeginVitaSpriteLot()) return;
+    const auto started=Clock::now();
+    FSO::Files::LoadProgress::Step("lot "+std::to_string(lot.HouseNumber)+": sprite prefetch");
+    try {
+        // Keep some of the existing two-MiB budget available for new demand.
+        constexpr size_t discoveryBytes=1536*1024;
+        constexpr double totalBudgetMs=3000;
+        auto requests=DiscoverLotSpritePayloads(lot,discoveryBytes,1000);
+        const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+        FSO::Files::PrefetchVitaSpritePayloads(requests,totalBudgetMs-elapsed);
+    } catch (const std::bad_alloc&) {
+        std::fprintf(stderr,"[vita-native-lot-prefetch] memory budget unavailable; ordinary sprite reads retained\n");
+    } catch (const std::exception& error) {
+        std::fprintf(stderr,"[vita-native-lot-prefetch] deferred graphics unavailable: %s\n",error.what());
+    }
+}
+#endif
+}

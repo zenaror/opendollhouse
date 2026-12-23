@@ -17,6 +17,7 @@ public:
         const int width=std::clamp(bounds.Right(),x,c.Width)-x;
         const int height=std::clamp(bounds.Bottom(),y,c.Height)-y;
         if(!width||!height){area={};return false;}
+        c.MarkHudCoverage({x,y,width,height});
         // Unexpected or modded text can always use the direct renderer.
         if(size_t(width)*height>8192){area={};paint();return false;}
         auto row=[&](int n){return c.Px.data()+size_t(y+n)*c.Width+x;};

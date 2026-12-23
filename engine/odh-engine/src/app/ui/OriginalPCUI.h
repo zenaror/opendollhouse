@@ -10,15 +10,16 @@
 #include <set>
 namespace FSO { namespace Content { class GameObject; } namespace SimAntics { class VMAvatar; class VMEntity; } }
 namespace simapp {
+namespace native_hud { struct DrawList; }
 // Boundary to the preserved presentation components. The running engine owns
 // every Sim/action; this adapter supplies only their immutable UI input data.
 class OriginalPCUI {
 public:
     static OriginalPCUI& Get();
     ~OriginalPCUI();
-    void DrawPanel(Canvas&,odh_host::OriginalPanelMode,const odh_host::OriginalPanelState&);
+    void DrawPanel(Canvas&,odh_host::OriginalPanelMode,const odh_host::OriginalPanelState&,native_hud::DrawList* = nullptr);
     void DrawPauseLabel(Canvas&,const std::string& rawCaption);
-    void DrawPortrait(Canvas&,odh::UiBitmapRect,bool selected,FSO::SimAntics::VMAvatar*);
+    void DrawPortrait(Canvas&,odh::UiBitmapRect,bool selected,FSO::SimAntics::VMAvatar*,native_hud::DrawList* = nullptr);
     const Canvas* Face(FSO::SimAntics::VMAvatar*,int frame=0);
     const Canvas* DefinitionFace(FSO::Content::GameObject*);
     std::vector<odh::BitmapImage> GenerateRelationshipPortraits(FSO::Content::GameObject*);

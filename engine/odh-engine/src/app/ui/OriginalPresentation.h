@@ -35,11 +35,12 @@ inline void Export(const RasterPixel* source,std::uint32_t* target,std::size_t c
 }
 }
 inline odh::RasterFrame Raster(const Canvas& c) {
-    odh::RasterFrame f{}; f.width=c.Width;f.height=c.Height;f.pixels.resize(c.Px.size());
+    odh::RasterFrame f{}; f.width=c.Width;f.height=c.Height;f.preserve_alpha=c.IsTransparentFrame();f.pixels.resize(c.Px.size());
     detail::Import(c.Px.data(),f.pixels.data(),c.Px.size());
     return f;
 }
 inline void Copy(const odh::RasterFrame& f,Canvas& c){
+    c.MarkHudCoverage({0,0,c.Width,c.Height});
     detail::Export(f.pixels.data(),c.Px.data(),c.Px.size());
 }
 inline Rect Clip(const Canvas& c,const Rect& region){
@@ -52,6 +53,7 @@ inline Rect Clip(const Canvas& c,const Rect& region){
 inline void DrawPortraitBitmap(Canvas& canvas,const odh::BitmapImage& image,int x,int y){
     const auto area=Clip(canvas,{x,y,int(image.width),int(image.height)});
     if (!area.W || !area.H) return;
+    canvas.MarkHudCoverage(area);
     for (int row=0;row<area.H;++row){
         const auto* src=image.pixels.data()+size_t(area.Y-y+row)*image.width+(area.X-x);
         auto* dst=canvas.Px.data()+size_t(area.Y+row)*canvas.Width+area.X;
@@ -66,6 +68,7 @@ inline void DrawPortraitBitmap(Canvas& canvas,const odh::BitmapImage& image,int 
 // this draw. The scratch frame can retain its allocation between UI frames.
 inline void Raster(const Canvas& c,odh::RasterFrame& f,const Rect& region){
     f.width=static_cast<std::uint32_t>(c.Width);f.height=static_cast<std::uint32_t>(c.Height);
+    f.preserve_alpha=c.IsTransparentFrame();
     f.pixels.resize(c.Px.size());
     const auto r=Clip(c,region);
     for(int y=r.Y;y<r.Y+r.H;++y){
@@ -75,6 +78,7 @@ inline void Raster(const Canvas& c,odh::RasterFrame& f,const Rect& region){
 }
 inline void Copy(const odh::RasterFrame& f,Canvas& c,const Rect& region){
     const auto r=Clip(c,region);
+    c.MarkHudCoverage(r);
     for(int y=r.Y;y<r.Y+r.H;++y){
         const auto i=size_t(y)*c.Width+r.X;
         detail::Export(f.pixels.data()+i,c.Px.data()+i,size_t(r.W));

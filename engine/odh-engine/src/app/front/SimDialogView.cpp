@@ -147,7 +147,7 @@ cas::CASSimDesc OutfitDescription(const std::vector<std::string>& body, const st
 
 Canvas OutfitThumbnail(const std::string& body) {
     auto content = FSO::Content::TS1::TS1AvatarContent::Get();
-    const auto texture = content ? content->AvatarTextures.Get(OutfitTexture(body)) : nullptr;
+    const auto texture = content ? content->AvatarTextures.GetShared(OutfitTexture(body)) : nullptr;
     if (!texture || texture->Width <= 0 || texture->Height <= 0) return {};
     Canvas thumbnail(56, 56);
     const int side = std::min(texture->Width, texture->Height);

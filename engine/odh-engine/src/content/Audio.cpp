@@ -13,6 +13,8 @@
 #include <iterator>
 #include <limits>
 #include <utility>
+#include <new>
+#include "common/VitaMemoryTrace.h"
 #include "audio/WavFile.h"
 #include "files/HIT/FSC.h"
 #include "files/HIT/HITText.h"
@@ -526,20 +528,18 @@ simaudio::SoundBufferPtr Audio::GetAmbienceSample(uint32_t mode, const std::stri
 }
 
 simaudio::SoundBufferPtr Audio::Decode(const SampleLoc& loc, const std::string& name) {
-    uint64_t key = ((uint64_t)(uint32_t)loc.Far << 32) | loc.Offset;
+    const uint64_t key = ((uint64_t)(uint32_t)loc.Far << 32) | loc.Offset;
     auto c = _Cache.find(key);
     if (c != _Cache.end()) {
-        _Lru.erase(c->second.It);
-        _Lru.push_front(key);
+        // Move the existing node. A cache hit never allocates a new LRU node.
+        _Lru.splice(_Lru.begin(),_Lru,c->second.It);
         c->second.It = _Lru.begin();
         return c->second.Buf;
     }
-    std::vector<uint8_t> data;
-    if (!ReadArchive(loc.Far, loc.Offset, loc.Size, data)) return nullptr;
-    if (data.size() < 8) return nullptr;
-
-    std::shared_ptr<simaudio::SoundBuffer> buf;
-    try {
+    const auto decode = [&]() -> simaudio::SoundBufferPtr {
+        std::vector<uint8_t> data;
+        if (!ReadArchive(loc.Far, loc.Offset, loc.Size, data) || data.size() < 8) return nullptr;
+        std::shared_ptr<simaudio::SoundBuffer> buf;
         if (data[0] == 'X' && data[1] == 'A') {
             Files::XA::XAFile xa(data);
             buf = std::make_shared<simaudio::SoundBuffer>();
@@ -554,15 +554,51 @@ simaudio::SoundBufferPtr Audio::Decode(const SampleLoc& loc, const std::string& 
         } else {
             buf = simaudio::DecodeWav(data.data(), data.size()); //either wav or mp3.
         }
-    } catch (std::exception& e) {
+        return buf;
+    };
+    simaudio::SoundBufferPtr buf;
+    try {
+        try {
+            buf=decode();
+        } catch(const std::bad_alloc&) {
+#if defined(__vita__)
+            // TheSimsVita releases unused decoded samples before retrying a
+            // failed allocation. A playing voice owns its buffer independently.
+            namespace memory=FSO::Common::VitaMemoryTrace;
+            if(!memory::TrimAudio) throw;
+            std::size_t released=0;
+            for(auto it=_Lru.begin();it!=_Lru.end();){
+                auto found=_Cache.find(*it);
+                if(found==_Cache.end()||found->second.Buf.use_count()!=1){++it;continue;}
+                released+=found->second.Buf->Bytes();
+                _Cache.erase(found);
+                it=_Lru.erase(it);
+            }
+            _CacheBytes-=released;
+            memory::AudioBytes+=released;
+            if(!released) throw;
+            ++memory::AudioTrims;
+            ++memory::AudioRetries;
+            buf=decode();
+            if(buf&&buf->Frames()) ++memory::AudioRetrySuccess;
+#else
+            throw;
+#endif
+        }
+    } catch (const std::exception& e) {
         std::printf("audio: cannot decode %s: %s\n", name.c_str(), e.what());
         return nullptr;
     }
     if (!buf || buf->Frames() == 0) return nullptr;
 
+    // Playback can still use the owned buffer when allocating a cache entry
+    // fails. Roll back the LRU node before returning it uncached.
+    try {
+        _Lru.push_front(key);
+        try { _Cache.emplace(key,CacheEntry{buf,_Lru.begin()}); }
+        catch(...) { _Lru.pop_front();throw; }
+    } catch(const std::bad_alloc&) { return buf; }
     _CacheBytes += buf->Bytes();
-    _Lru.push_front(key);
-    _Cache[key] = CacheEntry{ buf, _Lru.begin() };
     // evict least recently used (playing voices keep their buffer alive through the shared_ptr)
     while (_CacheBytes > _CacheBudget && _Lru.size() > 1) {
         uint64_t k = _Lru.back();

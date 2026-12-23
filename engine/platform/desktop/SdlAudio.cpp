@@ -61,6 +61,7 @@ void SdlAudio::Stop() {
     mixer_ = nullptr;
     callbackFrames_ = 0;
     callbackFailed_ = false;
+    callbackStarted_ = false;
     buffer_.clear();
 }
 
@@ -95,6 +96,10 @@ void SdlAudio::Callback(void* context, Uint8* output, int bytes) {
     if (!output || bytes <= 0) return;
     SDL_memset(output, 0, bytes);
     auto& self = *static_cast<SdlAudio*>(context);
+    if(!self.callbackStarted_) {
+        self.callbackStarted_=true;
+        if(self.threadSetup_)self.threadSetup_();
+    }
     if (!self.mixer_ || self.callbackFailed_.load()) return;
     try {
         self.mixer_->Mix(reinterpret_cast<int16_t*>(output), bytes / (2 * sizeof(int16_t)));

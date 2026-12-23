@@ -20,6 +20,7 @@ namespace FSO { namespace LotView {
 
 class World;
 class WorldState;
+class PortableSceneCollector;
 namespace Model { class Blueprint; }
 namespace Utils { class _2DWorldBatch; }
 namespace Components { class AvatarComponent; }
@@ -125,6 +126,14 @@ public:
     }
     FSO::LotView::WorldSpace WorldSpace;
     Utils::_2DWorldBatch* _2D = nullptr;
+    PortableSceneCollector* PortableScene = nullptr;
+    bool PortablePoseBudget = false;
+    bool PortablePreparedObjects = false;
+    bool PortableSpriteGroups = false;
+    bool PortableNativeStaticRoles = false;
+    bool PortableRawObjects = false;
+    bool PortableNativeCensor = false;
+    int32_t PortablePriorityAvatar = -1;
     st::Color OutsideColor; //temporary to give this to terrain component. in future it will use ambient light texture
     bool DynamicCutaway = false;
     Components::AvatarComponent* ScrollAnchor = nullptr;

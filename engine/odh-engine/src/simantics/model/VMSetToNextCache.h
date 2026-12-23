@@ -5,6 +5,7 @@
  */
 // FSO.SimAntics.Model.VMSetToNextCache
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 #include <unordered_map>
@@ -25,6 +26,7 @@ public:
     void VerifyPositions();
     void NewObject(VMEntity* obj);
     void RemoveObject(VMEntity* obj);
+    std::size_t RegisteredObjectCount() const { return RegisteredObjects; }
     std::vector<VMEntity*>* GetObjectsAt(const FSO::LotView::Model::LotTilePos& pos);
     std::vector<VMEntity*>* GetObjectsByGUID(uint32_t guid);
     const std::vector<VMEntity*>* SearchTS1ObjectsByGUID(uint32_t guid);
@@ -35,6 +37,7 @@ private:
         bool TS1Visited = false;
     };
     VMContext* Context;
+    std::size_t RegisteredObjects = 0;
     std::unordered_map<int32_t, std::vector<VMEntity*>> TileToObjects;
     std::unordered_map<int16_t, std::vector<VMEntity*>> ObjectsByCategory;
     std::unordered_map<uint32_t, GUIDSearch> ObjectsByGUID;

@@ -5,6 +5,10 @@
  */
 // sims app — see LotScreen.h
 #include "app/LotScreen.h"
+#include "common/VitaHudTrace.h"
+#if defined(__vita__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include "app/LotScenePresentation.h"
 #include "app/live/VisibleQueue.h"
 #include "app/front/CompactControlText.h"
@@ -460,6 +464,7 @@ bool BlendPreviousModePane(Canvas& canvas,const Canvas& previous,const Rect& pan
     constexpr double durationMs=333;
     if(elapsed>=durationMs||previous.Width!=pane.W||previous.Height!=pane.H||
         pane.X<0||pane.Y<0||pane.Right()>canvas.Width||pane.Bottom()>canvas.Height)return false;
+    canvas.MarkHudCoverage(pane);
     const auto opacity=uint32_t(255*(1-std::max(elapsed,0.0)/durationMs))<<24;
     for(int y=0;y<pane.H;++y){
         auto* dest=canvas.Px.data()+size_t(pane.Y+y)*canvas.Width+pane.X;
@@ -474,6 +479,10 @@ bool BlendPreviousModePane(Canvas& canvas,const Canvas& previous,const Rect& pan
 Rect LotScreen::DesktopModePane() const {
     // Leave the shared controls and upper trim in their current frame.
     return Rect(220, Top->Height - 95, Top->Width - 220, 95);
+}
+
+bool LotScreen::DesktopModeFadeActive() const {
+    return DesktopHover && DesktopHover->mode_fade_start>=0;
 }
 
 void LotScreen::DrawDesktopModeFade(Canvas& c) {
@@ -496,6 +505,7 @@ void LotScreen::SetMode(Mode m) {
         if (DesktopDetailsVisible() && frontend && frontend->Settings().InterfaceEffects && desktop.mode_pane_drawn &&
             !desktop.external_modal && !HasModalSimDialog() && !Pie.IsOpen && !Camera.Anchor()) {
             desktop.hover.RestoreUnderlay(*Top);
+            Top->MaterializeNativeHud();
             original::CaptureRegion(*Top, desktop.previous_mode_pane, DesktopModePane());
             desktop.mode_fade_start = Time;
         }
@@ -2078,12 +2088,38 @@ void LotScreen::DrawCursor() {
 void LotScreen::DrawLotScene(Canvas& scene) {
     auto& s = *S;
     auto& f = s.LastFrame();
+    const bool portableWorld = bool(s.World()->PortableFrame());
+#if defined(__vita__)
+    namespace hud=FSO::Common::VitaHudTrace;
+    hud::PhaseTimer sceneTimer(hud::Current.Scene);
+    const auto copyStarted=hud::Enabled?hud::Now():0;
+#endif
+    if (portableWorld) scene.BeginTransparentFrame();
+    else {
+#if defined(__vita__) && defined(__ARM_NEON)
+    if(hud::FastCopy){
+        const auto count=f.Color.size();
+        const auto* source=f.Color.data();auto* destination=scene.Px.data();
+        size_t i=0;
+        for(;i+16<=count;i+=16){
+            const auto a=vld1q_u32(source+i),b=vld1q_u32(source+i+4);
+            const auto c=vld1q_u32(source+i+8),d=vld1q_u32(source+i+12);
+            vst1q_u32(destination+i,a);vst1q_u32(destination+i+4,b);
+            vst1q_u32(destination+i+8,c);vst1q_u32(destination+i+12,d);
+        }
+        std::copy(source+i,source+count,destination+i);
+    } else
+#endif
     std::copy(f.Color.begin(), f.Color.end(), scene.Px.begin());
+    }
+#if defined(__vita__)
+    if(hud::Enabled)hud::Current.Copy+=hud::Now()-copyStarted;
+#endif
     auto sim = s.SelectedSim();
 #ifndef __3DS__
     // The live cursor already owns the bounded pick and current interaction
     // eligibility. Highlight that same generation, never pick/query the VM again.
-    if(Desktop && CurrentMode==Mode::Live && P.Active && !P.FromTouch && DesktopHover &&
+    if(!portableWorld && Desktop && CurrentMode==Mode::Live && P.Active && !P.FromTouch && DesktopHover &&
        !DesktopHover->external_modal && !HasModalSimDialog() && !Pie.IsOpen &&
        CameraCursor=="Shared/cursors/LiveObjectAvail.cur") {
         auto* vm=s.VM();auto* target=vm->GetObjectById(Live->_CursorPick.ID());
@@ -2112,6 +2148,10 @@ void LotScreen::DrawLotScene(Canvas& scene) {
 }
 
 void LotScreen::DrawTop() {
+#if defined(__vita__)
+    namespace hud=FSO::Common::VitaHudTrace;
+    hud::PhaseTimer topTimer(hud::Current.Top);
+#endif
     auto& s = *S;
     const auto& frame = s.LastFrame();
     if (frame.Width * s.SceneScale() != Top->Width || frame.Height * s.SceneScale() != Top->Height ||
@@ -2145,7 +2185,12 @@ void LotScreen::DrawTop() {
         Top->StrokeRect(CursorX - 8, CursorY - 8, 17, 17, dark);
         Top->StrokeRect(CursorX - 7, CursorY - 7, 15, 15, bright);
     }
-    if (CurrentMode == Mode::Live) DrawQueueTop(s.SelectedSim());
+    if (CurrentMode == Mode::Live) {
+#if defined(__vita__)
+        hud::PhaseTimer queueTimer(hud::Current.Queue);
+#endif
+        DrawQueueTop(s.SelectedSim());
+    }
     DrawMoneyHeadlines();
     DrawPopups();
     Buy->BeginCompactQueryFrame();

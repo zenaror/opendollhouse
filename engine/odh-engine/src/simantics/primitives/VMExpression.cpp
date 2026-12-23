@@ -5,6 +5,7 @@
  */
 // Translated from FreeSims SimsVille/SimsAntics/primitives/VMExpression.cs
 #include "simantics/primitives/VMExpression.h"
+#include "common/VitaVmMetadataTrace.h"
 #include <cmath>
 #include <cstring>
 #include <list>
@@ -122,6 +123,13 @@ std::string VMExpression::OperatorToString(VMExpressionOperator op)
 VMPrimitiveExitCode VMExpression::Execute(VMStackFrame* context, VMPrimitiveOperand* args)
 {
     auto operand = static_cast<VMExpressionOperand*>(args);
+#if defined(__vita__)
+    FSO::Common::VitaVmMetadataTrace::ExpressionScope expressionTrace(
+        context->CodeOwner ? context->CodeOwner->GUID : 0,
+        context->Routine ? context->Routine->ID : 0, context->InstructionPointer,
+        unsigned(operand->Operator),unsigned(operand->LhsOwner),operand->LhsData,
+        unsigned(operand->RhsOwner),operand->RhsData);
+#endif
 
     const auto op = operand->Operator;
     if (context->VM()->TS1 && WriteTS1Motive(context, *operand))

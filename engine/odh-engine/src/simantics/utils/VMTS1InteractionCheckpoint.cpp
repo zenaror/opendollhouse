@@ -2953,6 +2953,7 @@ public:
                 }
             }
             e->ObjectData = std::move(r.objectData);
+            if(VMContext::EventEnvironmentObjects)vm.Context->MarkEnvironmentObject(e->ObjectID);
             e->Attributes = std::move(r.attributes); e->MyList.assign(r.list.begin(), r.list.end());
             e->MainParam = r.mainParam; e->MainStackOBJ = r.mainStack;
             e->TS1SchedulerState = r.schedulerState;

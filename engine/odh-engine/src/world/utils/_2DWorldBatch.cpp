@@ -8,6 +8,7 @@
 #include "world/utils/TS1SpriteBlend.h"
 #include "world/utils/MosaicDepth.h"
 #include "world/WorldState.h"
+#include "world/PortableScene.h"
 #include "files/formats/iff/chunks/SPR.h"
 #include "files/formats/iff/chunks/SPR2.h"
 #include <climits>
@@ -44,6 +45,66 @@ static int JunctionColumnDepth(uint8_t index, int column, int halfWidth, double 
 
 _2DWorldBatch::_2DWorldBatch() {}
 
+void _2DWorldBatch::PreparedSprites::Clear() {
+    TextureRevision = 0;
+    for (auto& list : Commands) std::vector<_2DSprite>().swap(list);
+}
+
+bool _2DWorldBatch::CapturePrepared(PreparedSprites& prepared) const {
+    constexpr size_t maxBytes = 512 * 1024;
+    size_t count = 0;
+    for (const auto& list : Sprites) count += list.size();
+    prepared.Clear();
+    if (!Target || !WorldCamera_ || count > maxBytes / sizeof(_2DSprite)) return false;
+    try {
+        for (size_t mode = 0; mode < prepared.Commands.size(); ++mode) {
+            auto& commands = prepared.Commands[mode];
+            commands.reserve(Sprites[mode].size());
+            for (const auto* sprite : Sprites[mode]) commands.push_back(*sprite);
+        }
+    } catch (const std::bad_alloc&) {
+        prepared.Clear();
+        return false;
+    }
+    prepared.TextureRevision = TextureRevision;
+    prepared.PixelOffset = PxOffset;
+    prepared.TileOffset = TileOffset;
+    prepared.WorldOffset = WorldOffset;
+    prepared.ObjectID = ObjectID;
+    prepared.DrawOrder = DrawOrder;
+    prepared.LightX = LightX; prepared.LightY = LightY;
+    prepared.LightSubX = LightSubX; prepared.LightSubY = LightSubY;
+    prepared.LightStory = LightStory; prepared.LightSegments = LightSegments;
+    prepared.HaveLightPosition = HaveLightPosition; prepared.LightObject = LightObject;
+    return true;
+}
+
+bool _2DWorldBatch::ReplayPrepared(const PreparedSprites& prepared) {
+    if (!Target || !WorldCamera_ || !Empty() || prepared.TextureRevision != TextureRevision) return false;
+    const int32_t left = std::max<int32_t>(0, Target->ClipX0), right = std::min<int32_t>(Target->Width, Target->ClipX1);
+    const int32_t top = std::max<int32_t>(0, Target->ClipY0), bottom = std::min<int32_t>(Target->Height, Target->ClipY1);
+    for (size_t mode = 0; mode < prepared.Commands.size(); ++mode) {
+        for (const auto& command : prepared.Commands[mode]) {
+            const auto& r = command.AbsoluteDestRect;
+            const int x = r.X - int(Scroll.X), y = r.Y - int(Scroll.Y);
+            if (x >= right || y >= bottom || x + r.Width <= left || y + r.Height <= top) continue;
+            auto* sprite = NewSprite(command.RenderMode);
+            *sprite = command;
+            Sprites[mode].push_back(sprite);
+        }
+    }
+    PxOffset = prepared.PixelOffset;
+    TileOffset = prepared.TileOffset;
+    WorldOffset = prepared.WorldOffset;
+    ObjectID = prepared.ObjectID;
+    DrawOrder = prepared.DrawOrder;
+    LightX = prepared.LightX; LightY = prepared.LightY;
+    LightSubX = prepared.LightSubX; LightSubY = prepared.LightSubY;
+    LightStory = prepared.LightStory; LightSegments = prepared.LightSegments;
+    HaveLightPosition = prepared.HaveLightPosition; LightObject = prepared.LightObject;
+    return true;
+}
+
 void _2DWorldBatch::OffsetTile(const st::Vector3& tileOffset) {
     this->TileOffset = tileOffset;
     this->WorldOffset = WorldSpace::GetWorldFromTile(tileOffset);
@@ -64,18 +125,45 @@ _2DSprite* _2DWorldBatch::NewSprite(_2DBatchRenderMode mode) {
     }
 }
 
-void _2DWorldBatch::Draw(_2DSprite* sprite, bool useJunctionAmbient) {
-    sprite->VisualSample = -1;
+int _2DWorldBatch::VisualSampleFor(const _2DSprite& sprite,bool useJunctionAmbient) const {
     if (VisualLight && useJunctionAmbient) {
         // Junction sprites use the exterior room's direct ambient palette.
-        sprite->VisualSample = Common::TS1::VisualLighting::JunctionKey;
-    } else if (VisualLight && HaveLightPosition && sprite->Room != 65533 && sprite->Room != 65534 &&
-        !sprite->PlacementRejected && sprite->RenderMode != _2DBatchRenderMode::NO_DEPTH) {
-        if (sprite->Room == 65535) {
-            if (LightObject) sprite->VisualSample = Common::TS1::VisualLighting::BaseKey;
-        } else sprite->VisualSample = VisualLight->Sample(LightX, LightY, LightSubX, LightSubY,
-            LightStory, LightSegments, sprite->LogicalHalf);
+        return Common::TS1::VisualLighting::JunctionKey;
     }
+    if (VisualLight && HaveLightPosition && sprite.Room != 65533 && sprite.Room != 65534 &&
+        !sprite.PlacementRejected && sprite.RenderMode != _2DBatchRenderMode::NO_DEPTH) {
+        if (sprite.Room == 65535) {
+            if (LightObject) return Common::TS1::VisualLighting::BaseKey;
+        } else return VisualLight->Sample(LightX, LightY, LightSubX, LightSubY,
+            LightStory, LightSegments, sprite.LogicalHalf);
+    }
+    return -1;
+}
+
+void _2DWorldBatch::PrepareRawSprite(PortableRawSprite& raw,st::Vector3 position,uint16_t room) {
+    using Visual=Common::TS1::VisualLighting;
+    _2DSprite sprite;
+    sprite.RenderMode=_2DBatchRenderMode::Z_BUFFER;
+    sprite.Room=room;sprite.PlacementRejected=raw.Rejected;
+    const auto sample=VisualSampleFor(sprite,false);
+    const bool visual=VisualLight && sample>=0 && VisualLight->IsKey(uint16_t(sample));
+    raw.Grayscale=room==65533;
+    raw.Opaque=raw.Opaque && !raw.Rejected && !raw.Grayscale;
+    raw.Fractional=raw.Fractional && visual && !raw.Rejected && !raw.Grayscale;
+    if (visual) raw.Tone=sample==Visual::BaseKey?32:sample==Visual::JunctionKey?
+        VisualLight->JunctionAmbientTone:VisualLight->Tones[sample-Visual::FirstKey];
+    const auto tint=AmbientLight&&!visual&&!raw.Grayscale?AmbientLight[room]:st::Color::White();
+    raw.Tint=uint32_t(tint.R)|(uint32_t(tint.G)<<8)|(uint32_t(tint.B)<<16)|(uint32_t(tint.A)<<24);
+    raw.X=int32_t(raw.X+PxOffset.X)-int(Scroll.X);
+    raw.PixelOffsetY=PxOffset.Y;raw.ScrollY=int(Scroll.Y);raw.Object=ObjectID;
+    const auto back=position+WorldOffset+BackOffForRot(WorldCamera_->Rotation);
+    const auto front=back+FrontDirForRot(WorldCamera_->Rotation);
+    raw.BackDepth=WorldCamera_->Depth(back);
+    raw.Step=(WorldCamera_->Depth(front)-raw.BackDepth)/(255.f*.4f);
+}
+
+void _2DWorldBatch::Draw(_2DSprite* sprite, bool useJunctionAmbient) {
+    sprite->VisualSample=VisualSampleFor(*sprite,useJunctionAmbient);
     auto x = sprite->DestRect.X;
     auto y = sprite->DestRect.Y;
     auto width = sprite->DestRect.Width;
@@ -135,7 +223,10 @@ void _2DWorldBatch::End(MosaicDepth* capture, uint8_t replayLayer) {
     // composited by World2D directly, see World2D.cpp).
     static const int order[3] = { (int)_2DBatchRenderMode::NO_DEPTH, (int)_2DBatchRenderMode::Z_BUFFER, (int)_2DBatchRenderMode::WALL };
     for (int m : order) {
-        if (capture) {
+        if (PortableCapture) {
+            for (auto* sprite : Sprites[m])
+                PortableCapture->Submit(*sprite,*WorldCamera_,Scroll,AmbientLight,VisualLight);
+        } else if (capture) {
             for (auto* sprite : Sprites[m]) RenderSprite<true>(sprite,capture,replayLayer);
         } else {
             for (auto* sprite : Sprites[m]) RenderSprite<false>(sprite,nullptr,0);
@@ -341,7 +432,16 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
         }
     }
     const int junctionBias = MosaicDepth::OldRound(junctionHalfWidth * junctionStep);
-    if (!replayLayer && visual && sprite->SpatialSurface) fb.HasSpatialSurface = true;
+    if (!replayLayer && visual && sprite->SpatialSurface) {
+        fb.HasSpatialSurface = true;
+        if(fb.CaptureSpatialDependencies&&sprite->SpatialFrameExact&&SpatialEnabled&&
+           sprite->VisualSample>=Common::TS1::VisualLighting::FirstKey&&
+           size_t(sprite->VisualSample-Common::TS1::VisualLighting::FirstKey)<VisualLight->Tones.size()){
+            const auto* cell=VisualLight->SpatialAt(sprite->SpatialX,sprite->SpatialY,sprite->SpatialStory);
+            if(cell&&std::any_of(std::begin(cell->Slots),std::end(cell->Slots),[](const auto& offset){return offset.Dx!=127;}))
+                fb.NoteSpatialDependency(uint16_t(sprite->VisualSample),dst);
+        }
+    }
     // At most two immutable authored views per sprite. Pixel coordinates stay
     // in the unflipped full raster through source crops and viewport clipping.
     struct MaskSample { TS1LightMask View; int X = 0, Y = 0; } masks[2];
@@ -639,6 +739,7 @@ void _2DWorldBatch::ClearTextureCache() {
     _ZTextureCache.clear();
     coveredRows.clear();
     coverageBytes = 0;
+    ++TextureRevision;
 }
 
 }}}

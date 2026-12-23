@@ -14,6 +14,8 @@
 #include "world/WorldState.h"
 #include "world/World2D.h"
 #include "world/Framebuffer.h"
+#include "world/PortableScene.h"
+#include "world/PortablePose.h"
 #include "world/model/Blueprint.h"
 #include "world/utils/_2DWorldBatch.h"
 
@@ -78,6 +80,14 @@ public:
     /// Paints the world into target (resizing the view to the framebuffer's size if needed).
     // Set retain only when the caller preserves this target's colour and depth between draws.
     void Draw(Framebuffer& target, bool retain = false);
+    void EnablePortableScene(bool enabled);
+    PortablePoseBatch PoseBatch;
+    bool PublishAvatarReadModel = false;
+    bool HasPortableScene() const { return bool(_PortableCollector); }
+    bool PortableSceneSupported() const;
+    std::shared_ptr<const PortableSceneFrame> PortableFrame() const {
+        return _PortableFrameProduced && _PortableCollector ? _PortableCollector->Latest() : nullptr;
+    }
 
     /// Static layer re-render scroll margin (pixels, see World2D::SCROLL_BUFFER).
     void SetScrollBuffer(int32_t px) { _2DWorld.SCROLL_BUFFER = px; }
@@ -97,6 +107,12 @@ private:
     World2D _2DWorld;
     Utils::_2DWorldBatch _2DBatch;
     std::unique_ptr<FSO::Vitaboy::AvatarDrawScratch> _AvatarScratch;
+    std::unique_ptr<PortableSceneCollector> _PortableCollector;
+    bool _PortableFrameProduced = false, _LastPortableDraw = false, _PortableSceneFailed = false;
+#if defined(__vita__)
+    mutable const char* _ReportedPortableFallback=nullptr;
+    mutable int _ReportedCensorObject=-1;
+#endif
 
     void InternalDraw(Framebuffer& target, bool retain);
     void DrawAvatarComponents(Framebuffer& target);

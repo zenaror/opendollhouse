@@ -4,10 +4,12 @@
 // PC control panel. Positions are authored TS1 pixels, recovered by the earlier
 // OpenDollhouse OriginalControlPanelLayout; the VM and actions remain Sims3DS.
 #include "app/LotScreen.h"
+#include "common/VitaHudTrace.h"
 #include "app/ui/UIGraphics.h"
 #include "app/ui/UIUCP.h"
 #ifndef __3DS__
 #include "app/ui/OriginalPCUI.h"
+#include "app/ui/PortableHudDrawList.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "app/ui/DesktopLivePanels.h"
 #include "app/ui/DesktopFamilyFriends.h"
@@ -28,7 +30,16 @@
 
 namespace simapp {
 void LotScreen::DrawDesktop() {
+#if defined(__vita__)
+    namespace hud=FSO::Common::VitaHudTrace;
+    hud::PhaseTimer desktopTimer(hud::Current.Desktop);
+#endif
     Canvas& c = *Top;
+    // The panel includes direct raster-art and retained UI writes. Mark the
+    // authored panel's complete band before drawing those cells.
+    if(CurrentMode!=Mode::Live || Live->CurrentTab!=UILiveMode::Tab::Mood || Pie.IsOpen || HasModalSimDialog())
+        c.InvalidateHudCoverage();
+    else if(!c.WantsHudPackets())c.MarkHudCoverage({0,std::max(0,c.Height-183),c.Width,std::min(183,c.Height)});
     const int dy = c.Height - 600;
     Hits.clear();
     Live->_DesktopInventory.popup.visible=false;
@@ -76,7 +87,25 @@ void LotScreen::DrawDesktop() {
         !( !selected->IsPet()&&selected->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable::JobType)==0&&
            selected->GetPersonData(FSO::SimAntics::Model::VMPersonDataVariable(80))>0);
     if(!ordinary)Live->_DesktopCareer.Reset();
-    original.DrawPanel(c,mode,state);
+#if defined(__vita__)
+    const auto panelStarted=hud::Enabled?hud::Now():0;
+#endif
+    std::shared_ptr<native_hud::DrawList> native;
+    if(c.WantsNativeHud() && CurrentMode==Mode::Live && Live->CurrentTab==UILiveMode::Tab::Mood &&
+       !Pie.IsOpen && !HasModalSimDialog() && !DesktopModeFadeActive()) {
+        try {
+            native=std::make_shared<native_hud::DrawList>();
+            native->Width=c.Width;native->Height=c.Height;
+            original.DrawPanel(c,mode,state,native.get());
+        } catch(const std::bad_alloc&) { native.reset(); }
+    }
+    // The regular path remains the fallback for every other view and on an
+    // allocation failure. Text and changing panel overlays are drawn above
+    // the immutable native artwork in their ordinary authored order.
+    if(!native)original.DrawPanel(c,mode,state);
+#if defined(__vita__)
+    if(hud::Enabled)hud::Current.Panel+=hud::Now()-panelStarted;
+#endif
     hit(layout.modes[0],"mode_live");hit(layout.modes[1],"mode_buy");hit(layout.modes[2],"mode_build");
     hit(layout.rotate_left,"rotate_left");hit(layout.rotate_right,"rotate_right");
     hit(layout.zoom_in,"zoom_in");hit(layout.zoom_out,"zoom_out");
@@ -86,10 +115,29 @@ void LotScreen::DrawDesktop() {
     hit(layout.options,"mode_options");hit(layout.pause,"speed0");
     hit(layout.speeds[0],"speed1");hit(layout.speeds[1],"speed2");hit(layout.speeds[2],"speed3");
     original::OfferDesktopControlHelp(c,*this);
-    front::DrawPanelLabel(c,front::TS1Size::S9,Rect(83,535+dy,82,14),UIUCP::ClockText(*this),RGBA(0,255,100));
-    if(S->HasFamilyBudget())front::DrawPanelLabel(c,front::TS1Size::S11,Rect(96,577+dy,92,18),UIUCP::Money(S->Budget()),RGBA(0,255,100));
-    if(const auto friends=original::FamilyFriendsSnapshot(*S))
-        front::DrawFamilyFriendsCounter(c,std::to_string(*friends));
+#if defined(__vita__)
+    const auto labelsStarted=hud::Enabled?hud::Now():0;
+#endif
+    const auto clockText=UIUCP::ClockText(*this);
+    const Rect clockBox(83,535+dy,82,14);
+    if(!native || !front::AppendNativePanelLabel(*native,front::TS1Size::S9,clockBox,clockText,
+        RGBA(0,255,100),front::PanelLabelSlot::Clock))
+        front::DrawPanelLabel(c,front::TS1Size::S9,clockBox,clockText,RGBA(0,255,100));
+    if(S->HasFamilyBudget()) {
+        const auto money=UIUCP::Money(S->Budget());
+        const Rect moneyBox(96,577+dy,92,18);
+        if(!native || !front::AppendNativePanelLabel(*native,front::TS1Size::S11,moneyBox,money,
+            RGBA(0,255,100),front::PanelLabelSlot::Funds))
+            front::DrawPanelLabel(c,front::TS1Size::S11,moneyBox,money,RGBA(0,255,100));
+    }
+    if(const auto friends=original::FamilyFriendsSnapshot(*S)) {
+        const auto text=std::to_string(*friends);
+        if(!native || !front::AppendNativeFamilyFriends(*native,c.Height,text))
+            front::DrawFamilyFriendsCounter(c,text);
+    }
+#if defined(__vita__)
+    if(hud::Enabled)hud::Current.Labels+=hud::Now()-labelsStarted;
+#endif
     if (CurrentMode == Mode::Live) {
         // The same preserved queue layout supplies drawing and current UID hits.
         Live->_QueueOwner = selected ? selected->ObjectID : 0;
@@ -111,10 +159,23 @@ void LotScreen::DrawDesktop() {
     if (CurrentMode == Mode::Live && state.details_visible) {
         Live->UpdateMotiveDisplay();
         const auto portraits=odh_host::original_portrait_rects(layout,S->Family.size());
+#if defined(__vita__)
+        const auto portraitsStarted=hud::Enabled?hud::Now():0;
+#endif
         for(size_t i=0;i<S->Family.size()&&i<portraits.size();++i){
-            original.DrawPortrait(c,portraits[i],int(i)==S->Selected,S->Family[i]);
+            if(native) {
+                const size_t previous=native->Sprites.size();
+                try { original.DrawPortrait(c,portraits[i],int(i)==S->Selected,S->Family[i],native.get()); }
+                catch(const std::bad_alloc&) {
+                    native->Sprites.resize(previous);
+                    original.DrawPortrait(c,portraits[i],int(i)==S->Selected,S->Family[i]);
+                }
+            } else original.DrawPortrait(c,portraits[i],int(i)==S->Selected,S->Family[i]);
             Hit(rect(portraits[i]),"sim"+std::to_string(i));
         }
+#if defined(__vita__)
+        if(hud::Enabled)hud::Current.Portraits+=hud::Now()-portraitsStarted;
+#endif
         hit(layout.tabs[0],"tab_mood");hit(layout.tabs[1],"tab_rel");hit(layout.tabs[2],"tab_job");
         if(state.live_tabs[4])hit(layout.tabs[4],"tab_interest");
         hit(layout.tabs[3],"tab_pers");hit(layout.tabs[5],"tab_house");
@@ -124,9 +185,18 @@ void LotScreen::DrawDesktop() {
         if (sim) {
             using Tab=UILiveMode::Tab;
             if (Live->CurrentTab==Tab::Mood) {
+#if defined(__vita__)
+                hud::PhaseTimer needsTimer(hud::Current.Needs);
+#endif
                 std::array<int,8> changes{};
                 for(unsigned i=0;i<changes.size();++i)changes[i]=Live->Motives.ChangeArrowState(i);
-                original::DrawDesktopNeedsPanel(c,*S,changes);
+                if(!native || !original::AppendNativeDesktopNeeds(c,*S,changes,*native)) {
+                    if(native) {
+                        c.PublishNativeHud(std::move(native));
+                        c.MaterializeNativeHud();
+                    }
+                    original::DrawDesktopNeedsPanel(c,*S,changes);
+                }
                 original::OfferDesktopNeedsHelp(c,*this);
             } else if(Live->CurrentTab==Tab::Inventory) {
                 original::DrawDesktopInventory(c,*this,original::CaptureDesktopInventory(*S),Live->_DesktopInventory);
@@ -146,6 +216,7 @@ void LotScreen::DrawDesktop() {
     } else if(CurrentMode==Mode::Options) Options->Draw(c,Rect(220,500+dy,580,100));
     else if(CurrentMode==Mode::Buy && !DesktopBuyCollapsed) Buy->Draw(c,Rect(220,500+dy,c.Width-220,100));
     else if(CurrentMode==Mode::Build) Build->Draw(c,Rect(220,500+dy,c.Width-220,100));
+    if(native)c.PublishNativeHud(std::move(native));
     DrawDesktopModeFade(c);
     if (ShowsPauseLabel())
         original.DrawPauseLabel(c,Str?Str->Get(148,0,"Paused"):"Paused");

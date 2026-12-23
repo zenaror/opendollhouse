@@ -26,6 +26,7 @@
 #include <array>
 #include <new>
 #include <optional>
+#include <type_traits>
 
 namespace FSO { namespace LotView {
 
@@ -78,6 +79,8 @@ void World::InitBlueprint(FSO::LotView::Model::Blueprint* blueprint) {
     this->Blueprint = blueprint;
     State.AltitudeBlueprint = blueprint; // TS1(sims)
     _2DWorld.Init(blueprint);
+    _PortableSceneFailed=false;
+    if (_PortableCollector) _PortableCollector->Invalidate();
 
     HasInitBlueprint = true;
     HasInit = HasInitGPU && HasInitBlueprint;
@@ -226,6 +229,56 @@ void World::PreDraw() {
     _2DWorld.PreDraw(State);
 }
 
+void World::EnablePortableScene(bool enabled) {
+    if (enabled && !_PortableCollector) {
+        _2DWorld.ReleaseSoftwareLayers();
+        try { _PortableCollector = std::make_unique<PortableSceneCollector>(); }
+        catch (const std::bad_alloc&) { _PortableSceneFailed=true; }
+    }
+    else if (!enabled && _PortableCollector) {
+        _PortableCollector.reset();
+        _PortableFrameProduced = false;
+        _2DWorld.ReleaseSoftwareLayers();
+        _LastPortableDraw = false;
+    }
+}
+
+bool World::PortableSceneSupported() const {
+    const char* reason = _PortableSceneFailed ? "allocation" :
+        State.RenderingThumbnail ? "thumbnail" :
+        State.DrawRoofs ? "roofs" : AvatarDrawHook ? "avatar-hook" : nullptr;
+    if (reason) {
+#if defined(__vita__)
+        if (_PortableCollector && _ReportedPortableFallback!=reason)
+            std::printf("[portable-gpu] fallback reason=%s\n", reason);
+        _ReportedPortableFallback=_PortableCollector?reason:nullptr;
+        _ReportedCensorObject=-1;
+#endif
+        return false;
+    }
+    if (!Blueprint || State.PortableNativeCensor) {
+#if defined(__vita__)
+        _ReportedPortableFallback=nullptr;_ReportedCensorObject=-1;
+#endif
+        return true;
+    }
+    const auto censored = std::find_if(Blueprint->Avatars.begin(), Blueprint->Avatars.end(),
+        [](auto* avatar){return avatar && avatar->Visible && avatar->CensorFlags;});
+    if (censored == Blueprint->Avatars.end()) {
+#if defined(__vita__)
+        _ReportedPortableFallback=nullptr;_ReportedCensorObject=-1;
+#endif
+        return true;
+    }
+#if defined(__vita__)
+    if (_PortableCollector && _ReportedCensorObject!=(*censored)->ObjectID)
+        std::printf("[portable-gpu] fallback reason=censor avatar=%d flags=%d level=%d\n",
+        int((*censored)->ObjectID), int((*censored)->CensorFlags), int((*censored)->Level));
+    _ReportedPortableFallback=nullptr;_ReportedCensorObject=_PortableCollector?(*censored)->ObjectID:-1;
+#endif
+    return false;
+}
+
 void World::Draw(Framebuffer& target, bool retain) {
     if (target.Width != (int32_t)State.WorldSpace.WorldPxWidth || target.Height != (int32_t)State.WorldSpace.WorldPxHeight) {
         State.SetDimensions(st::Vector2((float)target.Width, (float)target.Height));
@@ -233,6 +286,23 @@ void World::Draw(Framebuffer& target, bool retain) {
         if (Blueprint != nullptr) Blueprint->Damage.push_back(BlueprintDamage(BlueprintDamageType::PRECISE_ZOOM)); // buffer size changed
     }
     FrameCounter++;
+    _PortableFrameProduced = false;
+    // The first portable candidate retains the level and its moving avatars.
+    // Full-roof views, save pictures and censor effects still use the complete
+    // software renderer until their GPU passes are available.
+    const bool portable = _PortableCollector && PortableSceneSupported();
+    if (_LastPortableDraw && !portable) _2DWorld.Invalidate();
+    if (portable && !_LastPortableDraw) {
+        std::fill(target.Color.begin(),target.Color.end(),0);
+        std::fill(target.Depth.begin(),target.Depth.end(),std::numeric_limits<float>::infinity());
+    }
+    State.PortableScene = portable ? _PortableCollector.get() : nullptr;
+    struct ClearPortableState {
+        WorldState& State;
+        ~ClearPortableState() { State.PortableScene = nullptr; }
+    } clearPortable{State};
+    _LastPortableDraw = portable;
+    const auto drawFrame = [&] {
 #if defined(__vita__)
     namespace trace = FSO::Common::VitaLotTrace;
     const auto preDrawStart = trace::Enabled ? trace::Now() : 0;
@@ -247,6 +317,18 @@ void World::Draw(Framebuffer& target, bool retain) {
 #if defined(__vita__)
     if (trace::Enabled) trace::Current.WorldRaster += trace::Now() - rasterStart;
 #endif
+    };
+    try { drawFrame(); }
+    catch (const std::bad_alloc&) {
+        if (!portable) throw;
+        _PortableCollector.reset();
+        State.PortableScene = nullptr;
+        _PortableSceneFailed = true;
+        _PortableFrameProduced = _LastPortableDraw = false;
+        _2DWorld.Invalidate();
+        std::fprintf(stderr,"[portable-gpu] world allocation failed, returning to software\n");
+        drawFrame();
+    }
 }
 
 static FSO::Vitaboy::WorldCamera LotAvatarCamera(WorldState& state, const Framebuffer& target) {
@@ -313,6 +395,13 @@ static st::Rectangle MosaicBounds(const Framebuffer& target, Model::Blueprint& b
 
 void World::InternalDraw(Framebuffer& target, bool retain) {
     State._2D->OutputDepth = true;
+    if (State.PortableScene && State.PortableScene->Active()) {
+        if (DrawAvatars) DrawAvatarComponents(target,LotAvatarCamera(State,target),nullptr);
+        State.PortableScene->Finish();
+        _PortableFrameProduced = true;
+        State._2D->OutputDepth = false;
+        return;
+    }
     // World2D fills the whole target from its composite of the static layers (FSO_CPP, see World2D.h)
     if (DrawAvatars && Blueprint && !Blueprint->Avatars.empty()) {
         const auto camera = LotAvatarCamera(State,target);
@@ -425,9 +514,63 @@ void World::DrawAvatarComponents(Framebuffer& target) {
     DrawAvatarComponents(target,LotAvatarCamera(State,target),nullptr);
 }
 
+namespace {
+struct PortableAvatarDigest {
+    uint64_t Value=14695981039346656037ull;
+    template<class T> void Add(const T& value) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
+        for (size_t i=0;i<sizeof(T);++i) { Value^=bytes[i];Value*=1099511628211ull; }
+    }
+    void Position(const st::Vector3& position) { Add(position.X);Add(position.Y);Add(position.Z); }
+};
+
+std::pair<uint64_t,uint64_t> PortableAvatarVersions(FSO::Vitaboy::Avatar& avatar,
+        const FSO::Vitaboy::Matrix& projection, const FSO::Vitaboy::AvatarDrawOptions& options,
+        const st::Vector3& position,float direction,int level) {
+    using FSO::Vitaboy::Matrix;
+    static_assert(sizeof(Matrix)==16*sizeof(float));
+    PortableAvatarDigest context,pose;
+    context.Add(projection);context.Add(options.DepthScale);context.Add(options.DepthOffset);
+    context.Add(level);context.Add(options.OriginalMaterials);context.Add(options.CullOffscreen);
+    context.Add(options.Tint.R);context.Add(options.Tint.G);context.Add(options.Tint.B);context.Add(options.Tint.A);
+    context.Add(reinterpret_cast<uintptr_t>(&avatar));
+    context.Add(avatar.Bindings.size());
+    for (const auto& binding:avatar.Bindings) {
+        context.Add(reinterpret_cast<uintptr_t>(binding.get()));
+        if (!binding) continue;
+        context.Add(reinterpret_cast<uintptr_t>(binding->Mesh));
+        context.Add(reinterpret_cast<uintptr_t>(binding->Texture));
+        const auto& material=binding->OriginalMaterial;
+        context.Add(material.Mode);context.Add(material.SpecialBlend);
+        context.Add(material.Flags.A);context.Add(material.Flags.B);context.Add(material.Flags.C);
+        context.Add(material.Ambient);context.Add(material.Diffuse);
+        context.Add(material.Specular);context.Add(material.Emissive);
+    }
+    context.Add(options.OriginalLighting!=nullptr);
+    if (const auto* rig=options.OriginalLighting) {
+        context.Add(rig->Enabled);context.Add(rig->Ambient);context.Add(rig->Count);
+        for (size_t i=0;i<std::min(rig->Count,rig->Lights.size());++i) {
+            context.Position(rig->Lights[i].ToLight);context.Add(rig->Lights[i].Diffuse);
+        }
+    }
+    pose.Position(position);pose.Add(direction);
+    const auto& bones=avatar.SkelBones();pose.Add(bones.size());
+    for (const auto& bone:bones) pose.Add(bone);
+    return {context.Value,pose.Value};
+}
+}
+
 void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldCamera& cam,
                                  MosaicDepth* capture) {
     if (Blueprint == nullptr || Blueprint->Avatars.empty()) return;
+#if defined(__vita__)
+    static const bool debugWorld=std::getenv("WORLD_DEBUG")!=nullptr;
+    namespace trace=FSO::Common::VitaLotTrace;
+    trace::PhaseTimer avatarTime(trace::Current.AvatarDraw);
+#else
+    const bool debugWorld=std::getenv("WORLD_DEBUG")!=nullptr;
+#endif
     State.AvatarSourceFrame.Bound = false;
     if (State.OriginalAvatarLighting && State.CharacterDetail >= 0 &&
         !State.RenderingThumbnail && Blueprint->AvatarLight.ResourceReady)
@@ -447,8 +590,57 @@ void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldC
     using CensorRegion = std::pair<Components::AvatarComponent*, st::Rectangle>;
     std::vector<CensorRegion> censorRegions;
     const bool originalCensor = State.CharacterDetail >= 0 && !State.RenderingThumbnail;
+    const bool cachedPoses=State.PortableScene && State.PortablePoseBudget;
+    // The platform may prepare visible meshes independently of the software
+    // renderer. Its batch reads only captured values and prepared assets; UI,
+    // VM, and content caches stay owned by the calling game thread.
+    const bool publishReadModel=State.PortableScene && PublishAvatarReadModel;
+    const bool platformPoses=State.PortableScene && PoseBatch && !publishReadModel;
+    std::shared_ptr<PortableAvatarReadModel> readModel;
+    if (publishReadModel) {
+        readModel=std::make_shared<PortableAvatarReadModel>();
+        readModel->BoundedPoses=bool(cachedPoses);
+        // The Vita renderer has a wider visible area at near zoom and can
+        // refresh more non-priority actors, as in the reference native motor.
+        readModel->OtherPoseCap=State.Zoom()==WorldZoom::Far?4:6;
+    }
+    using PoseDecision=PortableSceneCollector::AvatarPose;
+    struct PoseSlot {
+        int32_t Identity;
+        uint64_t Context, Pose;
+        st::Vector3 Position;
+        bool Priority;
+        PoseDecision Decision;
+        size_t Input;
+    };
+    std::vector<PoseSlot> poseSlots;
+    std::vector<PortablePoseInput> poseInputs;
+    std::array<int32_t,2> nearby{{-1,-1}};
+    if (cachedPoses && State.PortablePriorityAvatar>=0) {
+        Components::AvatarComponent* selected=nullptr;
+        for (auto* avatar:Blueprint->Avatars)
+            if (avatar && avatar->ObjectID==State.PortablePriorityAvatar) { selected=avatar;break; }
+        if (selected) {
+            const auto position=selected->DrawPosition();
+            std::array<float,2> nearest{{9.f,9.f}};
+            for (auto* avatar:Blueprint->Avatars) {
+                if (!avatar || avatar==selected || !avatar->Visible || avatar->Level!=selected->Level) continue;
+                const auto other=avatar->DrawPosition();
+                const float dx=position.X-other.X,dy=position.Y-other.Y,distance=dx*dx+dy*dy;
+                if (distance<nearest[0]) {
+                    nearest[1]=nearest[0];nearby[1]=nearby[0];nearest[0]=distance;nearby[0]=avatar->ObjectID;
+                } else if (distance<nearest[1]) { nearest[1]=distance;nearby[1]=avatar->ObjectID; }
+            }
+        }
+    }
     for (auto ava : Blueprint->Avatars) {
         if (ava == nullptr || ava->Avatar == nullptr || !ava->Visible) continue;
+        if (State.PortableScene) {
+            const auto point = cam.ProjectTile(ava->DrawPosition());
+            const float margin = cam.TilePxWidth()*3.f;
+            if (point.X < -margin || point.X > target.Width + margin ||
+                point.Y < -margin || point.Y > target.Height + margin) continue;
+        }
         if(State.CharacterDetail>=0) {
             ava->Avatar->ApplyOriginalMaterialFlags(ava->MaterialFlags);
             ava->Avatar->ApplyOriginalCharacterDetail(State.CharacterDetail,false);
@@ -458,34 +650,134 @@ void World::DrawAvatarComponents(Framebuffer& target, const FSO::Vitaboy::WorldC
         if (ava->Level > State.Level()) continue;
         // The DVD Shadows option changes object masks without darkening the
         // floor at a Sim's anchor, including during a shared animated pose.
-        if (DrawAvatarShadows && !State.OriginalAvatarLighting) {
+        if (DrawAvatarShadows && !State.OriginalAvatarLighting && !State.PortableScene) {
             st::Vector3 receiver(pos.X, pos.Y, (ava->Level - 1) * 2.95f);
             receiver.Z += ava->AltitudeAt(receiver, 0.5f);
             DrawAvatarShadow(target, receiver, 0.3f);
         }
         FSO::Vitaboy::AvatarDrawOptions opt;
         opt.OriginalMaterials=State.CharacterDetail>=0;
+#if defined(__vita__)
+        opt.CullOffscreen = trace::AvatarBounds;
+#endif
         opt.DepthScale = 1.0f / a;
         opt.DepthOffset = -b / a;
+        opt.PortableCapture = State.PortableScene;
+        opt.PortableOwner = ava->ObjectID;
         if (State._2D->AmbientLight != nullptr) opt.Tint = State._2D->AmbientLight[ava->Room];
         if (opt.Tint.A == 0) opt.Tint = st::Color::White();
         Common::TS1::AvatarLightingSnapshot rig;
         if (State.AvatarSourceFrame.Bound && BuildActorRig(*Blueprint, State, *ava, pos, rig))
             opt.OriginalLighting = &rig;
+        const bool nativeCensor=State.PortableScene && State.PortableNativeCensor && ava->CensorFlags;
+        if (nativeCensor) {
+            const auto world=FSO::Vitaboy::Matrix::CreateRotationY(float(M_PI-ava->RadianDirection)) *
+                FSO::Vitaboy::Matrix::CreateTranslation(FSO::Vitaboy::WorldCamera::GetWorldFromTile(pos));
+            st::Rectangle bounds;
+            if (!(ava->CensorFlags & 128) && ava->Avatar->Skeleton)
+                bounds=LotCensorBounds(State,target,*ava,cam,world,{});
+            // A missing or full-body volume is covered by the actual retained
+            // mesh bounds when building the native scene.
+            State.PortableScene->SubmitCensor({ava->ObjectID,bounds.X,bounds.Y,bounds.Width,bounds.Height,
+                std::max(2,int(std::lround(cam.TilePxWidth()/24.f)))});
+        }
+        const bool priority=nativeCensor || ava->ObjectID==State.PortablePriorityAvatar ||
+            ava->ObjectID==nearby[0] || ava->ObjectID==nearby[1];
+        std::pair<uint64_t,uint64_t> versions{};
+        size_t firstTriangle=0;
+        if (platformPoses || publishReadModel) {
+            auto decision=PoseDecision::Build;
+            if (cachedPoses || publishReadModel) {
+                versions=PortableAvatarVersions(*ava->Avatar,viewProjectionViewport,opt,pos,ava->RadianDirection,ava->Level);
+                if (!publishReadModel)
+                    decision=State.PortableScene->PlanAvatar(ava->ObjectID,versions.first,versions.second,pos,priority,true);
+            }
+            if (!publishReadModel)
+                poseSlots.push_back({ava->ObjectID,versions.first,versions.second,pos,priority,decision,poseInputs.size()});
+            if (decision==PoseDecision::Build) {
+                PortablePoseInput snapshot;
+                snapshot.Object=ava->ObjectID;
+                snapshot.Width=target.Width;
+                snapshot.Height=target.Height;
+                snapshot.Position=pos;
+                snapshot.Direction=ava->RadianDirection;
+                snapshot.Projection=viewProjectionViewport;
+                snapshot.DepthScale=opt.DepthScale;
+                snapshot.DepthOffset=opt.DepthOffset;
+                snapshot.Tint=opt.Tint;
+                snapshot.OriginalMaterials=opt.OriginalMaterials;
+                if (opt.OriginalLighting) snapshot.Lighting=*opt.OriginalLighting;
+                snapshot.Bones=ava->Avatar->SkelBones();
+                snapshot.Bindings.reserve(ava->Avatar->Bindings.size());
+                for (const auto& binding:ava->Avatar->Bindings)
+                    if (binding) snapshot.Bindings.push_back({binding->Mesh,binding->Texture,binding->OriginalMaterial,
+                        binding->MeshOwner,binding->TextureOwner});
+                if (publishReadModel)
+                    readModel->Actors.push_back({std::move(snapshot),versions.first,versions.second,priority});
+                else poseInputs.push_back(std::move(snapshot));
+            }
+            continue;
+        }
+        if (cachedPoses) {
+            versions=PortableAvatarVersions(*ava->Avatar,viewProjectionViewport,opt,pos,ava->RadianDirection,ava->Level);
+            size_t triangles=0;
+            if (State.PortableScene->ReuseAvatar(ava->ObjectID,versions.first,versions.second,pos,priority,triangles)) {
+#if defined(__vita__)
+                if(trace::Enabled){++trace::Current.Avatars;trace::Current.AvatarTriangles+=triangles;}
+#endif
+                continue;
+            }
+            firstTriangle=State.PortableScene->TriangleCount();
+        }
         const auto recordDepth = [](void* context, int32_t x, int32_t y, float value) {
             static_cast<MosaicDepth*>(context)->WriteAvatar(x,y,value);
         };
         auto r = FSO::Vitaboy::DrawAvatar(fb, zb, viewProjectionViewport, *ava->Avatar, pos, ava->RadianDirection,
             opt, scratch, capture ? +recordDepth : nullptr, capture);
+        if (cachedPoses)
+            State.PortableScene->SaveAvatar(ava->ObjectID,versions.first,versions.second,pos,priority,firstTriangle);
+#if defined(__vita__)
+        if(trace::Enabled){
+            ++trace::Current.Avatars;
+            trace::Current.AvatarTriangles+=r.TrianglesDrawn;
+            trace::Current.AvatarPixels+=r.Pixels;
+        }
+#endif
         if (r.Pixels > 0) _2DWorld.MarkDynamic(r.MinX, r.MinY, r.MaxX + 1, r.MaxY + 1);
-        if (ava->CensorFlags != 0) {
+        if (!State.PortableScene && ava->CensorFlags != 0) {
             if (originalCensor && r.TrianglesDrawn > 0)
                 censorRegions.emplace_back(ava, st::Rectangle(r.MinX, r.MinY, r.MaxX-r.MinX, r.MaxY-r.MinY));
             else if (!originalCensor && r.Pixels > 0)
                 DrawCensor(target, ava, cam, r.MinX, r.MinY, r.MaxX, r.MaxY, nullptr);
         }
-        if (getenv("WORLD_DEBUG")) printf("avatar #%d at %.2f,%.2f,%.2f: %d/%d tris, %d px, bounds %d,%d-%d,%d\n", ava->ObjectID, pos.X, pos.Y, pos.Z,
+        if (debugWorld) printf("avatar #%d at %.2f,%.2f,%.2f: %d/%d tris, %d px, bounds %d,%d-%d,%d\n", ava->ObjectID, pos.X, pos.Y, pos.Z,
                                           r.TrianglesDrawn, r.Triangles, r.Pixels, r.MinX, r.MinY, r.MaxX, r.MaxY);
+    }
+    if (publishReadModel) State.PortableScene->SetAvatarReadModel(std::move(readModel));
+    if (platformPoses) {
+        std::vector<PortablePoseOutput> outputs(poseInputs.size());
+        if (!poseInputs.empty()) PoseBatch(poseInputs,outputs);
+        // Preserve painter and atlas insertion order, regardless of the
+        // order in which native workers finish their actors.
+        for (const auto& slot:poseSlots) {
+            size_t count=0;
+            if (slot.Decision==PoseDecision::Build) {
+                const auto first=State.PortableScene->TriangleCount();
+                const auto& output=outputs.at(slot.Input);
+                for (const auto& triangle:output.Triangles)
+                    if (triangle.Image) State.PortableScene->SubmitTriangle(*triangle.Image,triangle.Command);
+                if (cachedPoses)
+                    State.PortableScene->SaveAvatar(slot.Identity,slot.Context,slot.Pose,slot.Position,slot.Priority,first,true);
+                count=State.PortableScene->TriangleCount()-first;
+            } else {
+                count=State.PortableScene->AppendAvatar(slot.Identity,slot.Decision);
+            }
+#if defined(__vita__)
+            if (trace::Enabled) { ++trace::Current.Avatars; trace::Current.AvatarTriangles+=count; }
+#else
+            (void)count;
+#endif
+        }
     }
     // The PC overlay samples the finished world and all Sims at each pixel.
     for (const auto& [actor, bounds] : censorRegions)
@@ -508,7 +800,7 @@ static st::Rectangle CensorMeshBounds(Components::AvatarComponent& actor,
     for (const auto& entry : suit->Bindings) {
         const auto& binding = entry.RealBinding;
         if (!entry.HasRealBinding || !(mask & binding.CensorFlags)) continue;
-        auto* mesh = content->AvatarMeshes.Get(binding.MeshName);
+        const auto mesh = content->AvatarMeshes.GetShared(binding.MeshName);
         if (!mesh) return {};
         mesh->Prepare(avatar.Skeleton->RootBone);
         for (const auto& vertex : mesh->VertexBuffer) {

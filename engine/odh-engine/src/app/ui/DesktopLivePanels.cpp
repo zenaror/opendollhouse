@@ -40,6 +40,7 @@
 #include "app/live/UILiveMode.h"
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalNeedsPresentation.h"
+#include "app/ui/PortableHudDrawList.h"
 #include "simantics/model/VMMotive.h"
 #include "linux_text_codec.hpp"
 #include "linux_text_renderer.hpp"
@@ -72,6 +73,14 @@ struct PanelResources {
     std::array<std::string,8> needs_labels{{"Hunger","Comfort","Hygiene","Bladder","Energy","Fun","Social","Room"}};
     odh::RasterFrame surface;
     NeedsPanelCache needs_cache;
+    struct NativeNeedsStatic {
+        int width=0,height=0;
+        Rect bounds;
+        std::shared_ptr<const native_hud::Image> image;
+        std::vector<native_hud::Sprite> backdrop;
+    };
+    std::array<NativeNeedsStatic,2> native_needs;
+
     std::map<uint32_t,std::shared_ptr<const odh_host::CharacterUiImages>> portraits;
     std::array<std::string,32> career_help;
     std::array<std::string,2> school_help;
@@ -183,23 +192,104 @@ std::optional<odh::UiBitmapRect> DesktopNeedsPanelBounds(int width,int height,Lo
         assets.art->find("cpanel\\backgrounds\\tallsubpanel.tga"));
     return geometry.tall?std::optional<odh::UiBitmapRect>{geometry.panel}:std::nullopt;
 }
+namespace {
+odh_host::StatusHud NeedsStatus(VMAvatar& sim) {
+    constexpr VMMotive order[7]={VMMotive::Hunger,VMMotive::Comfort,VMMotive::Hygiene,VMMotive::Bladder,VMMotive::Energy,VMMotive::Fun,VMMotive::Social};
+    odh_host::StatusHud status;status.needs.emplace();
+    for(size_t i=0;i<7;++i)(*status.needs)[i]=sim.GetMotiveData(order[i]);
+    status.room_score=sim.GetMotiveData(VMMotive::Room);
+    return status;
+}
+}
 void DrawDesktopNeedsPanel(Canvas& canvas,LotSession& session){
     DrawDesktopNeedsPanel(canvas,session,{});
 }
 void DrawDesktopNeedsPanel(Canvas& canvas,LotSession& session,const std::array<int,8>& change_arrows){
     auto* sim=session.SelectedSim();if(!sim||sim->Dead)return;
     auto& assets=resources();
-    constexpr VMMotive order[7]={VMMotive::Hunger,VMMotive::Comfort,VMMotive::Hygiene,VMMotive::Bladder,VMMotive::Energy,VMMotive::Fun,VMMotive::Social};
-    odh_host::StatusHud status;status.needs.emplace();
-    for(size_t i=0;i<7;++i)(*status.needs)[i]=sim->GetMotiveData(order[i]);
-    status.room_score=sim->GetMotiveData(VMMotive::Room);
+    const auto status=NeedsStatus(*sim);
     const auto layout=odh_host::original_control_panel_layout(canvas.Width,canvas.Height);
     const auto* tall_art=assets.art->find("cpanel\\backgrounds\\tallsubpanel.tga");
     const auto geometry=odh_host::original_motive_panel_geometry(canvas.Width,canvas.Height,layout,assets.language,tall_art);
     assets.needs_cache.draw(
         canvas,assets.surface,status,assets.language,tall_art,layout,
         sim->IsPet()?&assets.pet_needs_labels:&assets.needs_labels,
-        sim->IsPet()?&assets.pet_needs_heading:&assets.needs_heading,geometry,change_arrows);
+        sim->IsPet()?&assets.pet_needs_heading:&assets.needs_heading,geometry,change_arrows
+#if defined(__vita__)
+        ,FSO::Common::VitaHudTrace::NativeNeedsLayers
+#endif
+    );
+}
+
+bool AppendNativeDesktopNeeds(Canvas& canvas,LotSession& session,const std::array<int,8>& arrows,
+        native_hud::DrawList& native) {
+    auto* sim=session.SelectedSim();if(!sim||sim->Dead)return true;
+    auto& assets=resources();
+    const auto layout=odh_host::original_control_panel_layout(canvas.Width,canvas.Height);
+    const auto* tall=assets.art->find("cpanel\\backgrounds\\tallsubpanel.tga");
+    const auto geometry=odh_host::original_motive_panel_geometry(canvas.Width,canvas.Height,layout,assets.language,tall);
+    if(!SeparateNeedsLayers(geometry))return false;
+    const auto* labels=sim->IsPet()?&assets.pet_needs_labels:&assets.needs_labels;
+    const auto* heading=sim->IsPet()?&assets.pet_needs_heading:&assets.needs_heading;
+    const auto status=NeedsStatus(*sim);
+    const auto previous=native.Sprites.size();
+    try {
+        auto& cached=assets.native_needs[sim->IsPet()?1:0];
+        const auto bounds=NeedsPaintBounds(canvas,geometry);
+        if(bounds.W<=0 || bounds.H<=0)return false;
+        std::vector<native_hud::Sprite> backdrop;
+        for(const auto& sprite:native.Sprites) {
+            const int w=sprite.Texture?sprite.Texture->width:sprite.Width;
+            const int h=sprite.Texture?sprite.Texture->height:sprite.Height;
+            if(sprite.X<bounds.Right() && bounds.X<sprite.X+w &&
+               sprite.Y<bounds.Bottom() && bounds.Y<sprite.Y+h)backdrop.push_back(sprite);
+        }
+        const bool sameBackdrop=backdrop.size()==cached.backdrop.size() &&
+            std::equal(backdrop.begin(),backdrop.end(),cached.backdrop.begin(),[](const auto& a,const auto& b){
+                return a.Texture==b.Texture && a.X==b.X && a.Y==b.Y &&
+                    a.Width==b.Width && a.Height==b.Height && a.Color==b.Color;
+            });
+        if(!cached.image || cached.width!=canvas.Width || cached.height!=canvas.Height || !sameBackdrop) {
+            // The original text shaper blends its glyphs into the authored
+            // panel's opaque backing. Preserve those exact colours instead
+            // of extracting antialiasing from a transparent scratch surface.
+            native_hud::DrawList backing;
+            backing.Width=canvas.Width;backing.Height=canvas.Height;
+            backing.Sprites=backdrop;
+            std::vector<uint32_t> pixels;
+            native_hud::RasterizePremultiplied(backing,pixels);
+            auto& scratch=assets.surface;
+            scratch.width=canvas.Width;scratch.height=canvas.Height;scratch.preserve_alpha=true;
+            scratch.pixels.resize(pixels.size());
+            for(int y=0;y<bounds.H;++y)for(int x=0;x<bounds.W;++x){
+                const auto i=size_t(bounds.Y+y)*canvas.Width+bounds.X+x;
+                const uint32_t pixel=pixels[i];
+                if((pixel>>24)!=255)return false;
+                scratch.pixels[i]={uint8_t(pixel),uint8_t(pixel>>8),uint8_t(pixel>>16),255};
+            }
+            odh_host::draw_motive_panel_layers(scratch,status,assets.language,tall,&layout,labels,heading,
+                &geometry,&arrows,odh_host::MotivePanelLayer::Static);
+            auto image=native_hud::CaptureStatic(scratch,{bounds.X,bounds.Y,bounds.W,bounds.H});
+            cached={canvas.Width,canvas.Height,bounds,std::move(image),std::move(backdrop)};
+        }
+        native.Sprites.push_back({cached.image,cached.bounds.X,cached.bounds.Y});
+        std::vector<odh_host::MotiveMeterRect> meters;
+        meters.reserve(96);
+        odh::RasterFrame size{};
+        size.width=canvas.Width;size.height=canvas.Height;
+        odh_host::draw_motive_panel_layers(size,status,assets.language,tall,&layout,labels,heading,
+            &geometry,&arrows,odh_host::MotivePanelLayer::Meters,&meters);
+        for(const auto& meter:meters) {
+            const auto& c=meter.color;
+            const auto& r=meter.box;
+            if(r.width>0&&r.height>0)
+                native.Sprites.push_back({nullptr,r.x,r.y,r.width,r.height,RGBA(c[0],c[1],c[2],c[3])});
+        }
+        return true;
+    } catch(const std::bad_alloc&) {
+        native.Sprites.resize(previous);
+        return false;
+    }
 }
 
 void OfferDesktopControlHelp(Canvas& canvas,LotScreen& screen){

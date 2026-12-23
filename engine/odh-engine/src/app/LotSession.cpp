@@ -12,6 +12,11 @@
 #include <algorithm>
 #include "app/LotSession.h"
 #include "common/VitaLotTrace.h"
+#include "common/VitaVmMetadataTrace.h"
+#if defined(__vita__)
+#include "vitaboy/content/TS1AvatarProvider.h"
+#include "files/FilePool.h"
+#endif
 #include "app/Input.h"
 #include "app/build/PackedBuildField.h"
 #include "app/front/GameOptions.h"
@@ -560,7 +565,43 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     _VM->OnTS1Event = [focusCamera](int32_t evt, int32_t value) { focusCamera(evt, value); };
 
     FSO::Files::LoadProgress::Step(lotTag + "objects + architecture");
+#if defined(__vita__)
+    if (FSO::Common::VitaVmMetadataTrace::WarmArchivedDefinitions && travel && publicLot &&
+        hood && hood->Neighbors && content->WorldObjects) {
+        const auto started = sceKernelGetProcessTimeWide();
+        try {
+            std::vector<uint32_t> guids;
+            guids.reserve(hood->Neighbors->NeighbourByID.size());
+            for (const auto& item : hood->Neighbors->NeighbourByID)
+                if (item.second) guids.push_back(item.second->GUID);
+            const auto prepared = content->WorldObjects->PrepareArchivedPersonDefinitions(guids);
+            std::printf("[vita-neighbor-catalog-warm] house=%d guids=%zu prepared=%zu ms=%.3f\n",
+                houseNumber,guids.size(),prepared,(sceKernelGetProcessTimeWide()-started)/1000.0);
+        } catch (const std::bad_alloc&) { /* the original loading path remains available */ }
+    }
+#endif
     try {
+#if defined(__vita__)
+        using FSO::Content::TS1::TS1AvatarContent;
+        if (TS1AvatarContent::PrewarmSuitNamesOnLoad && !_PreparingDemolition) {
+            TS1AvatarContent::SetBasePath(content->SimsCompleteDir);
+            auto* avatars = TS1AvatarContent::Get();
+            if (avatars->EnsureInit()) {
+                const auto start = sceKernelGetProcessTimeWide();
+                const auto before = FSO::Files::FilePool::Stats;
+                if (avatars->BCF.PrepareSuitNamesForLoading()) {
+                    const auto after = FSO::Files::FilePool::Stats;
+                    std::printf("[vita-avatar-suit-index-loading] house=%d ms=%.3f opens=%llu reads=%llu bytes=%llu seeks=%llu\n",
+                                houseNumber,(sceKernelGetProcessTimeWide()-start)/1000.0,
+                                (unsigned long long)(after.Opens-before.Opens),
+                                (unsigned long long)(after.Reads-before.Reads),
+                                (unsigned long long)(after.BytesRead-before.BytesRead),
+                                (unsigned long long)(after.Seeks-before.Seeks));
+                    FSO::Files::LoadProgress::Step(lotTag + "objects + architecture");
+                }
+            }
+        }
+#endif
         // Lot scripts can face the camera during loading. Restore the saved
         // view before any objects run their initialize or load trees.
         const auto* house = _House->Get<FSO::Files::Formats::IFF::Chunks::HOUS>(0);
@@ -2317,8 +2358,16 @@ static void ToChoices(const std::vector<VMPieMenuInteraction>& menu, std::vector
 }
 
 PickResult LotSession::PickDisplayObject(int x, int y, int radius) {
-    return PickObjectAt(*_World, &Frame, x, y, radius, SceneScale());
+    return PickObjectAt(*_World, _World->PortableFrame() ? nullptr : &Frame, x, y, radius, SceneScale());
 }
+#if defined(__vita__)
+int16_t LotSession::PickDisplayedHover(int x,int y,int radius) {
+    if(_PortableHoverPicker) {
+        if(auto result=_PortableHoverPicker(x,y,radius,SceneScale()))return *result;
+    }
+    return PickDisplayObject(x,y,radius).ObjectID;
+}
+#endif
 
 VMEntity* LotSession::PieTargetAt(int x, int y, std::vector<PieChoice>& pie, bool& isGoto,
                                  int16_t& pickedId, const LiveTouchTarget* capture) {

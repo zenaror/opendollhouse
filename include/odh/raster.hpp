@@ -38,6 +38,9 @@ struct RasterFrame {
     std::uint64_t tested_samples = 0, shaded_samples = 0;
     // Empty unless a raster pass requested owner recording.
     std::vector<std::uint16_t> owner_ids;
+    // UI bitmap composition can target a premultiplied overlay instead of an
+    // opaque framebuffer. This flag is not an option of rasterize().
+    bool preserve_alpha = false;
 };
 
 // CPU rasterizer. Both windings use pixel centers and the top-left edge rule.
@@ -45,7 +48,9 @@ struct RasterFrame {
 // and UVs are affine. perspective_correct instead uses positive camera-space
 // vertex depths for reciprocal-depth testing and perspective-correct varyings.
 // UVs wrap in both axes, without a V flip; bilinear filtering uses texel centers.
-// Output is opaque RGBA with rounded RGB, without gamma, alpha or mips.
+// The triangle rasterizer returns opaque RGBA with rounded RGB, without
+// gamma correction, alpha blending or mipmaps. UI bitmap compositors may
+// subsequently change the destination alpha when preserve_alpha is enabled.
 // Optional lighting normalizes interpolated normals (zero chooses up), then
 // applies sqrt((dot(normal, up)+1)/2)*0.5+0.5, a simple FreeSO shader profile.
 // directional_up_light instead uses (dot(normal,up)+1)/2. vertex_colors enables

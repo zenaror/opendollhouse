@@ -69,6 +69,25 @@ static void RasterCases() {
     Framebuffer clipped(5,5);clipped.EnableRoom(true);clipped.SetClip(1,1,2,2);RasterStats clippedStats;
     DrawTriangle(clipped,a,b,c,&texture,0,-.05f,&clippedStats,65535,&linear);
     Check(clippedStats.Pixels==1&&clipped.Color[6]==RGB(40,71,105),"dirty clipping preserves filtered sample location");
+
+    // A dirty rectangle crossing a large sloping roof must continue the
+    // original scanline, including accumulated float rounding.
+    RasterVertex p{1.25f,1.5f,-17.1f,-.13f,.31f,.82f,.75f,.64f};
+    RasterVertex q{63.5f,5.25f,-16.87f,127.42f,-3.3f,.93f,.63f,.57f};
+    RasterVertex r{7.75f,31.5f,-16.53f,9.81f,59.76f,.72f,.92f,.81f};
+    for(const auto& sampling:{point,linear}) {
+        Framebuffer full(64,32),crop(64,32),empty(64,32);
+        full.EnableRoom(true);crop.EnableRoom(true);empty.EnableRoom(true);
+        DrawTriangle(full,p,q,r,&texture,0,-.05f,nullptr,65535,&sampling);
+        crop.SetClip(21,4,47,26);
+        DrawTriangle(crop,p,q,r,&texture,0,-.05f,nullptr,65535,&sampling);
+        for(int y=0;y<32;++y)for(int x=0;x<64;++x){
+            const size_t i=size_t(y)*64+x;
+            const auto& reference=x>=21&&x<47&&y>=4&&y<26?full:empty;
+            Check(crop.Color[i]==reference.Color[i]&&crop.Depth[i]==reference.Depth[i]&&
+                crop.Room[i]==reference.Room[i],"dirty horizontal clip preserves full scanline color and exact depth");
+        }
+    }
 }
 static void IndependentContext() {
     FSO::LotView::Components::RoofComponent roof;

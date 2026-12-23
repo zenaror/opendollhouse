@@ -7,6 +7,7 @@
 #include "world/utils/DGRPRenderer.h"
 #include "world/utils/_2DWorldBatch.h"
 #include "world/WorldState.h"
+#include "world/PortableScene.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/DGRP.h"
 #include "files/formats/iff/chunks/SPR2.h"
@@ -113,6 +114,42 @@ void DGRPRenderer::ValidateSprite(WorldState& world) {
 
         _Dirty = false;
     }
+}
+
+bool DGRPRenderer::CaptureRaw(WorldState& world,bool authoredObject,std::vector<PortableRawSprite>& output) {
+    if (!DrawGroup) return true;
+    if (!DrawGroup->ChunkParent || !world.PortableScene) return false;
+    const auto* image=DrawGroup->GetImage(uint32_t(_Direction),uint32_t(world.Zoom()),uint32_t(world.Rotation()));
+    if (!image) return true;
+    const float rad=RadianDirection(),c=std::cos(rad),s=std::sin(rad);
+    output.reserve(image->Sprites.size());
+    for (const auto& sprite:image->Sprites) {
+        if (sprite.SpriteID>=DynamicSpriteBaseID && sprite.SpriteID<uint32_t(DynamicSpriteBaseID)+NumDynamicSprites) {
+            const auto bit=sprite.SpriteID-DynamicSpriteBaseID;
+            const uint64_t mask=bit<64?DynamicSpriteFlags:DynamicSpriteFlags2;
+            if ((mask&(uint64_t{1}<<(bit&63)))==0) continue;
+        }
+        auto* chunk=DrawGroup->ChunkParent->Get<SPR2>(uint16_t(sprite.SpriteID));
+        if (!chunk || sprite.SpriteFrameIndex>=chunk->Frames.size()) continue;
+        auto* frame=chunk->Frames[sprite.SpriteFrameIndex].get();
+        if (!frame) continue;
+        auto asset=world.PortableScene->DescribeRawAsset(*chunk,*frame);
+        if (!asset) return false;
+        st::Vector3 center(sprite.ObjectOffset.X*(1.f/16.f),sprite.ObjectOffset.Y*(1.f/16.f),sprite.ObjectOffset.Z*(1.f/5.f));
+        center=st::Vector3(center.X*c-center.Y*s,center.X*s+center.Y*c,center.Z);
+        const auto pxOff=world.WorldSpace.GetScreenFromTile(center);
+        PortableRawSprite raw;
+        raw.Asset=std::move(asset);
+        raw.X=int32_t(world.WorldSpace.CadgeWidth/2.f+sprite.SpriteOffset.X+pxOff.X);
+        raw.BaseLine=world.WorldSpace.CadgeBaseLine;raw.SpriteOffsetY=sprite.SpriteOffset.Y;raw.ProjectionY=pxOff.Y;
+        raw.Flip=sprite.Flip();raw.Rejected=PlacementRejected;
+        raw.Fractional=authoredObject&&world.OriginalSpriteAntialiasing;
+        raw.Opaque=authoredObject&&world.OriginalSpriteOpaqueCoverage;
+        const auto room=((sprite.Flags&DGRPSpriteFlags::Luminous)>0&&Room!=65534&&Room!=65533)?uint16_t(65535):Room;
+        world._2D->PrepareRawSprite(raw,center*3.f,room);
+        output.push_back(std::move(raw));
+    }
+    return true;
 }
 
 void DGRPRenderer::Draw(WorldState& world, bool authoredObject) {

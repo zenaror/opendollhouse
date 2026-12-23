@@ -15,6 +15,11 @@ namespace FSO { namespace Vitaboy {
 
 class IOProxy;
 
+struct MeshBoneBounds {
+    int BoneIndex = 0;
+    Vector3 Minimum, Maximum;
+};
+
 /// <summary>
 /// 3D Mesh.
 /// </summary>
@@ -52,7 +57,11 @@ public:
 
     // STUB(3ds): StoreOnGPU / InvalidateMesh / DrawGeometry / Draw were MonoGame vertex/index
     // buffer uploads; the software renderer (AvatarRenderer) reads VertexBuffer/IndexBuffer directly.
-    void InvalidateMesh() {}
+    void InvalidateMesh() { m_BoundsBoneCount = 0; m_BoneBounds.clear(); }
+
+    // Conservative source-space bounds per influencing bone. Prepared assets
+    // are immutable until invalidated; an empty result requests normal drawing.
+    const std::vector<MeshBoneBounds>& BoneBounds(size_t boneCount);
 
     /// <summary>
     /// Reads a mesh.
@@ -65,6 +74,8 @@ public:
     bool Prepared() const { return m_Prepared; }
 private:
     bool m_Prepared = false;
+    size_t m_BoundsBoneCount = 0;
+    std::vector<MeshBoneBounds> m_BoneBounds;
 };
 
 }}

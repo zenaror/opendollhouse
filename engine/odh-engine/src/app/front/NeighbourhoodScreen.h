@@ -32,6 +32,8 @@
 #include "app/front/NhoodModel.h"
 #include "app/front/ResGraphics.h"
 
+namespace odh_host { struct NeighborhoodAtlasFrame; }
+
 
 namespace simapp { namespace front {
 
@@ -45,6 +47,10 @@ public:
     void Enter(Area a);
     Area CurrentArea() const { return _Area; }
     const FramePresentation& DrawnFrame() const { return _DrawnFrame; }
+#ifndef __3DS__
+    const odh_host::NeighborhoodAtlasFrame* AtlasFrame() const { return _AtlasFrame.get(); }
+    void MaterializeAtlasFrame(Canvas&);
+#endif
     void Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom);
     void FrameBody(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom);
     void PopulateArea();
@@ -68,6 +74,7 @@ public:
         std::vector<Canvas>().swap(_Over); std::vector<Spans>().swap(_AnimTop); std::vector<Spans>().swap(_AnimBottom);
         _HasMap = false;
 #ifndef __3DS__
+        _AtlasFrame.reset();
         _Original.reset();
         _DesktopMapCanvas = Canvas();
 #endif
@@ -93,6 +100,9 @@ private:
 #ifndef __3DS__
     struct DesktopPresentation;
     std::shared_ptr<DesktopPresentation> _Original;
+    std::shared_ptr<odh_host::NeighborhoodAtlasFrame> _AtlasFrame;
+    std::uint64_t _AtlasGeneration=0;
+    bool _AtlasWarmPending=true;
     Canvas _DesktopMapCanvas;
     int _DesktopMapX = 0, _DesktopMapY = 0;
     void PrepareDesktopPresentation();

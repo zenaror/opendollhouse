@@ -9,6 +9,9 @@
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include <algorithm>
 #include "odh/ts1_texture_name.hpp"
+#if defined(__vita__)
+#include "common/VitaLotTrace.h"
+#endif
 
 namespace FSO { namespace Vitaboy {
 
@@ -35,6 +38,8 @@ Avatar::Avatar(const Avatar& old) {
     for (size_t i = 0; i < old.Bindings.size(); i++) {
         auto oldb = old.Bindings[i];
         auto b = std::make_shared<AvatarBindingInstance>();
+        b->MeshOwner = oldb->MeshOwner;
+        b->TextureOwner = oldb->TextureOwner;
         b->Mesh = oldb->Mesh;
         b->Texture = oldb->Texture;
         Bindings.push_back(b);
@@ -100,7 +105,7 @@ std::shared_ptr<AvatarAppearanceInstance> Avatar::AddAppearance(Appearance* appe
             if (!reference.HasRealBinding) continue;
             if (!replaced) replaced = &reference;
             if (appearance->Bindings.size() == 1 || !reference.RealBinding.HasMeshName || !content->EnsureInit()) continue;
-            auto mesh = content->AvatarMeshes.Get(reference.RealBinding.MeshName);
+            const auto mesh = content->AvatarMeshes.GetShared(reference.RealBinding.MeshName);
             if (mesh && odh::ts1_override_matches(mesh->TextureName, texOverride)) replaced = &reference;
         }
     }
@@ -131,10 +136,12 @@ std::shared_ptr<AvatarBindingInstance> Avatar::AddBinding(const Binding& binding
     auto instance = std::make_shared<AvatarBindingInstance>();
 
     if (binding.HasMeshName && content->EnsureInit()) {
-        instance->Mesh = content->AvatarMeshes.Get(binding.MeshName);
+        instance->MeshOwner = content->AvatarMeshes.GetShared(binding.MeshName);
+        instance->Mesh = instance->MeshOwner.get();
         if (instance->Mesh != nullptr) {
             const std::string& tex = binding.HasTextureName ? binding.TextureName : instance->Mesh->TextureName;
-            instance->Texture = content->AvatarTextures.Get(tex);
+            instance->TextureOwner = content->AvatarTextures.GetShared(tex);
+            instance->Texture = instance->TextureOwner.get();
         }
     } else {
         // STUB(3ds): content.AvatarMeshes.Get(MeshTypeID, MeshFileID) / AvatarTextures.Get(TextureTypeID,
@@ -144,7 +151,14 @@ std::shared_ptr<AvatarBindingInstance> Avatar::AddBinding(const Binding& binding
     // C# dereferenced a null mesh here (NullReferenceException); skip the binding instead.
     if (instance->Mesh == nullptr) return nullptr;
 
-    if (Skeleton->RootBone != nullptr) instance->Mesh->Prepare(Skeleton->RootBone);
+    if (Skeleton->RootBone != nullptr) {
+        instance->Mesh->Prepare(Skeleton->RootBone);
+#if defined(__vita__)
+        // Reuse the ordinary asset preparation during lot loading.
+        if (FSO::Common::VitaLotTrace::AvatarBounds)
+            instance->Mesh->BoneBounds(Skeleton->Bones.size());
+#endif
+    }
     if(OriginalCharacterDetail>=0)
         instance->OriginalMaterial.Initialize(OriginalCharacterDetail,OriginalMaterialFlags);
     Bindings.push_back(instance);

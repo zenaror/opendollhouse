@@ -19,9 +19,11 @@
 namespace FSO { namespace SimAntics { namespace Model {
 using FSO::LotView::Model::LotTilePos;
 
-static void ListRemove(std::vector<VMEntity*>& list, VMEntity* ent) {
+static bool ListRemove(std::vector<VMEntity*>& list, VMEntity* ent) {
     auto it = std::find(list.begin(), list.end(), ent);
-    if (it != list.end()) list.erase(it);
+    if (it == list.end()) return false;
+    list.erase(it);
+    return true;
 }
 
 // The compact tile key is valid only inside the architecture. Preserve the
@@ -193,6 +195,7 @@ void VMSetToNextCache::NewObject(VMEntity* obj) {
     auto& search = ObjectsByGUID[guid];
     if (search.TS1Visited) search.Objects.push_back(obj);
     else VM::AddToObjList(search.Objects, obj);
+    ++RegisteredObjects;
     if (dynamic_cast<VMAvatar*>(obj) != nullptr) {
         VM::AddToObjList(Avatars, obj);
         if (Context->VM->TS1) TS1Persons.push_back(obj);
@@ -204,7 +207,7 @@ void VMSetToNextCache::RemoveObject(VMEntity* obj) {
     auto it = ObjectsByGUID.find(guid);
     if (it != ObjectsByGUID.end()) {
         auto& search = it->second;
-        ListRemove(search.Objects, obj);
+        if (ListRemove(search.Objects, obj)) --RegisteredObjects;
         if (search.Objects.empty() && !search.TS1Visited) ObjectsByGUID.erase(it);
     }
     // FIX(sims) QA4: FreeSO's RemoveObject also takes the object out of its category list

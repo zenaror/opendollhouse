@@ -14,6 +14,7 @@ inline void ComposeCrystal(Canvas& canvas,const std::vector<float>& depth,const 
     // Clear samples have infinite depth and leave the scene visible.
     const int ox=viewport.X+int(origin[0]),oy=viewport.Y+int(origin[1]);
     const int endX=std::min(right,ox+int(layer.width)),endY=std::min(bottom,oy+int(layer.height));
+    canvas.MarkHudCoverage({std::max(left,ox),std::max(top,oy),endX-std::max(left,ox),endY-std::max(top,oy)});
     for(int y=std::max(top,oy);y<endY;++y)for(int x=std::max(left,ox);x<endX;++x){
         const size_t local=size_t(y-oy)*layer.width+size_t(x-ox),target=size_t(y)*canvas.Width+x;
         const float crystalDepth=layer.depth[local]+bias;

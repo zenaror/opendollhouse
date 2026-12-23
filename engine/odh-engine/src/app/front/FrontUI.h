@@ -19,6 +19,7 @@
 #include "app/front/TS1Font.h"
 #ifndef __3DS__
 #include "odh/bitmap.hpp"
+namespace odh_host { struct NeighborhoodAtlasFrame; }
 #endif
 
 namespace simapp { namespace front {
@@ -144,8 +145,14 @@ public:
     bool Update(const AppInput& in);
     /// Returns whether this dialog reached its drawing path in this call.
     bool Draw(Canvas& c);
+#ifndef __3DS__
+    bool DrawAtlas(odh_host::NeighborhoodAtlasFrame&);
+#endif
     bool ButtonPos(int index, int& x, int& y) const;
 private:
+#ifndef __3DS__
+    bool DrawDesktopMessage(Canvas*,odh_host::NeighborhoodAtlasFrame*);
+#endif
     struct LotDetails {
         std::array<std::string,2> Values;
         std::array<Rect,2> Fields;

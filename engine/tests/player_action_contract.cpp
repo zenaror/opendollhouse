@@ -19,6 +19,7 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/model/VMSetToNextCache.h"
 #include "simantics/model/VMStackObjectVariable.h"
 #include "simantics/primitives/VMExpression.h"
@@ -62,6 +63,40 @@ static void instanceUseContract(){
  // queue metadata. TS1 word62 has been source-owned since33d51eb1.
  for(auto* e:group.Objects)vm.AddEntity(e);
  vm.AddEntity(&sleeper);vm.AddEntity(&awake);
+ using Neighborhood=FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood;
+ require(context.SetToNextCache->Avatars.size()==2,"complete live roster excludes non-avatar objects");
+ require(&vm.AvatarQueryCandidates()==&vm.Entities,"desktop uses the original entity sequence");
+ const auto sleeperNeighbor=sleeper.GetPersonData(VMPersonDataVariable::NeighborId);
+ const auto awakeNeighbor=awake.GetPersonData(VMPersonDataVariable::NeighborId);
+ const auto sleeperType=sleeper.GetPersonData(VMPersonDataVariable::PersonType);
+ sleeper.SetPersonData(VMPersonDataVariable::NeighborId,47);
+ awake.SetPersonData(VMPersonDataVariable::NeighborId,47);
+ require(Neighborhood::FindAvatarForNeighbor(&vm,47)==&sleeper,"duplicate neighbor ID preserves object-ID order");
+ sleeper.Dead=true;
+ require(Neighborhood::FindAvatarForNeighbor(&vm,47)==&awake,"roster lookup skips dead avatars");
+ sleeper.Dead=false;
+ sleeper.SetPersonData(VMPersonDataVariable::NeighborId,48);
+ sleeper.SetPersonData(VMPersonDataVariable::PersonType,11);
+ VMStackFrame neighborRead;neighborRead.Thread=sleeper.Thread.get();neighborRead.Caller=&sleeper;
+ require(Neighborhood::FindAvatarForNeighbor(&vm,47)==&awake &&
+  Neighborhood::GetNeighborPersonData(&neighborRead,48,32)==11,"roster reads current live neighbor data after ID changes");
+ VMAvatar uncached(&objects[0]);uncached.SetPersonData(VMPersonDataVariable::NeighborId,49);
+ uncached.GhostImage=true;uncached.Thread=std::make_unique<VMThread>(&context,&uncached,8);
+ auto ghostFrame=std::make_shared<VMStackFrame>();ghostFrame->Callee=&left;
+ uncached.Thread->Stack.push_back(ghostFrame);
+ vm.Entities.push_back(&uncached);
+ require(&vm.AvatarQueryCandidates()==&vm.Entities && Neighborhood::FindAvatarForNeighbor(&vm,49)==&uncached,
+  "desktop neighbor lookup preserves an uncached living ghost");
+ require(left.IsInUse(&context,false),"desktop object use sees an uncached ghost's stack");
+ uncached.Dead=true;
+ require(Neighborhood::FindAvatarForNeighbor(&vm,49)==nullptr && left.IsInUse(&context,false),
+  "desktop preserves distinct dead-avatar rules for neighbor and use queries");
+ vm.Entities.pop_back();
+ uncached.Thread->Stack.clear();uncached.Thread.reset();
+ require(&vm.AvatarQueryCandidates()==&vm.Entities,"desktop keeps its entity sequence with a complete roster");
+ sleeper.SetPersonData(VMPersonDataVariable::NeighborId,sleeperNeighbor);
+ awake.SetPersonData(VMPersonDataVariable::NeighborId,awakeNeighbor);
+ sleeper.SetPersonData(VMPersonDataVariable::PersonType,sleeperType);
  auto use=std::make_shared<VMQueuedAction>();use->Callee=&right;sleeper.Thread->Queue={use};sleeper.Thread->ActiveQueueBlock=0;
  require(group.GetInteractionGroupLeader(&leftPart)==&left&&group.GetInteractionGroupLeader(&rightPart)==&right,
   "two interaction groups retain distinct exact leaders");
@@ -112,6 +147,7 @@ static void instanceUseContract(){
  require(right.UseCount()==0,"discarding both source owners balances the exact instance counter");
  sleeper.Thread->Stack.clear();awake.Thread->Stack.clear();
  for(auto* e:{static_cast<VMEntity*>(&sleeper),static_cast<VMEntity*>(&awake),static_cast<VMEntity*>(&left),static_cast<VMEntity*>(&leftPart),static_cast<VMEntity*>(&right),static_cast<VMEntity*>(&rightPart)})vm.RemoveEntity(e);
+ require(vm.AvatarQueryCandidates().empty()&&context.SetToNextCache->RegisteredObjectCount()==0,"roster registration balances entity removal");
  sleeper.Thread.reset();awake.Thread.reset();context.SetToNextCache->Avatars.clear();vm.Entities.clear();
 }
 

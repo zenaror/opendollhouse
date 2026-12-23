@@ -296,8 +296,31 @@ void WorldObjectProvider::Init(bool withSprites) {
     RebuildIndexes();
 }
 
+static std::shared_ptr<const std::vector<uint16_t>> CaptureDefinitionWords(const Chunks::OBJD& object) {
+    auto words = std::make_shared<std::vector<uint16_t>>();
+    words->reserve(object.RawData.size() + 2);
+    words->push_back(uint16_t(object.Version % 0xffffu)); // existing VM conversion
+    words->push_back(uint16_t(object.Version >> 16));
+    words->insert(words->end(), object.RawData.begin(), object.RawData.end());
+    return words;
+}
+
+bool WorldObjectProvider::TemplateNeighborDefinitionWords = false;
+bool WorldObjectProvider::UseTemplateNeighborDefinitionWords() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const bool hostOptIn = [] {
+        const char* value = std::getenv("ODH_TS1_TEMPLATE_NEIGHBOR_DEFINITIONS");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return TemplateNeighborDefinitionWords || hostOptIn;
+#else
+    return TemplateNeighborDefinitionWords;
+#endif
+}
+
 // TS1(sims): see ContentManager.h
-int32_t WorldObjectProvider::AddStandaloneIff(const std::string& path, bool overwrite, bool neighbourhoodScoped) {
+int32_t WorldObjectProvider::AddStandaloneIff(const std::string& path, bool overwrite, bool neighbourhoodScoped,
+                                               TemplateDefinitionIndexStats* templateIndex) {
     const auto size = FSO::Files::FilePool::Size(path);
     if (size <= 0 || size > UINT32_MAX) return 0;
     IffFile iffFile;
@@ -329,9 +352,29 @@ int32_t WorldObjectProvider::AddStandaloneIff(const std::string& path, bool over
         ref.SubIndex = obj->SubIndex;
         ref.Person = obj->ObjectType == Chunks::OBJDType::Person;
         ref.GlobalSimObject = IsTS1GlobalDefinition(*obj);
+        if ((ref.Person || templateIndex) && !patched && !obj->RawData.empty()) {
+            // The original scope 38 exposes the version followed by the OBJD
+            // words. TemplateNPCs are also neighbor definitions, despite the
+            // special authored type codes. Keep their existing classification.
+            // The standalone index already has these unpatched resources open.
+            constexpr size_t maxTemplateWordBytes = 128 * 1024;
+            const size_t wordBytes = (obj->RawData.size() + 2) * sizeof(uint16_t);
+            const bool extraTemplate = templateIndex && !ref.Person;
+            if (extraTemplate && wordBytes > maxTemplateWordBytes - templateIndex->WordBytes) {
+                ++templateIndex->BudgetSkipped;
+            } else {
+                try {
+                    ref.PersonDefinition = CaptureDefinitionWords(*obj);
+                    if (extraTemplate) {
+                        ++templateIndex->Captured;
+                        templateIndex->WordBytes += wordBytes;
+                    }
+                } catch (const std::bad_alloc&) { /* normal object resolution remains available */ }
+            }
+        }
         Cache.erase(obj->GUID);
-        Entries[obj->GUID] = ref;
-        if (ref.Person) PersonGUIDs.insert(obj->GUID);
+        Entries[obj->GUID] = std::move(ref);
+        if (obj->ObjectType == Chunks::OBJDType::Person) PersonGUIDs.insert(obj->GUID);
         n++;
     }
     return n;
@@ -784,6 +827,98 @@ bool WorldObjectProvider::ReadCatalogObject(uint32_t guid, IffFile& iff, uint16_
         }
     }
     return false;
+}
+
+bool WorldObjectProvider::ReadIndexedPersonDefinitionWord(uint32_t guid, int16_t field, int16_t& value) const {
+    if (field < 0 || Cache.count(guid)) return false;
+    const auto found = Entries.find(guid);
+    if (found == Entries.end() || !found->second.PersonDefinition) return false;
+    const auto& ref = found->second;
+    const auto resourceKey = ref.FarIndex < 0 ? ref.FileName : std::to_string(ref.FarIndex) + ":" + ref.FileName;
+    if (ProcessedFiles.count(resourceKey)) return false;
+    const auto& words = *ref.PersonDefinition;
+    value = size_t(field) < words.size() ? int16_t(words[size_t(field)]) : 0;
+    return true;
+}
+
+size_t WorldObjectProvider::PrepareArchivedPersonDefinitions(const std::vector<uint32_t>& guids) {
+    struct Candidate { int32_t archive; const FarEntry* entry; uint32_t guid; };
+    std::vector<Candidate> candidates;
+    candidates.reserve(guids.size());
+    for (const auto guid : guids) {
+        const auto found = Entries.find(guid);
+        if (found == Entries.end() || Cache.count(guid)) continue;
+        const auto& ref = found->second;
+        if (!ref.Person || ref.PersonDefinition || ref.Source != GameObjectSource::Far ||
+            ref.FarIndex < 0 || size_t(ref.FarIndex) >= Archives.size()) continue;
+        if (ProcessedFiles.count(std::to_string(ref.FarIndex) + ":" + ref.FileName)) continue;
+        const auto filename = ref.FileName + ".iff";
+        if (PIFFRegistry::GetPIFFs(filename)) continue;
+        const auto& archive = Archives[ref.FarIndex];
+        const auto entry = archive.EntriesByName.find(ToLowerInvariant(filename));
+        if (entry == archive.EntriesByName.end() || entry->second.DataLength <= 0 ||
+            uint64_t(entry->second.DataLength) > UINT32_MAX) continue;
+        candidates.push_back({ref.FarIndex, &entry->second, guid});
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        return std::tie(a.archive, a.entry->DataOffset, a.guid) < std::tie(b.archive, b.entry->DataOffset, b.guid);
+    });
+    size_t prepared = 0;
+    for (size_t begin = 0; begin < candidates.size();) {
+        const auto& first = candidates[begin];
+        size_t end = begin + 1;
+        while (end < candidates.size() && candidates[end].archive == first.archive && candidates[end].entry == first.entry) ++end;
+        try {
+            IffFile iff;
+            iff.ReadFromFile(Archives[first.archive].Path, first.entry->DataOffset,
+                uint32_t(first.entry->DataLength), true, "OBJD");
+            for (const auto* obj : iff.List<Chunks::OBJD>()) {
+                if (obj->ObjectType != Chunks::OBJDType::Person) continue;
+                for (size_t i = begin; i < end; ++i) {
+                    if (candidates[i].guid != obj->GUID) continue;
+                    auto& ref = Entries.at(obj->GUID);
+                    if (!ref.PersonDefinition) {
+                        ref.PersonDefinition = CaptureDefinitionWords(*obj);
+                        ++prepared;
+                    }
+                    break;
+                }
+            }
+        } catch (const std::exception&) { /* normal resolution remains available */ }
+        begin = end;
+        FSO::Files::LoadProgress::Progress("Loading objects", begin, candidates.size());
+    }
+    return prepared;
+}
+
+std::optional<FSO::Files::FileReadRange> WorldObjectProvider::UnloadedObjectFile(
+        uint32_t guid,size_t maxBytes) const {
+    if (!maxBytes || Cache.count(guid)) return std::nullopt;
+    const auto found=Entries.find(guid);
+    if (found==Entries.end()) return std::nullopt;
+    const auto& ref=found->second;
+    const auto key=ref.FarIndex<0 ? ref.FileName : std::to_string(ref.FarIndex)+":"+ref.FileName;
+    if (ProcessedFiles.count(key)) return std::nullopt;
+    if (ref.Source!=GameObjectSource::Far) {
+        const auto size=FSO::Files::FilePool::Size(ref.FileName);
+        if (size>0 && uint64_t(size)<=maxBytes)
+            return FSO::Files::FileReadRange{ref.FileName,0,size_t(size)};
+        return std::nullopt;
+    }
+    const auto name=ToLowerInvariant(ref.FileName+".iff");
+    const Archive* archive=nullptr;
+    const auto match=[&](const Archive& value) {
+        const auto entry=value.EntriesByName.find(name);
+        if (entry==value.EntriesByName.end()) return false;
+        archive=&value;
+        return true;
+    };
+    if (ref.FarIndex>=0 && size_t(ref.FarIndex)<Archives.size()) match(Archives[ref.FarIndex]);
+    if (!archive) for (const auto& value:Archives) if (match(value)) break;
+    if (!archive) return std::nullopt;
+    const auto& entry=archive->EntriesByName.at(name);
+    if (entry.DataLength<=0 || uint64_t(entry.DataLength)>maxBytes) return std::nullopt;
+    return FSO::Files::FileReadRange{archive->Path,entry.DataOffset,size_t(entry.DataLength)};
 }
 
 GameObject* WorldObjectProvider::Get(uint64_t id, bool ts1) {

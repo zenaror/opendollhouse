@@ -20,6 +20,7 @@ namespace odh::desktop {
 class SdlCanvasUpload {
 public:
     enum class Region { Bounds, FullWidthBands, FullFrame };
+    enum class BaseChange { Unknown, Unchanged, Changed };
     explicit SdlCanvasUpload(Region region = Region::Bounds) : region_(region) {}
     SDL_Rect paintedCursor{};
     std::uint64_t bytes = 0;
@@ -27,7 +28,8 @@ public:
     void Invalidate() { valid_ = false; paintedCursor = {}; }
 
     bool Upload(SDL_Texture* texture, const std::vector<Uint32>& pixels, int width, int height,
-                bool keepPaintedCursor = false) {
+                bool keepPaintedCursor = false, BaseChange* baseChange = nullptr) {
+        if(baseChange)*baseChange=BaseChange::Unknown;
         if (width <= 0 || height <= 0 || pixels.size() != std::size_t(width) * height)
             return false;
         const bool compareBase = region_ != Region::FullFrame;
@@ -102,10 +104,13 @@ public:
             }
             return true;
         };
-        if (!compareBase || !valid_ || noCache_ || broadChange()) {
+        const bool canCompare=compareBase && valid_ && !noCache_;
+        if (!canCompare || broadChange()) {
+            if(baseChange && canCompare)*baseChange=BaseChange::Changed;
             if (!write({0, 0, width, height})) return false;
             valid_ = true;
         } else {
+            if(baseChange)*baseChange=BaseChange::Unchanged;
             SDL_Rect spans[8]{};
             unsigned count = 0;
             std::size_t transferPixels = 0;
@@ -116,9 +121,10 @@ public:
                 const bool hasCursor = paintedCursor.h > 0 && y < paintedCursor.y + paintedCursor.h
                                        && paintedCursor.y < y + rows;
                 const auto first = std::size_t(y) * width;
-                if (!hasCursor && SamePixels(previous_.data() + first, pixels.data() + first,
-                                             std::size_t(rows) * width))
-                    continue;
+                const bool same = (!hasCursor || baseChange) &&
+                    SamePixels(previous_.data() + first,pixels.data() + first,std::size_t(rows)*width);
+                if(baseChange && !same)*baseChange=BaseChange::Changed;
+                if (!hasCursor && same) continue;
                 const SDL_Rect bandRect{0, y, width, rows};
                 // GLES2 can upload full-width bands directly from the canvas stride.
                 const SDL_Rect changed = region_ == Region::FullWidthBands ? bandRect : ChangedBounds(bandRect, pixels);

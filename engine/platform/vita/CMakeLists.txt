@@ -5,9 +5,26 @@ if(NOT VITASDK)
 endif()
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 option(ODH_VITA_BRIDGE_DIAGNOSTICS "Expose Vita test-session reports to PluginDevVita" OFF)
+option(ODH_VITA_PSP2_TOOLING "Build for USB console and PSP2 profiling with host-side symbols" OFF)
+if(ODH_VITA_PSP2_TOOLING)
+  if(ODH_VITA_BRIDGE_DIAGNOSTICS)
+    message(FATAL_ERROR "Choose either PluginDevVita diagnostics or psp2-tooling")
+  endif()
+  # Keep Release optimization, but retain DWARF and use the active newlib
+  # thread's stdio when running under LOADP.
+  add_compile_options(-g)
+  add_compile_definitions(__DYNAMIC_REENT__)
+endif()
+option(ODH_VITA_SELECTIVE_LTO "Experiment: link-time optimization outside the SimAntics VM" OFF)
+set(ODH_VITA_VITAGL_PREFIX "" CACHE PATH "Optional VitaGL and patched SDL2 RGBA-only dependency prefix")
 set(ODH_BUILD_DESKTOP OFF CACHE BOOL "" FORCE)
 set(ODH_BUILD_LEGACY_TOOLS OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+if(ODH_VITA_VITAGL_PREFIX)
+  # The VitaGL SDL renderer compiles all enabled shaders at startup. ODH only
+  # uses RGBA; use the patched SDL2 build with SDL_HAVE_YUV=0 from this prefix.
+  set(SDL2_DIR "${ODH_VITA_VITAGL_PREFIX}/lib/cmake/SDL2" CACHE PATH "VitaGL SDL2 package" FORCE)
+endif()
 find_package(SDL2 2.0.18 CONFIG REQUIRED)
 set(ODH_VITA_ICONV_ROOT "" CACHE PATH "Local static libiconv prefix from prepare-vita-iconv.sh")
 if(NOT EXISTS "${ODH_VITA_ICONV_ROOT}/include/iconv.h" OR
@@ -18,16 +35,69 @@ set(Iconv_IS_BUILT_IN FALSE CACHE BOOL "Use the Vita static conversion library" 
 set(Iconv_INCLUDE_DIR "${ODH_VITA_ICONV_ROOT}/include" CACHE PATH "Vita iconv header" FORCE)
 set(Iconv_LIBRARY "${ODH_VITA_ICONV_ROOT}/lib/libiconv.a" CACHE FILEPATH "Vita iconv library" FORCE)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../.." "${CMAKE_BINARY_DIR}/engine-root")
-add_executable(opendollhouse VitaMain.cpp DevBridge.cpp StdioCapture.cpp PrintfFormatCompat.cpp ../desktop/SdlAudio.cpp
+add_executable(opendollhouse VitaMain.cpp VitaHost.cpp VitaDisplayClock.cpp VitaPowerProfile.cpp VitaLotSpritePrefetch.cpp DevBridge.cpp StdioCapture.cpp PrintfFormatCompat.cpp ../desktop/SdlAudio.cpp
   "${CMAKE_CURRENT_LIST_DIR}/../../../tools/reference_patch_setup.cpp")
 target_compile_features(opendollhouse PRIVATE cxx_std_17)
+target_include_directories(opendollhouse PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../desktop")
 target_compile_definitions(opendollhouse PRIVATE SDL_MAIN_HANDLED ODH_PLATFORM_VITA)
+if(ODH_VITA_PSP2_TOOLING)
+  target_compile_definitions(opendollhouse PRIVATE ODH_VITA_PSP2_TOOLING)
+endif()
 set(odh_vita_name "OpenDollhouse")
 if(ODH_VITA_BRIDGE_DIAGNOSTICS)
   target_compile_definitions(opendollhouse PRIVATE ODH_VITA_BRIDGE_DIAGNOSTICS)
   set(odh_vita_name "OpenDollhouse Diagnostics")
 endif()
-target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub SceNet_stub SceSysmodule_stub ScePower_stub)
+target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub SceNet_stub SceSysmodule_stub ScePower_stub SceDisplay_stub)
+if(ODH_VITA_VITAGL_PREFIX)
+  target_compile_definitions(opendollhouse PRIVATE ODH_VITA_VITAGL)
+  target_sources(opendollhouse PRIVATE
+    VitaFrameWorker.cpp
+    VitaLotProducer.cpp
+    VitaObjectReadAhead.cpp
+    VitaAvatarPoser.cpp
+    VitaPosePool.cpp
+    VitaPoseComposer.cpp
+    VitaRawSpriteComposer.cpp
+    VitaScenePlan.cpp
+    VitaSceneStage.cpp
+    retained_renderer/VitaGpuPresenter.cpp
+    retained_renderer/gfx/gl.cpp
+    retained_renderer/gfx/sprite_renderer.cpp
+    retained_renderer/gfx/lot_layer.cpp
+    retained_renderer/render/draw_list.cpp
+    retained_renderer/render/canvas.cpp)
+  target_include_directories(opendollhouse PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/retained_renderer"
+    "${ODH_VITA_VITAGL_PREFIX}/include")
+  target_link_directories(opendollhouse PRIVATE "${ODH_VITA_VITAGL_PREFIX}/lib")
+  target_link_libraries(opendollhouse PRIVATE vitaGL vitashark mathneon SceShaccCgExt taihen_stub)
+  # As in the reference Vita renderer, libstdc++'s weak pthread references
+  # require the archive to be linked in full for real mutexes/condition waits.
+  target_link_libraries(opendollhouse PRIVATE -Wl,--whole-archive pthread -Wl,--no-whole-archive)
+endif()
+if(ODH_VITA_SELECTIVE_LTO)
+  # TheSimsVita's Vita build reports a VM regression under whole-program LTO.
+  # Compare that methodology independently, retaining the current VM compiler
+  # options while optimizing the surrounding engine and presentation modules.
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT odh_ipo_supported OUTPUT odh_ipo_error LANGUAGES CXX)
+  if(NOT odh_ipo_supported)
+    message(FATAL_ERROR "VitaSDK selective LTO is unavailable: ${odh_ipo_error}")
+  endif()
+  set_property(TARGET odh_engine odh_original_ui opendollhouse
+    PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+  get_target_property(odh_vita_engine_sources odh_engine SOURCES)
+  get_target_property(odh_vita_engine_dir odh_engine SOURCE_DIR)
+  foreach(odh_vita_source IN LISTS odh_vita_engine_sources)
+    if(odh_vita_source MATCHES "odh-engine/src/simantics/")
+      get_filename_component(odh_vita_absolute_source "${odh_vita_source}" ABSOLUTE BASE_DIR "${odh_vita_engine_dir}")
+      set_property(SOURCE "${odh_vita_absolute_source}" TARGET_DIRECTORY odh_engine
+        APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+    endif()
+  endforeach()
+endif()
+
 # The installed Vita newlib does not support the C99 z/j/t printf lengths.
 # Keep this ABI adapter local to this executable, including static dependencies.
 # vita-elf-create appends SCE metadata to the executable segment. Reserve a
@@ -36,7 +106,11 @@ target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysm
 target_link_options(opendollhouse PRIVATE
   "-Wl,--defsym=__sce_headroom=0x10000"
   "-Wl,--wrap=printf,--wrap=fprintf,--wrap=sprintf,--wrap=snprintf,--wrap=vprintf,--wrap=vfprintf,--wrap=vsprintf,--wrap=vsnprintf")
-vita_create_self(eboot.bin opendollhouse UNSAFE)
+if(ODH_VITA_PSP2_TOOLING)
+  vita_create_self(eboot.bin opendollhouse UNSAFE NOASLR)
+else()
+  vita_create_self(eboot.bin opendollhouse UNSAFE)
+endif()
 set(odh_notices
   "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/LICENSE" "licenses/Sims3DS-MPL-2.0.txt"
   "${CMAKE_CURRENT_LIST_DIR}/../../odh-engine/CREDITS.md" "licenses/Sims3DS-CREDITS.md"

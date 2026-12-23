@@ -18,7 +18,8 @@ public:
 #else
     static constexpr Mode DefaultMode = Mode::Queued;
 #endif
-    explicit SdlAudio(Mode mode = DefaultMode) : mode_(mode) {}
+    using ThreadSetup = void (*)() noexcept;
+    explicit SdlAudio(Mode mode = DefaultMode,ThreadSetup setup=nullptr) : mode_(mode),threadSetup_(setup) {}
     ~SdlAudio() override { Stop(); }
     bool Start(simaudio::AudioMixer& mixer) override;
     void Stop() override;
@@ -34,6 +35,8 @@ private:
     static bool TryLock(void* mutex) { return SDL_TryLockMutex(static_cast<SDL_mutex*>(mutex)) == 0; }
     static void Unlock(void* mutex) { SDL_UnlockMutex(static_cast<SDL_mutex*>(mutex)); }
     Mode mode_;
+    ThreadSetup threadSetup_=nullptr;
+    bool callbackStarted_=false;
     SDL_mutex* mutex_ = nullptr;
     unsigned callbackFrames_ = 0;
     std::atomic<bool> callbackFailed_{false};

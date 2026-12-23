@@ -8,10 +8,19 @@ odh_source=${ODH_DEPENDENCY_SOURCES:-"$odh_tools/odh-dependencies/sources"}
 odh_sdl=${ODH_SDL_SOURCE:-"$odh_source/SDL2-2.30.0"}
 odh_zlib=${ODH_ZLIB_SOURCE:-"$odh_source/zlib-1.3.1"}
 odh_bridge=${ODH_VITA_BRIDGE_DIAGNOSTICS:-OFF}
+odh_psp2_tooling=${ODH_VITA_PSP2_TOOLING:-OFF}
 case "$odh_bridge" in
   ON) odh_default_build="$odh_root/build/vita-bridge-app" ;;
   OFF) odh_default_build="$odh_root/build/vita-app" ;;
   *) printf 'ODH_VITA_BRIDGE_DIAGNOSTICS must be ON or OFF\n' >&2; exit 2 ;;
+esac
+case "$odh_psp2_tooling" in
+  ON)
+    [[ "$odh_bridge" == OFF ]] || { printf 'Choose either PluginDevVita diagnostics or psp2-tooling\n' >&2; exit 2; }
+    odh_default_build="$odh_root/build/vita-psp2-tooling-app"
+    ;;
+  OFF) ;;
+  *) printf 'ODH_VITA_PSP2_TOOLING must be ON or OFF\n' >&2; exit 2 ;;
 esac
 odh_build=${ODH_VITA_BUILD_ROOT:-"$odh_default_build"}
 mkdir -p "$odh_build"
@@ -30,6 +39,7 @@ cmake -S "$odh_sdl" -B "$odh_build/SDL2" "${odh_common[@]}" -DVITA=ON -DSDL_SHAR
 cmake --build "$odh_build/SDL2" --target install --parallel "${ODH_BUILD_JOBS:-2}"
 ODH_VITA_BUILD_ROOT="$odh_build" "$odh_root/engine/cmake/prepare-vita-iconv.sh"
 cmake -S "$odh_root/engine/platform/vita" -B "$odh_build/app" "${odh_common[@]}" "-DCMAKE_PREFIX_PATH=$odh_prefix" "-DSDL2_DIR=$odh_prefix/lib/cmake/SDL2" "-DZLIB_ROOT=$odh_prefix" "-DODH_SDL_SOURCE=$odh_sdl" "-DODH_ZLIB_SOURCE=$odh_zlib" "-DODH_VITA_ICONV_ROOT=$odh_prefix" "-DODH_VITA_BRIDGE_DIAGNOSTICS=$odh_bridge" \
+  "-DODH_VITA_PSP2_TOOLING=$odh_psp2_tooling" \
   "-DODH_VITA_LIVEAREA_DIR=${ODH_VITA_LIVEAREA_DIR:-}"
 cmake --build "$odh_build/app" --parallel "${ODH_BUILD_JOBS:-2}"
 python3 "$odh_root/engine/platform/vita/create-relink-kit.py" "$odh_build" "$VITASDK"

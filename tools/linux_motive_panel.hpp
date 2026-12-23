@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string_view>
 #include <string>
+#include <vector>
 
 namespace odh_host {
 struct OriginalControlPanelLayout;
@@ -68,5 +69,16 @@ MotivePanelResult draw_motive_panel(odh::RasterFrame&,const StatusHud&,
                                     const std::string* localized_heading,
                                     const OriginalMotivePanelGeometry* prepared_geometry,
                                     const std::array<int,8>* change_arrows);
+
+// Source-independent layers of the authored panel. The original full painter
+// retains its existing order and behavior for every ordinary call.
+enum class MotivePanelLayer { Full, Static, Meters };
+struct MotiveMeterRect { odh::UiBitmapRect box;std::array<std::uint8_t,4> color; };
+MotivePanelResult draw_motive_panel_layers(odh::RasterFrame&,const StatusHud&,
+        std::uint8_t language,const odh::BitmapImage* original_panel_art,
+        const OriginalControlPanelLayout* original_layout,
+        const std::array<std::string,8>* localized_labels,const std::string* localized_heading,
+        const OriginalMotivePanelGeometry* prepared_geometry,const std::array<int,8>* change_arrows,
+        MotivePanelLayer layer,std::vector<MotiveMeterRect>* rectangles=nullptr);
 
 } // namespace odh_host

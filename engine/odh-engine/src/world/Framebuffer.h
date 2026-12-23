@@ -46,6 +46,31 @@ public:
     // Potential dependency, even with no active source, Lighting off or an
     // ambient base-palette bypass. A new source must invalidate that cache.
     bool HasSpatialSurface = false;
+    // Spatial traces are retained only for a complete geometry pass. Bounds
+    // use world pixels, so their source coordinates do not depend on clipping.
+    struct SpatialDependency {uint16_t Sample;st::Rectangle Bounds;};
+    std::vector<SpatialDependency> SpatialDependencies;
+    bool SpatialDependenciesValid=false, CaptureSpatialDependencies=false;
+    void BeginSpatialDependencies(bool capture,bool preserve=false){
+        CaptureSpatialDependencies=capture;
+        if(!preserve){SpatialDependencies.clear();SpatialDependenciesValid=capture;}
+    }
+    void NoteSpatialDependency(uint16_t sample,const st::Rectangle& bounds){
+        if(!CaptureSpatialDependencies||!SpatialDependenciesValid)return;
+        auto found=std::find_if(SpatialDependencies.begin(),SpatialDependencies.end(),
+            [&](const auto& entry){return entry.Sample==sample;});
+        if(found==SpatialDependencies.end()){
+            constexpr size_t limit=512;
+            if(SpatialDependencies.size()>=limit){SpatialDependenciesValid=false;return;}
+            try{SpatialDependencies.push_back({sample,bounds});}
+            catch(const std::bad_alloc&){SpatialDependenciesValid=false;}
+            return;
+        }
+        const auto old=found->Bounds;
+        const int x0=std::min(old.Left(),bounds.Left()),y0=std::min(old.Top(),bounds.Top());
+        const int x1=std::max(old.Right(),bounds.Right()),y1=std::max(old.Bottom(),bounds.Bottom());
+        found->Bounds=st::Rectangle(x0,y0,x1-x0,y1-y0);
+    }
     bool HasOriginalTerrain = false;
     static constexpr int TRANSPARENCY_TILE = 16;
     // Conservative coverage, independent of the lighting dependency above.

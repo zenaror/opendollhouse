@@ -12,12 +12,13 @@
 #include "app/Input.h"
 #include "app/front/GameOptions.h"
 #include "app/front/FrontEnd.h"
+#include "app/front/FrontStrings.h"
+#include "resource.hpp"
 #include "app/front/FrontAudio.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "app/ui/OriginalTextEncoding.h"
 #include "content/ContentManager.h"
 #include "original_options_view.hpp"
-#include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/STR.h"
 namespace simapp { namespace original {
 namespace {
@@ -137,16 +138,27 @@ struct DesktopOptionsPanel::Impl {
         root=content->SimsCompleteDir;language=current;portable_controls=use_portable_controls;pointer.reset();
         actions=std::make_unique<odh_host::OriginalOptionsView>(root);
         // Actual Complete PC observations omit unsupported Anti-alias only.
-        FSO::Files::Formats::IFF::IffFile selected(root+"/GameData/UIText.iff");
-        const auto strings=selected.Get<FSO::Files::Formats::IFF::Chunks::STR>(145);
-        if(!strings)throw odh::FormatError("selected runtime UIText STR145 is unavailable");
-        text={};
-        for(size_t i=0;i<text.size();++i){
-            size_t set=size_t(language-1);
-            const auto available=[&](size_t n){return n<strings->LanguageSets.size()&&i<strings->LanguageSets[n].Strings.size();};
-            if(!available(set))set=0;
-            if(available(set))text[i]=PersonalToUTF8(strings->LanguageSets[set].Strings[i].Value,uint8_t(set+1),
-                strings->SourceFormat==-1||strings->SourceFormat==-4);
+        if(const auto* cached=front::FrontStrings::Get().CachedOptionsText(root+"/GameData",language))text=*cached;
+        else {
+            // Boot may not have loaded the currently selected language. Read
+            // just the required chunk, using the same SimAntics STR decoder
+            // and fallback as the boot-time cache.
+            bool found=false;
+            with_iff_file(root+"/GameData/UIText.iff",[&](const auto& view){
+                odh::iff_chunks(view,[&](const auto& chunk){
+                    if(chunk.type!="STR#" || chunk.id!=145)return;
+                    if(found)throw odh::FormatError("duplicate runtime UIText STR145");
+                    if(chunk.payload.size()>1024*1024)throw odh::FormatError("runtime UIText STR145 exceeds budget");
+                    std::vector<uint8_t> bytes(size_t(chunk.payload.size()));
+                    chunk.payload.read(0,bytes.data(),bytes.size());
+                    FSO::Files::Formats::IFF::Chunks::STR strings;
+                    st::Reader reader(bytes,st::Endian::Big);
+                    strings.Read(nullptr,reader);
+                    text=front::FrontStrings::DecodeOptionsText(strings,language);
+                    found=true;
+                });
+            });
+            if(!found)throw odh::FormatError("selected runtime UIText STR145 is unavailable");
         }
         settings=std::make_unique<odh_host::OriginalSettingsView>(root,language,portable_controls,true,&text);
     }

@@ -727,11 +727,16 @@ int32_t TS1NeighborhoodProvider::LoadCharacters()
     // Registered as standalone objects (characters already present in the user folder win).
     TemplateCharacterFiles.clear();
     auto tdir = ContentManager->SimsCompleteDir + "/TemplateNPCs";
+    WorldObjectProvider::TemplateDefinitionIndexStats templateStats;
+    auto* templateIndex = WorldObjectProvider::UseTemplateNeighborDefinitionWords() ? &templateStats : nullptr;
     for (auto& n : FSO::Content::WorldContentFiles::List(tdir)) {
         auto l = ToLowerInvariant(n);
         if (l.size() < 4 || l.compare(l.size() - 4, 4, ".iff") != 0) continue;
-        if (world->AddStandaloneIff(tdir + "/" + n, false) > 0) TemplateCharacterFiles.push_back(tdir + "/" + n);
+        if (world->AddStandaloneIff(tdir + "/" + n, false, false, templateIndex) > 0)
+            TemplateCharacterFiles.push_back(tdir + "/" + n);
     }
+    if (templateIndex) std::printf("[neighbor-template-definitions] captured=%zu word_bytes=%zu budget_skipped=%zu\n",
+                                   templateStats.Captured, templateStats.WordBytes, templateStats.BudgetSkipped);
     world->RebuildIndexes();
     return count;
 }

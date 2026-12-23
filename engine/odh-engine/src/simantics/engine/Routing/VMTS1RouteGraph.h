@@ -3,6 +3,7 @@
 #include "core/math.h"
 #include <cstdint>
 #include <vector>
+#include <unordered_map>
 namespace FSO { namespace SimAntics { namespace Engine { namespace Routing {
 struct TS1RouteRect {
     int32_t X1=0,Y1=0,X2=0,Y2=0,Weight=0;
@@ -39,6 +40,9 @@ struct TS1RouteGraphState {
 class VMTS1RouteGraph {
 public:
     TS1RouteGraphState State;
+    // Optional exact acceleration for a newly constructed, immutable query.
+    // Reconstructed public State without its matching index uses the old scan.
+    void EnableIndexedWeights(bool enabled) { IndexRequested=enabled; }
     bool Begin(st::Point start,const std::vector<TS1RouteGraphGoal>& goals,
                const std::vector<TS1RouteRect>& weightsA,
                const std::vector<TS1RouteRect>& weightsB={},
@@ -49,6 +53,23 @@ public:
     static bool Overlaps(const TS1RouteRect&,const TS1RouteRect&);
     static TS1RouteRect Portal(const TS1RouteRect&,const TS1RouteRect&);
 private:
+    struct WeightCellHash {
+        size_t operator()(uint64_t key) const noexcept {
+            // Mix both coordinates on 32-bit Vita as well as 64-bit hosts.
+            return size_t(uint32_t(key)*0x9e3779b1u ^ uint32_t(key>>32)*0x85ebca6bu);
+        }
+    };
+    struct RouteWeightGrid {
+        std::unordered_map<uint64_t,std::vector<uint32_t>,WeightCellHash> Cells;
+        std::vector<uint32_t> Global;
+        mutable std::vector<uint32_t> Marks;
+        mutable uint32_t Stamp=0;
+        const TS1RouteRect* Source=nullptr;
+        size_t Count=0;
+    } WeightGrid;
+    bool IndexRequested=false;
+    void PrepareWeightGrid();
+    int FilterLinear(const TS1RouteRect&) const;
     int Filter(const TS1RouteRect&) const;
     int Region(const TS1RouteRect&) const;
     bool Grow(TS1RouteRect&);

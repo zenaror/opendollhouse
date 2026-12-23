@@ -23,10 +23,11 @@ struct UiBitmapSurface {
     std::uint32_t width, height;
     unsigned char* rgba;
     std::size_t pixel_count;
+    bool preserve_alpha = false;
 
     static UiBitmapSurface from(RasterFrame& frame) {
         static_assert(sizeof(frame.pixels[0]) == 4);
-        return {frame.width, frame.height, reinterpret_cast<unsigned char*>(frame.pixels.data()), frame.pixels.size()};
+        return {frame.width, frame.height, reinterpret_cast<unsigned char*>(frame.pixels.data()), frame.pixels.size(), frame.preserve_alpha};
     }
     unsigned char* pixel(std::size_t index) const { return rgba + 4 * index; }
 };

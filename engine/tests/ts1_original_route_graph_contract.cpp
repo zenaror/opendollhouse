@@ -2,6 +2,7 @@
 // Pure source-algorithm controls. A real scene producer/captured graph is a
 // separate integration gate; these controls do not assert DVD scene parity.
 #include "simantics/engine/Routing/VMTS1RouteGraph.h"
+#include "common/TS1RoutePolicy.h"
 #include <iostream>
 #include <cstring>
 #include <stdexcept>
@@ -46,10 +47,10 @@ void RefinementControls(){
  Run(corridor);Check(c.Points==std::vector<Point>({{0,0},{50,0},{100,0}}),"portal-constrained refinement changed endpoints or missed straight optimum");
  Check(c.RefineSteps>1,"refinement collapsed original resumable sweeps into one state transition");
 }
-void CapturedDVDGraph(){
+void CapturedDVDGraph(bool indexed=false){
  // Original DVD first OP45 graph, actor105/counter232561, x87 CW007f.
  // Only geometric inputs/outputs are retained; no commercial asset bytes.
- VMTS1RouteGraph graph;TS1RouteGraphOptions options;options.MaxSize=64;options.MaxAspect=0;
+ VMTS1RouteGraph graph;graph.EnableIndexedWeights(indexed);TS1RouteGraphOptions options;options.MaxSize=64;options.MaxAspect=0;
  const std::vector<TS1RouteRect> a={{349,445,371,467,10},{450,482,462,494,2147483647},{445,445,467,467,2147483647},{385,449,399,463,2147483647},{369,481,383,495,2147483647},{381,477,403,499,2147483647},{381,461,403,483,2147483647},{397,477,419,499,2147483647},{397,461,419,483,2147483647},{333,413,355,435,2147483647},{333,429,355,451,2147483647},{333,461,355,483,2147483647},{333,477,355,499,2147483647},{333,445,355,467,2147483647},{429,477,451,499,10},{397,413,419,435,10},{445,461,467,483,10},{429,413,451,435,10}};
  const std::vector<TS1RouteRect> b={{297,377,327,535,2147483647},{473,377,503,535,2147483647},{297,377,503,407,2147483647},{297,505,503,535,2147483647},{313,393,407,423,2147483647},{409,393,439,423,2147483647},{441,393,487,423,2147483647},{313,409,343,519,2147483647},{457,409,487,471,2147483647},{457,473,487,519,2147483647},{329,489,439,519,2147483647},{441,489,487,519,2147483647}};
  const std::vector<TS1RouteGraphGoal> goals={{{397,445,398,446,0},0},{{408,440,409,441,0},1},{{419,445,420,446,0},2},{{424,456,425,457,0},3},{{419,467,420,468,0},4}};
@@ -98,5 +99,47 @@ void CapturedDVDGraph(){
  graph.Step();Check(graph.State.Points==std::vector<Point>{{361,486},{369,471},{371,467},{381,449},{397,445}}&&graph.State.RefinePass==8,"captured refinement sweep differs");
  Check(graph.State.Stage==TS1RouteGraphStage::Done&&graph.State.RefineSteps==5&&graph.SelectedOriginalIndex()==0,"captured query final state differs");
 }
+void IndexedLargeRoom(){
+ std::vector<TS1RouteRect> weights{{-32,-32,0,1056,INT32_MAX},{1024,-32,1056,1056,INT32_MAX},
+     {0,-32,1024,0,INT32_MAX},{0,1024,1024,1056,INT32_MAX}};
+ for(int y=64;y<960;y+=64)for(int x=64;x<960;x+=64){
+  const int k=(x+y)/64;
+  weights.push_back({x,y,x+16,y+16,k%3==0?INT32_MAX:3});
+  if(k%7==0)weights.push_back({x+4,y+4,x+20,y+20,9});
+ }
+ // A very large rectangle takes the global list, and the order of a solid
+ // overlapping later weights must still match the source's first-solid rule.
+ weights.push_back({-2048,1000,2048,1040,4});
+ std::vector<TS1RouteGraphGoal> goals{Goal(940,920,0,1),Goal(926,934,2,2),Goal(29,60,1,3)};
+ TS1RouteGraphOptions options;options.LimitSize=true;options.MaxSize=128;
+ VMTS1RouteGraph baseline,indexed;indexed.EnableIndexedWeights(true);
+ Check(baseline.Begin({32,32},goals,weights,{},options)==indexed.Begin({32,32},goals,weights,{},options),"indexed large-room begin result differs");
+ const auto compare=[&]{
+  const auto& a=baseline.State;const auto& b=indexed.State;
+  Check(a.Stage==b.Stage&&a.SearchSteps==b.SearchSteps&&a.RefineSteps==b.RefineSteps&&a.GrowthAttempts==b.GrowthAttempts&&
+      a.Current==b.Current&&a.SelectedCandidate==b.SelectedCandidate&&a.RefinePass==b.RefinePass,
+      "indexed graph dispatch or growth differs");
+  Check(a.Open==b.Open&&a.Closed==b.Closed&&a.Edges==b.Edges&&a.Starts==b.Starts&&a.Ends==b.Ends&&a.PathNodes==b.PathNodes&&a.Points==b.Points,
+      "indexed graph order/points differ");
+  Check(a.Regions.size()==b.Regions.size()&&a.Nodes.size()==b.Nodes.size(),"indexed graph entity count differs");
+  for(size_t i=0;i<a.Regions.size();++i){const auto& x=a.Regions[i];const auto& y=b.Regions[i];
+   Check(x.X1==y.X1&&x.X2==y.X2&&x.Y1==y.Y1&&x.Y2==y.Y2&&x.Weight==y.Weight,"indexed region differs");}
+  for(size_t i=0;i<a.Nodes.size();++i){const auto& x=a.Nodes[i];const auto& y=b.Nodes[i];
+   Check(x.Candidate==y.Candidate&&x.Region==y.Region&&x.NeighborCount==y.NeighborCount&&x.NeighborBase==y.NeighborBase&&
+       x.Weight==y.Weight&&x.Entry==y.Entry&&x.Parent==y.Parent&&x.F==y.F&&x.G==y.G&&x.H==y.H,"indexed node differs");}
+ };
+ compare();
+ for(int i=0;i<1000&&(baseline.State.Stage==TS1RouteGraphStage::Searching||baseline.State.Stage==TS1RouteGraphStage::Refining);++i){
+  baseline.Step();indexed.Step();compare();
+ }
+ Check(baseline.State.Stage==TS1RouteGraphStage::Done&&baseline.State.GrowthAttempts>0,"large-room fixture did not exercise original search");
 }
-int main(){try{RectangleControls();QueryControls();RefinementControls();CapturedDVDGraph();std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+}
+int main(){try{
+#if defined(__linux__) && !defined(__ANDROID__)
+ const char* env=std::getenv("ODH_TS1_ROUTE_GRID");
+ const bool requested=env && std::strcmp(env,"1")==0;
+ Check(FSO::Common::TS1RoutePolicy::UseIndexedWeights()==requested,"route grid must be opt-in");
+ Check(!FSO::Common::TS1RoutePolicy::IndexedWeights,"contract must not modify the runtime marker");
+#endif
+ RectangleControls();QueryControls();RefinementControls();CapturedDVDGraph();CapturedDVDGraph(true);IndexedLargeRoom();std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

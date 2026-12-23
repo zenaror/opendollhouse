@@ -1,6 +1,7 @@
 #ifndef __3DS__
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "app/ui/OriginalPCUI.h"
+#include "app/ui/PortableHudDrawList.h"
 #include "app/cas/SavedCASFaces.h"
 #include "app/live/VisibleQueue.h"
 #include "app/ui/DialogObjectPicture.h"
@@ -67,6 +68,8 @@ odh::AvatarBodyStrings body_input(Avatar* a){
 struct OriginalPCUI::Impl {
     std::string root,last_source;
     odh_host::OriginalControlPanelArt panel;
+    native_hud::ArtCache nativePanelArt;
+    int nativePanelWidth=0,nativePanelHeight=0;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     original::RetainedControlPanel panel_layer{panel};
 #endif
@@ -88,6 +91,8 @@ struct OriginalPCUI::Impl {
     odh_host::OriginalPanelState last_state{};odh_host::OriginalControlPanelLayout last_layout{};
     struct Faces {std::string source,input;odh_host::CharacterUiImages images;std::vector<Canvas> canvases;std::optional<odh::BitmapImage> generated;
         bool triedResident = false;
+        native_hud::ArtCache nativePortraitArt;
+        std::shared_ptr<const odh::BitmapImage> nativeFallback;
 #if defined(__vita__) || defined(__SWITCH__)
         original::RetainedRegion cell;
         unsigned last_frame=4;
@@ -267,18 +272,26 @@ struct OriginalPCUI::Impl {
 OriginalPCUI::OriginalPCUI(const std::string& root):P(new Impl(root)){}
 OriginalPCUI::~OriginalPCUI()=default;
 OriginalPCUI& OriginalPCUI::Get(){static std::unique_ptr<OriginalPCUI> instance;auto root=FSO::Content::Content::Get()->SimsCompleteDir;if(!instance||instance->P->root!=root)instance.reset(new OriginalPCUI(root));return *instance;}
-void OriginalPCUI::DrawPanel(Canvas& c,odh_host::OriginalPanelMode mode,const odh_host::OriginalPanelState& state){
+void OriginalPCUI::DrawPanel(Canvas& c,odh_host::OriginalPanelMode mode,const odh_host::OriginalPanelState& state,native_hud::DrawList* native){
     P->last_state=state;
     P->last_layout=odh_host::original_control_panel_layout(c.Width,c.Height);
     if(mode!=odh_host::OriginalPanelMode::live){
         P->last_state.live_tabs.fill(false);
         P->last_state.inventory_enabled=false;
     }
+    if(native) {
+        if(P->nativePanelWidth!=c.Width || P->nativePanelHeight!=c.Height) {
+            P->nativePanelArt.Reset();
+            P->nativePanelWidth=c.Width;P->nativePanelHeight=c.Height;
+        }
+        P->nativePanelArt.Append(*native,P->panel.sprites(c.Width,c.Height,mode,state));
+        return;
+    }
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     // Canvas RGBA bytes match the original artwork renderer on these targets.
     odh::UiBitmapSurface target{static_cast<uint32_t>(c.Width),static_cast<uint32_t>(c.Height),
-        reinterpret_cast<unsigned char*>(c.Px.data()),c.Px.size()};
-    P->panel_layer.draw(target,mode,state);
+        reinterpret_cast<unsigned char*>(c.Px.data()),c.Px.size(),c.IsTransparentFrame()};
+    P->panel_layer.draw(target,mode,state,&c);
 #else
     P->copy_in(c,c.Height-183,183);
     P->panel.draw(P->surface,mode,state);
@@ -296,7 +309,7 @@ const Canvas* OriginalPCUI::DefinitionFace(FSO::Content::GameObject* object){
     const auto& faces = P->faces(object).canvases;
     return faces.empty() ? nullptr : &faces.front();
 }
-void OriginalPCUI::DrawPortrait(Canvas& c,odh::UiBitmapRect r,bool selected,Avatar* a){
+void OriginalPCUI::DrawPortrait(Canvas& c,odh::UiBitmapRect r,bool selected,Avatar* a,native_hud::DrawList* native){
     if(!a || !a->Object || !a->Object->Resource)return;
     auto& f=P->faces(a);
     const auto* image = !f.images.faces.empty() ? &f.images.faces.front() :
@@ -304,6 +317,18 @@ void OriginalPCUI::DrawPortrait(Canvas& c,odh::UiBitmapRect r,bool selected,Avat
     const Rect bounds{r.x,r.y,r.width,r.height};
     const auto contains=[&](const std::optional<std::array<int,2>>& p){return p&&r.contains((*p)[0],(*p)[1]);};
     const auto state=odh_host::original_button_frame(true,selected,contains(P->last_state.pointer),contains(P->last_state.press_origin));
+    if(native) {
+        // The fallback definition art may be evicted independently of Faces,
+        // so this resident cache owns an immutable copy of that small icon.
+        if(image && f.images.faces.empty() && !f.generated) {
+            if(!f.nativeFallback)f.nativeFallback=std::make_shared<const odh::BitmapImage>(*image);
+            image=f.nativeFallback.get();
+        }
+        odh_host::OriginalPanelSprites sprites;
+        P->panel.append_portrait_sprites(sprites,r,state,image,true);
+        f.nativePortraitArt.Append(*native,sprites);
+        return;
+    }
     const auto paint=[&]{
         original::Raster(c,P->surface,bounds);
         P->panel.draw_portrait_state(P->surface,r,state,image,true);

@@ -12,6 +12,7 @@
 #include "world/utils/TextureGenerator.h"
 #include "content/ContentManager.h"
 #include "files/formats/iff/chunks/SPR2.h"
+#include "common/VitaReplayFloorTrace.h"
 #include <algorithm>
 #include <array>
 
@@ -21,6 +22,38 @@ using namespace FSO::LotView::Model;
 using namespace FSO::LotView::Utils;
 using FSO::Files::Formats::IFF::Chunks::SPR2;
 using FSO::Common::Utils::TextureGenerator;
+namespace floorTrace = FSO::Common::FloorCommandTrace;
+
+struct FloorComponent::PreparedFloor {
+    struct Key {
+        const Model::Blueprint* Blueprint = nullptr;
+        const _2DWorldBatch* Batch = nullptr;
+        const Common::TS1::VisualLighting* Light = nullptr;
+        std::array<int,15> View{};
+        std::array<float,9> Projection{};
+        uint64_t HeightGeneration = 0;
+        uint64_t LightGeometry = 0;
+        size_t LightToneCount = 0;
+
+        bool operator==(const Key& other) const {
+            return Blueprint == other.Blueprint && Batch == other.Batch && Light == other.Light &&
+                View == other.View && Projection == other.Projection && HeightGeneration == other.HeightGeneration &&
+                LightGeometry == other.LightGeometry && LightToneCount == other.LightToneCount;
+        }
+    } Inputs;
+    _2DWorldBatch::PreparedSprites Commands;
+};
+
+FloorComponent::FloorComponent() = default;
+FloorComponent::~FloorComponent() = default;
+
+void FloorComponent::ConfigurePreparedCommands(bool enabled, bool invalidate) {
+    RetainPreparedCommands = enabled;
+    if (!enabled || invalidate) {
+        if (Prepared && floorTrace::Enabled) ++floorTrace::Current.Invalidations;
+        Prepared.reset();
+    }
+}
 
 const st::Rectangle FloorComponent::FLOORDEST_NEAR(5, 316, 127, 64);
 const st::Rectangle FloorComponent::FLOORDEST_MED(3, 158, 63, 32);
@@ -46,15 +79,17 @@ static constexpr int PondSpriteLift(WorldZoom zoom) {
 
 static Texture2D* PondDepthTexture(WorldZoom zoom) {
     struct DepthPlanes {
-        std::array<std::array<uint8_t, 64>, 3> Rows{};
+        std::array<std::vector<uint8_t>, 3> Rows;
         std::array<Texture2D, 3> Textures{};
 
         DepthPlanes() {
             const auto& floorDepth = TextureGenerator::GetWallZBuffer();
             for (int i = 0; i < 3; ++i) {
                 const auto& source = floorDepth[14 - i]; // Far, Medium, Near
+                if(source.Width<=0 || source.Height<=0 || !source.Alpha8)continue;
                 const int lift = PondSpriteLift(WorldZoom(i + 1));
                 auto& rows = Rows[i];
+                rows.resize(size_t(source.Height));
                 // The raised sprite still covers the original ground plane.
                 // Depth is constant across a row, so a one-column texture suffices.
                 for (int y = 0; y < source.Height; ++y)
@@ -79,6 +114,46 @@ void FloorComponent::Draw(WorldState& world) {
     st::Rectangle db;
     if (!HasDrawBound) db = st::Rectangle(0, 0, blueprint->Width, blueprint->Height);
     else db = DrawBound;
+
+    auto* batch = world._2D;
+    const bool prepare = RetainPreparedCommands && !world.RenderingThumbnail && batch && batch->Target && batch->Empty();
+    // An uncached draw (such as a save picture) may replace a pond texture
+    // with a different coverage view even without changing the zoom.
+    if (!prepare && Prepared) {
+        if (floorTrace::Enabled) ++floorTrace::Current.Invalidations;
+        Prepared.reset();
+    }
+    PreparedFloor::Key key;
+    if (prepare) {
+        const auto& ws = world.WorldSpace;
+        key.Blueprint = blueprint; key.Batch = batch; key.Light = batch->VisualLight;
+        key.View = {{db.X, db.Y, db.Width, db.Height, int(world.Zoom()), int(world.Rotation()),
+            world.Level(), world.BuildMode(), int(world.OriginalSpriteAntialiasing), int(world.DrawOOB),
+            batch->CurrentObjectID(), int(batch->OutputDepth), blueprint->BaseAlt, blueprint->Width, blueprint->Height}};
+        key.Projection = {{ws.TilePxWidth, ws.TilePxHeight, ws.TilePxWidthHalf, ws.TilePxHeightHalf,
+            ws.CadgeWidth, ws.CadgeHeight, ws.CadgeBaseLine, ws.OneUnitDistance, blueprint->TerrainFactor}};
+        key.HeightGeneration = blueprint->Terrain ? blueprint->Terrain->OriginalHeightGeneration() : 0;
+        // VisualSample identifies the authored room. Rasterization still
+        // reads the current tone and spatial intensity. Palette and intensity
+        // changes don't alter the prepared sprite's room key or footprint.
+        if (key.Light) {
+            key.LightGeometry = key.Light->GeometryGeneration;
+            key.LightToneCount = key.Light->Tones.size();
+        }
+        if (Prepared && Prepared->Inputs == key && batch->ReplayPrepared(Prepared->Commands)) {
+            if (floorTrace::Enabled) {
+                ++floorTrace::Current.Hits;
+                std::uint64_t bytes = 0;
+                for (const auto& list : Prepared->Commands.Commands) {
+                    floorTrace::Current.ReusedCommands += list.size(); bytes += list.capacity() * sizeof(_2DSprite);
+                }
+                floorTrace::Current.PeakBytes = std::max(floorTrace::Current.PeakBytes, bytes);
+            }
+            return;
+        }
+        if (Prepared && floorTrace::Enabled) ++floorTrace::Current.Invalidations;
+        Prepared.reset(); // discard texture views before authoring new commands
+    }
 
     for (int8_t level = 1; level <= world.Level(); level++) {
         if ((size_t)(level - 1) >= blueprint->Floors->size()) break;
@@ -224,7 +299,16 @@ void FloorComponent::Draw(WorldState& world) {
                             if (((int)adj & (int)CornerChecks[3]) == (int)CornerChecks[3] && !Has(adj, PoolSegments::Right)) corner(3, 24, 3);
                         }
                     } else {
-                        auto floor = GetFloorSprite(floorContent->Get(comp.Pattern, false), 0, world);
+                        auto visualPattern = comp.Pattern;
+#if defined(__vita__)
+                        // The architecture stores road IDs in world axes. The original
+                        // road sprites are oriented relative to the camera.
+                        if ((int(world.Rotation()) & 1) != 0) {
+                            if (visualPattern == 10) visualPattern = 11;
+                            else if (visualPattern == 11) visualPattern = 10;
+                        }
+#endif
+                        auto floor = GetFloorSprite(floorContent->Get(visualPattern, false), 0, world);
                         floor->Room = room;
                         if (floor->Pixel != nullptr) world._2D->Draw(floor);
                     }
@@ -239,6 +323,30 @@ void FloorComponent::Draw(WorldState& world) {
                     if (floor->Pixel != nullptr) world._2D->Draw(floor);
                 }
             }
+        }
+    }
+    if (prepare) {
+        // The normal floor path already authored the whole ordered batch.
+        // Record it once so subsequent damage crops can submit only sprites
+        // whose exact destination rectangles touch the target.
+        try {
+            auto next = std::make_unique<PreparedFloor>();
+            next->Inputs = key;
+            if (batch->CapturePrepared(next->Commands)) {
+                if (floorTrace::Enabled) {
+                    ++floorTrace::Current.Captures;
+                    std::uint64_t commands = 0, bytes = 0;
+                    for (const auto& list : next->Commands.Commands) {
+                        commands += list.size(); bytes += list.capacity() * sizeof(_2DSprite);
+                    }
+                    floorTrace::Current.CapturedCommands += commands;
+                    floorTrace::Current.PeakBytes = std::max(floorTrace::Current.PeakBytes, bytes);
+                }
+                Prepared = std::move(next);
+            } else if (floorTrace::Enabled) ++floorTrace::Current.Rejected;
+        } catch (const std::bad_alloc&) {
+            if (floorTrace::Enabled) ++floorTrace::Current.Rejected;
+            Prepared.reset();
         }
     }
 }

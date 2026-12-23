@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
 #include "core/math.h"
 #include "common/TS1/TS1Environment.h"
 #include "common/TS1/TS1SpatialLighting.h"
+#if defined(__vita__)
+#include "common/VitaLotTrace.h"
+#endif
 
 namespace FSO { namespace Common { namespace TS1 {
 
 // DVD software palette contract. A base palette and LUT row 31 are distinct.
-inline uint16_t PackVisual565(st::Color color, uint8_t tone) {
+inline uint16_t PackVisual565Scalar(st::Color color, uint8_t tone) {
     const unsigned r = color.R >> 3, g = color.G >> 2, b = color.B >> 3;
     if (tone == 32) return uint16_t((r << 11) | (g << 5) | b);
     constexpr float inv31 = 1.0f / 31.0f, inv63 = 1.0f / 63.0f;
@@ -19,6 +23,38 @@ inline uint16_t PackVisual565(st::Color color, uint8_t tone) {
     const unsigned green = unsigned(double(g * (2 * tone)) * inv63 + .5);
     const unsigned blue = unsigned(double(b * (std::max<unsigned>(1, tone) - 1)) * inv31 + 1.5);
     return uint16_t((red << 11) | (green << 5) | blue);
+}
+struct VisualPaletteRow {
+    std::array<uint16_t,32> Red{},Blue{};
+    std::array<uint16_t,64> Green{};
+};
+// The retained palette follows the original independent quantized channels.
+// A channel table has the same bits as the scalar expression, including the
+// DVD's blue bias, with no floating-point operations in the pixel loop.
+inline constexpr auto VisualPalette=[] {
+    std::array<VisualPaletteRow,33> rows{};
+    constexpr float inv31=1.0f/31.0f,inv63=1.0f/63.0f;
+    for(unsigned tone=0;tone<rows.size();++tone){
+        auto& row=rows[tone];
+        for(unsigned c=0;c<32;++c){
+            row.Red[c]=uint16_t((tone==32?c:unsigned(double(c*tone)*inv31+.5))<<11);
+            row.Blue[c]=uint16_t(tone==32?c:unsigned(double(c*(std::max(1u,tone)-1))*inv31+1.5));
+        }
+        for(unsigned c=0;c<64;++c)
+            row.Green[c]=uint16_t((tone==32?c:unsigned(double(c*(2*tone))*inv63+.5))<<5);
+    }
+    return rows;
+}();
+inline uint16_t PackVisual565Lookup(st::Color color,uint8_t tone){
+    if(tone>=VisualPalette.size())return PackVisual565Scalar(color,tone);
+    const auto& row=VisualPalette[tone];
+    return uint16_t(row.Red[color.R>>3]|row.Green[color.G>>2]|row.Blue[color.B>>3]);
+}
+inline uint16_t PackVisual565(st::Color color,uint8_t tone){
+#if defined(__vita__)
+    if(FSO::Common::VitaLotTrace::VisualLut)return PackVisual565Lookup(color,tone);
+#endif
+    return PackVisual565Scalar(color,tone);
 }
 inline st::Color PresentVisual565(st::Color color, uint8_t tone) {
     const auto p = PackVisual565(color, tone);

@@ -7,6 +7,9 @@
 #include "simantics/primitives/VMFindBestAction.h"
 #include "simantics/primitives/VMTS1AutonomyPolicy.h"
 #include "common/TS1/TS1AutonomyFloat.h"
+#if defined(__vita__)
+#include "common/VitaAutonomyTrace.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -124,6 +127,9 @@ int VMFindBestAction::MotiveToWeight(int motive) {
 }
 
 VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
+#if defined(__vita__)
+    FSO::Common::VitaAutonomyTrace::Scope trace;
+#endif
     using FSO::Common::TS1::AutonomyFloat::Round;
     auto callerAvatar = dynamic_cast<VMAvatar*>(context->Caller);
     if (callerAvatar == nullptr) throw VMSimanticsException("Find Best Action: caller is not an avatar (invalid cast).", context);
@@ -212,6 +218,9 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
 
     std::vector<VMPieMenuInteraction> validActions;
     for (auto iobj : ents) {
+#if defined(__vita__)
+        trace.Candidate();
+#endif
         if (iobj->Dead || iobj->Position() == LotTilePos::OUT_OF_WORLD) continue;
         auto obj = iobj->MultitileGroup->GetInteractionGroupLeader(iobj);
         // DVD 0045dea5 uses person data65 (sex/species), independently of
@@ -260,7 +269,13 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
             auto ttas = obj->TreeTableStrings;
 
             caller->ObjectData[(int)VMStackObjectVariable::HideInteraction] = 0;
+#if defined(__vita__)
+            const auto checkStarted = trace.BeginCheck();
+#endif
             auto actionStrings = caller->Thread->CheckTS1Action(action, true, joining);
+#if defined(__vita__)
+            trace.EndCheck(checkStarted);
+#endif
 
             std::vector<VMPieMenuInteraction> pie;
             if (actionStrings != nullptr) {

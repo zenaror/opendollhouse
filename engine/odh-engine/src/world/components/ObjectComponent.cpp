@@ -9,6 +9,7 @@
 #include "world/utils/_2DWorldBatch.h"
 #include "world/model/Blueprint.h"
 #include "world/WorldState.h"
+#include "world/PortableScene.h"
 #include "content/ContentManager.h"
 #include "files/formats/iff/chunks/DGRP.h"
 #include "files/formats/iff/chunks/OBJD.h"
@@ -180,14 +181,15 @@ st::Vector2 ObjectComponent::GetScreenPos(WorldState& world) {
 
 void ObjectComponent::Update(WorldState& world) {
     SyncRenderer();
-    if (Headline != nullptr) {
+    const bool nativeRoles=world.PortableScene && world.PortableNativeStaticRoles;
+    if (!nativeRoles && Headline != nullptr) {
         if (blueprint != nullptr && renderInfo.Layer == WorldObjectRenderLayer::STATIC) blueprint->Damage.push_back(BlueprintDamage(BlueprintDamageType::OBJECT_GRAPHIC_CHANGE, TileX, TileY, Level, this));
         DynamicCounter = 0; //keep windows and doors on the top floor on the dynamic layer.
     }
 
     if (HideForCutaway && Level > 0) {
         const bool showUncutInBuild = world.BuildMode() > 1 && (!WallOpening || world.ShowWallOpenings());
-        if (!showUncutInBuild && world.DynamicCutaway && Level == world.Level()) {
+        if (!nativeRoles && !showUncutInBuild && world.DynamicCutaway && Level == world.Level()) {
             if (blueprint != nullptr && renderInfo.Layer == WorldObjectRenderLayer::STATIC) blueprint->Damage.push_back(BlueprintDamage(BlueprintDamageType::OBJECT_GRAPHIC_CHANGE, TileX, TileY, Level, this));
             DynamicCounter = 0; //keep windows and doors on the top floor on the dynamic layer.
         }
@@ -227,6 +229,10 @@ void ObjectComponent::Update(WorldState& world) {
         }
     }
 
+    // The native retained scene tracks actual visual inputs and visibility.
+    // Software static/dynamic admission is irrelevant until software draws
+    // a complete layer again; cutaway and renderer input sync above remain.
+    if (nativeRoles) return;
     bool forceDynamic = GetForceDynamic();
     auto cont = dynamic_cast<ObjectComponent*>(Container);
     if (cont != nullptr) {
@@ -236,6 +242,15 @@ void ObjectComponent::Update(WorldState& world) {
     if (renderInfo.Layer == WorldObjectRenderLayer::DYNAMIC && !forceDynamic && DynamicCounter++ > 120 && blueprint != nullptr) {
         blueprint->Damage.push_back(BlueprintDamage(BlueprintDamageType::OBJECT_RETURN_TO_STATIC, TileX, TileY, Level, this));
     }
+}
+
+bool ObjectComponent::CaptureRaw(WorldState& world,std::vector<PortableRawSprite>& output) {
+    if (!DGRP) return true;
+    SyncRenderer();
+    const float lightX=Position.X+.5f,lightY=Position.Y+.5f;
+    world._2D->LightingPosition(lightX,lightY,Level,
+        blueprint?blueprint->LightingSegments(int(std::floor(lightX)),int(std::floor(lightY)),Level):0,true);
+    return dgrp.CaptureRaw(world,AuthoredTS1Object && !world.RenderingThumbnail && Room!=65534,output);
 }
 
 void ObjectComponent::Draw(WorldState& world) {

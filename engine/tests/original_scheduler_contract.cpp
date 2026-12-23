@@ -8,6 +8,7 @@
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMStackFrame.h"
+#include "simantics/engine/VMPrimitiveRegistration.h"
 #include "simantics/engine/VMMemory.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMSleep.h"
@@ -60,6 +61,102 @@ struct CountedSound:FSO::HIT::HITSound {
     void SetVolume(float volume,float pan)override{++updates;HITSound::SetVolume(volume,pan);}
     void Pause()override{}void Resume()override{}void Dispose()override{}
 };
+
+// The portable profile changes when an ordinary owner may continue, while
+// desktop dispatch, atomic check trees and the game-clock boundary remain
+// observable through the same scheduler.
+struct PortableLongPrimitive : VMPrimitiveHandler {
+    int& Count;
+    explicit PortableLongPrimitive(int& count) : Count(count) {}
+    VMPrimitiveExitCode Execute(VMStackFrame*, VMPrimitiveOperand*) override {
+        return ++Count == 40001 ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::CONTINUE;
+    }
+};
+struct PortableActor : VMGameObject {
+    explicit PortableActor(FSO::Content::GameObject* def) : VMGameObject(def, nullptr) {}
+    void Tick() override {
+        if (Thread && !Thread->Stack.empty()) VMEntity::Tick();
+    }
+};
+
+static void portablePacingContracts(FSO::Content::GameObject& object) {
+    for (int arm = 0; arm < 3; ++arm) {
+        VMContext context(nullptr);
+        VM vm(&context, nullptr);
+        vm.TS1 = true;
+        vm.GlobalState.resize(64, 0);
+        vm.GlobalState[10] = 7;
+        context.Architecture(std::make_unique<VMArchitecture>(8, 8, nullptr, &context));
+        context.Architecture()->Rooms[0].Map.assign(64, 0);
+        context.RoomInfo.resize(1);
+        int count = 0, observed = -1;
+        auto* primitive = new VMPrimitiveRegistration(new PortableLongPrimitive(count));
+        primitive->Opcode = 200;
+        context.AddPrimitive(primitive);
+        PortableActor actor(&object);
+        CountedObject observer(&object);
+        actor.ObjectID = 1;
+        observer.ObjectID = 2;
+        actor.Thread = std::make_unique<VMThread>(&context, &actor, 8);
+        observer.Thread = std::make_unique<VMThread>(&context, &observer, 8);
+        actor.TS1SchedulerState = observer.TS1SchedulerState = 0x1ffff;
+        observer.OnVisit = [&] { observed = count; };
+        VMRoutine routine;
+        routine.ID = 4096;
+        auto& instruction = routine.Instructions.emplace_back();
+        instruction.Opcode = 200;
+        instruction.TruePointer = 254;
+        instruction.FalsePointer = 255;
+        auto frame = std::make_shared<VMStackFrame>();
+        frame->Thread = actor.Thread.get();
+        frame->Caller = frame->Callee = &actor;
+        frame->CodeOwner = &object;
+        frame->Routine = &routine;
+        actor.Thread->Stack.push_back(frame);
+        vm.Entities = {&actor, &observer};
+        const auto start = context.Clock->Ticks;
+        auto pass = [&](double budget) {
+            vm.BeginPortableOwnerBudget(budget);
+            vm.InternalTick();
+            vm.EndPortableOwnerBudget();
+        };
+        if (arm == 0) {
+            vm.InternalTick();
+            check(count == 40001 && observed == 40001 && actor.Thread->Stack.empty() &&
+                  context.Clock->Ticks == start + 1 && !vm.PortablePacing.InstructionSlices,
+                  "desktop ordinary tick retains its original uninterrupted result");
+        } else if (arm == 1) {
+            pass(10000);
+            check(count == 20000 && observed == 20000 && actor.Thread->Stack.back() == frame &&
+                  frame->InstructionPointer == 0 && context.Clock->Ticks == start + 1,
+                  "portable instruction slice retains the ordinary frame and next IP");
+            pass(10000);
+            check(count == 40000 && observed == 40000 && context.Clock->Ticks == start + 2,
+                  "portable instruction continuation resumes on the next game tick");
+            pass(10000);
+            check(count == 40001 && observed == 40001 && actor.Thread->Stack.empty() &&
+                  vm.PortablePacing.InstructionSlices == 2 && context.Clock->Ticks == start + 3,
+                  "portable continuation completes exactly once without dropping instructions");
+        } else {
+            pass(0);
+            check(count == 0 && observed == -1 && vm.PortableOwnerSweepPending() &&
+                  context.Clock->Ticks == start && vm.PortablePacing.TimeSlices == 1,
+                  "expired portable budget suspends inside the owner sweep before the clock advances");
+            vm.GlobalState[17] = 1;
+            vm.InternalTick();
+            check(observed == -1 && vm.PortableOwnerSweepPending() && context.Clock->Ticks == start,
+                  "restricted pause does not consume the pending ordinary sweep");
+            vm.GlobalState[17] = 0;
+            check(vm.FinishPortableOwnerSweep() && observed == 0 && count == 0 &&
+                  context.Clock->Ticks == start + 1 && !vm.PortableOwnerSweepPending(),
+                  "save boundary completes the remaining owner slots without repeating the first slot");
+            pass(10000);
+            check(count == 20000 && observed == 20000 && context.Clock->Ticks == start + 2,
+                  "an instruction deferred by the expired frame budget runs on the next tick");
+        }
+        vm.Entities.clear();
+    }
+}
 
 static void countdownSoundContracts(VM& vm,VMContext& context,FSO::Content::GameObject& object){
     CountedObject actor(&object);actor.ObjectID=1;actor.Thread=std::make_unique<VMThread>(&context,&actor,16);
@@ -597,5 +694,6 @@ int main(){try{
     vm.Entities.clear();restrictedOwnerContracts(vm,context,object);rearmHeadlineContracts(vm,context,object);
     countdownSoundContracts(vm,context,object);
     liveSlotSweep(object);
+    portablePacingContracts(object);
     printf("original scheduler checks=%d failures=0\n",checks);return 0;
 }catch(const std::exception& e){fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

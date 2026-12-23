@@ -3,6 +3,7 @@
 #include <iostream>
 #include <stdexcept>
 using FSO::Common::TS1::DispatchCadence;
+using FSO::Common::TS1::PortableSimulationDebt;
 static void Need(bool v, const char* m) { if (!v) throw std::runtime_error(m); }
 static unsigned Drain(DispatchCadence& clock) { unsigned n=0; while(clock.TakePass()) ++n; return n; }
 int main() {
@@ -41,6 +42,29 @@ int main() {
         Need(fast.Backlog()==1970,"global elapsed clamp2000/backlog changed");
         fast.BeginFrame(0); Need(Drain(fast)==0,"token cap bypass on same timestamp");
         fast.BeginFrame(1); Need(Drain(fast)==1,"capped backlog did not resume");
+        PortableSimulationDebt debt;
+        debt.BeginFrame(0, 42);
+        Need(debt.TakePass() && !debt.TakePass(), "portable initial tick opportunity");
+        debt.BeginFrame(10000, 42);
+        Need(debt.DebtMs() == 200 && debt.HasFrameCapacity(1) &&
+            !debt.HasFrameCapacity(2), "normal portable debt and frame cap");
+        Need(debt.TakePass() && debt.TakePass() && debt.DebtMs() == 116,
+            "charged ticks subtract only one logical period each");
+        debt.BeginFrame(0, 42);
+        Need(debt.DebtMs() == 116 && debt.HasFrameCapacity(1),
+            "resume on next frame does not charge debt twice");
+        debt.Reset();
+        debt.BeginFrame(0, 14);
+        Need(debt.TakePass() && !debt.TakePass(), "speed reset clears old debt");
+        debt.BeginFrame(10000, 14);
+        Need(debt.DebtMs() == 600 && debt.HasFrameCapacity(3) &&
+            !debt.HasFrameCapacity(4), "fast portable debt and frame cap");
+        debt.Reset();
+        debt.BeginFrame(0, 1);
+        debt.TakePass();
+        debt.BeginFrame(10000, 1);
+        Need(debt.DebtMs() == 8400 && debt.HasFrameCapacity(34) &&
+            !debt.HasFrameCapacity(35), "ultra portable debt and frame cap");
         std::cout << "TS1 dispatch cadence: source periods, timing, token and reset rules passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

@@ -3,6 +3,7 @@
 #include "app/ui/OriginalHover.h"
 #include "original_control_panel.hpp"
 #include "app/ui/RetainedControlPanel.h"
+#include "app/ui/PortableHudDrawList.h"
 #include "app/ui/RetainedRegion.h"
 #include "original_queue_view.hpp"
 #include "original_tooltip_view.hpp"
@@ -146,7 +147,7 @@ void needs(){
     odh::BitmapImage art{600,150,32,true,std::vector<Pixel>(600*150),0};
     for(size_t i=0;i<art.pixels.size();++i)art.pixels[i]={uint8_t(i),uint8_t(i>>3),uint8_t(i>>7),uint8_t(i%256)};
     odh::RasterFrame scratch{};
-    for(const auto size:{std::pair<int,int>{800,600},{1024,768},{1280,720},{320,240}})
+    for(const auto size:{std::pair<int,int>{800,600},{960,540},{1024,768},{1280,720},{320,240}})
       for(uint8_t language=1;language<=20;++language)
        for(int variant=0;variant<4;++variant){
         auto full=background(size.first,size.second,language*19+variant),bounded=full;
@@ -190,9 +191,11 @@ void needs_panel_cache(){
         check(hit==expected_hit && control.Px==cached.Px,"Needs cache respects state and backdrop");
     };
     compare(false); compare(true);
+    status.room_score=12; compare(true); // Same authored meter pixel as 13.
     status.room_score=0; compare(false); compare(true);
     (*status.needs)[3]=-100; compare(false);
     arrows[0]=250; compare(false);
+    arrows[0]=301; compare(false);arrows[0]=310;compare(true);
     language=14;
     geometry=odh_host::original_motive_panel_geometry(input.Width,input.Height,layout,language,nullptr);
     compare(false); compare(true);
@@ -201,7 +204,7 @@ void needs_panel_cache(){
     input.Px[size_t(bounds.Y)*input.Width+bounds.X]^=127;
     compare(false); compare(true);
     geometry.panel.x=bounds.X-2; geometry.panel.width=bounds.W+2;
-    compare(false); compare(true);
+    compare(true); // Standard painter does not draw the empty panel extension.
     input.Px[0]^=127; compare(true);
 }
 void original_roof_view_controls(){
@@ -226,6 +229,14 @@ void original_roof_view_controls(){
         check(art.hit(l,b.x+b.width*3/4,b.y+b.height*3/4,state)==odh_host::OriginalPanelAction::roof,
             "roof can be selected and selected again through its visible authored button");
     }
+    odh_host::OriginalPanelState up;up.walls_down=false;up.cutaway=false;up.roof=false;
+    auto up_frame=old_raster(background(800,600,94));
+    retained.draw(odh::UiBitmapSurface::from(up_frame),odh_host::OriginalPanelMode::live,up);
+    up.roof=true;
+    auto roof_frame=old_raster(background(800,600,95)),expected_roof=roof_frame;
+    art.draw(expected_roof,odh_host::OriginalPanelMode::live,up);
+    retained.draw(odh::UiBitmapSurface::from(roof_frame),odh_host::OriginalPanelMode::live,up);
+    check(roof_frame.pixels==expected_roof.pixels,"roof-only change invalidates retained controls");
     odh_host::OriginalPanelState unavailable;
     check(art.hit(l,l.roof.x+l.roof.width*3/4,l.roof.y+l.roof.height*3/4,unavailable)==odh_host::OriginalPanelAction::none,
         "missing roof consumer stays disabled");
@@ -235,6 +246,7 @@ void retained_handheld_layers(){
     odh_host::OriginalControlPanelArt art(fixture.path);
     odh_host::RetainedPanelArt retained;
     original::RetainedControlPanel controls(art);
+    native_hud::ArtCache gpuArt;
     for(const int width:{640,800,1024,800})for(int i=0;i<28;++i){
         Canvas input=background(width,480,unsigned(i));
         auto expected=old_raster(input),actual=expected;
@@ -245,6 +257,23 @@ void retained_handheld_layers(){
         art.draw(expected,mode,state);
         controls.draw(odh::UiBitmapSurface::from(actual),mode,state);
         check(expected.pixels==actual.pixels,"retained common panel differs on changing scene or state");
+        auto recorded=old_raster(input);
+        const auto commands=art.sprites(input.Width,input.Height,mode,state);
+        native_hud::DrawList list;
+        list.Width=input.Width;list.Height=input.Height;
+        gpuArt.Append(list,commands);
+        for(const auto& sprite:list.Sprites) {
+            const auto& image=*sprite.Texture;
+            odh::BitmapImage bitmap;
+            bitmap.width=image.width;bitmap.height=image.height;bitmap.bit_count=32;
+            for(auto p:image.rgba)bitmap.pixels.push_back({uint8_t(p),uint8_t(p>>8),uint8_t(p>>16),uint8_t(p>>24)});
+            odh::blit_rgba_bitmap(recorded,bitmap,{sprite.X,sprite.Y,image.width,image.height});
+        }
+        check(expected.pixels==recorded.pixels,"native sprite list changed authored control panel pixels");
+        native_hud::DrawList again;
+        gpuArt.Append(again,commands);
+        check(list.Sprites.size()==again.Sprites.size() && std::equal(list.Sprites.begin(),list.Sprites.end(),again.Sprites.begin(),
+            [](const auto& a,const auto& b){return a.Texture==b.Texture;}),"immutable native UI art was recreated without a change");
     }
     odh::BitmapImage edges{3,1,32,true,{{{35,6,209,17},{0,255,0,200},{255,0,255,255}}},0};
     for(int i=0;i<3;++i){

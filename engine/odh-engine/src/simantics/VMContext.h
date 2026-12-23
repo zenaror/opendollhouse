@@ -65,6 +65,18 @@ public:
     std::vector<std::unordered_map<int32_t, std::vector<std::pair<uint16_t, uint32_t>>>> EnvironmentTileRooms;
     bool EnvironmentObjectsDirty = true;
     uint64_t EnvironmentScoreRefreshes = 0, EnvironmentObjectPasses = 0;
+    static bool IncrementalEnvironmentObjects;
+    static bool UseIncrementalEnvironmentObjects();
+    static bool EventEnvironmentObjects;
+    static bool UseEventEnvironmentObjects();
+    // Invalidate inputs without changing when the game requests room scores.
+    void MarkEnvironmentObject(int16_t objectId) noexcept;
+    void InvalidateEnvironmentObjectInputs() noexcept;
+    struct EnvironmentInputTrace {
+        uint64_t Refreshes=0, Scans=0, RefreshTime=0, ScanTime=0;
+        uint64_t Slots=0, Changed=0, Resets=0, Fallbacks=0, PeakBytes=0;
+    };
+    static EnvironmentInputTrace EnvironmentTrace;
     bool VisualLightingDirty = true;
     bool ObjectShadowsDirty = true;
     void PrepareObjectShadows();
@@ -195,6 +207,9 @@ public:
     void AddPrimitive(Engine::VMPrimitiveRegistration* primitive) { AddPrimitive(std::unique_ptr<Engine::VMPrimitiveRegistration>(primitive)); }
 
 private:
+    struct EnvironmentObjectCache;
+    std::unique_ptr<EnvironmentObjectCache> EnvironmentCache;
+    bool UpdateEnvironmentObjectsIncrementally();
     struct VisualCounts {
         std::array<int, 2048> People;
         std::array<int, 2048> Lamps;

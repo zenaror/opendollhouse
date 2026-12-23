@@ -4,7 +4,9 @@
 #include "app/front/ComplexText.h"
 #include "app/front/FrontUI.h"
 #include "app/ui/OriginalTextBackend.h"
+#include "app/ui/OriginalPresentation.h"
 #include "linux_text_renderer.hpp"
+#include "neighborhood_presentation.hpp"
 #include <stdexcept>
 #include <iostream>
 #include <algorithm>
@@ -26,6 +28,24 @@ int main(){try{
         if(frame.pixels[y*frame.width+x]!=sentinel)top=std::min(top,int(y));
     }
     require(top>style.y+style.padding+3,"single-line labels must be vertically centered");
+    // A retained glyph plan must keep the underlying image and blend order.
+    simapp::original::EnableRetainedText(true);
+    auto retained=frame;
+    backend.draw(retained,"Família São João",14,style);
+    auto moved=style;
+    moved.x=-15;
+    moved.y=32;
+    odh::RasterFrame different=frame;
+    for(size_t i=0;i<different.pixels.size();++i)
+        different.pixels[i]={uint8_t(i),uint8_t(i/7),uint8_t(i/13),uint8_t(i/23)};
+    auto reference=different;
+    const auto cached=backend.draw(different,"Família São João",14,moved);
+    require(simapp::original::GetRetainedTextStats().hits==1,"second text draw must reuse the glyph plan");
+    simapp::original::EnableRetainedText(false);
+    const auto uncached=backend.draw(reference,"Família São João",14,moved);
+    require(different.pixels==reference.pixels&&cached.pixels_changed==uncached.pixels_changed&&
+            cached.glyphs==uncached.glyphs&&cached.line_count==uncached.line_count,
+            "retained glyph operations must reproduce the original clipped draw on a different backdrop");
     auto paint = [&](std::string_view text, uint8_t lang, size_t glyphs, size_t missing = 0) {
         std::fill(frame.pixels.begin(), frame.pixels.end(), sentinel);
         const auto decoded = backend.draw(frame, text, lang, style);
@@ -642,6 +662,25 @@ int main(){try{
     dialog.Show("Short notice","One line",{"OK"},{});
     require(dialog.Draw(desktop) && dialog.ReadingArea().H==0,
             "A modal with no overflow must not acquire a portable reading gesture");
+    Canvas dialogBackdrop(800,600);
+    for(int y=0;y<600;++y)for(int x=0;x<800;++x)
+        dialogBackdrop.Px[std::size_t(y)*800+x]=simapp::RGBA(x%251,y%239,(x+y)%241);
+    auto background=simapp::original::Raster(dialogBackdrop);
+    odh_host::NeighborhoodScenePlan scene{800,600,&background.pixels,{}, {}};
+    odh_host::NeighborhoodAtlasFrame atlas{1,scene,scene.raster_region({0,0,800,52}),{}, {}};
+    dialog.ShowConfirmation("Exit?","Do you want to exit?",{"OK","Cancel"},{});
+    Canvas ordinary=dialogBackdrop;
+    require(dialog.Draw(ordinary),"desktop confirmation must draw normally");
+    int buttonX=0,buttonY=0,atlasX=0,atlasY=0;
+    require(dialog.ButtonPos(0,buttonX,buttonY),"confirmation must expose its original button");
+    require(dialog.DrawAtlas(atlas)&&atlas.dialog.has_value(),"atlas confirmation must produce a dialog tile");
+    const auto& patch=*atlas.dialog;
+    auto actual=background;
+    for(int row=0;row<patch.box.height;++row)
+        std::copy_n(patch.frame.pixels.data()+std::size_t(row)*patch.box.width,patch.box.width,
+            actual.pixels.data()+std::size_t(row+patch.box.y)*800+patch.box.x);
+    require(actual.pixels==simapp::original::Raster(ordinary).pixels&&dialog.ButtonPos(0,atlasX,atlasY)&&
+        buttonX==atlasX&&buttonY==atlasY,"atlas confirmation must preserve pixels and button hit geometry");
     std::cout<<"Portable game-font labels, Latin and fallback glyph masks, UTF-8 wrapping, viewport and pagination passed\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

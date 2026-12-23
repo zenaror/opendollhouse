@@ -11,6 +11,7 @@
 #include "simantics/model/VMStackObjectVariable.h"
 #include "files/formats/iff/chunks/BCON.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
+#include "common/VitaVmMetadataTrace.h"
 #include "simantics/engine/VMStackFrame.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMMemory.h"
@@ -57,10 +58,30 @@ int16_t VMTS1Neighbourhood::NeighborIDOf(VMEntity* ent)
 
 VMAvatar* VMTS1Neighbourhood::FindAvatarForNeighbor(FSO::SimAntics::VM* vm, int16_t neighborID)
 {
-    if (neighborID <= 0) return nullptr;
-    for (auto ent : vm->Entities) {
+#if defined(__vita__)
+    FSO::Common::VitaVmMetadataTrace::NeighborLookupScope trace;
+#endif
+    if (neighborID <= 0) {
+#if defined(__vita__)
+        trace.Invalid();
+#endif
+        return nullptr;
+    }
+    const auto& candidates=vm->AvatarQueryCandidates();
+#if defined(__vita__)
+    trace.Candidates(&candidates!=&vm->Entities,candidates.size());
+#endif
+    for (auto ent : candidates) {
+#if defined(__vita__)
+        trace.Visit();
+#endif
         auto ava = dynamic_cast<VMAvatar*>(ent);
-        if (ava != nullptr && !ava->Dead && ava->GetPersonData((VMPersonDataVariable)PD_NEIGHBOR_ID) == neighborID) return ava;
+        if (ava != nullptr && !ava->Dead && ava->GetPersonData((VMPersonDataVariable)PD_NEIGHBOR_ID) == neighborID) {
+#if defined(__vita__)
+            trace.Hit();
+#endif
+            return ava;
+        }
     }
     return nullptr;
 }
@@ -188,9 +209,29 @@ bool VMTS1Neighbourhood::SetTypeAttr(VMStackFrame* context, VMEntity* ent, int16
 
 int16_t VMTS1Neighbourhood::GetNeighborDefinition(VMStackFrame* context, int16_t neighborID, int16_t data)
 {
+#if defined(__vita__)
+    namespace trace = FSO::Common::VitaVmMetadataTrace;
+    trace::DefinitionScope scope;
+#endif
     auto neigh = GetNeighbor(neighborID);
     if (neigh == nullptr) return 0;
-    auto obj = FSO::Content::Content::Get()->WorldObjects->Get(neigh->GUID, true);
+    auto* provider = FSO::Content::Content::Get()->WorldObjects.get();
+#if defined(__vita__)
+    int16_t indexedWord = 0;
+    if (trace::IndexedDefinitions && provider->ReadIndexedPersonDefinitionWord(neigh->GUID,data,indexedWord)) {
+        scope.Hit();
+        return indexedWord;
+    }
+    if(trace::DefinitionSitesEnabled && trace::FrameActive) {
+        const auto found=provider->Entries.find(neigh->GUID);
+        if(found!=provider->Entries.end()) {
+            const auto& ref=found->second;
+            scope.TrackSite(neigh->GUID,data,static_cast<int>(ref.Source),ref.FarIndex,
+                            ref.Person,bool(ref.PersonDefinition),provider->HasShadowedObject(neigh->GUID));
+        } else scope.TrackSite(neigh->GUID,data,-1,-1,false,false,false);
+    }
+#endif
+    auto obj = provider->Get(neigh->GUID, true);
     if (obj == nullptr) return 0;
     return VMMemory::GetEntityDefinitionVar(obj->OBJ, (FSO::SimAntics::Model::VMOBJDVariable)data, context);
 }

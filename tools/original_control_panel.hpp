@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace odh_host {
 class RetainedPanelArt;
@@ -16,6 +17,15 @@ inline constexpr const char* original_panel_category_art[8]={"cpanel\\catalog\\b
     "cpanel\\catalog\\buyfappliances.bmp","cpanel\\catalog\\buyfelectronics.bmp","cpanel\\catalog\\buyfplumbing.bmp",
     "cpanel\\catalog\\buyfdecorative.bmp","cpanel\\catalog\\buyfmisc.bmp","cpanel\\catalog\\buyflighting.bmp"};
 using BuyUiRect=odh::UiBitmapRect;
+// A synchronous view of authored art. Consumers must finish reading it
+// while its artwork owner is alive; an asynchronous renderer publishes
+// its own immutable texture leases.
+struct OriginalPanelSprite {
+    const odh::BitmapImage* image=nullptr;
+    BuyUiRect destination{},source{};
+};
+using OriginalPanelSprites=std::vector<OriginalPanelSprite>;
+
 enum class OriginalPanelMode { live,buy,build,options,photo };
 enum class OriginalPanelAction { none,pause,rotate_camera_left,rotate_camera_right,zoom_in,zoom_out,walls_up,walls_down,level_up,level_down,walls_cutaway,options,live_needs,live_relationships,live_career,live_personality,live_interests,live_house,live_inventory,speed_normal,speed_fast,speed_ultra,roof };
 struct OriginalPanelState {bool paused=false,walls_down=false,build_buy_enabled=true;std::optional<std::int16_t> mood={};bool show_family_funds=true;
@@ -62,6 +72,11 @@ public:
     OriginalPanelAction hit(const OriginalControlPanelLayout&,std::int32_t,std::int32_t,OriginalPanelState={})const;
     void draw(odh::UiBitmapSurface,OriginalPanelMode,OriginalPanelState)const;
     void draw(odh::UiBitmapSurface,OriginalPanelMode,OriginalPanelState,RetainedPanelArt*)const;
+    OriginalPanelSprites sprites(std::uint32_t width,std::uint32_t height,
+        OriginalPanelMode,OriginalPanelState) const;
+    void append_portrait_sprites(OriginalPanelSprites&,BuyUiRect,unsigned frame,
+        const odh::BitmapImage* head,bool authored_icon=false) const;
+
     void draw_portrait(odh::RasterFrame&,BuyUiRect,bool selected,const odh::BitmapImage* head,bool authored_icon=false) const;
     void draw_portrait_state(odh::RasterFrame&,BuyUiRect,unsigned frame,const odh::BitmapImage* head,bool authored_icon=false) const;
     void draw_button(odh::RasterFrame&,const std::string& archive_key,const BuyUiRect&,unsigned state=0)const;
@@ -75,6 +90,9 @@ private:
     void prepare_backdrop(const odh::BitmapImage&);
     void draw_button(odh::UiBitmapSurface,const std::string&,const BuyUiRect&,unsigned)const;
     void draw_backdrop(odh::UiBitmapSurface,const odh::BitmapImage&,BuyUiRect) const;
+    void draw_impl(odh::UiBitmapSurface,OriginalPanelMode,OriginalPanelState,
+        RetainedPanelArt*,OriginalPanelSprites*) const;
+
     OriginalUiArt art_;
 };
 // Shared colour-keyed drawing edge retained from the original panel consumer.

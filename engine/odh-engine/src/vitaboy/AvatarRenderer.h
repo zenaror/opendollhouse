@@ -54,6 +54,7 @@
 #include "vitaboy/Avatar.h"
 #include "world/model/WorldRotation.h"
 
+namespace FSO::LotView { class PortableSceneCollector; }
 namespace FSO { namespace Vitaboy {
 
 /// RGBA8 colour buffer (bytes R,G,B,A per pixel). Non-owning view.
@@ -123,8 +124,13 @@ struct AvatarDrawOptions {
     // This does not select texture filtering or certify the original light rig.
     bool OriginalMaterials = false;
     const FSO::Common::TS1::AvatarLightingSnapshot* OriginalLighting = nullptr;
+    // World-only optimization. Fully offscreen avatars return zero pixels
+    // and no projected rectangle, while visible poses retain exact bounds.
+    bool CullOffscreen = false;
     bool DepthTest = true;
     bool DepthWrite = true;
+    FSO::LotView::PortableSceneCollector* PortableCapture = nullptr;
+    int32_t PortableOwner = 0;
     AvatarCullMode Cull = AvatarCullMode::Back;
     // optional clip rectangle in pixels (Width==0: whole framebuffer)
     st::Rectangle Clip;

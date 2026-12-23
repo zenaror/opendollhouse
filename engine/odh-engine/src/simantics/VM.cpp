@@ -7,6 +7,7 @@
 // FSO.SimAntics.VM
 #include "simantics/VM.h"
 #include "common/VitaLotTrace.h"
+#include "common/VitaVmMetadataTrace.h"
 #include "simantics/utils/VMLotDemolitionScope.h"
 #include "simantics/utils/VMTS1ObjectAge.h"
 #include "simantics/model/VMStackObjectVariable.h"
@@ -29,9 +30,11 @@
 #include "simantics/primitives/VMSleep.h"
 #include "simantics/primitives/VMBreakPoint.h"
 #include "content/ContentManager.h"
+#include "content/TS1NeighbourProvider.h"
 #include "files/formats/iff/chunks/ODSE.h"
 #include "files/formats/iff/chunks/ODPO.h"
 #include <algorithm>
+#include <chrono>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -101,6 +104,33 @@ VMEntity* VM::GetObjectById(int16_t id) {
 VMEntity* VM::GetObjectByPersist(uint32_t id) {
     for (auto x : Entities) if (x->PersistID == id) return x;
     return nullptr;
+}
+
+const std::vector<VMEntity*>& VM::AvatarQueryCandidates() const {
+#if defined(__vita__)
+    const auto* cache = Context ? Context->SetToNextCache.get() : nullptr;
+    // A query cache excludes ghosts. During construction and in incomplete
+    // synthetic VMs, fall back to the full list so live IDs keep precedence.
+    bool useRoster = TS1 && cache && cache->RegisteredObjectCount() == Entities.size() &&
+        ObjectsById.size() == Entities.size();
+    namespace trace = FSO::Common::VitaVmMetadataTrace;
+    useRoster = useRoster && trace::AvatarRoster;
+    if (trace::Enabled) {
+        auto& result = trace::Roster;
+        if (useRoster) {
+            ++result.IndexedCalls;
+            result.IndexedCandidates += cache->Avatars.size();
+        } else {
+            ++result.LegacyCalls;
+            result.LegacyCandidates += Entities.size();
+        }
+    }
+    return useRoster ? cache->Avatars : Entities;
+#else
+    // The desktop query observes the original entity order, including
+    // avatars whose ghost or dead flags changed outside cache registration.
+    return Entities;
+#endif
 }
 
 /// Initializes this Virtual Machine.
@@ -203,6 +233,55 @@ void VM::DispatchTS1Owner() {
     // A paused owner pass must not choose the next branch of the legacy
     // fractional-animation adapter or initialize an ordinary actor pose.
     if (restricted) Ready = wasReady;
+}
+
+namespace {
+uint64_t PortableNowUs() {
+#if defined(__vita__)
+    return FSO::Common::VitaLotTrace::Now();
+#else
+    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+}
+
+void VM::BeginPortableOwnerBudget(double remainingMs) {
+    PortableBudgetActive = true;
+    PortableDeadlineUs = PortableNowUs() + uint64_t(std::max(0.0, remainingMs) * 1000.0);
+}
+
+bool VM::PortableDeadlineReached() const {
+    return PortableBudgetActive && PortableNowUs() >= PortableDeadlineUs;
+}
+
+uint64_t VM::PortableInstructionLimit() const {
+    // A large neighborhood may legitimately make a nested visitor-count scan.
+    // Keep a runaway guard relative to that workload instead of making the
+    // desktop's single-visit instruction ceiling a portable fault.
+    const auto* hood = Engine::Utils::VMTS1Neighbourhood::Provider();
+    const uint64_t neighbors = hood && hood->Neighbors ? hood->Neighbors->Entries.size() : 0;
+    return std::max<uint64_t>(Engine::VMThread::MAX_LOOP_COUNT,
+        (neighbors * neighbors + Entities.size()) * 15 + 10000);
+}
+
+bool VM::FinishPortableOwnerSweep() {
+    if (!PortableOwnerSweepPending()) return true;
+    if (!CanCaptureTS1RemovalState()) return false;
+    struct Restore {
+        VM& Machine;
+        const bool Active;
+        explicit Restore(VM& vm) : Machine(vm), Active(vm.PortableBudgetActive) {
+            Machine.PortableBudgetActive = false;
+            Machine.PortableFinishingSweep = true;
+        }
+        ~Restore() {
+            Machine.PortableBudgetActive = Active;
+            Machine.PortableFinishingSweep = false;
+        }
+    } restore(*this);
+    InternalTick();
+    return !PortableOwnerSweepPending() && !TS1InterruptedSlot && CanCaptureTS1RemovalState();
 }
 
 // DVD daily callback4322f2: calendar age precedes value depreciation.
@@ -383,17 +462,20 @@ void VM::InternalTick() {
             GlobalState[8]=int16_t(Context->Clock->Year);
         }
     };
-    const bool restricted = TS1RestrictedDispatch();
+    const bool restricted = !PortableFinishingSweep && TS1RestrictedDispatch();
+    const bool continuingPortableSweep = TS1 && !restricted && PortableOwnerSweepPending();
     // TS1 dispatch observes the old time; the clock advances only after the
     // completed ordinary sweep. Keep the independent TSO order unchanged.
-    if (TS1) publishClock();
+    if (TS1) {
+        if (!continuingPortableSweep) publishClock();
+    }
     else advanceClock();
 
 #if defined(__vita__)
     namespace trace = FSO::Common::VitaLotTrace;
     const auto architectureStart = trace::Enabled ? trace::Now() : 0;
 #endif
-    Context->Architecture()->Tick();
+    if (!continuingPortableSweep) Context->Architecture()->Tick();
 #if defined(__vita__)
     if (trace::Enabled) trace::Current.ArchitectureTotal += trace::Now() - architectureStart;
 #endif
@@ -414,9 +496,9 @@ void VM::InternalTick() {
             ~EntityTickScope() { active = previous; }
         } running(EntityTickActive);
         if (TS1) {
-            const auto dispatch = [&](VMEntity* obj) {
+            const auto dispatch = [&](VMEntity* obj) -> bool {
                 // The DVD gates the whole virtual tick, including motive work.
-                if (obj->Dead) return;
+                if (obj->Dead) return false;
                 const uint32_t required = restricted ? 0x00030000u : 0x00010000u;
                 const bool countingDown = (obj->TS1SchedulerState & required) == required &&
                     obj->TS1SchedulerDelay() > 0;
@@ -425,14 +507,17 @@ void VM::InternalTick() {
                     // and restarts finished loops (e.g. a sleeping stereo).
                     // Preserve only that existing adapter work on admitted
                     // countdown visits; no scripts/headlines/OD25 or virtual Tick.
-                    if (countingDown && !obj->SoundThreads.empty()) obj->TickSounds();
-                    return;
+                    if (countingDown && !obj->SoundThreads.empty()) {
+                        obj->TickSounds();
+                        return true;
+                    }
+                    return false;
                 }
                 if (std::any_of(legacyWaits.begin(), legacyWaits.end(),
                     [obj](const auto& request) {
                         return request.ID == obj->ObjectID && request.Identity == obj &&
                             HasTS1LegacyMainSleep(*obj);
-                    })) return;
+                    })) return false;
                 struct OwnerThread {
                     Engine::VMThread*& Slot;
                     ~OwnerThread() { Slot = nullptr; }
@@ -442,6 +527,7 @@ void VM::InternalTick() {
                     OwnerThread runningThread{TS1DispatchingThread};
 #if defined(__vita__)
                     const auto entityStart = trace::Enabled ? trace::Now() : 0;
+                    trace::VmEntityScope entityOperations;
                     const auto id = trace::Enabled ? obj->ObjectID : 0;
                     const auto guid = trace::Enabled && obj->Object && obj->Object->OBJ
                         ? obj->Object->OBJ->GUID : 0;
@@ -454,6 +540,10 @@ void VM::InternalTick() {
                             trace::Current.EntityMax = elapsed;
                             trace::Current.EntityId = id;
                             trace::Current.EntityGuid = guid;
+                            trace::Current.EntityOperationTotal=entityOperations.Ledger.Total;
+                            trace::Current.EntityOperationMax=entityOperations.Ledger.Max;
+                            trace::Current.EntityOperationCalls=entityOperations.Ledger.Calls;
+                            trace::Current.EntityOperationId=entityOperations.Ledger.Id;
                         }
                     }
 #endif
@@ -462,13 +552,15 @@ void VM::InternalTick() {
                     TS1InterruptedSlot = obj->ObjectID;
                     RecoverTS1Breakpoint(*obj);
                 }
+                return true;
             };
             // DVD 46d66f snapshots the slot limit and reads each live entry.
             // Skip empty slots via the sorted list. A mutation can shift the
             // index, so resume strictly after the ID already visited.
-            const auto limit = std::max(TS1ObjectTableExtent,
-                Entities.empty() ? int16_t(0) : Entities.back()->ObjectID);
-            const auto resume = TS1InterruptedSlot;
+            const auto limit = continuingPortableSweep ? PortableOwnerLimit :
+                std::max(TS1ObjectTableExtent, Entities.empty() ? int16_t(0) : Entities.back()->ObjectID);
+            const auto resume = TS1InterruptedSlot ? TS1InterruptedSlot :
+                (continuingPortableSweep ? PortableOwnerCursor : int16_t(0));
             TS1InterruptedSlot = 0;
             size_t index = resume ? size_t(std::lower_bound(Entities.begin(), Entities.end(), resume,
                 [](const VMEntity* candidate, int16_t id) { return candidate->ObjectID < id; }) - Entities.begin()) : 0;
@@ -476,11 +568,12 @@ void VM::InternalTick() {
                 auto* obj = Entities[index];
                 const auto id = obj->ObjectID;
                 if (id > limit) break;
+                bool worked = false;
                 if (id > 0) {
                     // A fault ends this pass before clock advance and deferred
                     // removals. The next owner pass resumes at the same slot.
                     obj->TS1SchedulerState &= ~TS1BreakpointPending;
-                    dispatch(obj);
+                    worked = dispatch(obj);
                     if (TS1InterruptedSlot) return;
                 }
                 if (index < Entities.size() && Entities[index]->ObjectID == id) {
@@ -491,6 +584,18 @@ void VM::InternalTick() {
                             return visited < candidate->ObjectID;
                         }) - Entities.begin();
                 }
+                if (!restricted && PortableBudgetActive && index < Entities.size() &&
+                        Entities[index]->ObjectID <= limit && (worked || index % 16 == 0) &&
+                        PortableDeadlineReached()) {
+                    PortableOwnerCursor = Entities[index]->ObjectID;
+                    PortableOwnerLimit = limit;
+                    ++PortablePacing.PartialSweeps;
+                    return;
+                }
+            }
+            if (!restricted && (PortableBudgetActive || continuingPortableSweep)) {
+                PortableOwnerCursor = PortableOwnerLimit = 0;
+                ++PortablePacing.CompletedSweeps;
             }
         } else {
             const auto snapshot = Entities;
@@ -530,6 +635,7 @@ void VM::AddEntity(VMEntity* entity) {
     ObjectsById[entity->ObjectID] = entity;
     if (TS1) TS1ObjectTableExtent = std::max(TS1ObjectTableExtent, entity->ObjectID);
     AddToObjList(this->Entities, entity);
+    if(VMContext::EventEnvironmentObjects)Context->MarkEnvironmentObject(entity->ObjectID);
     if (TS1 && TS1ObjectManagerOrderKnown && !entity->GhostImage && !entity->Dead &&
         entity->Object && entity->Object->OBJ)
         TS1ObjectManagerOrder.insert(TS1ObjectManagerOrder.begin(), entity);
@@ -968,6 +1074,7 @@ void VM::RemoveEntity(VMEntity* entity) {
     }
     auto it = std::find(Entities.begin(), Entities.end(), entity);
     if (it != Entities.end()) {
+        if(VMContext::EventEnvironmentObjects)Context->MarkEnvironmentObject(entity->ObjectID);
         Context->SetToNextCache->RemoveObject(entity);
         Entities.erase(it);
         ObjectsById.erase(entity->ObjectID);
@@ -1185,6 +1292,7 @@ std::unique_ptr<VMSandboxRestoreState> VM::Sandbox() {
     TS1PendingRemovals.clear();
 
     Context->SetToNextCache=std::move(privateQueries);
+    if(VMContext::EventEnvironmentObjects)Context->InvalidateEnvironmentObjectInputs();
     Entities.clear();
     ObjectsById.clear();
     ObjectId = 1;
@@ -1198,6 +1306,7 @@ std::unique_ptr<VMSandboxRestoreState> VM::Sandbox() {
 }
 
 void VM::SandboxRestore(std::unique_ptr<VMSandboxRestoreState> state) {
+    if(VMContext::EventEnvironmentObjects)Context->InvalidateEnvironmentObjectInputs();
     Entities = std::move(state->Entities);
     ObjectsById = std::move(state->ObjectsById);
     ObjectId = state->ObjectId;

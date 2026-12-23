@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#pragma once
+#include "world/PortableScene.h"
+#include <unordered_map>
+
+namespace odh::vita {
+
+// The Vita scene worker owns the deferred I/O, decoder and converted image
+// cache. No mutable IFF, World, or VM pointer crosses this boundary.
+class RawSpriteComposer {
+public:
+    using Frame=FSO::LotView::PortableSceneFrame;
+    explicit RawSpriteComposer(bool stableImageEpoch=false);
+    ~RawSpriteComposer();
+    std::shared_ptr<const Frame> Compose(std::shared_ptr<const Frame> source);
+    void Reset();
+private:
+    using Asset=FSO::LotView::PortableRawSpriteAsset;
+    using Sprite=FSO::LotView::PortableRawSprite;
+    using Image=FSO::LotView::PortableSceneImage;
+    struct Header {
+        std::shared_ptr<const Asset> Owner;
+        int Width=0,Height=0;
+        bool HasDepth=false;
+    };
+    struct Key {
+        const Asset* Source=nullptr;
+        int Tone=-1;
+        unsigned Flags=0;
+        bool operator==(const Key& rhs) const {return Source==rhs.Source && Tone==rhs.Tone && Flags==rhs.Flags;}
+    };
+    struct KeyHash {
+        size_t operator()(const Key& key) const;
+    };
+    struct Entry {
+        std::shared_ptr<const Asset> Owner;
+        std::shared_ptr<const Image> Pixels;
+        uint64_t Use=0;
+    };
+    struct Reader;
+    std::unique_ptr<Reader> _reader;
+    std::unordered_map<const Asset*,Header> _headers;
+    std::unordered_map<Key,Entry,KeyHash> _images;
+    bool _stableImageEpoch=false;
+    size_t _bytes=0;
+    uint64_t _decoded=0,_reused=0;
+    uint64_t _use=0,_generation=1,_sourceGeneration=0;
+    std::shared_ptr<const Frame> _lastSource,_lastFrame;
+    std::shared_ptr<const Image> Resolve(const Sprite& sprite,int width,int height);
+};
+}

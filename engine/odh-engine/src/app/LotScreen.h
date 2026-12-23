@@ -120,6 +120,7 @@ public:
     std::unique_ptr<DesktopHoverState> DesktopHover;
     Rect DesktopModePane() const;
     void DrawDesktopModeFade(Canvas& canvas);
+    bool DesktopModeFadeActive() const;
 #endif
     LotSession* S;
     UIStrings* Str;

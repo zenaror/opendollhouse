@@ -16,6 +16,7 @@ namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace 
 
 namespace FSO { namespace LotView {
 class WorldState;
+struct PortableRawSprite;
 namespace Utils {
 
 class DGRPRendererItem {
@@ -53,6 +54,7 @@ public:
 
     void ValidateSprite(WorldState& world);
     void Draw(WorldState& world, bool authoredObject);
+    bool CaptureRaw(WorldState& world,bool authoredObject,std::vector<PortableRawSprite>& output);
     bool HasPartialAlpha() const;
 
 private:

@@ -477,6 +477,14 @@ void FrontEnd::DrawPortableError(const AppInput& in, Canvas& canvas) {
     _DrawnFrame.modal = _PortableErrorDialog->Draw(canvas);
 }
 
+#ifndef __3DS__
+const odh_host::NeighborhoodAtlasFrame* FrontEnd::AtlasFrame() const {
+    return _State==State::Neighbourhood&&_Nhood?_Nhood->AtlasFrame():nullptr;
+}
+void FrontEnd::MaterializeAtlasFrame(Canvas& top){
+    if(_Nhood)_Nhood->MaterializeAtlasFrame(top);
+}
+#endif
 void FrontEnd::Frame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom) {
     _DrawnFrame = {};
     _Time += dtMs;
@@ -661,13 +669,30 @@ void FrontEnd::PaintLotLoad(const std::string& key, const char* art, Canvas& top
     if (&top != &bottom) DrawLotLoadBar(bottom, _LotLoadProgress);
 }
 
-void FrontEnd::DrawTravelLoading(int dest, int from, Canvas& top, Canvas& bottom) {
+const char* FrontEnd::TravelLoadingVariant(int dest, int from,
+    std::optional<bool> studioFameTrack, bool magicByPhone) {
+    const Area destination = AreaOfHouse(dest);
+    const Area area = destination == Area::Neighbourhood ? AreaOfHouse(from) : destination;
+    if (area == Area::StudioTown && studioFameTrack.has_value())
+        return *studioFameTrack ? "kStudiotownGo" : "kStudiotownFanGo";
+    // Use the actual route in both directions. The DVD can return through a
+    // hole before its loading art becomes visible; the portable load can take
+    // long enough to need the matching picture.
+    if (area == Area::MagicTown)
+        return magicByPhone ? "kMagicLandGo" : "kMagicLandHoleGo";
+    return nullptr;
+}
+
+void FrontEnd::DrawTravelLoading(int dest, int from, Canvas& top, Canvas& bottom,
+    const char* variant) {
     Area area = AreaOfHouse(dest);
     const bool returning = area == Area::Neighbourhood && AreaOfHouse(from) != Area::Neighbourhood;
     if (returning) area = AreaOfHouse(from);
     const char* art = GetAreaDef(area, _Model.Unleashed()).LoadScreen;
     if (returning && area == Area::Vacation) art = "kVacationGo2";
-    PaintLotLoad("t" + std::to_string(dest) + "/" + std::to_string(from), art, top, bottom);
+    if (variant) art = variant;
+    PaintLotLoad("t" + std::to_string(dest) + "/" + std::to_string(from) +
+        (variant ? variant : ""), art, top, bottom);
 }
 
 void FrontEnd::LotLoadStep(const std::string& step) {

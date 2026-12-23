@@ -23,14 +23,41 @@ FrontStrings& FrontStrings::Get() {
     return s;
 }
 
+FrontStrings::OptionsText FrontStrings::DecodeOptionsText(
+        const FSO::Files::Formats::IFF::Chunks::STR& strings,uint8_t language) {
+    OptionsText text{};
+    for(size_t i=0;i<text.size();++i) {
+        size_t set=language?size_t(language-1):0;
+        const auto available=[&](size_t n){return n<strings.LanguageSets.size() && i<strings.LanguageSets[n].Strings.size();};
+        if(!available(set))set=0;
+        if(available(set))text[i]=original::PersonalToUTF8(strings.LanguageSets[set].Strings[i].Value,
+            uint8_t(set+1),strings.SourceFormat==-1 || strings.SourceFormat==-4);
+    }
+    return text;
+}
+
+const FrontStrings::OptionsText* FrontStrings::CachedOptionsText(
+        const std::string& gameDataDir,uint8_t language) const {
+    return _OptionsText && _OptionsLanguage==language && _OptionsSource==gameDataDir?&*_OptionsText:nullptr;
+}
+
 void FrontStrings::Load(const std::string& gameDataDir) {
     static const int tables[] = { 128, 129, 131, 163, 132, 133, 134, 143, 144, 145, 151, 152, 153, 154, 155, 169, 170, 171, 172, 173, 174, 211, 212, 213, 220, 221, 225, 230, 250, 251, 260, 261, 270, 271, 272 };
     _Strings.clear();
+    _OptionsText.reset();_OptionsSource.clear();
     try {
         FSO::Files::Formats::IFF::IffFile iff(gameDataDir + "/UIText.iff");
         for (int t : tables) {
             auto str = iff.Get<FSO::Files::Formats::IFF::Chunks::STR>((uint16_t)t);
             if (str == nullptr) continue;
+            if(t==145) {
+                // The front end already owns this table during boot loading.
+                // Keep the exact per-row language fallback for the options panel
+                // so opening it in a heavy lot does not reopen the whole IFF.
+                _OptionsLanguage=original::TextLanguage();
+                _OptionsText=DecodeOptionsText(*str,_OptionsLanguage);
+                _OptionsSource=gameDataDir;
+            }
             using FSO::Files::Formats::IFF::Chunks::STRLangCode;
             const bool loadingText = t == 154 || t == 155;
             int length = str->Length();

@@ -17,6 +17,9 @@ namespace FSO { namespace SimAntics { namespace Primitives {
 class VMFindBestObjectForFunction : public Engine::VMPrimitiveHandler {
 public:
     static std::unordered_set<uint32_t> SurfaceFunctions;
+    // Optional portable use of the reference engine's early area/score
+    // filters. The original desktop interpreter keeps its existing path.
+    inline static bool PortableFilteredSearch=false;
 
     static const std::array<uint32_t, 15> FunctionToEntryPoint;
 

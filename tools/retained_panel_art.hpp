@@ -90,7 +90,9 @@ class RetainedPanelArt {
     std::vector<Tile> tiles;
     Rect area{};
 public:
-#if defined(__vita__) || defined(__SWITCH__)
+#if defined(__vita__)
+    static constexpr std::uint32_t max_width=960;
+#elif defined(__SWITCH__)
     static constexpr std::uint32_t max_width=800;
 #else
     static constexpr std::uint32_t max_width=3840;

@@ -14,6 +14,8 @@
 // wall/floor/roof catalogs and the TSO GlobalTuning are minimal shells (see STUBS.md).
 #pragma once
 #include "common/TS1/TS1Environment.h"
+#include "files/FilePool.h"
+#include <optional>
 #include "common/TS1/TS1Curve.h" // TS1(sims)
 #include <cstdint>
 #include <array>
@@ -152,6 +154,9 @@ public:
     bool GlobalSimObject = false;
     bool Person = false;    // OBJD.ObjectType == Person
     int32_t ControllerOrder = -1; // DVD registration order of an archived global
+    // Optional compact words from a neighbor definition already read during indexing.
+    // The standalone TemplateNPCs definitions need not have ObjectType::Person.
+    std::shared_ptr<const std::vector<uint16_t>> PersonDefinition;
 };
 
 /// Provides access to object (*.iff, *.otf) data in FAR1 archives.
@@ -167,6 +172,12 @@ public:
 
     GameObject* Get(uint32_t id, bool ts1) { return Get((uint64_t)id, ts1); }
     GameObject* Get(uint64_t id, bool ts1);
+    std::optional<FSO::Files::FileReadRange> UnloadedObjectFile(uint32_t guid,size_t maxBytes) const;
+    // A loaded definition is authoritative. Otherwise an indexed, unpatched
+    // person can answer a pure definition query without loading its entire IFF.
+    bool ReadIndexedPersonDefinitionWord(uint32_t guid, int16_t field, int16_t& value) const;
+    // Warm pending person metadata from the selected archive members, in file order.
+    size_t PrepareArchivedPersonDefinitions(const std::vector<uint32_t>& guids);
     GameObject* Get(uint32_t type, uint32_t fileID, bool ts1) { (void)type; return Get((uint64_t)fileID, ts1); }
 
     // Try a short-lived view of the selected unpatched archive or loose object.
@@ -205,7 +216,13 @@ public:
     std::unordered_set<uint32_t> PersonGUIDs;
     void RebuildIndexes();
     /// TS1(sims): registers every OBJD of a loose iff (character files, TemplateNPCs) as a standalone object.
-    int32_t AddStandaloneIff(const std::string& path, bool overwrite, bool neighbourhoodScoped=false);
+    struct TemplateDefinitionIndexStats {
+        size_t Captured=0, WordBytes=0, BudgetSkipped=0;
+    };
+    static bool TemplateNeighborDefinitionWords;
+    static bool UseTemplateNeighborDefinitionWords();
+    int32_t AddStandaloneIff(const std::string& path, bool overwrite, bool neighbourhoodScoped=false,
+                             TemplateDefinitionIndexStats* templateIndex=nullptr);
     /// TS1(sims): frees the object files loaded for a lot (C# keeps them forever; on the 3DS that is 10-40 MB
     /// per lot visited). Call only when no VM / World is alive: GameObject / OBJD / BHAV pointers become invalid.
     /// Files holding a GUID in keepGUIDs (e.g. the controller objects every lot creates) stay loaded.

@@ -6,6 +6,11 @@
 // sims app — see App.h
 #include "app/App.h"
 #include "common/VitaLotTrace.h"
+#include "common/TS1RoutePolicy.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <filesystem>
+#endif
+#include "common/VitaHudTrace.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "files/LoadProgress.h"
 #if defined(__vita__)
@@ -197,9 +202,17 @@ bool App::Init(const Config& cfg) {
     FSO::Files::Formats::IFF::Chunks::STR::DefaultLangCode =
         static_cast<FSO::Files::Formats::IFF::Chunks::STRLangCode>(cfg.LanguageCode);
     _Cfg = cfg;
+#if defined(__linux__) && !defined(__ANDROID__)
+    std::error_code routeMarkerError;
+    FSO::Common::TS1RoutePolicy::IndexedWeights = !cfg.SaveRoot.empty() &&
+        std::filesystem::is_regular_file(std::filesystem::path(cfg.SaveRoot) / "vita-route-grid", routeMarkerError);
+#endif
     if (_Cfg.Desktop) {
         if (_Cfg.DesktopWidth < 800 || _Cfg.DesktopHeight < 600 ||
             _Cfg.DesktopWidth > 3840 || _Cfg.DesktopHeight > 2160) return false;
+        if ((_Cfg.DesktopLotWidth == 0) != (_Cfg.DesktopLotHeight == 0)) return false;
+        if (_Cfg.DesktopLotWidth && (_Cfg.DesktopLotWidth < 800 || _Cfg.DesktopLotHeight < 480 ||
+            _Cfg.DesktopLotWidth > 3840 || _Cfg.DesktopLotHeight > 2160)) return false;
         Top.Resize(_Cfg.DesktopWidth, _Cfg.DesktopHeight);
     }
     InstallLoadHooks(); // TS1(sims): step log + loading progress (front/AppFlow.cpp)
@@ -223,6 +236,165 @@ void App::DrawButton(Canvas& c, const Rect& r, const std::string& label, bool on
 // back to the neighbourhood without saving (FinishLeave also stops the lot's radios, TVs and loops through
 // GameAudio::LeaveLot before its VM goes away)
 void App::LeaveLot() { FinishLeave(false, false); }
+
+bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const {
+    if (!_Cfg.PortableDeferredSimulation || !_Cfg.PortableGpuWorld || !_Cfg.Desktop ||
+        dtMs <= 0 || flowConsumed || !_HostSurfaceAvailable || HostPausesSimulation() ||
+        _DesktopQuitPending || QuitRequested || _PendingLeave || _PendingTutorialReset ||
+        _TravelPending || _TravelSavePrompt!=TravelSavePrompt::None || _InitialVacationSavePending ||
+        _Saving || !_Session || !_Lot || !_Front || _Front->Picking() ||
+        !_Session->CanEnterLive() || !_Session->VM() || !_Session->VM()->TS1 ||
+        _Session->VM()->TS1RestrictedDispatch() || _Session->VM()->Departure.caller ||
+        _Session->TutorialCompletionPending || !_Session->Dialogs.empty() ||
+        _Lot->CurrentMode!=LotScreen::Mode::Live || _Lot->EffectiveSpeed()==0 ||
+        _Lot->LeaveRequested || _Lot->QuitRequested || _Lot->CheatRequested || _Lot->Pie.IsOpen ||
+        Cheats.Open || !CheatState::Get().Sweep || (_LotDialog && _LotDialog->Open) ||
+        front::GameOptions::Get().Pending!=front::GameOptions::Action::None)
+        return false;
+    if (in.PointerCancelled || in.Held || in.Down || in.Touching || in.TouchDown || in.TouchUp ||
+        in.MouseRightHeld || in.MouseRightDown || in.MouseRightUp || in.WheelY || in.ReadingScroll ||
+        in.CircleX || in.CircleY || in.CStickX || in.CStickY || in.DesktopAccept || in.DesktopEscape ||
+        in.DesktopDelete || in.DesktopRotateLeft || in.DesktopRotateRight || in.DesktopCtrl ||
+        in.DesktopShift || in.DesktopAction!=DesktopCommand::None ||
+        !in.TextEvents.empty() || !in.TextUTF8.empty() || in.ConsoleText)
+        return false;
+    const auto* content=FSO::Content::Content::Get();
+    const auto* hood=content?content->Neighborhood.get():nullptr;
+    return hood && hood->GameState.PendingLotSwitch<=0;
+}
+
+void App::RunDeferredSimulation() {
+    if (!_DeferredSimulationMs) return;
+    const double elapsed=*_DeferredSimulationMs;
+    _DeferredSimulationMs.reset();
+    if (!_Session || !_Lot || !_Session->VM()) return;
+    AdvanceLiveSimulation(*_Session, *_Lot, elapsed,
+        _Cfg.PortableSimulationBatchMs>0?_Cfg.PortableSimulationBatchMs:_Cfg.VMBudgetMs);
+    // The ordinary draw refreshes derived room scores after simulation.
+    // Complete that preparation now, before handing the VM back to its host.
+    // The published scene owns its visual data independently.
+    if (_Session) if (auto* context=_Session->Context()) context->PrepareVisualLighting();
+    _DeferredSimulationCompleted=true;
+}
+
+void App::CompleteDeferredSimulation() {
+    if (!_DeferredSimulationCompleted) return;
+    _DeferredSimulationCompleted=false;
+    if (!_Session || !_Lot || !_Session->VM()) return;
+    SaveInitialVacationVisit();
+    if (_Session && _Session->VM() && !_Session->VM()->Departure.caller) FlushTutorialCompletion();
+}
+
+void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs,double budgetMs) {
+    auto& cheat = CheatState::Get();
+    double t0 = Now();
+    int done = 0;
+    if (s.VM()->TS1) {
+        const auto blockingDialog = [&s] {
+            return !s.Dialogs.empty() && s.Dialogs.front().Block;
+        };
+        const int requestedRaw = lot.OriginalRawSpeed();
+        if (_TS1AppliedRawSpeedRevision != lot.OriginalRawSpeedRevision()) {
+            _TS1AppliedRawSpeedRevision = lot.OriginalRawSpeedRevision();
+            // Original4ce710 compares the signed UI request to the owner
+            // BEFORE46d7b3 clamps it. An out-of-range new command therefore
+            // resets owner timing even if its effective rate stays the same.
+            if (_TS1Cadence.RawSpeed() != requestedRaw) {
+                _TS1Cadence.SetRawSpeed(requestedRaw);
+                _PortableDebt.Reset();
+            }
+        }
+        const int raw = _TS1Cadence.RawSpeed();
+        s.VM()->SetGlobalValue(16, int16_t(raw));
+        const bool restricted = s.VM()->TS1RestrictedDispatch();
+        const bool modal = (_LotDialog && _LotDialog->Open) || lot.EffectiveSpeed() == 0;
+        // Freeze owner passes for the presented Sim dialog, even in editor
+        // modes. Focus and sweep remain transient host controls. Modal-only suspension
+        // has no proved original global binding; do not run ordinary life
+        // behind it. Actual Pause/Build/Buy/Options use the source restricted
+        // dispatcher, including independent tutorial/controller objects.
+        const bool runSimulation = !HostPausesSimulation() && cheat.Sweep && !blockingDialog() && (!modal || restricted);
+        const bool boundedDebt = _Cfg.PortableFramePacing && _Cfg.PortableSimulationDebt && !restricted;
+        if (!runSimulation || restricted) _PortableDebt.Reset();
+        if (runSimulation) {
+            if (boundedDebt) _PortableDebt.BeginFrame(dtMs, _TS1Cadence.Period());
+            else _TS1Cadence.BeginFrame(dtMs);
+            // A portable sweep consumed its cadence token when it began.
+            // Resume its remaining owners without charging a second tick.
+            const auto takeOwnerPass = [&] {
+                if (boundedDebt && !_PortableDebt.HasFrameCapacity(done)) return false;
+                if (_Cfg.PortableFramePacing && !restricted && s.VM()->PortableOwnerSweepPending()) return true;
+                return boundedDebt ? _PortableDebt.TakePass() : _TS1Cadence.TakePass();
+            };
+            while (takeOwnerPass()) {
+#if defined(__vita__)
+                namespace trace = FSO::Common::VitaLotTrace;
+                const auto passStart = trace::Enabled ? trace::Now() : 0;
+#endif
+                {
+                    struct BudgetScope {
+                        FSO::SimAntics::VM* Machine = nullptr;
+                        ~BudgetScope() { if (Machine) Machine->EndPortableOwnerBudget(); }
+                    } budget;
+                    if (_Cfg.PortableFramePacing && budgetMs > 0 && !restricted) {
+                        budget.Machine = s.VM();
+                        budget.Machine->BeginPortableOwnerBudget(budgetMs - (Now() - t0));
+                    }
+                    s.Update(1, true);
+                }
+#if defined(__vita__)
+                if (trace::Enabled) {
+                    const auto elapsed = trace::Now() - passStart;
+                    trace::Current.OwnerTotal += elapsed;
+                    trace::Current.OwnerMax = std::max(trace::Current.OwnerMax, elapsed);
+                    ++trace::Current.OwnerPasses;
+                }
+#endif
+                ++done;
+                if (_TravelPending || s.VM()->Departure.caller || blockingDialog()) break;
+                if (budgetMs > 0 && (Now() - t0) >= budgetMs) break;
+            }
+            // Present the sampled pose with fractional world movement
+            // between owner passes.
+            if (!s.VM()->TS1RestrictedDispatch()) for (auto obj : s.VM()->Entities) {
+                auto avatar = dynamic_cast<VMAvatar*>(obj);
+                if (avatar && !avatar->Dead) avatar->FractionalAnim(boundedDebt ? _PortableDebt.Fraction() : _TS1Cadence.Fraction());
+            }
+        }
+    } else {
+    // Preserve the non-TS1 legacy half-frame adapter and relative cheat.
+    static const double UPS[4] = { 0, 60, 180, 600 };
+    int speed = lot.EffectiveSpeed(); // paused in buy/build/options and while a blocking dialog waits (TS1)
+    if (_LotDialog && _LotDialog->Open) speed = 0;
+    // Window focus is a transient presentation pause. Never overwrite Speed,
+    // the player's paused state, or a save merely because another app has focus.
+    if (HostPausesSimulation()) speed = 0;
+    if (!cheat.Sweep) speed = 0; // TS1(sims): "sweep off" stops the simulation
+    // TS1(sims): sim_speed -1000..1000 scales every speed setting, 1/16x .. 16x (the port's mapping; 0 = normal)
+    double ups = UPS[speed] * std::pow(2.0, cheat.SimSpeed / 250.0);
+    // A paused/edit frame must not spend a fractional tick retained from play.
+    // Unpause/travel starts accumulating normally on its next effective frame.
+    if (speed == 0) _UpdateAccum = 0;
+    _UpdateAccum += ups * dtMs / 1000.0;
+    _UpdateAccum = std::min(_UpdateAccum, ups * 0.25 + 2); // never queue more than 1/4 s of catch-up
+    int n = (int)_UpdateAccum;
+    while (done < n) {
+        s.Update(1);
+        done++;
+        // Publish a new blocking choice or committed departure before running
+        // another simulation update from this frame's catch-up budget.
+        if (_TravelPending || s.VM()->Departure.caller ||
+            std::any_of(s.Dialogs.begin(), s.Dialogs.end(), [](const auto& d) { return d.Block; })) {
+            _UpdateAccum = 0;
+            break;
+        }
+        if (budgetMs > 0 && (Now() - t0) > budgetMs) { _UpdateAccum = 0; break; }
+    }
+    if (done == n) _UpdateAccum = std::max(0.0, _UpdateAccum - n);
+    }
+    Stats.Updates = done;
+    Stats.Vm = Now() - t0;
+}
 
 void App::LiveFrame(const AppInput& in, double dtMs) {
     auto& s = *_Session;
@@ -355,7 +527,10 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
             const int16_t pause = Speed == 0 ? 1 : 0;
             // DVD46d956 clears the owner's accumulator on unpause, whereas
             // entering pause preserves it. Token credit is unaffected.
-            if (machine->GetGlobalValue(17) != 0 && pause == 0) _TS1Cadence.ResetOwner();
+            if (machine->GetGlobalValue(17) != 0 && pause == 0) {
+                _TS1Cadence.ResetOwner();
+                _PortableDebt.Reset();
+            }
             machine->SetGlobalValue(17, pause);
         }
     }
@@ -365,96 +540,15 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     // lot.LeaveRequested / QuitRequested are answered by LotFlow next frame (the TS1 "Save?" dialogs)
 
     // ---------------- simulation
-    double t0 = Now();
-    int done = 0;
-    if (s.VM()->TS1) {
-        const auto blockingDialog = [&s] {
-            return !s.Dialogs.empty() && s.Dialogs.front().Block;
-        };
-        const int requestedRaw = lot.OriginalRawSpeed();
-        if (_TS1AppliedRawSpeedRevision != lot.OriginalRawSpeedRevision()) {
-            _TS1AppliedRawSpeedRevision = lot.OriginalRawSpeedRevision();
-            // Original4ce710 compares the signed UI request to the owner
-            // BEFORE46d7b3 clamps it. An out-of-range new command therefore
-            // resets owner timing even if its effective rate stays the same.
-            if (_TS1Cadence.RawSpeed() != requestedRaw) _TS1Cadence.SetRawSpeed(requestedRaw);
-        }
-        const int raw = _TS1Cadence.RawSpeed();
-        s.VM()->SetGlobalValue(16, int16_t(raw));
-        const bool restricted = s.VM()->TS1RestrictedDispatch();
-        const bool modal = (_LotDialog && _LotDialog->Open) || lot.EffectiveSpeed() == 0;
-        // Freeze owner passes for the presented Sim dialog, even in editor
-        // modes. Focus and sweep remain transient host controls. Modal-only suspension
-        // has no proved original global binding; do not run ordinary life
-        // behind it. Actual Pause/Build/Buy/Options use the source restricted
-        // dispatcher, including independent tutorial/controller objects.
-        if (!HostPausesSimulation() && cheat.Sweep && !blockingDialog() && (!modal || restricted)) {
-            _TS1Cadence.BeginFrame(dtMs);
-            while (_TS1Cadence.TakePass()) {
-#if defined(__vita__)
-                namespace trace = FSO::Common::VitaLotTrace;
-                const auto passStart = trace::Enabled ? trace::Now() : 0;
-#endif
-                s.Update(1, true);
-#if defined(__vita__)
-                if (trace::Enabled) {
-                    const auto elapsed = trace::Now() - passStart;
-                    trace::Current.OwnerTotal += elapsed;
-                    trace::Current.OwnerMax = std::max(trace::Current.OwnerMax, elapsed);
-                    ++trace::Current.OwnerPasses;
-                }
-#endif
-                ++done;
-                if (_TravelPending || s.VM()->Departure.caller || blockingDialog()) break;
-                if (_Cfg.VMBudgetMs > 0 && (Now() - t0) > _Cfg.VMBudgetMs) break;
-            }
-            // Present the sampled pose with fractional world movement
-            // between owner passes.
-            if (!s.VM()->TS1RestrictedDispatch()) for (auto obj : s.VM()->Entities) {
-                auto avatar = dynamic_cast<VMAvatar*>(obj);
-                if (avatar && !avatar->Dead) avatar->FractionalAnim(_TS1Cadence.Fraction());
-            }
-        }
+    if (CanDeferSimulation(in, flowConsumed, dtMs)) {
+        _DeferredSimulationMs = dtMs;
     } else {
-    // Preserve the non-TS1 legacy half-frame adapter and relative cheat.
-    static const double UPS[4] = { 0, 60, 180, 600 };
-    int speed = lot.EffectiveSpeed(); // paused in buy/build/options and while a blocking dialog waits (TS1)
-    if (_LotDialog && _LotDialog->Open) speed = 0;
-    // Window focus is a transient presentation pause. Never overwrite Speed,
-    // the player's paused state, or a save merely because another app has focus.
-    if (HostPausesSimulation()) speed = 0;
-    if (!cheat.Sweep) speed = 0; // TS1(sims): "sweep off" stops the simulation
-    // TS1(sims): sim_speed -1000..1000 scales every speed setting, 1/16x .. 16x (the port's mapping; 0 = normal)
-    double ups = UPS[speed] * std::pow(2.0, cheat.SimSpeed / 250.0);
-    // A paused/edit frame must not spend a fractional tick retained from play.
-    // Unpause/travel starts accumulating normally on its next effective frame.
-    if (speed == 0) _UpdateAccum = 0;
-    _UpdateAccum += ups * dtMs / 1000.0;
-    _UpdateAccum = std::min(_UpdateAccum, ups * 0.25 + 2); // never queue more than 1/4 s of catch-up
-    int n = (int)_UpdateAccum;
-    while (done < n) {
-        s.Update(1);
-        done++;
-        // Publish a new blocking choice or committed departure before running
-        // another simulation update from this frame's catch-up budget.
-        if (_TravelPending || s.VM()->Departure.caller ||
-            std::any_of(s.Dialogs.begin(), s.Dialogs.end(), [](const auto& d) { return d.Block; })) {
-            _UpdateAccum = 0;
-            break;
-        }
-        if (_Cfg.VMBudgetMs > 0 && (Now() - t0) > _Cfg.VMBudgetMs) { _UpdateAccum = 0; break; }
+        AdvanceLiveSimulation(s, lot, dtMs,_Cfg.VMBudgetMs);
+        entryMark("vm");
+        SaveInitialVacationVisit();
+        // A newly accepted departure owns the next save.
+        if (!s.VM()->Departure.caller) FlushTutorialCompletion();
     }
-    if (done == n) _UpdateAccum = std::max(0.0, _UpdateAccum - n);
-    }
-    Stats.Updates = done;
-    Stats.Vm = Now() - t0;
-    entryMark("vm");
-
-    SaveInitialVacationVisit();
-
-    // A newly accepted departure owns the next save. Defer the automatic
-    // tutorial write so the player can still close without changing the save.
-    if (!s.VM()->Departure.caller) FlushTutorialCompletion();
 
     // Android can advance the lot behind Home while SDL owns no surface.
     // Its next visible frame renders from the same up-to-date world state.
@@ -486,6 +580,23 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
 #if defined(__vita__)
     if (trace::Enabled) trace::Current.CameraCut += trace::Now() - cameraStart;
 #endif
+    if (_Cfg.PortableGpuWorld) {
+        auto& worldState=s.World()->State;
+        worldState.PortablePoseBudget=_Cfg.PortablePoseBudget;
+        worldState.PortablePreparedObjects=_Cfg.PortablePreparedObjects;
+        worldState.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
+        worldState.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
+        worldState.PortableRawObjects=_Cfg.PortableRawObjects;
+        worldState.PortableNativeCensor=_Cfg.PortableNativeCensor;
+        s.World()->PoseBatch=_Cfg.PortablePoses;
+        s.World()->PublishAvatarReadModel=_Cfg.PortableAvatarReadModel;
+        const auto* selected=s.SelectedSim();
+        worldState.PortablePriorityAvatar=selected?selected->ObjectID:-1;
+        const bool gpu=s.SceneScale()==1 && s.World()->PortableSceneSupported() &&
+            (lot.CurrentMode==LotScreen::Mode::Live || lot.CurrentMode==LotScreen::Mode::Options);
+        if (!gpu && s.World()->HasPortableScene() && _Cfg.ReleasePortableGpu) _Cfg.ReleasePortableGpu();
+        s.World()->EnablePortableScene(gpu);
+    }
     s.Draw();
     Stats.World = Now() - t1;
     entryMark("world");
@@ -495,11 +606,21 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         snprintf(sb, sizeof sb, "vm %.1f ms (%d upd)  world %.1f  ui %.1f  pick %.1f", Stats.Vm, Stats.Updates, Stats.World, Stats.Ui, PickMsLast);
         lot.StatsLine = sb;
     }
+    // DrawTop paints the complete CPU scene or clears the whole transparent
+    // GPU HUD before drawing the panel. The exchanged buffer can be reused.
+    _ExchangedDesktopPixels=nullptr;
     lot.Draw();
+#if defined(__vita__)
+    namespace hud=FSO::Common::VitaHudTrace;
+    const auto modalStarted=hud::Enabled?hud::Now():0;
+#endif
     if (lot.CheatRequested) { lot.CheatRequested = false; OpenCheats(); } // TS1(sims): Options panel "Cheat"
     const bool simDialogDrawn = _SimDialog->Draw(s, lot, Top, UI());
     if (lot.CurrentMode == LotScreen::Mode::Options) front::GameOptions::Get().DrawHelp(Top, dtMs);
     const bool lotDialogDrawn = _LotDialog && _LotDialog->Open && _LotDialog->Draw(UI());
+#if defined(__vita__)
+    if(hud::Enabled){++hud::Current.Frames;hud::Current.Modal+=hud::Now()-modalStarted;}
+#endif
     Stats.Ui = Now() - t2;
     _DrawnFrame = {};
     _DrawnFrame.scene = FramePresentation::Scene::Lot;
@@ -568,18 +689,92 @@ bool App::HostPausesSimulation() const {
     return _Cfg.HostFocusEvents && !_HostFocused && _Front && !_Front->Settings().BackgroundSimulation;
 }
 
+bool App::ResizeDesktopCanvas(bool lot) {
+    if (!_Cfg.Desktop || !_Cfg.DesktopLotWidth) return false;
+    const int width = lot ? _Cfg.DesktopLotWidth : _Cfg.DesktopWidth;
+    const int height = lot ? _Cfg.DesktopLotHeight : _Cfg.DesktopHeight;
+    if (Top.Width == width && Top.Height == height) return false;
+    Top.Resize(width,height);
+    return true;
+}
+
+std::shared_ptr<const FSO::LotView::PortableSceneFrame> App::PortableWorldFrame() const {
+#if defined(__vita__)
+    if (_Cfg.PortableTravelLoadingVariants && _LoadTravel &&
+        _DrawnFrame.scene == FramePresentation::Scene::Loading) return nullptr;
+#endif
+    return _Mode==Mode::Live && _Session && _Session->World() ?
+        _Session->World()->PortableFrame() : nullptr;
+}
+
+void App::DisablePortableGpu() {
+    _Cfg.PortableGpuWorld=false;
+    if (_Cfg.ReleasePortableGpu) _Cfg.ReleasePortableGpu();
+    if (_Session && _Session->World()) _Session->World()->EnablePortableScene(false);
+}
+
+bool App::ExchangePortableDesktopPixels(const std::shared_ptr<std::vector<uint32_t>>& previous) {
+    if (!previous || _ExchangedDesktopPixels || !_Cfg.Desktop || !_Cfg.PortableGpuWorld ||
+        !_HostSurfaceAvailable || _Mode!=Mode::Live || !_Session || !_Lot ||
+        _Lot->CurrentMode!=LotScreen::Mode::Live || !_Session->World() || !_Session->World()->PortableFrame() ||
+        _DesktopQuitPending || _PendingLeave || _PendingTutorialReset || _TravelPending ||
+        _TravelSavePrompt!=TravelSavePrompt::None || _InitialVacationSavePending || _Saving ||
+        _Lot->LeaveRequested || _Lot->QuitRequested || _Lot->CheatRequested || _Lot->Pie.IsOpen ||
+        Cheats.Open || !_Session->Dialogs.empty() || (_LotDialog && _LotDialog->Open) ||
+        !_Session->VM() || _Session->VM()->Departure.caller || !_Front || _Front->Picking() ||
+        front::GameOptions::Get().Pending!=front::GameOptions::Action::None)
+        return false;
+    const auto* content=FSO::Content::Content::Get();
+    const auto* hood=content?content->Neighborhood.get():nullptr;
+    if (!hood || hood->GameState.PendingLotSwitch>0) return false;
+    if (Top.Px.size()!=size_t(Top.Width)*Top.Height) return false;
+    previous->resize(Top.Px.size());
+    Top.Px.swap(*previous);
+    _ExchangedDesktopPixels=previous;
+    return true;
+}
+
+void App::RestoreExchangedDesktopPixels() noexcept {
+    if (!_ExchangedDesktopPixels) return;
+    if (Top.Px.size()==_ExchangedDesktopPixels->size())
+        std::copy(_ExchangedDesktopPixels->begin(),_ExchangedDesktopPixels->end(),Top.Px.begin());
+    _ExchangedDesktopPixels=nullptr;
+}
+
 void App::EnterLoadedLot() {
     _Front->EnteredLot();
     ApplyPlaySettings();
     _UpdateAccum = 0;
     _TS1Cadence = {};
+    _PortableDebt.Reset();
     // A speed chosen on another lot must not override this lot's saved pause.
     CheatState::Get().SetTS1RawSimSpeed(760);
     Speed = _Session->CanEnterLive() && _Session->VM()->GetGlobalValue(17) == 0 ? 1 : 0;
+    if (_Cfg.PreparePortableLotResources) {
+        _Cfg.PreparePortableLotResources(*_Session);
+    }
 #if defined(__vita__)
-    FSO::Files::WarmVitaSpritePayloadCache(_LoadHouse);
+    else FSO::Files::WarmVitaSpritePayloadCache(_LoadHouse);
 #endif
+    _Session->World()->State.PortableNativeCensor=_Cfg.PortableNativeCensor;
+    if (_Cfg.PortableGpuWorld && _Session->CanEnterLive() && _Session->SceneScale()==1 &&
+        _Session->World()->PortableSceneSupported()) {
+        _Session->World()->State.PortablePoseBudget=_Cfg.PortablePoseBudget;
+        _Session->World()->State.PortablePreparedObjects=_Cfg.PortablePreparedObjects;
+        _Session->World()->State.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
+        _Session->World()->State.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
+        _Session->World()->State.PortableRawObjects=_Cfg.PortableRawObjects;
+        _Session->World()->PoseBatch=_Cfg.PortablePoses;
+        _Session->World()->PublishAvatarReadModel=_Cfg.PortableAvatarReadModel;
+        const auto* selected=_Session->SelectedSim();
+        _Session->World()->State.PortablePriorityAvatar=selected?selected->ObjectID:-1;
+        _Session->World()->EnablePortableScene(true);
+        _Session->Draw();
+        auto frame=_Session->World()->PortableFrame();
+        if (frame && _Cfg.WarmPortableGpu && !_Cfg.WarmPortableGpu(std::move(frame))) DisablePortableGpu();
+    }
     _Mode = Mode::Live;
+    ResizeDesktopCanvas(true);
     FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": first frame");
     _TraceFirstLotFrame = _Cfg.LotOpenProbe != nullptr;
     MarkLotOpen(LotOpenPhase::BeforeRender);
@@ -588,6 +783,14 @@ void App::EnterLoadedLot() {
 }
 
 void App::Frame(const AppInput& inRaw, double dtMs) {
+    RunDeferredSimulation();
+    CompleteDeferredSimulation();
+    Canvas::EndTransparentFrame();
+    Top.InvalidateHudCoverage();
+    struct EndOverlay {
+        App& Owner;
+        ~EndOverlay() { Canvas::EndTransparentFrame(); Owner.RestoreExchangedDesktopPixels(); }
+    } endOverlay{*this};
     const auto previousDrawnFrame = _DrawnFrame;
     _DrawnFrame = {};
     _Time += dtMs;
@@ -599,7 +802,16 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
     Stats = FrameStats();
     // TS1(sims): the cheat console (app/ui/UICheatConsole.h) in the neighbourhood and on a lot
     bool chord = false;
+    const bool resized = ResizeDesktopCanvas(_Mode == Mode::Live && (!_Front || !_Front->Picking()));
     AppInput in = FilterChord(inRaw, chord);
+    if (resized) {
+        // Edges sampled in the preceding geometry must never hit a new screen.
+        in = AppInput();
+        in.DesktopPointer = true;
+        in.PointerCancelled = true;
+        in.TouchX = in.TouchY = -1;
+        chord = false;
+    }
 #ifndef __3DS__
     if (in.QueueTouchCancel && PortableReadingArea().Contains(in.TouchX, in.TouchY))
         in.QueueTouchCancel.reset();
@@ -636,6 +848,10 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
         Cheats.Log = &Log;
         if (Cheats.Update(in)) { in.Down &= ~(uint32_t)(BTN_A | BTN_B); }
     }
+#ifndef __3DS__
+    if(_Front)_Front->MapAtlasAllowed=_MapAtlasEnabled&&_Mode==Mode::Front&&!Cheats.Open&&
+        !(_LotDialog&&_LotDialog->Open);
+#endif
     const auto drawLotLoadNotice = [&] {
         _Front->Frame(AppInput{}, dtMs, Top, UI());
         _DrawnFrame = _Front->DrawnFrame();
@@ -687,7 +903,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
                 _Front->BeginLotLoading();
                 _LastAudioPump = Now();
             }
-            if (_LoadTravel) _Front->DrawTravelLoading(_LoadHouse, _TravelFrom, Top, UI());
+            if (_LoadTravel) _Front->DrawTravelLoading(_LoadHouse, _TravelFrom, Top, UI(), _TravelLoadingVariant);
             else _Front->DrawLotLoading(_LoadHouse, Top, UI());
             if (!retainFrame) {
                 _DrawnFrame.scene = FramePresentation::Scene::Loading;
@@ -720,10 +936,13 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             bool outOfMemory = false;
             // TS1(sims): any exception (std::bad_alloc on the 3DS) ends on the error screen + log.txt instead of
             // retrying the load every frame
+            const bool separateLotCanvas=_Cfg.Desktop&&_Cfg.DesktopLotWidth;
+            const int lotWidth=separateLotCanvas ? _Cfg.DesktopLotWidth : Top.Width;
+            const int lotHeight=separateLotCanvas ? _Cfg.DesktopLotHeight : Top.Height;
             try {
-                loaded = openedPurchase ? s->ActivateOpenedHouse(Top.Width, Top.Height, _Cfg.ScrollBuffer, err,
+                loaded = openedPurchase ? s->ActivateOpenedHouse(lotWidth, lotHeight, _Cfg.ScrollBuffer, err,
                                                                  false, firstHomeEntry)
-                                   : s->Load(_LoadHouse, Top.Width, Top.Height, _Cfg.ScrollBuffer, err,
+                                   : s->Load(_LoadHouse, lotWidth, lotHeight, _Cfg.ScrollBuffer, err,
                                              travel, firstHomeEntry);
                 if (loaded && firstHomeEntry) loaded = _Front->Model().CompleteHomeEntry(_LoadHouse, err);
             }

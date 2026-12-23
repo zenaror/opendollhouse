@@ -135,5 +135,19 @@ int main(){
     source.pixels.pop_back();compare(f,source,{0,0,1,1},std::nullopt,false);
     source=image(1,1);source.bit_count=24;compare(f,source,{0,0,1,1},std::nullopt,true);
     source.width=UINT32_MAX;source.height=UINT32_MAX;compare(f,source,{0,0,1,1},std::nullopt,false);
+    // A GPU overlay must keep the pie-menu disc translucent when its world
+    // is composed separately; the opaque desktop path above stays exact.
+    const odh::BitmapImage rgba{4,1,32,true,{{255,0,255,255},{0,0,0,255},{40,80,120,128},{255,0,255,0}},0};
+    odh::RasterFrame overlay{};
+    overlay.width=4;overlay.height=1;overlay.preserve_alpha=true;
+    overlay.pixels.assign(4,Pixel{0,0,0,0});
+    (void)odh::blit_rgba_bitmap(overlay,rgba,{0,0,4,1});
+    if(overlay.pixels[2]!=Pixel{20,40,60,128}||overlay.pixels[3]!=Pixel{0,0,0,0})
+        throw std::runtime_error("RGBA overlay lost premultiplied alpha");
+    const odh::BitmapImage disc{1,1,32,true,{{0,0,0,128}},0};
+    (void)odh::blit_rgba_bitmap(overlay,disc,{2,0,1,1});
+    if(overlay.pixels[2]!=Pixel{10,20,30,192})
+        throw std::runtime_error("translucent pie decoration became opaque");
+
     std::cout<<"Compared "<<comparisons<<" bitmap cases with the previous algorithm\n";
 }

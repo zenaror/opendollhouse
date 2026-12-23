@@ -413,7 +413,15 @@ static int loadingArt(const std::string& root) {
  shown.Clear(initial);
  DrawLotLoadStart(shown,shown,nullptr,false);
  require(std::all_of(shown.Px.begin(),shown.Px.end(),[&](auto px){return px==initial;}),"home replaced the desktop map");
- for(const auto* resource:{"kNeighborhoodGo","kDTGo","kVacationGo","kVacationGo2","kStudiotownGo","kMagicLandGo"}) {
+ require(std::string(FrontEnd::TravelLoadingVariant(85,5,false,false))=="kStudiotownFanGo","Studio fan trip did not select tram");
+ require(std::string(FrontEnd::TravelLoadingVariant(85,5,true,false))=="kStudiotownGo","Studio fame trip did not select limousine");
+ require(std::string(FrontEnd::TravelLoadingVariant(94,5,false,false))=="kMagicLandHoleGo","Magic portal did not select hole");
+ require(std::string(FrontEnd::TravelLoadingVariant(94,5,false,true))=="kMagicLandGo","Magic phone did not select balloon");
+ require(std::string(FrontEnd::TravelLoadingVariant(5,94,false,false))=="kMagicLandHoleGo","Magic hole return selected wrong transport");
+ require(std::string(FrontEnd::TravelLoadingVariant(5,94,false,true))=="kMagicLandGo","Magic phone return selected wrong transport");
+ require(FrontEnd::TravelLoadingVariant(85,5,std::nullopt,false)==nullptr,"Unknown Studio traveller changed fallback");
+ require(FrontEnd::TravelLoadingVariant(45,5,true,false)==nullptr,"Vacation was changed by Studio fame");
+ for(const auto* resource:{"kNeighborhoodGo","kDTGo","kVacationGo","kVacationGo2","kStudiotownGo","kStudiotownFanGo","kMagicLandGo","kMagicLandHoleGo"}) {
   Canvas expected;
   require(ui.Load(resource,expected,false)&&expected.Width==800&&expected.Height==600,"destination artwork unavailable");
   DrawLotLoadStart(shown,shown,resource,false);
@@ -442,7 +450,7 @@ static int loadingArt(const std::string& root) {
  auto first=bottom.Px;
  DrawLotLoadBar(bottom,0.75f);
  require(bottom.Px!=first,"missing dual-screen load progress");
- std::cout<<"PASS: six clean desktop destination pictures; localized handheld status, single/dual screen homes, progress."<<std::endl;
+ std::cout<<"PASS: eight clean desktop destination pictures and travel variant selection; localized handheld status, single/dual screen homes, progress."<<std::endl;
  return 0;
 }
 static int lotLoadingAudio(App& app, const std::string& mode, bool& titleMusicRequested) {

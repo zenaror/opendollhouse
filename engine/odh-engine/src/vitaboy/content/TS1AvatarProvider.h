@@ -90,6 +90,10 @@ public:
     std::unordered_map<std::string, std::string> AnimHostBCF;
     /// All declared suits for the clothes/CAS catalog, including unindexed custom hosts.
     const std::unordered_map<std::string, std::string>& AllSuitHosts();
+#if defined(__vita__)
+    // Build the existing name index during a loading screen, without retaining parsed meshes.
+    bool PrepareSuitNamesForLoading();
+#endif
     std::unordered_map<std::string, std::string> SkelHostBCF;
 
     size_t LoadedFiles() const { return BCFCache.size(); }
@@ -104,6 +108,9 @@ private:
     std::vector<std::string> PendingSuitHosts;
     std::string NamesCache, NamesKey;
     bool LooseNamesLoaded = false;
+#if defined(__vita__)
+    bool ReportingSuitIndexProgress = false;
+#endif
     void EnsureLooseNames();
     void CollectUnindexedHosts();
     void DiscoverSuits(const std::string* wanted);
@@ -120,10 +127,11 @@ class TS1BMFProvider {
 public:
     explicit TS1BMFProvider(TS1Provider* provider) : BaseProvider(provider) {}
     FSO::Vitaboy::Mesh* Get(const std::string& name);
+    std::shared_ptr<FSO::Vitaboy::Mesh> GetShared(const std::string& name);
     void Clear() { Cache.clear(); } // FIX(sims): see TS1AvatarContent::ReleaseCaches
 private:
     TS1Provider* BaseProvider;
-    std::unordered_map<std::string, std::unique_ptr<FSO::Vitaboy::Mesh>> Cache;
+    std::unordered_map<std::string, std::shared_ptr<FSO::Vitaboy::Mesh>> Cache;
 };
 
 /// FSO.Content.TS1.TS1AvatarTextureProvider: .bmp (then .tga, unsupported) by name.
@@ -131,12 +139,13 @@ class TS1AvatarTextureProvider {
 public:
     explicit TS1AvatarTextureProvider(TS1Provider* provider) : BaseProvider(provider) {}
     FSO::Vitaboy::Texture* Get(const std::string& name);
+    std::shared_ptr<FSO::Vitaboy::Texture> GetShared(const std::string& name);
     size_t MemoryBytes() const;
     size_t TrimForNextLot(const std::vector<std::string>& residentHeads);
     void Clear() { Cache.clear(); } // FIX(sims): see TS1AvatarContent::ReleaseCaches
 private:
     TS1Provider* BaseProvider;
-    std::unordered_map<std::string, std::unique_ptr<FSO::Vitaboy::Texture>> Cache;
+    std::unordered_map<std::string, std::shared_ptr<FSO::Vitaboy::Texture>> Cache;
 };
 
 /// The avatar half of FSO.Content.Content for TS1 data (singleton).
@@ -152,6 +161,9 @@ public:
     /// avatar file index (22k names), so the first Sim of a boot (Create-A-Sim, a lot) does not walk the install tree
     /// (~360 directory operations, ~20 s on the 3DS SD card) and open ~80 archives. Empty = no cache.
     static std::string InstallSignature;
+#if defined(__vita__)
+    inline static bool PrewarmSuitNamesOnLoad = false;
+#endif
     /// Returns true when the TS1 avatar data (Animation.far / Skins) was found.
     bool EnsureInit();
     bool Initialized() const { return m_Initialized && m_HaveData; }

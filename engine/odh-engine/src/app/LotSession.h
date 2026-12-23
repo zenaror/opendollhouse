@@ -108,6 +108,11 @@ public:
     std::optional<st::Point> EditorCameraScroll() const;
     uint32_t PlayerScrollRevision = 0;
     PickResult PickDisplayObject(int x, int y, int radius = 3);
+#if defined(__vita__)
+    using PortableHoverPicker=std::function<std::optional<int16_t>(int,int,int,int)>;
+    void SetPortableHoverPicker(PortableHoverPicker picker) { _PortableHoverPicker=std::move(picker); }
+    int16_t PickDisplayedHover(int x,int y,int radius=3);
+#endif
     bool ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std::string& error,
                              bool travel = false, bool firstHomeEntry = false);
 
@@ -226,6 +231,9 @@ public:
     bool EntityScreenPos(FSO::SimAntics::VMEntity* e, float& sx, float& sy, float heightTiles = 0.0f);
 
 private:
+#if defined(__vita__)
+    PortableHoverPicker _PortableHoverPicker;
+#endif
     OpenProbe _OpenProbe = nullptr;
     void MarkOpen(FSO::SimAntics::LotOpenPhase phase, uint32_t detail = 0) const noexcept {
         if (_OpenProbe) _OpenProbe(phase, HouseNumber, detail);

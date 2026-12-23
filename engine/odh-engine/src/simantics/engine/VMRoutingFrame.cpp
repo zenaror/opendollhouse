@@ -8,6 +8,11 @@
 #include <cstdlib>
 #include <stdexcept>
 #include "simantics/engine/VMRoutingFrame.h"
+#include "common/VitaLotTrace.h"
+#include "common/TS1RoutePolicy.h"
+#if defined(__vita__)
+#include "common/VitaRouteTrace.h"
+#endif
 #include "simantics/engine/VMTS1WaterSupport.h"
 #include "simantics/engine/VMThread.h"
 #include "simantics/engine/VMSimanticsException.h"
@@ -418,13 +423,32 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
         (caller.GetPersonData(static_cast<VMPersonDataVariable>(84))&1);
     TS1RouteSceneInput scene;
     scene.RoomRouteFlag72=roomRecord.Outside;
-    if (!exceptional) scene=TS1CollectRouteRoomScene(caller,true,simapp::CheatState::Get().MoveObjects);
+#if defined(__vita__)
+    namespace trace=FSO::Common::VitaRouteTrace;
+    if(trace::Enabled)++trace::Current.Queries;
+#endif
+    if (!exceptional) {
+#if defined(__vita__)
+        trace::Timer timer(trace::Current.Scene);
+#endif
+        scene=TS1CollectRouteRoomScene(caller,true,simapp::CheatState::Get().MoveObjects);
+    }
     const bool ordinaryStyle=caller.GetValue(VMStackObjectVariable::WalkStyle)==0;
     scene.OptionalPhaseRequested=ordinaryStyle || !scene.RoomRouteFlag72;
     std::vector<TS1RouteRect> weightsA,weightsB;
     if (!exceptional) {
-        weightsA=TS1CollectRouteObjectObstacles(caller, ignoredBlocker);
-        auto built=BuildTS1RouteScene(scene);
+        {
+#if defined(__vita__)
+            trace::Timer timer(trace::Current.Obstacles);
+#endif
+            weightsA=TS1CollectRouteObjectObstacles(caller, ignoredBlocker);
+        }
+        auto built=[&]{
+#if defined(__vita__)
+            trace::Timer timer(trace::Current.Build);
+#endif
+            return BuildTS1RouteScene(scene);
+        }();
         if (built.Status!=TS1RouteSceneStatus::Ready) return std::nullopt;
         weightsB=std::move(built.Rectangles);
     }
@@ -447,11 +471,37 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
     if (options.LimitSize) options.MaxSize=128;
     const int64_t budget=std::min<int64_t>(1000,int64_t(tileCount)*goals.size()+50);
     VMTS1RouteGraph graph;
+    graph.EnableIndexedWeights(FSO::Common::TS1RoutePolicy::UseIndexedWeights() &&
+        weightsA.size()+weightsB.size()>=48);
     const st::Point start(position.x,position.y);
     const auto run=[&](TS1RouteGraphOptions config) {
-        if (!graph.Begin(start,goals,weightsA,weightsB,config)) return false;
-        while ((graph.State.Stage==TS1RouteGraphStage::Searching || graph.State.Stage==TS1RouteGraphStage::Refining) &&
-               int64_t(graph.State.SearchSteps+graph.State.RefineSteps)<=budget) graph.Step();
+        const bool begun=[&]{
+#if defined(__vita__)
+            trace::Timer timer(trace::Current.Begin);
+#endif
+            return graph.Begin(start,goals,weightsA,weightsB,config);
+        }();
+        if (!begun) return false;
+        const auto withinBudget=[&]{return int64_t(graph.State.SearchSteps+graph.State.RefineSteps)<=budget;};
+        {
+#if defined(__vita__)
+            trace::Timer timer(trace::Current.Search);
+#endif
+            while (graph.State.Stage==TS1RouteGraphStage::Searching&&withinBudget()) graph.Step();
+        }
+        {
+#if defined(__vita__)
+            trace::Timer timer(trace::Current.Refine);
+#endif
+            while (graph.State.Stage==TS1RouteGraphStage::Refining&&withinBudget()) graph.Step();
+        }
+#if defined(__vita__)
+        if(trace::Enabled){
+            auto& s=trace::Current;++s.GraphRuns;s.Weights+=graph.State.Weights.size();
+            s.Regions+=graph.State.Regions.size();s.Nodes+=graph.State.Nodes.size();s.Growth+=graph.State.GrowthAttempts;
+            s.SearchSteps+=graph.State.SearchSteps;s.RefineSteps+=graph.State.RefineSteps;
+        }
+#endif
         return !graph.State.Points.empty() && (graph.State.Stage==TS1RouteGraphStage::Done ||
                                               graph.State.Stage==TS1RouteGraphStage::Refining);
     };
@@ -852,6 +902,9 @@ bool VMRoutingFrame::HasTS1TargetLossStop() const {
 }
 
 VMPrimitiveExitCode VMRoutingFrame::Tick() {
+#if defined(__vita__)
+    FSO::Common::VitaLotTrace::VmOperationScope scope(FSO::Common::VitaLotTrace::RoutingOperation);
+#endif
     if (IsTS1PassageReplanning()) {
         const auto* blocker = PassageWait->Blocker;
         if (!blocker || !PassageWait->PendingOn(blocker->Thread.get())) PassageWait.reset();

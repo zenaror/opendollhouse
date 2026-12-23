@@ -8,8 +8,10 @@
 #include "world/World2D.h"
 #include "world/utils/MosaicDepth.h"
 #include "world/WorldState.h"
+#include "world/PortableScene.h"
 #include "common/TS1/TS1TerrainLighting.h"
 #include "common/VitaLotTrace.h"
+#include "common/VitaReplayFloorTrace.h"
 #include "world/model/Blueprint.h"
 #include "world/utils/_2DWorldBatch.h"
 #include "content/ContentManager.h"
@@ -75,21 +77,27 @@ static std::vector<st::Rectangle> TerrainPanAreas(const st::Rectangle& old, cons
     return areas;
 }
 
-bool World2D::ObjectView::operator==(const ObjectView& o) const {
+bool World2D::ObjectView::SameInputs(const ObjectView& o) const {
     return Object == o.Object && Graphic == o.Graphic && Definition == o.Definition && Position == o.Position &&
-        Bounds.X == o.Bounds.X && Bounds.Y == o.Bounds.Y && Bounds.Width == o.Bounds.Width &&
-        Bounds.Height == o.Bounds.Height && Flags == o.Flags && Flags2 == o.Flags2 &&
+        Flags == o.Flags && Flags2 == o.Flags2 &&
         Identity == o.Identity && ObjectID == o.ObjectID && Room == o.Room && Level == o.Level &&
         Direction == o.Direction && Visible == o.Visible && Hidden == o.Hidden &&
-        Rejected == o.Rejected && Partial == o.Partial && Eligible == o.Eligible;
+        Rejected == o.Rejected;
 }
 
-bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
+bool World2D::ObjectView::operator==(const ObjectView& o) const {
+    return SameInputs(o) && Bounds.X == o.Bounds.X && Bounds.Y == o.Bounds.Y &&
+        Bounds.Width == o.Bounds.Width && Bounds.Height == o.Bounds.Height &&
+        Partial == o.Partial && Eligible == o.Eligible;
+}
+
+bool World2D::CaptureObjects(WorldState& state, bool& memberChanged,bool preparedBoundsValid) {
     const auto bits = [](float value) { uint32_t result; std::memcpy(&result, &value, 4); return uint64_t(result); };
     const auto& bounds = state.ThumbnailGroundBounds;
-    FrameView = {{uint64_t(state.DrawOOB) | (uint64_t(state.RenderingThumbnail) << 1) |
+    FrameView={{uint64_t(state.DrawOOB) | (uint64_t(state.RenderingThumbnail) << 1) |
         (uint64_t(state.SimpleTerrain) << 2) | (uint64_t(state.DrawRoofs) << 3) |
-        (uint64_t(state.DynamicCutaway) << 4) | (uint64_t(state.OriginalSpriteAntialiasing) << 5),
+        (uint64_t(state.DynamicCutaway) << 4) | (uint64_t(state.OriginalSpriteAntialiasing) << 5) |
+        (uint64_t(state.PortableRawObjects) << 6),
         uint64_t(bounds.X), uint64_t(bounds.Y),
         uint64_t(bounds.Width), uint64_t(bounds.Height), uint64_t(state.Zoom()), uint64_t(state.Rotation()),
         uint64_t(state.Level()), uint64_t(state.BuildMode()), bits(state.PreciseZoom()),
@@ -97,6 +105,9 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
         bits(state.WorldSpace.CadgeWidth), bits(state.WorldSpace.CadgeBaseLine),
         bits(state.WorldSpace.TilePxWidthHalf), bits(state.WorldSpace.TilePxHeightHalf)}};
     bool changed = !HaveObjectView || FrameView != PreviousView;
+    const bool raw=state.PortableScene && state.PortableRawObjects;
+    const bool prepared=state.PortableScene && (state.PortablePreparedObjects || raw);
+    const bool canReuse=prepared && preparedBoundsValid && !changed && PreviousPreparedObjectView;
     const bool hadMembers = ResolveAllObjects || std::any_of(PreviousObjects.begin(), PreviousObjects.end(),
         [](const ObjectView& view) { return view.Resolved; });
     if (changed && hadMembers) memberChanged = true;
@@ -108,27 +119,36 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
             ObjectView view;
             view.Object = obj; view.ObjectID = obj->ObjectID; view.Identity = obj->ID;
             view.Resolved = obj->renderInfo.Composited;
-            const auto position = obj->DrawPosition();
-            bool eligible = obj->VisibleForRendering() && !obj->CutawayHidden() && obj->Level <= state.Level() &&
-                (state.DrawOOB || !(position.X < -2043 && position.Y < -2043));
-            if (state.RenderingThumbnail && bounds.Width > 0)
-                eligible &= position.X >= bounds.Left() && position.X < bounds.Right() &&
-                    position.Y >= bounds.Top() && position.Y < bounds.Bottom();
-            if (eligible) {
-                view.Bounds = ObjectScreenBounds(obj, state, &position);
-                eligible = view.Bounds.Width > 0 && view.Bounds.X < Origin.X + Composite.Width &&
-                    view.Bounds.Y < Origin.Y + Composite.Height && view.Bounds.Right() > Origin.X &&
-                    view.Bounds.Bottom() > Origin.Y;
+            const size_t index=FrameObjects.size();
+            const auto position=prepared?obj->PreparedDrawPosition():obj->DrawPosition();
+            const auto captureInputs=[&](bool visible) {
+                view.Position=position;view.Graphic=obj->DGRP;view.Definition=obj->Obj;
+                view.Flags=obj->DynamicSpriteFlags;view.Flags2=obj->DynamicSpriteFlags2;
+                view.Room=obj->Room;view.Level=obj->Level;view.Direction=int(obj->Direction);
+                view.Visible=visible;view.Hidden=obj->CutawayHidden();view.Rejected=obj->PlacementRejected();
+            };
+            if(prepared)captureInputs(obj->VisibleForRendering());
+            if(canReuse && index<PreviousObjects.size() && view.SameInputs(PreviousObjects[index])) {
+                const auto& before=PreviousObjects[index];
+                view.Bounds=before.Bounds;view.Eligible=before.Eligible;view.Partial=before.Partial;
+            } else {
+                bool eligible = obj->VisibleForRendering() && !obj->CutawayHidden() && obj->Level <= state.Level() &&
+                    (state.DrawOOB || !(position.X < -2043 && position.Y < -2043));
+                if (state.RenderingThumbnail && bounds.Width > 0)
+                    eligible &= position.X >= bounds.Left() && position.X < bounds.Right() &&
+                        position.Y >= bounds.Top() && position.Y < bounds.Bottom();
+                if (eligible && !raw) {
+                    view.Bounds = ObjectScreenBounds(obj, state, &position);
+                    eligible = view.Bounds.Width > 0 && view.Bounds.X < Origin.X + Composite.Width &&
+                        view.Bounds.Y < Origin.Y + Composite.Height && view.Bounds.Right() > Origin.X &&
+                        view.Bounds.Bottom() > Origin.Y;
+                }
+                view.Eligible = eligible;
+                if (eligible) {
+                    if(!prepared)captureInputs(obj->Visible);
+                    if (!raw) view.Partial=obj->PreparedSpriteHasPartialAlpha();
+                } else view.Bounds = {};
             }
-            view.Eligible = eligible;
-            if (eligible) {
-                view.Position = position; view.Graphic = obj->DGRP; view.Definition = obj->Obj;
-                view.Flags = obj->DynamicSpriteFlags; view.Flags2 = obj->DynamicSpriteFlags2;
-                view.Room = obj->Room; view.Level = obj->Level; view.Direction = int(obj->Direction);
-                view.Visible = obj->Visible; view.Hidden = obj->CutawayHidden();
-                view.Rejected = obj->PlacementRejected(); view.Partial = obj->PreparedSpriteHasPartialAlpha();
-            } else view.Bounds = {};
-            const size_t index = FrameObjects.size();
             view.Changed = !HaveObjectView || index >= PreviousObjects.size() || !(view == PreviousObjects[index]);
             if (view.Changed) {
                 changed = true;
@@ -151,7 +171,87 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged) {
     return changed;
 }
 
-bool World2D::PrepareResolvedGroups(bool& memberChanged) {
+// Regions can end on non-tile boundaries after conservative group expansion.
+// Their edges partition the two coverage masks into cells with constant
+// membership. Include exactly the changed cells in one damage rectangle.
+static st::Rectangle ChangedResolveCoverage(const std::vector<st::Rectangle>& before,
+                                           const std::vector<st::Rectangle>& after,
+                                           std::vector<st::Rectangle>* parts) {
+    std::vector<int32_t> xs, ys;
+    for (const auto* regions : {&before, &after}) {
+        for (const auto& r : *regions) {
+            xs.push_back(r.Left()); xs.push_back(r.Right());
+            ys.push_back(r.Top()); ys.push_back(r.Bottom());
+        }
+    }
+    const auto unique = [](std::vector<int32_t>& values) {
+        std::sort(values.begin(), values.end());
+        values.erase(std::unique(values.begin(), values.end()), values.end());
+    };
+    unique(xs); unique(ys);
+    const auto covers = [](const std::vector<st::Rectangle>& regions, int x, int y) {
+        return std::any_of(regions.begin(), regions.end(), [=](const st::Rectangle& r) {
+            return x >= r.Left() && x < r.Right() && y >= r.Top() && y < r.Bottom();
+        });
+    };
+    st::Rectangle damage{};
+    for (size_t y = 1; y < ys.size(); ++y) {
+        for (size_t x = 1; x < xs.size(); ++x) {
+            if (covers(before, xs[x - 1], ys[y - 1]) == covers(after, xs[x - 1], ys[y - 1])) continue;
+            if (parts) parts->emplace_back(xs[x - 1], ys[y - 1], xs[x] - xs[x - 1], ys[y] - ys[y - 1]);
+            if (damage.Width == 0) {
+                damage = {xs[x - 1], ys[y - 1], xs[x] - xs[x - 1], ys[y] - ys[y - 1]};
+            } else {
+                const int left = std::min(damage.Left(), xs[x - 1]);
+                const int top = std::min(damage.Top(), ys[y - 1]);
+                const int right = std::max(damage.Right(), xs[x]);
+                const int bottom = std::max(damage.Bottom(), ys[y]);
+                damage = {left, top, right - left, bottom - top};
+            }
+        }
+    }
+    return damage;
+}
+
+// Preserve separate changes in the retained scene. Joining distant sprites
+// needlessly reconstructs every intervening static pixel and replays its
+// ordered fragments. Bound the number of complete geometry traversals.
+static void PlanRetainedDamage(std::vector<st::Rectangle>& rects) {
+    constexpr size_t maxPasses = 8;
+    const auto area = [](const st::Rectangle& r) { return int64_t(r.Width) * r.Height; };
+    const auto enclosure = [](const st::Rectangle& a, const st::Rectangle& b) {
+        const int x = std::min(a.Left(), b.Left()), y = std::min(a.Top(), b.Top());
+        return st::Rectangle(x, y, std::max(a.Right(), b.Right()) - x, std::max(a.Bottom(), b.Bottom()) - y);
+    };
+    // Large invalidations can contain hundreds of fragments. Keep planning
+    // work bounded even when a screenful of objects changes together.
+    if (rects.size() > 64) {
+        for (size_t i = 1; i < rects.size(); ++i) rects[0] = enclosure(rects[0], rects[i]);
+        rects.resize(1);
+        return;
+    }
+    while (rects.size() > 1) {
+        // Pick the pair with the least additional pixel work. When no cheap
+        // merge is left, retain disconnected damage up to the traversal cap.
+        int64_t bestCost = std::numeric_limits<int64_t>::max();
+        size_t first = 0, second = 0;
+        for (size_t i = 0; i < rects.size(); ++i) {
+            for (size_t j = i + 1; j < rects.size(); ++j) {
+                const auto sum = area(rects[i]) + area(rects[j]);
+                const auto joined = area(enclosure(rects[i], rects[j]));
+                if (rects.size() <= maxPasses && joined * 4 > sum * 5) continue;
+                const auto cost = joined - sum;
+                if (cost < bestCost) { bestCost = cost; first = i; second = j; }
+            }
+        }
+        if (first == second) break;
+        rects[first] = enclosure(rects[first], rects[second]);
+        rects.erase(rects.begin() + second);
+    }
+}
+
+bool World2D::PrepareResolvedGroups(bool& memberChanged, st::Rectangle* coverageDamage,
+                                    std::vector<st::Rectangle>* coverageParts) {
     const int tile = Framebuffer::TRANSPARENCY_TILE;
     const int columns = (Composite.Width + tile - 1) / tile;
     const int rows = (Composite.Height + tile - 1) / tile;
@@ -248,12 +348,16 @@ bool World2D::PrepareResolvedGroups(bool& memberChanged) {
         }
         for (const auto& view : FrameObjects)
             if (view.Resolved != view.Object->renderInfo.Composited) memberChanged = true;
-        if (ResolveRegions.size() != previousRegions.size()) memberChanged = true;
-        else for (size_t i = 0; i < ResolveRegions.size(); ++i) {
-            const auto& a = ResolveRegions[i]; const auto& b = previousRegions[i];
-            if (a.X != b.X || a.Y != b.Y || a.Width != b.Width || a.Height != b.Height) memberChanged = true;
+        const bool regionsChanged = ResolveRegions.size() != previousRegions.size() ||
+            !std::equal(ResolveRegions.begin(), ResolveRegions.end(), previousRegions.begin(),
+                [](const st::Rectangle& a, const st::Rectangle& b) {
+                    return a.X == b.X && a.Y == b.Y && a.Width == b.Width && a.Height == b.Height;
+                });
+        if ((coverageDamage || coverageParts) && regionsChanged && !wasAll) {
+            const auto changed = ChangedResolveCoverage(previousRegions, ResolveRegions, coverageParts);
+            if (coverageDamage) *coverageDamage = changed;
         }
-        if (wasAll) memberChanged = true;
+        memberChanged |= regionsChanged || wasAll;
     } catch (const std::bad_alloc&) {
         ResolveAllObjects = true;
         ResolveTiles.clear(); ResolveRegions.clear();
@@ -263,13 +367,155 @@ bool World2D::PrepareResolvedGroups(bool& memberChanged) {
     return ResolveAllObjects || !ResolveRegions.empty();
 }
 
+bool World2D::SpatialRetentionEnabled() const {
+#if defined(__vita__)
+    return RetainSpatialDamage||vitaTrace::RetainedSpatial;
+#else
+    return RetainSpatialDamage;
+#endif
+}
+
+// A missing dependency snapshot requests the original complete repaint. A
+// valid empty rectangle means none of the layer's spatial samples changed.
+std::optional<st::Rectangle> World2D::ChangedSpatialBounds(const Framebuffer& layer,
+        const std::vector<uint8_t>& oldTones,const std::vector<uint8_t>& oldIntensities,
+        const FSO::Common::TS1::VisualLighting& current){
+    if(!layer.SpatialDependenciesValid||oldTones.size()!=current.Tones.size()||
+       oldIntensities.size()!=current.Intensities.size())return {};
+    st::Rectangle result;
+    for(const auto& entry:layer.SpatialDependencies){
+        const size_t index=entry.Sample-FSO::Common::TS1::VisualLighting::FirstKey;
+        if(index>=current.Tones.size()||index>=current.Intensities.size())return {};
+        if(oldTones[index]==current.Tones[index]&&oldIntensities[index]==current.Intensities[index])continue;
+        const auto& bounds=entry.Bounds;
+        if(result.Width<=0||result.Height<=0){result=bounds;continue;}
+        const int x0=std::min(result.Left(),bounds.Left()),y0=std::min(result.Top(),bounds.Top());
+        const int x1=std::max(result.Right(),bounds.Right()),y1=std::max(result.Bottom(),bounds.Bottom());
+        result=st::Rectangle(x0,y0,x1-x0,y1-y0);
+    }
+    return result;
+}
+
+void World2D::ReleaseSoftwareLayers() {
+    StaticFloor.Buffer = {};
+    StaticWall.Buffer = {};
+    StaticObjects.Buffer = {};
+    Composite = {};
+    std::vector<uint32_t>().swap(ReplayFloorColor);
+    std::vector<float>().swap(ReplayFloorDepth);
+    std::vector<st::Point>().swap(ReplayPrefixRows);
+    FrameObjects.clear();
+    PreviousObjects.clear();
+    ResolveRegions.clear();
+    ResolveTiles.clear();
+    HaveObjectView=false;
+    ResolveAllObjects=false;
+    Invalidate();
+}
+
+void World2D::CapturePortableFrame(WorldState& state,bool commandsChanged,bool terrainChanged,bool textureChanged) {
+    auto* scene=state.PortableScene;
+    auto* _2d=state._2D;
+    const int bw=Composite.Width,bh=Composite.Height;
+    scene->EnableRawObjects(state.PortableRawObjects);
+    scene->EnableSpriteGroups(state.PortableSpriteGroups||state.PortableRawObjects);
+    scene->Begin(bw,bh);
+    if (commandsChanged) scene->InvalidateCommands();
+    struct RestoreBatch {
+        WorldState& State;
+        Utils::_2DWorldBatch& Batch;
+        st::Color Outside;
+        ~RestoreBatch() {
+            Batch.Target = nullptr;
+            Batch.PortableCapture = nullptr;
+            State.OutsideColor = Outside;
+        }
+    } restore{state,*_2d,state.OutsideColor};
+    _2d->Target = &Composite;
+    _2d->SetScroll(Origin);
+    _2d->PortableCapture = scene;
+    _2d->SetObjID(0);
+    state.OutsideColor = OutsideLight;
+    Composite.DeferredOutsideTint = true;
+    Composite.CacheLight = AmbientLight;
+    Composite.CacheOutsideLight = OutsideLight;
+    if (terrainChanged || !scene->HasTerrain()) {
+        Composite.ClearRect(0,0,bw,bh,ClearColor);
+        if (Blueprint->Terrain) Blueprint->Terrain->DrawInto(state,Composite);
+        scene->SetTerrain(Composite);
+    }
+    if (!scene->AppendArchitecture()) {
+        if (Blueprint->Floors) {
+            _2d->Begin(state.Camera()); Blueprint->FloorComp->Draw(state); _2d->End();
+        }
+        if (Blueprint->Walls && Blueprint->WallsAt) {
+            _2d->Begin(state.Camera()); Blueprint->WallComp->Draw(state); _2d->End();
+        }
+        scene->SaveArchitecture();
+    }
+    bool membership=false;
+    CaptureObjects(state,membership,!commandsChanged && !textureChanged);
+    const auto firstObject=scene->SpriteCount();
+    // Keep the ODH object's authored ordering and reuse prepared commands
+    // only when its original visual inputs and bounds match.
+    if (!ObjectViewFallback) {
+        for (auto& view : FrameObjects) {
+            if (!view.Eligible) continue;
+            const auto identity=reinterpret_cast<uintptr_t>(view.Object);
+            if (!view.Changed && scene->AppendObject(identity)) continue;
+            auto* obj=view.Object;
+            const auto first=scene->SpriteCount();
+            _2d->Begin(state.Camera());
+            const auto position=obj->DrawPosition();
+            _2d->OffsetPixel(state.WorldSpace.GetScreenFromTile(position));
+            _2d->OffsetTile(position);
+            _2d->SetObjID(obj->ObjectID);
+            if (state.PortableRawObjects) {
+                PortableRawSpriteGroup raw;
+                if (obj->CaptureRaw(state,raw)) {
+                    _2d->End();
+                    scene->SaveRawObject(identity,std::move(raw));
+                    continue;
+                }
+            }
+            obj->Draw(state);
+            _2d->End();
+            scene->SaveObject(identity,first);
+        }
+        PreviousObjects.swap(FrameObjects);
+        PreviousView=FrameView;
+        HaveObjectView=true;
+        PreviousPreparedObjectView=state.PortablePreparedObjects||state.PortableRawObjects;
+    } else {
+        _2d->Begin(state.Camera());
+        for (auto* obj : Blueprint->Objects) {
+            if (!obj || obj->Level>state.Level()) continue;
+            auto position=obj->DrawPosition();
+            const auto bounds=ObjectScreenBounds(obj,state,&position);
+            const int x=bounds.X-int(Origin.X),y=bounds.Y-int(Origin.Y);
+            if(x>=bw||y>=bh||x+bounds.Width<=0||y+bounds.Height<=0)continue;
+            _2d->OffsetPixel(state.WorldSpace.GetScreenFromTile(position));
+            _2d->OffsetTile(position);_2d->SetObjID(obj->ObjectID);obj->Draw(state);
+        }
+        _2d->End();
+        HaveObjectView=false;
+    }
+    scene->FinishObjectGroup(firstObject);
+    CompositeValid = true;
+    // The software static layers were not refreshed for this frame.
+    StaticFloor.Valid = StaticWall.Valid = StaticObjects.Valid = false;
+}
+
 void World2D::PreDraw(WorldState& state) {
     if (Blueprint == nullptr) return;
 #if defined(__vita__)
+    static const bool debugDamage=std::getenv("WORLD_DAMAGE")!=nullptr;
     auto& trace = vitaTrace::Current.PreDraw;
     const auto start = vitaTrace::Enabled ? vitaTrace::Now() : 0;
     const auto ioBefore = vitaTrace::Enabled ? FSO::Files::FilePool::Stats : FSO::Files::IOStats{};
     const vitaTrace::WorldFileScope files;
+#else
+    const bool debugDamage=std::getenv("WORLD_DAMAGE")!=nullptr;
 #endif
     auto pxOffset = state.WorldSpace.GetScreenOffset();
     pxOffset = st::Vector2(-pxOffset.X, -pxOffset.Y);
@@ -303,17 +549,23 @@ void World2D::PreDraw(WorldState& state) {
     auto recacheObjects = false;
     bool relight = false;
     bool cutChanged = false;
+    bool floorCommandsChanged = false;
     std::vector<st::Rectangle> objDirty; // FSO_CPP: world-pixel areas of the static object layer to redraw
 
     if (TicksSinceLight++ > 60 * 4) damage.push_back(BlueprintDamage(BlueprintDamageType::LIGHTING_CHANGED));
 
-    // FSO_CPP: damage can reference components the VM has deleted since (C# keeps them alive via the GC).
-    std::unordered_set<WorldComponent*> live(Blueprint->Objects.begin(), Blueprint->Objects.end());
+    // The native collector compares immutable object inputs and membership
+    // itself. Software layer damage alone requires validating old pointers.
+    const bool nativeRoles=state.PortableScene && state.PortableNativeStaticRoles;
+    std::unordered_set<WorldComponent*> live;
+    if (!nativeRoles) live.insert(Blueprint->Objects.begin(),Blueprint->Objects.end());
 
     WorldObjectRenderInfo* info = nullptr;
+    unsigned nativeStaticTransitions=0;
     for (auto& item : damage) {
 #if defined(__vita__)
         if (vitaTrace::Enabled) {
+            if(unsigned(item.Type)<32)trace.DamageMask|=1u<<unsigned(item.Type);
             trace.ZoomChanges += item.Type == BlueprintDamageType::ZOOM || item.Type == BlueprintDamageType::PRECISE_ZOOM;
             trace.RotationChanges += item.Type == BlueprintDamageType::ROTATE;
             trace.ScrollChanges += item.Type == BlueprintDamageType::SCROLL;
@@ -323,6 +575,7 @@ void World2D::PreDraw(WorldState& state) {
             case BlueprintDamageType::ROTATE:
             case BlueprintDamageType::ZOOM:
             case BlueprintDamageType::LEVEL_CHANGED:
+                floorCommandsChanged = true;
                 recacheObjects = true;
                 recacheWalls = true;
                 recacheFloors = true;
@@ -332,6 +585,7 @@ void World2D::PreDraw(WorldState& state) {
                 // FSO_CPP: handled below by shifting the layers (see World2D.h)
                 break;
             case BlueprintDamageType::PRECISE_ZOOM:
+                floorCommandsChanged = true;
                 redrawFloor = redrawWall = redrawStaticObjects = true;
                 break;
             case BlueprintDamageType::LIGHTING_CHANGED: {
@@ -360,6 +614,9 @@ void World2D::PreDraw(WorldState& state) {
             }
             case BlueprintDamageType::OBJECT_MOVE:
             case BlueprintDamageType::OBJECT_GRAPHIC_CHANGE: {
+                // A moved/changed native item is rebuilt through CaptureObjects;
+                // it cannot invalidate unrelated retained architecture or groups.
+                if (nativeRoles) break;
                 /** Redraw if its in static layer **/
                 if (item.Component == nullptr || !live.count(item.Component)) {
                     // removed object: it may still be painted in the static layer
@@ -376,6 +633,7 @@ void World2D::PreDraw(WorldState& state) {
                 break;
             }
             case BlueprintDamageType::OBJECT_RETURN_TO_STATIC:
+                if (nativeRoles) {++nativeStaticTransitions;break;}
                 if (item.Component == nullptr || !live.count(item.Component)) break;
                 info = GetRenderInfo(item.Component);
                 if (info != nullptr && info->Layer == WorldObjectRenderLayer::DYNAMIC) {
@@ -394,18 +652,20 @@ void World2D::PreDraw(WorldState& state) {
                 if (state.DrawRoofs) recacheWalls = true; // the roof is part of the wall layer
                 break;
             case BlueprintDamageType::ROOM_CHANGED:
+                floorCommandsChanged = true;
                 Blueprint->RoofComp.ShapeDirty = true;
                 if (state.DrawRoofs) recacheWalls = true;
                 break;
             case BlueprintDamageType::FLOOR_CHANGED:
             case BlueprintDamageType::WALL_CHANGED:
+                floorCommandsChanged = true;
                 recacheTerrain = true;
                 recacheFloors = true;
                 recacheWalls = true;
                 Blueprint->RoofComp.ShapeDirty = true;
                 break;
         }
-        if (getenv("WORLD_DAMAGE")) printf("damage %d -> floor %d wall %d obj %d\n", (int)item.Type, (int)(recacheFloors || recacheTerrain), (int)recacheWalls, (int)recacheObjects);
+        if (debugDamage) printf("damage %d -> floor %d wall %d obj %d\n", (int)item.Type, (int)(recacheFloors || recacheTerrain), (int)recacheWalls, (int)recacheObjects);
         if (recacheFloors || recacheTerrain) redrawFloor = true;
         if (recacheWalls) redrawWall = true;
         if (recacheObjects) redrawStaticObjects = true;
@@ -414,7 +674,7 @@ void World2D::PreDraw(WorldState& state) {
     st::Rectangle cutRect; // buffer-independent world pixels; Width 0 = nothing
     if (cutChanged && !redrawWall) {
         if (!CutDirtyRect(state, cutRect)) redrawWall = true;
-        if (getenv("WORLD_DAMAGE")) printf("cut change: rect %d,%d %dx%d full %d\n", cutRect.X, cutRect.Y, cutRect.Width, cutRect.Height, (int)redrawWall);
+        if (debugDamage) printf("cut change: rect %d,%d %dx%d full %d\n", cutRect.X, cutRect.Y, cutRect.Width, cutRect.Height, (int)redrawWall);
     }
     if (redrawWall || cutChanged) {
         LastCut = Blueprint->Cutaway;
@@ -453,7 +713,7 @@ void World2D::PreDraw(WorldState& state) {
         }
     }
     bool spatialEnabled = false;
-    if (VisualLight && HaveSpatialSources && state.ObjectLighting) {
+    if (!state.PortableScene && VisualLight && HaveSpatialSources && state.ObjectLighting) {
         const auto* content = FSO::Content::Content::Get();
         spatialEnabled = content && SpatialMasks.Prepare(content->BasePath, int(state.Zoom()));
     }
@@ -463,12 +723,47 @@ void World2D::PreDraw(WorldState& state) {
     const bool spatialChanged = spatialMapChanged || visualChanged || intensityGeneration != RenderIntensityGeneration ||
         SpatialMasks.Generation() != RenderMaskGeneration ||
         spatialEnabled != RenderSpatialEnabled;
+    const bool retainSpatial=SpatialRetentionEnabled();
+    st::Rectangle spatialDamage[2];
+#if defined(__vita__)
+    if(vitaTrace::Enabled){
+        trace.InvalidationMask|=(redrawFloor?1u:0u)|(spatialMapChanged?2u:0u)|(visualChanged?4u:0u)|
+            (intensityGeneration!=RenderIntensityGeneration?8u:0u)|(SpatialMasks.Generation()!=RenderMaskGeneration?16u:0u)|
+            (spatialEnabled!=RenderSpatialEnabled?32u:0u)|(visualGeometryChanged?64u:0u)|
+            (StaticFloor.Buffer.HasSpatialSurface?128u:0u)|(StaticWall.Buffer.HasSpatialSurface?256u:0u);
+    }
+#endif
     if (spatialChanged) {
         // Potential dependencies include layers cached while no sources were
         // active, the option was off, or the ambient used its base palette.
-        redrawFloor |= StaticFloor.Buffer.HasSpatialSurface;
-        redrawWall |= StaticWall.Buffer.HasSpatialSurface;
+        const bool samplesOnly=retainSpatial&&VisualLight&&!visualGeometryChanged&&!spatialMapChanged&&
+            SpatialMasks.Generation()==RenderMaskGeneration&&spatialEnabled==RenderSpatialEnabled;
+        auto invalidate=[&](Framebuffer& layer,bool& redraw,st::Rectangle& bounds){
+            if(!layer.HasSpatialSurface||redraw)return;
+            if(samplesOnly){
+                if(!spatialEnabled){
+#if defined(__vita__)
+                    if(vitaTrace::Enabled)trace.InvalidationMask|=16384u;
+#endif
+                    return;
+                }
+                if(auto dirty=ChangedSpatialBounds(layer,PreviousSpatialTones,PreviousSpatialIntensities,*VisualLight)){
+                    bounds=*dirty;
+#if defined(__vita__)
+                    if(vitaTrace::Enabled)trace.InvalidationMask|=bounds.Width>0?32768u:16384u;
+#endif
+                    return;
+                }
+            }
+            redraw=true;
+        };
+        invalidate(StaticFloor.Buffer,redrawFloor,spatialDamage[FLOOR]);
+        invalidate(StaticWall.Buffer,redrawWall,spatialDamage[WALL]);
         relight = true;
+    }
+    if(retainSpatial&&VisualLight&&(spatialChanged||PreviousSpatialTones.empty())){
+        try{PreviousSpatialTones=VisualLight->Tones;PreviousSpatialIntensities=VisualLight->Intensities;}
+        catch(const std::bad_alloc&){PreviousSpatialTones.clear();PreviousSpatialIntensities.clear();}
     }
     RenderSpatialGeneration = spatialGeneration;
     RenderIntensityGeneration = intensityGeneration;
@@ -479,6 +774,9 @@ void World2D::PreDraw(WorldState& state) {
         RenderOutside != OutsideLight.PackedValue() || RenderRoomColors.size() != Blueprint->Light.size();
     if (!paletteChanged) for (size_t i = 0; i < RenderRoomColors.size(); ++i)
         if (RenderRoomColors[i] != Blueprint->RoomColors[i].PackedValue()) { paletteChanged = true; break; }
+#if defined(__vita__)
+    if(vitaTrace::Enabled&&paletteChanged)trace.InvalidationMask|=512u;
+#endif
     if (paletteChanged) {
         RenderLighting = AmbientLight != nullptr;
         RenderOutside = OutsideLight.PackedValue();
@@ -494,10 +792,12 @@ void World2D::PreDraw(WorldState& state) {
     RenderVisualEnabled = VisualLight != nullptr;
     RenderVisualGeneration = VisualLight ? VisualLight->Generation : 0;
     RenderVisualGeometry = VisualLight ? VisualLight->GeometryGeneration : 0;
-    const bool renderShadows = state.OriginalObjectShadows && !state.RenderingThumbnail && VisualLight &&
+    const bool renderShadows = !state.PortableScene && state.OriginalObjectShadows && !state.RenderingThumbnail && VisualLight &&
         !Blueprint->ObjectShadows.empty() && PrepareObjectShadowMasks(int(state.Zoom()));
-    if (renderShadows != RenderShadows ||
-        (renderShadows && ShadowRevision != Blueprint->ObjectShadowRevision)) relight = true;
+    const bool surfaceRelight = relight;
+    const bool shadowChanged = renderShadows != RenderShadows ||
+        (renderShadows && ShadowRevision != Blueprint->ObjectShadowRevision);
+    if (shadowChanged) relight = true;
     RenderShadows = renderShadows;
     ShadowRevision = Blueprint->ObjectShadowRevision;
     const int terrainPeriod = Blueprint->Terrain ? state.TerrainPeriod : -1;
@@ -508,6 +808,9 @@ void World2D::PreDraw(WorldState& state) {
         std::vector<uint16_t>().swap(StaticFloor.Buffer.TerrainShadowReceivers);
     TrackTerrainShadowReceivers = trackReceivers;
     const int terrainDetail = terrainPeriod >= 0 ? (state.SimpleTerrain ? 0 : state.TerrainDetail) : -1;
+#if defined(__vita__)
+    if(vitaTrace::Enabled&&(terrainPeriod!=RenderTerrainPeriod||terrainDetail!=RenderTerrainDetail))trace.InvalidationMask|=1024u;
+#endif
     redrawFloor |= terrainPeriod != RenderTerrainPeriod || terrainDetail != RenderTerrainDetail;
     RenderTerrainPeriod = terrainPeriod;
     RenderTerrainDetail = terrainDetail;
@@ -521,17 +824,64 @@ void World2D::PreDraw(WorldState& state) {
         RenderRoofLighting = roofLight;
         RenderRoofGeneration = roofGeneration;
     }
+    if (auto* scene = state.PortableScene) {
+#if defined(__vita__)
+        if (vitaTrace::Enabled) trace.NativeStaticTransitions+=nativeStaticTransitions;
+#endif
+        // The portable GPU owns the retained picture. Only the terrain
+        // backing is prepared on the CPU when its inputs change.
+        bw = int(state.WorldSpace.WorldPxWidth);
+        bh = int(state.WorldSpace.WorldPxHeight);
+        const bool dimensions = Composite.Width != bw || Composite.Height != bh;
+        const bool camera = !HaveOrigin || Origin != pxOffset;
+        const bool clearChanged = ClearColor != RenderClearColor;
+        RenderClearColor=ClearColor;
+        if (dimensions) Composite.Resize(bw,bh);
+        Origin = pxOffset;
+        HaveOrigin = true;
+        RetainedTarget = nullptr;
+        state.TerrainSourceClip = terrainPeriod >= 0 ? st::Rectangle(0,0,bw,bh) : st::Rectangle();
+        const bool textureChanged=PortableTextureGeneration!=_2d->TextureGeneration();
+        if (textureChanged) {
+            scene->InvalidateImages();
+            PortableTextureGeneration = _2d->TextureGeneration();
+        }
+        const bool commandsChanged=dimensions || camera || clearChanged || redrawFloor || redrawWall || cutChanged ||
+            relight || visualGeometryChanged || redrawStaticObjects;
+        CapturePortableFrame(state,commandsChanged,
+            dimensions || camera || clearChanged || redrawFloor || relight,textureChanged);
+        return;
+    }
     bool sizeChanged = Composite.Width != bw || Composite.Height != bh;
     auto newOrigin = GetBufferOrigin(pxOffset);
     const bool bufferShifted = HaveOrigin && newOrigin != Origin;
+    if(bufferShifted){
+        // The retained dependencies described the preceding viewport. Use the
+        // complete layer when lighting and scrolling occur in the same frame.
+        redrawFloor|=spatialDamage[FLOOR].Width>0;
+        redrawWall|=spatialDamage[WALL].Width>0;
+    }
     bool anyInvalid = !StaticFloor.Valid || !StaticWall.Valid || !StaticObjects.Valid || !CompositeValid || !HaveOrigin;
+#if defined(__vita__)
+    if(vitaTrace::Enabled)trace.InvalidationMask|=(sizeChanged?2048u:0u)|(anyInvalid?4096u:0u)|(bufferShifted?8192u:0u);
+#endif
     if (sizeChanged || anyInvalid) {
         redrawFloor = redrawWall = redrawStaticObjects = true;
         HaveOrigin = false;
     }
     bool redraw[3] = { redrawFloor, redrawWall, redrawStaticObjects };
+    bool retainFloorCommands = RetainFloorCommands;
+#if defined(__vita__)
+    retainFloorCommands |= vitaTrace::RetainFloorCommands;
+#endif
+    if (Blueprint->FloorComp)
+        Blueprint->FloorComp->ConfigurePreparedCommands(retainFloorCommands,
+            floorCommandsChanged || anyInvalid || sizeChanged || visualGeometryChanged);
     bool compositeAll = sizeChanged || anyInvalid || redrawFloor || redrawWall || redrawStaticObjects || relight
         || ClearColor != RenderClearColor;
+    if (redrawFloor || surfaceRelight || spatialChanged || sizeChanged || anyInvalid || bufferShifted ||
+        ClearColor != RenderClearColor || state.RenderingThumbnail ||
+        (ReplayPrefixIncludesWalls && (redrawWall || cutChanged || shadowChanged))) ReplayFloorValid = false;
     RenderClearColor = ClearColor;
     if (sizeChanged) Composite.Resize(bw, bh);
 
@@ -570,6 +920,9 @@ void World2D::PreDraw(WorldState& state) {
             terrainAreas = TerrainPanAreas(old,sourceView,height,bw,bh);
         }
     }
+    if (terrainPeriod >= 0 && (TerrainWorldView.X != sourceView.X + int(newOrigin.X) ||
+        TerrainWorldView.Y != sourceView.Y + int(newOrigin.Y) || TerrainWorldView.Width != sourceView.Width ||
+        TerrainWorldView.Height != sourceView.Height)) ReplayFloorValid = false;
     TerrainWorldView = terrainPeriod >= 0 ? st::Rectangle(sourceView.X+int(newOrigin.X), sourceView.Y+int(newOrigin.Y),
                                                          sourceView.Width, sourceView.Height) : st::Rectangle();
     Origin = newOrigin;
@@ -591,6 +944,15 @@ void World2D::PreDraw(WorldState& state) {
     for (int l = 0; l < 3; l++) {
         if (redraw[l]) { RenderLayer(l, state, nullptr); StaticRedraws++; }
         else for (auto& r : strips) { RenderLayer(l, state, &r); StripRedraws++; StripPixels += (int64_t)r.Width * r.Height; }
+        if(l<2&&!redraw[l]&&spatialDamage[l].Width>0){
+            const auto& region=spatialDamage[l];
+            const int32_t x0=std::max<int32_t>(0,region.Left()-int(Origin.X)),y0=std::max<int32_t>(0,region.Top()-int(Origin.Y));
+            const int32_t x1=std::min<int32_t>(bw,region.Right()-int(Origin.X)),y1=std::min<int32_t>(bh,region.Bottom()-int(Origin.Y));
+            if(x0<x1&&y0<y1){
+                const st::Rectangle clip(x0,y0,x1-x0,y1-y0);
+                RenderLayer(l,state,&clip,true);++DirtyRedraws;StripPixels+=int64_t(clip.Width)*clip.Height;
+            }
+        }
     }
     for (const auto& area : terrainAreas) {
         RenderLayer(FLOOR,state,&area);
@@ -631,22 +993,103 @@ void World2D::PreDraw(WorldState& state) {
     bool memberChanged = false;
     const bool hadGroups = ResolveAllObjects || !ResolveRegions.empty();
     const bool objectsChanged = CaptureObjects(state, memberChanged);
-    if (compositeAll || !compositeRects.empty() || !terrainAreas.empty() || objectsChanged || bufferShifted || !HaveObjectView)
-        PrepareResolvedGroups(memberChanged);
-    // With an unchanged group topology, a member can only alter pixels inside
-    // its old/new drawing bounds. Reconstruct that footprint against all source
-    // contributors; global, identity and topology changes retain the full path.
-    if (!compositeAll && !memberChanged && !bufferShifted && !FullCompositeDamage &&
-        HaveObjectView && !ObjectViewFallback && !ResolveAllObjects && FrameView == PreviousView &&
-        FrameObjects.size() == PreviousObjects.size()) {
+    bool localTopology = LocalResolveTopology;
+    bool retainDamage = RetainWorldDamage;
+#if defined(__vita__)
+    localTopology |= vitaTrace::LocalResolveTopology;
+    retainDamage |= vitaTrace::RetainWorldDamage;
+#endif
+    localTopology |= retainDamage;
+    const bool stableView = !compositeAll && !bufferShifted && !FullCompositeDamage &&
+        HaveObjectView && !ObjectViewFallback && !ResolveAllObjects && FrameView == PreviousView;
+    const bool sameOrder = localTopology && stableView && FrameObjects.size() == PreviousObjects.size() &&
+        std::equal(FrameObjects.begin(), FrameObjects.end(), PreviousObjects.begin(),
+            [](const ObjectView& a, const ObjectView& b) {
+                return a.Object == b.Object && a.ObjectID == b.ObjectID && a.Identity == b.Identity;
+            });
+    constexpr size_t missing = std::numeric_limits<size_t>::max();
+    std::vector<size_t> previousIndex;
+    std::vector<uint8_t> previousMatched;
+    bool aligned = false;
+    if (retainDamage && stableView && objectsChanged && !sameOrder) {
+        // Align by identity, so inserting or removing an object does not
+        // invalidate every subsequent item. A changed relative paint order
+        // remains a full rebuild: alpha and equal-depth ties depend on it.
         try {
+            std::unordered_map<const ObjectComponent*, size_t> indices;
+            indices.reserve(PreviousObjects.size());
+            for (size_t i = 0; i < PreviousObjects.size(); ++i) indices.emplace(PreviousObjects[i].Object, i);
+            previousIndex.assign(FrameObjects.size(), missing);
+            previousMatched.assign(PreviousObjects.size(), 0);
+            size_t last = missing;
             for (size_t i = 0; i < FrameObjects.size(); ++i) {
-                const auto& current = FrameObjects[i]; const auto& old = PreviousObjects[i];
-                if (!current.Changed || !old.Resolved || !current.Object->renderInfo.Composited) continue;
-                const int x0 = std::max<int32_t>(0, std::min(old.Bounds.Left(), current.Bounds.Left()) - int(Origin.X) - 2);
-                const int y0 = std::max<int32_t>(0, std::min(old.Bounds.Top(), current.Bounds.Top()) - int(Origin.Y) - 2);
-                const int x1 = std::min(bw, std::max(old.Bounds.Right(), current.Bounds.Right()) - int(Origin.X) + 2);
-                const int y1 = std::min(bh, std::max(old.Bounds.Bottom(), current.Bounds.Bottom()) - int(Origin.Y) + 2);
+                auto& view = FrameObjects[i];
+                const auto found = indices.find(view.Object);
+                if (found == indices.end()) { view.Changed = true; continue; }
+                const auto oldIndex = found->second;
+                const auto& old = PreviousObjects[oldIndex];
+                if (view.ObjectID != old.ObjectID || view.Identity != old.Identity) { view.Changed = true; continue; }
+                if (previousMatched[oldIndex] || (last != missing && oldIndex <= last)) { localTopology = false; break; }
+                last = oldIndex;
+                previousIndex[i] = oldIndex;
+                previousMatched[oldIndex] = 1;
+                view.Changed = !(view == old);
+            }
+            aligned = localTopology;
+        } catch (const std::bad_alloc&) { localTopology = false; }
+    } else {
+        localTopology = localTopology && sameOrder;
+    }
+    st::Rectangle coverageDamage{};
+    if (compositeAll || !compositeRects.empty() || !terrainAreas.empty() || objectsChanged || bufferShifted || !HaveObjectView)
+        PrepareResolvedGroups(memberChanged, localTopology && !retainDamage ? &coverageDamage : nullptr,
+                              localTopology && retainDamage ? &compositeRects : nullptr);
+    localTopology = localTopology && !ResolveAllObjects;
+    // Reconstruct changed member bounds and changes in coverage. Reordered
+    // identities, global invalidations and whole-composite fallbacks keep
+    // using the complete path.
+    if (stableView && !ResolveAllObjects && (!memberChanged || localTopology) &&
+        (localTopology || FrameObjects.size() == PreviousObjects.size())) {
+        try {
+            if (memberChanged && coverageDamage.Width > 0) compositeRects.push_back(coverageDamage);
+            const auto appendDamage = [&](const st::Rectangle& bounds) {
+                const int32_t left = std::max<int32_t>(0, bounds.Left() - int(Origin.X) - 2);
+                const int32_t top = std::max<int32_t>(0, bounds.Top() - int(Origin.Y) - 2);
+                const int32_t right = std::min<int32_t>(bw, bounds.Right() - int(Origin.X) + 2);
+                const int32_t bottom = std::min<int32_t>(bh, bounds.Bottom() - int(Origin.Y) + 2);
+                if (left < right && top < bottom) compositeRects.emplace_back(left, top, right-left, bottom-top);
+            };
+            if (aligned) for (size_t i = 0; i < PreviousObjects.size(); ++i)
+                if (!previousMatched[i] && PreviousObjects[i].Resolved && PreviousObjects[i].Eligible)
+                    appendDamage(PreviousObjects[i].Bounds);
+            for (size_t i = 0; i < FrameObjects.size(); ++i) {
+                const auto& current = FrameObjects[i];
+                const bool resolved = current.Object->renderInfo.Composited;
+                if (aligned && previousIndex[i] == missing) {
+                    if (resolved && current.Eligible) appendDamage(current.Bounds);
+                    continue;
+                }
+                const auto& old = PreviousObjects[aligned ? previousIndex[i] : i];
+                if (!localTopology) {
+                    if (!current.Changed || !old.Resolved || !resolved) continue;
+                } else {
+                    if (!(old.Resolved || resolved) || !(current.Changed || old.Resolved != resolved)) continue;
+                }
+                const auto& previousBounds = old.Eligible ? old.Bounds : current.Bounds;
+                const auto& currentBounds = current.Eligible ? current.Bounds : old.Bounds;
+                if (retainDamage) {
+                    // Damage follows each footprint independently (appearance,
+                    // disappearance and teleport use the same ordered replay).
+                    appendDamage(previousBounds);
+                    if (previousBounds.X != currentBounds.X || previousBounds.Y != currentBounds.Y ||
+                        previousBounds.Width != currentBounds.Width || previousBounds.Height != currentBounds.Height)
+                        appendDamage(currentBounds);
+                    continue;
+                }
+                const int x0 = std::max<int32_t>(0, std::min(previousBounds.Left(), currentBounds.Left()) - int(Origin.X) - 2);
+                const int y0 = std::max<int32_t>(0, std::min(previousBounds.Top(), currentBounds.Top()) - int(Origin.Y) - 2);
+                const int x1 = std::min(bw, std::max(previousBounds.Right(), currentBounds.Right()) - int(Origin.X) + 2);
+                const int y1 = std::min(bh, std::max(previousBounds.Bottom(), currentBounds.Bottom()) - int(Origin.Y) + 2);
                 if (x1 > x0 && y1 > y0) {
                     const auto same = std::find_if(compositeRects.begin(), compositeRects.end(), [&](const st::Rectangle& r) {
                         return r.X == x0 && r.Y == y0 && r.Width == x1 - x0 && r.Height == y1 - y0;
@@ -659,8 +1102,21 @@ void World2D::PreDraw(WorldState& state) {
     // Buffer-relative groups move with the retained composite. A changed origin
     // or membership needs their complete visible bounds painted before dynamic
     // draws can be omitted.
-    compositeAll |= memberChanged || (bufferShifted && hadGroups) || FullCompositeDamage;
-    if (!compositeAll && !ResolveRegions.empty() && compositeRects.size() > 1) {
+#if defined(__vita__)
+    if(vitaTrace::Enabled){
+        trace.InvalidationMask|=(memberChanged?65536u:0u)|(objectsChanged?131072u:0u)|
+            (FullCompositeDamage?262144u:0u)|(ResolveAllObjects?524288u:0u)|
+            (compositeAll?1048576u:0u)|((bufferShifted&&hadGroups)?2097152u:0u)|
+            (shadowChanged?4194304u:0u)|((memberChanged&&localTopology)?8388608u:0u);
+    }
+#endif
+    compositeAll |= (memberChanged && !localTopology) || (bufferShifted && hadGroups) || FullCompositeDamage;
+    // A moved backing origin or whole rebuild cannot reuse the previously
+    // presented target. Local changes below keep its unaffected rows intact.
+    if (retainDamage && (compositeAll || bufferShifted)) RetainedTarget = nullptr;
+    if (!compositeAll && retainDamage) {
+        PlanRetainedDamage(compositeRects);
+    } else if (!compositeAll && !ResolveRegions.empty() && compositeRects.size() > 1) {
         int x0 = bw, y0 = bh, x1 = 0, y1 = 0;
         for (const auto& r : compositeRects) {
             x0 = std::min<int32_t>(x0, r.Left()); y0 = std::min<int32_t>(y0, r.Top());
@@ -682,7 +1138,7 @@ void World2D::PreDraw(WorldState& state) {
     if (!ObjectViewFallback) {
         for (auto& view : FrameObjects) view.Resolved = view.Object->renderInfo.Composited;
         PreviousObjects.swap(FrameObjects);
-        PreviousView = FrameView; HaveObjectView = true;
+        PreviousView = FrameView; HaveObjectView = true;PreviousPreparedObjectView=false;
     } else HaveObjectView = false;
     CompositeValid = true;
     _2d->Target = nullptr;
@@ -820,8 +1276,10 @@ void World2D::TakeStaticBounds(WorldComponent* comp, std::vector<st::Rectangle>&
 
 void World2D::Invalidate() {
     StaticFloor.Valid = StaticWall.Valid = StaticObjects.Valid = false;
+    ReplayFloorValid = false;
     CompositeValid = false;
     RetainedTarget = nullptr;
+    if (Blueprint && Blueprint->FloorComp) Blueprint->FloorComp->ConfigurePreparedCommands(false, true);
     HaveOrigin = false;
 }
 
@@ -839,7 +1297,8 @@ st::Vector2 World2D::GetBufferOrigin(const st::Vector2& px) const {
     return st::Vector2(f(px.X), f(px.Y));
 }
 
-void World2D::RenderLayer(int layer, WorldState& state, const st::Rectangle* clip) {
+void World2D::RenderLayer(int layer, WorldState& state, const st::Rectangle* clip, bool preserveSpatial) {
+    if (layer == FLOOR || (layer == WALL && ReplayPrefixIncludesWalls)) ReplayFloorValid = false;
 #if defined(__vita__)
     auto& trace = vitaTrace::Current.PreDraw;
     auto& rebuild = clip ? trace.Partial[layer] : trace.Full[layer];
@@ -873,6 +1332,7 @@ void World2D::RenderLayer(int layer, WorldState& state, const st::Rectangle* cli
         fb.ClearRect(clip->X, clip->Y, clip->X + clip->Width, clip->Y + clip->Height, 0);
         fb.SetClip(clip->X, clip->Y, clip->X + clip->Width, clip->Y + clip->Height);
     }
+    fb.BeginSpatialDependencies(!clip&&SpatialRetentionEnabled()&&layer!=OBJECTS,preserveSpatial);
     _2d->Target = &fb;
     _2d->SetScroll(Origin);
     switch (layer) {
@@ -922,6 +1382,7 @@ void World2D::RenderLayer(int layer, WorldState& state, const st::Rectangle* cli
         }
     }
     fb.ResetClip();
+    fb.CaptureSpatialDependencies=false;
     _2d->Target = nullptr;
     if (!VisualLight && !resolving && (fb.NewPrelitPixels || fb.PrelitAll)) {
         // Replay from the first fragment: lighting an already mixed RGB value
@@ -1139,6 +1600,30 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
     }
 }
 
+bool World2D::UseReplayFloor() const {
+#if defined(__vita__)
+    return ReplayFloorEnabled || FSO::Common::VitaReplayFloorTrace::Retain;
+#else
+    return ReplayFloorEnabled;
+#endif
+}
+
+bool World2D::UseReplayArchitecture() const {
+#if defined(__vita__)
+    return ReplayArchitectureEnabled || FSO::Common::VitaReplayFloorTrace::Architecture;
+#else
+    return ReplayArchitectureEnabled;
+#endif
+}
+
+bool World2D::UseReplayPartial() const {
+#if defined(__vita__)
+    return ReplayPartialEnabled || FSO::Common::VitaReplayFloorTrace::Partial;
+#else
+    return ReplayPartialEnabled;
+#endif
+}
+
 void World2D::ResolveComposite(const st::Rectangle& rect, WorldState& state) {
 #if defined(__vita__)
     auto& trace = vitaTrace::Current.PreDraw;
@@ -1162,18 +1647,90 @@ void World2D::ResolveComposite(const st::Rectangle& rect, WorldState& state) {
     state.OutsideColor = OutsideLight; // direct triangle producers use this input
     Composite.DeferredOutsideTint = true;
     Composite.CacheLight = AmbientLight; Composite.CacheOutsideLight = OutsideLight;
-    Composite.ClearRect(rect.X, rect.Y, rect.Right(), rect.Bottom(), ClearColor);
     Composite.SetClip(rect.X, rect.Y, rect.Right(), rect.Bottom());
     batch->Target = &Composite; batch->SetScroll(Origin);
-    if (Blueprint->Terrain) Blueprint->Terrain->DrawInto(state, Composite);
-    if (Blueprint->Floors) {
-        batch->Begin(state.Camera()); Blueprint->FloorComp->Draw(state); batch->End();
+    const bool architecture = UseReplayArchitecture();
+    const bool canCachePrefix = (UseReplayFloor() || architecture) && !state.RenderingThumbnail &&
+        Composite.Room.empty() && Composite.TerrainShadowReceivers.empty() && Composite.Prelit.empty();
+    const bool partial=UseReplayPartial();
+    const bool samePrefix=canCachePrefix&&ReplayFloorValid&&ReplayPrefixIncludesWalls==architecture&&
+        ReplayPrefixWithCoverage==partial;
+    const bool hit=samePrefix&&(!partial||std::all_of(ReplayPrefixRows.begin()+rect.Top(),
+        ReplayPrefixRows.begin()+rect.Bottom(),[&](const st::Point& row){
+            return row.X<=rect.Left()&&row.Y>=rect.Right();
+        }));
+    const auto capturePrefix = [&] {
+        // The complete ordered prefix is retained, including those crops
+        // where the underlying static composite was never resolved in full.
+        constexpr size_t maxCacheBytes = 8 * 1024 * 1024;
+        const bool full=rect.X==0&&rect.Y==0&&rect.Width==Composite.Width&&rect.Height==Composite.Height;
+        const size_t rowBytes=partial?size_t(Composite.Height)*sizeof(st::Point):0;
+        if(!canCachePrefix||(!partial&&!full)||rowBytes>maxCacheBytes||
+            Composite.Color.size()>(maxCacheBytes-rowBytes)/8) return;
+        try {
+            if(!partial){
+                ReplayFloorColor=Composite.Color;
+                ReplayFloorDepth=Composite.Depth;
+            } else {
+                if(!samePrefix){
+                    ReplayFloorColor.resize(Composite.Color.size());
+                    ReplayFloorDepth.resize(Composite.Depth.size());
+                    ReplayPrefixRows.assign(Composite.Height,st::Point(Composite.Width,0));
+                }
+                for(int y=rect.Top();y<rect.Bottom();++y){
+                    const size_t pos=size_t(y)*Composite.Width+rect.Left();
+                    std::copy_n(Composite.Color.data()+pos,rect.Width,ReplayFloorColor.data()+pos);
+                    std::copy_n(Composite.Depth.data()+pos,rect.Width,ReplayFloorDepth.data()+pos);
+                    auto& row=ReplayPrefixRows[y];
+                    if(row.X<row.Y && rect.Left()<=row.Y && rect.Right()>=row.X){
+                        row.X=std::min(row.X,rect.Left());row.Y=std::max(row.Y,rect.Right());
+                    } else if(row.Y-row.X<=rect.Width) {
+                        // Disjoint spans cannot claim the hole between them.
+                        row={rect.Left(),rect.Right()};
+                    }
+                }
+            }
+            ReplayPrefixIncludesWalls=architecture;
+            ReplayPrefixWithCoverage=partial;
+            ReplayFloorValid=true;
+#if defined(__vita__)
+            if (vitaTrace::Enabled) ++FSO::Common::VitaReplayFloorTrace::Captures;
+#endif
+        } catch (const std::bad_alloc&) {
+            std::vector<uint32_t>().swap(ReplayFloorColor);
+            std::vector<float>().swap(ReplayFloorDepth);
+            std::vector<st::Point>().swap(ReplayPrefixRows);
+            ReplayFloorValid=false;
+        }
+    };
+    if (hit) {
+        for (int y = rect.Top(); y < rect.Bottom(); ++y) {
+            const size_t pos = size_t(y) * Composite.Width + rect.Left();
+            std::copy_n(ReplayFloorColor.data() + pos, rect.Width, Composite.Color.data() + pos);
+            std::copy_n(ReplayFloorDepth.data() + pos, rect.Width, Composite.Depth.data() + pos);
+        }
+#if defined(__vita__)
+        if (vitaTrace::Enabled) ++FSO::Common::VitaReplayFloorTrace::Hits;
+#endif
+    } else {
+        if(!samePrefix) ReplayFloorValid=false;
+        Composite.ClearRect(rect.X, rect.Y, rect.Right(), rect.Bottom(), ClearColor);
+        if (Blueprint->Terrain) Blueprint->Terrain->DrawInto(state, Composite);
+        if (Blueprint->Floors) {
+            batch->Begin(state.Camera()); Blueprint->FloorComp->Draw(state); batch->End();
+        }
+        if (!architecture) capturePrefix();
     }
-    ApplyObjectShadows(rect, state);
-    if (Blueprint->Walls && Blueprint->WallsAt) {
-        batch->Begin(state.Camera()); Blueprint->WallComp->Draw(state); batch->End();
+    // The architecture variant retains the next complete, ordered prefix.
+    // Shadow revision, cutaway, roof, lighting and wall changes invalidate it.
+    if (!hit || !architecture) {
+        ApplyObjectShadows(rect, state);
+        if (Blueprint->Walls && Blueprint->WallsAt) {
+            batch->Begin(state.Camera()); Blueprint->WallComp->Draw(state); batch->End();
+        }
+        if (state.DrawRoofs) Blueprint->RoofComp.DrawInto(state, Composite);
+        if (architecture) capturePrefix();
     }
-    if (state.DrawRoofs) Blueprint->RoofComp.DrawInto(state, Composite);
     batch->Begin(state.Camera());
     // The complete overlapping group is painted in the original object order.
     // Both static and dynamic members are included exactly once.
@@ -1191,11 +1748,61 @@ void World2D::ResolveComposite(const st::Rectangle& rect, WorldState& state) {
     CompositeReplayPixels += int64_t(rect.Width) * rect.Height;
 }
 
-void World2D::BuildComposite(const st::Rectangle& rect, WorldState& state) {
+void World2D::BuildComposite(const st::Rectangle& rect, WorldState& state, bool directReplay) {
+    bool retainDamage = RetainWorldDamage;
 #if defined(__vita__)
     vitaTrace::PhaseTimer compositeTime(vitaTrace::Current.PreDraw.Composite);
+    directReplay |= vitaTrace::DirectResolve;
+    retainDamage |= vitaTrace::RetainWorldDamage;
 #endif
-    RetainedTarget = nullptr;
+    if (!retainDamage) RetainedTarget = nullptr;
+    else if (RetainedTarget) {
+        // Damage is expressed in the retained composite's coordinates. The
+        // previous caller may have destroyed its target, so use only the
+        // saved row intervals and view size until Draw confirms its identity.
+        const int width = int(state.WorldSpace.WorldPxWidth);
+        const int32_t left = std::max<int32_t>(0, rect.Left()-RetainedOffset.X);
+        const int32_t right = std::min<int32_t>(width, rect.Right()-RetainedOffset.X);
+        const int32_t top = std::max<int32_t>(0, rect.Top()-RetainedOffset.Y);
+        const int32_t bottom = std::min<int32_t>(int(RestoreRows.size()), rect.Bottom()-RetainedOffset.Y);
+        if (left < right) for (int y = top; y < bottom; ++y) {
+            auto& span = RestoreRows[y];
+            span.X = std::min(span.X, left);
+            span.Y = std::max(span.Y, right);
+        }
+    }
+    // A full fragment replay clears and reconstructs every color/depth pixel
+    // in the damage rectangle. Avoid first building an image it replaces.
+    if(directReplay&&(ResolveAllObjects||ResolveRegions.size()==1)){
+        const auto& area=ResolveAllObjects?rect:ResolveRegions.front();
+        const int x0=std::max(rect.Left(),area.Left()),y0=std::max(rect.Top(),area.Top());
+        const int x1=std::min(rect.Right(),area.Right()),y1=std::min(rect.Bottom(),area.Bottom());
+        if(x0<x1&&y0<y1){
+            // Merge only the complement of the replay, as four disjoint strips.
+            // Every pixel inside the replay is reconstructed by ResolveComposite.
+            const st::Rectangle strips[]={
+                {rect.Left(),rect.Top(),rect.Width,y0-rect.Top()},
+                {rect.Left(),y1,rect.Width,rect.Bottom()-y1},
+                {rect.Left(),y0,x0-rect.Left(),y1-y0},
+                {x1,y0,rect.Right()-x1,y1-y0}};
+            for(const auto& strip:strips){
+                if(strip.Width<=0||strip.Height<=0)continue;
+                Composite.ClearRect(strip.Left(),strip.Top(),strip.Right(),strip.Bottom(),ClearColor);
+                MergeLayer(StaticFloor.Buffer,Composite,strip);
+                ApplyObjectShadows(strip,state);
+                MergeLayer(StaticWall.Buffer,Composite,strip);
+                MergeLayer(StaticObjects.Buffer,Composite,strip);
+            }
+#if defined(__vita__)
+            if(vitaTrace::Enabled){
+                ++vitaTrace::Current.PreDraw.DirectReplays;
+                vitaTrace::Current.PreDraw.DirectReplayPixels+=std::uint64_t(x1-x0)*(y1-y0);
+            }
+#endif
+            ResolveComposite({x0,y0,x1-x0,y1-y0},state);
+            return;
+        }
+    }
     Composite.ClearRect(rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height, ClearColor);
     MergeLayer(StaticFloor.Buffer, Composite, rect);
     ApplyObjectShadows(rect, state);

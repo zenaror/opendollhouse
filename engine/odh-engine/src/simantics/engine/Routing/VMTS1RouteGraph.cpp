@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
 namespace FSO { namespace SimAntics { namespace Engine { namespace Routing {
 namespace {
 using Common::TS1::AutonomyFloat::Round;
@@ -14,18 +15,72 @@ float Distance(st::Point a,st::Point b){
 st::Point Center(const TS1RouteRect& r){return {(r.X1+r.X2)/2,(r.Y1+r.Y2)/2};}
 bool Inside(const TS1RouteRect& a,const TS1RouteRect& b){return a.X1>=b.X1&&a.X2<=b.X2&&a.Y1>=b.Y1&&a.Y2<=b.Y2;}
 int32_t Word(uint32_t v){return v<=0x7fffffff?int32_t(v):int32_t(int64_t(v)-INT64_C(0x100000000));}
+constexpr int WeightCellSize=64;
+int WeightCell(int coord){
+ const int div=coord/WeightCellSize;
+ return div-(coord<0&&coord%WeightCellSize!=0);
+}
+uint64_t WeightCellKey(int x,int y){return (uint64_t(uint32_t(x))<<32)|uint32_t(y);}
 }
 bool VMTS1RouteGraph::Overlaps(const TS1RouteRect& a,const TS1RouteRect& b){return a.X1<b.X2&&b.X1<a.X2&&a.Y1<b.Y2&&b.Y1<a.Y2;}
 TS1RouteRect VMTS1RouteGraph::Portal(const TS1RouteRect& a,const TS1RouteRect& b){
  TS1RouteRect r{std::max(a.X1,b.X1)-1,std::max(a.Y1,b.Y1)-1,std::min(a.X2,b.X2)+1,std::min(a.Y2,b.Y2)+1,0};
  return r.X1<r.X2&&r.Y1<r.Y2?r:TS1RouteRect{};
 }
-int VMTS1RouteGraph::Filter(const TS1RouteRect& r)const{
+int VMTS1RouteGraph::FilterLinear(const TS1RouteRect& r)const{
  int found=-1;
  for(size_t i=0;i<State.Weights.size();++i)if(Overlaps(r,State.Weights[i])){
   found=int(i);if(State.Weights[i].Weight==std::numeric_limits<int32_t>::max())break;
  }
  return found;
+}
+void VMTS1RouteGraph::PrepareWeightGrid(){
+ WeightGrid={};
+ if(!IndexRequested||State.Weights.empty())return;
+ constexpr size_t maxCells=8192,maxReferences=262144,maxCellsPerRect=64;
+ size_t references=0;
+ try{
+  WeightGrid.Marks.resize(State.Weights.size());
+  WeightGrid.Cells.reserve(std::min(maxCells,State.Weights.size()*2));
+  for(uint32_t i=0;i<State.Weights.size();++i){
+   const auto& r=State.Weights[i];
+   const int x0=WeightCell(r.X1),x1=WeightCell(r.X2-1),y0=WeightCell(r.Y1),y1=WeightCell(r.Y2-1);
+   const auto count=int64_t(x1-x0+1)*(y1-y0+1);
+   if(count>maxCellsPerRect){WeightGrid.Global.push_back(i);continue;}
+   if(size_t(count)>maxReferences-references){WeightGrid={};return;}
+   references+=size_t(count);
+   for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
+    WeightGrid.Cells[WeightCellKey(x,y)].push_back(i);
+    if(WeightGrid.Cells.size()>maxCells){WeightGrid={};return;}
+   }
+  }
+  WeightGrid.Source=State.Weights.data();WeightGrid.Count=State.Weights.size();
+ }catch(const std::bad_alloc&){WeightGrid={};}
+}
+int VMTS1RouteGraph::Filter(const TS1RouteRect& r)const{
+ if(!IndexRequested||WeightGrid.Source!=State.Weights.data()||WeightGrid.Count!=State.Weights.size()||
+    r.X1>=r.X2||r.Y1>=r.Y2)return FilterLinear(r);
+ const int x0=WeightCell(r.X1),x1=WeightCell(r.X2-1),y0=WeightCell(r.Y1),y1=WeightCell(r.Y2-1);
+ constexpr int maxQueryCells=128;
+ if(int64_t(x1-x0+1)*(y1-y0+1)>maxQueryCells)return FilterLinear(r);
+ // The original scan stops at the first solid obstacle, otherwise returning
+ // the last overlapping weighted rectangle. Minimum/maximum source indices
+ // preserve precisely that ordering while the grid only excludes empty areas.
+ if(++WeightGrid.Stamp==0){std::fill(WeightGrid.Marks.begin(),WeightGrid.Marks.end(),0);++WeightGrid.Stamp;}
+ int firstSolid=INT32_MAX,last=-1;
+ const auto visit=[&](uint32_t i){
+  if(int(i)>=firstSolid||WeightGrid.Marks[i]==WeightGrid.Stamp)return;
+  WeightGrid.Marks[i]=WeightGrid.Stamp;
+  if(!Overlaps(r,State.Weights[i]))return;
+  if(State.Weights[i].Weight==INT32_MAX)firstSolid=int(i);
+  else last=std::max(last,int(i));
+ };
+ for(auto i:WeightGrid.Global)visit(i);
+ for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
+  const auto found=WeightGrid.Cells.find(WeightCellKey(x,y));
+  if(found!=WeightGrid.Cells.end())for(auto i:found->second)visit(i);
+ }
+ return firstSolid==INT32_MAX?last:firstSolid;
 }
 int VMTS1RouteGraph::Region(const TS1RouteRect& r)const{
  for(size_t i=0;i<State.Regions.size();++i)if(Overlaps(r,State.Regions[i]))return int(i);
@@ -81,7 +136,7 @@ bool VMTS1RouteGraph::AppendEdge(int node){
 }
 bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>& goals,
  const std::vector<TS1RouteRect>& a,const std::vector<TS1RouteRect>& b,const TS1RouteGraphOptions& options){
- State={};State.Options=options;State.Start=start;State.Goals=goals;
+ State={};WeightGrid={};State.Options=options;State.Start=start;State.Goals=goals;
  // Defensive coordinate domain leaves headroom for source growth/midpoints.
  const auto coord=[](int x){return x>=-0x10000000&&x<=0x10000000;};
  const auto rect=[&](const TS1RouteRect& r){return coord(r.X1)&&coord(r.X2)&&coord(r.Y1)&&coord(r.Y2)&&r.X1<r.X2&&r.Y1<r.Y2;};
@@ -91,6 +146,7 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
     !std::all_of(a.begin(),a.end(),rect)||!std::all_of(b.begin(),b.end(),rect)||
     !std::all_of(goals.begin(),goals.end(),[&](const auto& g){return rect(g.Rect);})){State.Stage=TS1RouteGraphStage::Failed;return false;}
  State.Weights=a;State.Weights.insert(State.Weights.end(),b.begin(),b.end());
+ PrepareWeightGrid();
  TS1RouteRect initial{start.X,start.Y,start.X+1,start.Y+1,0};Grow(initial);
  if(AddRegion(initial)<0||AddNode(-1,0,0)<0||AddNode(-1,-1,0)<0)return false;
  for(size_t i=0;i<goals.size();++i){

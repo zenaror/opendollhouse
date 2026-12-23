@@ -12,6 +12,8 @@ static void check_overlay() {
         image.pixels.push_back(i%7<2 ? std::array<std::uint8_t,4>{255,0,255,255}
             : std::array<std::uint8_t,4>{std::uint8_t(i),97,120,255});
     const odh_host::NeighborhoodOverlay overlay(image);
+    const auto unpacked=overlay.unpacked();
+    require(unpacked.bit_count==32&&unpacked.pixels.size()==image.pixels.size(),"atlas image retains extent and alpha");
     for(int x : {-15,-3,0,4,12}) for(int y : {-2,0,4}) for(float opacity : {0.f,.27f,.5f,1.f}){
         odh::RasterFrame actual{};actual.width=12;actual.height=8;
         actual.pixels.assign(96,{80,81,83,91});
@@ -24,6 +26,11 @@ static void check_overlay() {
         odh::blit_color_keyed_bitmap(expected,source,x,y,{255,0,255});
         overlay.draw(actual,x,y,opacity);
         require(actual.pixels==expected.pixels,"clipped overlay or fade changed pixels");
+        auto atlas=unpacked;
+        for(auto& pixel:atlas.pixels)pixel[3]=std::uint8_t((unsigned(pixel[3])*unsigned(std::lround(opacity*255))+127)/255);
+        odh::RasterFrame uploaded{};uploaded.width=12;uploaded.height=8;uploaded.pixels.assign(96,{80,81,83,91});
+        odh::blit_color_keyed_bitmap(uploaded,atlas,x,y,{255,0,255});
+        require(uploaded.pixels==expected.pixels,"expanded atlas sprite changed overlay colors");
     }
 }
 int main(){
@@ -42,10 +49,28 @@ int main(){
  odh::BitmapImage closed{1,1,24,true,{{200,0,0,255}},0},open{1,1,24,true,{{0,200,0,255}},0};
  map.houses.push_back(prepare_house_presentation(68,{68,320,300},{300,280,40,40},{300,280,40,40},closed,open));
  odh::BitmapImage foreground{800,600,24,true,{},0};foreground.pixels.assign(800*600,{255,0,255,255});foreground.pixels[300*800+315]={0,0,200,255};map.foreground.push_back(foreground);
- // Production preparation bakes the closed houses into the map.
- draw_map_houses(map.frame,map,std::nullopt);
+ // Exercise the production hit preparation on the recovery/transition path.
+ odh::BitmapImage background{800,600,24,true,map.background,0};
+ prepare_neighborhood_presentation(map,background);
+ require(map.lot_hits && map.lot_hits->size()==1,"recovery fixture did not prepare the hit area");
  NeighborhoodMapPresentation view;view.pointer=std::array<int32_t,2>{320,300};view.can_manage=true;
- const auto render=[&]{return view.draw(map,nullptr,"Cancel",1,1,{}, {}, {});};
+ const auto render=[&]{
+     view.use_house_region=false;
+     auto original=view.draw(map,nullptr,"Cancel",1,1,{}, {}, {});
+     view.use_house_region=true;
+     auto region=view.draw(map,nullptr,"Cancel",1,1,{}, {}, {});
+     require(original.pixels==region.pixels,"retained house region changed map pixels");
+     auto plan=view.scene_plan(map,nullptr);
+     require(plan.has_value(),"ordinary map should permit a retained scene plan");
+     auto scene=plan->raster_region({0,52,800,548});
+     require(std::equal(scene.pixels.begin(),scene.pixels.end(),original.pixels.begin()+52*800),
+         "retained scene plan changed world art below toolbar");
+     const auto crop=plan->raster_region({309,289,25,23});
+     for(unsigned y=0;y<crop.height;++y)
+         require(std::equal(crop.pixels.begin()+y*crop.width,crop.pixels.begin()+(y+1)*crop.width,
+             original.pixels.begin()+(289+y)*800+309),"scene crop changed clipped house layers");
+     return region;
+ };
  view.advance(map,0);auto before=render();require(before.pixels[300*800+320][0]==200,"closed roof missing before elapsed time");
  view.advance(map,150);auto middle=render();require(middle.pixels[300*800+320][0]>50&&middle.pixels[300*800+320][1]>50,"roof changed abruptly instead of fading");
  require(middle.pixels[300*800+315][2]==200,"foreground lost above fading roof");

@@ -101,6 +101,16 @@ void SPR2Frame::Read(uint32_t version, st::Reader& io, uint32_t guessedSize)
         if (size > left) size = (uint32_t)left;
         SrcOffset = Parent->SourceOffset + 76 + (int64_t)io.pos();
         SrcSize = size;
+        // The compressed chunk is already in the reader at this point.
+        // Preserve its header so native renderers can reject invisible frames
+        // without reopening the source file or decoding its pixels.
+        HasEncodedHeader = size >= 8;
+        if (HasEncodedHeader) {
+            EncodedWidth = io.ReadUInt16();
+            EncodedHeight = io.ReadUInt16();
+            EncodedFlags = io.ReadUInt32();
+            size -= 8;
+        }
         io.Skip(size);
         HasToDecode = true;
     };
@@ -286,12 +296,11 @@ void SPR2Frame::Decode(st::Reader& io)
         this->ZBufferData = std::vector<uint8_t>(numPixels);
     }
 
-    static PALT fallbackPalette; // FIX(sims): frames keep a pointer to their palette's colours
-    if (fallbackPalette.Colors.size() < 256) fallbackPalette.Colors = std::vector<Color>(256);
+    static PALT fallbackPalette=[] { PALT palette;palette.Colors.resize(256);return palette; }(); // process-wide immutable fallback
     auto palette = Parent->ChunkParent->Get<PALT>(this->PaletteID);
     if (palette == nullptr) palette = &fallbackPalette;
     if (palette->Colors.size() < 256) palette->Colors.resize(256); // padded once, before any frame points at it
-    palette->References++;
+    if (palette!=&fallbackPalette) palette->References++;
     PalColors = palette->Colors.data();
 
     while (!endmarker)

@@ -49,6 +49,7 @@ struct VMTS1ObjectIdentity {
 };
 
 enum class TS1TutorialEffect { Control, ObjectControl, RelationshipPanel };
+enum class PortableCreateDecision { Proceed,Pending,Reject };
 
 class VMSandboxRestoreState {
 public:
@@ -158,6 +159,7 @@ public:
     // TS1(sims): FreeSO VM.OnRequestLotSwitch — Generic Sims Call 17 "Change To Lot In Temp 0" (-1 = the family's
     // home lot) asks the front-end to save this lot and load another. See engine/VMTS1Travel.h for the whole API.
     std::function<void(int16_t lotId)> OnRequestLotSwitch;
+    std::function<PortableCreateDecision(Engine::VMStackFrame&,uint32_t,int16_t)> PortableCreateReadAhead;
     Engine::Utils::TS1Departure Departure;
     // TS1(sims): UI events raised by expansion pack calls (VMTS1Travel::Event*: build/buy enabled, selected Sim
     // changed, cancel pie menu, head flush). FreeSO VM.SignalGenericVMEvt.
@@ -197,6 +199,8 @@ public:
     /// Gets an entity from this VM.
     VMEntity* GetObjectById(int16_t id);
     VMEntity* GetObjectByPersist(uint32_t id);
+    // Object-ID ordered candidates for queries that only inspect avatars.
+    const std::vector<VMEntity*>& AvatarQueryCandidates() const;
 
     /// Initializes this Virtual Machine.
     void Init();
@@ -294,6 +298,15 @@ private:
     bool EntityTickActive = false; // transient execution context; never saved
     Engine::VMThread* TS1DispatchingThread = nullptr;
     int16_t TS1InterruptedSlot = 0;
+    // Portable pacing keeps an incomplete owner sweep on the same game clock
+    // tick. The next presentation can resume its sorted object-table scan.
+    bool PortableBudgetActive = false;
+    bool PortableFinishingSweep = false;
+    uint64_t PortableDeadlineUs = 0;
+    int16_t PortableOwnerCursor = 0;
+    int16_t PortableOwnerLimit = 0;
+    bool PortableDeadlineReached() const;
+    uint64_t PortableInstructionLimit() const;
     static constexpr uint32_t TS1BreakpointPending = 0x00040000u;
     void RecoverTS1Breakpoint(VMEntity& entity);
     uint32_t TS1InterpreterCalls = 0; // transient; snapshots require zero
@@ -315,6 +328,17 @@ public:
     bool TS1RestrictedDispatch() const;
     /// One original owner pass, independent of the legacy half-frame adapter.
     void DispatchTS1Owner();
+    struct PortablePacingCounters {
+        uint64_t InstructionSlices = 0;
+        uint64_t TimeSlices = 0;
+        uint64_t PartialSweeps = 0;
+        uint64_t CompletedSweeps = 0;
+    } PortablePacing;
+    void BeginPortableOwnerBudget(double remainingMs);
+    void EndPortableOwnerBudget() { PortableBudgetActive = false; }
+    bool PortableOwnerSweepPending() const { return PortableOwnerCursor != 0; }
+    // Finish a previously started ordinary sweep before serializing a lot.
+    bool FinishPortableOwnerSweep();
     // Original TS1 dialog Type3 -> global string006e4a70 -> Make19.
     // The submitted input is UTF8; it never renames an existing entity.
     // Native checkpoints preserve this last-input channel (including empty).

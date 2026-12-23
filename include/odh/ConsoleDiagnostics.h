@@ -28,9 +28,11 @@ struct ConsoleFrameWindow {
     void Presentation(double upload, double present) { ++Presents; Upload += upload; Present += present; }
     bool Due(double now) const { return std::isfinite(now) && now - Since >= 5000; }
     double Fps(double now) const { return now > Since ? Frames * 1000.0 / (now - Since) : 0; }
-    double P95Upper() const {
+    double PercentileUpper(unsigned percentile) const {
         if (!Frames) return 0;
-        const uint64_t rank = Frames - Frames / 20; // ceil(0.95 * Frames), without multiplication overflow
+        percentile = std::clamp(percentile, 1u, 100u);
+        const uint64_t rank = Frames - (Frames / 100 * (100 - percentile) +
+            Frames % 100 * (100 - percentile) / 100); // ceil(percentile * Frames / 100)
         uint64_t sum = 0;
         for (std::size_t i = 0; i < Histogram.size(); ++i) {
             sum += Histogram[i];
@@ -38,6 +40,7 @@ struct ConsoleFrameWindow {
         }
         return WorkMax;
     }
+    double P95Upper() const { return PercentileUpper(95); }
     void Reset(double now) { *this = ConsoleFrameWindow(now); }
 };
 }

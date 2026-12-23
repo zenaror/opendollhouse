@@ -32,6 +32,8 @@
 #include "app/front/NhoodModel.h"
 #include "app/front/UserDataSetup.h"
 
+namespace odh_host { struct NeighborhoodAtlasFrame; }
+
 namespace simapp { namespace front {
 
 /// Options the player sets (TS1 options panel, STR#145), saved in <SaveRoot>/sims_options.txt.
@@ -119,6 +121,11 @@ public:
     enum class State { Intro, Loading, Neighbourhood, SubScreen, InLot, Error };
     State CurrentState() const { return _State; }
     const FramePresentation& DrawnFrame() const { return _DrawnFrame; }
+#ifndef __3DS__
+    const odh_host::NeighborhoodAtlasFrame* AtlasFrame() const;
+    void MaterializeAtlasFrame(Canvas&);
+    bool MapAtlasAllowed=false;
+#endif
     bool QuitRequested = false;
     bool IsDesktop() const { return _Cfg.Desktop; }
     bool HasHostFocusEvents() const { return _Cfg.HostFocusEvents; }
@@ -147,7 +154,10 @@ public:
     void PickFrame(const AppInput& in, double dtMs, Canvas& top, Canvas& bottom);
     /// The trip screen: the expansion pack's loading picture (taxi, boat, bus, limo, Magic Town) for the
     /// destination, or for the lot being left when going home.
-    void DrawTravelLoading(int destHouse, int fromHouse, Canvas& top, Canvas& bottom);
+    static const char* TravelLoadingVariant(int destHouse, int fromHouse,
+        std::optional<bool> studioFameTrack, bool magicByPhone);
+    void DrawTravelLoading(int destHouse, int fromHouse, Canvas& top, Canvas& bottom,
+        const char* variant = nullptr);
     static Area AreaOfHouse(int house);
     /// FIX(sims) FB1: the lot loader's current step (moves the loading screen's progress / label).
     void LotLoadStep(const std::string& step);

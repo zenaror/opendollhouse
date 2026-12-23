@@ -26,6 +26,7 @@
 #include <unordered_map>
 #include <array>
 #include <memory>
+#include <optional>
 #include "core/math.h"
 #include "world/Framebuffer.h"
 #include "common/TS1/TS1VisualLighting.h"
@@ -63,6 +64,7 @@ public:
         RenderTerrainPeriod = RenderTerrainDetail = -1;
         TerrainWorldView = {};
         RenderSpatialGeneration = RenderIntensityGeneration = RenderMaskGeneration = 0;
+        PreviousSpatialTones.clear();PreviousSpatialIntensities.clear();
         HaveSpatialSources = RenderSpatialEnabled = false;
         SpatialMasks.Reset();
         ShadowMasks.reset();
@@ -84,6 +86,7 @@ public:
     st::Vector2 GetScrollIncrement(const st::Vector2& pxOffset, WorldState& state);
     /// Forget every cached layer (next PreDraw renders everything).
     void Invalidate();
+    void ReleaseSoftwareLayers();
 
     /// Statistics for tools.
     int32_t StaticRedraws = 0;   // full layer renders
@@ -102,9 +105,30 @@ private:
     ScrollBuffer StaticFloor;
     ScrollBuffer StaticWall;
     Framebuffer Composite;
+    uint64_t PortableTextureGeneration = 0;
+    // An exact prefix of the original replay, either terrain/floor or the
+    // full architecture before objects. Both modes share one bounded cache.
+    std::vector<uint32_t> ReplayFloorColor;
+    std::vector<float> ReplayFloorDepth;
+    std::vector<st::Point> ReplayPrefixRows; // one conservative valid interval per row
+    bool ReplayFloorEnabled = false, ReplayArchitectureEnabled = false, ReplayPartialEnabled = false;
+    bool LocalResolveTopology = false;
+    bool RetainWorldDamage = false;
+    bool RetainFloorCommands = false;
+    bool ReplayPrefixWithCoverage = false;
+    bool ReplayFloorValid = false, ReplayPrefixIncludesWalls = false;
+    bool UseReplayFloor() const;
+    bool UseReplayArchitecture() const;
+    bool UseReplayPartial() const;
     bool CompositeValid = false;
     uint32_t RenderClearColor = 0;
     bool FullCompositeDamage = false; // partial mask-allocation fallback promoted its layer
+    bool RetainSpatialDamage=false;
+    std::vector<uint8_t> PreviousSpatialTones,PreviousSpatialIntensities;
+    bool SpatialRetentionEnabled() const;
+    static std::optional<st::Rectangle> ChangedSpatialBounds(const Framebuffer& layer,
+        const std::vector<uint8_t>& oldTones,const std::vector<uint8_t>& oldIntensities,
+        const FSO::Common::TS1::VisualLighting& current);
     const Framebuffer* RetainedTarget = nullptr;
     st::Point RetainedOffset;
     std::vector<st::Point> RestoreRows; // left/right limits of last frame's dynamic pixels
@@ -146,9 +170,9 @@ private:
     enum Layer { FLOOR = 0, WALL = 1, OBJECTS = 2 };
     ScrollBuffer& LayerBuffer(int layer) { return layer == FLOOR ? StaticFloor : (layer == WALL ? StaticWall : StaticObjects); }
     /// Renders a layer into its buffer; clip == nullptr: whole buffer (cleared first), else only that rect.
-    void RenderLayer(int layer, WorldState& state, const st::Rectangle* clip);
+    void RenderLayer(int layer, WorldState& state, const st::Rectangle* clip, bool preserveSpatial=false);
     /// Merges layers and resolves ambiguous coverage inside rect (buffer coordinates).
-    void BuildComposite(const st::Rectangle& rect, WorldState& state);
+    void BuildComposite(const st::Rectangle& rect, WorldState& state, bool directReplay=false);
     void ResolveComposite(const st::Rectangle& rect, WorldState& state);
     void CaptureMosaicDepth(WorldState& state, Framebuffer& target, MosaicDepth& capture, st::Point offset);
     struct ObjectView {
@@ -163,6 +187,7 @@ private:
         bool Visible = false, Hidden = false, Rejected = false, Partial = false, Eligible = false;
         bool Resolved = false; // previous group membership, not part of the visual key
         bool Changed = false;
+        bool SameInputs(const ObjectView& other) const;
         bool operator==(const ObjectView& other) const;
     };
     std::vector<ObjectView> FrameObjects, PreviousObjects;
@@ -170,8 +195,11 @@ private:
     std::vector<uint8_t> ResolveTiles;
     std::vector<st::Rectangle> ResolveRegions;
     bool HaveObjectView = false, ObjectViewFallback = false, ResolveAllObjects = false;
-    bool CaptureObjects(WorldState& state, bool& memberChanged);
-    bool PrepareResolvedGroups(bool& memberChanged);
+    bool PreviousPreparedObjectView = false;
+    bool CaptureObjects(WorldState& state, bool& memberChanged,bool preparedBoundsValid=false);
+    void CapturePortableFrame(WorldState& state,bool commandsChanged,bool terrainChanged,bool textureChanged);
+    bool PrepareResolvedGroups(bool& memberChanged, st::Rectangle* coverageDamage = nullptr,
+                               std::vector<st::Rectangle>* coverageParts = nullptr);
     static void ShiftBuffer(Framebuffer& fb, int32_t sx, int32_t sy);
     void MergeLayer(const Framebuffer& src, Framebuffer& dst, const st::Rectangle& rect) const;
     const st::Color* AmbientLight = nullptr; // Blueprint.RoomColors at composite time

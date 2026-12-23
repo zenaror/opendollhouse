@@ -42,6 +42,7 @@
 #include "original_ui_art.hpp"
 #include "app/ui/OriginalPresentation.h"
 #include "app/ui/OriginalInput.h"
+#include "app/ui/OriginalTextBackend.h"
 #endif
 
 namespace simapp { namespace front {
@@ -392,6 +393,9 @@ struct NeighbourhoodScreen::DesktopPresentation {
     std::tuple<int,int,int,int> Context{-1,-1,0,0};
 };
 void NeighbourhoodScreen::PrepareDesktopPresentation(){
+    _AtlasFrame.reset();
+    ++_AtlasGeneration;
+    _AtlasWarmPending=true;
     _Original=std::make_shared<DesktopPresentation>();auto& p=*_Original;auto& map=p.Map;
     p.SelectedFilter = DestinationFilters(_Area).Initial;
     auto& M=_FE->Model();
@@ -402,6 +406,13 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
     if(!provider)throw odh::FormatError("no neighborhood provider for PC map");
     map=original::PrepareNeighborhoodMapResources(M,_FE->_Cfg.DataRoot+"/UIGraphics/UIGraphics.far",mode,
         original::TextLanguage(),*provider);
+#if defined(__vita__)
+    // The diagnostic marker selects the prepared or legacy hit test in the same VPK.
+    if (!FSO::Common::VitaLotTrace::PreparedMapPicking) map.lot_hits.reset();
+    p.View.use_house_region = FSO::Common::VitaLotTrace::MapHouseRegion;
+    p.View.use_hover_surface = FSO::Common::VitaLotTrace::MapHoverSurface;
+    p.View.use_toolbar_surface = FSO::Common::VitaLotTrace::MapToolbarSurface;
+#endif
     // This canvas only displays colors. Map layers are already in paint order.
     std::vector<float>().swap(map.frame.depth);
     std::map<int,std::pair<int,int>> points;
@@ -442,12 +453,58 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
                 for (const bool marker : {false, true}) names.push_back(DestinationFilterKey(filter.feature, marker));
             return names;
         }());
+#if defined(__vita__)
+    if(FSO::Common::VitaLotTrace::MapPrimeText&&_Mode==Mode::Normal&&!_PickDone){
+        const auto start=FSO::Common::VitaLotTrace::Now();
+        const auto hoverText=[&](uint16_t house){
+            odh_host::NeighborhoodHoverText content;
+            if(const auto* lot=M.Lot(house)){
+                content.address=original::LegacyToUTF8(lot->Address);
+                content.family_summary=LotRollover(*lot,true,false);
+            }
+            return content;
+        };
+        const auto portraits=[&](uint32_t guid)->const odh::BitmapImage*{
+            auto face=p.Faces.find(guid);return face==p.Faces.end()?nullptr:&face->second;
+        };
+        const auto knownPortraits=[&](uint32_t guid)->const odh::BitmapImage*{
+            const auto miniature=p.Thumbnails.find(guid);
+            return miniature==p.Thumbnails.end()?portraits(guid):&miniature->second;
+        };
+        try{p.View.prepare_popup_text(map,p.Art.get(),original::TextLanguage(),hoverText,portraits,knownPortraits);}
+        catch(const std::bad_alloc&){}
+        const auto stats=original::GetRetainedTextStats();
+        std::printf("[vita-map-prime-text] elapsed_ms=%.3f misses=%llu retained_bytes=%llu overflow=%llu rejected=%llu\n",
+            double(FSO::Common::VitaLotTrace::Now()-start)/1000.0,static_cast<unsigned long long>(stats.misses),
+            static_cast<unsigned long long>(stats.retainedBytes),static_cast<unsigned long long>(stats.overflow),
+            static_cast<unsigned long long>(stats.rejected));
+    }
+#endif
+}
+void NeighbourhoodScreen::MaterializeAtlasFrame(Canvas& canvas){
+    if(!_AtlasFrame)return;
+    const auto& atlas=*_AtlasFrame;
+    auto frame=atlas.scene.raster_region({0,0,int(atlas.scene.width),int(atlas.scene.height)});
+    std::copy(atlas.toolbar.pixels.begin(),atlas.toolbar.pixels.end(),frame.pixels.begin());
+    for(const auto* overlay:{atlas.popup?&*atlas.popup:nullptr,atlas.dialog?&*atlas.dialog:nullptr})if(overlay){
+        const auto& popup=*overlay;
+        for(int row=0;row<popup.box.height;++row)
+            std::copy_n(popup.frame.pixels.data()+std::size_t(row)*popup.box.width,popup.box.width,
+                frame.pixels.data()+std::size_t(popup.box.y+row)*frame.width+popup.box.x);
+    }
+    original::Copy(frame,canvas);
+    _AtlasFrame.reset();
 }
 void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtMs){
 #if defined(__vita__)
     namespace trace = FSO::Common::VitaLotTrace;
     if (trace::Enabled) trace::Map.Measured = true;
 #endif
+    // An action may enter a lot and retain the last map under its native load.
+    if(_AtlasFrame&&(!_FE->MapAtlasAllowed||in.Down||in.TouchDown||in.TouchUp||in.MouseRightDown||
+        in.DesktopAction!=DesktopCommand::None||in.DesktopAccept||in.DesktopEscape))
+        MaterializeAtlasFrame(top);
+    _AtlasFrame.reset();
     if(!_Original)PrepareDesktopPresentation();auto owner=_Original;auto& p=*owner;auto& view=p.View;auto& map=p.Map;
     auto& M=_FE->Model();
     const auto filters = DestinationFilters(_Area);
@@ -563,19 +620,40 @@ void NeighbourhoodScreen::FrameDesktop(const AppInput& in,Canvas& top,double dtM
 #if defined(__vita__)
     const auto drawStarted = trace::Enabled ? trace::Now() : 0;
 #endif
-    auto frame=view.draw(map,p.Art.get(),original::LegacyToUTF8(FrontStrings::Get().Get(152,1,"Cancel")),original::TextLanguage(),M.Current+1,
-        [&](uint16_t house){
-            odh_host::NeighborhoodHoverText text;
-            if (const auto* lot=M.Lot(house)) {
-                text.address=original::LegacyToUTF8(lot->Address);
-                text.family_summary=LotRollover(*lot,true,view.picking_destination);
+    const auto cancel=original::LegacyToUTF8(FrontStrings::Get().Get(152,1,"Cancel"));
+    const auto hoverText=[&](uint16_t house){
+        odh_host::NeighborhoodHoverText text;
+        if (const auto* lot=M.Lot(house)) {
+            text.address=original::LegacyToUTF8(lot->Address);
+            text.family_summary=LotRollover(*lot,true,view.picking_destination);
+        }
+        return text;
+    };
+    const auto portraits=[&](uint32_t guid)->const odh::BitmapImage*{auto it=p.Faces.find(guid);return it==p.Faces.end()?nullptr:&it->second;};
+    const auto knownPortraits=[&](uint32_t guid)->const odh::BitmapImage*{
+        auto miniature=p.Thumbnails.find(guid);if(miniature!=p.Thumbnails.end())return &miniature->second;
+        auto face=p.Faces.find(guid);return face==p.Faces.end()?nullptr:&face->second;
+    };
+    if(_FE->MapAtlasAllowed&&!separateMap&&_Mode==Mode::Normal&&!_PickDone){
+        try {
+            if(auto plan=view.scene_plan(map,p.Art.get(),_AtlasWarmPending)){
+                auto toolbar=view.scene_toolbar(*plan,map,p.Art.get(),cancel,original::TextLanguage(),M.Current+1);
+                auto atlas=std::make_shared<odh_host::NeighborhoodAtlasFrame>(
+                    odh_host::NeighborhoodAtlasFrame{_AtlasGeneration,std::move(*plan),std::move(toolbar),{}, {}});
+                if(view.scene_popup(*atlas,map,p.Art.get(),original::TextLanguage(),hoverText,portraits,knownPortraits)&&
+                   (!Dialog.Open||Dialog.DrawAtlas(*atlas))){
+                    _AtlasFrame=std::move(atlas);
+                    _AtlasWarmPending=false;
+#if defined(__vita__)
+                    if(trace::Enabled)trace::Map.Draw+=trace::Now()-drawStarted;
+#endif
+                    RecordDrawnFrame(Dialog.Open);
+                    return;
+                }
             }
-            return text;
-        },
-        [&](uint32_t guid)->const odh::BitmapImage*{auto it=p.Faces.find(guid);return it==p.Faces.end()?nullptr:&it->second;},
-        [&](uint32_t guid)->const odh::BitmapImage*{
-            auto miniature=p.Thumbnails.find(guid);if(miniature!=p.Thumbnails.end())return &miniature->second;
-            auto face=p.Faces.find(guid);return face==p.Faces.end()?nullptr:&face->second;});
+        }catch(const std::bad_alloc&){} // Keep the software map on constrained devices.
+    }
+    auto frame=view.draw(map,p.Art.get(),cancel,original::TextLanguage(),M.Current+1,hoverText,portraits,knownPortraits);
     if (separateMap && _DesktopMapCanvas.Width == 0) _DesktopMapCanvas.Resize(MAP_W, MAP_H);
     auto& mapCanvas = separateMap ? _DesktopMapCanvas : top;
     if (view.picking_destination && p.Art) {

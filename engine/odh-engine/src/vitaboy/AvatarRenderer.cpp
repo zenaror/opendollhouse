@@ -5,13 +5,19 @@
  */
 // AvatarRenderer - software rasterizer for Vitaboy avatars (see AvatarRenderer.h)
 #include "vitaboy/AvatarRenderer.h"
+#include "world/PortableScene.h"
 #include <type_traits>
 #include "vitaboy/AvatarPoseNormals.h"
+#include "common/VitaLotTrace.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <new>
 #include <vector>
+#if defined(__vita__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#include <cstring>
+#endif
 
 namespace FSO { namespace Vitaboy {
 
@@ -122,6 +128,31 @@ Vector2 WorldCamera::ScreenFromTile(const Vector3& tile) const {
 
 struct ScreenVert { float x, y, z; };
 
+#if defined(__vita__) && defined(__ARM_NEON)
+// TheSimsVita's skinning keeps the native multiply/add order. Here each
+// SIMD lane is a screen coordinate because this engine uses per-vertex bones.
+// Use explicit operations (no reciprocal or approximate lighting).
+static float32x4_t TransformPositionNeon(const Vector3& v, const Matrix& m) {
+    static_assert(sizeof(Matrix)==16*sizeof(float), "contiguous matrix rows");
+    float rows[16];
+    std::memcpy(rows,&m,sizeof(rows));
+    auto result=vmulq_n_f32(vld1q_f32(rows),v.X);
+    result=vaddq_f32(result,vmulq_n_f32(vld1q_f32(rows+4),v.Y));
+    result=vaddq_f32(result,vmulq_n_f32(vld1q_f32(rows+8),v.Z));
+    return vaddq_f32(result,vld1q_f32(rows+12));
+}
+static Vector3 ProjectNeon(const Vector3& position, const Matrix& bone,
+                           const Vector3& blendPosition, const Matrix* blendBone, float weight) {
+    auto result=TransformPositionNeon(position,bone);
+    if(blendBone){
+        const auto blend=TransformPositionNeon(blendPosition,*blendBone);
+        result=vaddq_f32(vmulq_n_f32(result,1.0f-weight),vmulq_n_f32(blend,weight));
+    }
+    return {vgetq_lane_f32(result,0),vgetq_lane_f32(result,1),vgetq_lane_f32(result,2)};
+}
+#endif
+
+
 namespace {
 
 enum class RasterColor { Tint, OriginalTexture, OriginalLit };
@@ -144,6 +175,8 @@ struct RasterTarget {
     AvatarDrawResult* stats;
     AvatarDepthWriter depthWriter = nullptr;
     void* depthContext = nullptr;
+    FSO::LotView::PortableSceneCollector* portableCapture = nullptr;
+    int32_t portableOwner = 0;
     float zLo = 0.0f, zHi = 1.0f; // clip range of the stored depth
 };
 
@@ -187,6 +220,31 @@ void RasterTriangle(RasterTarget& t, const ScreenVert& a0, const ScreenVert& b0,
     int32_t maxy = std::min(t.cy1 - 1, ffloor(fmaxy - 0.5f));
     if (minx > maxx || miny > maxy) return;
     t.stats->TrianglesDrawn++;
+    if (t.portableCapture) {
+        if (!t.tex) return;
+        const ScreenVert* points[] = {a,b,c};
+        const Vector2* uv[] = {ta,tb,tc};
+        const FSO::Common::TS1::AvatarRGB* light[] = {ca,cb,cc};
+        FSO::LotView::PortableSceneTriangle triangle;
+        triangle.Object = t.portableOwner;
+        for (int i = 0; i < 3; ++i) {
+            triangle.X[i] = points[i]->x;
+            triangle.Y[i] = points[i]->y;
+            triangle.Z[i] = points[i]->z;
+            triangle.U[i] = uv[i]->X;
+            triangle.V[i] = uv[i]->Y;
+            uint32_t red = t.tintR * 255 / 256, green = t.tintG * 255 / 256,
+                blue = t.tintB * 255 / 256;
+            if constexpr (Gouraud) {
+                red = uint32_t(std::clamp((*light[i])[0],0.f,1.f)*255);
+                green = uint32_t(std::clamp((*light[i])[1],0.f,1.f)*255);
+                blue = uint32_t(std::clamp((*light[i])[2],0.f,1.f)*255);
+            } else if constexpr (Color == RasterColor::OriginalTexture) red = green = blue = 255;
+            triangle.Tint[i] = red | (green << 8) | (blue << 16) | ((t.tintA * 255 / 256) << 24);
+        }
+        t.portableCapture->SubmitTriangle(*t.tex,triangle);
+        return;
+    }
 
     float inv = 1.0f / area;
     // edge functions E(p) = (q1.x-q0.x)*(p.y-q0.y) - (q1.y-q0.y)*(p.x-q0.x), >= 0 inside
@@ -320,6 +378,41 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const WorldCamer
                       options, nullptr, writer, context);
 }
 
+// With convex skin weights the transformed vertex lies in the union's
+// bounding rectangle. Work in doubles and expand for rounding in the scalar
+// and NEON float projections, including cancellation of large translations.
+static bool AvatarOutside(Avatar& avatar, const Matrix* matrices, size_t boneCount,
+                          const RasterTarget& t) {
+    double left = 1e30, top = 1e30, right = -1e30, bottom = -1e30;
+    bool found = false;
+    for (auto& binding : avatar.Bindings) {
+        auto* mesh = binding->Mesh;
+        if (!mesh || mesh->VertexBuffer.empty()) continue;
+        const auto& bounds = mesh->BoneBounds(boneCount);
+        if (bounds.empty()) return false;
+        for (const auto& b : bounds) {
+            const Matrix& m = matrices[b.BoneIndex];
+            const auto project = [&](float x, float y, float z, float offset,
+                                     double& minimum, double& maximum) {
+                const double a = double(x) * b.Minimum.X, A = double(x) * b.Maximum.X;
+                const double c = double(y) * b.Minimum.Y, C = double(y) * b.Maximum.Y;
+                const double e = double(z) * b.Minimum.Z, E = double(z) * b.Maximum.Z;
+                const double magnitude = std::max(std::abs(a), std::abs(A)) +
+                    std::max(std::abs(c), std::abs(C)) + std::max(std::abs(e), std::abs(E)) + std::abs(offset);
+                if (!std::isfinite(magnitude) || magnitude > 1e20) return false;
+                const double margin = 1.0 + magnitude * 0.00001;
+                minimum = std::min(minimum, std::min(a,A) + std::min(c,C) + std::min(e,E) + offset - margin);
+                maximum = std::max(maximum, std::max(a,A) + std::max(c,C) + std::max(e,E) + offset + margin);
+                return true;
+            };
+            if (!project(m.M11,m.M21,m.M31,m.M41,left,right) ||
+                !project(m.M12,m.M22,m.M32,m.M42,top,bottom)) return false;
+            found = true;
+        }
+    }
+    return found && (right < t.cx0 || left >= t.cx1 || bottom < t.cy0 || top >= t.cy1);
+}
+
 AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& viewProjectionViewport, Avatar& avatar,
                             const Vector3& tilePosition, float radianDirection, const AvatarDrawOptions& options,
                             AvatarDrawScratch* scratch, AvatarDepthWriter writer, void* context) {
@@ -360,6 +453,13 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& vi
         t.cx0 = std::max(t.cx0, options.Clip.X); t.cy0 = std::max(t.cy0, options.Clip.Y);
         t.cx1 = std::min(t.cx1, options.Clip.X + options.Clip.Width); t.cy1 = std::min(t.cy1, options.Clip.Y + options.Clip.Height);
     }
+    if (options.CullOffscreen && options.HeadBone < 0 &&
+        AvatarOutside(avatar, boneToScreen, skelBones.size(), t)) {
+#if defined(__vita__)
+        if (FSO::Common::VitaLotTrace::Enabled) ++FSO::Common::VitaLotTrace::AvatarBoundsCulled;
+#endif
+        return result;
+    }
     t.tintR = options.Tint.R + (options.Tint.R >> 7); // 255 -> 256
     t.tintG = options.Tint.G + (options.Tint.G >> 7);
     t.tintB = options.Tint.B + (options.Tint.B >> 7);
@@ -371,6 +471,8 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& vi
     t.stats = &result;
     t.depthWriter = writer;
     t.depthContext = context;
+    t.portableCapture = options.PortableCapture;
+    t.portableOwner = options.PortableOwner;
     const float dS = options.DepthScale, dO = options.DepthOffset;
     t.zLo = std::min(dO, dS + dO); t.zHi = std::max(dO, dS + dO);
 
@@ -398,22 +500,49 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& vi
         if (vb.empty()) continue;
         float meshMinX = 1e30f, meshMinY = 1e30f, meshMaxX = -1e30f, meshMaxY = -1e30f;
         auto* sv = WorkBuffer(geometry ? &geometry->Vertices : nullptr, transientVertices, vb.size());
+#if defined(__vita__)
+        namespace trace=FSO::Common::VitaLotTrace;
+        const auto geometryStart=trace::Enabled?trace::Now():0;
+#endif
         for (size_t i = 0; i < vb.size(); i++) {
             auto& v = vb[i];
             int32_t bx = (int32_t)v.Parameters.X;
             if (bx < 0 || bx >= nbones) bx = 0;
-            Vector3 p = Transform(v.Position, boneToScreen[bx]);
-            float w = v.Parameters.Z;
+            const float w = v.Parameters.Z;
+            const Matrix* blendBone = nullptr;
             if (w != 0) {
                 int32_t by = (int32_t)v.Parameters.Y;
                 if (by < 0 || by >= nbones) by = 0;
-                Vector3 q = Transform(v.BvPosition, boneToScreen[by]);
-                p = p * (1.0f - w) + q * w;
+                blendBone = &boneToScreen[by];
             }
+            const auto scalar = [&] {
+                Vector3 p = Transform(v.Position,boneToScreen[bx]);
+                if(blendBone) p = p * (1.0f - w) + Transform(v.BvPosition,*blendBone) * w;
+                return p;
+            };
+            Vector3 p;
+#if defined(__vita__) && defined(__ARM_NEON)
+            if(trace::AvatarNeon){
+                p=ProjectNeon(v.Position,boneToScreen[bx],v.BvPosition,blendBone,w);
+                if(trace::AvatarNeonCheck){
+                    const auto reference=scalar();
+                    ++trace::AvatarNeonCompared;
+                    static_assert(sizeof(Vector3)==3*sizeof(float), "exact projection comparison");
+                    if(std::memcmp(&p,&reference,sizeof(p))!=0){
+                        ++trace::AvatarNeonMismatches;
+                        p=reference;
+                    }
+                }
+            } else
+#endif
+            p=scalar();
             sv[i] = ScreenVert{ p.X, p.Y, p.Z * dS + dO };
             meshMinX = std::min(meshMinX, p.X); meshMaxX = std::max(meshMaxX, p.X);
             meshMinY = std::min(meshMinY, p.Y); meshMaxY = std::max(meshMaxY, p.Y);
         }
+#if defined(__vita__)
+        if(trace::Enabled)trace::Current.AvatarGeometry+=trace::Now()-geometryStart;
+#endif
         minX = std::min(minX, meshMinX); maxX = std::max(maxX, meshMaxX);
         minY = std::min(minY, meshMinY); maxY = std::max(maxY, meshMaxY);
         // A posed binding entirely outside the viewport or pick rectangle cannot
@@ -423,6 +552,9 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& vi
         const bool gouraud=visible && haveRig && binding->OriginalMaterial.Mode>0;
         FSO::Common::TS1::AvatarRGB* factors = nullptr;
         if(gouraud) {
+#if defined(__vita__)
+            trace::PhaseTimer lightingTime(trace::Current.AvatarLighting);
+#endif
             if (geometry && skelBones.size() <= AvatarDrawScratch::BoneLimit &&
                 vb.size() <= AvatarDrawScratch::VertexLimit && !scratch->LightingWork)
                 scratch->LightingWork.reset(new (std::nothrow) AvatarDrawScratch::Lighting);
@@ -450,6 +582,9 @@ AvatarDrawResult DrawAvatar(Framebuffer& color, ZBuffer& depth, const Matrix& vi
         };
 
         int32_t nv = (int32_t)vb.size();
+#if defined(__vita__)
+        trace::PhaseTimer rasterTime(trace::Current.AvatarRaster);
+#endif
         for (size_t f = 0; f + 2 < ib.size(); f += 3) {
             int32_t i0 = ib[f], i1 = ib[f + 1], i2 = ib[f + 2];
             if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nv || i1 >= nv || i2 >= nv) continue;
