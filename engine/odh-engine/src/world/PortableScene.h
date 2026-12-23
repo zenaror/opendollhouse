@@ -113,6 +113,8 @@ struct PortableSceneFrame {
 
 class PortableSceneCollector {
 public:
+    // Opt-in host policy, set at startup before any native scene producer.
+    static inline bool PrecomputeTexelAxes=false;
     void EnableSpriteGroups(bool enabled);
     void EnableRawObjects(bool enabled);
     void Begin(int width, int height);

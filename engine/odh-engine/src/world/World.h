@@ -25,6 +25,7 @@ namespace FSO { namespace LotView {
 
 class World {
 public:
+    static inline bool RetainPortableRotationTextures=false;
     /// Creates a new World instance with a view of width x height pixels.
     explicit World(int32_t width = 400, int32_t height = 240);
     ~World();

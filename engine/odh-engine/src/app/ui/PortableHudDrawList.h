@@ -11,6 +11,9 @@
 #include <vector>
 
 namespace simapp::native_hud {
+// Configured once before the platform starts its owner. Default retains
+// the conservative raster coverage on existing platforms.
+inline bool NarrowResidualCoverage = false;
 using Image=FSO::LotView::PortableSceneImage;
 struct Sprite {
     std::shared_ptr<const Image> Texture;

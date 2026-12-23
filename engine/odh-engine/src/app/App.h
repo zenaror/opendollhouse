@@ -63,6 +63,7 @@ public:
         bool PortableSimulationDebt = false; // limit catch-up work and slow simulation during overload.
         bool PortableGpuWorld = false;
         bool PortablePoseBudget = false;
+        bool PortableOffscreenModel = false; // sample offscreen visual models on demand and periodically
         FSO::LotView::PortablePoseBatch PortablePoses;
         bool PortableAvatarReadModel = false;
         bool PortablePreparedObjects = false;

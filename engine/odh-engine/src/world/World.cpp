@@ -113,7 +113,12 @@ void World::InvalidatePreciseZoom() {
 void World::InvalidateRotation() {
     if (Blueprint == nullptr) { return; }
 
-    State._2D->ClearTextureCache();
+    // Decoded SPR2 frames belong to the current zoom, not the camera angle.
+    // In the native renderer the object commands are rebuilt below, while
+    // their immutable images remain valid until a zoom/texture reset.
+    if (!RetainPortableRotationTextures || !_PortableCollector || !_LastPortableDraw ||
+        !PortableSceneSupported())
+        State._2D->ClearTextureCache();
     for (auto item : Blueprint->Objects) {
         item->OnRotationChanged(State);
     }

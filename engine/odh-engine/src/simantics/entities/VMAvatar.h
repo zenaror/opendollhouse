@@ -215,6 +215,11 @@ public:
     void HandleTimePropsEvent(FSO::Vitaboy::TimePropertyListItem& tp, bool allowSound, Model::VMAnimationState* eventOwner);
     void UserLeaveLot();
     void FractionalAnim(float fraction);
+    void SetPortableModelDeferred(bool deferred) { PortableModelDeferred = deferred; }
+    bool DeferPortableModelPose();
+    void MarkPortableModelPoseDirty();
+    void EnsurePortableModelPoseCurrent();
+    bool HasDeferredPortableModelPose() const { return PortableModelPoseDirty; }
     const Model::VMAnimationState* TS1ContainedTerminalPoseForSave() const;
     void TS1PhysicalHandChanged(VMEntity* previous);
 
@@ -254,6 +259,12 @@ public:
     void* GetIcon(void* gd, int32_t store) override; // STUB(3ds)
 
 private:
+    struct PortableModelPoseStamp;
+    std::unique_ptr<PortableModelPoseStamp> TS1PortableModelPose;
+    bool PortableModelDeferred = false;
+    bool PortableModelPoseDirty = false;
+    bool CanReusePortableModelPose() const;
+    void RenderFractionalPose(float fraction);
     void AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly);
     void CollectTS1PoseEvents(const std::array<std::string_view, 3>* savedChannels);
     int32_t MoneyHeadlineValue = 0;

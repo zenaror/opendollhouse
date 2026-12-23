@@ -67,7 +67,23 @@ private:
         const TS1RouteRect* Source=nullptr;
         size_t Count=0;
     } WeightGrid;
+    // Dynamic rectangles and nodes belong to this one fresh graph query.
+    // The recorded State remains the canonical ordered representation.
+    struct SearchGrid {
+        std::unordered_map<uint64_t,std::vector<uint32_t>,WeightCellHash> Regions;
+        std::vector<uint32_t> GlobalRegions;
+        std::unordered_map<uint64_t,int32_t,WeightCellHash> Nodes;
+        std::vector<uint8_t> Membership; // 0: neither, 1: open, 2: closed
+        const TS1RouteRect* RegionSource=nullptr;
+        const TS1RouteGraphNode* NodeSource=nullptr;
+        size_t RegionCount=0, NodeCount=0, RegionReferences=0;
+        bool Active=false;
+    } Search;
     bool IndexRequested=false;
+    bool SearchIndexValid() const;
+    void IndexRegion(const TS1RouteRect&);
+    void IndexNode(int candidate,int region);
+    int FindNode(int candidate,int region) const;
     void PrepareWeightGrid();
     int FilterLinear(const TS1RouteRect&) const;
     int Filter(const TS1RouteRect&) const;

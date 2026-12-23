@@ -82,7 +82,71 @@ int VMTS1RouteGraph::Filter(const TS1RouteRect& r)const{
  }
  return firstSolid==INT32_MAX?last:firstSolid;
 }
+bool VMTS1RouteGraph::SearchIndexValid() const {
+ return IndexRequested && Search.Active && Search.RegionCount==State.Regions.size() &&
+     Search.NodeCount==State.Nodes.size() && Search.Membership.size()==State.Nodes.size() &&
+     Search.RegionSource==State.Regions.data() && Search.NodeSource==State.Nodes.data();
+}
+void VMTS1RouteGraph::IndexRegion(const TS1RouteRect& r) {
+ if(!Search.Active)return;
+ constexpr size_t maxCells=8192,maxReferences=262144,maxCellsPerRect=64;
+ const int x0=WeightCell(r.X1),x1=WeightCell(r.X2-1),y0=WeightCell(r.Y1),y1=WeightCell(r.Y2-1);
+ const int64_t count=int64_t(x1-x0+1)*(y1-y0+1);
+ const uint32_t index=uint32_t(State.Regions.size()-1);
+ try {
+  if(count>maxCellsPerRect)Search.GlobalRegions.push_back(index);
+  else {
+   if(size_t(count)>maxReferences-Search.RegionReferences){Search={};return;}
+   for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
+    Search.Regions[WeightCellKey(x,y)].push_back(index);
+    if(Search.Regions.size()>maxCells){Search={};return;}
+   }
+   Search.RegionReferences+=size_t(count);
+  }
+  Search.RegionSource=State.Regions.data();
+  Search.RegionCount=State.Regions.size();
+ } catch(const std::bad_alloc&) {Search={};}
+}
+void VMTS1RouteGraph::IndexNode(int candidate,int region) {
+ if(!Search.Active)return;
+ if(State.Nodes.size()>16384){Search={};return;}
+ try {
+  // Duplicate (candidate, region) nodes exist in the source; keep the first,
+  // exactly as the old Perimeter scan does.
+  Search.Nodes.emplace(WeightCellKey(candidate,region),int32_t(State.Nodes.size()-1));
+  Search.Membership.push_back(0);
+  Search.NodeSource=State.Nodes.data();
+  Search.NodeCount=State.Nodes.size();
+ } catch(const std::bad_alloc&) {Search={};}
+}
+int VMTS1RouteGraph::FindNode(int candidate,int region) const {
+ if(SearchIndexValid()) {
+  const auto found=Search.Nodes.find(WeightCellKey(candidate,region));
+  return found==Search.Nodes.end()?-1:found->second;
+ }
+ for(size_t i=0;i<State.Nodes.size();++i)
+  if(State.Nodes[i].Candidate==candidate&&State.Nodes[i].Region==region)return int(i);
+ return -1;
+}
 int VMTS1RouteGraph::Region(const TS1RouteRect& r)const{
+ if(SearchIndexValid()&&r.X1<r.X2&&r.Y1<r.Y2) {
+  const int x0=WeightCell(r.X1),x1=WeightCell(r.X2-1),y0=WeightCell(r.Y1),y1=WeightCell(r.Y2-1);
+  if(int64_t(x1-x0+1)*(y1-y0+1)<=128) {
+   uint32_t first=uint32_t(State.Regions.size());
+   auto visit=[&](const std::vector<uint32_t>& indices) {
+    for(uint32_t i:indices) {
+     if(i>=first)break;
+     if(Overlaps(r,State.Regions[i])){first=i;break;}
+    }
+   };
+   visit(Search.GlobalRegions);
+   for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
+    const auto found=Search.Regions.find(WeightCellKey(x,y));
+    if(found!=Search.Regions.end())visit(found->second);
+   }
+   return first==State.Regions.size()?-1:int(first);
+  }
+ }
  for(size_t i=0;i<State.Regions.size();++i)if(Overlaps(r,State.Regions[i]))return int(i);
  return -1;
 }
@@ -123,12 +187,14 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r){
 }
 int VMTS1RouteGraph::AddRegion(const TS1RouteRect& r){
  if(State.Regions.size()>=State.Options.MaxRegions){State.Stage=TS1RouteGraphStage::ResourceLimit;return -1;}
- State.Regions.push_back(r);return int(State.Regions.size()-1);
+ if(Search.Active&&!SearchIndexValid())Search={};
+ State.Regions.push_back(r);IndexRegion(r);return int(State.Regions.size()-1);
 }
 int VMTS1RouteGraph::AddNode(int candidate,int region,int weight){
  if(State.Nodes.size()>=State.Options.MaxNodes){State.Stage=TS1RouteGraphStage::ResourceLimit;return -1;}
  TS1RouteGraphNode node;node.Candidate=candidate;node.Region=region;node.Weight=weight;
- State.Nodes.push_back(node);return int(State.Nodes.size()-1);
+ if(Search.Active&&!SearchIndexValid())Search={};
+ State.Nodes.push_back(node);IndexNode(candidate,region);return int(State.Nodes.size()-1);
 }
 bool VMTS1RouteGraph::AppendEdge(int node){
  if(State.Edges.size()>=State.Options.MaxEdges){State.Stage=TS1RouteGraphStage::ResourceLimit;return false;}
@@ -136,7 +202,7 @@ bool VMTS1RouteGraph::AppendEdge(int node){
 }
 bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>& goals,
  const std::vector<TS1RouteRect>& a,const std::vector<TS1RouteRect>& b,const TS1RouteGraphOptions& options){
- State={};WeightGrid={};State.Options=options;State.Start=start;State.Goals=goals;
+ State={};WeightGrid={};Search={};Search.Active=IndexRequested;State.Options=options;State.Start=start;State.Goals=goals;
  // Defensive coordinate domain leaves headroom for source growth/midpoints.
  const auto coord=[](int x){return x>=-0x10000000&&x<=0x10000000;};
  const auto rect=[&](const TS1RouteRect& r){return coord(r.X1)&&coord(r.X2)&&coord(r.Y1)&&coord(r.Y2)&&r.X1<r.X2&&r.Y1<r.Y2;};
@@ -158,7 +224,7 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
   const int end=AddNode(int(i),region,State.Regions[region].Weight);if(end<0)return false;
   State.Ends.back()=end;const int begin=AddNode(int(i),0,goals[i].Rect.Weight);if(begin<0)return false;State.Starts.back()=begin;
  }
- State.Nodes[0].Entry=start;State.Nodes[0].G=State.Nodes[0].H=State.Nodes[0].F=0;State.Open.push_back(0);
+ State.Nodes[0].Entry=start;State.Nodes[0].G=State.Nodes[0].H=State.Nodes[0].F=0;State.Open.push_back(0);if(SearchIndexValid())Search.Membership[0]=1;
  State.Stage=TS1RouteGraphStage::Searching;return true;
 }
 bool VMTS1RouteGraph::Perimeter(int node){
@@ -173,8 +239,7 @@ bool VMTS1RouteGraph::Perimeter(int node){
     hit.Weight=filter<0?State.Options.DefaultWeight:State.Weights[filter].Weight;
     regionID=AddRegion(hit);if(regionID<0)return false;
    }
-   int neighbor=-1;
-   for(size_t i=0;i<State.Nodes.size();++i)if(State.Nodes[i].Candidate==candidate&&State.Nodes[i].Region==regionID){neighbor=int(i);break;}
+   int neighbor=FindNode(candidate,regionID);
    if(neighbor<0){neighbor=AddNode(candidate,regionID,State.Regions[regionID].Weight);if(neighbor<0)return false;}
    if(!AppendEdge(neighbor))return false;++State.Nodes[node].NeighborCount;hit=State.Regions[regionID];
   }
@@ -254,12 +319,23 @@ TS1RouteGraphStage VMTS1RouteGraph::Step(){
  const int base=State.Nodes[current].NeighborBase,count=State.Nodes[current].NeighborCount;
  for(int k=0;k<count;++k){const int neighbor=State.Edges[base+k];st::Point entry;
   const float g=Round(State.Nodes[current].G+EdgeCost(current,neighbor,entry));
-  const auto closed=std::find(State.Closed.begin(),State.Closed.end(),neighbor),open=std::find(State.Open.begin(),State.Open.end(),neighbor);
-  if(closed!=State.Closed.end()){if(State.Nodes[neighbor].G<=g)continue;State.Closed.erase(closed);}
-  if(open!=State.Open.end()){if(!(g<State.Nodes[neighbor].G))continue;}else State.Open.push_back(neighbor);
+  if(SearchIndexValid()) {
+   auto& membership=Search.Membership[neighbor];
+   if(membership==2) {
+    if(State.Nodes[neighbor].G<=g)continue;
+    State.Closed.erase(std::find(State.Closed.begin(),State.Closed.end(),neighbor));
+    membership=0;
+   }
+   if(membership==1) {if(!(g<State.Nodes[neighbor].G))continue;}
+   else {State.Open.push_back(neighbor);membership=1;}
+  } else {
+   const auto closed=std::find(State.Closed.begin(),State.Closed.end(),neighbor),open=std::find(State.Open.begin(),State.Open.end(),neighbor);
+   if(closed!=State.Closed.end()){if(State.Nodes[neighbor].G<=g)continue;State.Closed.erase(closed);}
+   if(open!=State.Open.end()){if(!(g<State.Nodes[neighbor].G))continue;}else State.Open.push_back(neighbor);
+  }
   auto& node=State.Nodes[neighbor];node.G=g;node.Entry=entry;node.H=Heuristic(neighbor);node.F=Round(node.G+node.H);node.Parent=current;
  }
- State.Open.erase(std::remove(State.Open.begin(),State.Open.end(),current),State.Open.end());State.Closed.push_back(current);
+ State.Open.erase(std::remove(State.Open.begin(),State.Open.end(),current),State.Open.end());State.Closed.push_back(current);if(SearchIndexValid())Search.Membership[current]=2;
  if(State.Open.empty()){State.Stage=TS1RouteGraphStage::Failed;return State.Stage;}
  size_t best=0;for(size_t i=1;i<State.Open.size();++i)if(State.Nodes[State.Open[i]].F<State.Nodes[State.Open[best]].F)best=i;
  State.Current=State.Open[best];return State.Stage;

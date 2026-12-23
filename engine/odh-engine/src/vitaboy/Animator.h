@@ -73,6 +73,11 @@ public:
     /// TS1 pose sampling, including independent modes for bones that cannot blend.
     static AnimationStatus RenderFrameTS1(Avatar* avatar, Animation* animation, int32_t frame,
         float fraction, float weight, bool loop, int32_t translationMode = 1, int32_t rotationMode = 1);
+    // The owner has already resolved these motions against this skeleton.
+    // Missing bindings must remain null and resource order must be preserved.
+    static AnimationStatus RenderFrameTS1Bound(Avatar* avatar, Animation* animation,
+        const std::vector<Bone*>& bindings, int32_t frame, float fraction, float weight,
+        bool loop, int32_t translationMode, int32_t rotationMode);
     // Missing native bones skip only the visual overlay, never fabricate a pose.
     static std::optional<Quaternion> CalculateHeadSeek(Avatar* avatar, const Vector3& target, float radians);
     static bool ApplyHeadSeek(SimAvatar* avatar, const Quaternion& rotation, float weight);

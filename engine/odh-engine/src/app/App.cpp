@@ -314,6 +314,12 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs,doubl
         // behind it. Actual Pause/Build/Buy/Options use the source restricted
         // dispatcher, including independent tutorial/controller objects.
         const bool runSimulation = !HostPausesSimulation() && cheat.Sweep && !blockingDialog() && (!modal || restricted);
+        const bool admitOffscreenModels = _Cfg.PortableOffscreenModel && _Cfg.PortableGpuWorld &&
+            runSimulation && !modal && !restricted && lot.CurrentMode == LotScreen::Mode::Live &&
+            !lot.Pie.IsOpen && s.Dialogs.empty() && !_Saving && !_TravelPending &&
+            !_InitialVacationSavePending && !_PendingTutorialReset &&
+            s.SceneScale()==1 && s.World()->PortableSceneSupported();
+        if (_Cfg.PortableOffscreenModel) s.ConfigurePortableModelPoses(admitOffscreenModels, true);
         const bool boundedDebt = _Cfg.PortableFramePacing && _Cfg.PortableSimulationDebt && !restricted;
         if (!runSimulation || restricted) _PortableDebt.Reset();
         if (runSimulation) {
@@ -356,6 +362,9 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs,doubl
             }
             // Present the sampled pose with fractional world movement
             // between owner passes.
+            if (_Cfg.PortableOffscreenModel)
+                s.ConfigurePortableModelPoses(admitOffscreenModels && !_TravelPending &&
+                    !s.VM()->Departure.caller && s.Dialogs.empty() && !s.VM()->TS1RestrictedDispatch(), false);
             if (!s.VM()->TS1RestrictedDispatch()) for (auto obj : s.VM()->Entities) {
                 auto avatar = dynamic_cast<VMAvatar*>(obj);
                 if (avatar && !avatar->Dead) avatar->FractionalAnim(boundedDebt ? _PortableDebt.Fraction() : _TS1Cadence.Fraction());
@@ -436,6 +445,12 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     entryMark("construct");
     auto& lot = *_Lot;
     lot.DesktopHostPaused = _Cfg.Desktop && HostPausesSimulation();
+    if (_Cfg.PortableOffscreenModel && (lot.CurrentMode!=LotScreen::Mode::Live ||
+        _PendingLeave || _TravelPending || !s.Dialogs.empty() || lot.Pie.IsOpen ||
+        in.Down || in.TouchDown || in.TouchUp || in.MouseRightDown || in.MouseRightUp ||
+        in.DesktopAccept || in.DesktopEscape || in.DesktopRotateLeft || in.DesktopRotateRight ||
+        in.DesktopAction!=DesktopCommand::None || in.WheelY || in.PointerCancelled))
+        s.RestorePortableModelPoses();
     lot.ObserveDesktopPointer(in);
     // the options panel's Neighborhood / Save / Quit and their dialogs (front/AppFlow.cpp)
     if (_PendingLeave) { int p = _PendingLeave; _PendingLeave = 0; FinishLeave(p == 1 || p == 3, p >= 3); return; }
@@ -496,6 +511,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         // callbacks without an extra person tick or clock advance.
         if (pausing && !machine->TS1RestrictedDispatch() &&
             lot.CurrentMode == LotScreen::Mode::Live && s.World()) {
+            if (_Cfg.PortableOffscreenModel) s.RestorePortableModelPoses();
             const auto floor = s.World()->State.Level();
             const auto* architecture = s.Context()->Architecture();
             for (auto* person : s.Context()->SetToNextCache->TS1Persons) {
@@ -594,6 +610,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         worldState.PortablePriorityAvatar=selected?selected->ObjectID:-1;
         const bool gpu=s.SceneScale()==1 && s.World()->PortableSceneSupported() &&
             (lot.CurrentMode==LotScreen::Mode::Live || lot.CurrentMode==LotScreen::Mode::Options);
+        if (!gpu && _Cfg.PortableOffscreenModel) s.RestorePortableModelPoses();
         if (!gpu && s.World()->HasPortableScene() && _Cfg.ReleasePortableGpu) _Cfg.ReleasePortableGpu();
         s.World()->EnablePortableScene(gpu);
     }

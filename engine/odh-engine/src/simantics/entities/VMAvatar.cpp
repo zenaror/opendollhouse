@@ -20,6 +20,8 @@
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "common/utils/DirectionUtils.h"
+#include "common/TS1AnimationBindingPolicy.h"
+#include "common/TS1ModelPosePolicy.h"
 #include "content/ContentManager.h"
 #include "vitaboy/AvatarRenderer.h"
 #include "vitaboy/content/TS1AvatarProvider.h" // HOOK(vitaboy)
@@ -712,6 +714,46 @@ bool VMAvatar::IsCat() {
     return (gender & 16) > 0 || gender == 4 || gender == 5;
 }
 
+struct VMAvatar::PortableModelPoseStamp {
+    struct Channel {
+        const FSO::Vitaboy::Animation* Animation = nullptr;
+        int32_t Frame = 0, TranslationMode = 1, RotationMode = 1;
+        float Fraction = 0.f, Weight = 0.f;
+        bool Loop = false;
+        bool operator==(const Channel& other) const {
+            return Animation == other.Animation && Frame == other.Frame &&
+                TranslationMode == other.TranslationMode && RotationMode == other.RotationMode &&
+                std::memcmp(&Fraction, &other.Fraction, sizeof Fraction) == 0 &&
+                std::memcmp(&Weight, &other.Weight, sizeof Weight) == 0 && Loop == other.Loop;
+        }
+    };
+    std::array<Channel, 8> Channels;
+    size_t Count = 0;
+    uint64_t Generation = 0;
+    const FSO::Vitaboy::Skeleton* Skeleton = nullptr;
+    bool Valid = false, Published = false;
+
+    void Begin(const FSO::Vitaboy::Skeleton* skeleton, bool compatible) {
+        ++Generation;
+        Skeleton = skeleton; Count = 0; Valid = compatible && skeleton; Published = false;
+    }
+    static Channel Input(const Model::VMAnimationState& state, int32_t frame,
+                         float fraction, float weight) {
+        return {state.Anim, frame, state.TS1RootTranslationMode, state.TS1RootRotationMode,
+                fraction, weight, state.Loop};
+    }
+    void Record(Channel channel) {
+        // With weight 1 the ordered channel writes are assignments. Weight 0
+        // contributes nothing. Blended/legacy channels stay on the full path.
+        if (!Valid || (channel.Weight != 1.f && channel.Weight != 0.f) ||
+            Count == Channels.size()) {
+            Valid = false;
+            return;
+        }
+        Channels[Count++] = channel;
+    }
+};
+
 VMAvatar::VMAvatar(FSO::Content::GameObject* obj) : VMEntity(obj) {
     // Use the same physical cache as VMEntity; the old shadow array could
     // not grow when an original saved slot prefix exceeded the resource.
@@ -742,6 +784,15 @@ VMAvatar::VMAvatar(FSO::Content::GameObject* obj) : VMEntity(obj) {
 VMAvatar::~VMAvatar() {}
 
 void VMAvatar::SetAvatarType(STR* data) {
+    PortableModelDeferred = PortableModelPoseDirty = false;
+    if (TS1PortableModelPose) {
+        // Costume/model changes can occur in callbacks while the channel
+        // sampler is active. Invalidate without releasing its storage.
+        TS1PortableModelPose->Begin(nullptr, false);
+    } else if (FSO::Common::TS1ModelPosePolicy::Enabled) {
+        try { TS1PortableModelPose = std::make_unique<PortableModelPoseStamp>(); }
+        catch (const std::bad_alloc&) { /* keep the ordinary pose path */ }
+    }
     const auto invalidate=[](const std::shared_ptr<VMAnimationState>& state) {
         if(state)state->TS1BindingSkeleton=nullptr;
     };
@@ -959,6 +1010,7 @@ void VMAvatar::InitBodyData(VMContext* context) {
 }
 
 void VMAvatar::PrepareForRestore(VMContext* context) {
+    PortableModelDeferred = PortableModelPoseDirty = false;
     TS1LegacyTerminalPose.reset();
     if (UseWorld && WorldUI) WorldUI->ObjectID = ObjectID;
     VMEntity::PrepareForRestore(context);
@@ -1084,6 +1136,8 @@ void VMAvatar::Init(VMContext* context) {
 }
 
 void VMAvatar::Reset(VMContext* context) {
+    EnsurePortableModelPoseCurrent();
+    PortableModelDeferred = false;
     if (TS1RouteMotionTail) DetachTS1MotionRequest(TS1ModelMotion.Token);
     VMEntity::Reset(context);
     TS1LegacyTerminalPose.reset();
@@ -1234,6 +1288,7 @@ void VMAvatar::SubmitSourceVars(FSO::HIT::HITThread* thread, int16_t objectID) {
 }
 
 void VMAvatar::Tick() {
+    if (TS1PortableModelPose) TS1PortableModelPose->Published = false;
     if (TS1VisualPassBaseValid && UseWorld && WorldUI) WorldUI->Position = TS1VisualPassBase;
     TS1VisualPassBaseValid = false;
     if (Thread && Thread->Context) Thread->Context->ObserveVisualActor(this);
@@ -1504,6 +1559,67 @@ void VMAvatar::SampleTS1AnimationPose() {
     PublishAnimationPose(Avatar->HeadSeek.last_fraction, true);
 }
 
+bool VMAvatar::DeferPortableModelPose() {
+    return PortableModelDeferred && Avatar && UsesOriginalHeadSeek() &&
+        TS1AnimationController.OriginalLifecycle && !TS1LegacyTerminalPose &&
+        !(GetPersonData(VMPersonDataVariable::HeadSeekState) & 1) &&
+        Avatar->TS1HeadSeek.Yaw == 0.f &&
+        std::none_of(Contained.begin(), Contained.end(), [](const auto* child) { return child != nullptr; });
+}
+
+void VMAvatar::MarkPortableModelPoseDirty() {
+    PortableModelPoseDirty = true;
+    if (TS1PortableModelPose) {
+        TS1PortableModelPose->Valid = false;
+        TS1PortableModelPose->Published = false;
+    }
+}
+
+void VMAvatar::EnsurePortableModelPoseCurrent() {
+    if (!PortableModelPoseDirty) return;
+    PortableModelDeferred = false;
+    if (Avatar && !Dead) {
+        // Apply the latest logical channels, without advancing their events
+        // or the world's interpolated position.
+        RenderFractionalPose(Avatar->HeadSeek.last_fraction);
+        ++FSO::Common::TS1ModelPosePolicy::Counters.OffscreenOnDemand;
+    }
+    PortableModelPoseDirty = false;
+}
+
+static void RenderTS1StatePose(VMAvatar& actor, Model::VMAnimationState& state,
+                              int32_t frame, float fraction, float weight) {
+    namespace policy = FSO::Common::TS1AnimationBindingPolicy;
+    if (actor.DeferPortableModelPose()) {
+        actor.MarkPortableModelPoseDirty();
+        ++FSO::Common::TS1ModelPosePolicy::Counters.OffscreenChannels;
+        return;
+    }
+    if (policy::Enabled) {
+        // Do not populate or mutate the event cache from visual sampling.
+        // The ordinary event path resolves it and SetAvatarType/StartTS1Clock
+        // invalidate it. A new or unmatched channel still uses name lookup.
+        auto* skeleton = actor.Avatar ? actor.Avatar->Skeleton : nullptr;
+        if (skeleton && state.Anim && state.TS1BindingSkeleton == skeleton &&
+            state.TS1BindingAnimation == state.Anim &&
+            state.TS1BindingBones.size() == state.Anim->Motions.size()) {
+            if (policy::Verify) {
+                for (size_t i = 0; i < state.Anim->Motions.size(); ++i)
+                    if (state.TS1BindingBones[i] != skeleton->GetBone(state.Anim->Motions[i].BoneName))
+                        throw std::runtime_error("Cached TS1 pose binding differs from the live skeleton");
+            }
+            ++policy::Counters.BoundPoses;
+            FSO::Vitaboy::Animator::RenderFrameTS1Bound(actor.Avatar.get(), state.Anim,
+                state.TS1BindingBones, frame, fraction, weight, state.Loop,
+                state.TS1RootTranslationMode, state.TS1RootRotationMode);
+            return;
+        }
+        ++policy::Counters.FallbackPoses;
+    }
+    FSO::Vitaboy::Animator::RenderFrameTS1(actor.Avatar.get(), state.Anim, frame, fraction,
+        weight, state.Loop, state.TS1RootTranslationMode, state.TS1RootRotationMode);
+}
+
 void VMAvatar::AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly) {
     //animation update for avatars
     VMAvatar* avatar = this;
@@ -1511,6 +1627,10 @@ void VMAvatar::AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly) {
         !TS1ExternalAnimationClock;
     if (!sourceClockOnly && TS1LegacyTerminalPose && !CanApplyTS1LegacyTerminalPose(false))
         TS1LegacyTerminalPose.reset();
+    auto* stamp = TS1PortableModelPose.get();
+    if (stamp) stamp->Begin(Avatar ? Avatar->Skeleton : nullptr,
+        UsesOriginalHeadSeek() && TS1AnimationController.OriginalLifecycle && !TS1LegacyTerminalPose);
+    const uint64_t stampGeneration = stamp ? stamp->Generation : 0;
     float totalWeight = 0.0f;
     const TS1AnimationChannelOrder order(*this);
     for (size_t i=0;i<order.count;++i) {
@@ -1575,12 +1695,17 @@ void VMAvatar::AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly) {
                 state->Weight = Engine::Routing::TS1AdvanceStopBlend(TS1ModelMotion, TS1AnimationTimestamp());
             }
             const float poseFrame = state->TS1PoseFrame();
-            FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim,
-                int(poseFrame), state->TS1InterpolatePose ? std::fmod(poseFrame, 1.f) : -1.f,
-                carry || background ? 1.f : state->Weight, state->Loop,
-                state->TS1RootTranslationMode, state->TS1RootRotationMode);
+            const float subframe = state->TS1InterpolatePose ? std::fmod(poseFrame, 1.f) : -1.f;
+            const float weight = carry || background ? 1.f : state->Weight;
+            RenderTS1StatePose(*this, *state, int(poseFrame), subframe, weight);
+            if (stamp) {
+                if (stamp->Generation != stampGeneration || !state->Anim || !state->Anim->KeyframesLoaded())
+                    stamp->Valid = false;
+                else stamp->Record(PortableModelPoseStamp::Input(*state, int(poseFrame), subframe, weight));
+            }
             continue;
         }
+        if (stamp) stamp->Valid = false;
         if (state->EndReached) {
             // Older native saves may have a legacy frame counter even in TS1.
             // Hold its saved pose over the background until the action replaces it.
@@ -1627,7 +1752,7 @@ void VMAvatar::AdvanceAnimationChannels(bool allowSound, bool sourceClockOnly) {
             }
         }
     }
-
+    if (stamp && stamp->Generation != stampGeneration) stamp->Valid = false;
 }
 
 void VMAvatar::UserLeaveLot() {
@@ -1704,6 +1829,7 @@ void VMAvatar::PublishAnimationPose(float fraction, bool sampleModel) {
     if (!UsesOriginalHeadSeek()) {
         ApplyHeadSeek(fraction);
         Avatar->ReloadSkeleton();
+        PortableModelPoseDirty = false;
         return;
     }
 
@@ -1761,7 +1887,17 @@ void VMAvatar::PublishAnimationPose(float fraction, bool sampleModel) {
         return bone.AbsoluteMatrix * Matrix::CreateRotationY(float(M_PI - sim.RadianDirection())) *
             Matrix::CreateTranslation(origin);
     };
+    if (!acquire && !poseHead && DeferPortableModelPose()) {
+        MarkPortableModelPoseDirty();
+        ++FSO::Common::TS1ModelPosePolicy::Counters.OffscreenPalettes;
+        return;
+    }
     Avatar->ReloadSkeleton();
+    PortableModelPoseDirty = false;
+    if (sampleModel && TS1PortableModelPose) {
+        TS1PortableModelPose->Published = TS1PortableModelPose->Valid &&
+            !poseHead && TS1PortableModelPose->Skeleton == Avatar->Skeleton;
+    }
     const bool sampleWorld = acquire && head && UseWorld && WorldUI;
     const auto headWorld = sampleWorld ? posedWorld(*this, *head) : Matrix::Identity();
     if (poseHead) {
@@ -1779,6 +1915,7 @@ void VMAvatar::PublishAnimationPose(float fraction, bool sampleModel) {
         // reference bearing uses the horizontal logical position.
         const Vector3 topOffset(-.8f, 0, 0);
         if (auto* person = sampleWorld ? dynamic_cast<VMAvatar*>(target) : nullptr) {
+            if (person != this) person->EnsurePortableModelPoseCurrent();
             const auto* targetHead = person->Avatar && person->Avatar->Skeleton
                 ? person->Avatar->Skeleton->GetBone("HEAD") : nullptr;
             if (targetHead && person->WorldUI) look.Target = Transform(topOffset, posedWorld(*person, *targetHead));
@@ -1803,7 +1940,52 @@ void VMAvatar::PublishAnimationPose(float fraction, bool sampleModel) {
     }
 }
 
-void VMAvatar::FractionalAnim(float fraction) {
+bool VMAvatar::CanReusePortableModelPose() const {
+    const auto* stamp = TS1PortableModelPose.get();
+    if (PortableModelPoseDirty || !stamp || !stamp->Valid || !stamp->Published || !Avatar ||
+        !Avatar->Skeleton || Avatar->Skeleton->Bones.empty() ||
+        stamp->Skeleton != Avatar->Skeleton || !UsesOriginalHeadSeek() ||
+        !TS1AnimationController.OriginalLifecycle || TS1LegacyTerminalPose ||
+        Avatar->TS1HeadSeek.Yaw != 0.f) return false;
+    const TS1AnimationChannelOrder order(*this);
+    size_t next = 0;
+    for (size_t i = 0; i < order.count; ++i) {
+        const auto channel = order.data[i];
+        const bool carry = channel == int64_t(Animations.size());
+        const auto* state = carry ? CarryAnimationState.get() :
+            channel == -1 ? TS1BackgroundAnimationState.get() : Animations[size_t(channel)].get();
+        if (!state) continue;
+        if (!state->TS1Clock || next >= stamp->Count) return false;
+        const float pose = state->TS1PoseFrame();
+        const float subframe = state->TS1InterpolatePose ? std::fmod(pose, 1.f) : -1.f;
+        const float weight = carry ? 1.f : state->Weight;
+        if (!(stamp->Channels[next++] == PortableModelPoseStamp::Input(*state, int(pose), subframe, weight)))
+            return false;
+    }
+    return next == stamp->Count;
+}
+
+// Independent host verification saves every local and absolute bone value,
+// including the palette the renderer consumes. Never reached in production.
+static std::vector<float> CaptureModelPose(FSO::Vitaboy::Avatar& avatar) {
+    std::vector<float> result;
+    const auto matrix = [&](const FSO::Vitaboy::Matrix& m) {
+        const float values[] = {m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,
+            m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44};
+        result.insert(result.end(), std::begin(values), std::end(values));
+    };
+    for (const auto& b : avatar.Skeleton->Bones) {
+        const float values[] = {b->Translation.X,b->Translation.Y,b->Translation.Z,
+            b->Rotation.X,b->Rotation.Y,b->Rotation.Z,b->Rotation.W,
+            b->AbsolutePosition.X,b->AbsolutePosition.Y,b->AbsolutePosition.Z};
+        result.insert(result.end(), std::begin(values), std::end(values));
+        matrix(b->AbsoluteMatrix);
+    }
+    for (const auto& m : avatar.SkelBones()) matrix(m);
+    return result;
+}
+
+void VMAvatar::RenderFractionalPose(float fraction) {
     auto avatar = this;
     const bool holdLegacyEnd = Thread && Thread->Context && Thread->Context->VM->TS1 &&
         !TS1ExternalAnimationClock;
@@ -1816,9 +1998,8 @@ void VMAvatar::FractionalAnim(float fraction) {
             const auto& carry=CarryAnimationState;
             if (!carry) continue;
             const float pose=carry->TS1Clock ? carry->TS1PoseFrame() : carry->CurrentFrame;
-            if(carry->TS1Clock)FSO::Vitaboy::Animator::RenderFrameTS1(Avatar.get(),carry->Anim,
-                int(pose),carry->TS1InterpolatePose ? std::fmod(pose,1.f) : -1.f,1.f,carry->Loop,
-                carry->TS1RootTranslationMode,carry->TS1RootRotationMode);
+            if(carry->TS1Clock)RenderTS1StatePose(*this, *carry, int(pose),
+                carry->TS1InterpolatePose ? std::fmod(pose,1.f) : -1.f, 1.f);
             else FSO::Vitaboy::Animator::RenderFrame(Avatar.get(),carry->Anim,int(pose),0.f,1.f);
             continue;
         }
@@ -1832,9 +2013,8 @@ void VMAvatar::FractionalAnim(float fraction) {
             const float pose = state->TS1PoseFrame();
             // The foreground still owns its final pose until the simulation
             // replaces it. Reapply it after the posture loop on every draw.
-            FSO::Vitaboy::Animator::RenderFrameTS1(avatar->Avatar.get(), state->Anim, int(pose),
-                state->TS1InterpolatePose ? std::fmod(pose, 1.f) : -1.f, state->Weight, state->Loop,
-                state->TS1RootTranslationMode, state->TS1RootRotationMode);
+            RenderTS1StatePose(*this, *state, int(pose),
+                state->TS1InterpolatePose ? std::fmod(pose, 1.f) : -1.f, state->Weight);
             continue;
         }
         if (state->EndReached) {
@@ -1849,6 +2029,28 @@ void VMAvatar::FractionalAnim(float fraction) {
         }
     }
     PublishAnimationPose(fraction, false);
+}
+
+void VMAvatar::FractionalAnim(float fraction) {
+    namespace policy = FSO::Common::TS1ModelPosePolicy;
+    const bool reuse = policy::Enabled && CanReusePortableModelPose();
+    if (reuse) {
+        ++policy::Counters.Reused;
+        if (policy::Verify) {
+            const auto before = CaptureModelPose(*Avatar);
+            RenderFractionalPose(fraction);
+            const auto after = CaptureModelPose(*Avatar);
+            if (before.size() != after.size() ||
+                std::memcmp(before.data(), after.data(), before.size() * sizeof(float)) != 0)
+                throw std::runtime_error("Identical model pose differs from full fractional sampling");
+            ++policy::Counters.Verified;
+        }
+    } else {
+        if (policy::Enabled) ++policy::Counters.Evaluated;
+        RenderFractionalPose(fraction);
+        // A nonmatching visual pass may have changed the local pose.
+        if (TS1PortableModelPose) TS1PortableModelPose->Published = false;
+    }
     if (Thread && Thread->Context && Thread->Context->VM->TS1) {
         if (!TS1VisualPassBaseValid) {
             TS1VisualPassBase = VisualPosition();

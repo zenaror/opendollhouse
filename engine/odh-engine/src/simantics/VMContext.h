@@ -68,6 +68,8 @@ public:
     static bool IncrementalEnvironmentObjects;
     static bool UseIncrementalEnvironmentObjects();
     static bool EventEnvironmentObjects;
+    // Vita-only opt-in for avoiding redundant entity RTTI and family scans.
+    static bool PortableCastAdmission;
     static bool UseEventEnvironmentObjects();
     // Invalidate inputs without changing when the game requests room scores.
     void MarkEnvironmentObject(int16_t objectId) noexcept;

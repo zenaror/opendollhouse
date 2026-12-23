@@ -153,6 +153,8 @@ public:
     // ---- simulation ----
     /// Runs n legacy half-frames, or n complete original owner passes when requested.
     void Update(int n, bool originalOwnerPass = false);
+    void ConfigurePortableModelPoses(bool enabled, bool advanceFrame);
+    void RestorePortableModelPoses();
     /// TS1(sims): the daily object depreciation (run when the game day changes)
     void DepreciateObjects();
     /// TS1(sims): build / buy spending of this session (the saver adds it to SIMI Architecture/ObjectsValue)
@@ -231,6 +233,10 @@ public:
     bool EntityScreenPos(FSO::SimAntics::VMEntity* e, float& sx, float& sy, float heightTiles = 0.0f);
 
 private:
+    bool _PortableModelAdmission = false;
+    uint32_t _PortableModelFrame = 0;
+    std::vector<int16_t> _PortableModelHeadTargets;
+    void RefreshPortableModelsForDraw();
 #if defined(__vita__)
     PortableHoverPicker _PortableHoverPicker;
 #endif

@@ -37,9 +37,11 @@ void LotScreen::DrawDesktop() {
     Canvas& c = *Top;
     // The panel includes direct raster-art and retained UI writes. Mark the
     // authored panel's complete band before drawing those cells.
+    const bool narrowCoverage=native_hud::NarrowResidualCoverage &&
+        c.WantsNativeHud() && c.HudCoverage() && !c.WantsHudPackets();
     if(CurrentMode!=Mode::Live || Live->CurrentTab!=UILiveMode::Tab::Mood || Pie.IsOpen || HasModalSimDialog())
         c.InvalidateHudCoverage();
-    else if(!c.WantsHudPackets())c.MarkHudCoverage({0,std::max(0,c.Height-183),c.Width,std::min(183,c.Height)});
+    else if(!narrowCoverage && !c.WantsHudPackets())c.MarkHudCoverage({0,std::max(0,c.Height-183),c.Width,std::min(183,c.Height)});
     const int dy = c.Height - 600;
     Hits.clear();
     Live->_DesktopInventory.popup.visible=false;
@@ -102,7 +104,12 @@ void LotScreen::DrawDesktop() {
     // The regular path remains the fallback for every other view and on an
     // allocation failure. Text and changing panel overlays are drawn above
     // the immutable native artwork in their ordinary authored order.
-    if(!native)original.DrawPanel(c,mode,state);
+    if(!native) {
+        // Native sprites never write the raster HUD. Keep the conservative
+        // band whenever the native panel could not be authored.
+        if(narrowCoverage)c.MarkHudCoverage({0,std::max(0,c.Height-183),c.Width,std::min(183,c.Height)});
+        original.DrawPanel(c,mode,state);
+    }
 #if defined(__vita__)
     if(hud::Enabled)hud::Current.Panel+=hud::Now()-panelStarted;
 #endif

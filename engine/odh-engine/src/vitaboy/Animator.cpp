@@ -7,6 +7,7 @@
 #include "vitaboy/Animator.h"
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/TS1Quaternion.h"
+#include "common/TS1AnimationBindingPolicy.h"
 #include "odh/pose.hpp"
 #include <algorithm>
 
@@ -61,7 +62,9 @@ void Animator::Update(int64_t timeMs) {
 }
 
 namespace {
-AnimationStatus RenderFrameProfile(Avatar*, Animation*, int32_t, float, float, bool, bool, int32_t, int32_t);
+template<bool Bound = false>
+AnimationStatus RenderFrameProfile(Avatar*, Animation*, int32_t, float, float, bool, bool,
+                                   int32_t, int32_t, const std::vector<Bone*>* = nullptr);
 }
 
 AnimationStatus Animator::RenderFrame(Avatar* avatar, Animation* animation, int32_t frame, float fraction, float weight) {
@@ -74,10 +77,21 @@ AnimationStatus Animator::RenderFrameTS1(Avatar* avatar, Animation* animation, i
     return RenderFrameProfile(avatar, animation, frame, fraction, weight, loop, true, translationMode, rotationMode);
 }
 
+AnimationStatus Animator::RenderFrameTS1Bound(Avatar* avatar, Animation* animation,
+        const std::vector<Bone*>& bindings, int32_t frame, float fraction, float weight,
+        bool loop, int32_t translationMode, int32_t rotationMode) {
+    if (!animation || bindings.size() != animation->Motions.size())
+        return RenderFrameTS1(avatar, animation, frame, fraction, weight, loop, translationMode, rotationMode);
+    return RenderFrameProfile<true>(avatar, animation, frame, fraction, weight, loop,
+                                    true, translationMode, rotationMode, &bindings);
+}
+
 namespace {
+template<bool Bound>
 AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t frame,
                                    float fraction, float weight, bool loop, bool originalPose,
-                                   int32_t translationMode, int32_t rotationMode) {
+                                   int32_t translationMode, int32_t rotationMode,
+                                   const std::vector<Bone*>* bindings) {
     if (animation == nullptr) return AnimationStatus::COMPLETED;
     int32_t numFrames = animation->NumFrames();
     bool completed = (frame < 0 || frame > numFrames);
@@ -89,8 +103,10 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
         !avatar->Skeleton->Bones.empty() && animation->EnsureKeyframes()) {
         auto& T = animation->Translations;
         auto& R = animation->Rotations;
-        for (auto& motion : animation->Motions) {
-            auto bone = avatar->Skeleton->GetBone(motion.BoneName);
+        if constexpr (Bound) FSO::Common::TS1AnimationBindingPolicy::Counters.BoundMotions += animation->Motions.size();
+        for (size_t motionIndex = 0; motionIndex < animation->Motions.size(); ++motionIndex) {
+            auto& motion = animation->Motions[motionIndex];
+            auto* bone = Bound ? (*bindings)[motionIndex] : avatar->Skeleton->GetBone(motion.BoneName);
             if (bone == nullptr) continue; //fixes bugs with missing bones.. need to find out what R_FINGERPOLY0 is though.
             if (motion.FrameCount == 0) continue;
 

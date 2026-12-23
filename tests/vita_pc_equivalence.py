@@ -136,7 +136,17 @@ def compare(left: Path, right: Path) -> dict:
                             "max_alpha_delta":max(delta[3::4],default=0),
                             "pixels_delta_gt_2":sum(max(delta[i:i+4])>2 for i in range(0,len(delta),4)),
                             "pixels_rgb_delta_gt_2":sum(max(delta[i:i+3])>2 for i in range(0,len(delta),4))}
+    scene_ledgers = [path.parent / "scene-hashes.csv" for path in (left, right)]
+    scene_equal = None
+    if any(path.exists() for path in scene_ledgers):
+        if not all(path.is_file() for path in scene_ledgers):
+            raise RuntimeError("missing camera scene ledger")
+        scenes = [path.read_bytes() for path in scene_ledgers]
+        if any(len(scene.splitlines()) != len(a) - 1 for scene in scenes):
+            raise RuntimeError("incomplete camera scene ledger")
+        scene_equal = scenes[0] == scenes[1]
     return {
+        "scene_equal": scene_equal,
         "hud_pixel_samples":samples,
         "frames": len(a) - 1,
         "map_equal": a[0] == b[0],
@@ -157,7 +167,9 @@ def main() -> int:
     parser.add_argument("--houses", type=int, nargs="+", default=[69, 85, 94, 43, 26])
     parser.add_argument("--frames", type=int, default=600)
     parser.add_argument("--profile", choices=["route", "route-marker", "prefilter", "worker", "native-hud",
-        "environment-delta", "environment-events", "environment-events-checked"], action="append", default=[])
+        "environment-delta", "environment-events", "environment-events-checked",
+        "bound-animation", "bound-animation-checked", "model-pose", "model-pose-checked",
+        "offscreen-model", "offscreen-model-camera", "rtti-admission", "native-hud-coverage", "camera-batch"], action="append", default=[])
     parser.add_argument("--keep-profiles",action="store_true",help="retain the generated save/cache copies after a successful run")
     parser.add_argument("--allow-native-hud-pixel-differences",action="store_true",
                         help="require exact VM/tick/map for native HUD while retaining its pixel and alpha differences for portable visual review")
@@ -192,6 +204,20 @@ def main() -> int:
             if profile == "native-hud":
                 left = run_probe(probes[1], output / f"{house}-native-hud-reference",
                                  data, seed, house, args.frames, "native-hud-reference", args.keep_profiles,args.pointer)
+            if profile in ("model-pose", "model-pose-checked"):
+                reference = output / f"{house}-model-pose-reference"
+                if not reference.exists():
+                    left = run_probe(probes[1], reference, data, seed, house, args.frames,
+                                     "model-pose-reference", args.keep_profiles, args.pointer)
+                else:
+                    left = reference / "hashes.csv"
+            if profile in ("offscreen-model", "offscreen-model-camera", "native-hud-coverage"):
+                reference = profile+"-reference"
+                left = run_probe(probes[1], output / f"{house}-{reference}",
+                                 data, seed, house, args.frames, reference, args.keep_profiles,args.pointer)
+            if profile == "camera-batch":
+                left = run_probe(probes[1], output / f"{house}-camera-reference",
+                                 data, seed, house, args.frames, "camera-reference", args.keep_profiles,args.pointer)
             right = run_probe(probes[1], output / f"{house}-{profile}",
                               data, seed, house, args.frames, profile,args.keep_profiles,args.pointer)
             scenarios.append((profile,left,right))
@@ -199,7 +225,7 @@ def main() -> int:
             result = compare(left, right)
             results[f"{house}-{label}"] = result
             required = ("tick","vm") if label=="native-hud" and args.allow_native_hud_pixel_differences else ("tick","vm","pixels")
-            equal &= result["map_equal"] and all(result["mismatches"][key]["count"] == 0 for key in required)
+            equal &= result["map_equal"] and result["scene_equal"] is not False and all(result["mismatches"][key]["count"] == 0 for key in required)
             print(f"{house}-{label}: {json.dumps(result, sort_keys=True)}", flush=True)
             (output / "report.json").write_text(json.dumps(results, indent=2) + "\n")
     return 0 if equal else 1

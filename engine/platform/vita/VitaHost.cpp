@@ -18,6 +18,8 @@
 #include <string>
 #include <string_view>
 #include "app/App.h"
+#include "world/World.h"
+#include "world/PortableScene.h"
 #include "common/VitaLotTrace.h"
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "common/VitaAutonomyTrace.h"
@@ -35,6 +37,7 @@
 #include "VitaObjectReadAhead.h"
 #include "VitaPosePool.h"
 #include "VitaHudFrame.h"
+#include "app/ui/PortableHudDrawList.h"
 #include "VitaThreadScheduling.h"
 #include "common/TS1/TS1PersonBirth.h"
 #endif
@@ -52,6 +55,8 @@
 #include "common/VitaMemoryTrace.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
+#include "common/TS1AnimationBindingPolicy.h"
+#include "common/TS1ModelPosePolicy.h"
 #if defined(ODH_VITA_PSP2_TOOLING)
 #include "simantics/engine/VMTS1Travel.h"
 #endif
@@ -356,6 +361,7 @@ int Run(Options options) {
     const bool requestHudCells = fs::is_regular_file(options.saves / "vita-native-hud-cells", glMarkerError);
     const bool requestNativeHudList=fs::is_regular_file(options.saves / "vita-native-hud-draw-list", glMarkerError);
     const bool requestHudCoverage = fs::is_regular_file(options.saves / "vita-native-hud-coverage", glMarkerError);
+    const bool requestNarrowHudCoverage=fs::is_regular_file(options.saves / "vita-native-hud-narrow-coverage", glMarkerError);
     const bool requestDeferredHudCapture=requestHudCells &&
         fs::is_regular_file(options.saves / "vita-native-deferred-hud-capture",glMarkerError);
     const bool requestNativeSimulation = fs::is_regular_file(options.saves / "vita-native-simulation-stage", glMarkerError);
@@ -407,6 +413,30 @@ int Run(Options options) {
     const bool benchmarkFixture = fs::is_regular_file(options.saves / "vita-native-benchmark-fixture", displayPacingError);
     bool benchmarkCentered=false;
     double benchmarkClockAt=-1000;
+    int benchmarkHouse=85, benchmarkRotation=1, benchmarkZoom=2;
+    float benchmarkX=41.269f, benchmarkY=22.732f;
+    std::optional<uint32_t> benchmarkLotSeed;
+    // The old marker by itself keeps the already validated Studio85 fixture.
+    // The optional companion file selects another private comparison lot.
+    if(benchmarkFixture) {
+        const auto scenario=options.saves/"vita-native-benchmark-scenario.txt";
+        if(fs::is_regular_file(scenario,displayPacingError)) {
+            auto* file=std::fopen(scenario.string().c_str(),"r");
+            unsigned seed=0;
+            char extra=0;
+            const int fields=file?std::fscanf(file,"%d %f %f %d %d %u %c",
+                &benchmarkHouse,&benchmarkX,&benchmarkY,&benchmarkRotation,&benchmarkZoom,&seed,&extra):0;
+            if(file)std::fclose(file);
+            if(fields!=6 || benchmarkHouse<1 || benchmarkHouse>99 ||
+                !std::isfinite(benchmarkX) || !std::isfinite(benchmarkY) ||
+                benchmarkX<0 || benchmarkX>128 || benchmarkY<0 || benchmarkY>128 ||
+                benchmarkRotation<0 || benchmarkRotation>3 || benchmarkZoom<1 || benchmarkZoom>3)
+                throw std::runtime_error("Invalid private Vita benchmark scenario");
+            benchmarkLotSeed=uint32_t(seed);
+            std::printf("[vita-benchmark-scenario] house=%d x=%.6f y=%.6f rotation=%d zoom=%d seed=%u\n",
+                benchmarkHouse,benchmarkX,benchmarkY,benchmarkRotation,benchmarkZoom,seed);
+        }
+    }
 #endif
 
     odh::vita::DisplayClock displayClock;
@@ -439,7 +469,7 @@ int Run(Options options) {
     const auto recordCadence=[&](const simapp::FramePresentation& scene,int64_t tick,CadenceSource source,int simSpeed) {
         if(!cadenceLedger.Active())return;
 #if defined(ODH_VITA_PSP2_TOOLING)
-        if(benchmarkFixture && scene.scene==PresentationScene::Lot && scene.house==85 && lastSwap-benchmarkClockAt>=1000) {
+        if(benchmarkFixture && scene.scene==PresentationScene::Lot && scene.house==benchmarkHouse && lastSwap-benchmarkClockAt>=1000) {
             benchmarkClockAt=lastSwap;
             std::printf("[vita-benchmark-clock] at_ms=%.3f arm=%d bus=%d gpu=%d xbar=%d\n",lastSwap,
                 scePowerGetArmClockFrequency(),scePowerGetBusClockFrequency(),
@@ -658,11 +688,29 @@ int Run(Options options) {
     FSO::Common::VitaHudTrace::FastCopy=fs::is_regular_file(options.saves/"vita-neon-copy",traceMarkerError);
     FSO::Common::VitaRouteTrace::Enabled=lotTrace::Enabled&&fs::is_regular_file(options.saves/"vita-route-trace",traceMarkerError);
     FSO::Common::TS1RoutePolicy::IndexedWeights=fs::is_regular_file(options.saves/"vita-route-grid",traceMarkerError);
+    FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =
+        fs::is_regular_file(options.saves / "vita-native-sprite-texel-axes", traceMarkerError);
+    FSO::LotView::World::RetainPortableRotationTextures =
+        fs::is_regular_file(options.saves / "vita-native-rotation-textures", traceMarkerError);
+    std::printf("[vita-native-rotation-textures] enabled=%d texel_axes=%d\n",
+        int(FSO::LotView::World::RetainPortableRotationTextures),
+        int(FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes));
     FSO::SimAntics::VMContext::IncrementalEnvironmentObjects=
         fs::is_regular_file(options.saves/"vita-environment-delta",traceMarkerError);
     FSO::SimAntics::VMContext::EventEnvironmentObjects=
         fs::is_regular_file(options.saves/"vita-environment-events",traceMarkerError);
     std::printf("[vita-environment-events] enabled=%d\n",int(FSO::SimAntics::VMContext::EventEnvironmentObjects));
+    FSO::SimAntics::VMContext::PortableCastAdmission=
+        fs::is_regular_file(options.saves/"vita-native-cast-admission",traceMarkerError);
+    std::printf("[vita-native-cast-admission] enabled=%d\n",int(FSO::SimAntics::VMContext::PortableCastAdmission));
+    FSO::Common::TS1AnimationBindingPolicy::Enabled=
+        fs::is_regular_file(options.saves/"vita-native-bound-animation",traceMarkerError);
+    std::printf("[vita-native-bound-animation] enabled=%d\n",
+        int(FSO::Common::TS1AnimationBindingPolicy::Enabled));
+    FSO::Common::TS1ModelPosePolicy::Enabled=
+        fs::is_regular_file(options.saves/"vita-native-identical-model-pose",traceMarkerError);
+    std::printf("[vita-native-identical-model-pose] enabled=%d\n",
+        int(FSO::Common::TS1ModelPosePolicy::Enabled));
     FSO::SimAntics::Primitives::VMFindBestObjectForFunction::PortableFilteredSearch=
         fs::is_regular_file(options.saves/"vita-native-functional-prefilter",traceMarkerError);
     if (FSO::SimAntics::Primitives::VMFindBestObjectForFunction::PortableFilteredSearch)
@@ -1684,6 +1732,8 @@ int Run(Options options) {
             config.PortableNativeCensor=fs::is_regular_file(options.saves/"vita-native-censor",pacingError);
             std::printf("[vita-native-censor] enabled=%d\n",int(config.PortableNativeCensor));
             config.PortablePoseBudget=fs::is_regular_file(options.saves/"vita-gpu-pose-budget",pacingError);
+            config.PortableOffscreenModel=fs::is_regular_file(options.saves/"vita-native-offscreen-model",pacingError);
+            std::printf("[vita-native-offscreen-model] enabled=%d\n",int(config.PortableOffscreenModel));
             config.PortablePreparedObjects=fs::is_regular_file(options.saves/"vita-native-prepared-objects",pacingError);
             config.PortableSpriteGroups=fs::is_regular_file(options.saves/"vita-native-world-sprite-groups",pacingError);
             config.PortableNativeStaticRoles=fs::is_regular_file(options.saves/"vita-native-static-roles",pacingError);
@@ -1771,6 +1821,10 @@ int Run(Options options) {
     app.EnablePortableHudCoverage(requestHudCells && requestHudCoverage);
     app.EnablePortableHudPackets(requestHudCells && requestHudCoverage && requestHudPackets);
     app.EnablePortableNativeHud(gpuPresenter && requestNativeHudList);
+    simapp::native_hud::NarrowResidualCoverage=gpuPresenter && requestNativeHudList &&
+        requestHudCells && requestHudCoverage && !requestHudPackets && requestNarrowHudCoverage;
+    if(simapp::native_hud::NarrowResidualCoverage)
+        std::printf("[vita-native-hud] narrow residual coverage enabled\n");
     if(gpuPresenter && requestNativeHudList)std::printf("[vita-native-hud] authored sprite list enabled\n");
     if(requestHudCells && requestHudCoverage && requestHudPackets)
         std::printf("[vita-native-hud] immutable panel packets enabled\n");
@@ -2139,7 +2193,7 @@ int Run(Options options) {
            gpuPresenter && gpuPresenter->HasRetainedWorld() && gpuPresenter->HasDirectHud() &&
            retainedWorld && havePresented && odh::vita::VitaLotProducer::StableLife(app)
 #if defined(ODH_VITA_PSP2_TOOLING)
-           && (!benchmarkFixture || app.Session()->HouseNumber!=85 || benchmarkCentered)
+           && (!benchmarkFixture || app.Session()->HouseNumber!=benchmarkHouse || benchmarkCentered)
 #endif
            ) {
             // Transfer ownership once for a Life interval. No presenter
@@ -2166,11 +2220,11 @@ int Run(Options options) {
                 return gpuPresenter->PublishContinuousScene(std::move(publication));
             };
 #if defined(ODH_VITA_PSP2_TOOLING)
-            if(benchmarkFixture && visible.house==85) {
+            if(benchmarkFixture && visible.house==benchmarkHouse) {
                 auto& camera=app.Session()->World()->State;
                 const auto center=camera.CenterTile();
-                std::printf("[vita-benchmark-camera] at_ms=%.3f x=%.6f y=%.6f rotation=%d zoom=%d\n",
-                    NowMs(),center.X,center.Y,int(camera.Rotation()),int(camera.Zoom()));
+                std::printf("[vita-benchmark-camera] at_ms=%.3f x=%.6f y=%.6f rotation=%d zoom=%d house=%d\n",
+                    NowMs(),center.X,center.Y,int(camera.Rotation()),int(camera.Zoom()),benchmarkHouse);
             }
 #endif
             const int priority=sceKernelGetThreadCurrentPriority();
@@ -2184,6 +2238,8 @@ int Run(Options options) {
             // immutable publications, with their individual phase costs.
             metadata::FrameActive=false;
             const auto environmentBefore=FSO::SimAntics::VMContext::EnvironmentTrace;
+            const auto animationBindingsBefore=FSO::Common::TS1AnimationBindingPolicy::Counters;
+            const auto modelPoseBefore=FSO::Common::TS1ModelPosePolicy::Counters;
             owner.Start(packet.Input,std::move(ownerConfig));
             std::shared_ptr<const odh::vita::VitaLotPublication> wanted;
             std::optional<odh::vita::ContinuousScenePublication> sceneReady;
@@ -2372,6 +2428,26 @@ int Run(Options options) {
                         static_cast<unsigned long long>(stats.Resets-environmentBefore.Resets),
                         static_cast<unsigned long long>(stats.Fallbacks-environmentBefore.Fallbacks),
                         static_cast<unsigned long long>(stats.PeakBytes));
+            }
+            if(cadenceLedger.Active() && FSO::Common::TS1AnimationBindingPolicy::Enabled) {
+                const auto& bindings=FSO::Common::TS1AnimationBindingPolicy::Counters;
+                std::printf("[vita-native-bound-animation] poses=%llu motions=%llu fallbacks=%llu\n",
+                    static_cast<unsigned long long>(bindings.BoundPoses-animationBindingsBefore.BoundPoses),
+                    static_cast<unsigned long long>(bindings.BoundMotions-animationBindingsBefore.BoundMotions),
+                    static_cast<unsigned long long>(bindings.FallbackPoses-animationBindingsBefore.FallbackPoses));
+            }
+            if(cadenceLedger.Active() && FSO::Common::TS1ModelPosePolicy::Enabled) {
+                const auto& poses=FSO::Common::TS1ModelPosePolicy::Counters;
+                std::printf("[vita-native-identical-model-pose] reused=%llu evaluated=%llu\n",
+                    static_cast<unsigned long long>(poses.Reused-modelPoseBefore.Reused),
+                    static_cast<unsigned long long>(poses.Evaluated-modelPoseBefore.Evaluated));
+            }
+            if(cadenceLedger.Active() && config.PortableOffscreenModel) {
+                const auto& poses=FSO::Common::TS1ModelPosePolicy::Counters;
+                std::printf("[vita-native-offscreen-model] channels=%llu palettes=%llu on_demand=%llu\n",
+                    static_cast<unsigned long long>(poses.OffscreenChannels-modelPoseBefore.OffscreenChannels),
+                    static_cast<unsigned long long>(poses.OffscreenPalettes-modelPoseBefore.OffscreenPalettes),
+                    static_cast<unsigned long long>(poses.OffscreenOnDemand-modelPoseBefore.OffscreenOnDemand));
             }
             if(auto warm=frameWorker->TakeWarm())gpuPresenter->Prepare(std::move(warm));
             // App is exclusively on the host again. Its actual final state
@@ -2578,10 +2654,27 @@ int Run(Options options) {
 #endif
 #if defined(ODH_VITA_PSP2_TOOLING)
         if(auto* lot=app.Session();benchmarkFixture && lot && app.CurrentMode()==simapp::App::Mode::Live &&
-            lot->HouseNumber==85 && !benchmarkCentered && !lot->Family.empty()) {
+            lot->HouseNumber==benchmarkHouse && !benchmarkCentered && !lot->Family.empty() &&
+            (!benchmarkLotSeed || lot->SelectedSim())) {
             benchmarkCentered=true;
             auto* vm=lot->VM();
-            lot->World()->State.CenterTile(st::Vector2(41.269f,22.732f));
+            auto& camera=lot->World()->State;
+            if(benchmarkLotSeed) {
+                // Run through the normal camera operations before returning
+                // control to the measurement interval. The private scenario
+                // sets the same explicit numerical RNG seed on both streams.
+                for(int i=0;i<4 && int(camera.Rotation())!=benchmarkRotation;++i)lot->Rotate(1);
+                for(int i=0;i<3 && lot->DisplayZoom()!=benchmarkZoom;++i)
+                    lot->Zoom(lot->DisplayZoom()<benchmarkZoom?1:-1);
+                vm->Context->RandomSeed=*benchmarkLotSeed;
+                vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
+            }
+            camera.CenterTile(st::Vector2(benchmarkX,benchmarkY));
+            if(benchmarkLotSeed)
+                std::printf("[vita-benchmark-ready] at_ms=%.3f house=%d tick=%lld seed=%llu sim_seed=%llu\n",
+                    NowMs(),benchmarkHouse,static_cast<long long>(vm->Context->Clock->Ticks),
+                    static_cast<unsigned long long>(vm->Context->RandomSeed),
+                    static_cast<unsigned long long>(vm->Context->TS1SimulationRandomSeed));
             auto event=vm->OnTS1Event;
             vm->OnTS1Event=[event](int32_t code,int32_t value) {
                 using Travel=FSO::SimAntics::Engine::Utils::VMTS1Travel;

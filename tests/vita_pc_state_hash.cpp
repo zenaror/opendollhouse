@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // Deterministic PC reference probe. Built against either revision by
 // vita_pc_equivalence.py; the game assets and save fixture are supplied locally.
+#ifdef ODH_EQUIVALENCE_CANDIDATE
+#include <world/World.h>
+#include <world/PortableScene.h>
+#endif
 #include "app/App.h"
 #include "app/LotScreen.h"
 #include "app/LotSession.h"
@@ -18,7 +22,13 @@
 #include "simantics/engine/translator/VMRoutine.h"
 #include "simantics/entities/VMAvatar.h"
 #ifdef ODH_EQUIVALENCE_CANDIDATE
+#include "common/TS1AnimationBindingPolicy.h"
+#include "common/TS1ModelPosePolicy.h"
+#endif
+#ifdef ODH_EQUIVALENCE_CANDIDATE
 #include "VitaFrameWorker.h"
+#include "VitaHudFrame.h"
+#include "app/ui/PortableHudDrawList.h"
 #include "app/ui/OriginalTextBackend.h"
 #include "simantics/primitives/VMFindBestObjectForFunction.h"
 #endif
@@ -52,6 +62,40 @@ public:
     }
     uint64_t Value=1469598103934665603ULL;
 };
+
+#ifdef ODH_EQUIVALENCE_CANDIDATE
+uint64_t NativeSceneHash(const FSO::LotView::PortableSceneFrame& frame) {
+    Hash hash;
+    const auto imageHash=[](const FSO::LotView::PortableSceneImage& image){
+        Hash value; value.Add(image.width);value.Add(image.height);value.Add(image.from_palette);
+        value.Bytes(image.rgba.data(),image.rgba.size()*sizeof(uint32_t));
+        value.Bytes(image.depth.data(),image.depth.size());return value.Value;
+    };
+    std::vector<uint64_t> values(frame.Images.size());
+    std::vector<bool> known(frame.Images.size());
+    auto useImage=[&](uint32_t index){
+        Check(index<frame.Images.size()&&frame.Images[index]!=nullptr,"scene image index");
+        if(!known[index]) {values[index]=imageHash(*frame.Images[index]);known[index]=true;}
+        hash.Add(values[index]);
+    };
+    const auto sprite=[&](const auto& item){
+        useImage(item.ImageIndex);hash.Add(item.X);hash.Add(item.Y);hash.Add(item.Object);
+        hash.Add(item.BackDepth);hash.Add(item.Step);hash.Add(item.Tint);hash.Add(item.HasDepth);hash.Add(item.OrderMode);
+    };
+    hash.Add(frame.Width);hash.Add(frame.Height);
+    if(frame.Terrain)hash.Add(imageHash(*frame.Terrain));
+    hash.Add(frame.Sprites.size());for(const auto& item:frame.Sprites)sprite(item);
+    if(frame.ArchitectureSprites){hash.Add(frame.ArchitectureSprites->size());for(const auto& item:*frame.ArchitectureSprites)sprite(item);}
+    hash.Add(frame.ObjectSprites.size());for(const auto& group:frame.ObjectSprites){hash.Add(group->size());for(const auto& item:*group)sprite(item);}
+    Check(frame.RawObjectSprites.empty(),"raw sprites excluded from this native camera proof");
+    hash.Add(frame.Triangles.size());for(const auto& item:frame.Triangles){
+        useImage(item.ImageIndex);hash.Add(item.Object);hash.Add(item.X);hash.Add(item.Y);hash.Add(item.Z);hash.Add(item.U);hash.Add(item.V);hash.Add(item.Tint);
+    }
+    Check(frame.AvatarMeshes.empty(),"unexamined avatar mesh in this proof");
+    hash.Add(frame.Censors.size());for(const auto& item:frame.Censors){hash.Add(item.Object);hash.Add(item.X);hash.Add(item.Y);hash.Add(item.Width);hash.Add(item.Height);hash.Add(item.Block);}
+    return hash.Value;
+}
+#endif
 
 uint64_t StateHash(VM& vm) {
     Hash hash;
@@ -160,10 +204,21 @@ int main(int argc,char** argv) {
         const int house=std::stoi(argv[4]),frames=std::stoi(argv[5]);
         const std::string profile=argv[7];
         const int pointerX=std::stoi(argv[8]),pointerY=std::stoi(argv[9]);
-        Check(profile=="default" || profile=="route" || profile=="prefilter" || profile=="worker" ||
-              profile=="native-hud-reference" || profile=="native-hud","unknown profile");
+        Check(profile.rfind("camera-",0)==0 || profile=="default" || profile=="route" || profile=="prefilter" || profile=="worker" ||
+              profile=="rtti-admission" ||
+              profile=="native-hud-reference" || profile=="native-hud" ||
+              profile=="native-hud-coverage" || profile=="native-hud-coverage-reference" ||
+              profile=="bound-animation" || profile=="bound-animation-checked" ||
+              profile=="model-pose-reference" || profile=="model-pose" || profile=="model-pose-checked" ||
+              profile=="offscreen-model" || profile=="offscreen-model-reference" ||
+              profile=="offscreen-model-camera" || profile=="offscreen-model-camera-reference","unknown profile");
 #ifdef ODH_EQUIVALENCE_CANDIDATE
         FSO::SimAntics::Primitives::VMFindBestObjectForFunction::PortableFilteredSearch=profile=="prefilter";
+        VMContext::PortableCastAdmission=profile=="rtti-admission";
+        FSO::Common::TS1AnimationBindingPolicy::Enabled=profile=="bound-animation" || profile=="bound-animation-checked";
+        FSO::Common::TS1AnimationBindingPolicy::Verify=profile=="bound-animation-checked";
+        FSO::Common::TS1ModelPosePolicy::Enabled=profile=="model-pose" || profile=="model-pose-checked";
+        FSO::Common::TS1ModelPosePolicy::Verify=profile=="model-pose-checked";
 #else
         Check(profile=="default","baseline only accepts the default profile");
 #endif
@@ -190,12 +245,25 @@ int main(int argc,char** argv) {
                   "travel request failed");
         }
         LotSession lot;
-        Check(lot.Load(house,800,600,64,error,house!=69),error);
+#ifdef ODH_EQUIVALENCE_CANDIDATE
+        const bool cameraProof=profile.rfind("camera-",0)==0;
+        FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes=profile=="camera-fast"||profile=="camera-batch";
+        FSO::LotView::World::RetainPortableRotationTextures=profile=="camera-retain"||profile=="camera-batch";
+        const bool offscreenProof = profile.rfind("offscreen-model", 0)==0;
+        const bool offscreenEnabled = profile=="offscreen-model" || profile=="offscreen-model-camera";
+        const bool cameraPath = profile=="offscreen-model-camera" || profile=="offscreen-model-camera-reference";
+        const bool coverageProof=profile=="native-hud-coverage" || profile=="native-hud-coverage-reference";
+        const int canvasWidth=offscreenProof||coverageProof||cameraProof?960:800, canvasHeight=offscreenProof||coverageProof||cameraProof?540:600;
+#else
+        constexpr int canvasWidth=800, canvasHeight=600;
+#endif
+        Check(lot.Load(house,canvasWidth,canvasHeight,64,error,house!=69),error);
         Check(lot.CanEnterLive(),"lot cannot enter Life");
         lot.VM()->SetGlobalValue(17,0);lot.VM()->SetGlobalValue(19,0);lot.VM()->SetGlobalValue(16,1);
         UIStrings strings;strings.Load((data/"GameData").string());
 #ifdef ODH_EQUIVALENCE_CANDIDATE
-        const bool hudProof=profile=="native-hud" || profile=="native-hud-reference";
+        const bool hudProof=cameraProof || coverageProof || profile=="native-hud" || profile=="native-hud-reference";
+        const bool modelPoseProof=offscreenProof || profile=="model-pose-reference" || profile=="model-pose" || profile=="model-pose-checked";
         if(hudProof) {
             lot.World()->State.PortablePoseBudget=false;
             lot.World()->State.PortablePreparedObjects=true;
@@ -205,11 +273,21 @@ int main(int argc,char** argv) {
             lot.World()->PublishAvatarReadModel=true;
             lot.World()->EnablePortableScene(true);
         }
+        std::ofstream sceneOut, drawOut;
+        if (cameraProof) {
+            sceneOut.open(std::filesystem::path(argv[6]).parent_path()/"scene-hashes.csv");
+            drawOut.open(std::filesystem::path(argv[6]).parent_path()/"world-draw-us.csv");
+            Check(bool(sceneOut) && bool(drawOut), "camera proof ledgers");
+        }
         size_t nativeFrames=0;
+        size_t coveredNativeFrames=0,scannedCells=0;
+        odh::vita::HudFrameCache coverageFrames;
+        native_hud::NarrowResidualCoverage=profile=="native-hud-coverage";
 #endif
-        Canvas canvas(800,600);
+        Canvas canvas(canvasWidth,canvasHeight);
 #ifdef ODH_EQUIVALENCE_CANDIDATE
-        canvas.EnableNativeHud(profile=="native-hud");
+        canvas.EnableNativeHud(coverageProof || profile=="native-hud");
+        canvas.EnableHudCoverage(coverageProof);
 #endif
         LotScreen screen(&lot,&strings,&canvas,&canvas,true);
         double now=0;screen.NowMs=[&]{return now;};
@@ -222,9 +300,15 @@ int main(int argc,char** argv) {
             Check(owner->Available(),"host frame worker unavailable");
         }
         auto seed=FSO::Common::TS1::NaturalPersonCRTStream().State;
+        if (offscreenProof && house==85) {
+            while (int(lot.World()->State.Rotation())!=1) lot.Rotate(1);
+            for (int pass=0;pass<3 && lot.DisplayZoom()!=2;++pass) lot.Zoom(lot.DisplayZoom()<2?1:-1);
+            lot.World()->State.CenterTile(st::Vector2(41.269f,22.732f));
+        }
+        const auto referenceCenter=lot.World()->State.CenterTile();
 #endif
         for(int i=0;i<frames;++i) {
-            int64_t wallUs=0;
+            int64_t wallUs=0,drawUs=0;
             const auto job=[&] {
 #ifdef ODH_EQUIVALENCE_CANDIDATE
                 if(owner) {
@@ -236,9 +320,48 @@ int main(int argc,char** argv) {
                 now+=42;
                 AppInput input;input.DesktopPointer=true;input.TouchX=pointerX;input.TouchY=pointerY;
                 screen.ObserveDesktopPointer(input);screen.Input(input,42,now);
+#ifdef ODH_EQUIVALENCE_CANDIDATE
+                if(coverageProof && house==69 && frames>=90) {
+                    if(i==frames-90)screen.SetMode(LotScreen::Mode::Buy);
+                    if(i==frames-60)screen.SetMode(LotScreen::Mode::Build);
+                    if(i==frames-30)screen.SetMode(LotScreen::Mode::Live);
+                }
+#endif
+#ifdef ODH_EQUIVALENCE_CANDIDATE
+                if(cameraProof) {
+                    if(i==1) {
+                        for(int turn=0;turn<4&&int(lot.World()->State.Rotation())!=1;++turn)lot.Rotate(1);
+                        lot.World()->State.CenterTile(house==85?st::Vector2(41.269f,22.732f):st::Vector2(32.f,32.f));
+                    }
+                    if(i==4||i==20)lot.Rotate(1);
+                    if(i==8)lot.Rotate(-1);
+                    if(i==12)lot.Zoom(1);
+                    if(i==16)lot.Zoom(-1);
+                }
+                if (cameraPath && i==frames/3) {
+                    lot.Rotate(1);
+                    lot.World()->State.CenterTile(house==85?st::Vector2(24.f,38.f):referenceCenter+st::Vector2(3.f,-2.f));
+                }
+                if (cameraPath && i==2*frames/3) {
+                    lot.Rotate(-1);
+                    lot.World()->State.CenterTile(referenceCenter);
+                }
+                if (offscreenProof) lot.ConfigurePortableModelPoses(offscreenEnabled,true);
+#endif
                 lot.Update(1,true);
+#ifdef ODH_EQUIVALENCE_CANDIDATE
+                if (offscreenProof) lot.ConfigurePortableModelPoses(offscreenEnabled,false);
+                // App's original owner performs this visual pass after VM ticks.
+                // Compare the same fractions with and without the portable policy.
+                if(modelPoseProof) for(auto* entity:lot.VM()->Entities)
+                    if(auto* avatar=dynamic_cast<VMAvatar*>(entity);avatar && !avatar->Dead)
+                        avatar->FractionalAnim(float(i%4)*0.25f);
+#endif
                 if(!lot.Dialogs.empty())lot.RespondDialog(0,"");
-                lot.Draw();screen.Draw();
+                const auto drawBegan=std::chrono::steady_clock::now();
+                lot.Draw();
+                drawUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-drawBegan).count();
+                screen.Draw();
                 wallUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
 #ifdef ODH_EQUIVALENCE_CANDIDATE
                 if(owner)seed=FSO::Common::TS1::NaturalPersonCRTStream().State;
@@ -251,6 +374,24 @@ int main(int argc,char** argv) {
             job();
 #endif
 #ifdef ODH_EQUIVALENCE_CANDIDATE
+            if(cameraProof) {
+                const auto frame=lot.World()->PortableFrame();
+                Check(bool(frame),"native world was not produced");
+                sceneOut<<i<<','<<std::hex<<NativeSceneHash(*frame)<<std::dec<<'\n';
+                size_t imageBytes=0;
+                for(const auto& image:frame->Images)imageBytes+=image->rgba.size()*4+image->depth.size();
+                drawOut<<i<<','<<int(lot.World()->State.Rotation())<<','<<lot.DisplayZoom()<<','<<frame->Images.size()<<','<<drawUs<<','<<imageBytes<<'\n';
+            }
+            if(coverageProof) {
+                auto packet=coverageFrames.Capture(canvas.Px,canvas.Width,canvas.Height,canvas.HudCoverage());
+                std::vector<uint32_t> raster;
+                packet->Rasterize(raster);
+                Check(raster==canvas.Px,"HUD coverage lost residual pixels");
+                if(canvas.NativeHud() && canvas.HudCoverage()) {
+                    ++coveredNativeFrames;
+                    scannedCells+=coverageFrames.ScannedLast;
+                }
+            }
             if(canvas.NativeHud()) {
                 ++nativeFrames;
                 canvas.MaterializeNativeHud();
@@ -270,10 +411,40 @@ int main(int argc,char** argv) {
                <<StateHash(*lot.VM())<<','<<pixels.Value<<std::dec<<'\n';
         }
 #ifdef ODH_EQUIVALENCE_CANDIDATE
-        if(profile=="native-hud") {
+        if(coverageProof) {
+            Check(coveredNativeFrames>0,"native HUD coverage was not exercised");
+            std::printf("[native-hud-coverage-contract] native_frames=%zu scanned_cells=%zu\n",
+                coveredNativeFrames,scannedCells);
+        }
+        if(coverageProof || profile=="native-hud") {
             Check(nativeFrames>0,"native HUD candidate was not exercised");
             std::printf("[native-hud-contract] materialized_frames=%zu\n",nativeFrames);
         }
+        const auto& modelPoses=FSO::Common::TS1ModelPosePolicy::Counters;
+        if(FSO::Common::TS1ModelPosePolicy::Enabled && house==85)
+            Check(modelPoses.Reused>0,"model pose reuse was not exercised");
+        if(FSO::Common::TS1ModelPosePolicy::Verify)
+            Check(modelPoses.Verified==modelPoses.Reused,"model pose verification was incomplete");
+        std::printf("[model-pose-contract] reused=%llu evaluated=%llu verified=%llu\n",
+            static_cast<unsigned long long>(modelPoses.Reused),
+            static_cast<unsigned long long>(modelPoses.Evaluated),
+            static_cast<unsigned long long>(modelPoses.Verified));
+        if (offscreenProof) {
+            if (offscreenEnabled && house==85 && frames>=60)
+                Check(modelPoses.OffscreenChannels>0 && modelPoses.OffscreenPalettes>0,"offscreen model candidate was not exercised");
+            if (!offscreenEnabled)
+                Check(!modelPoses.OffscreenChannels && !modelPoses.OffscreenPalettes,"reference deferred visual models");
+            std::printf("[offscreen-model-contract] channels=%llu palettes=%llu on_demand=%llu\n",
+                static_cast<unsigned long long>(modelPoses.OffscreenChannels),
+                static_cast<unsigned long long>(modelPoses.OffscreenPalettes),
+                static_cast<unsigned long long>(modelPoses.OffscreenOnDemand));
+        }
+        const auto& bindings=FSO::Common::TS1AnimationBindingPolicy::Counters;
+        if(FSO::Common::TS1AnimationBindingPolicy::Enabled)Check(bindings.BoundPoses>0,"bound animation was not exercised");
+        std::printf("[bound-animation-contract] poses=%llu motions=%llu fallbacks=%llu\n",
+            static_cast<unsigned long long>(bindings.BoundPoses),
+            static_cast<unsigned long long>(bindings.BoundMotions),
+            static_cast<unsigned long long>(bindings.FallbackPoses));
         const auto& environment=VMContext::EnvironmentTrace;
         std::printf("[environment-contract] passes=%llu keys=%llu changed=%llu resets=%llu fallbacks=%llu peak_bytes=%llu\n",
             static_cast<unsigned long long>(lot.VM()->Context->EnvironmentObjectPasses-environmentPasses),

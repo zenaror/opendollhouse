@@ -8,6 +8,8 @@
 #include "common/TS1/TS1VisualLighting.h"
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
+#include <new>
 
 namespace FSO::LotView {
 namespace {
@@ -124,43 +126,92 @@ void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
         const size_t pixels = size_t(dst.Width) * dst.Height;
         image->rgba.reserve(pixels);
         if (depth) image->depth.reserve(pixels);
-        for (int row = 0; row < dst.Height; ++row) for (int column = 0; column < dst.Width; ++column) {
-            const double u = src.X + (sprite.FlipHorizontally ? 1.0 - (column + .5) / dst.Width :
-                (column + .5) / dst.Width) * src.Width;
-            const double v = src.Y + (sprite.FlipVertically ? 1.0 - (row + .5) / dst.Height :
-                (row + .5) / dst.Height) * src.Height;
-            const int px = Texel(u, color->Width, color->Width);
-            const int py = Texel(v, color->Height, color->Height);
-            auto c = Read(*color, px, py);
-            if (mask) {
-                const int mx = Texel(u, color->Width, mask->Width);
-                const int my = Texel(v, color->Height, mask->Height);
-                c.A = Read(*mask, mx, my).A;
+        const auto emitPixels = [&](auto precomputed, const std::array<int,3>* columns, const std::array<int,3>* rows) {
+            for (int row = 0; row < dst.Height; ++row) for (int column = 0; column < dst.Width; ++column) {
+                double u=0,v=0;
+                int px,py;
+                if constexpr (decltype(precomputed)::value) {
+                    px=columns[column][0];py=rows[row][0];
+                } else {
+                    u = src.X + (sprite.FlipHorizontally ? 1.0 - (column + .5) / dst.Width :
+                        (column + .5) / dst.Width) * src.Width;
+                    v = src.Y + (sprite.FlipVertically ? 1.0 - (row + .5) / dst.Height :
+                        (row + .5) / dst.Height) * src.Height;
+                    px = Texel(u, color->Width, color->Width);
+                    py = Texel(v, color->Height, color->Height);
+                }
+                auto c = Read(*color, px, py);
+                if (mask) {
+                    int mx,my;
+                    if constexpr (decltype(precomputed)::value) {
+                        mx=columns[column][1];my=rows[row][1];
+                    } else {
+                        mx = Texel(u, color->Width, mask->Width);
+                        my = Texel(v, color->Height, mask->Height);
+                    }
+                    c.A = Read(*mask, mx, my).A;
+                }
+                if (opaque) {
+                    const auto sample = size_t(py) * color->Width + px;
+                    if (c.A || (color->ZeroAlphaRunBits &&
+                        (color->ZeroAlphaRunBits[sample / 8] & (1u << (sample % 8))))) c.A = 255;
+                }
+                if (hasDepth && (c.A <= 2 || (fractional && (c.A >> 3) < 8))) c.A = 0;
+                if (visual) {
+                    const auto lit = light->Transform(c, uint16_t(sprite.VisualSample));
+                    c.R = lit.R; c.G = lit.G; c.B = lit.B;
+                }
+                if (grayscale || sprite.PlacementRejected) {
+                    const unsigned gray = (c.R * 77u + c.G * 151u + c.B * 28u) >> 8;
+                    if (sprite.PlacementRejected) {
+                        c.R = uint8_t((3 * gray + 255) / 4);
+                        c.G = c.B = uint8_t(3 * gray / 4);
+                    } else c.R = c.G = c.B = uint8_t(gray);
+                }
+                image->rgba.push_back(Pack(c));
+                if (depth) {
+                    int zx,zy;
+                    if constexpr (decltype(precomputed)::value) {
+                        zx=columns[column][2];zy=rows[row][2];
+                    } else {
+                        zx = Texel(u, color->Width, depth->Width);
+                        zy = Texel(v, color->Height, depth->Height);
+                    }
+                    image->depth.push_back(depth->Alpha8[size_t(zy) * depth->Width + zx]);
+                }
             }
-            if (opaque) {
-                const auto sample = size_t(py) * color->Width + px;
-                if (c.A || (color->ZeroAlphaRunBits &&
-                    (color->ZeroAlphaRunBits[sample / 8] & (1u << (sample % 8))))) c.A = 255;
+        };
+        if (PrecomputeTexelAxes) {
+            // Each sample coordinate depends on only one destination axis.
+            // Preserve the legacy double rounding and clamps exactly.
+            const auto axis = [](int position,int destination,int start,int size,bool flip,
+                                 int colorSize,int maskSize,int depthSize) {
+                const double coordinate = start + (flip ? 1.0 - (position + .5) / destination :
+                    (position + .5) / destination) * size;
+                return std::array<int,3>{Texel(coordinate,colorSize,colorSize),
+                    maskSize ? Texel(coordinate,colorSize,maskSize) : 0,
+                    depthSize ? Texel(coordinate,colorSize,depthSize) : 0};
+            };
+            // Reusable coordinate scratch; no resources or image identity stored.
+            static thread_local std::vector<std::array<int,3>> columns,rows;
+            bool ready = false;
+            try {
+                columns.resize(dst.Width);
+                rows.resize(dst.Height);
+                ready = true;
+            } catch (const std::bad_alloc&) {
+                // The optional coordinate tables need not force a software fallback.
             }
-            if (hasDepth && (c.A <= 2 || (fractional && (c.A >> 3) < 8))) c.A = 0;
-            if (visual) {
-                const auto lit = light->Transform(c, uint16_t(sprite.VisualSample));
-                c.R = lit.R; c.G = lit.G; c.B = lit.B;
-            }
-            if (grayscale || sprite.PlacementRejected) {
-                const unsigned gray = (c.R * 77u + c.G * 151u + c.B * 28u) >> 8;
-                if (sprite.PlacementRejected) {
-                    c.R = uint8_t((3 * gray + 255) / 4);
-                    c.G = c.B = uint8_t(3 * gray / 4);
-                } else c.R = c.G = c.B = uint8_t(gray);
-            }
-            image->rgba.push_back(Pack(c));
-            if (depth) {
-                const int zx = Texel(u, color->Width, depth->Width);
-                const int zy = Texel(v, color->Height, depth->Height);
-                image->depth.push_back(depth->Alpha8[size_t(zy) * depth->Width + zx]);
-            }
-        }
+            if (ready) {
+                for (int column=0;column<dst.Width;++column)
+                    columns[column]=axis(column,dst.Width,src.X,src.Width,sprite.FlipHorizontally,
+                        color->Width,mask ? mask->Width : 0,depth ? depth->Width : 0);
+                for (int row=0;row<dst.Height;++row)
+                    rows[row]=axis(row,dst.Height,src.Y,src.Height,sprite.FlipVertically,
+                        color->Height,mask ? mask->Height : 0,depth ? depth->Height : 0);
+                emitPixels(std::true_type{},columns.data(),rows.data());
+            } else emitPixels(std::false_type{},nullptr,nullptr);
+        } else emitPixels(std::false_type{},nullptr,nullptr);
         imageIndex = AddImage(std::move(image));
         _SpriteImages.emplace(key, imageIndex);
     }

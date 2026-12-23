@@ -93,6 +93,10 @@ The experimental marker `vita-native-pose-pool` uses a Vita-specific geometry
 builder and two native worker threads in addition to the scene owner. It
 consumes captured visible-actor poses and keeps the ordinary pose-cache
 policy controlled by `vita-gpu-pose-budget`.
+The optional `vita-native-offscreen-model` marker defers visual animation
+sampling for offscreen actors in Live mode, refreshing periodically and when
+the current camera or gameplay needs their pose. Animation clocks and events
+continue to run. The marker is off by default.
 `vita-native-deferred-poses` moves pose preparation and caching into the Vita
 scene stage. The game worker publishes frozen avatar inputs and the Vita
 presenter prepares them while the next game job runs. In this profile the

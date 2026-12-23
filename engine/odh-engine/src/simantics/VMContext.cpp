@@ -44,6 +44,7 @@ using Engine::VMPrimitiveRegistration;
 bool VMContext::UseWorld = true;
 bool VMContext::IncrementalEnvironmentObjects = false;
 bool VMContext::EventEnvironmentObjects = false;
+bool VMContext::PortableCastAdmission = false;
 VMContext::EnvironmentInputTrace VMContext::EnvironmentTrace{};
 
 bool VMContext::UseIncrementalEnvironmentObjects() {
@@ -1624,8 +1625,11 @@ VMPlacementResult VMContext::GetObjPlace(VMEntity* target, const LotTilePos& pos
     }
 
     auto objs = RoomInfo[room].Entities; //copy: entry points may change room membership
+    const bool admitBeforeCast = PortableCastAdmission && VM && VM->TS1;
     for (auto obj : objs) {
-        if (obj->MultitileGroup == target->MultitileGroup || (dynamic_cast<VMAvatar*>(obj) != nullptr && allowAvatars)
+        if (obj->MultitileGroup == target->MultitileGroup ||
+            (admitBeforeCast ? (allowAvatars && dynamic_cast<VMAvatar*>(obj) != nullptr)
+                             : (dynamic_cast<VMAvatar*>(obj) != nullptr && allowAvatars))
             || (target->GhostImage && target->GhostOriginal != nullptr &&
                 std::find(target->GhostOriginal->Objects.begin(), target->GhostOriginal->Objects.end(), obj) != target->GhostOriginal->Objects.end())) continue;
         auto oFoot = obj->Footprint.get();

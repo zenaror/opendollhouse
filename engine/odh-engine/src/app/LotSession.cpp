@@ -415,6 +415,9 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     const int scale = _HalfResolutionLot && viewW % 2 == 0 && viewH % 2 == 0 ? 2 : 1;
     viewW /= scale;
     viewH /= scale;
+    _PortableModelAdmission = false;
+    _PortableModelFrame = 0;
+    _PortableModelHeadTargets.clear();
     _World.reset(new FSO::LotView::World(viewW, viewH));
     _CameraLimits.reset();
     _World->PresentationScale = scale;
@@ -1012,13 +1015,25 @@ void LotSession::ReconcileFamily(uint32_t priorSelectedGUID, int priorSelectedIn
     const bool visiting = hood && family && hood->GameState.VisitingHouse == HouseNumber
         && family->HouseNumber != HouseNumber;
     size_t count = 0;
+    const bool admitBeforeCast = VMContext::PortableCastAdmission && _VM->TS1;
+    const auto& candidates = admitBeforeCast ? _VM->AvatarQueryCandidates() : _VM->Entities;
     if (family) for (auto guid : family->FamilyGUIDs) {
         if (visiting && std::find(family->RuntimeSubset.begin(), family->RuntimeSubset.end(), guid) == family->RuntimeSubset.end()) continue;
         VMAvatar* member = nullptr;
-        for (auto entity : _VM->Entities) {
-            auto avatar = dynamic_cast<VMAvatar*>(entity);
-            if (avatar && !avatar->Dead && avatar->Object && avatar->Object->OBJ
-                && avatar->Object->OBJ->GUID == guid) { member = avatar; break; }
+        if (admitBeforeCast) {
+            // The existing query roster preserves entity order and falls back
+            // to Entities when registration is incomplete (such as ghosts).
+            for (auto* entity : candidates) {
+                if (!entity || entity->Dead || !entity->Object || !entity->Object->OBJ ||
+                    entity->Object->OBJ->GUID != guid) continue;
+                if (auto* avatar = dynamic_cast<VMAvatar*>(entity)) { member = avatar; break; }
+            }
+        } else {
+            for (auto entity : _VM->Entities) {
+                auto avatar = dynamic_cast<VMAvatar*>(entity);
+                if (avatar && !avatar->Dead && avatar->Object && avatar->Object->OBJ
+                    && avatar->Object->OBJ->GUID == guid) { member = avatar; break; }
+            }
         }
         if (!member || std::find(Family.begin(), Family.begin() + count, member) != Family.begin() + count) continue;
         if (count < Family.size()) Family[count] = member;
@@ -1039,6 +1054,74 @@ void LotSession::ReconcileFamily(uint32_t priorSelectedGUID, int priorSelectedIn
     // (including deliberate zero/temporary selections); user input writes
     // it through Select(), and KeepSelectedSim handles removed VM actors.
     Selected = selected;
+}
+
+static bool PortableAvatarInView(VMAvatar& avatar, const FSO::Vitaboy::WorldCamera& camera,
+                                 const FSO::LotView::Framebuffer& frame, int level) {
+    auto* component = static_cast<FSO::LotView::Components::AvatarComponent*>(avatar.WorldUI.get());
+    if (!component || !component->Visible || component->Level > level) return false;
+    const auto point = camera.ProjectTile(component->DrawPosition());
+    const float margin = camera.TilePxWidth() * 3.f; // same conservative extent as World::DrawAvatarComponents
+    return point.X >= -margin && point.X <= frame.Width + margin &&
+        point.Y >= -margin && point.Y <= frame.Height + margin;
+}
+
+void LotSession::RestorePortableModelPoses() {
+    if (!_PortableModelAdmission) return;
+    _PortableModelAdmission = false;
+    if (!_VM) return;
+    for (auto* entity : _VM->Entities) {
+        if (auto* avatar = dynamic_cast<VMAvatar*>(entity)) {
+            avatar->SetPortableModelDeferred(false);
+            if (!avatar->Dead) avatar->EnsurePortableModelPoseCurrent();
+        }
+    }
+}
+
+void LotSession::ConfigurePortableModelPoses(bool enabled, bool advanceFrame) {
+    if (!enabled || !_VM || !_VM->TS1 || !_World) {
+        RestorePortableModelPoses();
+        return;
+    }
+    _PortableModelAdmission = true;
+    // Even hidden models periodically get the latest visual pose, as in the
+    // native Vita renderer. The selected actor and gameplay consumers remain current.
+    if (advanceFrame) ++_PortableModelFrame;
+    const bool refreshAll = _PortableModelFrame % 30 == 1;
+    const auto& candidates = _VM->AvatarQueryCandidates();
+    _PortableModelHeadTargets.clear();
+    for (auto* entity : candidates) {
+        auto* avatar = dynamic_cast<VMAvatar*>(entity);
+        if (avatar && !avatar->Dead && !avatar->GhostImage &&
+            (avatar->GetPersonData(Model::VMPersonDataVariable::HeadSeekState) & 1))
+            _PortableModelHeadTargets.push_back(avatar->GetPersonData(Model::VMPersonDataVariable::HeadSeekObject));
+    }
+    const auto camera = MakeAvatarCamera(*_World);
+    const auto* selected = SelectedSim();
+    const int level = _World->State.Level();
+    for (auto* entity : candidates) {
+        auto* avatar = dynamic_cast<VMAvatar*>(entity);
+        if (!avatar) continue;
+        const auto* ui = static_cast<FSO::LotView::Components::AvatarComponent*>(avatar->WorldUI.get());
+        const bool deferred = !refreshAll && !avatar->Dead && !avatar->GhostImage &&
+            avatar != selected && ui && !ui->CensorFlags &&
+            std::find(_PortableModelHeadTargets.begin(), _PortableModelHeadTargets.end(), avatar->ObjectID) == _PortableModelHeadTargets.end() &&
+            !PortableAvatarInView(*avatar, camera, Frame, level);
+        avatar->SetPortableModelDeferred(deferred);
+    }
+}
+
+void LotSession::RefreshPortableModelsForDraw() {
+    if (!_PortableModelAdmission || !_VM || !_World) return;
+    const auto camera = MakeAvatarCamera(*_World);
+    const int level = _World->State.Level();
+    const auto* selected = SelectedSim();
+    for (auto* entity : _VM->AvatarQueryCandidates()) {
+        auto* avatar = dynamic_cast<VMAvatar*>(entity);
+        if (avatar && !avatar->Dead && !avatar->GhostImage && avatar->HasDeferredPortableModelPose() &&
+            (avatar == selected || !avatar->DeferPortableModelPose() || PortableAvatarInView(*avatar, camera, Frame, level)))
+            avatar->EnsurePortableModelPoseCurrent();
+    }
 }
 
 void LotSession::Update(int n, bool originalOwnerPass) {
@@ -1757,6 +1840,7 @@ void LotSession::RespondDialog(int code, const std::string& text) {
 }
 
 void LotSession::Draw() {
+    RefreshPortableModelsForDraw();
 #if defined(__vita__)
     namespace trace = FSO::Common::VitaLotTrace;
     const auto prepareStart = trace::Enabled ? trace::Now() : 0;
