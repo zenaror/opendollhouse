@@ -763,6 +763,7 @@ int Run(Options options) {
     FSO::Common::VitaVmMetadataTrace::WarmArchivedDefinitions = FSO::Common::VitaVmMetadataTrace::IndexedDefinitions &&
         fs::is_regular_file(options.saves / "vita-neighbor-catalog-warm", traceMarkerError);
     const bool nativeLotSpritePrefetch=fs::is_regular_file(options.saves/"vita-native-lot-sprite-prefetch",traceMarkerError);
+    const bool nativeRotationSpritePrefetch=fs::is_regular_file(options.saves/"vita-native-rotation-payload-prefetch",traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     std::unique_ptr<odh::vita::ObjectReadAhead> nativeObjectReadAhead;
     if (fs::is_regular_file(options.saves/"vita-native-create-read-ahead",traceMarkerError)) {
@@ -796,8 +797,8 @@ int Run(Options options) {
         lotTrace::MapToolbarSurface ? "retained" : "draw");
     if (lotTrace::Enabled) std::puts("[vita-lot-trace] enabled");
     else if (cadenceEnabled) std::puts("[vita-cadence] enabled (no detailed probes)");
-    if (cadenceEnabled || nativeLotSpritePrefetch) {
-        if (nativeLotSpritePrefetch || fs::is_regular_file(options.saves / "vita-sprite-cache", traceMarkerError)) {
+    if (cadenceEnabled || nativeLotSpritePrefetch || nativeRotationSpritePrefetch) {
+        if (nativeLotSpritePrefetch || nativeRotationSpritePrefetch || fs::is_regular_file(options.saves / "vita-sprite-cache", traceMarkerError)) {
             FSO::Files::EnableVitaSpritePayloadCache(options.data.generic_string());
             const auto manifest = options.saves / "vita-sprite-warm.tsv";
             const auto recording = fs::is_regular_file(options.saves / "vita-sprite-record", traceMarkerError)
@@ -1732,6 +1733,7 @@ int Run(Options options) {
             config.PortableNativeCensor=fs::is_regular_file(options.saves/"vita-native-censor",pacingError);
             std::printf("[vita-native-censor] enabled=%d\n",int(config.PortableNativeCensor));
             config.PortablePoseBudget=fs::is_regular_file(options.saves/"vita-gpu-pose-budget",pacingError);
+            const bool preparedPoseGeometry=fs::is_regular_file(options.saves/"vita-native-pose-prepared",pacingError);
             config.PortableOffscreenModel=fs::is_regular_file(options.saves/"vita-native-offscreen-model",pacingError);
             std::printf("[vita-native-offscreen-model] enabled=%d\n",int(config.PortableOffscreenModel));
             config.PortablePreparedObjects=fs::is_regular_file(options.saves/"vita-native-prepared-objects",pacingError);
@@ -1740,7 +1742,7 @@ int Run(Options options) {
             gpuPresenter->EnableGroupedDamage(fs::is_regular_file(options.saves/"vita-native-grouped-damage",pacingError));
             if (fs::is_regular_file(options.saves/"vita-native-deferred-poses",pacingError) &&
                 gpuPresenter->EnableDeferredPoses(fs::is_regular_file(options.saves/"vita-native-scene-worker",pacingError),
-                    fs::is_regular_file(options.saves/"vita-native-avatar-mesh-cache",pacingError),requestSceneMailbox,requestImageLifetime)) {
+                    fs::is_regular_file(options.saves/"vita-native-avatar-mesh-cache",pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry)) {
                 config.PortableAvatarReadModel=true;
                 config.PortableRawObjects=fs::is_regular_file(options.saves/"vita-native-deferred-sprites",pacingError);
                 std::printf("[vita-native-sprite-stage] deferred_objects=%d\n",int(config.PortableRawObjects));
@@ -1748,7 +1750,7 @@ int Run(Options options) {
                 std::printf("[vita-native-pose-stage] scene plan follows native geometry; game worker publishes snapshots\n");
             } else if (fs::is_regular_file(options.saves/"vita-native-pose-pool",pacingError)) {
                 try {
-                    auto pool=std::make_shared<odh::vita::PosePool>();
+                    auto pool=std::make_shared<odh::vita::PosePool>(preparedPoseGeometry);
                     std::printf("[vita-native-poses] workers=%u caller=1\n",pool->WorkerCount());
                     config.PortablePoses=[pool](const auto& input,auto& output) { pool->Build(input,output); };
                 } catch (const std::bad_alloc&) {
@@ -1760,6 +1762,8 @@ int Run(Options options) {
             gpuPresenter->EnableHudLifetimeRing(requestHudCells || fs::is_regular_file(options.saves/"vita-native-hud-lifetime-ring",pacingError));
             if(requestHudCells)std::printf("[vita-native-hud] immutable HUD cells enabled\n");
             config.WarmPortableGpu=[&](auto frame){
+                if (nativeRotationSpritePrefetch && app.Session())
+                    odh::vita::PrepareRotationSpritePayloads(*app.Session());
                 if(simWorker&&simWorker->OnWorkerThread()) {
                     simWorker->PublishWarm(std::move(frame));return true;
                 }

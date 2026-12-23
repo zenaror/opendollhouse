@@ -16,6 +16,9 @@
 #include <cstdio>
 #include <exception>
 #include <unordered_set>
+#include <unordered_map>
+#include <set>
+#include <tuple>
 
 namespace odh::vita {
 using FSO::Files::SpritePayloadRequest;
@@ -98,7 +101,78 @@ std::vector<SpritePayloadRequest> DiscoverLotSpritePayloads(
         std::chrono::duration<double,std::milli>(Clock::now()-started).count());
     return requests;
 }
+// Only inspect metadata already materialized by the initial scene. Calling
+// IffFile::Get here would introduce additional deferred I/O during loading.
+static std::vector<SpritePayloadRequest> DiscoverRotationSpritePayloads(
+        simapp::LotSession& lot,size_t byteBudget,double timeBudgetMs) {
+    std::vector<SpritePayloadRequest> requests;
+    if (!lot.VM() || !lot.World() || !byteBudget || timeBudgetMs<=0) return requests;
+    const auto started=Clock::now();
+    const auto expired=[&] {
+        return std::chrono::duration<double,std::milli>(Clock::now()-started).count()>=timeBudgetMs;
+    };
+    const auto zoom=static_cast<uint32_t>(lot.World()->State.Zoom());
+    const auto rotation=static_cast<uint32_t>(lot.World()->State.Rotation());
+    using IffFile=FSO::Files::Formats::IFF::IffFile;
+    std::unordered_map<IffFile*,std::unordered_map<uint16_t,SPR2*>> resident;
+    std::set<std::tuple<std::string,int64_t,size_t>> seen;
+    size_t used=0;
+    for (unsigned delta:{1u,3u,2u}) {
+        const auto candidate=(rotation+delta)%4;
+        for (auto* entity:lot.VM()->Entities) {
+            if (expired() || requests.size()>=1024) return requests;
+            auto* object=dynamic_cast<VMGameObject*>(entity);
+            if (!object || object->Dead || object->GhostImage) continue;
+            const auto* view=dynamic_cast<FSO::LotView::Components::ObjectComponent*>(object->WorldUI.get());
+            if (!view || !view->VisibleForRendering() || !view->DGRP || !view->DGRP->ChunkParent) continue;
+            const auto* image=view->DGRP->GetImage(static_cast<uint32_t>(view->Direction),zoom,candidate);
+            if (!image) continue;
+            auto* iff=view->DGRP->ChunkParent;
+            auto [entry,inserted]=resident.try_emplace(iff);
+            if (inserted) {
+                for (auto* raw:iff->SilentListAll()) {
+                    if (raw->ChunkProcessed && raw->GetTypeKey()==SPR2::TYPE)
+                        entry->second.emplace(raw->ChunkID,static_cast<SPR2*>(raw));
+                }
+            }
+            for (const auto& sprite:image->Sprites) {
+                if (expired() || requests.size()>=1024) return requests;
+                const auto found=entry->second.find(static_cast<uint16_t>(sprite.SpriteID));
+                if (found==entry->second.end()) continue;
+                const auto* chunk=found->second;
+                if (!chunk->ChunkParent || sprite.SpriteFrameIndex>=chunk->Frames.size()) continue;
+                const auto* frame=chunk->Frames[sprite.SpriteFrameIndex].get();
+                if (!frame || frame->HasColor() || frame->SrcOffset<0 || !frame->SrcSize ||
+                    frame->SrcSize>256*1024) continue;
+                const auto& path=chunk->ChunkParent->SourcePath;
+                if (path.empty() || path.size()>byteBudget-used ||
+                    frame->SrcSize>byteBudget-used-path.size() ||
+                    !seen.emplace(path,frame->SrcOffset,frame->SrcSize).second) continue;
+                requests.push_back({path,frame->SrcOffset,frame->SrcSize});
+                used+=path.size()+frame->SrcSize;
+            }
+        }
+    }
+    return requests;
+}
+
 #if defined(__vita__)
+void PrepareRotationSpritePayloads(simapp::LotSession& lot) {
+    if (!FSO::Files::BeginVitaSpriteLot()) return;
+    const auto started=Clock::now();
+    FSO::Files::LoadProgress::Step("lot "+std::to_string(lot.HouseNumber)+": camera resources");
+    try {
+        constexpr size_t byteBudget=2*1024*1024;
+        constexpr double budgetMs=3000;
+        auto requests=DiscoverRotationSpritePayloads(lot,byteBudget,500);
+        const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+        std::printf("[vita-native-rotation-prefetch] house=%d requests=%zu discovery_ms=%.3f\n",
+            lot.HouseNumber,requests.size(),elapsed);
+        FSO::Files::PrefetchVitaSpritePayloads(requests,budgetMs-elapsed);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr,"[vita-native-rotation-prefetch] ordinary sprite reads retained: %s\n",error.what());
+    }
+}
 void PrepareLotSpritePayloads(simapp::LotSession& lot) {
     if (!FSO::Files::BeginVitaSpriteLot()) return;
     const auto started=Clock::now();

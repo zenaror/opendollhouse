@@ -22,7 +22,7 @@ public:
     void EnableDirectHud(bool enabled);
     void EnableHudLifetimeRing(bool enabled);
     void EnableGroupedDamage(bool enabled);
-    bool EnableDeferredPoses(bool sceneWorker=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false);
+    bool EnableDeferredPoses(bool sceneWorker=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool preparedGeometry=false);
     void QueueNativeScene(std::shared_ptr<const FSO::LotView::PortableSceneFrame> scene);
     bool BeginContinuousScene();
     bool PublishContinuousScene(std::shared_ptr<const VitaLotPublication> publication);

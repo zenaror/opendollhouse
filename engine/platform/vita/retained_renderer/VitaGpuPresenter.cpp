@@ -464,12 +464,13 @@ void GpuPresenter::EnableHudLifetimeRing(bool enabled) {
     _Impl->HudSlots=enabled?5:3;
     if (enabled) std::printf("[vita-native-hud] texture lifetime ring=%d\n",_Impl->HudSlots);
 }
-bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch) {
+bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool preparedGeometry) {
     try {
-        auto pool=std::make_shared<PosePool>();
+        auto pool=std::make_shared<PosePool>(preparedGeometry);
         _Impl->NativePoseStage=std::make_unique<SceneStage>(
             [pool](const auto& input,auto& output){pool->Build(input,output);},sceneWorker,_Impl->UseGroupedDamage,retainMeshes,mailbox,stableImageEpoch);
         _Impl->UseImageLifetime=stableImageEpoch;
+        std::printf("[vita-native-pose-prepared] enabled=%d\n",int(preparedGeometry));
         std::printf("[vita-native-image-lifetime] enabled=%d\n",int(stableImageEpoch));
         std::printf("[vita-native-pose-stage] workers=%u caller=1 scene_worker=%d retained_meshes=%d mailbox=%d\n",pool->WorkerCount(),int(_Impl->NativePoseStage->Asynchronous()),int(retainMeshes),int(mailbox));
         return true;

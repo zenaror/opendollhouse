@@ -3,7 +3,7 @@
 
 namespace odh::vita {
 
-PosePool::PosePool() {
+PosePool::PosePool(bool preparedGeometry):_preparedGeometry(preparedGeometry) {
     SceKernelThreadInfo info{};
     info.size=sizeof info;
     if(sceKernelGetThreadInfo(sceKernelGetThreadId(),&info)>=0) _priority=info.currentPriority+1;
@@ -66,7 +66,8 @@ void PosePool::Process() {
         for (;;) {
             const size_t i=_next.fetch_add(1,std::memory_order_relaxed);
             if (i>=_input->size()) break;
-            BuildAvatarPose((*_input)[i],(*_output)[i]);
+            if (_preparedGeometry) BuildAvatarPosePrepared((*_input)[i],(*_output)[i]);
+            else BuildAvatarPose((*_input)[i],(*_output)[i]);
         }
     } catch (...) {
         std::lock_guard<std::mutex> lock(_mutex);

@@ -15,7 +15,7 @@ namespace odh::vita {
 // Each output belongs to one actor. The scene owner publishes them in order.
 class PosePool {
 public:
-    PosePool();
+    explicit PosePool(bool preparedGeometry=false);
     ~PosePool();
     PosePool(const PosePool&)=delete;
     PosePool& operator=(const PosePool&)=delete;
@@ -40,6 +40,7 @@ private:
     const std::vector<FSO::LotView::PortablePoseInput>* _input=nullptr;
     std::vector<FSO::LotView::PortablePoseOutput>* _output=nullptr;
     std::exception_ptr _error;
+    const bool _preparedGeometry;
     bool _quit=false;
 };
 }

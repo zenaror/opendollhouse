@@ -11,5 +11,6 @@ std::vector<FSO::Files::SpritePayloadRequest> DiscoverLotSpritePayloads(
     simapp::LotSession& lot,size_t byteBudget,double timeBudgetMs);
 #if defined(__vita__)
 void PrepareLotSpritePayloads(simapp::LotSession& lot);
+void PrepareRotationSpritePayloads(simapp::LotSession& lot);
 #endif
 }
