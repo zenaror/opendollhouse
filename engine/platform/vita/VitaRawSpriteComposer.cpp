@@ -9,6 +9,7 @@
 #include <fstream>
 #include <stdexcept>
 #if defined(__vita__)
+#include "common/VitaMemoryTrace.h"
 #include <psp2/io/fcntl.h>
 #endif
 
@@ -53,7 +54,11 @@ std::shared_ptr<const PortableSceneImage> Decode(const PortableRawSprite& sprite
         image->rgba[dst]=uint32_t(c.R)|(uint32_t(c.G)<<8)|(uint32_t(c.B)<<16)|(uint32_t(c.A)<<24);
         image->depth[dst]=decoded.ZBufferData[src];
     }
+#if defined(__vita__)
+    return FSO::Common::VitaMemoryTrace::TrackImage(std::move(image), FSO::Common::VitaMemoryTrace::ImageKind::RawSprite);
+#else
     return image;
+#endif
 }
 size_t Bytes(const PortableSceneImage& image) {return image.rgba.size()*4+image.depth.size();}
 }

@@ -6,6 +6,9 @@
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/SPR2.h"
 #include "common/TS1/TS1VisualLighting.h"
+#if defined(__vita__)
+#include "common/VitaMemoryTrace.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <type_traits>
@@ -63,6 +66,9 @@ void PortableSceneCollector::SetTerrain(const Framebuffer& buffer) {
     image->width = buffer.Width;
     image->height = buffer.Height;
     image->rgba = buffer.Color;
+#if defined(__vita__)
+    image = Common::VitaMemoryTrace::TrackImage(std::move(image), Common::VitaMemoryTrace::ImageKind::Terrain);
+#endif
     _Terrain = std::move(image);
     ++_TerrainGeneration;
 }
@@ -212,6 +218,9 @@ void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
                 emitPixels(std::true_type{},columns.data(),rows.data());
             } else emitPixels(std::false_type{},nullptr,nullptr);
         } else emitPixels(std::false_type{},nullptr,nullptr);
+#if defined(__vita__)
+        image = Common::VitaMemoryTrace::TrackImage(std::move(image), Common::VitaMemoryTrace::ImageKind::World);
+#endif
         imageIndex = AddImage(std::move(image));
         _SpriteImages.emplace(key, imageIndex);
     }
@@ -244,6 +253,9 @@ void PortableSceneCollector::SubmitTriangle(const Vitaboy::Texture& texture,
         image->rgba.reserve(size_t(texture.Width) * texture.Height);
         for (int y = 0; y < texture.Height; ++y)
             for (int x = 0; x < texture.Width; ++x) image->rgba.push_back(texture.Fetch(x,y));
+#if defined(__vita__)
+        image = Common::VitaMemoryTrace::TrackImage(std::move(image), Common::VitaMemoryTrace::ImageKind::Avatar);
+#endif
         triangle.ImageIndex = AddImage(std::move(image));
         _AvatarImages.emplace(&texture, triangle.ImageIndex);
     }

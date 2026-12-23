@@ -53,6 +53,8 @@ if(ODH_VITA_VITAGL_PREFIX)
   target_compile_definitions(opendollhouse PRIVATE ODH_VITA_VITAGL)
   target_sources(opendollhouse PRIVATE
     VitaFrameWorker.cpp
+    VitaLargeRegion.cpp
+    VitaLargeAllocations.cpp
     VitaLotProducer.cpp
     VitaObjectReadAhead.cpp
     VitaAvatarPoser.cpp
@@ -75,6 +77,11 @@ if(ODH_VITA_VITAGL_PREFIX)
   # As in the reference Vita renderer, libstdc++'s weak pthread references
   # require the archive to be linked in full for real mutexes/condition waits.
   target_link_libraries(opendollhouse PRIVATE -Wl,--whole-archive pthread -Wl,--no-whole-archive)
+  # Keep the SDK allocator for the ordinary Vita path and use the separated
+  # large-allocation arena only for the explicit Vita runtime profile.
+  target_link_options(opendollhouse PRIVATE
+    "-Wl,--wrap=_Znwj,--wrap=_Znaj,--wrap=_ZnwjRKSt9nothrow_t,--wrap=_ZnajRKSt9nothrow_t"
+    "-Wl,--wrap=_ZdlPv,--wrap=_ZdaPv,--wrap=_ZdlPvj,--wrap=_ZdaPvj,--wrap=_ZdlPvRKSt9nothrow_t,--wrap=_ZdaPvRKSt9nothrow_t")
 endif()
 if(ODH_VITA_SELECTIVE_LTO)
   # TheSimsVita's Vita build reports a VM regression under whole-program LTO.

@@ -3,6 +3,9 @@
 #ifndef __3DS__
 #include "world/PortableScene.h"
 #include "original_control_panel.hpp"
+#if defined(__vita__)
+#include "common/VitaMemoryTrace.h"
+#endif
 
 #include <algorithm>
 #include <map>
@@ -62,7 +65,11 @@ inline std::shared_ptr<const Image> CaptureStatic(const odh::RasterFrame& frame,
         const auto straight=[&](unsigned v){return a?std::min(255u,(v*255+a/2)/a):0u;};
         texture->rgba.push_back(straight(p[0])|(straight(p[1])<<8)|(straight(p[2])<<16)|(a<<24));
     }
+#if defined(__vita__)
+    return FSO::Common::VitaMemoryTrace::TrackImage(std::move(texture), FSO::Common::VitaMemoryTrace::ImageKind::Hud);
+#else
     return texture;
+#endif
 }
 
 inline std::shared_ptr<const Image> CapturePremultiplied(int width,int height,const std::vector<uint32_t>& pixels) {
@@ -74,7 +81,11 @@ inline std::shared_ptr<const Image> CapturePremultiplied(int width,int height,co
         const auto channel=[&](unsigned shift){return a?std::min(255u,(((pixel>>shift)&255)*255+a/2)/a):0u;};
         texture->rgba.push_back(channel(0)|(channel(8)<<8)|(channel(16)<<16)|(a<<24));
     }
+#if defined(__vita__)
+    return FSO::Common::VitaMemoryTrace::TrackImage(std::move(texture), FSO::Common::VitaMemoryTrace::ImageKind::Hud);
+#else
     return texture;
+#endif
 }
 
 // The source artwork stays on the UI owner. Published packets never contain a
@@ -109,7 +120,11 @@ public:
                     uint32_t(rgba[0])|(uint32_t(rgba[1])<<8)|(uint32_t(rgba[2])<<16)|(uint32_t(alpha)<<24) : 0;
             }
         }
+#if defined(__vita__)
+        return FSO::Common::VitaMemoryTrace::TrackImage(std::move(texture), FSO::Common::VitaMemoryTrace::ImageKind::Hud);
+#else
         return texture;
+#endif
     }
 
     // For panel assets whose lifetime is exactly this cache's owner. Portrait

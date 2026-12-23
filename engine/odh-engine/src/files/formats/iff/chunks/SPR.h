@@ -63,6 +63,9 @@ public:
     /// RGBA copy of the frame (decodes it first; empty when the frame has no pixels)
     std::vector<Color> ExpandColors();
     size_t DropDecoded();
+#if defined(__vita__)
+    size_t EncodedMemoryBytes() const { return ToDecode.capacity(); }
+#endif
     void DetachFromSource();
 
 private:

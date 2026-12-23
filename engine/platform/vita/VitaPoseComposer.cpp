@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "VitaPoseComposer.h"
 #include "vitaboy/Texture.h"
+#if defined(__vita__)
+#include "common/VitaMemoryTrace.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -23,6 +26,10 @@ void PoseComposer::Reset() {
     _frameNumber=0;
     _imageBytes=0;
     ++_imageGeneration;
+#if defined(__vita__)
+    if (FSO::Common::VitaMemoryTrace::Census)
+        FSO::Common::VitaMemoryTrace::PoseGeometryBytes.store(0, std::memory_order_relaxed);
+#endif
 }
 
 std::shared_ptr<const PoseComposer::Image> PoseComposer::ImageFor(
@@ -42,6 +49,9 @@ std::shared_ptr<const PoseComposer::Image> PoseComposer::ImageFor(
     pixels->rgba.reserve(size_t(source->Width)*source->Height);
     for (int y=0;y<source->Height;++y)
         for (int x=0;x<source->Width;++x) pixels->rgba.push_back(source->Fetch(x,y));
+#if defined(__vita__)
+    pixels = FSO::Common::VitaMemoryTrace::TrackImage(std::move(pixels), FSO::Common::VitaMemoryTrace::ImageKind::Avatar);
+#endif
     _imageBytes+=pixels->rgba.size()*sizeof(uint32_t);
     _images.emplace(source.get(),CachedImage{source,pixels,_frameNumber});
     if(!_stableImageEpoch)++_imageGeneration;
@@ -182,6 +192,17 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
     size_t baseBytes=0;
     for (const auto& image:source->Images)
         if (image) baseBytes+=image->rgba.size()*sizeof(uint32_t)+image->depth.size();
+#if defined(__vita__)
+    if (FSO::Common::VitaMemoryTrace::Census) {
+        size_t bytes = 0;
+        for (const auto& entry : _poses) {
+            const auto& pose = entry.second;
+            bytes += pose.Output.Triangles.capacity() * sizeof(PortablePoseOutput::Triangle);
+            if (pose.Mesh) bytes += pose.Mesh->Triangles.capacity() * sizeof(PortableSceneTriangle);
+        }
+        FSO::Common::VitaMemoryTrace::PoseGeometryBytes.store(bytes, std::memory_order_relaxed);
+    }
+#endif
     const size_t budget=baseBytes<ImageBudget?ImageBudget-baseBytes:0;
     if (_imageBytes>budget) {
         for (auto it=_images.begin();it!=_images.end() && _imageBytes>budget;) {

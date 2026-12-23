@@ -74,6 +74,9 @@ public:
     // (~7 bytes per pixel) and DecodeIfRequired rebuilds them on next use. Returns the bytes freed.
     bool KeepCompressed = false;
     size_t DropDecoded();
+#if defined(__vita__)
+    size_t EncodedMemoryBytes() const { return ToDecode.capacity(); }
+#endif
     // FIX(sims): frames of a deferred (on-disk) object SPR2 do not keep their compressed bytes in memory: they are
     // read again from the file (FilePool::ReadAt, one seek + read) when decoded. The compressed frames of all three
     // zooms (near = 4x medium) were ~27 MB on a big lot (Magic Town 96), the largest item of the lot's heap.

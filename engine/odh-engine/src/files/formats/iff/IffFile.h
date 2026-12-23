@@ -105,6 +105,15 @@ public:
     /// (read-only files: walls, floors, objects). Only when nothing references decoded pixels (zoom change after the
     /// texture cache was cleared, lot left). Returns the bytes freed.
     static size_t DropDecodedFrames();
+#if defined(__vita__)
+    struct SpriteMemoryCensus {
+        size_t files = 0, chunks = 0, frames = 0;
+        size_t chunkBytes = 0, encodedBytes = 0, sprBytes = 0, spr2Bytes = 0;
+    };
+    // The lot owner scans the same sourced IFF registry as DropDecodedFrames.
+    // Only vector capacities are included, without forcing deferred chunks open.
+    static SpriteMemoryCensus CensusSourcedSprites();
+#endif
 
 private:
     IffChunk* prepare(IffChunk* input);

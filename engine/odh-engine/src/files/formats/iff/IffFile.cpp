@@ -157,6 +157,40 @@ size_t IffFile::DropDecodedFrames()
     return bytes;
 }
 
+#if defined(__vita__)
+IffFile::SpriteMemoryCensus IffFile::CensusSourcedSprites() {
+    SpriteMemoryCensus census;
+    for (const auto* file : LiveSourced()) {
+        ++census.files;
+        for (const auto& owned : file->OwnedChunks) {
+            if (!owned) continue;
+            const auto& chunk = *owned;
+            ++census.chunks;
+            census.chunkBytes += chunk.OriginalData.capacity() + chunk.ChunkData.capacity();
+            if (!chunk.ChunkProcessed) continue;
+            if (chunk.ChunkType == "SPR#") {
+                for (const auto& frame : static_cast<const Chunks::SPR&>(chunk).Frames) {
+                    if (!frame) continue;
+                    ++census.frames;
+                    census.encodedBytes += frame->EncodedMemoryBytes();
+                    census.sprBytes += frame->Index.capacity() + frame->Alpha.capacity();
+                }
+            } else if (chunk.ChunkType == "SPR2") {
+                for (const auto& frame : static_cast<const Chunks::SPR2&>(chunk).Frames) {
+                    if (!frame) continue;
+                    ++census.frames;
+                    census.encodedBytes += frame->EncodedMemoryBytes();
+                    census.spr2Bytes += frame->PixelData.capacity() * sizeof(st::Color) +
+                        frame->AlphaData.capacity() + frame->ZBufferData.capacity() +
+                        frame->PalData.capacity() + frame->ZeroAlphaRunBits.capacity();
+                }
+            }
+        }
+    }
+    return census;
+}
+#endif
+
 int IffFile::DetachSource(const std::string& path)
 {
     int n = 0;

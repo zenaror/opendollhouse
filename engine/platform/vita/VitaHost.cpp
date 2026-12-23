@@ -33,6 +33,7 @@
 #include <vitaGL.h>
 #include "VitaGpuPresenter.h"
 #include "VitaFrameWorker.h"
+#include "VitaLargeAllocations.h"
 #include "VitaLotProducer.h"
 #include "VitaObjectReadAhead.h"
 #include "VitaPosePool.h"
@@ -267,6 +268,18 @@ void ConsoleMemoryText(char* buffer, size_t size) {
         static_cast<unsigned long long>(heap.keepcost), static_cast<unsigned long long>(heap.ordblks));
 }
 std::string ConsoleMemoryInfo() { char buffer[384]; ConsoleMemoryText(buffer, sizeof(buffer)); return buffer; }
+#if defined(ODH_VITA_VITAGL)
+void ConsoleGpuMemoryCensus(double now) {
+    const auto total = [](vglMemType type) { return static_cast<unsigned long>(vglMemTotal(type)); };
+    const auto free = [](vglMemType type) { return static_cast<unsigned long>(vglMemFree(type)); };
+    std::printf("[vita-native-gpu-memory-census] at_ms=%.3f vram_total=%lu vram_free=%lu "
+        "ram_total=%lu ram_free=%lu phycont_total=%lu phycont_free=%lu "
+        "budget_total=%lu budget_free=%lu heap_total=%lu heap_free=%lu\n", now,
+        total(VGL_MEM_VRAM), free(VGL_MEM_VRAM), total(VGL_MEM_RAM), free(VGL_MEM_RAM),
+        total(VGL_MEM_PHYCONT), free(VGL_MEM_PHYCONT), total(VGL_MEM_BUDGET), free(VGL_MEM_BUDGET),
+        total(VGL_MEM_EXTERNAL), free(VGL_MEM_EXTERNAL));
+}
+#endif
 void ConsoleStage(const char* stage) {
     char memory[384]; ConsoleMemoryText(memory, sizeof(memory));
     std::printf("[%s] ms=%.1f stage=%s %s\n", ConsolePerfTag, NowMs(), stage, memory);
@@ -312,6 +325,11 @@ int Run(Options options) {
 #endif
     std::error_code powerError;
     odh::vita::PowerProfile power(fs::is_regular_file(options.saves/"vita-native-adaptive-clocks",powerError),NowMs());
+#if defined(ODH_VITA_VITAGL)
+    std::error_code memoryError;
+    if (fs::is_regular_file(options.saves/"vita-native-large-region",memoryError))
+        odh::vita::EnableLargeAllocations();
+#endif
     ConsoleStage("startup");
     const auto preparePatches = [&](const fs::path& importSource) {
         const auto selection = odh_host::prepare_reference_patches(options.saves, importSource, options.patches);
@@ -413,6 +431,10 @@ int Run(Options options) {
     const bool benchmarkFixture = fs::is_regular_file(options.saves / "vita-native-benchmark-fixture", displayPacingError);
     bool benchmarkCentered=false;
     double benchmarkClockAt=-1000;
+#if defined(ODH_VITA_VITAGL)
+    double gpuCensusAt=-5000;
+    double largeRegionReportAt=-10000;
+#endif
     int benchmarkHouse=85, benchmarkRotation=1, benchmarkZoom=2;
     float benchmarkX=41.269f, benchmarkY=22.732f;
     std::optional<uint32_t> benchmarkLotSeed;
@@ -474,6 +496,17 @@ int Run(Options options) {
             std::printf("[vita-benchmark-clock] at_ms=%.3f arm=%d bus=%d gpu=%d xbar=%d\n",lastSwap,
                 scePowerGetArmClockFrequency(),scePowerGetBusClockFrequency(),
                 scePowerGetGpuClockFrequency(),scePowerGetGpuXbarClockFrequency());
+#if defined(ODH_VITA_VITAGL)
+            if (useVitaGL && FSO::Common::VitaMemoryTrace::Census && lastSwap-gpuCensusAt>=5000) {
+                gpuCensusAt=lastSwap;
+                ConsoleGpuMemoryCensus(lastSwap);
+            }
+            if (odh::vita::LargeAllocationsEnabled() && lastSwap-largeRegionReportAt>=10000) {
+                largeRegionReportAt=lastSwap;
+                odh::vita::ReportLargeAllocations(lastSwap);
+                if (useVitaGL && !FSO::Common::VitaMemoryTrace::Census) ConsoleGpuMemoryCensus(lastSwap);
+            }
+#endif
         }
 #endif
         bool packet=false,reused=false,stale=false;
@@ -779,6 +812,14 @@ int Run(Options options) {
     if(nativeLotSpritePrefetch || fs::is_regular_file(options.saves/"vita-sprite-window-64k",traceMarkerError))
         FSO::Common::VitaSpriteWindowTrace::ReadSize=64u*1024;
     FSO::Common::VitaMemoryTrace::TrimAudio=fs::is_regular_file(options.saves/"vita-audio-trim",traceMarkerError);
+    FSO::Common::VitaMemoryTrace::Census=fs::is_regular_file(options.saves/"vita-native-memory-census",traceMarkerError);
+#if defined(ODH_VITA_VITAGL)
+    if (useVitaGL && FSO::Common::VitaMemoryTrace::Census) ConsoleGpuMemoryCensus(NowMs());
+    if (odh::vita::LargeAllocationsEnabled()) {
+        odh::vita::ReportLargeAllocations(NowMs());
+        if (useVitaGL && !FSO::Common::VitaMemoryTrace::Census) ConsoleGpuMemoryCensus(NowMs());
+    }
+#endif
     lotTrace::AvatarNeon = fs::is_regular_file(options.saves / "vita-avatar-neon", traceMarkerError);
     lotTrace::AvatarBounds = fs::is_regular_file(options.saves / "vita-avatar-bounds", traceMarkerError);
     lotTrace::AvatarNeonCheck = lotTrace::AvatarNeon && fs::is_regular_file(options.saves / "vita-avatar-neon-check", traceMarkerError);

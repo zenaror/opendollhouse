@@ -14,6 +14,8 @@
 #include "common/VitaLotTrace.h"
 #include "common/VitaVmMetadataTrace.h"
 #if defined(__vita__)
+#include <malloc.h>
+#include "common/VitaMemoryTrace.h"
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "files/FilePool.h"
 #endif
@@ -1867,6 +1869,39 @@ void LotSession::Draw() {
 #endif
 #if defined(__vita__)
     if (trace::Enabled) trace::Current.WorldDraw += trace::Now() - drawStart;
+    namespace memory = FSO::Common::VitaMemoryTrace;
+    if (memory::Census) {
+        static thread_local uint64_t nextSample = 0;
+        const auto now = trace::Now();
+        if (now >= nextSample) {
+            nextSample = now + 5'000'000;
+            const auto iff = FSO::Files::Formats::IFF::IffFile::CensusSourcedSprites();
+            const auto* avatar = FSO::Content::TS1::TS1AvatarContent::Get();
+            const auto* content = FSO::Content::Content::Get();
+            const auto heap = mallinfo();
+            const auto images = [](memory::ImageKind kind) {
+                return memory::ImageBytes[static_cast<unsigned>(kind)].load(std::memory_order_relaxed);
+            };
+            // Vita libc's size_t length modifier is not consistent across
+            // SDK runtimes. Print unsigned long explicitly on this 32-bit host.
+            const auto count = [](size_t bytes) { return static_cast<unsigned long>(bytes); };
+            std::printf("[vita-native-memory-census] at_us=%llu house=%d heap_used=%llu heap_arena=%llu "
+                "iff_files=%lu iff_chunks=%lu iff_frames=%lu iff_chunk=%lu iff_encoded=%lu spr=%lu spr2=%lu "
+                "images_terrain=%lu images_world=%lu images_avatar=%lu images_raw=%lu images_hud=%lu pose_geometry=%lu "
+                "mesh=%lu avatar_tex=%lu bcf_files=%lu keyframes=%lu object_files=%lu\n",
+                static_cast<unsigned long long>(now), HouseNumber,
+                static_cast<unsigned long long>(heap.uordblks), static_cast<unsigned long long>(heap.arena),
+                count(iff.files), count(iff.chunks), count(iff.frames), count(iff.chunkBytes), count(iff.encodedBytes),
+                count(iff.sprBytes), count(iff.spr2Bytes), count(images(memory::ImageKind::Terrain)),
+                count(images(memory::ImageKind::World)), count(images(memory::ImageKind::Avatar)),
+                count(images(memory::ImageKind::RawSprite)), count(images(memory::ImageKind::Hud)),
+                count(memory::PoseGeometryBytes.load(std::memory_order_relaxed)),
+                count(avatar ? avatar->AvatarMeshes.MemoryBytes() : 0),
+                count(avatar ? avatar->AvatarTextures.MemoryBytes() : 0),
+                count(avatar ? avatar->BCF.LoadedFiles() : 0), count(FSO::Vitaboy::Animation::KeyframeBytesLoaded()),
+                count(content && content->WorldObjects ? content->WorldObjects->LoadedFileCount() : 0));
+        }
+    }
 #endif
 }
 

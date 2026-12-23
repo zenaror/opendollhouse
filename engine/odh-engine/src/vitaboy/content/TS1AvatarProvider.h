@@ -128,6 +128,9 @@ public:
     explicit TS1BMFProvider(TS1Provider* provider) : BaseProvider(provider) {}
     FSO::Vitaboy::Mesh* Get(const std::string& name);
     std::shared_ptr<FSO::Vitaboy::Mesh> GetShared(const std::string& name);
+#if defined(__vita__)
+    size_t MemoryBytes() const;
+#endif
     void Clear() { Cache.clear(); } // FIX(sims): see TS1AvatarContent::ReleaseCaches
 private:
     TS1Provider* BaseProvider;

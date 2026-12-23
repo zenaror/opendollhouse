@@ -672,6 +672,24 @@ Texture* TS1AvatarTextureProvider::Get(const std::string& name) {
     return GetShared(name).get();
 }
 
+#if defined(__vita__)
+size_t TS1BMFProvider::MemoryBytes() const {
+    size_t bytes = 0;
+    for (const auto& entry : Cache) {
+        if (!entry.second) continue;
+        const auto& mesh = *entry.second;
+        bytes += mesh.VertexBuffer.capacity() * sizeof(VitaboyVertex) +
+            mesh.BlendVertBoneIndices.capacity() * sizeof(int32_t) +
+            mesh.BlendVerts.capacity() * sizeof(Vector3) +
+            mesh.BlendNormals.capacity() * sizeof(Vector3) +
+            mesh.IndexBuffer.capacity() * sizeof(int16_t) +
+            mesh.BoneBindings.capacity() * sizeof(BoneBinding) +
+            mesh.BlendData.capacity() * sizeof(BlendData);
+    }
+    return bytes;
+}
+#endif
+
 std::shared_ptr<Texture> TS1AvatarTextureProvider::GetShared(const std::string& name) {
     if (name.empty()) return nullptr;
     const auto key = Lower(odh::ts1_bmp_filename(name));
