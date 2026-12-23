@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 
 namespace odh::vita {
@@ -45,9 +47,8 @@ Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const 
     Keys.push_back(0);
     std::unordered_map<int32_t,uint32_t> ordinals;
     float depthScale = 0;
-    auto prepareSprite=[&](const auto& source) {
+    auto prepareSprite=[&](const auto& source,const FSO::LotView::PortableSceneImage& image) {
         PreparedSprite result;
-        const auto& image=*Frame->Images[source.ImageIndex];
         auto& command=result.Command;
         command.image=&image;
         command.x=source.X;command.y=source.Y;
@@ -68,26 +69,46 @@ Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const 
         Keys.push_back((uint64_t(uint32_t(source.Object))<<32)|++ordinals[source.Object]);
     };
     if (Frame->ArchitectureSprites || !Frame->ObjectSprites.empty()) {
-        std::unordered_map<const SpriteGroup*,std::shared_ptr<const PreparedGroup>> previousGroups;
+        std::unordered_map<const void*,std::shared_ptr<const PreparedGroup>> previousGroups;
+        bool previousIndexed=false;
         // The collector invalidates all groups when its sprite image table changes.
         // Pose textures may independently extend the table without changing this prefix.
-        if (previous) {
-            previousGroups.reserve(previous->RetainedGroups.size());
-            for (const auto& group:previous->RetainedGroups)
-                previousGroups.emplace(group.Source.get(),group.Commands);
-        }
-        auto retain=[&](const std::shared_ptr<const SpriteGroup>& group,bool architecture) {
-            const auto found=previousGroups.find(group.get());
+        auto retain=[&](const auto& group,bool architecture) {
             std::shared_ptr<const PreparedGroup> commands;
-            if (found!=previousGroups.end()) {
-                commands=found->second;
+            if (previous) {
+                const auto index=RetainedGroups.size();
+                // The common case is a stable object order. Build an index
+                // only after insertion/removal changes the slot sequence.
+                if (index<previous->RetainedGroups.size() && previous->RetainedGroups[index].Source.get()==group.get())
+                    commands=previous->RetainedGroups[index].Commands;
+                else {
+                    if (!previousIndexed) {
+                        previousGroups.reserve(previous->RetainedGroups.size());
+                        for (const auto& prior:previous->RetainedGroups)
+                            previousGroups.emplace(prior.Source.get(),prior.Commands);
+                        previousIndexed=true;
+                    }
+                    const auto found=previousGroups.find(group.get());
+                    if (found!=previousGroups.end()) commands=found->second;
+                }
+            }
+            if (commands) {
                 ++GroupsReused;
             } else {
                 auto prepared=std::make_shared<PreparedGroup>();
-                for (const auto& source:*group) {
-                    if (source.ImageIndex>=Frame->Images.size()) continue;
-                    const auto pass=architecture?0u:std::min(unsigned(source.OrderMode),2u);
-                    prepared->Passes[pass].push_back(prepareSprite(source));
+                using Group=typename std::decay_t<decltype(group)>::element_type;
+                if constexpr (std::is_same_v<Group,const FSO::LotView::PortableOwnedSpriteGroup>) {
+                    for (const auto& source:*group) {
+                        if (!source.Image) continue;
+                        const auto pass=std::min(unsigned(source.Sprite.OrderMode),2u);
+                        prepared->Passes[pass].push_back(prepareSprite(source.Sprite,*source.Image));
+                    }
+                } else {
+                    for (const auto& source:*group) {
+                        if (source.ImageIndex>=Frame->Images.size()) continue;
+                        const auto pass=architecture?0u:std::min(unsigned(source.OrderMode),2u);
+                        prepared->Passes[pass].push_back(prepareSprite(source,*Frame->Images[source.ImageIndex]));
+                    }
                 }
                 commands=std::move(prepared);
                 ++GroupsBuilt;
@@ -100,14 +121,21 @@ Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const 
             for (const auto& sprite:architecture->Passes[0]) appendSprite(sprite);
         }
         const auto firstObject=RetainedGroups.size();
-        for (const auto& group:Frame->ObjectSprites) if (group) retain(group,false);
+        if (!Frame->OwnedObjectSprites.empty() && Frame->OwnedObjectSprites.size()!=Frame->ObjectSprites.size())
+            throw std::runtime_error("owned sprite group mismatch");
+        for (size_t i=0;i<Frame->ObjectSprites.size();++i) {
+            const auto& group=Frame->ObjectSprites[i];
+            if (!Frame->OwnedObjectSprites.empty() && Frame->OwnedObjectSprites[i])
+                retain(Frame->OwnedObjectSprites[i],false);
+            else if (group) retain(group,false);
+        }
         for (unsigned pass=0;pass<3;++pass)
             for (size_t i=firstObject;i<RetainedGroups.size();++i)
                 for (const auto& sprite:RetainedGroups[i].Commands->Passes[pass]) appendSprite(sprite);
     } else {
         for (const auto& source:Frame->Sprites) {
             if (source.ImageIndex>=Frame->Images.size()) continue;
-            appendSprite(prepareSprite(source));
+            appendSprite(prepareSprite(source,*Frame->Images[source.ImageIndex]));
         }
     }
     std::unordered_map<int32_t,ts::DrawMesh*> actors;

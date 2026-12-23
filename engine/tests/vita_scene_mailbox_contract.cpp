@@ -2,8 +2,12 @@
 // Exercise exact-camera handover with a deliberately held scene worker.
 #include "VitaSceneStage.h"
 #include "VitaLotProducer.h"
+#include "VitaImageLifetime.h"
+#include "core/io.h"
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -91,6 +95,113 @@ void CheckDisplayedHover() {
     Check(!PickDisplayedObject(scene,3,3,0,1).has_value(),"missing image needs regular picking fallback");
 }
 
+// Two real compressed SPR2 payloads are decoded by the two stage policies.
+// Mixed indexed fallback groups and reordered raw groups must keep the same
+// final draw commands, image bytes, depth and picking identity.
+void CheckOwnedObjectGroups() {
+    const auto path=std::filesystem::temp_directory_path()/
+        ("odh-owned-sprite-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".bin");
+    struct RemoveFile {
+        std::filesystem::path Path;
+        ~RemoveFile() {std::error_code error;std::filesystem::remove(Path,error);}
+    } cleanup{path};
+    const auto payload=[](uint8_t color) {
+        st::Writer writer(st::Endian::Little);
+        writer.WriteUInt16(2);writer.WriteUInt16(2);writer.WriteUInt32(3);
+        writer.WriteUInt16(1);writer.WriteUInt16(0);writer.WriteUInt16(0);writer.WriteUInt16(0);
+        for (int row=0;row<2;++row) {
+            writer.WriteUInt16(8);writer.WriteUInt16(0x2002);
+            writer.WriteByte(10);writer.WriteByte(color);
+            writer.WriteByte(20);writer.WriteByte(color+1);
+        }
+        writer.WriteUInt16(0xA000);
+        return writer.ToArray();
+    };
+    const auto pixelsA=payload(1),pixelsB=payload(3);
+    {
+        std::ofstream out(path,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(pixelsA.data()),pixelsA.size());
+        out.write(reinterpret_cast<const char*>(pixelsB.data()),pixelsB.size());
+        Check(bool(out),"write SPR2 fixture");
+    }
+    auto palettes=std::make_shared<std::vector<PortableSpritePalette>>(1);
+    palettes->front().ID=1;
+    for (unsigned i=0;i<5;++i) palettes->front().Colors[i]=st::Color(i*50,10,100,255);
+    auto asset=[&](int64_t offset,size_t length) {
+        auto result=std::make_shared<PortableRawSpriteAsset>();
+        result->Path=path.string();result->Offset=offset;result->Length=uint32_t(length);
+        result->Version=1001;result->DefaultPalette=1;result->Palettes=palettes;
+        result->HasHeader=true;result->KnownWidth=result->KnownHeight=2;result->KnownFlags=3;
+        return result;
+    };
+    const auto a=asset(0,pixelsA.size()),b=asset(pixelsA.size(),pixelsB.size());
+    auto raw=[&](const auto& image,int x,int id) {
+        auto group=std::make_shared<PortableRawSpriteGroup>();
+        PortableRawSprite item;item.Asset=image;item.Object=id;item.X=x;
+        item.BaseLine=3;item.BackDepth=-4;item.Step=-1;group->push_back(item);
+        return group;
+    };
+    const auto one=raw(a,1,11),two=raw(a,4,12),three=raw(b,2,13);
+    auto terrain=std::make_shared<PortableSceneImage>();terrain->width=terrain->height=8;terrain->rgba.assign(64,0xffffffffu);
+    auto fallbackImage=std::make_shared<PortableSceneImage>();
+    fallbackImage->width=fallbackImage->height=2;fallbackImage->rgba.assign(4,0xff00ff00u);
+    auto fallback=std::make_shared<PortableSpriteGroup>();
+    fallback->push_back({0,0,0,31,-2,-1,0xffffffffu,true,1});
+    auto source=[&](std::vector<std::shared_ptr<const PortableRawSpriteGroup>> groups,int width=8) {
+        auto frame=std::make_shared<PortableSceneFrame>();frame->Terrain=terrain;
+        frame->Width=width;frame->Height=8;frame->ImageGeneration=1;frame->Images={fallbackImage};
+        frame->RawObjectSprites=std::move(groups);
+        for (const auto& group:frame->RawObjectSprites) frame->ObjectSprites.push_back(group?nullptr:fallback);
+        return frame;
+    };
+    const auto checkScenes=[](const Scene& indexed,const Scene& owned) {
+        Check(indexed.Keys==owned.Keys && indexed.List.cmds.size()==owned.List.cmds.size(),"owned group order differs");
+        for (size_t i=0;i<indexed.List.cmds.size();++i) {
+            const auto& x=indexed.List.cmds[i];const auto& y=owned.List.cmds[i];
+            Check(x.kind==y.kind && x.owner==y.owner && x.x==y.x && x.y==y.y && x.depth==y.depth &&
+                x.dc==y.dc && x.color==y.color && x.src_w==y.src_w && x.src_h==y.src_h &&
+                x.image->rgba==y.image->rgba && x.image->depth==y.image->depth,"owned sprite command differs");
+        }
+        for (int y=0;y<8;++y) for (int x=0;x<8;++x)
+            Check(PickDisplayedObject(indexed,x,y,0,1)==PickDisplayedObject(owned,x,y,0,1),"owned sprite pick differs");
+    };
+    RawSpriteComposer indexed(true),owned(true,true);
+    auto first=source({one,nullptr,two});
+    auto firstIndexed=indexed.Compose(first),firstOwned=owned.Compose(first);
+    Check(firstOwned->Images.size()==1 && firstOwned->OwnedObjectImageBytes==20,"shared owned image counted twice");
+    Scene indexedScene(firstIndexed,true),ownedScene(firstOwned,true);
+    Check(indexedScene.List.cmds.size()==4,"fixture did not decode both raw sprites");
+    checkScenes(indexedScene,ownedScene);
+    auto moved=source({three,two,nullptr});
+    auto nextIndexed=indexed.Compose(moved),nextOwned=owned.Compose(moved);
+    Check(nextOwned->OwnedObjectSprites[1]==firstOwned->OwnedObjectSprites[2],"reordered retained group was remapped");
+    Check(nextOwned->OwnedObjectImageBytes==40 && nextOwned->Images.size()==1,"owned image budget missed active groups");
+    Scene indexedNext(nextIndexed,true,&indexedScene),ownedNext(nextOwned,true,&ownedScene);
+    checkScenes(indexedNext,ownedNext);
+    Check(ownedNext.GroupsReused>=2,"reordered owned and fallback groups should retain prepared commands");
+    const auto indexedDamage=GroupedDamage(indexedScene,indexedNext,8,8);
+    const auto ownedDamage=GroupedDamage(ownedScene,ownedNext,8,8);
+    Check(indexedDamage.size()==ownedDamage.size(),"owned group damage count differs");
+    for (size_t i=0;i<indexedDamage.size();++i) {
+        const auto& x=indexedDamage[i];const auto& y=ownedDamage[i];
+        Check(x.x0==y.x0 && x.y0==y.y0 && x.x1==y.x1 && x.y1==y.y1,"owned group damage differs");
+    }
+    auto clipped=source({two},3);
+    auto clippedOwned=owned.Compose(clipped);
+    Check(clippedOwned->OwnedObjectSprites[0]->empty() && clippedOwned->OwnedObjectImageBytes==0,"viewport reuses a stale visible group");
+    checkScenes(Scene(indexed.Compose(clipped)),Scene(clippedOwned));
+    ImageLifetime lifetime;
+    {
+        PortableSceneFrame imageFrame;
+        auto group=std::make_shared<PortableOwnedSpriteGroup>();
+        group->push_back({{},std::make_shared<PortableSceneImage>()});
+        imageFrame.OwnedObjectSprites={group};
+        Check(lifetime.Observe(imageFrame).Added==1,"local image not registered");
+        Check(lifetime.Observe(imageFrame).Added==0,"unchanged local group registered twice");
+    }
+    Check(lifetime.Observe(PortableSceneFrame{}).Retired.size()==1,"local image lifetime pinned after group retirement");
+}
+
 void CheckContinuousScene() {
     Gate gate;
     SceneStage stage([&](const auto& input,auto& output){gate.Build(input,output);},true,false,false,true);
@@ -161,6 +272,7 @@ void CheckContinuousScene() {
 int main() {
     try {
         CheckDisplayedHover();
+        CheckOwnedObjectGroups();
         CheckContinuousScene();
         Gate gate;
         SceneStage stage([&](const auto& input,auto& output){gate.Build(input,output);},

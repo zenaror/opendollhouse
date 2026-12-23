@@ -375,6 +375,7 @@ int Run(Options options) {
     const bool requestNonblockingScene=requestSceneMailbox &&
         fs::is_regular_file(options.saves / "vita-native-nonblocking-scene",glMarkerError);
     const bool requestImageLifetime=fs::is_regular_file(options.saves / "vita-native-image-lifetime",glMarkerError);
+    const bool requestOwnedObjectGroups=fs::is_regular_file(options.saves / "vita-native-owned-object-groups",glMarkerError);
     const bool requestHudPackets=fs::is_regular_file(options.saves / "vita-native-hud-packets",glMarkerError);
     const bool requestHudCells = fs::is_regular_file(options.saves / "vita-native-hud-cells", glMarkerError);
     const bool requestNativeHudList=fs::is_regular_file(options.saves / "vita-native-hud-draw-list", glMarkerError);
@@ -1784,11 +1785,13 @@ int Run(Options options) {
             config.PortableSpriteGroups=fs::is_regular_file(options.saves/"vita-native-world-sprite-groups",pacingError);
             config.PortableNativeStaticRoles=fs::is_regular_file(options.saves/"vita-native-static-roles",pacingError);
             gpuPresenter->EnableGroupedDamage(fs::is_regular_file(options.saves/"vita-native-grouped-damage",pacingError));
+            const bool rawObjects=fs::is_regular_file(options.saves/"vita-native-deferred-sprites",pacingError);
+            const bool ownedObjectGroups=requestOwnedObjectGroups && requestImageLifetime && rawObjects;
             if (fs::is_regular_file(options.saves/"vita-native-deferred-poses",pacingError) &&
                 gpuPresenter->EnableDeferredPoses(fs::is_regular_file(options.saves/"vita-native-scene-worker",pacingError),
-                    fs::is_regular_file(options.saves/"vita-native-avatar-mesh-cache",pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry)) {
+                    fs::is_regular_file(options.saves/"vita-native-avatar-mesh-cache",pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry,ownedObjectGroups)) {
                 config.PortableAvatarReadModel=true;
-                config.PortableRawObjects=fs::is_regular_file(options.saves/"vita-native-deferred-sprites",pacingError);
+                config.PortableRawObjects=rawObjects;
                 std::printf("[vita-native-sprite-stage] deferred_objects=%d\n",int(config.PortableRawObjects));
                 requestGpuWorkerPlan=false;
                 std::printf("[vita-native-pose-stage] scene plan follows native geometry; game worker publishes snapshots\n");

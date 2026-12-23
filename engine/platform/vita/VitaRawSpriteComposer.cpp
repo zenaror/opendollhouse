@@ -21,7 +21,12 @@ using namespace FSO::Files::Formats::IFF::Chunks;
 constexpr size_t ImageBudget=8u*1024u*1024u;
 
 
-std::shared_ptr<const PortableSceneImage> Decode(const PortableRawSprite& sprite,const std::vector<uint8_t>& payload) {
+struct PayloadView {
+    const uint8_t* Data=nullptr;
+    size_t Size=0;
+};
+
+std::shared_ptr<const PortableSceneImage> Decode(const PortableRawSprite& sprite,PayloadView payload) {
     IffFile file;
     std::vector<std::unique_ptr<PALT>> palettes;
     for (const auto& entry:*sprite.Asset->Palettes) {
@@ -31,7 +36,7 @@ std::shared_ptr<const PortableSceneImage> Decode(const PortableRawSprite& sprite
         file.AddChunk(palette.get());palettes.push_back(std::move(palette));
     }
     SPR2 parent;parent.ChunkParent=&file;parent.DefaultPaletteID=sprite.Asset->DefaultPalette;
-    SPR2Frame decoded(&parent);st::Reader reader(payload);
+    SPR2Frame decoded(&parent);st::Reader reader(payload.Data,payload.Size);
     decoded.ReadDeferred(sprite.Asset->Version,reader);
     const auto count=size_t(decoded.Width)*decoded.Height;
     if (!decoded.HasColor() || decoded.ZBufferData.size()!=count) return {};
@@ -94,8 +99,16 @@ struct RawSpriteComposer::Reader {
 #endif
     };
     std::array<Slot,4> Slots;
+    std::vector<uint8_t> LargePayload;
     uint64_t Use=0,Reads=0,ReadBytes=0,Hits=0;
-    std::vector<uint8_t> ReadAsset(const Asset& source){
+    void TrimLargePayload() {
+        // Keep common larger frames reusable without pinning unusually
+        // large compressed data alongside its decoded GPU image.
+        if (LargePayload.capacity()>256u*1024) std::vector<uint8_t>().swap(LargePayload);
+    }
+    // The decoder consumes this view before the next reader operation.
+    // A window hit no longer allocates or copies the compressed sprite.
+    PayloadView ReadAsset(const Asset& source){
         auto slot=std::find_if(Slots.begin(),Slots.end(),[&](const Slot& x){return x.Path==source.Path;});
         if(slot==Slots.end()){
             slot=std::min_element(Slots.begin(),Slots.end(),[](const Slot& a,const Slot& b){return a.Used<b.Used;});
@@ -105,22 +118,27 @@ struct RawSpriteComposer::Reader {
         if(source.Offset>=slot->Offset){
             const auto relative=uint64_t(source.Offset-slot->Offset);
             if(relative<=slot->Length && source.Length<=slot->Length-relative){
-                ++Hits;return {slot->Bytes.begin()+relative,slot->Bytes.begin()+relative+source.Length};
+                ++Hits;return {slot->Bytes.data()+relative,source.Length};
             }
         }
         ++Reads;
         if(source.Length<=Window){
             slot->Offset=source.Offset;slot->Length=slot->Read(source.Offset,slot->Bytes.data(),Window);ReadBytes+=slot->Length;
             if(slot->Length<source.Length)throw std::runtime_error("native SPR2 read failed");
-            return {slot->Bytes.begin(),slot->Bytes.begin()+source.Length};
+            return {slot->Bytes.data(),source.Length};
         }
-        std::vector<uint8_t> result(source.Length);
-        const auto got=slot->Read(source.Offset,result.data(),result.size());ReadBytes+=got;
-        if(got!=result.size())throw std::runtime_error("native SPR2 read failed");return result;
+        LargePayload.resize(source.Length);
+        const auto got=slot->Read(source.Offset,LargePayload.data(),LargePayload.size());ReadBytes+=got;
+        if(got!=LargePayload.size())throw std::runtime_error("native SPR2 read failed");
+        return {LargePayload.data(),LargePayload.size()};
     }
 };
 
-RawSpriteComposer::RawSpriteComposer(bool stableImageEpoch):_stableImageEpoch(stableImageEpoch) {}
+RawSpriteComposer::RawSpriteComposer(bool stableImageEpoch,bool ownedObjectGroups)
+    :_stableImageEpoch(stableImageEpoch),_ownedObjectGroups(ownedObjectGroups) {
+    if (_ownedObjectGroups && !_stableImageEpoch)
+        throw std::invalid_argument("owned sprite groups require stable image lifetime");
+}
 RawSpriteComposer::~RawSpriteComposer(){Reset();}
 
 size_t RawSpriteComposer::KeyHash::operator()(const Key& k) const {
@@ -135,6 +153,12 @@ void RawSpriteComposer::Reset() {
             static_cast<unsigned long long>(_reader->Hits),_bytes);
         _reader.reset();
     }
+    if (_groupsBuilt || _groupsReused)
+        std::printf("[vita-native-owned-sprite-groups] built=%llu reused=%llu visible_image_bytes=%lu\n",
+            static_cast<unsigned long long>(_groupsBuilt),static_cast<unsigned long long>(_groupsReused),
+            static_cast<unsigned long>(_ownedImageBytes));
+    ClearOwnedGroups();
+    _groupFrame=_groupsBuilt=_groupsReused=0;
     _headers.clear();_images.clear();_lastSource.reset();_lastFrame.reset();
     _bytes=0;_use=0;_decoded=0;_reused=0;++_generation;_sourceGeneration=0;
 }
@@ -156,8 +180,12 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
     if(header==_headers.end() && !s.Asset->HasHeader && s.Asset->KnownWidth>0 && s.Asset->KnownHeight>0 &&
        !s.Visible(s.Asset->KnownWidth,s.Asset->KnownHeight,width,height))return {};
     if(!_reader)_reader=std::make_unique<Reader>();
+    struct ReleasePayload {
+        Reader& Source;
+        ~ReleasePayload() { Source.TrimLargePayload(); }
+    } release{*_reader};
     auto payload=_reader->ReadAsset(*s.Asset);
-    st::Reader reader(payload);
+    st::Reader reader(payload.Data,payload.Size);
     const int w=reader.u16(),h=reader.u16();const auto encodedFlags=reader.u32();
     if (w>2048 || h>2048 || size_t(w)*h>1024*1024)throw std::runtime_error("native SPR2 dimensions exceed budget");
     const bool depth=(encodedFlags&3)==3;
@@ -182,10 +210,14 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
 }
 
 std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::shared_ptr<const Frame> source) {
-    if(!source || source->RawObjectSprites.empty())return source;
+    if(!source || source->RawObjectSprites.empty()) {
+        if (_ownedObjectGroups && _lastSource) Reset();
+        return source;
+    }
     if(source==_lastSource)return _lastFrame;
     if(source->ImageGeneration!=_sourceGeneration) {Reset();_sourceGeneration=source->ImageGeneration;}
     if(source->RawObjectSprites.size()!=source->ObjectSprites.size())throw std::runtime_error("native raw sprite group mismatch");
+    if (_ownedObjectGroups) return ComposeOwned(std::move(source));
     auto frame=std::make_shared<Frame>(*source);
     std::unordered_map<const Image*,uint32_t> indices;
     auto addImage=[&](const std::shared_ptr<const Image>& image) {
@@ -234,6 +266,82 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
     frame->RawObjectSprites.clear();
     frame->ImageGeneration=_generation;
     _lastSource=std::move(source);_lastFrame=frame;
+    return frame;
+}
+
+void RawSpriteComposer::ReleaseOwnedGroup(const OwnedGroup& group) {
+    for (const auto& item:group) {
+        auto found=_ownedImageRefs.find(item.Image.get());
+        if (--found->second==0) {
+            _ownedImageBytes-=Bytes(*item.Image);
+            _ownedImageRefs.erase(found);
+        }
+    }
+}
+
+void RawSpriteComposer::ClearOwnedGroups() {
+    _ownedGroups.clear();
+    _ownedImageRefs.clear();
+    _ownedImageBytes=0;
+}
+
+std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::ComposeOwned(std::shared_ptr<const Frame> source) {
+    // Visibility depends on the viewport as well as the immutable placement.
+    if (_lastSource && (_lastSource->Width!=source->Width || _lastSource->Height!=source->Height))
+        ClearOwnedGroups();
+    const auto serial=++_groupFrame;
+    auto frame=std::make_shared<Frame>(*source);
+    frame->OwnedObjectSprites.resize(source->RawObjectSprites.size());
+    // Identify retained groups before resolving any new images. Stale
+    // entries release CPU resources before the image cache chooses victims.
+    for (const auto& raw:source->RawObjectSprites) if (raw) {
+        const auto old=_ownedGroups.find(raw.get());
+        if (old!=_ownedGroups.end()) old->second.LastUsed=serial;
+    }
+    for (auto old=_ownedGroups.begin();old!=_ownedGroups.end();) {
+        if (old->second.LastUsed==serial) {++old;continue;}
+        ReleaseOwnedGroup(*old->second.Group);
+        old=_ownedGroups.erase(old);
+    }
+    _lastFrame.reset();
+    try {
+        for (size_t i=0;i<source->RawObjectSprites.size();++i) {
+            const auto& raw=source->RawObjectSprites[i];
+            if (!raw) continue;
+            const auto old=_ownedGroups.find(raw.get());
+            if (old!=_ownedGroups.end()) {
+                frame->OwnedObjectSprites[i]=old->second.Group;
+                ++_groupsReused;
+                continue;
+            }
+            auto group=std::make_shared<OwnedGroup>();
+            group->reserve(raw->size());
+            for (const auto& sprite:*raw) {
+                const auto image=Resolve(sprite,source->Width,source->Height);
+                if (!image) continue;
+                PortableSceneSprite placement{0,sprite.X,sprite.Y(image->height),sprite.Object,
+                    sprite.BackDepth,sprite.Step,sprite.Tint,true,1};
+                group->push_back({placement,image});
+            }
+            for (const auto& item:*group) {
+                auto [ref,fresh]=_ownedImageRefs.try_emplace(item.Image.get(),0);
+                if (fresh) _ownedImageBytes+=Bytes(*item.Image);
+                ++ref->second;
+            }
+            _ownedGroups.emplace(raw.get(),OwnedEntry{raw,group,serial});
+            frame->OwnedObjectSprites[i]=std::move(group);
+            ++_groupsBuilt;
+        }
+    } catch (...) {
+        ClearOwnedGroups();
+        _lastSource.reset();
+        throw;
+    }
+    frame->RawObjectSprites.clear();
+    frame->OwnedObjectImageBytes=_ownedImageBytes;
+    frame->ImageGeneration=_generation;
+    _lastSource=std::move(source);
+    _lastFrame=frame;
     return frame;
 }
 }

@@ -10,7 +10,7 @@ namespace odh::vita {
 class RawSpriteComposer {
 public:
     using Frame=FSO::LotView::PortableSceneFrame;
-    explicit RawSpriteComposer(bool stableImageEpoch=false);
+    explicit RawSpriteComposer(bool stableImageEpoch=false,bool ownedObjectGroups=false);
     ~RawSpriteComposer();
     std::shared_ptr<const Frame> Compose(std::shared_ptr<const Frame> source);
     void Reset();
@@ -18,6 +18,8 @@ private:
     using Asset=FSO::LotView::PortableRawSpriteAsset;
     using Sprite=FSO::LotView::PortableRawSprite;
     using Image=FSO::LotView::PortableSceneImage;
+    using RawGroup=FSO::LotView::PortableRawSpriteGroup;
+    using OwnedGroup=FSO::LotView::PortableOwnedSpriteGroup;
     struct Header {
         std::shared_ptr<const Asset> Owner;
         int Width=0,Height=0;
@@ -42,10 +44,23 @@ private:
     std::unordered_map<const Asset*,Header> _headers;
     std::unordered_map<Key,Entry,KeyHash> _images;
     bool _stableImageEpoch=false;
+    bool _ownedObjectGroups=false;
+    struct OwnedEntry {
+        std::shared_ptr<const RawGroup> Source;
+        std::shared_ptr<const OwnedGroup> Group;
+        uint64_t LastUsed=0;
+    };
+    std::unordered_map<const RawGroup*,OwnedEntry> _ownedGroups;
+    std::unordered_map<const Image*,size_t> _ownedImageRefs;
+    size_t _ownedImageBytes=0;
+    uint64_t _groupFrame=0,_groupsBuilt=0,_groupsReused=0;
     size_t _bytes=0;
     uint64_t _decoded=0,_reused=0;
     uint64_t _use=0,_generation=1,_sourceGeneration=0;
     std::shared_ptr<const Frame> _lastSource,_lastFrame;
     std::shared_ptr<const Image> Resolve(const Sprite& sprite,int width,int height);
+    std::shared_ptr<const Frame> ComposeOwned(std::shared_ptr<const Frame> source);
+    void ReleaseOwnedGroup(const OwnedGroup& group);
+    void ClearOwnedGroups();
 };
 }

@@ -30,7 +30,7 @@ public:
         double WorkerMs=0, WaitMs=0;
         bool Stale=false;
     };
-    SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false);
+    SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool ownedObjectGroups=false);
     ~SceneStage();
     bool Asynchronous() const { return bool(Worker); }
     struct WaitTotals {uint64_t Count=0;double Milliseconds=0;};

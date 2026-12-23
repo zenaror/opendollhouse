@@ -57,8 +57,8 @@ struct SceneStage::ContinuousState {
     }
 };
 
-SceneStage::SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage,bool retainMeshes,bool mailbox,bool stableImageEpoch)
-    : Composer(std::move(build),retainMeshes,stableImageEpoch),Sprites(stableImageEpoch),GroupedDamage(groupedDamage),Mailbox(mailbox) {
+SceneStage::SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool ownedObjectGroups)
+    : Composer(std::move(build),retainMeshes,stableImageEpoch),Sprites(stableImageEpoch,ownedObjectGroups),GroupedDamage(groupedDamage),Mailbox(mailbox) {
     if(!asynchronous)return;
 #if defined(__vita__)
     MainPriority=sceKernelGetThreadCurrentPriority();

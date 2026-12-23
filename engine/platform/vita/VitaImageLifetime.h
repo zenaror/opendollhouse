@@ -11,6 +11,7 @@ class ImageLifetime {
 public:
     using Image=FSO::LotView::PortableSceneImage;
     using Frame=FSO::LotView::PortableSceneFrame;
+    using Group=FSO::LotView::PortableOwnedSpriteGroup;
     struct Changes {
         std::vector<const Image*> Retired;
         unsigned Added=0;
@@ -28,12 +29,23 @@ public:
         };
         add(frame.Terrain);
         for(const auto& image:frame.Images)add(image);
+        // Every live local group retains every image it references. Its
+        // immutable identity lets subsequent frames skip the per-sprite
+        // registration work without keeping retired groups alive.
+        for(auto it=Groups.begin();it!=Groups.end();) {
+            if(it->second.expired())it=Groups.erase(it);else ++it;
+        }
+        for(const auto& group:frame.OwnedObjectSprites) if(group) {
+            if(Groups.try_emplace(group.get(),group).second)
+                for(const auto& sprite:*group)add(sprite.Image);
+        }
         for(const auto& mesh:frame.AvatarMeshes)
             if(mesh)for(const auto& image:mesh->Images)add(image);
         return result;
     }
-    void Clear() { Owners.clear(); }
+    void Clear() { Owners.clear(); Groups.clear(); }
 private:
     std::unordered_map<const Image*,std::weak_ptr<const Image>> Owners;
+    std::unordered_map<const Group*,std::weak_ptr<const Group>> Groups;
 };
 }

@@ -158,8 +158,12 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
                 if (found!=_images.end()) found->second.LastUsed=_frameNumber;
             }
             frame->AvatarMeshes.push_back(cached.Mesh);
-            for (const auto& image:cached.Mesh->Images)
-                if (packetTextures.insert(image.get()).second) frame->Images.push_back(image);
+            // Local groups already use lifetime-based atlas registration.
+            // Meshes carry their own image owners, so there is no reason to
+            // copy those owners into a second packet-wide image index here.
+            if (source->OwnedObjectSprites.empty() || !_stableImageEpoch)
+                for (const auto& image:cached.Mesh->Images)
+                    if (packetTextures.insert(image.get()).second) frame->Images.push_back(image);
             continue;
         }
         for (const auto& item:cached.Output.Triangles) {
@@ -189,7 +193,7 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
     // Share the existing portable image budget with the world. The images
     // referenced by the frame being published must remain available, so shed
     // older native images first instead of rebuilding the active working set.
-    size_t baseBytes=0;
+    size_t baseBytes=source->OwnedObjectImageBytes;
     for (const auto& image:source->Images)
         if (image) baseBytes+=image->rgba.size()*sizeof(uint32_t)+image->depth.size();
 #if defined(__vita__)

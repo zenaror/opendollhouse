@@ -112,6 +112,9 @@ Additional private candidates are selected independently:
 
 - `vita-native-static-roles` avoids materializing software-only static-layer bounds in the native GPU world.
 - `vita-native-world-sprite-groups` uses retained immutable object sprite packets.
+- `vita-native-deferred-sprites` publishes raw SPR2 descriptors for decoding in the native scene stage.
+- `vita-native-image-lifetime` keeps an atlas epoch stable while immutable images enter and leave the scene.
+- `vita-native-owned-object-groups` requires deferred sprites and image lifetime. It retains decoded image owners with each object group and avoids remapping retained commands through a packet-wide image index. This candidate is off by default.
 - `vita-native-avatar-mesh-cache` reuses the prepared GPU geometry of unchanged poses.
 - `vita-native-lot-sprite-prefetch` prepares bounded raw sprite requests on lot loading.
 - `vita-native-create-read-ahead` reads cold object definitions in the native I/O worker and resumes the requesting VM thread when ready.

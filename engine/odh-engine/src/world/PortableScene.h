@@ -40,6 +40,15 @@ struct PortableSceneSprite {
 
 using PortableSpriteGroup = std::vector<PortableSceneSprite>;
 
+// The native scene stage can keep converted object sprites as independent
+// immutable groups. Each sprite owns its image directly, so changing the
+// preceding objects never requires reindexing this group's commands.
+struct PortableOwnedSprite {
+    PortableSceneSprite Sprite;
+    std::shared_ptr<const PortableSceneImage> Image;
+};
+using PortableOwnedSpriteGroup = std::vector<PortableOwnedSprite>;
+
 // Immutable source and placement for a deferred SPR2 frame. Render workers
 // own raw reads, decoding and color/depth conversion, without a live IFF.
 struct PortableSpritePalette {
@@ -104,6 +113,10 @@ struct PortableSceneFrame {
     std::shared_ptr<const PortableSpriteGroup> ArchitectureSprites;
     std::vector<std::shared_ptr<const PortableSpriteGroup>> ObjectSprites;
     std::vector<std::shared_ptr<const PortableRawSpriteGroup>> RawObjectSprites;
+    // Aligned with ObjectSprites when present; an entry uses either the
+    // ordinary image table or a locally owned group, never both.
+    std::vector<std::shared_ptr<const PortableOwnedSpriteGroup>> OwnedObjectSprites;
+    size_t OwnedObjectImageBytes=0;
     std::vector<PortableSceneTriangle> Triangles;
     std::vector<PortableCensorRegion> Censors;
     std::vector<std::shared_ptr<const PortableAvatarMesh>> AvatarMeshes;

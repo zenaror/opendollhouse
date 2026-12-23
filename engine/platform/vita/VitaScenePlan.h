@@ -45,7 +45,9 @@ struct Scene {
         std::array<std::vector<PreparedSprite>,3> Passes;
     };
     struct RetainedGroup {
-        std::shared_ptr<const SpriteGroup> Source;
+        // Both legacy indexed and locally owned groups publish immutable
+        // command sources; the strong owner protects their identity.
+        std::shared_ptr<const void> Source;
         std::shared_ptr<const PreparedGroup> Commands;
     };
     std::vector<RetainedGroup> RetainedGroups;
