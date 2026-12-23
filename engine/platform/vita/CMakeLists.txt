@@ -46,7 +46,6 @@ endif()
 set(odh_vita_name "OpenDollhouse")
 if(ODH_VITA_BRIDGE_DIAGNOSTICS)
   target_compile_definitions(opendollhouse PRIVATE ODH_VITA_BRIDGE_DIAGNOSTICS)
-  set(odh_vita_name "OpenDollhouse Diagnostics")
 endif()
 target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub SceNet_stub SceSysmodule_stub ScePower_stub SceDisplay_stub)
 if(ODH_VITA_VITAGL_PREFIX)
@@ -132,6 +131,8 @@ foreach(odh_notice IN LISTS odh_engine_notices)
   list(APPEND odh_notices "${odh_notice}" "licenses/${odh_leaf}")
 endforeach()
 set(ODH_VITA_LIVEAREA_DIR "" CACHE PATH "Override the bundled Vita LiveArea artwork directory")
+set(ODH_VITA_BUILD_REF "" CACHE STRING "Override the LiveArea source revision (defaults to the Git commit)")
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(odh_livearea_dir "${CMAKE_CURRENT_LIST_DIR}/livearea-art")
 if(ODH_VITA_LIVEAREA_DIR)
   set(odh_livearea_dir "${ODH_VITA_LIVEAREA_DIR}")
@@ -140,7 +141,23 @@ set(odh_livearea)
 foreach(odh_asset IN ITEMS icon0.png pic0.png livearea/contents/bg0.png
     livearea/contents/startup.png livearea/contents/template.xml)
   set(odh_staged_asset "${CMAKE_CURRENT_BINARY_DIR}/livearea-art/${odh_asset}")
-  configure_file("${odh_livearea_dir}/${odh_asset}" "${odh_staged_asset}" COPYONLY)
+  if(odh_asset STREQUAL "livearea/contents/bg0.png")
+    # The revision is resolved on each build, including an incremental build
+    # after a checkout or commit. The script only rewrites changed pixels.
+    set(odh_stamp_args)
+    if(ODH_VITA_BUILD_REF)
+      list(APPEND odh_stamp_args --ref "${ODH_VITA_BUILD_REF}")
+    endif()
+    add_custom_target(odh_livearea_build_ref
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/stamp-livearea.py"
+        "${odh_livearea_dir}/${odh_asset}" "${odh_staged_asset}"
+        "${CMAKE_CURRENT_LIST_DIR}/../../.." ${odh_stamp_args}
+      BYPRODUCTS "${odh_staged_asset}"
+      DEPENDS "${odh_livearea_dir}/${odh_asset}" "${CMAKE_CURRENT_LIST_DIR}/stamp-livearea.py"
+      VERBATIM)
+  else()
+    configure_file("${odh_livearea_dir}/${odh_asset}" "${odh_staged_asset}" COPYONLY)
+  endif()
   list(APPEND odh_livearea "${odh_staged_asset}" "sce_sys/${odh_asset}")
 endforeach()
 # The SDK's vita_create_vpk flattens file paths into a space-separated string.
@@ -167,4 +184,4 @@ add_custom_command(OUTPUT "${odh_vpk}"
   COMMAND "${CMAKE_COMMAND}" -E copy "${odh_vpk}.out" "${odh_vpk}"
   DEPENDS "${odh_param}" "${odh_exec}" ${odh_vpk_deps} VERBATIM)
 add_custom_target(OpenDollhouse.vpk-vpk ALL DEPENDS "${odh_vpk}")
-add_dependencies(OpenDollhouse.vpk-vpk eboot.bin-self)
+add_dependencies(OpenDollhouse.vpk-vpk eboot.bin-self odh_livearea_build_ref)

@@ -8,7 +8,7 @@ establish device execution, memory use or performance.
 
 ## Building on Linux
 
-You need VitaSDK, CMake, Ninja and the official sources for SDL2 2.30.0,
+You need VitaSDK, CMake, Ninja, Python 3 with Pillow 10.1 or newer, and the official sources for SDL2 2.30.0,
 zlib 1.3.1 and GNU libiconv 1.18. The script looks for the SDK in
 `~/Tools/vitasdk` and sources in `~/Tools/odh-dependencies/sources`. Set `VITASDK`,
 `ODH_SDL_SOURCE` and `ODH_ZLIB_SOURCE` to use other locations.
@@ -26,6 +26,10 @@ linked under the LGPL. This is not a public release and still needs package,
 emulator and device validation.
 
 The VPK includes the bundled LiveArea artwork from `livearea-art/` by default.
+The staged background shows the current abbreviated Git commit (and a `-dirty`
+suffix when tracked files differ). Source archives without Git metadata can
+set `ODH_VITA_BUILD_REF` explicitly. The packaged application name is
+OpenDollhouse in both ordinary and diagnostic builds.
 To replace it for a local build, set `ODH_VITA_LIVEAREA_DIR` to a directory with
 the same layout and indexed 8-bit PNGs. Use a separate `ODH_VITA_BUILD_ROOT`
 for the customized package.
