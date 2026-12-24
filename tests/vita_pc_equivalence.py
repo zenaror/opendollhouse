@@ -176,7 +176,7 @@ def main() -> int:
     parser.add_argument("--profile", choices=["route", "route-marker", "prefilter", "worker", "native-hud",
         "environment-delta", "environment-events", "environment-events-checked", "visual-events", "visual-events-checked",
         "bound-animation", "bound-animation-checked", "model-pose", "model-pose-checked",
-        "offscreen-model", "offscreen-model-camera", "rtti-admission", "native-hud-coverage", "camera-batch"], action="append", default=[])
+        "offscreen-model", "offscreen-model-camera", "rtti-admission", "native-hud-coverage", "camera-batch", "object-damage"], action="append", default=[])
     parser.add_argument("--keep-profiles",action="store_true",help="retain the generated save/cache copies after a successful run")
     parser.add_argument("--allow-native-hud-pixel-differences",action="store_true",
                         help="require exact VM/tick/map for native HUD while retaining its pixel and alpha differences for portable visual review")

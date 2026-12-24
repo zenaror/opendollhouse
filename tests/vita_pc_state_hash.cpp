@@ -4,6 +4,7 @@
 #ifdef ODH_EQUIVALENCE_CANDIDATE
 #include <world/World.h>
 #include <world/PortableScene.h>
+#include <world/components/ObjectComponent.h>
 #endif
 #include "app/App.h"
 #include "app/LotScreen.h"
@@ -94,6 +95,74 @@ uint64_t NativeSceneHash(const FSO::LotView::PortableSceneFrame& frame) {
     Check(frame.AvatarMeshes.empty(),"unexamined avatar mesh in this proof");
     hash.Add(frame.Censors.size());for(const auto& item:frame.Censors){hash.Add(item.Object);hash.Add(item.X);hash.Add(item.Y);hash.Add(item.Width);hash.Add(item.Height);hash.Add(item.Block);}
     return hash.Value;
+}
+#endif
+
+#ifdef ODH_EQUIVALENCE_CANDIDATE
+// Exercise the desktop damage path using a real member of a translucent
+// composite. The full rebuild is the oracle for each identical world state.
+void CheckObjectDamage(LotSession& lot) {
+    auto& world = *lot.World();
+    FSO::LotView::Framebuffer partial(800, 600), full(800, 600);
+    world.Draw(partial);
+    auto& objects = world.GetBlueprint()->Objects;
+    const auto initial = partial.Color;
+    FSO::LotView::Components::ObjectComponent* chosen = nullptr;
+    for (auto* object : objects) {
+        if (!object->renderInfo.Composited || !object->VisibleForRendering() ||
+            object->Container || !object->DGRP || object->CutawayHidden() ||
+            object->Level > world.State.Level() || object->Bounding().Width <= 0) continue;
+        const auto pos = object->GetScreenPos(world.State);
+        if (pos.X < 0 || pos.X >= 800 || pos.Y < 0 || pos.Y >= 600) continue;
+        object->Visible = false;
+        world.Get2DWorld().Invalidate();
+        full.Clear(0);
+        world.Draw(full);
+        object->Visible = true;
+        if (initial != full.Color) {
+            chosen = object;
+            break;
+        }
+    }
+    Check(chosen != nullptr, "no visually contributing resolved object for the damage test");
+    world.Get2DWorld().Invalidate();
+    partial.Clear(0);
+    world.Draw(partial);
+    Check(initial == partial.Color, "the damage test changed the baseline");
+    auto& object = *chosen;
+    const auto origin = object.Position;
+    const auto direction = object.Direction;
+    const auto compare = [&](const char* stage) {
+        partial.Clear(0);
+        world.Draw(partial);
+        world.Get2DWorld().Invalidate();
+        full.Clear(0);
+        world.Draw(full);
+        Check(partial.Color == full.Color, std::string("object damage pixels differ: ") + stage);
+        Check(partial.Depth == full.Depth, std::string("object damage depth differs: ") + stage);
+        Hash hash;
+        hash.Bytes(partial.Color.data(), partial.Color.size() * sizeof(uint32_t));
+        std::cout << "[object-damage] " << stage << " " << std::hex << hash.Value << std::dec << '\n';
+    };
+    object.Position.X += 0.5f;
+    compare("move");
+    object.Position = origin;
+    compare("return");
+    object.Visible = false;
+    compare("hide");
+    Check(partial.Color != initial, "the hidden object must change visible pixels");
+    object.Visible = true;
+    compare("show");
+    object.Position.X += 512.f;
+    compare("outside");
+    object.Position = origin;
+    compare("reenter");
+    object.Direction = direction == FSO::LotView::Model::Direction::NORTH
+        ? FSO::LotView::Model::Direction::SOUTH : FSO::LotView::Model::Direction::NORTH;
+    compare("direction");
+    object.Direction = direction;
+    compare("restore");
+    Check(partial.Color == initial, "restoring the object changed the image");
 }
 #endif
 
@@ -205,7 +274,7 @@ int main(int argc,char** argv) {
         const std::string profile=argv[7];
         const int pointerX=std::stoi(argv[8]),pointerY=std::stoi(argv[9]);
         Check(profile.rfind("camera-",0)==0 || profile=="default" || profile=="route" || profile=="prefilter" || profile=="worker" ||
-              profile=="rtti-admission" ||
+              profile=="rtti-admission" || profile=="object-damage" ||
               profile=="native-hud-reference" || profile=="native-hud" ||
               profile=="native-hud-coverage" || profile=="native-hud-coverage-reference" ||
               profile=="bound-animation" || profile=="bound-animation-checked" ||
@@ -262,6 +331,7 @@ int main(int argc,char** argv) {
         lot.VM()->SetGlobalValue(17,0);lot.VM()->SetGlobalValue(19,0);lot.VM()->SetGlobalValue(16,1);
         UIStrings strings;strings.Load((data/"GameData").string());
 #ifdef ODH_EQUIVALENCE_CANDIDATE
+        if (profile == "object-damage") CheckObjectDamage(lot);
         const bool hudProof=cameraProof || coverageProof || profile=="native-hud" || profile=="native-hud-reference";
         const bool modelPoseProof=offscreenProof || profile=="model-pose-reference" || profile=="model-pose" || profile=="model-pose-checked";
         if(hudProof) {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include "VitaFrameWorker.h"
+#include "VitaSimulationGate.h"
 #include "app/App.h"
 #include "app/ui/PortableHudDrawList.h"
 #include <array>
@@ -38,6 +39,7 @@ public:
         double FirstElapsedMs=0,FixedStepMs=0;
         bool ExchangePixels=true;
         bool PickDisplayedHover=false;
+        bool SimulateAfterCapture=false;
         std::function<double()> NowMs;
         std::function<void()> EnterOwner;
         // Optional CPU-only scene stage. It keeps the world and HUD from a
@@ -55,6 +57,7 @@ public:
     static bool StableLife(simapp::App& game);
     void Start(const simapp::AppInput& input,Options options);
     void RequestStop();
+    VitaSimulationGate& SimulationGate() { return _SimulationGate; }
     bool Ready();
     void Join();
     std::shared_ptr<const VitaLotPublication> TakeLatest();
@@ -72,6 +75,7 @@ private:
     simapp::AppInput _Input;
     std::array<std::shared_ptr<std::vector<uint32_t>>,4> _Buffers;
     std::atomic<bool> _Stop{false};
+    VitaSimulationGate _SimulationGate;
     bool _Started=false;
     mutable std::mutex _Mailbox;
     std::shared_ptr<const VitaLotPublication> _Latest;

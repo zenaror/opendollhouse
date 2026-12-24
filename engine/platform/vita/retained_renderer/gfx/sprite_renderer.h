@@ -34,10 +34,12 @@ public:
     ~SpriteRenderer();
 
     bool init(std::string &error);
+    void set_skip_invalid_sprites(bool enabled) { skip_invalid_sprites_ = enabled; }
 
     // Puts every sprite of `list` in the atlas (uploading new ones). Call when
     // the list changes. False means the renderer could not preserve the
-    // complete list and the caller must use its fallback.
+    // requested list and the caller must use its fallback. With invalid
+    // sprite skipping enabled, only valid pictures belong to that list.
     bool prepare(const DrawList &list)
     {
         const DrawList *one = &list;
@@ -214,6 +216,7 @@ private:
     using Vertex = GpuVertex;   // (draw_list.h: z is the clip-space depth, only tested for DepthMode::Own triangles)
 
     bool place(const Image &img, Slot &slot);
+    bool prepare_repeating(const Image* image);
     static bool sane(const Image &img);   // a size that can be right (see prepare)
     int insane_ = 0;                      // pictures skipped for an impossible size
     void upload_depth(const Image &img, const Slot &slot);
@@ -232,6 +235,7 @@ private:
     GLuint depth_program_ = 0;   // 0: the GL can't write depth from a shader
     GLint depth_xform_ = -1, depth_tex_ = -1, depth_ztex_ = -1, depth_params_ = -1;
     std::vector<Page> pages_;
+    bool skip_invalid_sprites_ = false;
     std::unordered_map<const Image *, Slot> slots_;
     int uploads_ = 0;
     double upload_ms_ = 0;

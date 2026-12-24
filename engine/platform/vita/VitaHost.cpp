@@ -393,6 +393,8 @@ int Run(Options options) {
     const bool requestContinuousLife=featureEnabled("vita-native-continuous-life", glMarkerError);
     const bool requestContinuousScene=requestContinuousLife &&
         featureEnabled("vita-native-continuous-scene", glMarkerError);
+    const bool requestSimThread = requestContinuousScene &&
+        localMarkerEnabled("vita-native-sim-thread", glMarkerError);
     bool continuousSceneUnavailable=false;
     const bool requestSceneMailbox=requestContinuousLife ||
         featureEnabled("vita-native-scene-mailbox", glMarkerError);
@@ -1877,6 +1879,8 @@ int Run(Options options) {
             config.PortablePreparedObjects=featureEnabled("vita-native-prepared-objects", pacingError);
             config.PortableSpriteGroups=featureEnabled("vita-native-world-sprite-groups", pacingError);
             config.PortableNativeStaticRoles=featureEnabled("vita-native-static-roles", pacingError);
+            gpuPresenter->EnableInvalidSpriteSkip(
+                localMarkerEnabled("vita-native-skip-invalid-sprites", pacingError));
             gpuPresenter->EnableGroupedDamage(featureEnabled("vita-native-grouped-damage", pacingError));
             const bool rawObjects=featureEnabled("vita-native-deferred-sprites", pacingError);
             const bool ownedObjectGroups=requestOwnedObjectGroups && requestImageLifetime && rawObjects;
@@ -2402,6 +2406,9 @@ int Run(Options options) {
             if(displayedHover)owner.SetPresentedScene(gpuPresenter->DisplayedScene());
             const bool sceneProducer=requestContinuousScene && !continuousSceneUnavailable &&
                 gpuPresenter->BeginContinuousScene();
+            const bool simThread = requestSimThread && sceneProducer &&
+                config.PortableFramePacing && config.PortableSimulationDebt;
+            ownerConfig.SimulateAfterCapture = simThread;
             if(sceneProducer)ownerConfig.PublishScene=[&](auto publication) {
                 return gpuPresenter->PublishContinuousScene(std::move(publication));
             };
@@ -2479,7 +2486,19 @@ int Run(Options options) {
                 return wanted && !progressVisible && gpuPresenter->WorldReady(wanted->World,false);
             };
             while(!renderFailed) {
-                pollOwner();
+                if (!simThread) {
+                    pollOwner();
+                } else if (owner.SimulationGate().ReadyForInput()) {
+                    pollOwner();
+                    if (!stopping) owner.SimulationGate().Advance();
+                } else {
+                    // Leave gameplay events queued. A lifecycle event still
+                    // has to be able to release an owner awaiting presentation.
+                    SDL_PumpEvents();
+                    if (!inputFocused() || SDL_HasEvent(SDL_QUIT) ||
+                        SDL_HasEvent(SDL_WINDOWEVENT) || SDL_HasEvent(SDL_RENDER_DEVICE_RESET) ||
+                        SDL_HasEvent(SDL_RENDER_TARGETS_RESET)) stopOwner();
+                }
                 if(frameWorker->TakeRelease()) {
                     if(sceneProducer)stopOwner();
                     gpuPresenter->ResetWorld();stopOwner();
@@ -2504,7 +2523,7 @@ int Run(Options options) {
                     }
                 }
                 bool ready=readyScene();
-                if(ownerReadyLatch && !ready && !stopping && !progressVisible && lastSwap>0 &&
+                if(!simThread && ownerReadyLatch && !ready && !stopping && !progressVisible && lastSwap>0 &&
                     previousScene==visible.scene && previousHouse==visible.house) {
                     // Use the idle part of the existing 30 Hz refresh interval to
                     // admit a completed scene. Submitting a repeat immediately
@@ -2556,6 +2575,7 @@ int Run(Options options) {
                     visible=wanted->Scene;visibleTick=wanted->Tick;visibleSpeed=wanted->SimSpeed;
                     presentDisplay(visible,visibleTick,CadenceSource::Ordinary,visibleSpeed);
                     if(sceneProducer)gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
+                    if (simThread) owner.SimulationGate().Presented();
                     if(displayedHover)owner.SetPresentedScene(gpuPresenter->DisplayedScene());
                     const auto drawn=gpuPresenter->LastDrawTiming();
                     const double ownerMs=wanted->DoneMs-wanted->StartMs;

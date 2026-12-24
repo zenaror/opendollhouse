@@ -57,7 +57,10 @@ bool VitaLotProducer::StableLife(simapp::App& game) {
 void VitaLotProducer::Start(const simapp::AppInput& input,Options options) {
     if(_Started || !_Worker.Available() || !StableLife(_Game))
         throw std::logic_error("native lot producer requires stable Life and exclusive App ownership");
+    if (options.SimulateAfterCapture && !options.PublishScene)
+        throw std::logic_error("deferred simulation requires the continuous scene stage");
     _Options=std::move(options);
+    if (_Options.SimulateAfterCapture) _SimulationGate.Start();
     if(!_Options.NowMs) _Options.NowMs=DefaultClock;
     _Input=input;
     _IncomingSeed=FSO::Common::TS1::NaturalPersonCRTStream().State;
@@ -72,7 +75,10 @@ void VitaLotProducer::Start(const simapp::AppInput& input,Options options) {
     _Started=true;
 }
 
-void VitaLotProducer::RequestStop() { _Stop.store(true,std::memory_order_release); }
+void VitaLotProducer::RequestStop() {
+    _Stop.store(true,std::memory_order_release);
+    if (_Options.SimulateAfterCapture) _SimulationGate.Stop();
+}
 bool VitaLotProducer::Ready() { return _Worker.Ready(); }
 
 void VitaLotProducer::Join() {
@@ -164,7 +170,10 @@ void VitaLotProducer::Run() {
         const double elapsed=_Options.FixedStepMs>0?_Options.FixedStepMs:
             std::clamp(begun-last,0.0,250.0);
         last=begun;
-        _Game.Frame(input,elapsed);
+        if (_Options.SimulateAfterCapture)
+            _Game.CapturePortableSimulationFrame(input,elapsed);
+        else
+            _Game.Frame(input,elapsed);
         ++sequence;
         const bool keepGoing=!_Options.AfterStep || _Options.AfterStep(_Game,sequence);
         {
@@ -173,7 +182,9 @@ void VitaLotProducer::Run() {
         }
         // A UI modal, transition, save or exit is handed back to the normal
         // app path after the owner stops. No renderer may read the live VM.
-        if(!StableLife(_Game)) break;
+        if (!StableLife(_Game)) break;
+
+        bool published = false;
 
         if(auto pixels=AcquirePixels()) {
             auto publication=std::make_shared<VitaLotPublication>();
@@ -198,6 +209,7 @@ void VitaLotProducer::Run() {
             if(_Options.PublishScene) {
                 const bool accepted=_Options.PublishScene(std::move(publication));
                 std::lock_guard<std::mutex> lock(_Mailbox);
+                published = accepted;
                 if(accepted)++_Counts.Published;
                 else ++_Counts.SceneRejected;
             } else {
@@ -211,6 +223,15 @@ void VitaLotProducer::Run() {
             ++_Counts.NoBuffer;
         }
 
+        if (_Options.SimulateAfterCapture) {
+            // The stage owns the frozen packet. Only this thread may touch
+            // the live session, including completion of an interrupted sweep.
+            _Game.RunDeferredSimulation();
+            _Game.CompleteDeferredSimulation();
+            if (!published || !keepGoing || !StableLife(_Game)) break;
+            if (!_SimulationGate.FinishBatchAndWait()) break;
+            continue;
+        }
         if(!keepGoing) break;
         while(!_Stop.load(std::memory_order_acquire) &&
               _Options.NowMs()<begun+_Options.TargetMs) WaitShort();

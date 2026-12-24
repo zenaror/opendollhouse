@@ -1018,6 +1018,8 @@ if(BUILD_TESTING)
     add_executable(odh-vita-scene-mailbox-contract
       tests/vita_scene_mailbox_contract.cpp
       platform/vita/VitaFrameWorker.cpp
+      platform/vita/VitaDisplayClock.cpp
+      platform/vita/VitaLotProducer.cpp
       platform/vita/VitaPoseComposer.cpp
       platform/vita/VitaRawSpriteComposer.cpp
       platform/vita/VitaSceneStage.cpp

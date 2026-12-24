@@ -2,6 +2,8 @@
 // Exercise exact-camera handover with a deliberately held scene worker.
 #include "VitaSceneStage.h"
 #include "VitaLotProducer.h"
+#include "VitaDisplayClock.h"
+#include <future>
 #include "VitaImageLifetime.h"
 #include "common/VitaSpritePayloadCache.h"
 #include "world/utils/_2DWorldBatch.h"
@@ -373,8 +375,47 @@ void CheckContinuousScene() {
 }
 }
 
+static void CheckSimulationHandshake() {
+    VitaSimulationGate gate;
+    gate.Start();
+    Check(!gate.ReadyForInput(), "input admitted before the first publication");
+    gate.Presented();
+    Check(!gate.ReadyForInput(), "input admitted while the simulation is busy");
+    auto batch = std::async(std::launch::async, [&] { return gate.FinishBatchAndWait(); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!gate.ReadyForInput()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            gate.Stop();
+            throw std::runtime_error("simulation completion was lost");
+        }
+    }
+    gate.Advance();
+    Check(batch.get(), "a completed batch did not resume");
+    Check(!gate.ReadyForInput(), "the previous publication was reused as an acknowledgement");
+    auto stopped = std::async(std::launch::async, [&] { return gate.FinishBatchAndWait(); });
+    gate.Stop();
+    Check(!stopped.get(), "shutdown left the simulation waiting for a swap");
+}
+
+static void CheckPacingBackoff() {
+    DisplayClock clock;
+    clock.Reset(DisplayClock::Policy::Adaptive);
+    uint16_t count = 65530;
+    clock.Submit(count, 9, false);
+    for (unsigned windows : {1u, 2u, 4u, 8u, 16u, 16u}) {
+        for (int i = 0; i < 180; ++i) clock.Submit(count += 2, 19, false);
+        Check(clock.Target() == 2, "late windows did not hold 30 Hz");
+        for (unsigned i = 1; i < windows * 120; ++i) clock.Submit(count += 2, 9, false);
+        Check(clock.Target() == 2, "the adaptive backoff ended too early");
+        clock.Submit(count += 2, 9, false);
+        Check(clock.Target() == 1, "a full recovery interval did not return to 60 Hz");
+    }
+}
+
 int main() {
     try {
+        CheckSimulationHandshake();
+        CheckPacingBackoff();
         CheckDisplayedHover();
         CheckOwnedObjectGroups();
         CheckExactSnapshotVersions();

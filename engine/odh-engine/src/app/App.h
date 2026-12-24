@@ -108,6 +108,8 @@ public:
     void Frame(const AppInput& in, double dtMs);
     // The host may advance the simulation after publishing a frozen Life frame.
     // It must have exclusive App ownership until the advance has completed.
+    // Capture a passive Life frame before its owner advances the VM.
+    void CapturePortableSimulationFrame(const AppInput& in, double dtMs);
     bool HasDeferredSimulation() const { return _DeferredSimulationMs.has_value(); }
     void RunDeferredSimulation();
     void CompleteDeferredSimulation();

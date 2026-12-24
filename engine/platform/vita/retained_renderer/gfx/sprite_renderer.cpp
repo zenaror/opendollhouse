@@ -583,6 +583,15 @@ bool SpriteRenderer::place(const Image &img, Slot &slot)
 static bool g_prepare_last = TS_ENV("TS_PREPARE_LAST_OFF") == nullptr;
 bool &SpriteRenderer::prepare_last() { return g_prepare_last; }
 
+bool SpriteRenderer::prepare_repeating(const Image* image)
+{
+    if (skip_invalid_sprites_ && (!image || !image->has_pixels())) {
+        if (image && repeat_.count(image)) forget({image});
+        return true;
+    }
+    return image && repeating(*image);
+}
+
 bool SpriteRenderer::prepare(const DrawList *const *lists, size_t count, size_t first)
 {
     gl_check("prepare");
@@ -597,14 +606,17 @@ bool SpriteRenderer::prepare(const DrawList *const *lists, size_t count, size_t 
         const size_t from = attempt == 0 && li == 0 ? std::min(first, list.cmds.size()) : 0;   // (after a reset: all)
         for (auto it = list.cmds.begin() + std::ptrdiff_t(from); it != list.cmds.end(); ++it) {
             const DrawCmd &c = *it;
-            if (c.kind == DrawKind::Triangle && (!c.image || !repeating(*c.image))) return false;
+            if (c.kind == DrawKind::Triangle) {
+                if (!prepare_repeating(c.image)) return false;
+                continue;
+            }
             if (c.kind == DrawKind::Mesh) {
                 if (!c.mesh) return false;
                 const Image *last = nullptr;
                 for (const MeshTri &m : c.mesh->tris) {
-                    if (!m.texture) return false;
+                    if (!m.texture && !skip_invalid_sprites_) return false;
                     if (m.texture != last) {
-                        if (!repeating(*m.texture)) return false;
+                        if (!prepare_repeating(m.texture)) return false;
                         last = m.texture;
                     }
                 }
@@ -612,25 +624,28 @@ bool SpriteRenderer::prepare(const DrawList *const *lists, size_t count, size_t 
             }
             if (c.kind != DrawKind::Sprite)
                 continue;
-            if (!c.image) return false;
+            if (!c.image) {
+                if (skip_invalid_sprites_) continue;
+                return false;
+            }
             if (skip_known && c.image == known)
                 continue;
-            if (slots_.count(c.image)) {
-                check(*c.image);
-                known = c.image;
-                continue;
-            }
-            // A picture whose size can't be right (nothing, past a page, or pixels that don't match
-            // it): a draw pointing at a picture let go of, its memory since reused. Reject the
-            // frame and let ODH choose its software fallback. The 2026-11-02 Vita crash: one asked for 752 MB of
-            // depth rows (the "nearly full" trims every few seconds), and its garbage rows went
-            // over the page's neighbours in write_page; the sprites went black, then malloc died.
-            if (!sane(*c.image)) {
+            const bool cached = slots_.count(c.image) != 0;
+            // A stale atlas entry must not revive a rejected picture during
+            // the color or depth pass. A full atlas still needs a retry.
+            if ((!cached || skip_invalid_sprites_) && !sane(*c.image)) {
                 if (insane_++ < 8)
                     std::printf("atlas: a picture with an impossible size rejected: %p %d x %d, %lu pixels, %lu depth\n",
                                 static_cast<const void *>(c.image), c.image->width, c.image->height,
                                 (unsigned long)c.image->rgba.size(), (unsigned long)c.image->depth.size());
-                return false;
+                if (!skip_invalid_sprites_) return false;
+                if (cached) forget({c.image});
+                continue;
+            }
+            if (cached) {
+                check(*c.image);
+                known = c.image;
+                continue;
             }
             Slot s;
             if (!place(*c.image, s)) {

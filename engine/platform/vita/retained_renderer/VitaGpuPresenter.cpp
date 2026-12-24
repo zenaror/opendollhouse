@@ -456,6 +456,10 @@ GpuPresenter::GpuPresenter() : _Impl(std::make_unique<Impl>()) {}
 GpuPresenter::~GpuPresenter() = default;
 void GpuPresenter::EnableProfile(bool enabled) { _Impl->Profile=enabled; }
 void GpuPresenter::EnableDirectHud(bool enabled) { _Impl->DirectHud=enabled; }
+void GpuPresenter::EnableInvalidSpriteSkip(bool enabled) {
+    _Impl->Renderer.set_skip_invalid_sprites(enabled);
+}
+
 void GpuPresenter::EnableGroupedDamage(bool enabled) {
     _Impl->UseGroupedDamage=enabled;
     if(enabled)std::printf("[vita-native-scene] grouped damage enabled\n");

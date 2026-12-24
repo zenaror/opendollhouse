@@ -263,6 +263,16 @@ bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs)
     return hood && hood->GameState.PendingLotSwitch<=0;
 }
 
+void App::CapturePortableSimulationFrame(const AppInput& in, double dtMs) {
+    struct Restore {
+        bool& Enabled;
+        const bool Previous;
+        ~Restore() { Enabled = Previous; }
+    } restore{_Cfg.PortableDeferredSimulation, _Cfg.PortableDeferredSimulation};
+    _Cfg.PortableDeferredSimulation = true;
+    Frame(in, dtMs);
+}
+
 void App::RunDeferredSimulation() {
     if (!_DeferredSimulationMs) return;
     const double elapsed=*_DeferredSimulationMs;
