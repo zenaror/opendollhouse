@@ -12,11 +12,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 #include "app/App.h"
 #include "world/World.h"
 #include "world/PortableScene.h"
@@ -294,6 +296,24 @@ bool LoadStartupThaiDictionary() {
 
 int Run(Options options) {
     Prepare(options);
+#if defined(ODH_VITA_PACKAGED_FEATURE_PROFILE)
+    // The optional VPK profile is read-only. Regular packages omit it and
+    // continue to use the existing markers alongside the player profile.
+    std::vector<std::string> packageFeatures;
+    if (std::ifstream profile("app0:/vita-feature-profile.txt"); profile) {
+        for (std::string feature; std::getline(profile,feature);) {
+            if (!feature.empty() && feature.back()=='\r') feature.pop_back();
+            if (!feature.empty() && feature.front()!='#') packageFeatures.push_back(std::move(feature));
+        }
+    }
+#endif
+    const auto featureEnabled = [&](const char* feature,std::error_code& error) {
+#if defined(ODH_VITA_PACKAGED_FEATURE_PROFILE)
+        if (std::find(packageFeatures.begin(),packageFeatures.end(),feature)!=packageFeatures.end())
+            return !fs::is_regular_file(options.saves / (std::string(feature) + ".disabled"),error);
+#endif
+        return fs::is_regular_file(options.saves / feature,error);
+    };
 #if defined(ODH_VITA_PSP2_TOOLING)
     std::puts("[vita-stdio] sink=psp2-tooling");
     std::fflush(stdout);
@@ -323,11 +343,14 @@ int Run(Options options) {
     std::printf("[vita-bridge] title_id=ODH000001 log_destination=%s\n",
                 SessionLogPath == bridgeLog.string() ? "bridge" : "cache");
 #endif
+#if defined(ODH_VITA_PACKAGED_FEATURE_PROFILE)
+    std::printf("[vita-feature-profile] bundled=%u\n",unsigned(packageFeatures.size()));
+#endif
     std::error_code powerError;
     odh::vita::PowerProfile power(fs::is_regular_file(options.saves/"vita-native-adaptive-clocks",powerError),NowMs());
 #if defined(ODH_VITA_VITAGL)
     std::error_code memoryError;
-    if (fs::is_regular_file(options.saves/"vita-native-large-region",memoryError))
+    if (featureEnabled("vita-native-large-region", memoryError))
         odh::vita::EnableLargeAllocations();
 #endif
     ConsoleStage("startup");
@@ -356,9 +379,9 @@ int Run(Options options) {
     physicalSize={displayMode.w,displayMode.h};fixedDisplay=&physicalSize;
 #if defined(ODH_VITA_VITAGL)
     std::error_code glMarkerError;
-    const bool requestGpuWorld = fs::is_regular_file(options.saves / "vita-world-gpu", glMarkerError);
+    const bool requestGpuWorld = featureEnabled("vita-world-gpu", glMarkerError);
     bool requestGpuWorkerPlan = fs::is_regular_file(options.saves / "vita-gpu-worker-plan", glMarkerError);
-    const bool requestGpuOverlap = fs::is_regular_file(options.saves / "portable-frame-overlap", glMarkerError);
+    const bool requestGpuOverlap = featureEnabled("portable-frame-overlap", glMarkerError);
     const bool requestGpuScheduling = fs::is_regular_file(options.saves / "portable-frame-scheduling", glMarkerError);
     const bool requestGpuSemaphore = requestGpuScheduling ||
         fs::is_regular_file(options.saves / "portable-frame-sema", glMarkerError);
@@ -366,27 +389,27 @@ int Run(Options options) {
     // Native Life owns the game producer independently of the presenter.
     // The scene mailbox is one dependency of that profile: the presenter
     // must be able to test readiness without waiting for the composer.
-    const bool requestContinuousLife=fs::is_regular_file(options.saves / "vita-native-continuous-life",glMarkerError);
+    const bool requestContinuousLife=featureEnabled("vita-native-continuous-life", glMarkerError);
     const bool requestContinuousScene=requestContinuousLife &&
-        fs::is_regular_file(options.saves / "vita-native-continuous-scene",glMarkerError);
+        featureEnabled("vita-native-continuous-scene", glMarkerError);
     bool continuousSceneUnavailable=false;
     const bool requestSceneMailbox=requestContinuousLife ||
-        fs::is_regular_file(options.saves / "vita-native-scene-mailbox",glMarkerError);
+        featureEnabled("vita-native-scene-mailbox", glMarkerError);
     const bool requestNonblockingScene=requestSceneMailbox &&
         fs::is_regular_file(options.saves / "vita-native-nonblocking-scene",glMarkerError);
-    const bool requestImageLifetime=fs::is_regular_file(options.saves / "vita-native-image-lifetime",glMarkerError);
-    const bool requestOwnedObjectGroups=fs::is_regular_file(options.saves / "vita-native-owned-object-groups",glMarkerError);
+    const bool requestImageLifetime=featureEnabled("vita-native-image-lifetime", glMarkerError);
+    const bool requestOwnedObjectGroups=featureEnabled("vita-native-owned-object-groups", glMarkerError);
     const bool requestHudPackets=fs::is_regular_file(options.saves / "vita-native-hud-packets",glMarkerError);
-    const bool requestHudCells = fs::is_regular_file(options.saves / "vita-native-hud-cells", glMarkerError);
-    const bool requestNativeHudList=fs::is_regular_file(options.saves / "vita-native-hud-draw-list", glMarkerError);
-    const bool requestHudCoverage = fs::is_regular_file(options.saves / "vita-native-hud-coverage", glMarkerError);
-    const bool requestNarrowHudCoverage=fs::is_regular_file(options.saves / "vita-native-hud-narrow-coverage", glMarkerError);
+    const bool requestHudCells = featureEnabled("vita-native-hud-cells", glMarkerError);
+    const bool requestNativeHudList=featureEnabled("vita-native-hud-draw-list", glMarkerError);
+    const bool requestHudCoverage = featureEnabled("vita-native-hud-coverage", glMarkerError);
+    const bool requestNarrowHudCoverage=featureEnabled("vita-native-hud-narrow-coverage", glMarkerError);
     const bool requestDeferredHudCapture=requestHudCells &&
         fs::is_regular_file(options.saves / "vita-native-deferred-hud-capture",glMarkerError);
     const bool requestNativeSimulation = fs::is_regular_file(options.saves / "vita-native-simulation-stage", glMarkerError);
     const bool pipelineTrace = fs::is_regular_file(options.saves / "vita-pipeline-trace", glMarkerError);
     const bool useVitaGL = requestGpuWorld ||
-        fs::is_regular_file(options.saves / "vita-render-vitagl", glMarkerError);
+        featureEnabled("vita-render-vitagl", glMarkerError);
     if (useVitaGL) vglSetCircularPoolSize(12u * 1024 * 1024);
     const char* wantedRenderer = useVitaGL ? "opengles2" : "VITA gxm";
     int vitaRendererIndex = -1;
@@ -422,12 +445,12 @@ int Run(Options options) {
     // the reference Vita renderer does, and use the display's refresh count
     // to choose the hand-over. Loading has no gameplay deadline.
     std::error_code displayPacingError;
-    const bool nativePacing = fs::is_regular_file(options.saves / "portable-frame-vblank", displayPacingError);
+    const bool nativePacing = featureEnabled("portable-frame-vblank", displayPacingError);
     const bool readyPacing = nativePacing &&
-        fs::is_regular_file(options.saves / "vita-native-ready-pacer", displayPacingError);
+        featureEnabled("vita-native-ready-pacer", displayPacingError);
     const bool ownerReadyLatch = readyPacing &&
         fs::is_regular_file(options.saves / "vita-native-owner-ready-latch", displayPacingError);
-    const bool displayedHover = fs::is_regular_file(options.saves / "vita-native-displayed-hover", displayPacingError);
+    const bool displayedHover = featureEnabled("vita-native-displayed-hover", displayPacingError);
 #if defined(ODH_VITA_PSP2_TOOLING)
     const bool benchmarkFixture = fs::is_regular_file(options.saves / "vita-native-benchmark-fixture", displayPacingError);
     const bool benchmarkNaturalCamera = benchmarkFixture &&
@@ -632,8 +655,8 @@ int Run(Options options) {
         throw std::runtime_error(std::string("Cannot set canvas size: ") + SDL_GetError());
     int canvasWidth=options.width,canvasHeight=options.height;
     std::error_code presentationMarkerError;
-    const bool vitaWidescreen=fs::is_regular_file(options.saves/"vita-lot-widescreen",presentationMarkerError);
-    const bool vitaBackdrop=fs::is_regular_file(options.saves/"vita-dvd-backdrop",presentationMarkerError);
+    const bool vitaWidescreen=featureEnabled("vita-lot-widescreen", presentationMarkerError);
+    const bool vitaBackdrop=featureEnabled("vita-dvd-backdrop", presentationMarkerError);
     bool presentationCanvasChanged=false;
     odh::desktop::DvdBackdropTexture dvdBackdrop{nullptr,SDL_DestroyTexture};
     if(vitaBackdrop){
@@ -704,7 +727,7 @@ int Run(Options options) {
     AudioLifetime audioLifetime;
     simapp::App app;
     std::error_code canvasMarkerError;
-    const bool vitaFullCanvas = fs::is_regular_file(options.saves / "vita-canvas-full", canvasMarkerError);
+    const bool vitaFullCanvas = featureEnabled("vita-canvas-full", canvasMarkerError);
     const bool vitaMapAtlas = fs::is_regular_file(options.saves / "vita-map-atlas", canvasMarkerError);
     app.EnableMapAtlas(vitaMapAtlas);
     const bool vitaRetainedText = fs::is_regular_file(options.saves / "vita-text-retained",canvasMarkerError);
@@ -741,50 +764,50 @@ int Run(Options options) {
     std::error_code traceMarkerError;
     lotTrace::Enabled = fs::is_regular_file(options.saves / "vita-lot-trace", traceMarkerError);
     FSO::Content::TS1::TS1AvatarContent::PrewarmSuitNamesOnLoad =
-        fs::is_regular_file(options.saves / "vita-avatar-suit-index-loading", traceMarkerError);
+        featureEnabled("vita-avatar-suit-index-loading", traceMarkerError);
     const bool cadenceEnabled = lotTrace::Enabled ||
         fs::is_regular_file(options.saves / "vita-cadence-only", traceMarkerError);
-    lotTrace::PreparedMapPicking = fs::is_regular_file(options.saves / "vita-map-prepared-picking", traceMarkerError);
-    lotTrace::MapHouseRegion = fs::is_regular_file(options.saves / "vita-map-house-region", traceMarkerError);
-    lotTrace::MapHoverSurface = fs::is_regular_file(options.saves / "vita-map-hover-surface", traceMarkerError);
+    lotTrace::PreparedMapPicking = featureEnabled("vita-map-prepared-picking", traceMarkerError);
+    lotTrace::MapHouseRegion = featureEnabled("vita-map-house-region", traceMarkerError);
+    lotTrace::MapHoverSurface = featureEnabled("vita-map-hover-surface", traceMarkerError);
     lotTrace::MapToolbarSurface = fs::is_regular_file(options.saves / "vita-map-toolbar-surface", traceMarkerError);
     lotTrace::MapPrimeText = vitaRetainedText&&fs::is_regular_file(options.saves / "vita-map-prime-text", traceMarkerError);
     lotTrace::GroupedSpriteWarm = fs::is_regular_file(options.saves / "vita-sprite-warm-grouped", traceMarkerError);
     lotTrace::VisualLut = fs::is_regular_file(options.saves / "vita-visual-lut", traceMarkerError);
-    lotTrace::RetainedSpatial = fs::is_regular_file(options.saves / "vita-retained-spatial", traceMarkerError);
-    FSO::Common::VitaHudTrace::Quantize=fs::is_regular_file(options.saves/"vita-hud-quantized",traceMarkerError);
+    lotTrace::RetainedSpatial = featureEnabled("vita-retained-spatial", traceMarkerError);
+    FSO::Common::VitaHudTrace::Quantize=featureEnabled("vita-hud-quantized", traceMarkerError);
     FSO::Common::VitaHudTrace::NativeNeedsLayers=fs::is_regular_file(options.saves/"vita-native-needs-layers",traceMarkerError);
     std::printf("[vita-native-needs-layers] enabled=%d\n",int(FSO::Common::VitaHudTrace::NativeNeedsLayers));
     FSO::Common::VitaHudTrace::FastCopy=fs::is_regular_file(options.saves/"vita-neon-copy",traceMarkerError);
     FSO::Common::VitaRouteTrace::Enabled=lotTrace::Enabled&&fs::is_regular_file(options.saves/"vita-route-trace",traceMarkerError);
-    FSO::Common::TS1RoutePolicy::IndexedWeights=fs::is_regular_file(options.saves/"vita-route-grid",traceMarkerError);
+    FSO::Common::TS1RoutePolicy::IndexedWeights=featureEnabled("vita-route-grid", traceMarkerError);
     FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =
-        fs::is_regular_file(options.saves / "vita-native-sprite-texel-axes", traceMarkerError);
+        featureEnabled("vita-native-sprite-texel-axes", traceMarkerError);
     FSO::LotView::PortableSceneFramePool::Enabled =
-        fs::is_regular_file(options.saves / "vita-native-frame-storage", traceMarkerError);
+        featureEnabled("vita-native-frame-storage", traceMarkerError);
     std::printf("[vita-native-frame-storage] enabled=%d\n",int(FSO::LotView::PortableSceneFramePool::Enabled));
     FSO::LotView::World::RetainPortableRotationTextures =
-        fs::is_regular_file(options.saves / "vita-native-rotation-textures", traceMarkerError);
+        featureEnabled("vita-native-rotation-textures", traceMarkerError);
     std::printf("[vita-native-rotation-textures] enabled=%d texel_axes=%d\n",
         int(FSO::LotView::World::RetainPortableRotationTextures),
         int(FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes));
     FSO::SimAntics::VMContext::IncrementalEnvironmentObjects=
-        fs::is_regular_file(options.saves/"vita-environment-delta",traceMarkerError);
+        featureEnabled("vita-environment-delta", traceMarkerError);
     FSO::SimAntics::VMContext::EventEnvironmentObjects=
-        fs::is_regular_file(options.saves/"vita-environment-events",traceMarkerError);
+        featureEnabled("vita-environment-events", traceMarkerError);
     std::printf("[vita-environment-events] enabled=%d\n",int(FSO::SimAntics::VMContext::EventEnvironmentObjects));
     FSO::SimAntics::VMContext::PortableVisualEvents=
-        fs::is_regular_file(options.saves/"vita-native-visual-events",traceMarkerError);
+        featureEnabled("vita-native-visual-events", traceMarkerError);
     std::printf("[vita-native-visual-events] enabled=%d\n",int(FSO::SimAntics::VMContext::UsePortableVisualEvents()));
     FSO::SimAntics::VMContext::PortableCastAdmission=
-        fs::is_regular_file(options.saves/"vita-native-cast-admission",traceMarkerError);
+        featureEnabled("vita-native-cast-admission", traceMarkerError);
     std::printf("[vita-native-cast-admission] enabled=%d\n",int(FSO::SimAntics::VMContext::PortableCastAdmission));
     FSO::Common::TS1AnimationBindingPolicy::Enabled=
-        fs::is_regular_file(options.saves/"vita-native-bound-animation",traceMarkerError);
+        featureEnabled("vita-native-bound-animation", traceMarkerError);
     std::printf("[vita-native-bound-animation] enabled=%d\n",
         int(FSO::Common::TS1AnimationBindingPolicy::Enabled));
     FSO::Common::TS1ModelPosePolicy::Enabled=
-        fs::is_regular_file(options.saves/"vita-native-identical-model-pose",traceMarkerError);
+        featureEnabled("vita-native-identical-model-pose", traceMarkerError);
     std::printf("[vita-native-identical-model-pose] enabled=%d\n",
         int(FSO::Common::TS1ModelPosePolicy::Enabled));
     FSO::SimAntics::Primitives::VMFindBestObjectForFunction::PortableFilteredSearch=
@@ -822,8 +845,8 @@ int Run(Options options) {
             const int count=std::snprintf(header,sizeof header,
                 "[vita-studio85] session_epoch=%lld process_ms=%.3f roster_opt_in=%d indexed_definitions=%d route_grid=%d canvas_full=%d definition_sites=%d target_house=%d\n",
                 static_cast<long long>(std::time(nullptr)),NowMs(),
-                int(fs::is_regular_file(options.saves / "vita-avatar-roster", traceMarkerError)),
-                int(fs::is_regular_file(options.saves / "vita-neighbor-definitions", traceMarkerError)),
+                int(featureEnabled("vita-avatar-roster", traceMarkerError)),
+                int(featureEnabled("vita-neighbor-definitions", traceMarkerError)),
                 int(FSO::Common::TS1RoutePolicy::UseIndexedWeights()),int(vitaFullCanvas),int(metadata::DefinitionSitesEnabled),traceLot);
             if(count>0 && static_cast<std::size_t>(count)<sizeof header)
                 studioLog.Append(header,static_cast<std::size_t>(count));
@@ -831,15 +854,15 @@ int Run(Options options) {
         }
     }
 
-    FSO::Common::VitaVmMetadataTrace::IndexedDefinitions = fs::is_regular_file(options.saves / "vita-neighbor-definitions", traceMarkerError);
+    FSO::Common::VitaVmMetadataTrace::IndexedDefinitions = featureEnabled("vita-neighbor-definitions", traceMarkerError);
     FSO::Content::WorldObjectProvider::TemplateNeighborDefinitionWords =
         FSO::Common::VitaVmMetadataTrace::IndexedDefinitions &&
-        fs::is_regular_file(options.saves / "vita-neighbor-template-definitions", traceMarkerError);
-    FSO::Common::VitaVmMetadataTrace::AvatarRoster = fs::is_regular_file(options.saves / "vita-avatar-roster", traceMarkerError);
+        featureEnabled("vita-neighbor-template-definitions", traceMarkerError);
+    FSO::Common::VitaVmMetadataTrace::AvatarRoster = featureEnabled("vita-avatar-roster", traceMarkerError);
     FSO::Common::VitaVmMetadataTrace::WarmArchivedDefinitions = FSO::Common::VitaVmMetadataTrace::IndexedDefinitions &&
-        fs::is_regular_file(options.saves / "vita-neighbor-catalog-warm", traceMarkerError);
+        featureEnabled("vita-neighbor-catalog-warm", traceMarkerError);
     const bool nativeLotSpritePrefetch=fs::is_regular_file(options.saves/"vita-native-lot-sprite-prefetch",traceMarkerError);
-    const bool nativeRotationSpritePrefetch=fs::is_regular_file(options.saves/"vita-native-rotation-payload-prefetch",traceMarkerError);
+    const bool nativeRotationSpritePrefetch=featureEnabled("vita-native-rotation-payload-prefetch", traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     std::unique_ptr<odh::vita::ObjectReadAhead> nativeObjectReadAhead;
     if (fs::is_regular_file(options.saves/"vita-native-create-read-ahead",traceMarkerError)) {
@@ -854,7 +877,7 @@ int Run(Options options) {
         fs::is_regular_file(options.saves/"vita-sprite-window",traceMarkerError);
     if(nativeLotSpritePrefetch || fs::is_regular_file(options.saves/"vita-sprite-window-64k",traceMarkerError))
         FSO::Common::VitaSpriteWindowTrace::ReadSize=64u*1024;
-    FSO::Common::VitaMemoryTrace::TrimAudio=fs::is_regular_file(options.saves/"vita-audio-trim",traceMarkerError);
+    FSO::Common::VitaMemoryTrace::TrimAudio=featureEnabled("vita-audio-trim", traceMarkerError);
     FSO::Common::VitaMemoryTrace::Census=fs::is_regular_file(options.saves/"vita-native-memory-census",traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     if (useVitaGL && FSO::Common::VitaMemoryTrace::Census) ConsoleGpuMemoryCensus(NowMs());
@@ -863,15 +886,15 @@ int Run(Options options) {
         if (useVitaGL && !FSO::Common::VitaMemoryTrace::Census) ConsoleGpuMemoryCensus(NowMs());
     }
 #endif
-    lotTrace::AvatarNeon = fs::is_regular_file(options.saves / "vita-avatar-neon", traceMarkerError);
+    lotTrace::AvatarNeon = featureEnabled("vita-avatar-neon", traceMarkerError);
     lotTrace::AvatarBounds = fs::is_regular_file(options.saves / "vita-avatar-bounds", traceMarkerError);
     lotTrace::AvatarNeonCheck = lotTrace::AvatarNeon && fs::is_regular_file(options.saves / "vita-avatar-neon-check", traceMarkerError);
     FSO::Common::VitaReplayFloorTrace::Retain = fs::is_regular_file(options.saves / "vita-replay-floor", traceMarkerError);
-    FSO::Common::VitaReplayFloorTrace::Architecture = fs::is_regular_file(options.saves / "vita-replay-architecture", traceMarkerError);
+    FSO::Common::VitaReplayFloorTrace::Architecture = featureEnabled("vita-replay-architecture", traceMarkerError);
     FSO::Common::VitaReplayFloorTrace::Partial = fs::is_regular_file(options.saves / "vita-replay-partial-prefix", traceMarkerError);
-    lotTrace::DirectResolve = fs::is_regular_file(options.saves / "vita-resolve-direct", traceMarkerError);
-    lotTrace::LocalResolveTopology = fs::is_regular_file(options.saves / "vita-resolve-topology", traceMarkerError);
-    lotTrace::RetainWorldDamage = fs::is_regular_file(options.saves / "vita-retain-world-damage", traceMarkerError);
+    lotTrace::DirectResolve = featureEnabled("vita-resolve-direct", traceMarkerError);
+    lotTrace::LocalResolveTopology = featureEnabled("vita-resolve-topology", traceMarkerError);
+    lotTrace::RetainWorldDamage = featureEnabled("vita-retain-world-damage", traceMarkerError);
     lotTrace::RetainFloorCommands = fs::is_regular_file(options.saves / "vita-retain-floor-commands", traceMarkerError);
     FSO::Common::FloorCommandTrace::Enabled = lotTrace::Enabled && lotTrace::RetainFloorCommands;
     std::printf("[vita-world] retained_damage=%d retained_floor_commands=%d\n",
@@ -882,7 +905,7 @@ int Run(Options options) {
     if (lotTrace::Enabled) std::puts("[vita-lot-trace] enabled");
     else if (cadenceEnabled) std::puts("[vita-cadence] enabled (no detailed probes)");
     if (cadenceEnabled || nativeLotSpritePrefetch || nativeRotationSpritePrefetch) {
-        if (nativeLotSpritePrefetch || nativeRotationSpritePrefetch || fs::is_regular_file(options.saves / "vita-sprite-cache", traceMarkerError)) {
+        if (nativeLotSpritePrefetch || nativeRotationSpritePrefetch || featureEnabled("vita-sprite-cache", traceMarkerError)) {
             FSO::Files::EnableVitaSpritePayloadCache(options.data.generic_string());
             const auto manifest = options.saves / "vita-sprite-warm.tsv";
             const auto recording = fs::is_regular_file(options.saves / "vita-sprite-record", traceMarkerError)
@@ -1771,8 +1794,7 @@ int Run(Options options) {
     config.Desktop = true;
     config.PortableControls = portable.Enabled();
     std::error_code travelArtMarkerError;
-    config.PortableTravelLoadingVariants = fs::is_regular_file(
-        options.saves / "vita-native-travel-loading-art", travelArtMarkerError);
+    config.PortableTravelLoadingVariants = featureEnabled("vita-native-travel-loading-art", travelArtMarkerError);
     config.LotOpenProbe = [](FSO::SimAntics::LotOpenPhase phase, int house, uint32_t detail) noexcept {
 #if defined(ODH_VITA_PSP2_TOOLING)
         std::printf("[vita-lot-open] phase=%d house=%d detail=%u\n", static_cast<int>(phase), house, unsigned(detail));
@@ -1844,25 +1866,25 @@ int Run(Options options) {
             gpuPresenter.reset();
         } else {
             config.PortableGpuWorld=true;
-            config.PortableNativeCensor=fs::is_regular_file(options.saves/"vita-native-censor",pacingError);
+            config.PortableNativeCensor=featureEnabled("vita-native-censor", pacingError);
             std::printf("[vita-native-censor] enabled=%d\n",int(config.PortableNativeCensor));
-            config.PortablePoseBudget=fs::is_regular_file(options.saves/"vita-gpu-pose-budget",pacingError);
-            const bool preparedPoseGeometry=fs::is_regular_file(options.saves/"vita-native-pose-prepared",pacingError);
-            config.PortableOffscreenModel=fs::is_regular_file(options.saves/"vita-native-offscreen-model",pacingError);
+            config.PortablePoseBudget=featureEnabled("vita-gpu-pose-budget", pacingError);
+            const bool preparedPoseGeometry=featureEnabled("vita-native-pose-prepared", pacingError);
+            config.PortableOffscreenModel=featureEnabled("vita-native-offscreen-model", pacingError);
             std::printf("[vita-native-offscreen-model] enabled=%d\n",int(config.PortableOffscreenModel));
-            config.PortablePreparedObjects=fs::is_regular_file(options.saves/"vita-native-prepared-objects",pacingError);
-            config.PortableSpriteGroups=fs::is_regular_file(options.saves/"vita-native-world-sprite-groups",pacingError);
-            config.PortableNativeStaticRoles=fs::is_regular_file(options.saves/"vita-native-static-roles",pacingError);
-            gpuPresenter->EnableGroupedDamage(fs::is_regular_file(options.saves/"vita-native-grouped-damage",pacingError));
-            const bool rawObjects=fs::is_regular_file(options.saves/"vita-native-deferred-sprites",pacingError);
+            config.PortablePreparedObjects=featureEnabled("vita-native-prepared-objects", pacingError);
+            config.PortableSpriteGroups=featureEnabled("vita-native-world-sprite-groups", pacingError);
+            config.PortableNativeStaticRoles=featureEnabled("vita-native-static-roles", pacingError);
+            gpuPresenter->EnableGroupedDamage(featureEnabled("vita-native-grouped-damage", pacingError));
+            const bool rawObjects=featureEnabled("vita-native-deferred-sprites", pacingError);
             const bool ownedObjectGroups=requestOwnedObjectGroups && requestImageLifetime && rawObjects;
-            if (fs::is_regular_file(options.saves/"vita-native-deferred-poses",pacingError) &&
-                gpuPresenter->EnableDeferredPoses(fs::is_regular_file(options.saves/"vita-native-scene-worker",pacingError),
-                    fs::is_regular_file(options.saves/"vita-native-avatar-mesh-cache",pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry,ownedObjectGroups)) {
+            if (featureEnabled("vita-native-deferred-poses", pacingError) &&
+                gpuPresenter->EnableDeferredPoses(featureEnabled("vita-native-scene-worker", pacingError),
+                    featureEnabled("vita-native-avatar-mesh-cache", pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry,ownedObjectGroups)) {
                 config.PortableAvatarReadModel=true;
                 config.PortableRawObjects=rawObjects;
-                config.PortableRawInstances=ownedObjectGroups && fs::is_regular_file(options.saves/"vita-native-instance-templates",pacingError);
-                config.PortableSnapshotVersions=fs::is_regular_file(options.saves/"vita-native-snapshot-versions",pacingError);
+                config.PortableRawInstances=ownedObjectGroups && featureEnabled("vita-native-instance-templates", pacingError);
+                config.PortableSnapshotVersions=featureEnabled("vita-native-snapshot-versions", pacingError);
                 std::printf("[vita-native-snapshot-versions] enabled=%d\n",int(config.PortableSnapshotVersions));
                 std::printf("[vita-native-instance-templates] enabled=%d\n",int(config.PortableRawInstances));
                 std::printf("[vita-native-sprite-stage] deferred_objects=%d\n",int(config.PortableRawObjects));
@@ -1878,16 +1900,16 @@ int Run(Options options) {
                 }
             }
             gpuPresenter->EnableProfile(FSO::Common::VitaVmMetadataTrace::StudioEnabled);
-            gpuPresenter->EnableDirectHud(fs::is_regular_file(options.saves/"vita-gpu-direct-hud",pacingError));
-            gpuPresenter->EnableHudLifetimeRing(requestHudCells || fs::is_regular_file(options.saves/"vita-native-hud-lifetime-ring",pacingError));
+            gpuPresenter->EnableDirectHud(featureEnabled("vita-gpu-direct-hud", pacingError));
+            gpuPresenter->EnableHudLifetimeRing(requestHudCells || featureEnabled("vita-native-hud-lifetime-ring", pacingError));
             if(requestHudCells)std::printf("[vita-native-hud] immutable HUD cells enabled\n");
             const bool sharedSpritePayloads=config.PortableRawInstances &&
-                fs::is_regular_file(options.saves/"vita-native-shared-sprite-payloads",pacingError);
+                featureEnabled("vita-native-shared-sprite-payloads", pacingError);
             if (sharedSpritePayloads) config.PreparePortableSceneResources=[&](simapp::LotSession& lot) {
                 warmScenePayloads=odh::vita::PrepareSharedSpritePayloads(lot);
                 lot.World()->SetPortableWarmPayloads(warmScenePayloads);
             };
-            config.PortableWarmFinalEntry = fs::is_regular_file(options.saves/"vita-native-final-entry-warm",pacingError);
+            config.PortableWarmFinalEntry = featureEnabled("vita-native-final-entry-warm", pacingError);
             config.WarmPortableGpu=[&,sharedSpritePayloads](auto frame){
                 if (sharedSpritePayloads && warmScenePayloads) {
                     try {

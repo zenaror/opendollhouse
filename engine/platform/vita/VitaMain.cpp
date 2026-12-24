@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
 #endif
     std::vector<const char*> launchArgs(std::begin(args), std::end(args));
     int firstOption = 1;
-#if defined(ODH_VITA_PSP2_TOOLING)
+#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_PACKAGED_FEATURE_PROFILE)
     // LOADP supplies the loaded SELF path as an extra first argument on retail.
     if (argc > 1) {
         const char* leaf = std::strrchr(argv[1], '/');

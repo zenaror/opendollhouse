@@ -137,6 +137,17 @@ These markers have no effect in the desktop build. On Vita the cooperative VM
 pacing and bounded simulation debt are enabled by default and can be compared
 independently with `portable-frame-pacing-off` and `portable-frame-debt-off`.
 
+## Packaged Vita feature profile
+
+A regular VitaGL build can bundle a preset with the CMake setting
+`-DODH_VITA_FEATURE_PROFILE=/absolute/path/to/profile.txt`. Put one supported
+product marker per line, with optional comment lines starting with `#`.
+The preset stays inside the VPK. To isolate a bundled feature on the same
+executable, put an empty file named `<marker>.disabled` in the save root.
+A regular VPK built without the setting uses the existing save-root markers.
+The packaged preset cannot enable diagnostics, private benchmark fixtures or
+adaptive clocks.
+
 ## PluginDevVita logs
 
 The regular VPK checks the local bridge once at startup. When the bridge is
