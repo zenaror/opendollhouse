@@ -146,7 +146,7 @@ size_t RawSpriteComposer::KeyHash::operator()(const Key& k) const {
     return std::hash<const Asset*>{}(k.Source)^(size_t(unsigned(k.Tone+1))*0x9e3779b1u)^(k.Flags*0x85ebca6bu);
 }
 
-void RawSpriteComposer::Reset() {
+void RawSpriteComposer::Reset(bool preserveStorage) {
     if(_reader) {
         std::printf("[vita-native-sprite-stage] decoded=%llu reused=%llu reads=%llu raw_bytes=%llu window_hits=%llu resident_bytes=%zu\n",
             static_cast<unsigned long long>(_decoded),static_cast<unsigned long long>(_reused),
@@ -163,6 +163,7 @@ void RawSpriteComposer::Reset() {
     ClearOwnedGroups();
     _groupFrame=_groupsBuilt=_groupsReused=0;
     _headers.clear();_images.clear();_lastSource.reset();_lastFrame.reset();
+    if (!preserveStorage) _frames.Reset();
     _bytes=0;_use=0;_decoded=0;_reused=0;++_generation;_sourceGeneration=0;
 }
 
@@ -222,15 +223,15 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
 
 std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::shared_ptr<const Frame> source) {
     if(!source || source->RawObjectSprites.empty()) {
-        if (_ownedObjectGroups && _lastSource) Reset();
+        if (_ownedObjectGroups && _lastSource) Reset(true);
         return source;
     }
     if(source==_lastSource)return _lastFrame;
-    if(source->ImageGeneration!=_sourceGeneration) {Reset();_sourceGeneration=source->ImageGeneration;}
+    if(source->ImageGeneration!=_sourceGeneration) {Reset(true);_sourceGeneration=source->ImageGeneration;}
     _warmPayloads=source->WarmSpritePayloads;
     if(source->RawObjectSprites.size()!=source->ObjectSprites.size())throw std::runtime_error("native raw sprite group mismatch");
     if (_ownedObjectGroups) return ComposeOwned(std::move(source));
-    auto frame=std::make_shared<Frame>(*source);
+    auto frame=_frames.Acquire(source.get());
     std::unordered_map<const Image*,uint32_t> indices;
     auto addImage=[&](const std::shared_ptr<const Image>& image) {
         auto [it,fresh]=indices.emplace(image.get(),uint32_t(frame->Images.size()));
@@ -278,6 +279,7 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
     frame->RawObjectSprites.clear();
     frame->WarmSpritePayloads.reset();
     frame->ImageGeneration=_generation;
+    _frames.Prime(*frame);
     _lastSource=std::move(source);_lastFrame=frame;
     return frame;
 }
@@ -303,7 +305,7 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::ComposeOwned(
     if (_lastSource && (_lastSource->Width!=source->Width || _lastSource->Height!=source->Height))
         ClearOwnedGroups();
     const auto serial=++_groupFrame;
-    auto frame=std::make_shared<Frame>(*source);
+    auto frame=_frames.Acquire(source.get());
     frame->OwnedObjectSprites.resize(source->RawObjectSprites.size());
     // Identify retained groups before resolving any new images. Stale
     // entries release CPU resources before the image cache chooses victims.
@@ -354,6 +356,7 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::ComposeOwned(
     frame->WarmSpritePayloads.reset();
     frame->OwnedObjectImageBytes=_ownedImageBytes;
     frame->ImageGeneration=_generation;
+    _frames.Prime(*frame);
     _lastSource=std::move(source);
     _lastFrame=frame;
     return frame;

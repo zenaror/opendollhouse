@@ -13,7 +13,7 @@ public:
     explicit RawSpriteComposer(bool stableImageEpoch=false,bool ownedObjectGroups=false);
     ~RawSpriteComposer();
     std::shared_ptr<const Frame> Compose(std::shared_ptr<const Frame> source);
-    void Reset();
+    void Reset(bool preserveStorage=false);
 private:
     using Asset=FSO::LotView::PortableRawSpriteAsset;
     using Sprite=FSO::LotView::PortableRawSprite;
@@ -59,6 +59,7 @@ private:
     size_t _bytes=0;
     uint64_t _decoded=0,_reused=0;
     uint64_t _use=0,_generation=1,_sourceGeneration=0;
+    FSO::LotView::PortableSceneFramePool _frames;
     std::shared_ptr<const Frame> _lastSource,_lastFrame;
     std::shared_ptr<const Image> Resolve(const Sprite& sprite,int width,int height);
     std::shared_ptr<const Frame> ComposeOwned(std::shared_ptr<const Frame> source);

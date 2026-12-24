@@ -122,6 +122,7 @@ Additional private candidates are selected independently:
 - `vita-native-instance-templates` requires owned object groups. It publishes a shared immutable DGRP appearance and instance placement, lighting and layer flags, allowing the scene stage to resolve sprite commands without accessing the game owner.
 - `vita-native-snapshot-versions` compares captured avatar context and bone matrices in the scene stage instead of hashing the source avatar on the game owner.
 - `vita-native-shared-sprite-payloads` requires instance templates. It seals the bounded loading prefetch store and passes a read-only owner to the scene stage. The ordinary reader remains available on a miss.
+- `vita-native-frame-storage` preallocates bounded publication slots in the first scene preparation, recycles storage only when all consumers release it, stamps the retained groups with the publication generation, and reuses temporary native pose buffers and scene ordering. It is off by default.
 - `vita-native-load-final-camera` is a private PSP2 Tooling fixture option. It selects the requested benchmark view during normal lot loading and retains the same post-entry seed marker. Load duration and the first final-camera presentation are measured separately.
 - `vita-native-avatar-mesh-cache` reuses the prepared GPU geometry of unchanged poses.
 - `vita-native-lot-sprite-prefetch` prepares bounded raw sprite requests on lot loading.

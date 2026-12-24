@@ -66,6 +66,8 @@ void PoseComposer::Reset() {
     _images.clear();
     _previousSource.reset();
     _previousFrame.reset();
+    _frames.Reset();
+    _scratchOutputs.clear();
     _frameNumber=0;
     _imageBytes=0;
     ++_imageGeneration;
@@ -138,7 +140,7 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
     ++_frameNumber;
     const auto& snapshot=*source->AvatarReadModel;
     const bool retain=_retainMeshes && source->Triangles.empty();
-    auto frame=std::make_shared<Frame>(*source);
+    auto frame=_frames.Acquire(source.get());
     frame->AvatarReadModel.reset();
     frame->AvatarPosesBuilt=frame->AvatarPosesReused=frame->AvatarPosesDeferred=0;
     enum class Decision {Build,Reuse,Defer};
@@ -171,16 +173,20 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
             if (!actor.Priority) ++otherPoses;
         }
         decisions.push_back(decision);
-        visible.insert(actor.Pose.Object);
+        if (!PortableSceneFramePool::Enabled) visible.insert(actor.Pose.Object);
     }
-    std::vector<PortablePoseOutput> outputs(toBuild.size());
+    std::vector<PortablePoseOutput> localOutputs;
+    auto& outputs=PortableSceneFramePool::Enabled&&retain?_scratchOutputs:localOutputs;
+    outputs.resize(toBuild.size());
     if (!toBuild.empty()) _build(toBuild,outputs);
     size_t built=0;
+    size_t recycledBytes=0;
     std::unordered_map<const Texture*,uint32_t> frameTextures;
     std::unordered_set<const Image*> packetTextures;
     for (size_t n=0;n<snapshot.Actors.size();++n) {
         const auto& actor=snapshot.Actors[n];
         auto& cached=_poses[actor.Pose.Object];
+        cached.LastUsed=_frameNumber;
         if (decisions[n]==Decision::Build) {
             cached.Context=actor.ContextVersion;
             cached.Pose=actor.PoseVersion;
@@ -205,7 +211,15 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
         if (retain) {
             if (!cached.Mesh) {
                 cached.Mesh=BuildMesh(actor.Pose.Object,cached);
-                std::vector<PortablePoseOutput::Triangle>().swap(cached.Output.Triangles);
+                const size_t bytes=cached.Output.Triangles.capacity()*sizeof(PortablePoseOutput::Triangle);
+                if (PortableSceneFramePool::Enabled && decisions[n]==Decision::Build &&
+                    bytes<=256*1024 && recycledBytes+bytes<=2*1024*1024) {
+                    // The mesh has consumed this worker's temporary triangles.
+                    // Return the cleared allocation to the next pose batch.
+                    cached.Output.Triangles.clear();
+                    cached.Output.Triangles.swap(outputs[built-1].Triangles);
+                    recycledBytes+=bytes;
+                } else std::vector<PortablePoseOutput::Triangle>().swap(cached.Output.Triangles);
             }
             // Keep the atlas images alive and current without revisiting every vertex.
             for (const auto& owner:cached.Owners) {
@@ -244,7 +258,7 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
         }
     }
     for (auto it=_poses.begin();it!=_poses.end();)
-        if (!visible.count(it->first)) it=_poses.erase(it);else ++it;
+        if (PortableSceneFramePool::Enabled?it->second.LastUsed!=_frameNumber:!visible.count(it->first)) it=_poses.erase(it);else ++it;
     // Share the existing portable image budget with the world. The images
     // referenced by the frame being published must remain available, so shed
     // older native images first instead of rebuilding the active working set.
@@ -274,6 +288,7 @@ std::shared_ptr<const PoseComposer::Frame> PoseComposer::Compose(
     // The legacy atlas invalidates on each resource change. The native
     // lifetime path uses this generation only for an actual cache reset.
     frame->ImageGeneration=source->ImageGeneration*0x100000000ull+_imageGeneration;
+    _frames.Prime(*frame);
     _previousSource=std::move(source);
     _previousFrame=frame;
     return frame;

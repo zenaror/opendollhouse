@@ -13,6 +13,9 @@
 #include <cmath>
 #include <type_traits>
 #include <new>
+#if !defined(__3DS__)
+#include <mutex>
+#endif
 
 namespace FSO::LotView {
 namespace {
@@ -36,6 +39,90 @@ int Texel(double coordinate, int sourceSize, int textureSize) {
 }
 }
 
+#if !defined(__3DS__)
+struct PortableSceneFramePool::State {
+    static constexpr size_t Capacity=3;
+    static constexpr size_t ByteLimit=256*1024;
+    std::mutex Mutex;
+    std::array<std::unique_ptr<PortableSceneFrame>,Capacity> Free;
+    bool Primed=false;
+
+    static size_t StorageBytes(const PortableSceneFrame& frame) {
+        const auto bytes=[](const auto& values) {
+            using Value=typename std::decay_t<decltype(values)>::value_type;
+            return values.capacity()*sizeof(Value);
+        };
+        return bytes(frame.Images)+bytes(frame.Sprites)+bytes(frame.ObjectSprites)+
+            bytes(frame.RawObjectSprites)+bytes(frame.OwnedObjectSprites)+bytes(frame.Triangles)+
+            bytes(frame.Censors)+bytes(frame.AvatarMeshes);
+    }
+
+    void Release(PortableSceneFrame* packet) noexcept {
+        std::unique_ptr<PortableSceneFrame> frame(packet);
+        if (StorageBytes(*frame)>ByteLimit) return;
+        // Release all assets as soon as the last consumer finishes. Retain
+        // only vector capacity; a retired frame cannot pin a lot's images.
+        frame->Terrain.reset();frame->ArchitectureSprites.reset();
+        frame->WarmSpritePayloads.reset();frame->AvatarReadModel.reset();
+        frame->Images.clear();frame->Sprites.clear();frame->ObjectSprites.clear();
+        frame->RawObjectSprites.clear();frame->OwnedObjectSprites.clear();
+        frame->Triangles.clear();frame->Censors.clear();frame->AvatarMeshes.clear();
+        frame->Width=frame->Height=0;
+        frame->ImageGeneration=frame->TerrainGeneration=0;
+        frame->OwnedObjectImageBytes=0;
+        frame->AvatarPosesBuilt=frame->AvatarPosesReused=frame->AvatarPosesDeferred=0;
+        std::lock_guard<std::mutex> lock(Mutex);
+        for (auto& slot:Free) if (!slot) {slot=std::move(frame);return;}
+    }
+};
+
+std::shared_ptr<PortableSceneFrame> PortableSceneFramePool::Acquire(const PortableSceneFrame* source) {
+    if (!Enabled) return source?std::make_shared<PortableSceneFrame>(*source):std::make_shared<PortableSceneFrame>();
+    if (!_State) _State=std::make_shared<State>();
+    std::unique_ptr<PortableSceneFrame> frame;
+    {
+        std::lock_guard<std::mutex> lock(_State->Mutex);
+        for (auto& slot:_State->Free) if (slot) {frame=std::move(slot);break;}
+    }
+    if (!frame) frame=std::make_unique<PortableSceneFrame>();
+    if (source) *frame=*source;
+    return std::shared_ptr<PortableSceneFrame>(frame.release(),[state=_State](PortableSceneFrame* packet) {
+        state->Release(packet);
+    });
+}
+
+void PortableSceneFramePool::Prime(const PortableSceneFrame& sample) {
+    if (!Enabled || !_State || _State->Primed || State::StorageBytes(sample)>State::ByteLimit) return;
+    std::lock_guard<std::mutex> lock(_State->Mutex);
+    if (_State->Primed) return;
+    _State->Primed=true;
+    // The first native packet is captured during the existing loading. Avoid
+    // initial growth on the next few publications while they overlap.
+    try {
+        for (auto& slot:_State->Free) if (!slot) {
+            auto frame=std::make_unique<PortableSceneFrame>();
+            frame->Images.reserve(sample.Images.size());
+            frame->Sprites.reserve(sample.Sprites.size());
+            frame->ObjectSprites.reserve(sample.ObjectSprites.size());
+            frame->RawObjectSprites.reserve(sample.RawObjectSprites.size());
+            frame->OwnedObjectSprites.reserve(sample.OwnedObjectSprites.size());
+            frame->Triangles.reserve(sample.Triangles.size());
+            frame->Censors.reserve(sample.Censors.size());
+            frame->AvatarMeshes.reserve(sample.AvatarMeshes.size());
+            slot=std::move(frame);
+        }
+    } catch (const std::bad_alloc&) {
+        // Reuse remains optional if a lot cannot afford all reserved slots.
+    }
+}
+#else
+// The Vita scene pipeline is not used by the 3DS renderer.
+std::shared_ptr<PortableSceneFrame> PortableSceneFramePool::Acquire(const PortableSceneFrame* source) {
+    return source?std::make_shared<PortableSceneFrame>(*source):std::make_shared<PortableSceneFrame>();
+}
+void PortableSceneFramePool::Prime(const PortableSceneFrame&) {}
+#endif
+
 void PortableSceneCollector::EnableSpriteGroups(bool enabled) {
     if (_SpriteGroups==enabled) return;
     InvalidateCommands();
@@ -51,7 +138,7 @@ void PortableSceneCollector::EnableRawObjects(bool enabled,bool instances) {
 
 void PortableSceneCollector::Begin(int width, int height) {
     if (_ResetNextFrame) InvalidateImages();
-    _Building = std::make_shared<PortableSceneFrame>();
+    _Building = _Frames.Acquire();
     _Building->Width = width;
     _Building->Height = height;
     _Building->WarmSpritePayloads=_WarmSpritePayloads;
@@ -287,9 +374,10 @@ PortableSceneCollector::AvatarPose PortableSceneCollector::PlanAvatar(int32_t id
 }
 
 size_t PortableSceneCollector::AppendAvatar(int32_t identity, AvatarPose decision) {
-    const auto& cached=_AvatarMeshes.at(identity);
+    auto& cached=_AvatarMeshes.at(identity);
     _Building->Triangles.insert(_Building->Triangles.end(),cached.Triangles.begin(),cached.Triangles.end());
-    _UsedAvatars.insert(identity);
+    if (PortableSceneFramePool::Enabled) cached.LastUsed=_SceneFrame;
+    else _UsedAvatars.insert(identity);
     if (decision==AvatarPose::Defer) ++_Building->AvatarPosesDeferred;
     else ++_Building->AvatarPosesReused;
     return cached.Triangles.size();
@@ -308,7 +396,8 @@ void PortableSceneCollector::SaveAvatar(int32_t identity, uint64_t context, uint
     auto& cached=_AvatarMeshes[identity];
     cached.Context=context;cached.Pose=pose;cached.LastFrame=_SceneFrame;cached.Position=position;
     cached.Triangles.assign(_Building->Triangles.begin()+first,_Building->Triangles.end());
-    _UsedAvatars.insert(identity);
+    if (PortableSceneFramePool::Enabled) cached.LastUsed=_SceneFrame;
+    else _UsedAvatars.insert(identity);
     ++_Building->AvatarPosesBuilt;
     if (!priority && !counted) ++_OtherPoses;
 }
@@ -319,17 +408,18 @@ void PortableSceneCollector::Finish() {
     _Building->TerrainGeneration = _TerrainGeneration;
     _Building->Terrain = _Terrain;
     _Building->Images = _Images;
+    _Frames.Prime(*_Building);
     _Latest = std::move(_Building);
     for(auto it=_Objects.begin();it!=_Objects.end();) {
-        if(!_UsedObjects.count(it->first))it=_Objects.erase(it);
+        if(PortableSceneFramePool::Enabled?it->second.LastUsed!=_SceneFrame:!_UsedObjects.count(it->first))it=_Objects.erase(it);
         else ++it;
     }
     for(auto it=_RawObjects.begin();it!=_RawObjects.end();) {
-        if(!_UsedObjects.count(it->first))it=_RawObjects.erase(it);
+        if(PortableSceneFramePool::Enabled?it->second.LastUsed!=_SceneFrame:!_UsedObjects.count(it->first))it=_RawObjects.erase(it);
         else ++it;
     }
     for(auto it=_AvatarMeshes.begin();it!=_AvatarMeshes.end();) {
-        if(!_UsedAvatars.count(it->first))it=_AvatarMeshes.erase(it);
+        if(PortableSceneFramePool::Enabled?it->second.LastUsed!=_SceneFrame:!_UsedAvatars.count(it->first))it=_AvatarMeshes.erase(it);
         else ++it;
     }
     _Active = false;
@@ -358,18 +448,21 @@ bool PortableSceneCollector::AppendObject(uintptr_t identity) {
                 _Building->ObjectSprites.push_back(nullptr);
                 _Building->RawObjectSprites.push_back(raw->second.Group);
             }
-            _UsedObjects.insert(identity);
+            if (PortableSceneFramePool::Enabled) raw->second.LastUsed=_SceneFrame;
+            else _UsedObjects.insert(identity);
             return true;
         }
     }
     auto found=_Objects.find(identity);
     if (found==_Objects.end() || !_Building) return false;
+    const auto& group=found->second.Group;
     if (_SpriteGroups) {
-        _Building->ObjectSprites.push_back(found->second);
+        _Building->ObjectSprites.push_back(group);
         if (_RawObjectsEnabled) _Building->RawObjectSprites.push_back(nullptr);
     }
-    else _Building->Sprites.insert(_Building->Sprites.end(),found->second->begin(),found->second->end());
-    _UsedObjects.insert(identity);
+    else _Building->Sprites.insert(_Building->Sprites.end(),group->begin(),group->end());
+    if (PortableSceneFramePool::Enabled) found->second.LastUsed=_SceneFrame;
+    else _UsedObjects.insert(identity);
     return true;
 }
 
@@ -386,8 +479,8 @@ void PortableSceneCollector::SaveObject(uintptr_t identity,size_t first) {
         _Building->Sprites.erase(begin,_Building->Sprites.end());
     }
     _RawObjects.erase(identity);
-    _Objects[identity]=std::move(group);
-    _UsedObjects.insert(identity);
+    _Objects[identity]={std::move(group),_SceneFrame};
+    if (!PortableSceneFramePool::Enabled) _UsedObjects.insert(identity);
 }
 
 void PortableSceneCollector::SaveRawObject(uintptr_t identity,PortableRawSpriteGroup group) {
@@ -404,12 +497,12 @@ void PortableSceneCollector::SaveRawObject(uintptr_t identity,PortableRawSpriteG
             sprite.Visible(asset->KnownWidth,asset->KnownHeight,_Building->Width,_Building->Height));
     },false);
     _Objects.erase(identity);
-    _RawObjects[identity]={packet,visible};
+    _RawObjects[identity]={packet,visible,_SceneFrame};
     if (visible) {
         _Building->ObjectSprites.push_back(nullptr);
         _Building->RawObjectSprites.push_back(std::move(packet));
     }
-    _UsedObjects.insert(identity);
+    if (!PortableSceneFramePool::Enabled) _UsedObjects.insert(identity);
 }
 
 std::shared_ptr<const PortableRawAppearance> PortableSceneCollector::FindRawAppearance(const RawAppearanceKey& key) const {
@@ -495,6 +588,7 @@ void PortableSceneCollector::Invalidate() {
     _Active = false;
     _Building.reset();
     _Latest.reset();
+    _Frames.Reset();
     _Terrain.reset();
     InvalidateImages();
     ++_TerrainGeneration;

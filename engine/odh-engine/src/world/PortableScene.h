@@ -184,6 +184,20 @@ struct PortableSceneFrame {
     uint32_t AvatarPosesBuilt=0, AvatarPosesReused=0, AvatarPosesDeferred=0;
 };
 
+// A producer can retain the storage of retired immutable publications.
+// Each publication gets its own shared_ptr lifetime: a weak reference to an
+// old packet must never start referring to a newer one at the same address.
+class PortableSceneFramePool {
+public:
+    static inline bool Enabled=false;
+    std::shared_ptr<PortableSceneFrame> Acquire(const PortableSceneFrame* source=nullptr);
+    void Prime(const PortableSceneFrame& sample);
+    void Reset() { _State.reset(); }
+private:
+    struct State;
+    std::shared_ptr<State> _State;
+};
+
 class PortableSceneCollector {
 public:
     // Opt-in host policy, set at startup before any native scene producer.
@@ -237,10 +251,15 @@ private:
     std::shared_ptr<const PortableSceneImage> _Terrain;
     std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> _WarmSpritePayloads;
     std::shared_ptr<const PortableSpriteGroup> _Architecture;
-    std::unordered_map<uintptr_t,std::shared_ptr<const PortableSpriteGroup>> _Objects;
+    struct Object {
+        std::shared_ptr<const PortableSpriteGroup> Group;
+        uint64_t LastUsed=0;
+    };
+    std::unordered_map<uintptr_t,Object> _Objects;
     struct RawObject {
         std::shared_ptr<const PortableRawSpriteGroup> Group;
         bool PotentiallyVisible=false;
+        uint64_t LastUsed=0;
     };
     std::unordered_map<uintptr_t,RawObject> _RawObjects;
     std::map<RawAppearanceKey,std::shared_ptr<const PortableRawAppearance>> _RawAppearances;
@@ -249,6 +268,7 @@ private:
     std::unordered_set<uintptr_t> _UsedObjects;
     struct AvatarMesh {
         uint64_t Context=0, Pose=0, LastFrame=0;
+        uint64_t LastUsed=0;
         st::Vector3 Position;
         std::vector<PortableSceneTriangle> Triangles;
     };
@@ -257,6 +277,7 @@ private:
     uint64_t _SceneFrame=0;
     unsigned _OtherPoses=0;
     bool _SpriteGroups=false, _RawObjectsEnabled=false, _RawInstancesEnabled=false;
+    PortableSceneFramePool _Frames;
     std::shared_ptr<PortableSceneFrame> _Building;
     std::shared_ptr<const PortableSceneFrame> _Latest;
     uint64_t _ImageGeneration = 1, _TerrainGeneration = 0;

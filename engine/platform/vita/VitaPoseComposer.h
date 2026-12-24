@@ -20,6 +20,7 @@ private:
     using Frame=FSO::LotView::PortableSceneFrame;
     struct CachedPose {
         uint64_t Context=0,Pose=0,FrameNumber=0;
+        uint64_t LastUsed=0;
         st::Vector3 Position;
         FSO::LotView::PortablePoseOutput Output;
         std::shared_ptr<const FSO::LotView::PortableAvatarMesh> Mesh;
@@ -37,6 +38,8 @@ private:
     std::shared_ptr<const FSO::LotView::PortableAvatarMesh> BuildMesh(int32_t identity,CachedPose& pose);
     std::unordered_map<int32_t,CachedPose> _poses;
     std::unordered_map<const Texture*,CachedImage> _images;
+    FSO::LotView::PortableSceneFramePool _frames;
+    std::vector<FSO::LotView::PortablePoseOutput> _scratchOutputs;
     std::shared_ptr<const Frame> _previousSource,_previousFrame;
     uint64_t _frameNumber=0,_imageGeneration=0;
     size_t _imageBytes=0;

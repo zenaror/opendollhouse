@@ -97,6 +97,38 @@ void CheckDisplayedHover() {
     Check(!PickDisplayedObject(scene,3,3,0,1).has_value(),"missing image needs regular picking fallback");
 }
 
+void CheckFrameStorage() {
+    PortableSceneFramePool pool;
+    auto first=pool.Acquire();
+    first->Width=17;
+    first->Images.push_back(std::make_shared<PortableSceneImage>());
+    first->ObjectSprites.push_back(std::make_shared<PortableSpriteGroup>());
+    pool.Prime(*first);
+    std::weak_ptr<PortableSceneFrame> retired=first;
+    auto copy=pool.Acquire(first.get());
+    Check(copy!=first && copy->Width==17 && copy->Images==first->Images,"copy changed the immutable packet");
+    first.reset();
+    Check(retired.expired(),"the retired publication still has a live identity");
+    auto second=pool.Acquire();
+    Check(second->Width==0 && second->Images.empty() && second->ObjectSprites.empty(),"reused packet retained data");
+    Check(copy->Width==17 && !copy->Images.empty(),"reusing a packet changed a held copy");
+    pool.Reset();
+    Check(copy->Width==17 && second->Width==0,"reset changed published packets");
+    // The last consumer can retire a packet from another thread after the
+    // producer has switched lots and detached the old storage pool.
+    std::thread consumer([held=std::move(copy)]() mutable {held.reset();});
+    consumer.join();
+
+    PortableSceneCollector collector;
+    collector.EnableSpriteGroups(true);
+    collector.Begin(8,8);collector.SaveObject(1,0);collector.Finish();
+    auto published=collector.Latest();
+    collector.Begin(8,8);Check(collector.AppendObject(1),"retained group lost between frames");collector.Finish();
+    collector.Begin(8,8);collector.Finish();
+    collector.Begin(8,8);Check(!collector.AppendObject(1),"unseen group survived the next publication");collector.Finish();
+    Check(published->ObjectSprites.size()==1,"later frame mutated previously published groups");
+}
+
 // Two real compressed SPR2 payloads are decoded by the two stage policies.
 // Mixed indexed fallback groups and reordered raw groups must keep the same
 // final draw commands, image bytes, depth and picking identity.
@@ -347,6 +379,12 @@ int main() {
         CheckOwnedObjectGroups();
         CheckExactSnapshotVersions();
         CheckContinuousScene();
+        PortableSceneFramePool::Enabled=true;
+        CheckFrameStorage();
+        CheckOwnedObjectGroups();
+        CheckExactSnapshotVersions();
+        CheckContinuousScene();
+        PortableSceneFramePool::Enabled=false;
         Gate gate;
         SceneStage stage([&](const auto& input,auto& output){gate.Build(input,output);},
                          true,false,false,true);

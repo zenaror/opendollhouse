@@ -487,6 +487,12 @@ int Run(Options options) {
 #endif
     odh::vita::CadenceLedger cadenceLedger;
     using CadenceSource=odh::vita::CadenceLedger::Source;
+#if defined(ODH_VITA_PSP2_TOOLING)
+    struct {
+        double LoadingShown=0,LoadingEnded=0,InputReady=0,InputDelivered=0,InputCompleted=0;
+        bool ResponseShown=false;
+    } loadingProbe;
+#endif
     if(fs::is_regular_file(options.saves/"vita-native-cadence-ledger",displayPacingError) &&
        !cadenceLedger.Start((options.cache/"vita-native-cadence.csv").string()))
         std::fprintf(stderr,"[vita-native-cadence] cannot start ledger\n");
@@ -533,6 +539,26 @@ int Run(Options options) {
         const auto precedingSwap=lastSwap;
         const bool life=scene.scene==PresentationScene::Lot && scene.lot_mode==0 && !scene.modal && simSpeed>0;
         const auto submitted=[&] {
+#if defined(ODH_VITA_PSP2_TOOLING)
+            if (benchmarkFixture && scene.house==benchmarkHouse) {
+                if (scene.scene==PresentationScene::Loading) {
+                    if (!loadingProbe.LoadingShown || loadingProbe.LoadingEnded) {
+                        loadingProbe={};loadingProbe.LoadingShown=lastSwap;
+                    }
+                } else if (scene.scene==PresentationScene::Lot && loadingProbe.LoadingShown) {
+                    if (!loadingProbe.LoadingEnded) {
+                        loadingProbe.LoadingEnded=lastSwap;
+                        std::printf("[vita-loading-end] house=%d at_ms=%.3f shown_ms=%.3f\n",
+                            scene.house,lastSwap,loadingProbe.LoadingShown);
+                    }
+                    if (loadingProbe.InputCompleted && !loadingProbe.ResponseShown && source==CadenceSource::Ordinary) {
+                        loadingProbe.ResponseShown=true;
+                        std::printf("[vita-loading-input-frame] house=%d at_ms=%.3f delivered_ms=%.3f frame_done_ms=%.3f\n",
+                            scene.house,lastSwap,loadingProbe.InputDelivered,loadingProbe.InputCompleted);
+                    }
+                }
+            }
+#endif
             if(life && precedingSwap>0 && lastSubmittedScene==scene && lastSubmittedSpeed>0)
                 waitsMeasured.LifeMs+=lastSwap-precedingSwap;
 #if defined(ODH_VITA_VITAGL)
@@ -725,6 +751,9 @@ int Run(Options options) {
     FSO::Common::TS1RoutePolicy::IndexedWeights=fs::is_regular_file(options.saves/"vita-route-grid",traceMarkerError);
     FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =
         fs::is_regular_file(options.saves / "vita-native-sprite-texel-axes", traceMarkerError);
+    FSO::LotView::PortableSceneFramePool::Enabled =
+        fs::is_regular_file(options.saves / "vita-native-frame-storage", traceMarkerError);
+    std::printf("[vita-native-frame-storage] enabled=%d\n",int(FSO::LotView::PortableSceneFramePool::Enabled));
     FSO::LotView::World::RetainPortableRotationTextures =
         fs::is_regular_file(options.saves / "vita-native-rotation-textures", traceMarkerError);
     std::printf("[vita-native-rotation-textures] enabled=%d texel_axes=%d\n",
@@ -2199,6 +2228,22 @@ int Run(Options options) {
         }
         inputDiagnostics.QueuePeak=std::max(inputDiagnostics.QueuePeak,inputs.Pending());
         auto packet=inputs.Next();
+#if defined(ODH_VITA_PSP2_TOOLING)
+        if (benchmarkFixture && loadingProbe.LoadingEnded && !loadingProbe.InputDelivered && inputFocused() &&
+            app.CurrentMode()==simapp::App::Mode::Live && app.DrawnFrame().scene==PresentationScene::Lot &&
+            app.DrawnFrame().house==benchmarkHouse && !app.DrawnFrame().modal) {
+            if (!loadingProbe.InputReady) {
+                loadingProbe.InputReady=NowMs();
+                std::printf("[vita-loading-input-ready] house=%d at_ms=%.3f loading_end_ms=%.3f\n",
+                    benchmarkHouse,loadingProbe.InputReady,loadingProbe.LoadingEnded);
+            }
+            if (packet.Type==InputKind::Action && !packet.Quit) {
+                loadingProbe.InputDelivered=NowMs();
+                std::printf("[vita-loading-input-delivered] house=%d at_ms=%.3f down=%u touch_down=%d\n",
+                    benchmarkHouse,loadingProbe.InputDelivered,unsigned(packet.Input.Down),int(packet.Input.TouchDown));
+            }
+        }
+#endif
 #if defined(ODH_VITA_VITAGL)
         const auto& in=packet.Input;
         const bool passiveFrame=packet.Type==InputKind::State && !packet.Quit && inputFocused() &&
@@ -2757,6 +2802,8 @@ int Run(Options options) {
         app.Frame(packet.Input, elapsed);
 #endif
 #if defined(ODH_VITA_PSP2_TOOLING)
+        if (benchmarkFixture && loadingProbe.InputDelivered && !loadingProbe.InputCompleted)
+            loadingProbe.InputCompleted=NowMs();
         if(auto* lot=app.Session();benchmarkFixture && lot && app.CurrentMode()==simapp::App::Mode::Live &&
             lot->HouseNumber==benchmarkHouse && !benchmarkCentered && !lot->Family.empty() &&
             (!benchmarkLotSeed || lot->SelectedSim())) {

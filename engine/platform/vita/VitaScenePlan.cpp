@@ -43,9 +43,41 @@ static void PrepareOdhVertices(ts::DrawMesh& mesh) {
 
 Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const Scene* previous) : Frame(std::move(frame)) {
     if (!Frame->Terrain) return;
+    const bool reuseStorage=FSO::LotView::PortableSceneFramePool::Enabled;
+    if (reuseStorage && previous) {
+        List.cmds.reserve(previous->List.cmds.size());
+        Keys.reserve(previous->Keys.size());
+        RetainedGroups.reserve(previous->RetainedGroups.size());
+        RetainedMeshes.reserve(previous->RetainedMeshes.size());
+        Censors.reserve(previous->Censors.size());
+        Items.reserve(previous->Items.size());
+    }
     List.sprite(*Frame->Terrain,0,0);
     Keys.push_back(0);
     std::unordered_map<int32_t,uint32_t> ordinals;
+    // TS1 object ids fit in 16 bits. The scene worker's counters only need
+    // clearing for ids encountered in the preceding publication. Preserve
+    // the sparse fallback for synthetic or non-TS1 object identities.
+    struct OrdinalScratch {
+        std::vector<uint32_t> Counters;
+        std::vector<uint16_t> Used;
+        void Reset() {
+            if (Counters.empty()) Counters.resize(65536);
+            for (const auto id:Used) Counters[id]=0;
+            Used.clear();
+        }
+        uint32_t Next(uint16_t id) {
+            auto& count=Counters[id];
+            if (!count) Used.push_back(id);
+            return ++count;
+        }
+    };
+    OrdinalScratch* scratch=nullptr;
+    if (reuseStorage) {
+        static thread_local OrdinalScratch retainedOrdinals;
+        retainedOrdinals.Reset();
+        scratch=&retainedOrdinals;
+    }
     float depthScale = 0;
     auto prepareSprite=[&](const auto& source,const FSO::LotView::PortableSceneImage& image) {
         PreparedSprite result;
@@ -66,7 +98,9 @@ Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const 
     auto appendSprite=[&](const PreparedSprite& source) {
         List.cmds.push_back(source.Command);
         if (source.Command.depth!=ts::DepthMode::None) depthScale=source.DepthScale;
-        Keys.push_back((uint64_t(uint32_t(source.Object))<<32)|++ordinals[source.Object]);
+        const auto ordinal=scratch && source.Object>=0 && source.Object<=65535?
+            scratch->Next(uint16_t(source.Object)):++ordinals[source.Object];
+        Keys.push_back((uint64_t(uint32_t(source.Object))<<32)|ordinal);
     };
     if (Frame->ArchitectureSprites || !Frame->ObjectSprites.empty()) {
         std::unordered_map<const void*,std::shared_ptr<const PreparedGroup>> previousGroups;
@@ -233,9 +267,14 @@ Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const 
         Censors.push_back({bounds,nearest,std::max(2,censor.Block)});
     }
     if(!grouped)return;
-    Sorted.resize(Keys.size());ItemOf.resize(Keys.size());
-    std::iota(Sorted.begin(),Sorted.end(),size_t(0));
-    std::sort(Sorted.begin(),Sorted.end(),[&](size_t a,size_t b){return Keys[a]<Keys[b];});
+    ItemOf.resize(Keys.size());
+    if (reuseStorage && previous && previous->Sorted.size()==Keys.size() && previous->Keys==Keys) {
+        Sorted=previous->Sorted;
+    } else {
+        Sorted.resize(Keys.size());
+        std::iota(Sorted.begin(),Sorted.end(),size_t(0));
+        std::sort(Sorted.begin(),Sorted.end(),[&](size_t a,size_t b){return Keys[a]<Keys[b];});
+    }
     for(size_t i=0;i<Sorted.size();++i) {
         const auto index=Sorted[i];
         const auto key=ItemKey(Keys[index]);
