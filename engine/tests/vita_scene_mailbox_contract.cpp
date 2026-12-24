@@ -378,8 +378,10 @@ void CheckContinuousScene() {
 static void CheckSimulationHandshake() {
     VitaSimulationGate gate;
     gate.Start();
+    Check(!gate.ReadyBeforeSwap(), "early input admitted before the first publication");
     Check(!gate.ReadyForInput(), "input admitted before the first publication");
     gate.Presented();
+    Check(!gate.ReadyBeforeSwap(), "early input admitted while the simulation is busy");
     Check(!gate.ReadyForInput(), "input admitted while the simulation is busy");
     auto batch = std::async(std::launch::async, [&] { return gate.FinishBatchAndWait(); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -389,7 +391,9 @@ static void CheckSimulationHandshake() {
             throw std::runtime_error("simulation completion was lost");
         }
     }
+    Check(gate.ReadyBeforeSwap(), "completed batch unavailable before swap");
     gate.Advance();
+    Check(!gate.ReadyBeforeSwap(), "early acknowledgement reused");
     Check(batch.get(), "a completed batch did not resume");
     Check(!gate.ReadyForInput(), "the previous publication was reused as an acknowledgement");
     auto stopped = std::async(std::launch::async, [&] { return gate.FinishBatchAndWait(); });

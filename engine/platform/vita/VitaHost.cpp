@@ -395,6 +395,8 @@ int Run(Options options) {
         featureEnabled("vita-native-continuous-scene", glMarkerError);
     const bool requestSimThread = requestContinuousScene &&
         localMarkerEnabled("vita-native-sim-thread", glMarkerError);
+    const bool requestSimBeforeSwap = requestSimThread &&
+        localMarkerEnabled("vita-native-sim-before-swap", glMarkerError);
     bool continuousSceneUnavailable=false;
     const bool requestSceneMailbox=requestContinuousLife ||
         featureEnabled("vita-native-scene-mailbox", glMarkerError);
@@ -2408,6 +2410,7 @@ int Run(Options options) {
                 gpuPresenter->BeginContinuousScene();
             const bool simThread = requestSimThread && sceneProducer &&
                 config.PortableFramePacing && config.PortableSimulationDebt;
+            const bool simBeforeSwap = simThread && requestSimBeforeSwap;
             ownerConfig.SimulateAfterCapture = simThread;
             if(sceneProducer)ownerConfig.PublishScene=[&](auto publication) {
                 return gpuPresenter->PublishContinuousScene(std::move(publication));
@@ -2467,6 +2470,10 @@ int Run(Options options) {
                     SDL_HasEvent(SDL_RENDER_DEVICE_RESET) || SDL_HasEvent(SDL_RENDER_TARGETS_RESET))
                     stopOwner();
             };
+            const auto advanceSimulation=[&] {
+                pollOwner();
+                if (!stopping) owner.SimulationGate().Advance();
+            };
             const auto readyScene=[&] {
                 if(sceneProducer) {
                     if(gpuPresenter->ContinuousSceneFailed()) {
@@ -2489,8 +2496,7 @@ int Run(Options options) {
                 if (!simThread) {
                     pollOwner();
                 } else if (owner.SimulationGate().ReadyForInput()) {
-                    pollOwner();
-                    if (!stopping) owner.SimulationGate().Advance();
+                    advanceSimulation();
                 } else {
                     // Leave gameplay events queued. A lifecycle event still
                     // has to be able to release an owner awaiting presentation.
@@ -2573,10 +2579,20 @@ int Run(Options options) {
                         renderReserveMs=std::clamp(std::max(observed,renderReserveMs*.9+observed*.1),6.0,27.0);
                     }
                     visible=wanted->Scene;visibleTick=wanted->Tick;visibleSpeed=wanted->SimSpeed;
+                    if (simBeforeSwap) {
+                        // The draw has succeeded. Publish the damage base before
+                        // allowing the worker to prepare its successor during vblank.
+                        gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
+                        if (displayedHover) owner.SetPresentedScene(gpuPresenter->DisplayedScene());
+                        owner.SimulationGate().Presented();
+                        if (owner.SimulationGate().ReadyBeforeSwap()) advanceSimulation();
+                    }
                     presentDisplay(visible,visibleTick,CadenceSource::Ordinary,visibleSpeed);
-                    if(sceneProducer)gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
-                    if (simThread) owner.SimulationGate().Presented();
-                    if(displayedHover)owner.SetPresentedScene(gpuPresenter->DisplayedScene());
+                    if (!simBeforeSwap) {
+                        if(sceneProducer)gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
+                        if (simThread) owner.SimulationGate().Presented();
+                        if(displayedHover)owner.SetPresentedScene(gpuPresenter->DisplayedScene());
+                    }
                     const auto drawn=gpuPresenter->LastDrawTiming();
                     const double ownerMs=wanted->DoneMs-wanted->StartMs;
                     const double sceneMs=sceneProducer?sceneReady->WorkerMs:drawn.SceneWorker;
