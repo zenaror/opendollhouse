@@ -238,23 +238,31 @@ PreparedNeighborhoodMap prepare_neighborhood_map_resources(
     }
     PreparedNeighborhoodMap map{{},std::move(markers),config->marker_scale,mode,
         {},{},std::move(missing_layers),ui_graphics,region_available,language,std::move(houses),{},{},user_root/"Characters",visual_mode};
-    auto static_layers=config->first_frame_layers;
-    if(config->animation_frames.size()>1&&!static_layers.empty()){
-        NeighborhoodMapAnimation animation;animation.x=static_layers.front().x;animation.y=static_layers.front().y;
-        animation.pulsates=config->animation_pulsates;animation.frame_ms=config->animation_frame_ms;
+    const auto load_frames = [&](const std::vector<std::string>& resources) {
+        std::vector<NeighborhoodOverlay> frames;
         std::size_t remaining=4*1024*1024;
-        for(const auto& resource:config->animation_frames){
+        for(const auto& resource:resources){
             try{
                 with_far_entry(ui_graphics.string(),resource,[&](const auto& view){
                     auto frame=odh::read_bmp(view);
                     if(frame.pixels.size()>remaining)throw odh::FormatError("neighborhood animation exceeds pixel budget");
                     remaining-=frame.pixels.size();
                     for(auto& pixel:frame.pixels)if(neighborhood_mask_color(pixel))pixel={255,0,255,255};
-                    animation.frames.push_back(std::move(frame));
+                    frames.emplace_back(std::move(frame));
                 });
-            }catch(const FarEntryNotFound&){map.missing_layers.push_back(resource);animation.frames.clear();break;}
+            }catch(const FarEntryNotFound&){map.missing_layers.push_back(resource);frames.clear();break;}
         }
-        if(animation.frames.size()==config->animation_frames.size()){
+        return frames;
+    };
+    if (visual_mode == 4 || mode == 2 || mode == 3) {
+        map.nessie_frames = load_frames({"Community\\ness01.bmp", "Community\\ness02.bmp", "Community\\ness03.bmp"});
+    }
+    auto static_layers=config->first_frame_layers;
+    if(config->animation_frames.size()>1&&!static_layers.empty()){
+        NeighborhoodMapAnimation animation;animation.x=static_layers.front().x;animation.y=static_layers.front().y;
+        animation.pulsates=config->animation_pulsates;animation.frame_ms=config->animation_frame_ms;
+        animation.frames = load_frames(config->animation_frames);
+        if(!animation.frames.empty()){
             map.animations.push_back(std::move(animation));static_layers.erase(static_layers.begin());
         }
     }

@@ -33,7 +33,51 @@ static void check_overlay() {
         require(uploaded.pixels==expected.pixels,"expanded atlas sprite changed overlay colors");
     }
 }
+static void check_nessie() {
+    using namespace odh_host;
+    PreparedNeighborhoodMap map;
+    map.frame.width=800;
+    map.frame.height=600;
+    map.frame.pixels.assign(800*600,{44,60,100,255});
+    map.background=map.frame.pixels;
+    for (std::uint8_t i=1;i<=3;++i)
+        map.nessie_frames.emplace_back(odh::BitmapImage{2,1,24,true,{{255,0,255,255},{i,120,30,255}},0});
+    NeighborhoodMapPresentation view;
+    view.time_ms=150000;
+    for (unsigned mode : {1,5,7}) {
+        map.mode=map.visual_mode=mode;
+        const auto plan=view.scene_plan(map,nullptr);
+        require(plan && plan->sprites.empty(),"Nessie appeared on an unrelated map");
+    }
+    struct Route { unsigned mode,visual; int startX,startY,endX,endY; };
+    for (const auto& route : {Route{1,4,118,519,60,548}, Route{4,4,118,519,60,548},
+                              Route{2,2,531,438,345,531}, Route{3,3,200,530,168,546}}) {
+        map.mode=route.mode;
+        map.visual_mode=route.visual;
+        const int steps=route.endY-route.startY;
+        for (int tick : {-1,0,1,2,3,steps+2,steps+3,steps+4,steps+5}) {
+            view.time_ms=150000+250*tick;
+            const auto plan=view.scene_plan(map,nullptr);
+            const bool visible=tick>=0 && tick<steps+5;
+            require(plan && plan->sprites.size()==std::size_t(visible),"incorrect Nessie phase");
+            if (!visible) continue;
+            const int moves=std::clamp(tick-2,0,steps);
+            const int x=route.startX-2*moves,y=route.startY+moves;
+            const auto& sprite=plan->sprites.front();
+            require(sprite.box.x==x && sprite.box.y==y,"incorrect Nessie position");
+            if(moves==steps)require(x==route.endX && y==route.endY,"incorrect Nessie endpoint");
+            const auto image=sprite.overlay->unpacked();
+            require(image.pixels[0][3]==0,"Nessie background became opaque in the atlas");
+            const auto frame=view.draw(map,nullptr,"Cancel",1,1,{},{},{});
+            const auto region=plan->raster_region({x,y,2,1});
+            require(region.pixels[0]==map.frame.pixels[y*800+x] && region.pixels[1]==frame.pixels[y*800+x+1],
+                    "Nessie crop and map disagree");
+            require(region.pixels[1][0]==std::min({tick+1,3,steps+5-tick}),"incorrect Nessie sprite");
+        }
+    }
+}
 int main(){
+ check_nessie();
  check_overlay();
  using namespace odh_host;
  odh::FamilyEntry a{},b{};a.family.member_guids={42};b.family.member_guids={42};

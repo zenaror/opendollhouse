@@ -162,25 +162,26 @@ void visit_magic_town_sky(const OriginalUiArt* art,double time_ms,Paint paint){
         paint(*mist,origins[i][0]+int(t*5.0+i*40)%90-45,origins[i][1]-int(t*2.0+i*20)%40+20,opacity,1.8f);
     }
 }
-// The monster follows FUN_0056c499/FUN_0054d5e9: it surfaces over three wave ticks,
-// swims (-2,+1) per tick until x<=345, then submerges over two more.
+// The DVD uses separate origins and endpoints for the Unleashed map
+// (55c425, 55dff8), Downtown (54caf3, 54d6c9) and Vacation (56b968, 56c579).
+// The expanded residential map keeps the neighbourhood's logical mode 1.
 template<typename Paint>
-void visit_nessie(const OriginalUiArt* art,double time_ms,Paint paint){
+void visit_nessie(const PreparedNeighborhoodMap& map,double time_ms,Paint paint){
     constexpr double tick_ms=250,first_ms=150000,period_ms=240000;
-    if(time_ms<first_ms)return;
+    if(map.nessie_frames.size()!=3 || time_ms<first_ms)return;
+    struct Route { int x,y,steps; };
+    Route route;
+    if(map.visual_mode==4)route={118,519,29};
+    else if(map.mode==2)route={531,438,93};
+    else if(map.mode==3)route={200,530,16};
+    else return;
+
     const double since=std::fmod(time_ms-first_ms,period_ms);
-    const long tick=long(since/tick_ms);
-    int x=531,y=438,sprite;
-    if(tick==0)sprite=1;else if(tick==1)sprite=2;else{
-        const long moves=std::min<long>(tick-2,93);
-        x-=int(2*moves);y+=int(moves);
-        if(tick-2<=93)sprite=3;
-        else if(tick-2==94)sprite=2;
-        else if(tick-2==95)sprite=1;
-        else return;
-    }
-    if(const auto* image=ambient_art(art,"Nbhd/ness0"+std::to_string(sprite)+".bmp"))
-        paint(*image,x,y,1.f,1.f);
+    const int tick=int(since/tick_ms);
+    if(tick>=route.steps+5)return;
+    const int moves=std::clamp(tick-2,0,route.steps);
+    const int frame=std::min({tick,2,route.steps+4-tick});
+    paint(map.nessie_frames[std::size_t(frame)],route.x-2*moves,route.y+moves,1.f);
 }
 }
 NeighborhoodOverlay::NeighborhoodOverlay(odh::BitmapImage image):image_(std::move(image)){
@@ -293,7 +294,7 @@ void visit_scene_overlays(const PreparedNeighborhoodMap& map,const OriginalUiArt
         overlay(animation.frames[index(step)],animation.x,animation.y,1.f);
         overlay(animation.frames[index(step+1)],animation.x,animation.y,float(cycle-step));
     }
-    if(map.mode==1)visit_nessie(art,time_ms,bitmap);
+    visit_nessie(map,time_ms,overlay);
     if(map.mode==5)visit_studio_traffic(art,time_ms,bitmap);
     for(const auto& image:map.foreground)overlay(image,0,0,1.f);
     if(map.mode==7)visit_magic_town_sky(art,time_ms,bitmap);

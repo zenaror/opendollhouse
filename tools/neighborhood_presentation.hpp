@@ -71,6 +71,7 @@ struct PreparedNeighborhoodMap {
     // the current marker on selection, so a file-status change stays live.
     struct LotHit { std::uint16_t house; odh::UiBitmapRect bounds; };
     std::optional<std::vector<LotHit>> lot_hits;
+    std::vector<NeighborhoodOverlay> nessie_frames;
 };
 
 // References only stable prepared map images; no per-frame copy of art or

@@ -445,7 +445,6 @@ void NeighbourhoodScreen::PrepareDesktopPresentation(){
             for (int i = 0; i < 18; ++i) names.push_back("Studiotown/Nhood_superstar_car" + std::to_string(i) + ".bmp");
             for (int i = 1; i <= 16; ++i) names.push_back("Magicland/Nhood_balloon" + std::to_string(i) + ".bmp");
             for (const char* n : {"Magicland/Nhood_balloon_shadow.tga","Magicland/DScreen_mistA.tga","Magicland/DScreen_mistB.tga","Magicland/DScreen_mistC.tga"}) names.push_back(n);
-            for (int i = 1; i <= 3; ++i) names.push_back("Nbhd/ness0" + std::to_string(i) + ".bmp");
             for (const auto* group : {&travelFilters, &magicFilters})
                 for (const auto& filter : *group)
                     for (const bool marker : {false, true}) names.push_back(DestinationFilterKey(filter.feature, marker));
