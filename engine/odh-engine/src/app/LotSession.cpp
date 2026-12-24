@@ -523,6 +523,10 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
                 d.ResolveChoiceSourceAfterUpdate(wait);
         }
         d.Tutorial = _VM->IsTS1TutorialController(info.Caller);
+        // Tutorial.iff, General tutorial (BHAV 4097), uses BMP_ 5018 for
+        // the welcome card. Other lessons have their own illustrations.
+        d.TutorialWelcomeLogo = d.Tutorial && d.Type == 4 && d.IconMode == 3 &&
+            info.Operand.IconNameStringID == 18;
         if (d.Tutorial) {
             Dialogs.erase(std::remove_if(Dialogs.begin(), Dialogs.end(), [](const PendingDialog& pending) {
                 return pending.Tutorial && !pending.Block;

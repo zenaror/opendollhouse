@@ -60,6 +60,8 @@ public:
     std::string PathFor(int id, int language = 0) const;
     /// Prefer a loose or remapped startup picture, then the installed language and English.
     bool LoadStartupLogo(int language, Canvas& out) const;
+    /// The tutorial uses the localized wordmark, not the full launch screen.
+    bool LoadTutorialLogo(int language, Canvas& out) const;
     /// Raw bytes of a FAR member ("Nbhd/NScreen.BMP", any case, '/' or '\').
     std::vector<uint8_t> Raw(const std::string& path) const;
     bool Exists(const std::string& path) const;

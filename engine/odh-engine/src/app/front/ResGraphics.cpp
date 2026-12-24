@@ -391,6 +391,23 @@ std::string ResGraphics::PathFor(int id, int language) const {
     return it == _Paths.end() ? std::string() : it->second;
 }
 
+bool ResGraphics::LoadTutorialLogo(int language, Canvas& out) const {
+    const auto path = PathFor(Const("kWebcamLogoAlpha"), language);
+    Canvas mask;
+    if (path.empty() || !Load(path, mask, false)) return false;
+    // Res_CPanel stores the lettering as a grayscale mask. Its color
+    // companion is black, so use the mask as coverage on the blue card.
+    unsigned peak = 0;
+    for (const auto pixel : mask.Px) peak = std::max(peak, pixel & 255u);
+    if (!peak) return false;
+    for (auto& pixel : mask.Px) {
+        const auto alpha = (pixel & 255u) * 255u / peak;
+        pixel = alpha ? (alpha << 24) | 0x00FFFFFFu : 0;
+    }
+    out = std::move(mask);
+    return true;
+}
+
 bool ResGraphics::LoadStartupLogo(int language, Canvas& out) const {
     const int id = Const("kSimsLogo");
     const std::string packagedEnglish = "Other/setup.bmp";

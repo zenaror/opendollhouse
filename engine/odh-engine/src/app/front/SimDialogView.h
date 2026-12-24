@@ -50,6 +50,8 @@ private:
     std::string _DesktopMessageIdentity;
     std::vector<uint8_t> _IndexedBytes;
     Canvas _IndexedIcon;
+    Canvas _TutorialLogo;
+    uint8_t _TutorialLogoLanguage = 0;
     Canvas _RelationshipIcon;
     uint32_t _NeighborPopupGUID = 0;
     Canvas _NeighborPopupIcon;

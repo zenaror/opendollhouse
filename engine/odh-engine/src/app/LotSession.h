@@ -67,6 +67,7 @@ struct PendingDialog {
     std::vector<PendingDialogChoice> Choices; // Type 10 contacts or type 9 appearance keys, indices and source GUIDs.
     bool Block = false;
     bool Tutorial = false;
+    bool TutorialWelcomeLogo = false;
     int16_t CallerID = 0;
     uint8_t Type = 0;      // VMDialogOperand.Type (TS1 5/7/8/11/13 = lot selection: answer with the house number)
     int16_t IconID = 0;    // VMDialogInfo.Icon (the object whose picture the TS1 dialog shows)

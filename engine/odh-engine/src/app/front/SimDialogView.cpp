@@ -1351,6 +1351,15 @@ const Canvas* SimDialogView::SelectPopupArt(LotSession& session, LotScreen& lot,
                                            bool desktop, bool refresh, bool& face) {
     face = false;
     if (dialog.IconMode == 3) {
+        if (dialog.TutorialWelcomeLogo) {
+            const auto language = original::TextLanguage();
+            if (refresh || language != _TutorialLogoLanguage) {
+                _TutorialLogo = {};
+                _TutorialLogoLanguage = language;
+                ResGraphics::Get().LoadTutorialLogo(language, _TutorialLogo);
+            }
+            if (_TutorialLogo.Width) return &_TutorialLogo;
+        }
         if (_IndexedBytes != dialog.IndexedIconBMP) {
             _IndexedBytes = dialog.IndexedIconBMP;
             _IndexedIcon = {};
