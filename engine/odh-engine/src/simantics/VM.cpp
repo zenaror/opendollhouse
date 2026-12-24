@@ -8,6 +8,9 @@
 #include "simantics/VM.h"
 #include "common/VitaLotTrace.h"
 #include "common/VitaVmMetadataTrace.h"
+#if defined(__vita__)
+#include "resource.hpp"
+#endif
 #include "simantics/utils/VMLotDemolitionScope.h"
 #include "simantics/utils/VMTS1ObjectAge.h"
 #include "simantics/model/VMStackObjectVariable.h"
@@ -526,17 +529,34 @@ void VM::InternalTick() {
                     TS1DispatchingThread = obj->Thread.get();
                     OwnerThread runningThread{TS1DispatchingThread};
 #if defined(__vita__)
-                    const auto entityStart = trace::Enabled ? trace::Now() : 0;
+                    const bool slowProbe = trace::SlowEntityProbe && PortableBudgetActive;
+                    const bool measureEntity = trace::Enabled || slowProbe;
+                    const auto entityStart = measureEntity ? trace::Now() : 0;
                     trace::VmEntityScope entityOperations;
-                    const auto id = trace::Enabled ? obj->ObjectID : 0;
-                    const auto guid = trace::Enabled && obj->Object && obj->Object->OBJ
+                    const auto id = measureEntity ? obj->ObjectID : 0;
+                    const auto guid = measureEntity && obj->Object && obj->Object->OBJ
                         ? obj->Object->OBJ->GUID : 0;
+                    const auto* entry=slowProbe && obj->Thread && !obj->Thread->Stack.empty()
+                        ? obj->Thread->Stack.back().get():nullptr;
+                    const int routine=entry && entry->Routine?int(entry->Routine->ID):-1;
+                    const int instruction=entry?int(entry->InstructionPointer):-1;
+                    const auto startReads=slowProbe?resource_io_counters().reads.load(std::memory_order_relaxed):0;
+                    const auto startBytes=slowProbe?resource_io_counters().bytes.load(std::memory_order_relaxed):0;
 #endif
                     obj->Tick();
 #if defined(__vita__)
-                    if (trace::Enabled) {
-                        const auto elapsed = trace::Now() - entityStart;
-                        if (elapsed > trace::Current.EntityMax) {
+                    if (measureEntity) {
+                        const auto ended=trace::Now();
+                        const auto elapsed=ended-entityStart;
+                        if (slowProbe && elapsed>=400000) {
+                            const auto reads=resource_io_counters().reads.load(std::memory_order_relaxed)-startReads;
+                            const auto bytes=resource_io_counters().bytes.load(std::memory_order_relaxed)-startBytes;
+                            std::printf("[vita-slow-entity] tick=%lld entity=%d guid=%08x entry_bhav=%d entry_ip=%d at_us=%llu elapsed_us=%llu process_direct_reads=%llu process_direct_bytes=%llu\n",
+                                static_cast<long long>(Context->Clock->Ticks),int(id),unsigned(guid),routine,instruction,
+                                static_cast<unsigned long long>(ended),static_cast<unsigned long long>(elapsed),
+                                static_cast<unsigned long long>(reads),static_cast<unsigned long long>(bytes));
+                        }
+                        if (trace::Enabled && elapsed > trace::Current.EntityMax) {
                             trace::Current.EntityMax = elapsed;
                             trace::Current.EntityId = id;
                             trace::Current.EntityGuid = guid;

@@ -64,6 +64,7 @@ struct Sample {
 // All producers run on the main thread. The host clears this before App::Frame
 // and publishes a copy after the measured work. No I/O in the engine probes.
 inline bool Enabled = false;
+inline bool SlowEntityProbe = false;
 inline bool PreparedMapPicking = false;
 inline bool MapHouseRegion = false;
 inline bool MapHoverSurface = false;

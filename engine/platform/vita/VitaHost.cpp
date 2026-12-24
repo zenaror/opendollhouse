@@ -763,6 +763,7 @@ int Run(Options options) {
     } avatarProbe;
     std::error_code traceMarkerError;
     lotTrace::Enabled = fs::is_regular_file(options.saves / "vita-lot-trace", traceMarkerError);
+    lotTrace::SlowEntityProbe = fs::is_regular_file(options.saves / "vita-lot-slow-entity", traceMarkerError);
     FSO::Content::TS1::TS1AvatarContent::PrewarmSuitNamesOnLoad =
         featureEnabled("vita-avatar-suit-index-loading", traceMarkerError);
     const bool cadenceEnabled = lotTrace::Enabled ||
@@ -2556,14 +2557,20 @@ int Run(Options options) {
                     if(sceneProducer)gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
                     if(displayedHover)owner.SetPresentedScene(gpuPresenter->DisplayedScene());
                     const auto drawn=gpuPresenter->LastDrawTiming();
+                    const double ownerMs=wanted->DoneMs-wanted->StartMs;
+                    const double sceneMs=sceneProducer?sceneReady->WorkerMs:drawn.SceneWorker;
+                    if (cadenceLedger.Active() && (ownerMs>=500 || sceneMs>=500))
+                        std::printf("[vita-slow-state] house=%d tick=%lld at_ms=%.3f owner_ms=%.3f vm_ms=%.3f world_ms=%.3f ui_ms=%.3f scene_ms=%.3f\n",
+                            visible.house,static_cast<long long>(wanted->Tick),lastSwap,ownerMs,
+                            wanted->Stats.Vm,wanted->Stats.World,wanted->Stats.Ui,sceneMs);
                     if(pipelineTrace && visible.house==traceLot) {
                         char row[512];
                         const int count=std::snprintf(row,sizeof row,
                             "[vita-native-owner-frame] seq=%llu tick=%lld at_ms=%.3f vm_ms=%.3f world_ms=%.3f ui_ms=%.3f job_wall_ms=%.3f transfer_ms=%.3f swapped=%d hud_upload_ms=%.3f scene_worker_ms=%.3f scene_wait_ms=%.3f world_draw_ms=%.3f hud_draw_ms=%.3f\n",
                             static_cast<unsigned long long>(wanted->Sequence),static_cast<long long>(wanted->Tick),NowMs(),
-                            wanted->Stats.Vm,wanted->Stats.World,wanted->Stats.Ui,wanted->DoneMs-wanted->StartMs,
+                            wanted->Stats.Vm,wanted->Stats.World,wanted->Stats.Ui,ownerMs,
                             wanted->ExchangeMs,int(wanted->Swapped),hudMs,
-                            sceneProducer?sceneReady->WorkerMs:drawn.SceneWorker,drawn.SceneWait,
+                            sceneMs,drawn.SceneWait,
                             drawn.WorldDraw,drawn.HudBlit+drawn.NativeHudDraw);
                         pipelineRow(row,count,sizeof row);
                     }

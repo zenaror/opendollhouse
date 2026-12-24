@@ -132,6 +132,7 @@ Additional private candidates are selected independently:
 - `vita-native-functional-prefilter` applies the native area/score filters before functional-search checks.
 - `vita-native-adaptive-clocks` uses the Vita's normal and fast clock profiles with load and deadline hysteresis.
 - `vita-trace-lot` contains a lot number when the detailed trace is enabled; its default is 85.
+- `vita-lot-slow-entity` is for a separate diagnostic run. It reports Vita VM entity dispatches taking at least 400 ms with the tick, entry BHAV and instruction pointer, plus the process-wide direct I/O delta. It does not trace every instruction.
 
 These markers have no effect in the desktop build. On Vita the cooperative VM
 pacing and bounded simulation debt are enabled by default and can be compared
