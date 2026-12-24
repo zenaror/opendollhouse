@@ -123,7 +123,9 @@ Additional private candidates are selected independently:
 - `vita-native-snapshot-versions` compares captured avatar context and bone matrices in the scene stage instead of hashing the source avatar on the game owner.
 - `vita-native-shared-sprite-payloads` requires instance templates. It seals the bounded loading prefetch store and passes a read-only owner to the scene stage. The ordinary reader remains available on a miss.
 - `vita-native-frame-storage` preallocates bounded publication slots in the first scene preparation, recycles storage only when all consumers release it, stamps the retained groups with the publication generation, and reuses temporary native pose buffers and scene ordering. It is off by default.
-- `vita-native-load-final-camera` is a private PSP2 Tooling fixture option. It selects the requested benchmark view during normal lot loading and retains the same post-entry seed marker. Load duration and the first final-camera presentation are measured separately.
+- `vita-native-final-entry-warm` selects the first completed Life scene for sprite-payload and GPU warming before presenting it. The preliminary draw still prepares the input state. This option is off by default.
+- `vita-native-load-final-camera` is a private PSP2 Tooling fixture option. It sets the requested view during initial lot preparation and checks it again before the first Life draw. The post-entry seed marker retains its existing boundary.
+- `vita-native-load-natural-camera` leaves the game camera in its natural entry position when the private fixture is enabled. It logs the first deliberate touch and the corresponding visible pause for a separate loading-control probe.
 - `vita-native-avatar-mesh-cache` reuses the prepared GPU geometry of unchanged poses.
 - `vita-native-lot-sprite-prefetch` prepares bounded raw sprite requests on lot loading.
 - `vita-native-create-read-ahead` reads cold object definitions in the native I/O worker and resumes the requesting VM thread when ready.

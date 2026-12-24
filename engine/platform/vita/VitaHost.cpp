@@ -430,6 +430,8 @@ int Run(Options options) {
     const bool displayedHover = fs::is_regular_file(options.saves / "vita-native-displayed-hover", displayPacingError);
 #if defined(ODH_VITA_PSP2_TOOLING)
     const bool benchmarkFixture = fs::is_regular_file(options.saves / "vita-native-benchmark-fixture", displayPacingError);
+    const bool benchmarkNaturalCamera = benchmarkFixture &&
+        fs::is_regular_file(options.saves / "vita-native-load-natural-camera", displayPacingError);
     bool benchmarkCentered=false;
     bool benchmarkCameraPrepared=false;
     double benchmarkClockAt=-1000;
@@ -490,7 +492,8 @@ int Run(Options options) {
 #if defined(ODH_VITA_PSP2_TOOLING)
     struct {
         double LoadingShown=0,LoadingEnded=0,InputReady=0,InputDelivered=0,InputCompleted=0;
-        bool ResponseShown=false;
+        double ProbePress=0;
+        bool ResponseShown=false, ProbeShown=false;
     } loadingProbe;
 #endif
     if(fs::is_regular_file(options.saves/"vita-native-cadence-ledger",displayPacingError) &&
@@ -550,6 +553,12 @@ int Run(Options options) {
                         loadingProbe.LoadingEnded=lastSwap;
                         std::printf("[vita-loading-end] house=%d at_ms=%.3f shown_ms=%.3f\n",
                             scene.house,lastSwap,loadingProbe.LoadingShown);
+                    }
+                    if (benchmarkNaturalCamera && loadingProbe.ProbePress && !loadingProbe.ProbeShown &&
+                        source==CadenceSource::Ordinary && simSpeed==0) {
+                        loadingProbe.ProbeShown=true;
+                        std::printf("[vita-loading-control-pause] house=%d at_ms=%.3f pressed_ms=%.3f\n",
+                            scene.house,lastSwap,loadingProbe.ProbePress);
                     }
                     if (loadingProbe.InputCompleted && !loadingProbe.ResponseShown && source==CadenceSource::Ordinary) {
                         loadingProbe.ResponseShown=true;
@@ -1731,25 +1740,32 @@ int Run(Options options) {
     };
 #endif
 #if defined(ODH_VITA_PSP2_TOOLING)
-    if (benchmarkFixture && fs::is_regular_file(options.saves/"vita-native-load-final-camera",displayPacingError)) {
-        config.PreparePortableLotView=[&](simapp::LotSession& lot) {
-            if (benchmarkCentered || lot.HouseNumber!=benchmarkHouse || lot.Family.empty() ||
-                (benchmarkLotSeed && !lot.SelectedSim())) return;
+    if (benchmarkFixture && !benchmarkNaturalCamera &&
+        fs::is_regular_file(options.saves/"vita-native-load-final-camera",displayPacingError)) {
+        const auto prepareCamera = [&](simapp::LotSession& lot, const char* phase) {
+            if (benchmarkCentered || lot.HouseNumber!=benchmarkHouse) return;
             auto& camera=lot.World()->State;
             if (benchmarkLotSeed) {
                 for (int i=0;i<4 && int(camera.Rotation())!=benchmarkRotation;++i)lot.Rotate(1);
                 for (int i=0;i<3 && lot.DisplayZoom()!=benchmarkZoom;++i)lot.Zoom(lot.DisplayZoom()<benchmarkZoom?1:-1);
             }
-            camera.CenterTile(st::Vector2(benchmarkX,benchmarkY));
-            benchmarkCameraPrepared=true;
-            auto* vm=lot.VM();
-            auto event=vm->OnTS1Event;
-            vm->OnTS1Event=[event](int32_t code,int32_t value) {
-                using Travel=FSO::SimAntics::Engine::Utils::VMTS1Travel;
-                if(code!=Travel::EventCameraFocus && code!=Travel::EventAutomaticCameraFocus && event)event(code,value);
-            };
-            std::printf("[vita-benchmark-loading-camera] at_ms=%.3f house=%d\n",NowMs(),lot.HouseNumber);
+            const st::Vector2 center(benchmarkX,benchmarkY);
+            if (camera.CenterTile()!=center) camera.CenterTile(center);
+            if (!benchmarkCameraPrepared) {
+                auto* vm=lot.VM();
+                auto event=vm->OnTS1Event;
+                vm->OnTS1Event=[event](int32_t code,int32_t value) {
+                    using Travel=FSO::SimAntics::Engine::Utils::VMTS1Travel;
+                    if(code!=Travel::EventCameraFocus && code!=Travel::EventAutomaticCameraFocus && event)event(code,value);
+                };
+                benchmarkCameraPrepared=true;
+            }
+            std::printf("[vita-benchmark-loading-camera] at_ms=%.3f house=%d phase=%s family=%u selected=%d rotation=%d zoom=%d x=%.6f y=%.6f\n",
+                NowMs(),lot.HouseNumber,phase,unsigned(lot.Family.size()),int(lot.SelectedSim()!=nullptr),
+                int(camera.Rotation()),lot.DisplayZoom(),camera.CenterTile().X,camera.CenterTile().Y);
         };
+        config.PreparePortableLotView=[prepareCamera](simapp::LotSession& lot) {prepareCamera(lot,"initial");};
+        config.FinalizePortableLotView=[prepareCamera](simapp::LotSession& lot) {prepareCamera(lot,"final");};
     }
 #endif
     config.Desktop = true;
@@ -1871,6 +1887,7 @@ int Run(Options options) {
                 warmScenePayloads=odh::vita::PrepareSharedSpritePayloads(lot);
                 lot.World()->SetPortableWarmPayloads(warmScenePayloads);
             };
+            config.PortableWarmFinalEntry = fs::is_regular_file(options.saves/"vita-native-final-entry-warm",pacingError);
             config.WarmPortableGpu=[&,sharedSpritePayloads](auto frame){
                 if (sharedSpritePayloads && warmScenePayloads) {
                     try {
@@ -2229,6 +2246,14 @@ int Run(Options options) {
         inputDiagnostics.QueuePeak=std::max(inputDiagnostics.QueuePeak,inputs.Pending());
         auto packet=inputs.Next();
 #if defined(ODH_VITA_PSP2_TOOLING)
+        if (benchmarkNaturalCamera && loadingProbe.LoadingEnded && !loadingProbe.ProbePress &&
+            inputFocused() && packet.Type==InputKind::Action && packet.Input.TouchDown &&
+            lastSubmittedScene.scene==PresentationScene::Lot && lastSubmittedScene.house==benchmarkHouse &&
+            lastSubmittedSpeed>0) {
+            loadingProbe.ProbePress=NowMs();
+            std::printf("[vita-loading-control-press] house=%d at_ms=%.3f x=%d y=%d\n",
+                benchmarkHouse,loadingProbe.ProbePress,int(packet.Input.TouchX),int(packet.Input.TouchY));
+        }
         if (benchmarkFixture && loadingProbe.LoadingEnded && !loadingProbe.InputDelivered && inputFocused() &&
             app.CurrentMode()==simapp::App::Mode::Live && app.DrawnFrame().scene==PresentationScene::Lot &&
             app.DrawnFrame().house==benchmarkHouse && !app.DrawnFrame().modal) {
@@ -2814,7 +2839,7 @@ int Run(Options options) {
                 // Run through the normal camera operations before returning
                 // control to the measurement interval. The private scenario
                 // sets the same explicit numerical RNG seed on both streams.
-                if (!benchmarkCameraPrepared || int(camera.Rotation())!=benchmarkRotation || lot->DisplayZoom()!=benchmarkZoom) {
+                if (!benchmarkNaturalCamera && (!benchmarkCameraPrepared || int(camera.Rotation())!=benchmarkRotation || lot->DisplayZoom()!=benchmarkZoom)) {
                     for(int i=0;i<4 && int(camera.Rotation())!=benchmarkRotation;++i)lot->Rotate(1);
                     for(int i=0;i<3 && lot->DisplayZoom()!=benchmarkZoom;++i)
                         lot->Zoom(lot->DisplayZoom()<benchmarkZoom?1:-1);
@@ -2822,14 +2847,16 @@ int Run(Options options) {
                 vm->Context->RandomSeed=*benchmarkLotSeed;
                 vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
             }
-            if (!benchmarkCameraPrepared || camera.CenterTile()!=st::Vector2(benchmarkX,benchmarkY))
+            if (!benchmarkNaturalCamera && (!benchmarkCameraPrepared || camera.CenterTile()!=st::Vector2(benchmarkX,benchmarkY)))
                 camera.CenterTile(st::Vector2(benchmarkX,benchmarkY));
             if(benchmarkLotSeed)
                 std::printf("[vita-benchmark-ready] at_ms=%.3f house=%d tick=%lld seed=%llu sim_seed=%llu\n",
                     NowMs(),benchmarkHouse,static_cast<long long>(vm->Context->Clock->Ticks),
                     static_cast<unsigned long long>(vm->Context->RandomSeed),
                     static_cast<unsigned long long>(vm->Context->TS1SimulationRandomSeed));
-            if (!benchmarkCameraPrepared) {
+            std::printf("[vita-benchmark-camera-ready] natural=%d prepared=%d rotation=%d zoom=%d x=%.6f y=%.6f\n",
+                int(benchmarkNaturalCamera),int(benchmarkCameraPrepared),int(camera.Rotation()),lot->DisplayZoom(),camera.CenterTile().X,camera.CenterTile().Y);
+            if (!benchmarkNaturalCamera && !benchmarkCameraPrepared) {
                 auto event=vm->OnTS1Event;
                 vm->OnTS1Event=[event](int32_t code,int32_t value) {
                     using Travel=FSO::SimAntics::Engine::Utils::VMTS1Travel;

@@ -79,6 +79,8 @@ public:
         std::function<bool(std::shared_ptr<const FSO::LotView::PortableSceneFrame>)> WarmPortableGpu;
         std::function<void()> ReleasePortableGpu;
         std::function<void(LotSession&)> PreparePortableLotView;
+        std::function<void(LotSession&)> FinalizePortableLotView;
+        bool PortableWarmFinalEntry = false;
         std::function<void(LotSession&)> PreparePortableLotResources;
         std::function<void(LotSession&)> PreparePortableSceneResources;
         std::function<double()> NowMs; // monotonic clock (for the budget and stats)

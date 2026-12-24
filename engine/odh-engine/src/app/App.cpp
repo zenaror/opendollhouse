@@ -407,6 +407,7 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs,doubl
 
 void App::LiveFrame(const AppInput& in, double dtMs) {
     auto& s = *_Session;
+    const bool newLot = !_Lot;
 #ifndef __3DS__
     // Only the first live frame of each entered lot. Sequential wall times
     // reconcile work before VM/world/UI with those existing measured phases.
@@ -577,6 +578,7 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     const auto cameraStart = trace::Enabled ? trace::Now() : 0;
 #endif
     lot.ConstrainCamera();
+    if (newLot && _Cfg.FinalizePortableLotView) _Cfg.FinalizePortableLotView(s);
     // FreeSims: walls cut around the mouse. ADDED(sims): around the pointer or the stylus, whichever is in use;
     // with the pointer hidden and no touch the last cut stays.
     if (in.PointerCancelled)
@@ -777,6 +779,11 @@ void App::EnterLoadedLot() {
     else FSO::Files::WarmVitaSpritePayloadCache(_LoadHouse);
 #endif
     _Session->World()->State.PortableNativeCensor=_Cfg.PortableNativeCensor;
+    const auto warmEntry = [&] {
+        if (_Cfg.PreparePortableSceneResources) _Cfg.PreparePortableSceneResources(*_Session);
+        auto frame = _Session->World()->PortableFrame();
+        if (frame && _Cfg.WarmPortableGpu && !_Cfg.WarmPortableGpu(std::move(frame))) DisablePortableGpu();
+    };
     if (_Cfg.PortableGpuWorld && _Session->CanEnterLive() && _Session->SceneScale()==1 &&
         _Session->World()->PortableSceneSupported()) {
         _Session->World()->State.PortablePoseBudget=_Cfg.PortablePoseBudget;
@@ -792,9 +799,7 @@ void App::EnterLoadedLot() {
         _Session->World()->State.PortablePriorityAvatar=selected?selected->ObjectID:-1;
         _Session->World()->EnablePortableScene(true);
         _Session->Draw();
-        if (_Cfg.PreparePortableSceneResources) _Cfg.PreparePortableSceneResources(*_Session);
-        auto frame=_Session->World()->PortableFrame();
-        if (frame && _Cfg.WarmPortableGpu && !_Cfg.WarmPortableGpu(std::move(frame))) DisablePortableGpu();
+        if (!_Cfg.PortableWarmFinalEntry) warmEntry();
     }
     _Mode = Mode::Live;
     ResizeDesktopCanvas(true);
@@ -802,6 +807,8 @@ void App::EnterLoadedLot() {
     _TraceFirstLotFrame = _Cfg.LotOpenProbe != nullptr;
     MarkLotOpen(LotOpenPhase::BeforeRender);
     LiveFrame(AppInput(), 0);
+    if (_Cfg.PortableWarmFinalEntry && _Mode == Mode::Live && _Session &&
+        _Session->World()->HasPortableScene() && _Session->World()->PortableFrame()) warmEntry();
     FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": playing");
 }
 
