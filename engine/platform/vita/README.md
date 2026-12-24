@@ -143,11 +143,12 @@ independently with `portable-frame-pacing-off` and `portable-frame-debt-off`.
 A regular VitaGL build can bundle a preset with the CMake setting
 `-DODH_VITA_FEATURE_PROFILE=/absolute/path/to/profile.txt`. Put one supported
 product marker per line, with optional comment lines starting with `#`.
-The preset stays inside the VPK. To isolate a bundled feature on the same
-executable, put an empty file named `<marker>.disabled` in the save root.
-A regular VPK built without the setting uses the existing save-root markers.
-The packaged preset cannot enable diagnostics, private benchmark fixtures or
-adaptive clocks.
+The preset is compiled into the executable. The VPK includes a copy of the
+manifest for inspection. A preset build ignores opt-in markers in the save
+root. To isolate a bundled feature on the same executable, put an empty file
+named `<marker>.disabled` in the save root. A regular VPK built without the
+setting uses the existing save-root markers. The packaged preset cannot enable
+diagnostics, private benchmark fixtures or adaptive clocks.
 
 ## PluginDevVita logs
 
