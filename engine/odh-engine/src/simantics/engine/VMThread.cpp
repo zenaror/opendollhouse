@@ -11,6 +11,7 @@
 #include "files/formats/iff/chunks/FAMI.h"
 #include "content/TS1NeighbourProvider.h"
 #include <algorithm>
+#include <limits>
 #include "simantics/engine/VMThread.h"
 #include "common/VitaLotTrace.h"
 #include "files/formats/iff/chunks/SLOT.h"
@@ -820,6 +821,9 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
         machine.TS1DispatchingThread == this && !IsCheck && !TS1SynchronousCallRunning();
     const bool paced = ordinary && (machine.PortableFinishingSweep ||
         (machine.PortableBudgetActive && !machine.TS1RestrictedDispatch()));
+    // Returning here would run the owner's post-visit effects and move the
+    // scheduler to the next slot. An atomic visit must finish its BHAV first.
+    const bool atomicOwner = paced && machine.PortableAtomicOwners;
     struct RunGuard {
         uint64_t& Instructions;
         bool Ordinary;
@@ -879,7 +883,12 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         LastStackExitCode = VMPrimitiveExitCode::RETURN_FALSE;
                         return;
                     }
-                    if (paced) {
+                    if (atomicOwner && TicksThisFrame == MAX_LOOP_COUNT) {
+                        // Keep the portable runaway guard for large neighborhoods.
+                        instructionBudget = static_cast<int32_t>(std::min<uint64_t>(
+                            machine.PortableInstructionLimit(), std::numeric_limits<int32_t>::max()));
+                    }
+                    if (paced && !atomicOwner) {
                         constexpr int32_t instructionsPerVisit = 20000;
                         const bool instructionLimit = TicksThisFrame >= instructionsPerVisit;
                         const bool deadline = (TicksThisFrame % 16 == 0) && machine.PortableDeadlineReached();

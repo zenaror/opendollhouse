@@ -249,6 +249,18 @@ uint64_t PortableNowUs() {
 }
 }
 
+void VM::BeginPortableOwnerPass(std::function<bool()> shouldYield) {
+    PortableAtomicOwners = true;
+    PortableBudgetActive = true;
+    PortableYieldAfterOwner = std::move(shouldYield);
+}
+
+void VM::EndPortableOwnerBudget() {
+    PortableBudgetActive = false;
+    PortableYieldAfterOwner = {};
+    if (!PortableOwnerSweepPending()) PortableAtomicOwners = false;
+}
+
 void VM::BeginPortableOwnerBudget(double remainingMs) {
     PortableBudgetActive = true;
     PortableDeadlineUs = PortableNowUs() + uint64_t(std::max(0.0, remainingMs) * 1000.0);
@@ -284,6 +296,7 @@ bool VM::FinishPortableOwnerSweep() {
         }
     } restore(*this);
     InternalTick();
+    if (!PortableOwnerSweepPending()) PortableAtomicOwners = false;
     return !PortableOwnerSweepPending() && !TS1InterruptedSlot && CanCaptureTS1RemovalState();
 }
 
@@ -606,7 +619,7 @@ void VM::InternalTick() {
                 }
                 if (!restricted && PortableBudgetActive && index < Entities.size() &&
                         Entities[index]->ObjectID <= limit && (worked || index % 16 == 0) &&
-                        PortableDeadlineReached()) {
+                        (PortableAtomicOwners ? PortableYieldAfterOwner() : PortableDeadlineReached())) {
                     PortableOwnerCursor = Entities[index]->ObjectID;
                     PortableOwnerLimit = limit;
                     ++PortablePacing.PartialSweeps;

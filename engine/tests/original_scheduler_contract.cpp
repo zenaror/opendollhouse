@@ -80,7 +80,7 @@ struct PortableActor : VMGameObject {
 };
 
 static void portablePacingContracts(FSO::Content::GameObject& object) {
-    for (int arm = 0; arm < 3; ++arm) {
+    for (int arm = 0; arm < 5; ++arm) {
         VMContext context(nullptr);
         VM vm(&context, nullptr);
         vm.TS1 = true;
@@ -137,7 +137,7 @@ static void portablePacingContracts(FSO::Content::GameObject& object) {
             check(count == 40001 && observed == 40001 && actor.Thread->Stack.empty() &&
                   vm.PortablePacing.InstructionSlices == 2 && context.Clock->Ticks == start + 3,
                   "portable continuation completes exactly once without dropping instructions");
-        } else {
+        } else if (arm == 2) {
             pass(0);
             check(count == 0 && observed == -1 && vm.PortableOwnerSweepPending() &&
                   context.Clock->Ticks == start && vm.PortablePacing.TimeSlices == 1,
@@ -153,6 +153,32 @@ static void portablePacingContracts(FSO::Content::GameObject& object) {
             pass(10000);
             check(count == 20000 && observed == 20000 && context.Clock->Ticks == start + 2,
                   "an instruction deferred by the expired frame budget runs on the next tick");
+        } else {
+            // The host expires during a visit longer than the old instruction slice.
+            // It must see the entire visit, including the final instruction, once.
+            int polls = 0;
+            vm.BeginPortableOwnerPass([&] {
+                ++polls;
+                check(count == 40001 && actor.Thread->Stack.empty(),
+                      "a host deadline is checked only after the current owner completes");
+                return true;
+            });
+            vm.InternalTick();
+            vm.EndPortableOwnerBudget();
+            check(polls == 1 && observed == -1 && observer.visits == 0 &&
+                  vm.PortableOwnerSweepPending() && context.Clock->Ticks == start &&
+                  !vm.PortablePacing.InstructionSlices && !vm.PortablePacing.TimeSlices,
+                  "an expired deadline leaves the next owner pending on the same tick");
+            if (arm == 3) {
+                vm.BeginPortableOwnerPass([] { return true; });
+                vm.InternalTick();
+                vm.EndPortableOwnerBudget();
+            } else {
+                check(vm.FinishPortableOwnerSweep(), "finish a pending sweep before save");
+            }
+            check(count == 40001 && observed == 40001 && observer.visits == 1 &&
+                  context.Clock->Ticks == start + 1 && !vm.PortableOwnerSweepPending(),
+                  "resume or save observes the completed owner exactly once");
         }
         vm.Entities.clear();
     }

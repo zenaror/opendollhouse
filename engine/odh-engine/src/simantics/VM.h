@@ -302,6 +302,9 @@ private:
     // tick. The next presentation can resume its sorted object-table scan.
     bool PortableBudgetActive = false;
     bool PortableFinishingSweep = false;
+    // Preserve the visit policy through a pending sweep, including save completion.
+    bool PortableAtomicOwners = false;
+    std::function<bool()> PortableYieldAfterOwner;
     uint64_t PortableDeadlineUs = 0;
     int16_t PortableOwnerCursor = 0;
     int16_t PortableOwnerLimit = 0;
@@ -335,7 +338,8 @@ public:
         uint64_t CompletedSweeps = 0;
     } PortablePacing;
     void BeginPortableOwnerBudget(double remainingMs);
-    void EndPortableOwnerBudget() { PortableBudgetActive = false; }
+    void BeginPortableOwnerPass(std::function<bool()> shouldYield);
+    void EndPortableOwnerBudget();
     bool PortableOwnerSweepPending() const { return PortableOwnerCursor != 0; }
     // Finish a previously started ordinary sweep before serializing a lot.
     bool FinishPortableOwnerSweep();

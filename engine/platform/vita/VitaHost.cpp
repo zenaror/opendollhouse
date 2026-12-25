@@ -1848,6 +1848,9 @@ int Run(Options options) {
     };
     config.SkipIntro = options.skipIntro;
     config.NowMs = NowMs;
+    config.PortableOwnerDeadlineReached = [](double deadlineMs) {
+        return NowMs() >= deadlineMs;
+    };
     // Like the 3DS host, yield between complete VM updates. An overloaded
     // lot must service input and audio before trying to catch up again.
     config.VMBudgetMs = 14.0;

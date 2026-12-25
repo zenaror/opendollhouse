@@ -279,7 +279,7 @@ void App::RunDeferredSimulation() {
     _DeferredSimulationMs.reset();
     if (!_Session || !_Lot || !_Session->VM()) return;
     AdvanceLiveSimulation(*_Session, *_Lot, elapsed,
-        _Cfg.PortableSimulationBatchMs>0?_Cfg.PortableSimulationBatchMs:_Cfg.VMBudgetMs);
+        _Cfg.PortableSimulationBatchMs>0?_Cfg.PortableSimulationBatchMs:_Cfg.VMBudgetMs, true);
     // The ordinary draw refreshes derived room scores after simulation.
     // Complete that preparation now, before handing the VM back to its host.
     // The published scene owns its visual data independently.
@@ -295,7 +295,8 @@ void App::CompleteDeferredSimulation() {
     if (_Session && _Session->VM() && !_Session->VM()->Departure.caller) FlushTutorialCompletion();
 }
 
-void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs,double budgetMs) {
+void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, double budgetMs,
+                                bool deferred) {
     auto& cheat = CheatState::Get();
     double t0 = Now();
     int done = 0;
@@ -347,17 +348,33 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs,doubl
                 namespace trace = FSO::Common::VitaLotTrace;
                 const auto passStart = trace::Enabled ? trace::Now() : 0;
 #endif
-                {
+                // A deferred producer owns a frozen packet. Resume the charged
+                // sweep with a fresh deadline before it can accept more input.
+                // Do not debit another tick or publish an intermediate state.
+                double batchStart = t0;
+                do {
                     struct BudgetScope {
                         FSO::SimAntics::VM* Machine = nullptr;
                         ~BudgetScope() { if (Machine) Machine->EndPortableOwnerBudget(); }
                     } budget;
                     if (_Cfg.PortableFramePacing && budgetMs > 0 && !restricted) {
                         budget.Machine = s.VM();
-                        budget.Machine->BeginPortableOwnerBudget(budgetMs - (Now() - t0));
+                        if (_Cfg.PortableOwnerDeadlineReached) {
+                            const double deadline = batchStart + budgetMs;
+                            budget.Machine->BeginPortableOwnerPass([this, deadline] {
+                                return _Cfg.PortableOwnerDeadlineReached(deadline);
+                            });
+                        } else {
+                            budget.Machine->BeginPortableOwnerBudget(budgetMs - (Now() - t0));
+                        }
                     }
                     s.Update(1, true);
-                }
+                    if (!deferred || !_Cfg.PortableOwnerDeadlineReached ||
+                        !s.VM()->PortableOwnerSweepPending() || !s.CanEnterLive() ||
+                        s.VM()->TS1RestrictedDispatch() || _TravelPending ||
+                        s.VM()->Departure.caller || blockingDialog()) break;
+                    batchStart = Now();
+                } while (true);
 #if defined(__vita__)
                 if (trace::Enabled) {
                     const auto elapsed = trace::Now() - passStart;

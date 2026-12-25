@@ -59,7 +59,9 @@ public:
         std::string ResourcePatchRoot; // optional application/user TS1 PIFF directory; never a reference checkout dependency
         int ScrollBuffer = 64;         // World2D static layer margin (px); 3 layers x (400+sb)x(240+sb)x8 bytes
         double VMBudgetMs = 0;         // max ms of VM work per frame (0 = unlimited, deterministic host runs)
-        bool PortableFramePacing = false; // Vita/3DS: cooperative TS1 owner and instruction slices.
+        bool PortableFramePacing = false;
+        // The host may request a yield only after a complete TS1 owner visit.
+        std::function<bool(double)> PortableOwnerDeadlineReached;
         bool PortableSimulationDebt = false; // limit catch-up work and slow simulation during overload.
         bool PortableGpuWorld = false;
         bool PortablePoseBudget = false;
@@ -298,7 +300,8 @@ private:
     double _NoticeMs = 0;
     bool ResizeDesktopCanvas(bool lot);
     void LiveFrame(const AppInput& in, double dtMs);
-    void AdvanceLiveSimulation(LotSession& session, LotScreen& lot, double dtMs,double budgetMs);
+    void AdvanceLiveSimulation(LotSession& session, LotScreen& lot, double dtMs, double budgetMs,
+                               bool deferred = false);
     bool CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const;
     std::optional<double> _DeferredSimulationMs;
     bool _DeferredSimulationCompleted = false;
