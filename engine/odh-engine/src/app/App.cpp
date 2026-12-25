@@ -278,12 +278,21 @@ void App::RunDeferredSimulation() {
     const double elapsed=*_DeferredSimulationMs;
     _DeferredSimulationMs.reset();
     if (!_Session || !_Lot || !_Session->VM()) return;
+#if defined(__vita__)
+    if (_Cfg.CompletedBatch) _BatchStart = Now();
+#endif
     AdvanceLiveSimulation(*_Session, *_Lot, elapsed,
         _Cfg.PortableSimulationBatchMs>0?_Cfg.PortableSimulationBatchMs:_Cfg.VMBudgetMs, true);
+#if defined(__vita__)
+    if (_Cfg.CompletedBatch) _BatchAdvanced = Now();
+#endif
     // The ordinary draw refreshes derived room scores after simulation.
     // Complete that preparation now, before handing the VM back to its host.
     // The published scene owns its visual data independently.
     if (_Session) if (auto* context=_Session->Context()) context->PrepareVisualLighting();
+#if defined(__vita__)
+    if (_Cfg.CompletedBatch) _BatchLit = Now();
+#endif
     _DeferredSimulationCompleted=true;
 }
 
@@ -293,6 +302,9 @@ void App::CompleteDeferredSimulation() {
     if (!_Session || !_Lot || !_Session->VM()) return;
     SaveInitialVacationVisit();
     if (_Session && _Session->VM() && !_Session->VM()->Departure.caller) FlushTutorialCompletion();
+#if defined(__vita__)
+    if (_Cfg.CompletedBatch) _Cfg.CompletedBatch(_BatchStart, _BatchAdvanced, _BatchLit, Now());
+#endif
 }
 
 void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, double budgetMs,
@@ -368,7 +380,14 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, doub
                             budget.Machine->BeginPortableOwnerBudget(budgetMs - (Now() - t0));
                         }
                     }
+#if defined(__vita__)
+                    const auto before = _Cfg.CompletedTick ? s.VM()->Context->Clock->Ticks : -1;
+#endif
                     s.Update(1, true);
+#if defined(__vita__)
+                    if (_Cfg.CompletedTick && s.VM() && s.VM()->Context->Clock->Ticks != before)
+                        _Cfg.CompletedTick(s);
+#endif
                     if (!deferred || !_Cfg.PortableOwnerDeadlineReached ||
                         !s.VM()->PortableOwnerSweepPending() || !s.CanEnterLive() ||
                         s.VM()->TS1RestrictedDispatch() || _TravelPending ||

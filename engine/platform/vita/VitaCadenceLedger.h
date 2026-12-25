@@ -15,7 +15,7 @@ public:
     bool Start(const std::string& path) {
         FILE* file=std::fopen(path.c_str(),"wb");
         if(!file)return false;
-        const char header[]="id,time_us,scene,house,area,mode,modal,pie,cheats,family_picker,destination_picker,source,vm_tick,world_packet,world_reused,stale_world,refreshes,target,sim_speed\n";
+        const char header[]="id,time_us,scene,house,area,mode,modal,pie,cheats,family_picker,destination_picker,source,vm_tick,world_packet,world_reused,stale_world,refreshes,target,sim_speed,publication\n";
         const bool written=std::fwrite(header,1,sizeof(header)-1,file)==sizeof(header)-1;
         const bool closed=std::fclose(file)==0;
         Enabled=written && closed && Log.Start(path);
@@ -23,13 +23,15 @@ public:
     }
     bool Active() const {return Enabled;}
     void Record(const simapp::FramePresentation& scene,uint64_t timeUs,int64_t tick,
-                Source source,bool packet,bool reused,bool stale,unsigned refreshes,unsigned target,int simSpeed=-1) {
+                Source source,bool packet,bool reused,bool stale,unsigned refreshes,unsigned target,int simSpeed=-1,
+                uint64_t publication=0) {
         if(!Enabled)return;
         char row[192];
-        const auto count=std::snprintf(row,sizeof row,"%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%lld,%d,%d,%d,%u,%u,%d\n",
+        const auto count=std::snprintf(row,sizeof row,"%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%lld,%d,%d,%d,%u,%u,%d,%llu\n",
             static_cast<unsigned long long>(++Id),static_cast<unsigned long long>(timeUs),
             int(scene.scene),scene.house,scene.area,scene.lot_mode,int(scene.modal),int(scene.pie),int(scene.cheats),int(scene.family_picker),int(scene.destination_picker),
-            unsigned(source),static_cast<long long>(tick),int(packet),int(reused),int(stale),refreshes,target,simSpeed);
+            unsigned(source),static_cast<long long>(tick),int(packet),int(reused),int(stale),refreshes,target,simSpeed,
+            static_cast<unsigned long long>(publication));
         if(count>0 && size_t(count)<sizeof row)Log.Append(row,size_t(count));
         else Log.DropRow();
         if(Log.Due())Log.Flush();

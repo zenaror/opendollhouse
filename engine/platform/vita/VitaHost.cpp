@@ -54,6 +54,9 @@
 #include "SdlNeighborhoodAtlas.h"
 #include "VitaStudioFrameLog.h"
 #include "VitaCadenceLedger.h"
+#if defined(ODH_VITA_R2_PREVIEW)
+#include "VitaBatchLedger.h"
+#endif
 #include <ctime>
 #include "common/VitaMemoryTrace.h"
 #include "simantics/VM.h"
@@ -541,6 +544,7 @@ int Run(Options options) {
 #endif
        !cadenceLedger.Start((options.cache/"vita-native-cadence.csv").string()))
         std::fprintf(stderr,"[vita-native-cadence] cannot start ledger\n");
+    uint64_t visiblePublication=0;
     const auto recordCadence=[&](const simapp::FramePresentation& scene,int64_t tick,CadenceSource source,int simSpeed) {
         if(!cadenceLedger.Active())return;
 #if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
@@ -577,7 +581,7 @@ int Run(Options options) {
             stale=false;
         }
         cadenceLedger.Record(scene,uint64_t(lastSwap*1000+.5),tick,source,packet,reused,stale,
-            displayRefreshes,displayTarget,simSpeed);
+            displayRefreshes,displayTarget,simSpeed,visiblePublication);
     };
     auto presentDisplay = [&](const simapp::FramePresentation& scene,int64_t tick=-1,
                               CadenceSource source=CadenceSource::Callback,int simSpeed=-1) {
@@ -1999,6 +2003,12 @@ int Run(Options options) {
         FSO::Common::TS1::NaturalPersonCRTStream().State=0x12345678;
     }
 #endif
+#if defined(ODH_VITA_R2_PREVIEW)
+    odh::vita::BatchLedger batchLedger;
+    const bool recordBatches = benchmarkFixture && cadenceLedger.Active() && requestSimThread;
+    double completedLoadingMs = 0;
+    if (recordBatches) batchLedger.Start(config);
+#endif
     if (!app.Init(config)) throw std::runtime_error("Game initialization failed; inspect preceding log entries.");
 #if defined(ODH_VITA_VITAGL)
     static_assert(simapp::Canvas::HudCellWidth==odh::vita::HudFrame::CellWidth &&
@@ -2596,6 +2606,7 @@ int Run(Options options) {
                         renderReserveMs=std::clamp(std::max(observed,renderReserveMs*.9+observed*.1),6.0,27.0);
                     }
                     visible=wanted->Scene;visibleTick=wanted->Tick;visibleSpeed=wanted->SimSpeed;
+                    visiblePublication=wanted->Sequence;
                     if (simBeforeSwap) {
                         // The draw has succeeded. Publish the damage base before
                         // allowing the worker to prepare its successor during vblank.
@@ -2645,6 +2656,7 @@ int Run(Options options) {
             owner.RequestStop();
             if(sceneProducer)gpuPresenter->RequestContinuousSceneStop();
             owner.Join();
+            visiblePublication=0;
             if(sceneProducer) {
                 const auto stage=gpuPresenter->EndContinuousScene();
                 if(stage.Failed)continuousSceneUnavailable=true;
@@ -2929,6 +2941,12 @@ int Run(Options options) {
                 }
                 vm->Context->RandomSeed=*benchmarkLotSeed;
                 vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
+#if defined(ODH_VITA_R2_PREVIEW)
+                if (recordBatches) {
+                    completedLoadingMs = NowMs();
+                    batchLedger.Population(*lot);
+                }
+#endif
             }
             if (!benchmarkNaturalCamera && (!benchmarkCameraPrepared || camera.CenterTile()!=st::Vector2(benchmarkX,benchmarkY)))
                 camera.CenterTile(st::Vector2(benchmarkX,benchmarkY));
@@ -3280,6 +3298,11 @@ int Run(Options options) {
     if (cadenceEnabled) reportCadence("exit");
     studioFlush(true);
     if(!cadenceLedger.Finish())std::fprintf(stderr,"[vita-native-cadence] incomplete ledger\n");
+#if defined(ODH_VITA_R2_PREVIEW)
+    if (recordBatches && !batchLedger.Finish((options.cache / "vita-native-batches.csv").string(),
+            completedLoadingMs, loadingProbe.InputReady))
+        std::fprintf(stderr, "[vita-native-batches] incomplete ledger\n");
+#endif
     FSO::Files::PublishVitaSpritePayloads();
     consoleKeyboard.Close();
     SDL_StopTextInput();
