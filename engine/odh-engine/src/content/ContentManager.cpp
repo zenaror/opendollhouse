@@ -6,6 +6,7 @@
 // FSO.Content — see ContentManager.h
 #include "files/SafeFile.h" // FIX(sims) SAVE
 #include "content/ContentManager.h"
+#include "common/VitaVmMetadataTrace.h"
 #include "files/Hash.h"
 #include "files/TS1DirectoryOrder.h"
 #include "content/TS1GlobalDefinition.h"
@@ -181,6 +182,9 @@ static std::vector<std::string> DownloadObjectFiles(const std::string& root) {
 }
 
 void WorldObjectProvider::Init(bool withSprites) {
+#if defined(__vita__)
+    PendingPersonWords.clear();
+#endif
     RefreshedPatternCaches.clear();
     WithSprites = withSprites;
     Entries.clear();
@@ -285,6 +289,9 @@ void WorldObjectProvider::Init(bool withSprites) {
     // established archive + entry order, binding before decoding, then apply
     // the existing loose override pass below. Do not persist this overlay.
     if (!PIFFRegistry::GetOBJDRewriteNames().empty()) {
+#if defined(__vita__)
+        PendingPersonWords.clear();
+#endif
         Entries.clear();
         scanWithOrder(ArchiveScanMode::ApplyPatches);
     }
@@ -489,9 +496,31 @@ static uint32_t TS1ControllerArchiveSignature(const WorldObjectProvider& provide
     return order.Digest();
 }
 
-uint32_t WorldObjectProvider::ScanArchives(ArchiveScanMode mode, const std::vector<std::vector<std::string>>& manifests) {
+uint32_t WorldObjectProvider::ScanArchives(ArchiveScanMode mode, const std::vector<std::vector<std::string>>& manifests,
+                                           [[maybe_unused]] const decltype(Entries)* cachedIndex) {
     const bool verify = mode == ArchiveScanMode::Verify;
     const bool applyPatches = mode == ArchiveScanMode::ApplyPatches;
+#if defined(__vita__)
+    // The Vita already reads every OBJD to verify the index. Parse only the
+    // indexed person files during verification, and only for the existing warm-up.
+    const bool collectPeople = !applyPatches && FSO::Common::VitaVmMetadataTrace::WarmArchivedDefinitions;
+    constexpr size_t wordBudget = 128 * 1024;
+    size_t wordBytes = 0;
+    std::unordered_set<const FarEntry*> personFiles;
+    if (collectPeople && verify && cachedIndex) {
+        try {
+            for (const auto& item : *cachedIndex) {
+                const auto& ref = item.second;
+                if (!ref.Person || ref.FarIndex < 0 || size_t(ref.FarIndex) >= Archives.size()) continue;
+                const auto& members = Archives[ref.FarIndex].EntriesByName;
+                const auto member = members.find(ToLowerInvariant(ref.FileName + ".iff"));
+                if (member != members.end()) personFiles.insert(&member->second);
+            }
+        } catch (const std::bad_alloc&) {
+            personFiles.clear();
+        }
+    }
+#endif
     const auto archiveRanks = verify ? std::vector<size_t>() : TS1ObjectArchiveRanks(*this, ContentManager->SimsCompleteDir);
     std::vector<std::tuple<size_t, size_t, size_t, uint32_t>> orderedControllers;
     FSO::Files::Hash definitions;
@@ -542,7 +571,11 @@ uint32_t WorldObjectProvider::ScanArchives(ArchiveScanMode mode, const std::vect
                         definitions.Update(chunk->ChunkData, int32_t(chunk->ChunkData.size()));
                 }
             }
+#if defined(__vita__)
+            if (verify && !personFiles.count(fe)) continue;
+#else
             if (verify) continue;
+#endif
             std::vector<Chunks::OBJD*> objs;
             try { objs = iff.List<Chunks::OBJD>(); }
             catch (std::exception& e) {
@@ -552,6 +585,26 @@ uint32_t WorldObjectProvider::ScanArchives(ArchiveScanMode mode, const std::vect
             }
             for (size_t index = 0; index < objs.size(); ++index) {
                 const auto* obj = objs[index];
+#if defined(__vita__)
+                if (collectPeople && obj->ObjectType == Chunks::OBJDType::Person &&
+                    !PendingPersonWords.count(obj->GUID)) {
+                    const auto& winners = verify ? *cachedIndex : Entries;
+                    const auto winner = winners.find(obj->GUID);
+                    const bool selected = verify
+                        ? winner != winners.end() && winner->second.Person &&
+                          winner->second.FarIndex == int32_t(fi) &&
+                          ToLowerInvariant(winner->second.FileName + ".iff") == ToLowerInvariant(fe->Filename)
+                        : winner == winners.end();
+                    const size_t bytes = (obj->RawData.size() + 2) * sizeof(uint16_t);
+                    if (selected && bytes <= wordBudget - wordBytes) {
+                        try {
+                            PendingPersonWords.emplace(obj->GUID, ArchivedPersonWords{fe, CaptureDefinitionWords(*obj)});
+                            wordBytes += bytes;
+                        } catch (const std::bad_alloc&) { /* the lot can still read this definition */ }
+                    }
+                }
+                if (verify) continue;
+#endif
                 if (Entries.find(obj->GUID) != Entries.end()) continue; //first archive wins (base game before expansions)
                 GameObjectReference ref;
                 ref.ID = obj->GUID;
@@ -718,7 +771,12 @@ bool WorldObjectProvider::LoadCache(const std::string& path, uint64_t stamp) {
     }
     if (!headerOk || cachedEntries.size() != rowCount) return false;
     const bool needsVerification = stamp == 0 || cachedStamp != stamp;
-    if (needsVerification && ScanArchives(ArchiveScanMode::Verify) != definitionDigest) return false;
+    if (needsVerification && ScanArchives(ArchiveScanMode::Verify, {}, &cachedEntries) != definitionDigest) {
+#if defined(__vita__)
+        PendingPersonWords.clear();
+#endif
+        return false;
+    }
     ArchiveDefinitions = definitionDigest;
     Entries = std::move(cachedEntries);
     if (needsVerification && stamp != 0) SaveCache(path, stamp);
@@ -845,6 +903,7 @@ size_t WorldObjectProvider::PrepareArchivedPersonDefinitions(const std::vector<u
     struct Candidate { int32_t archive; const FarEntry* entry; uint32_t guid; };
     std::vector<Candidate> candidates;
     candidates.reserve(guids.size());
+    size_t prepared = 0;
     for (const auto guid : guids) {
         const auto found = Entries.find(guid);
         if (found == Entries.end() || Cache.count(guid)) continue;
@@ -858,12 +917,23 @@ size_t WorldObjectProvider::PrepareArchivedPersonDefinitions(const std::vector<u
         const auto entry = archive.EntriesByName.find(ToLowerInvariant(filename));
         if (entry == archive.EntriesByName.end() || entry->second.DataLength <= 0 ||
             uint64_t(entry->second.DataLength) > UINT32_MAX) continue;
+#if defined(__vita__)
+        const auto pending = PendingPersonWords.find(guid);
+        if (pending != PendingPersonWords.end() && pending->second.Member == &entry->second) {
+            found->second.PersonDefinition = std::move(pending->second.Words);
+            PendingPersonWords.erase(pending);
+            ++prepared;
+            continue;
+        }
+#endif
         candidates.push_back({ref.FarIndex, &entry->second, guid});
     }
+#if defined(__vita__)
+    PendingPersonWords.clear();
+#endif
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         return std::tie(a.archive, a.entry->DataOffset, a.guid) < std::tie(b.archive, b.entry->DataOffset, b.guid);
     });
-    size_t prepared = 0;
     for (size_t begin = 0; begin < candidates.size();) {
         const auto& first = candidates[begin];
         size_t end = begin + 1;

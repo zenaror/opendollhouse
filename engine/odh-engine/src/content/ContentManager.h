@@ -243,6 +243,15 @@ private:
     std::vector<std::unique_ptr<IffFile>> OwnedIffs;
     std::vector<std::unique_ptr<OTFFile>> OwnedOtfs;
 
+#if defined(__vita__)
+    // Keep the verified words private until the lot asks for this exact FAR member.
+    struct ArchivedPersonWords {
+        const FSO::Files::FAR1::FarEntry* Member;
+        std::shared_ptr<const std::vector<uint16_t>> Words;
+    };
+    std::unordered_map<uint32_t, ArchivedPersonWords> PendingPersonWords;
+#endif
+
     uint32_t ArchiveLayout = 0;
     uint32_t ArchiveDefinitions = 0;
     uint64_t ArchiveIdentity = 0;
@@ -253,7 +262,8 @@ public:
 private:
     void SaveCache(const std::string& path, uint64_t stamp);
     enum class ArchiveScanMode { Index, Verify, ApplyPatches };
-    uint32_t ScanArchives(ArchiveScanMode mode, const std::vector<std::vector<std::string>>& manifests = {});
+    uint32_t ScanArchives(ArchiveScanMode mode, const std::vector<std::vector<std::string>>& manifests = {},
+                          const decltype(Entries)* cachedIndex = nullptr);
     IffFile* LoadIffFromArchives(const std::string& name, int32_t preferredFar);
     OTFFile* LoadOtfFromArchives(const std::string& name);
 public:
