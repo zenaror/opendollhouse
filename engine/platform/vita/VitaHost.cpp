@@ -45,6 +45,7 @@
 #include "common/TS1/TS1PersonBirth.h"
 #endif
 #include "app/front/FrontEnd.h"
+#include "app/front/LotSave.h"
 #include "app/front/FrontAudio.h"
 #include "audio/GameAudio.h"
 #include "core/png.h"
@@ -817,6 +818,8 @@ int Run(Options options) {
     FSO::Common::VitaHudTrace::FastCopy=localMarkerEnabled("vita-neon-copy", traceMarkerError);
     FSO::Common::VitaRouteTrace::Enabled=lotTrace::Enabled&&localMarkerEnabled("vita-route-trace", traceMarkerError);
     FSO::Common::TS1RoutePolicy::IndexedWeights=featureEnabled("vita-route-grid", traceMarkerError);
+    simapp::front::PortableReuseLotPictures =
+        featureEnabled("vita-save-reuse-pictures", traceMarkerError);
     FSO::SimAntics::Engine::VMThread::PortablePersonCheck =
         featureEnabled("vita-vm-person-check", traceMarkerError);
     FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =

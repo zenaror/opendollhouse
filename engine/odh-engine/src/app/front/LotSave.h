@@ -17,6 +17,12 @@ class VMTS1LotSaver;
 namespace simapp { namespace front {
 class NhoodModel;
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+/// Set once by the Vita host before opening a lot. Both thumbnails still
+/// use independent filters on the original RGB565 surface.
+inline bool PortableReuseLotPictures = false;
+#endif
+
 /// Prepares the lot's map pictures in memory, restoring the live view afterward.
 /// Does not write a save or advance the simulation.
 void RenderPictures(LotSession& session, const std::string& source, VMTS1LotSaver& saver);

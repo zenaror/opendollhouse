@@ -65,6 +65,12 @@ namespace simapp { namespace front {
 // The DVD saves independently resized full/half pairs. The second image adds
 // roofs to the retained base canvas; the first inherits the live roof view.
 static const int kPictureGrid = 4;
+
+struct HalfPictures {
+    std::array<FSO::Common::TS1::LotPictureSurface, 2> Images;
+    FSO::Common::TS1::LotPictureMetadata Metadata;
+};
+
 struct PictureProgress {
     double Units = 0, Total = 0;
     void Add(double u) {
@@ -106,7 +112,8 @@ static std::pair<int, int> LotPictureCentroid(const FSO::SimAntics::VMArchitectu
 static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     const LotPicturePlan& requested,const std::vector<uint8_t>& heights,float scale,
     int centroidX,int centroidY,LotPictureMetadata& metadata,PictureProgress& prog,
-    std::optional<int8_t> exportLevel = std::nullopt) {
+    std::optional<int8_t> exportLevel = std::nullopt,
+    HalfPictures* half = nullptr) {
     auto world = s.World();
     auto ctx = s.Context();
     auto bp = s.Blueprint;
@@ -178,7 +185,13 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     const int width=int(requested.RequestedWidth/scale+.5f);
     const int height=int(requested.RequestedHeight/scale+.5f);
     if(width<=0 || height<=0)throw std::runtime_error("Invalid lot-picture canvas");
+    // When bounds cross, keep the existing upper-edge result without
+    // invoking std::clamp on an invalid interval.
+    const auto edge=[half](int offset,int lower,int upper) {
+        return half && lower>upper ? upper : std::clamp(offset,lower,upper);
+    };
     int screenX, screenY;
+    bool canReuse = false;
     if (exportLevel) {
         // Center on the midpoint of the buildable centroid's ground tile.
         // Both floor images keep this ground registration.
@@ -186,8 +199,9 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
         screenY = height / 2 - 8 * (centroidX + centroidY + 1);
     } else {
         const auto bounds=PlanLotPictures(heights,arch->Width,width,height,1,0,58);
-        screenX=(std::clamp(requested.OffsetX,bounds.MinX,bounds.MaxX)+1)&~3;
-        screenY=std::clamp(requested.OffsetY,bounds.MinY,bounds.MaxY);
+        canReuse = half && bounds.MinX<=bounds.MaxX && bounds.MinY<=bounds.MaxY;
+        screenX=(edge(requested.OffsetX,bounds.MinX,bounds.MaxX)+1)&~3;
+        screenY=edge(requested.OffsetY,bounds.MinY,bounds.MaxY);
         const int shift=scale==.25f?2:3;
         metadata={(16*(centroidX-centroidY)+screenX)>>shift,
             (8*(centroidX+centroidY)+screenY)>>shift,bounds.BaseYOff>>shift,0,0};
@@ -267,7 +281,33 @@ static std::array<LotPictureSurface,2> RenderPicturePair(LotSession& s,
     }
     if (exportLevel)
         return {{ResizeLotPictureTo(canvases[0],wallsDown ? 330 : 64,wallsDown ? 220 : 48),{}}};
-    return {{ResizeLotPicture(canvases[0],scale,scale),ResizeLotPicture(canvases[1],scale,scale)}};
+    std::array<LotPictureSurface,2> full{{ResizeLotPicture(canvases[0],scale,scale),
+                                         ResizeLotPicture(canvases[1],scale,scale)}};
+    // The half-size request is rounded down before projection. An odd
+    // height can shift the origin by up to four source rows.
+    if (canReuse && scale==.25f && requested.RequestedWidth%2==0 && requested.RequestedHeight>=2) {
+        const int halfHeight=8*(requested.RequestedHeight/2);
+        const auto bounds=PlanLotPictures(heights,arch->Width,width,halfHeight,1,0,58);
+        const int halfX=(edge(requested.OffsetX,bounds.MinX,bounds.MaxX)+1)&~3;
+        const int halfY=edge(requested.OffsetY,bounds.MinY,bounds.MaxY);
+        const int skipRows=screenY-halfY;
+        if (bounds.MinX<=bounds.MaxX && bounds.MinY<=bounds.MaxY &&
+            halfX==screenX && skipRows>=0 && skipRows<=height-halfHeight) {
+            half->Metadata={(16*(centroidX-centroidY)+screenX)>>3,
+                (8*(centroidX+centroidY)+halfY)>>3,bounds.BaseYOff>>3,0,0};
+            for (size_t i=0;i<2;++i) {
+                if (skipRows) {
+                    auto& pixels=canvases[i].Pixels;
+                    std::move(pixels.begin()+size_t(width)*skipRows,pixels.end(),pixels.begin());
+                }
+                canvases[i].Height=halfHeight;
+                canvases[i].Pixels.resize(size_t(width)*halfHeight);
+                half->Images[i]=ResizeLotPicture(canvases[i],.125f,.125f);
+            }
+            prog.Add(1+kPictureGrid*kPictureGrid);
+        }
+    }
+    return full;
 }
 
 void RenderPictures(LotSession& s,const std::string&,VMTS1LotSaver& saver) {
@@ -280,10 +320,22 @@ void RenderPictures(LotSession& s,const std::string&,VMTS1LotSaver& saver) {
     const auto [cx, cy] = LotPictureCentroid(*arch);
     FSO::Files::LoadProgress::Step("save: house pictures");
     PictureProgress progress;progress.Total=2*(1+kPictureGrid*kPictureGrid);progress.Add(0);
+    HalfPictures halfPictures;
+    HalfPictures* reuse = nullptr;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (PortableReuseLotPictures) reuse = &halfPictures;
+#endif
     for(int half=0;half<2;++half) {
         auto requested=plan;if(half){requested.RequestedWidth/=2;requested.RequestedHeight/=2;}
         LotPictureMetadata metadata;
-        const auto pair=RenderPicturePair(s,requested,heights,half?.125f:.25f,cx,cy,metadata,progress);
+        std::array<LotPictureSurface,2> pair;
+        if (half && reuse && halfPictures.Images[0].Valid() && halfPictures.Images[1].Valid()) {
+            pair=std::move(halfPictures.Images);
+            metadata=halfPictures.Metadata;
+        } else {
+            pair=RenderPicturePair(s,requested,heights,half?.125f:.25f,cx,cy,metadata,progress,
+                std::nullopt,reuse);
+        }
         const auto baseTrim=TrimLotPicture(pair[0]),roofTrim=TrimLotPicture(pair[1]);
         metadata=PlaceLotPictures(metadata,baseTrim,roofTrim);
         for(int roof=0;roof<2;++roof) {
