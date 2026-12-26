@@ -19,6 +19,9 @@
 #include "simantics/engine/VMActionCallback.h"
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMBreakPoint.h"
+#include "simantics/primitives/VMExpression.h"
+#include "simantics/primitives/VMSetToNext.h"
+#include "simantics/model/VMSetToNextCache.h"
 #include "simantics/engine/VMPrimitiveRegistration.h"
 #include "simantics/engine/VMDialogOperand.h"
 #include "simantics/entities/VMEntity.h"
@@ -911,6 +914,7 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         Entity->Delete(true, Context);
 
                     ContinueExecution = false;
+                    if (IsCheck && PortablePersonCheck && TryPortablePersonCheck()) continue;
                     NextInstruction();
                 }
             } else //interaction owner is dead, rip
@@ -1066,6 +1070,78 @@ void VMThread::EvaluateQueuePriorities() {
             Entity->SetFlag(VMEntityFlags::InteractionCanceled, true);
         }
     }
+}
+
+// Global 355 walks the person registry to test membership. The ordinary
+// Set To Next operation restarts its search for the cursor on each iteration.
+// Only collapse this exact instruction graph, and keep the interpreter's
+// logical instruction count and frame contents for the caller.
+bool VMThread::TryPortablePersonCheck() {
+    auto& machine = *Context->VM;
+    if (!machine.TS1 || !machine.PortableAtomicOwners || !machine.PortableBudgetActive ||
+        machine.OnTraceInstruction || machine.OnTraceFrameReturn ||
+        ThreadBreak != VMThreadBreakMode::Active || TS1SynchronousActive || TS1NamedCheckActive ||
+        Stack.empty() || !Stack.back() || Stack.back()->IsRoutingFrame()) return false;
+#if defined(__vita__)
+    if (FSO::Common::VitaLotTrace::Enabled) return false;
+#endif
+    auto& frame = *Stack.back();
+    const auto* routine = frame.Routine;
+    if (!routine || routine->ID != 355 || frame.InstructionPointer != 0 ||
+        routine->Arguments != 0 || routine->Locals != 1 || frame.Locals.size() != 1 ||
+        frame.SpecialResult != VMSpecialResult::Normal || !Context->SetToNextCache ||
+        !Context->Primitives[2] || !Context->Primitives[31]) return false;
+
+    using Op = Primitives::VMExpressionOperator;
+    using Scope = Scopes::VMVariableScope;
+    const auto& code = routine->Instructions;
+    if (code.size() != 5) return false;
+    const auto matches = [&](size_t pc, Op type, Scope lhs, Scope rhs, int yes, int no) {
+        const auto& ins = code[pc];
+        if (ins.Opcode != 2 || !ins.Operand || ins.Breakpoint ||
+            ins.TruePointer != yes || ins.FalsePointer != no) return false;
+        const auto& expr = static_cast<const Primitives::VMExpressionOperand&>(*ins.Operand);
+        return expr.Operator == type && expr.LhsOwner == lhs && expr.RhsOwner == rhs &&
+               expr.LhsData == 0 && expr.RhsData == 0;
+    };
+    if (!matches(0, Op::LessThanOrEqualTo, Scope::StackObjectID, Scope::Literal, 255, 1) ||
+        !matches(1, Op::Assign, Scope::Local, Scope::StackObjectID, 2, 253) ||
+        !matches(2, Op::Assign, Scope::StackObjectID, Scope::Literal, 3, 253) ||
+        !matches(4, Op::Equals, Scope::Local, Scope::StackObjectID, 254, 3)) return false;
+
+    const auto& scan = code[3];
+    if (scan.Opcode != 31 || !scan.Operand || scan.Breakpoint ||
+        scan.TruePointer != 4 || scan.FalsePointer != 255) return false;
+    const auto& walk = static_cast<const Primitives::VMSetToNextOperand&>(*scan.Operand);
+    const int16_t wanted = frame.StackObjectID();
+    if (wanted <= 0 || walk.SearchType() != Primitives::VMSetToNextSearchType::Person ||
+        walk.TargetOwner != Scope::StackObjectID || walk.TargetData != 0) return false;
+
+    // Tick already charged the first instruction. Each visited person costs
+    // one Set To Next and one comparison. Exhaustion costs one final search.
+    int32_t remaining = 2;
+    bool found = false;
+    for (const auto* person : Context->SetToNextCache->TS1Persons) {
+        if (person->Dead) continue;
+        remaining += 2;
+        if (remaining > MAX_CHECK_LOOP_COUNT - TicksThisFrame) return false;
+        if (person->ObjectID == wanted) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) ++remaining;
+    if (remaining > MAX_CHECK_LOOP_COUNT - TicksThisFrame) return false;
+
+    TicksThisFrame += remaining;
+    frame.Locals[0] = wanted;
+    frame.StackObjectRawID = found ? wanted : 0;
+    frame.StackObject = machine.GetObjectById(frame.StackObjectRawID);
+    frame.PrimitiveState = 0;
+    frame.TS1LegacyReach = false;
+    Pop(found ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE,
+        found ? 254 : 255);
+    return true;
 }
 
 void VMThread::NextInstruction() {

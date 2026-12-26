@@ -61,6 +61,7 @@
 #include "common/VitaMemoryTrace.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
+#include "simantics/engine/VMThread.h"
 #include "common/TS1AnimationBindingPolicy.h"
 #include "common/TS1ModelPosePolicy.h"
 #if defined(ODH_VITA_PSP2_TOOLING)
@@ -816,6 +817,8 @@ int Run(Options options) {
     FSO::Common::VitaHudTrace::FastCopy=localMarkerEnabled("vita-neon-copy", traceMarkerError);
     FSO::Common::VitaRouteTrace::Enabled=lotTrace::Enabled&&localMarkerEnabled("vita-route-trace", traceMarkerError);
     FSO::Common::TS1RoutePolicy::IndexedWeights=featureEnabled("vita-route-grid", traceMarkerError);
+    FSO::SimAntics::Engine::VMThread::PortablePersonCheck =
+        featureEnabled("vita-vm-person-check", traceMarkerError);
     FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =
         featureEnabled("vita-native-sprite-texel-axes", traceMarkerError);
     FSO::LotView::PortableSceneFramePool::Enabled =

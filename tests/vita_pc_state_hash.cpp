@@ -275,6 +275,7 @@ int main(int argc,char** argv) {
         const int pointerX=std::stoi(argv[8]),pointerY=std::stoi(argv[9]);
         Check(profile.rfind("camera-",0)==0 || profile=="default" || profile=="route" || profile=="prefilter" || profile=="worker" ||
               profile=="rtti-admission" || profile=="object-damage" ||
+              profile=="person-check" || profile=="person-check-reference" ||
               profile=="native-hud-reference" || profile=="native-hud" ||
               profile=="native-hud-coverage" || profile=="native-hud-coverage-reference" ||
               profile=="bound-animation" || profile=="bound-animation-checked" ||
@@ -284,6 +285,8 @@ int main(int argc,char** argv) {
 #ifdef ODH_EQUIVALENCE_CANDIDATE
         FSO::SimAntics::Primitives::VMFindBestObjectForFunction::PortableFilteredSearch=profile=="prefilter";
         VMContext::PortableCastAdmission=profile=="rtti-admission";
+        const bool personCheckProof = profile=="person-check" || profile=="person-check-reference";
+        Engine::VMThread::PortablePersonCheck = profile=="person-check";
         FSO::Common::TS1AnimationBindingPolicy::Enabled=profile=="bound-animation" || profile=="bound-animation-checked";
         FSO::Common::TS1AnimationBindingPolicy::Verify=profile=="bound-animation-checked";
         FSO::Common::TS1ModelPosePolicy::Enabled=profile=="model-pose" || profile=="model-pose-checked";
@@ -418,9 +421,11 @@ int main(int argc,char** argv) {
                     lot.World()->State.CenterTile(referenceCenter);
                 }
                 if (offscreenProof) lot.ConfigurePortableModelPoses(offscreenEnabled,true);
+                if (personCheckProof) lot.VM()->BeginPortableOwnerPass([] { return false; });
 #endif
                 lot.Update(1,true);
 #ifdef ODH_EQUIVALENCE_CANDIDATE
+                if (personCheckProof) lot.VM()->EndPortableOwnerBudget();
                 if (offscreenProof) lot.ConfigurePortableModelPoses(offscreenEnabled,false);
                 // App's original owner performs this visual pass after VM ticks.
                 // Compare the same fractions with and without the portable policy.

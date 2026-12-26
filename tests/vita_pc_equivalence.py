@@ -8,8 +8,9 @@ revisions. No game files or saves are stored in the repository. Example:
     --candidate-build /tmp/new-build --data-root /path/to/TheSims \
     --seed-root /path/to/private/seed --output /tmp/odh-state-hashes
 
-An optional route or prefilter profile compares the explicit experiment with
-the candidate default. Every run starts from its own copy of the same seed.
+Optional profiles compare experiments with their reference paths. The
+person-check profile runs both sides with the same portable owner policy.
+Every run starts from its own copy of the same seed.
 """
 import argparse
 import hashlib
@@ -173,7 +174,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--houses", type=int, nargs="+", default=[69, 85, 94, 43, 26])
     parser.add_argument("--frames", type=int, default=600)
-    parser.add_argument("--profile", choices=["route", "route-marker", "prefilter", "worker", "native-hud",
+    parser.add_argument("--profile", choices=["route", "route-marker", "prefilter", "worker", "native-hud", "person-check",
         "environment-delta", "environment-events", "environment-events-checked", "visual-events", "visual-events-checked",
         "bound-animation", "bound-animation-checked", "model-pose", "model-pose-checked",
         "offscreen-model", "offscreen-model-camera", "rtti-admission", "native-hud-coverage", "camera-batch", "object-damage"], action="append", default=[])
@@ -222,6 +223,9 @@ def main() -> int:
                 reference = profile+"-reference"
                 left = run_probe(probes[1], output / f"{house}-{reference}",
                                  data, seed, house, args.frames, reference, args.keep_profiles,args.pointer)
+            if profile == "person-check":
+                left = run_probe(probes[1], output / f"{house}-person-check-reference",
+                                 data, seed, house, args.frames, "person-check-reference", args.keep_profiles,args.pointer)
             if profile == "camera-batch":
                 left = run_probe(probes[1], output / f"{house}-camera-reference",
                                  data, seed, house, args.frames, "camera-reference", args.keep_profiles,args.pointer)

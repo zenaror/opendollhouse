@@ -117,6 +117,8 @@ public:
     std::unordered_map<int32_t, int16_t> MotiveAdChanges;
     const Files::Formats::IFF::Chunks::TTABInteraction* TS1CheckedInteraction = nullptr;
     VMPrimitiveExitCode LastStackExitCode = VMPrimitiveExitCode::GOTO_FALSE;
+    // Set by the Vita profile before starting the simulation owner.
+    inline static bool PortablePersonCheck = false;
     static constexpr int32_t MAX_CHECK_LOOP_COUNT = 20000; // TS1(sims): see VMThread::Tick
 
     std::shared_ptr<Model::TSOPlatform::VMAsyncState> BlockingState;
@@ -219,6 +221,7 @@ private:
     void EvaluateQueuePriorities();
     void UnwindLegacyTS1MoveAside(VMEntity* destination);
     void EndCurrentInteraction(); // TS1(sims): FreeSO
+    bool TryPortablePersonCheck();
     void NextInstruction();
     void ExecuteInstruction(VMStackFrame* frame);
     void HandleResult(VMStackFrame* frame, VMInstruction* instruction, VMPrimitiveExitCode result);
