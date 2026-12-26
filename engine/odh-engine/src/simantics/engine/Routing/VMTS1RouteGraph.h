@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include "core/math.h"
+#include <array>
 #include <cstdint>
 #include <vector>
 #include <unordered_map>
@@ -59,6 +60,14 @@ private:
             return size_t(uint32_t(key)*0x9e3779b1u ^ uint32_t(key>>32)*0x85ebca6bu);
         }
     };
+    // Compact broad phase for rooms below the spatial grid threshold.
+    struct SmallWeightIndex {
+        std::array<uint64_t, 32> X{}, Y{};
+        uint64_t Solid = 0;
+        const TS1RouteRect* Source = nullptr;
+        size_t Count = 0;
+    } SmallWeights;
+    uint64_t SmallCandidates(const TS1RouteRect&) const;
     struct RouteWeightGrid {
         std::unordered_map<uint64_t,std::vector<uint32_t>,WeightCellHash> Cells;
         std::vector<uint32_t> Global;
@@ -88,7 +97,7 @@ private:
     int FilterLinear(const TS1RouteRect&) const;
     int Filter(const TS1RouteRect&) const;
     int Region(const TS1RouteRect&) const;
-    bool Grow(TS1RouteRect&);
+    bool Grow(TS1RouteRect&, int initial);
     int AddRegion(const TS1RouteRect&);
     int AddNode(int candidate,int region,int weight);
     bool AppendEdge(int node);

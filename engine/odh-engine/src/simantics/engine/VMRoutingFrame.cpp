@@ -471,8 +471,7 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
     if (options.LimitSize) options.MaxSize=128;
     const int64_t budget=std::min<int64_t>(1000,int64_t(tileCount)*goals.size()+50);
     VMTS1RouteGraph graph;
-    graph.EnableIndexedWeights(FSO::Common::TS1RoutePolicy::UseIndexedWeights() &&
-        weightsA.size()+weightsB.size()>=48);
+    graph.EnableIndexedWeights(FSO::Common::TS1RoutePolicy::UseIndexedWeights());
     const st::Point start(position.x,position.y);
     const auto run=[&](TS1RouteGraphOptions config) {
         const bool begun=[&]{

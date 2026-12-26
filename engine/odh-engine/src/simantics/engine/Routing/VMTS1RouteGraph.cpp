@@ -16,6 +16,7 @@ st::Point Center(const TS1RouteRect& r){return {(r.X1+r.X2)/2,(r.Y1+r.Y2)/2};}
 bool Inside(const TS1RouteRect& a,const TS1RouteRect& b){return a.X1>=b.X1&&a.X2<=b.X2&&a.Y1>=b.Y1&&a.Y2<=b.Y2;}
 int32_t Word(uint32_t v){return v<=0x7fffffff?int32_t(v):int32_t(int64_t(v)-INT64_C(0x100000000));}
 constexpr int WeightCellSize=64;
+constexpr size_t GridThreshold=48;
 int WeightCell(int coord){
  const int div=coord/WeightCellSize;
  return div-(coord<0&&coord%WeightCellSize!=0);
@@ -34,9 +35,41 @@ int VMTS1RouteGraph::FilterLinear(const TS1RouteRect& r)const{
  }
  return found;
 }
+// Each bit names one source rectangle. Wrapping the cell number can
+// introduce false positives, which are checked with Overlaps below.
+static uint64_t CellMask(const std::array<uint64_t, 32>& axis, int low, int high) {
+ const int first = WeightCell(low), last = WeightCell(high - 1);
+ if (last - first >= 31) return UINT64_MAX;
+ uint64_t mask = 0;
+ for (int i = first; i <= last; ++i) mask |= axis[uint32_t(i) & 31];
+ return mask;
+}
+uint64_t VMTS1RouteGraph::SmallCandidates(const TS1RouteRect& r) const {
+ return CellMask(SmallWeights.X, r.X1, r.X2) & CellMask(SmallWeights.Y, r.Y1, r.Y2);
+}
 void VMTS1RouteGraph::PrepareWeightGrid(){
  WeightGrid={};
- if(!IndexRequested||State.Weights.empty())return;
+ SmallWeights = {};
+ if (!IndexRequested || State.Weights.empty()) return;
+ if (State.Weights.size() < GridThreshold) {
+#if defined(__GNUC__) || defined(__clang__)
+  for (size_t i = 0; i < State.Weights.size(); ++i) {
+   const auto& r = State.Weights[i];
+   const uint64_t bit = uint64_t(1) << i;
+   if (r.Weight == INT32_MAX) SmallWeights.Solid |= bit;
+   const auto cover = [bit](auto& axis, int low, int high) {
+    const int first = WeightCell(low), last = WeightCell(high - 1);
+    for (int cell = first; cell <= std::min(last, first + 31); ++cell)
+     axis[uint32_t(cell) & 31] |= bit;
+   };
+   cover(SmallWeights.X, r.X1, r.X2);
+   cover(SmallWeights.Y, r.Y1, r.Y2);
+  }
+  SmallWeights.Source = State.Weights.data();
+  SmallWeights.Count = State.Weights.size();
+#endif
+  return;
+ }
  constexpr size_t maxCells=8192,maxReferences=262144,maxCellsPerRect=64;
  size_t references=0;
  try{
@@ -58,6 +91,23 @@ void VMTS1RouteGraph::PrepareWeightGrid(){
  }catch(const std::bad_alloc&){WeightGrid={};}
 }
 int VMTS1RouteGraph::Filter(const TS1RouteRect& r)const{
+#if defined(__GNUC__) || defined(__clang__)
+ if (IndexRequested && SmallWeights.Count && SmallWeights.Source == State.Weights.data() &&
+     SmallWeights.Count == State.Weights.size() && r.X1 < r.X2 && r.Y1 < r.Y2) {
+  const uint64_t possible = SmallCandidates(r) & ((uint64_t(1) << SmallWeights.Count) - 1);
+  // Source order: first overlapping solid, otherwise last overlapping weight.
+  for (uint64_t solid = possible & SmallWeights.Solid; solid; solid &= solid - 1) {
+   const int i = __builtin_ctzll(solid);
+   if (Overlaps(r, State.Weights[i])) return i;
+  }
+  for (uint64_t weighted = possible & ~SmallWeights.Solid; weighted;) {
+   const int i = 63 - __builtin_clzll(weighted);
+   if (Overlaps(r, State.Weights[i])) return i;
+   weighted ^= uint64_t(1) << i;
+  }
+  return -1;
+ }
+#endif
  if(!IndexRequested||WeightGrid.Source!=State.Weights.data()||WeightGrid.Count!=State.Weights.size()||
     r.X1>=r.X2||r.Y1>=r.Y2)return FilterLinear(r);
  const int x0=WeightCell(r.X1),x1=WeightCell(r.X2-1),y0=WeightCell(r.Y1),y1=WeightCell(r.Y2-1);
@@ -150,10 +200,9 @@ int VMTS1RouteGraph::Region(const TS1RouteRect& r)const{
  for(size_t i=0;i<State.Regions.size();++i)if(Overlaps(r,State.Regions[i]))return int(i);
  return -1;
 }
-bool VMTS1RouteGraph::Grow(TS1RouteRect& r){
+bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
  const auto& o=State.Options;const auto seed=r;
  const auto tooLarge=[&]{return o.LimitSize&&(r.X2-r.X1>o.MaxSize||r.Y2-r.Y1>o.MaxSize);};
- const int initial=Filter(r);
  if(tooLarge()||(initial>=0&&State.Weights[initial].Weight==INT32_MAX)||Region(r)>=0)return false;
  const int step=o.LimitSize?std::max<int32_t>(1,o.MaxSize/4):32;
  int steps[4]={-step,-step,step,step};int zeros=0;
@@ -164,9 +213,26 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r){
   while(steps[side]){
    ++State.GrowthAttempts;const int delta=steps[side];zeros=0;
    int32_t* edges[]={&r.X1,&r.Y1,&r.X2,&r.Y2};*edges[side]+=delta;
-   const int filter=Filter(r);
-   if(tooLarge()||filter!=initial||(filter>=0&&State.Weights[filter].Weight==INT32_MAX)||
-      Region(r)>=0||(initial>=0&&!Inside(r,State.Weights[initial]))){
+   bool blocked = tooLarge() || (initial >= 0 && !Inside(r, State.Weights[initial]));
+   if (!blocked && IndexRequested) {
+    // The accepted rectangle already has the initial weight and no region
+    // overlap. Growth only adds one strip. Any solid in it blocks growth,
+    // but a lower-priority weight cannot replace the existing last match.
+    auto strip = r;
+    switch (side) {
+     case 0: strip.X2 = r.X1 - delta; break;
+     case 1: strip.Y2 = r.Y1 - delta; break;
+     case 2: strip.X1 = r.X2 - delta; break;
+     case 3: strip.Y1 = r.Y2 - delta; break;
+    }
+    const int filter = Filter(strip);
+    blocked = filter > initial || (filter >= 0 && State.Weights[filter].Weight == INT32_MAX) ||
+              Region(strip) >= 0;
+   } else if (!blocked) {
+    const int filter = Filter(r);
+    blocked = filter != initial || Region(r) >= 0;
+   }
+   if(blocked){
     *edges[side]-=delta;steps[side]/=2;
    }else{accepted=true;break;}
   }
@@ -202,7 +268,7 @@ bool VMTS1RouteGraph::AppendEdge(int node){
 }
 bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>& goals,
  const std::vector<TS1RouteRect>& a,const std::vector<TS1RouteRect>& b,const TS1RouteGraphOptions& options){
- State={};WeightGrid={};Search={};Search.Active=IndexRequested;State.Options=options;State.Start=start;State.Goals=goals;
+ State={};WeightGrid={};Search={};State.Options=options;State.Start=start;State.Goals=goals;
  // Defensive coordinate domain leaves headroom for source growth/midpoints.
  const auto coord=[](int x){return x>=-0x10000000&&x<=0x10000000;};
  const auto rect=[&](const TS1RouteRect& r){return coord(r.X1)&&coord(r.X2)&&coord(r.Y1)&&coord(r.Y2)&&r.X1<r.X2&&r.Y1<r.Y2;};
@@ -212,15 +278,17 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
     !std::all_of(a.begin(),a.end(),rect)||!std::all_of(b.begin(),b.end(),rect)||
     !std::all_of(goals.begin(),goals.end(),[&](const auto& g){return rect(g.Rect);})){State.Stage=TS1RouteGraphStage::Failed;return false;}
  State.Weights=a;State.Weights.insert(State.Weights.end(),b.begin(),b.end());
+ // Small rooms use bounded masks instead of allocating both spatial grids.
+ Search.Active=IndexRequested && State.Weights.size()>=GridThreshold;
  PrepareWeightGrid();
- TS1RouteRect initial{start.X,start.Y,start.X+1,start.Y+1,0};Grow(initial);
+ TS1RouteRect initial{start.X,start.Y,start.X+1,start.Y+1,0};Grow(initial, Filter(initial));
  if(AddRegion(initial)<0||AddNode(-1,0,0)<0||AddNode(-1,-1,0)<0)return false;
  for(size_t i=0;i<goals.size();++i){
   State.Starts.push_back(-1);State.Ends.push_back(-1);
   auto r=goals[i].Rect;const int filter=Filter(r);
   if(filter>=0&&State.Weights[filter].Weight==INT32_MAX)continue;
   int region=Region(r);
-  if(region<0){if(!Grow(r))continue;r.Weight=filter<0?0:State.Weights[filter].Weight;region=AddRegion(r);if(region<0)return false;}
+  if(region<0){if(!Grow(r, filter))continue;r.Weight=filter<0?0:State.Weights[filter].Weight;region=AddRegion(r);if(region<0)return false;}
   const int end=AddNode(int(i),region,State.Regions[region].Weight);if(end<0)return false;
   State.Ends.back()=end;const int begin=AddNode(int(i),0,goals[i].Rect.Weight);if(begin<0)return false;State.Starts.back()=begin;
  }
@@ -235,7 +303,7 @@ bool VMTS1RouteGraph::Perimeter(int node){
   if(filter>=0&&State.Weights[filter].Weight==INT32_MAX)hit=State.Weights[filter];
   else{
    int regionID=Region(seed);
-   if(regionID<0){hit=seed;if(!Grow(hit)){State.Stage=TS1RouteGraphStage::InvalidGrowth;return false;}
+   if(regionID<0){hit=seed;if(!Grow(hit, filter)){State.Stage=TS1RouteGraphStage::InvalidGrowth;return false;}
     hit.Weight=filter<0?State.Options.DefaultWeight:State.Weights[filter].Weight;
     regionID=AddRegion(hit);if(regionID<0)return false;
    }
