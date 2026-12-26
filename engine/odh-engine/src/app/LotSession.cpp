@@ -1846,6 +1846,13 @@ void LotSession::RespondDialog(int code, const std::string& text) {
 }
 
 void LotSession::Draw() {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    double unused = 0;
+    Draw(nullptr, unused);
+}
+
+void LotSession::Draw(const std::function<double()>* clock, double& lightingMs) {
+#endif
     RefreshPortableModelsForDraw();
 #if defined(__vita__)
     namespace trace = FSO::Common::VitaLotTrace;
@@ -1861,7 +1868,13 @@ void LotSession::Draw() {
             ApplyMouseCut(false);
         }
     }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    const double started = clock && *clock ? (*clock)() : 0;
+#endif
     if (_VM && _VM->Context) _VM->Context->PrepareVisualLighting();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (clock && *clock) lightingMs = (*clock)() - started;
+#endif
 #if defined(__vita__)
     const auto drawStart = trace::Enabled ? trace::Now() : 0;
     if (trace::Enabled) trace::Current.WorldPrepare += drawStart - prepareStart;

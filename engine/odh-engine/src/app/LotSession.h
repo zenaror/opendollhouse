@@ -197,6 +197,9 @@ public:
     // ---- view ----
     /// World::Draw into LastFrame() (sized like the view).
     void Draw();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    void Draw(const std::function<double()>* clock, double& lightingMs);
+#endif
     FSO::LotView::Framebuffer& LastFrame() { return Frame; }
     void Rotate(int dir, std::optional<st::Point> viewportSize = {}); // +1 clockwise
     void ConstrainDesktopCamera(st::Point viewportSize);

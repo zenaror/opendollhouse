@@ -21,6 +21,7 @@ class BatchLedger {
     };
     std::vector<Row> rows;
     uint32_t batches = 0;
+    bool started = false;
     bool overflow = false;
     void Append(Row row) {
         if (rows.size() == rows.capacity()) overflow = true;
@@ -29,13 +30,21 @@ class BatchLedger {
 public:
     void Start(simapp::App::Config& config) {
         rows.reserve(16384);
-        config.CompletedTick = [this](simapp::LotSession& lot) { Population(lot); };
-        config.CompletedBatch = [this](double start, double advanced, double lit, double end) {
+        config.CompletedTick = [this](simapp::LotSession& lot) {
+            if (started) Population(lot);
+        };
+        config.CompletedBatch = [this](double start, double vm, double lighting, double finish) {
+            if (!started) return;
             ++batches;
-            Append({-1, uint64_t(start * 1000), uint32_t((advanced - start) * 1000),
-                    uint32_t((lit - advanced) * 1000), uint32_t((end - lit) * 1000), -1});
+            Append({-1, uint64_t(start * 1000), uint32_t(vm * 1000),
+                    uint32_t(lighting * 1000), uint32_t(finish * 1000), -1});
         };
     }
+    void Begin(simapp::LotSession& lot) {
+        started = true;
+        Population(lot);
+    }
+private:
     void Population(simapp::LotSession& lot) {
         auto* vm = lot.VM();
         int count = 0;
@@ -44,6 +53,7 @@ public:
                 dynamic_cast<FSO::SimAntics::VMAvatar*>(entity)) ++count;
         Append({vm->Context->Clock->Ticks, 0, 0, 0, 0, count});
     }
+public:
     bool Finish(const std::string& path, double endMs, double inputMs) const {
         FILE* file = std::fopen(path.c_str(), "wb");
         if (!file) return false;

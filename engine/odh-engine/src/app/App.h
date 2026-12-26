@@ -78,9 +78,10 @@ public:
         bool PortableTravelLoadingVariants = false;
         bool PortableDeferredSimulation = false; // Host owns scheduling of a stable Life snapshot.
         double PortableSimulationBatchMs = 0; // Explicit batch budget for the separate simulation owner.
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
         // The private ledger observes the game owner only, never the presenter.
         std::function<void(LotSession&)> CompletedTick;
+        // Start time, followed by the three exclusive phase durations in ms.
         std::function<void(double, double, double, double)> CompletedBatch;
 #endif
         std::function<bool(std::shared_ptr<const FSO::LotView::PortableSceneFrame>)> WarmPortableGpu;
@@ -310,7 +311,7 @@ private:
     bool CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const;
     std::optional<double> _DeferredSimulationMs;
     bool _DeferredSimulationCompleted = false;
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     double _BatchStart = 0, _BatchAdvanced = 0, _BatchLit = 0;
 #endif
     // TS1(sims): L+R chord: a shoulder press waits a few frames to see whether the other shoulder joins it

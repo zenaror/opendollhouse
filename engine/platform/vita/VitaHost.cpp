@@ -545,8 +545,19 @@ int Run(Options options) {
        !cadenceLedger.Start((options.cache/"vita-native-cadence.csv").string()))
         std::fprintf(stderr,"[vita-native-cadence] cannot start ledger\n");
     uint64_t visiblePublication=0;
+#if defined(ODH_VITA_R2_PREVIEW)
+    double firstLifeMs=0;
+    bool benchmarkComplete=false;
+#endif
     const auto recordCadence=[&](const simapp::FramePresentation& scene,int64_t tick,CadenceSource source,int simSpeed) {
         if(!cadenceLedger.Active())return;
+#if defined(ODH_VITA_R2_PREVIEW)
+        if (benchmarkCentered && scene.scene==PresentationScene::Lot && scene.house==benchmarkHouse &&
+            scene.lot_mode==0 && !scene.modal && simSpeed==1) {
+            if (!firstLifeMs) firstLifeMs=lastSwap;
+            benchmarkComplete=lastSwap-firstLifeMs>=120000.0;
+        }
+#endif
 #if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
         if(benchmarkFixture && scene.scene==PresentationScene::Lot && scene.house==benchmarkHouse && lastSwap-benchmarkClockAt>=1000) {
             benchmarkClockAt=lastSwap;
@@ -1788,7 +1799,7 @@ int Run(Options options) {
 #endif
 #if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
     if (benchmarkFixture && !benchmarkNaturalCamera &&
-        probeMarker("vita-native-load-final-camera", displayPacingError)) {
+        (benchmarkLotSeed || probeMarker("vita-native-load-final-camera", displayPacingError))) {
         const auto prepareCamera = [&](simapp::LotSession& lot, const char* phase) {
             if (benchmarkCentered || lot.HouseNumber!=benchmarkHouse) return;
             auto& camera=lot.World()->State;
@@ -2005,7 +2016,7 @@ int Run(Options options) {
 #endif
 #if defined(ODH_VITA_R2_PREVIEW)
     odh::vita::BatchLedger batchLedger;
-    const bool recordBatches = benchmarkFixture && cadenceLedger.Active() && requestSimThread;
+    const bool recordBatches = benchmarkFixture && benchmarkLotSeed && cadenceLedger.Active();
     double completedLoadingMs = 0;
     if (recordBatches) batchLedger.Start(config);
 #endif
@@ -2086,6 +2097,9 @@ int Run(Options options) {
     simapp::FramePresentation lastPresented;
     bool havePresented = false;
     while (!app.QuitRequested && !renderFailed) {
+#if defined(ODH_VITA_R2_PREVIEW)
+        if (benchmarkComplete) break;
+#endif
         const double begin = NowMs();
         studioFrameId=frame;
         if (begin >= nextVitaAppState) {
@@ -2651,6 +2665,9 @@ int Run(Options options) {
                     presentDisplay(visible,visibleTick,CadenceSource::Repeat,visibleSpeed);
                     ++repeated;
                 }
+#if defined(ODH_VITA_R2_PREVIEW)
+                if (benchmarkComplete) break;
+#endif
                 if(owner.Ready())break;
             }
             owner.RequestStop();
@@ -2719,6 +2736,9 @@ int Run(Options options) {
                     static_cast<unsigned long long>(poses.OffscreenOnDemand-modelPoseBefore.OffscreenOnDemand));
             }
             if(auto warm=frameWorker->TakeWarm())gpuPresenter->Prepare(std::move(warm));
+#if defined(ODH_VITA_R2_PREVIEW)
+            if (benchmarkComplete) break;
+#endif
             // App is exclusively on the host again. Its actual final state
             // may be a modal or another scene; present before delivering
             // the queued action and reset the host elapsed origin.
@@ -2944,7 +2964,7 @@ int Run(Options options) {
 #if defined(ODH_VITA_R2_PREVIEW)
                 if (recordBatches) {
                     completedLoadingMs = NowMs();
-                    batchLedger.Population(*lot);
+                    batchLedger.Begin(*lot);
                 }
 #endif
             }

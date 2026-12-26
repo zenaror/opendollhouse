@@ -278,19 +278,19 @@ void App::RunDeferredSimulation() {
     const double elapsed=*_DeferredSimulationMs;
     _DeferredSimulationMs.reset();
     if (!_Session || !_Lot || !_Session->VM()) return;
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     if (_Cfg.CompletedBatch) _BatchStart = Now();
 #endif
     AdvanceLiveSimulation(*_Session, *_Lot, elapsed,
         _Cfg.PortableSimulationBatchMs>0?_Cfg.PortableSimulationBatchMs:_Cfg.VMBudgetMs, true);
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     if (_Cfg.CompletedBatch) _BatchAdvanced = Now();
 #endif
     // The ordinary draw refreshes derived room scores after simulation.
     // Complete that preparation now, before handing the VM back to its host.
     // The published scene owns its visual data independently.
     if (_Session) if (auto* context=_Session->Context()) context->PrepareVisualLighting();
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     if (_Cfg.CompletedBatch) _BatchLit = Now();
 #endif
     _DeferredSimulationCompleted=true;
@@ -302,8 +302,9 @@ void App::CompleteDeferredSimulation() {
     if (!_Session || !_Lot || !_Session->VM()) return;
     SaveInitialVacationVisit();
     if (_Session && _Session->VM() && !_Session->VM()->Departure.caller) FlushTutorialCompletion();
-#if defined(__vita__)
-    if (_Cfg.CompletedBatch) _Cfg.CompletedBatch(_BatchStart, _BatchAdvanced, _BatchLit, Now());
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (_Cfg.CompletedBatch) _Cfg.CompletedBatch(_BatchStart, _BatchAdvanced - _BatchStart,
+        _BatchLit - _BatchAdvanced, Now() - _BatchLit);
 #endif
 }
 
@@ -380,11 +381,11 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, doub
                             budget.Machine->BeginPortableOwnerBudget(budgetMs - (Now() - t0));
                         }
                     }
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
                     const auto before = _Cfg.CompletedTick ? s.VM()->Context->Clock->Ticks : -1;
 #endif
                     s.Update(1, true);
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
                     if (_Cfg.CompletedTick && s.VM() && s.VM()->Context->Clock->Ticks != before)
                         _Cfg.CompletedTick(s);
 #endif
@@ -603,14 +604,28 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
     // lot.LeaveRequested / QuitRequested are answered by LotFlow next frame (the TS1 "Save?" dialogs)
 
     // ---------------- simulation
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    bool inlineBatch = false;
+    double start = 0, advance = 0, finish = 0;
+#endif
     if (CanDeferSimulation(in, flowConsumed, dtMs)) {
         _DeferredSimulationMs = dtMs;
     } else {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        inlineBatch = bool(_Cfg.CompletedBatch);
+        if (inlineBatch) start = Now();
+#endif
         AdvanceLiveSimulation(s, lot, dtMs,_Cfg.VMBudgetMs);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        if (inlineBatch) advance = Now();
+#endif
         entryMark("vm");
         SaveInitialVacationVisit();
         // A newly accepted departure owns the next save.
         if (!s.VM()->Departure.caller) FlushTutorialCompletion();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        if (inlineBatch) finish = Now();
+#endif
     }
 
     // Android can advance the lot behind Home while SDL owns no surface.
@@ -664,7 +679,13 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         if (!gpu && s.World()->HasPortableScene() && _Cfg.ReleasePortableGpu) _Cfg.ReleasePortableGpu();
         s.World()->EnablePortableScene(gpu);
     }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    double lighting = 0;
+    s.Draw(inlineBatch ? &_Cfg.NowMs : nullptr, lighting);
+    if (inlineBatch) _Cfg.CompletedBatch(start, advance - start, lighting, finish - advance);
+#else
     s.Draw();
+#endif
     Stats.World = Now() - t1;
     entryMark("world");
     double t2 = Now();
