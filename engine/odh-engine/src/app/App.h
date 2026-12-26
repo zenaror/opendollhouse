@@ -117,9 +117,12 @@ public:
     // The host may advance the simulation after publishing a frozen Life frame.
     // It must have exclusive App ownership until the advance has completed.
     // Capture a passive Life frame before its owner advances the VM.
-    void CapturePortableSimulationFrame(const AppInput& in, double dtMs);
+    enum class PortableCapture { Drawn, Suppressed };
+    PortableCapture CapturePortableSimulationFrame(const AppInput& in, double dtMs,
+                                                    bool suppressIncomplete = false);
+    bool CanContinuePortableSimulation() const;
     bool HasDeferredSimulation() const { return _DeferredSimulationMs.has_value(); }
-    void RunDeferredSimulation();
+    void RunDeferredSimulation(bool yieldAtDeadline = false);
     void CompleteDeferredSimulation();
     void SetHostFocused(bool focused) { _HostFocused = focused; }
     void SetHostFocusEventsAvailable(bool available);
@@ -305,7 +308,8 @@ private:
     uint64_t _NoticeId = 0; // front OK notice being timed, see App::Frame
     double _NoticeMs = 0;
     bool ResizeDesktopCanvas(bool lot);
-    void LiveFrame(const AppInput& in, double dtMs);
+    void FrameInternal(const AppInput& in, double dtMs, bool* suppressed);
+    void LiveFrame(const AppInput& in, double dtMs, bool* suppressed = nullptr);
     void AdvanceLiveSimulation(LotSession& session, LotScreen& lot, double dtMs, double budgetMs,
                                bool deferred = false);
     bool CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const;

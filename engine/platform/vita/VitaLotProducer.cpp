@@ -170,8 +170,10 @@ void VitaLotProducer::Run() {
         const double elapsed=_Options.FixedStepMs>0?_Options.FixedStepMs:
             std::clamp(begun-last,0.0,250.0);
         last=begun;
+        bool suppressed = false;
         if (_Options.SimulateAfterCapture)
-            _Game.CapturePortableSimulationFrame(input,elapsed);
+            suppressed = _Game.CapturePortableSimulationFrame(input, elapsed, true) ==
+                simapp::App::PortableCapture::Suppressed;
         else
             _Game.Frame(input,elapsed);
         ++sequence;
@@ -179,9 +181,16 @@ void VitaLotProducer::Run() {
         {
             std::lock_guard<std::mutex> lock(_Mailbox);
             ++_Counts.Steps;
+            _Counts.LastCaptureSuppressed = suppressed;
         }
         // A UI modal, transition, save or exit is handed back to the normal
         // app path after the owner stops. No renderer may read the live VM.
+        if (suppressed) {
+            _Game.RunDeferredSimulation(true);
+            _Game.CompleteDeferredSimulation();
+            if (!keepGoing || !_Game.CanContinuePortableSimulation()) break;
+            continue;
+        }
         if (!StableLife(_Game)) break;
 
         bool published = false;
@@ -226,9 +235,10 @@ void VitaLotProducer::Run() {
         if (_Options.SimulateAfterCapture) {
             // The stage owns the frozen packet. Only this thread may touch
             // the live session, including completion of an interrupted sweep.
-            _Game.RunDeferredSimulation();
+            _Game.RunDeferredSimulation(true);
             _Game.CompleteDeferredSimulation();
-            if (!published || !keepGoing || !StableLife(_Game)) break;
+            if (!published || !keepGoing || !StableLife(_Game) ||
+                !_Game.CanContinuePortableSimulation()) break;
             if (!_SimulationGate.FinishBatchAndWait()) break;
             continue;
         }

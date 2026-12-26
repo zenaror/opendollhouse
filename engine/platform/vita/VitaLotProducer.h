@@ -63,7 +63,7 @@ public:
     std::shared_ptr<const VitaLotPublication> TakeLatest();
     void SetPointer(int x,int y);
     void SetPresentedScene(std::shared_ptr<const Scene> scene);
-    struct Counts {uint64_t Steps=0,Published=0,Overwritten=0,NoBuffer=0,HoverQueries=0,HoverFallbacks=0,SceneRejected=0;};
+    struct Counts {uint64_t Steps=0,Published=0,Overwritten=0,NoBuffer=0,HoverQueries=0,HoverFallbacks=0,SceneRejected=0; bool LastCaptureSuppressed=false;};
     Counts Statistics() const;
 private:
     void Run();

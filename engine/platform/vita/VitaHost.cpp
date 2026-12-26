@@ -2748,7 +2748,10 @@ int Run(Options options) {
             // App is exclusively on the host again. Its actual final state
             // may be a modal or another scene; present before delivering
             // the queued action and reset the host elapsed origin.
-            if(!renderFailed)present();
+            // No new canvas exists when the owner stops during a partial sweep.
+            // Let the ordinary host path handle the transition before any draw.
+            if(counts.LastCaptureSuppressed) havePresented=false;
+            else if(!renderFailed)present();
             last=NowMs();
             ++frame;
             if(renderFailed)break;

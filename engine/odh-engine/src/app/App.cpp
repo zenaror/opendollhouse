@@ -237,9 +237,9 @@ void App::DrawButton(Canvas& c, const Rect& r, const std::string& label, bool on
 // GameAudio::LeaveLot before its VM goes away)
 void App::LeaveLot() { FinishLeave(false, false); }
 
-bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const {
-    if (!_Cfg.PortableDeferredSimulation || !_Cfg.PortableGpuWorld || !_Cfg.Desktop ||
-        dtMs <= 0 || flowConsumed || !_HostSurfaceAvailable || HostPausesSimulation() ||
+bool App::CanContinuePortableSimulation() const {
+    if (!_Cfg.PortableGpuWorld || !_Cfg.Desktop || !_HostSurfaceAvailable ||
+        _Mode != Mode::Live || HostPausesSimulation() ||
         _DesktopQuitPending || QuitRequested || _PendingLeave || _PendingTutorialReset ||
         _TravelPending || _TravelSavePrompt!=TravelSavePrompt::None || _InitialVacationSavePending ||
         _Saving || !_Session || !_Lot || !_Front || _Front->Picking() ||
@@ -251,6 +251,14 @@ bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs)
         Cheats.Open || !CheatState::Get().Sweep || (_LotDialog && _LotDialog->Open) ||
         front::GameOptions::Get().Pending!=front::GameOptions::Action::None)
         return false;
+    const auto* content=FSO::Content::Content::Get();
+    const auto* hood=content?content->Neighborhood.get():nullptr;
+    return hood && hood->GameState.PendingLotSwitch<=0;
+}
+
+bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const {
+    if (!_Cfg.PortableDeferredSimulation || dtMs <= 0 || flowConsumed ||
+        !CanContinuePortableSimulation()) return false;
     if (in.PointerCancelled || in.Held || in.Down || in.Touching || in.TouchDown || in.TouchUp ||
         in.MouseRightHeld || in.MouseRightDown || in.MouseRightUp || in.WheelY || in.ReadingScroll ||
         in.CircleX || in.CircleY || in.CStickX || in.CStickY || in.DesktopAccept || in.DesktopEscape ||
@@ -258,22 +266,23 @@ bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs)
         in.DesktopShift || in.DesktopAction!=DesktopCommand::None ||
         !in.TextEvents.empty() || !in.TextUTF8.empty() || in.ConsoleText)
         return false;
-    const auto* content=FSO::Content::Content::Get();
-    const auto* hood=content?content->Neighborhood.get():nullptr;
-    return hood && hood->GameState.PendingLotSwitch<=0;
+    return true;
 }
 
-void App::CapturePortableSimulationFrame(const AppInput& in, double dtMs) {
+App::PortableCapture App::CapturePortableSimulationFrame(const AppInput& in, double dtMs,
+                                                          bool suppressIncomplete) {
     struct Restore {
         bool& Enabled;
         const bool Previous;
         ~Restore() { Enabled = Previous; }
     } restore{_Cfg.PortableDeferredSimulation, _Cfg.PortableDeferredSimulation};
     _Cfg.PortableDeferredSimulation = true;
-    Frame(in, dtMs);
+    bool suppressed = false;
+    FrameInternal(in, dtMs, suppressIncomplete ? &suppressed : nullptr);
+    return suppressed ? PortableCapture::Suppressed : PortableCapture::Drawn;
 }
 
-void App::RunDeferredSimulation() {
+void App::RunDeferredSimulation(bool yieldAtDeadline) {
     if (!_DeferredSimulationMs) return;
     const double elapsed=*_DeferredSimulationMs;
     _DeferredSimulationMs.reset();
@@ -282,7 +291,7 @@ void App::RunDeferredSimulation() {
     if (_Cfg.CompletedBatch) _BatchStart = Now();
 #endif
     AdvanceLiveSimulation(*_Session, *_Lot, elapsed,
-        _Cfg.PortableSimulationBatchMs>0?_Cfg.PortableSimulationBatchMs:_Cfg.VMBudgetMs, true);
+        _Cfg.PortableSimulationBatchMs>0?_Cfg.PortableSimulationBatchMs:_Cfg.VMBudgetMs, !yieldAtDeadline);
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     if (_Cfg.CompletedBatch) _BatchAdvanced = Now();
 #endif
@@ -452,7 +461,7 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, doub
     Stats.Vm = Now() - t0;
 }
 
-void App::LiveFrame(const AppInput& in, double dtMs) {
+void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
     auto& s = *_Session;
     const bool newLot = !_Lot;
 #ifndef __3DS__
@@ -680,6 +689,12 @@ void App::LiveFrame(const AppInput& in, double dtMs) {
         s.World()->EnablePortableScene(gpu);
     }
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // The producer cannot publish this sweep. Keep the input and camera work,
+    // but do not build a world or HUD that will be discarded.
+    if (suppressed && _DeferredSimulationMs && s.VM()->PortableOwnerSweepPending()) {
+        *suppressed = true;
+        return;
+    }
     double lighting = 0;
     s.Draw(inlineBatch ? &_Cfg.NowMs : nullptr, lighting);
     if (inlineBatch) _Cfg.CompletedBatch(start, advance - start, lighting, finish - advance);
@@ -880,6 +895,10 @@ void App::EnterLoadedLot() {
 }
 
 void App::Frame(const AppInput& inRaw, double dtMs) {
+    FrameInternal(inRaw, dtMs, nullptr);
+}
+
+void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed) {
     RunDeferredSimulation();
     CompleteDeferredSimulation();
     Canvas::EndTransparentFrame();
@@ -1122,7 +1141,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
             break;
         }
         case Mode::Live:
-            LiveFrame(in, dtMs);
+            LiveFrame(in, dtMs, suppressed);
             break;
     }
     if (_HostSurfaceAvailable && Cheats.Open && (_Mode == Mode::Live || _Mode == Mode::Front)) {
