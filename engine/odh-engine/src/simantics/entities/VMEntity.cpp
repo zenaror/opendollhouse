@@ -605,6 +605,19 @@ bool VMEntity::ExecuteEntryPoint(int32_t entry, VMContext* context, bool runImme
     }
 }
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+BHAV* VMEntity::ResolveBHAV(uint16_t actionID, VMContext* context) {
+    if (actionID < 4096) return context->Globals->Resource->Get<BHAV>(actionID);
+    if (actionID < 8192) return Object->Resource->Get<BHAV>(actionID);
+    return SemiGlobal ? SemiGlobal->Get<BHAV>(actionID) : nullptr;
+}
+
+std::unique_ptr<VMBHAVOwnerPair> VMEntity::GetBHAVWithOwner(uint16_t ActionID, VMContext* context) {
+    auto* tree = ResolveBHAV(ActionID, context);
+    if (!tree) return nullptr;
+    return std::make_unique<VMBHAVOwnerPair>(tree, Object);
+}
+#else
 std::unique_ptr<VMBHAVOwnerPair> VMEntity::GetBHAVWithOwner(uint16_t ActionID, VMContext* context) {
     BHAV* bhav = nullptr;
     FSO::Content::GameObject* CodeOwner;
@@ -622,6 +635,7 @@ std::unique_ptr<VMBHAVOwnerPair> VMEntity::GetBHAVWithOwner(uint16_t ActionID, V
     if (bhav == nullptr) return nullptr;
     return std::unique_ptr<VMBHAVOwnerPair>(new VMBHAVOwnerPair(bhav, CodeOwner));
 }
+#endif
 
 VMPlacementError VMEntity::IndividualUserMovable(VMContext* context, bool deleting) {
     if (dynamic_cast<VMAvatar*>(this) != nullptr) return VMPlacementError::CantBePickedup;

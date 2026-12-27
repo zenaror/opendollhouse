@@ -298,6 +298,10 @@ public:
     bool ExecuteEntryPoint(int32_t entry, VMContext* context, bool runImmediately, VMEntity* stackOBJ);
     bool ExecuteEntryPoint(int32_t entry, VMContext* context, bool runImmediately, VMEntity* stackOBJ, const std::vector<int16_t>* args);
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    // Resolve the authored routine without allocating a wrapper or transferring ownership.
+    FSO::Files::Formats::IFF::Chunks::BHAV* ResolveBHAV(uint16_t actionID, VMContext* context);
+#endif
     /// Returns null when the tree cannot be found. (caller owns the result)
     std::unique_ptr<Model::VMBHAVOwnerPair> GetBHAVWithOwner(uint16_t ActionID, VMContext* context);
 

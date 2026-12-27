@@ -16,6 +16,7 @@ if(ODH_VITA_PSP2_TOOLING)
   add_compile_definitions(__DYNAMIC_REENT__)
 endif()
 option(ODH_VITA_SELECTIVE_LTO "Experiment: link-time optimization outside the SimAntics VM" OFF)
+option(ODH_VITA_REUSE_CHOICE_WORKSPACE "Experiment: reuse autonomy work buffers and combine supported BHAV checks" OFF)
 set(ODH_VITA_VITAGL_PREFIX "" CACHE PATH "Optional VitaGL and patched SDL2 RGBA-only dependency prefix")
 set(ODH_BUILD_DESKTOP OFF CACHE BOOL "" FORCE)
 set(ODH_BUILD_LEGACY_TOOLS OFF CACHE BOOL "" FORCE)
@@ -35,6 +36,10 @@ set(Iconv_IS_BUILT_IN FALSE CACHE BOOL "Use the Vita static conversion library" 
 set(Iconv_INCLUDE_DIR "${ODH_VITA_ICONV_ROOT}/include" CACHE PATH "Vita iconv header" FORCE)
 set(Iconv_LIBRARY "${ODH_VITA_ICONV_ROOT}/lib/libiconv.a" CACHE FILEPATH "Vita iconv library" FORCE)
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../.." "${CMAKE_BINARY_DIR}/engine-root")
+if(ODH_VITA_REUSE_CHOICE_WORKSPACE)
+  # VMThread and VMEntity declarations must agree across all engine consumers.
+  target_compile_definitions(odh_engine PUBLIC ODH_VITA_REUSE_CHOICE_WORKSPACE)
+endif()
 add_executable(opendollhouse VitaMain.cpp VitaHost.cpp VitaDisplayClock.cpp VitaPowerProfile.cpp VitaLotSpritePrefetch.cpp DevBridge.cpp StdioCapture.cpp PrintfFormatCompat.cpp ../desktop/SdlAudio.cpp
   "${CMAKE_CURRENT_LIST_DIR}/../../../tools/reference_patch_setup.cpp")
 target_compile_features(opendollhouse PRIVATE cxx_std_17)

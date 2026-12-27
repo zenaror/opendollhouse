@@ -28,6 +28,8 @@ Notable changes for players and contributors, following
 - Windows remembers the selected language. Portable logs recover a bounded
   tail from the last completed checkpoint after a crash.
 - Vita builds include the LiveArea icon, background, Start panel and launch image.
+- Vita has an optional build setting for reusing temporary storage during
+  autonomy searches and combining supported script checks. It defaults to off.
 
 - New 3DS shows the original illustrations in SimAntics pop-ups and
   displays Unicode text in their titles, messages and buttons, and in

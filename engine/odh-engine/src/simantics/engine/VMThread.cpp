@@ -20,6 +20,11 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMBreakPoint.h"
 #include "simantics/primitives/VMExpression.h"
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+#include "simantics/primitives/VMGenericTSOCall.h"
+#include "simantics/primitives/VMTestObjectType.h"
+#include "simantics/engine/VMMemory.h"
+#endif
 #include "simantics/primitives/VMSetToNext.h"
 #include "simantics/model/VMSetToNextCache.h"
 #include "simantics/engine/VMPrimitiveRegistration.h"
@@ -915,6 +920,10 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
 
                     ContinueExecution = false;
                     if (IsCheck && PortablePersonCheck && TryPortablePersonCheck()) continue;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+                    if (atomicOwner && PortablePersonCheck && TryPortableObjectTypeWalk(instructionBudget))
+                        continue;
+#endif
                     NextInstruction();
                 }
             } else //interaction owner is dead, rip
@@ -1076,6 +1085,83 @@ void VMThread::EvaluateQueuePriorities() {
 // Set To Next operation restarts its search for the cursor on each iteration.
 // Only collapse this exact instruction graph, and keep the interpreter's
 // logical instruction count and frame contents for the caller.
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+bool VMThread::TryPortableObjectTypeWalk(int32_t instructionBudget) {
+    // Only an atomic visit may skip the dispatch between a failed type
+    // test and the next search. The last object survives exhaustion.
+    if (TicksThisFrame > MAX_CHECK_LOOP_COUNT || Stack.empty() || !Stack.back()) return false;
+    const auto current = Stack.back();
+    auto& frame = *current;
+    if (frame.IsRoutingFrame() || !frame.Routine || frame.PrimitiveState ||
+        frame.TS1LegacyReach || frame.SpecialResult != VMSpecialResult::Normal ||
+        frame.InstructionPointer >= frame.Routine->Instructions.size()) return false;
+    auto& code = frame.Routine->Instructions;
+    auto& scan = code[frame.InstructionPointer];
+    if (scan.Opcode != 31 || scan.Breakpoint || !scan.Operand ||
+        scan.TruePointer >= 253 || scan.TruePointer >= code.size() ||
+        scan.FalsePointer == 253) return false;
+
+    auto& machine = *Context->VM;
+    if (!machine.TS1ObjectManagerOrderKnown || machine.OnTraceInstruction ||
+        machine.OnTraceFrameReturn || ThreadBreak != VMThreadBreakMode::Active ||
+        Entity->GetBadObjects() || !Context->Primitives[31] || !Context->Primitives[32])
+        return false;
+#if defined(__vita__)
+    if (FSO::Common::VitaLotTrace::Enabled) return false;
+#endif
+    auto& test = code[scan.TruePointer];
+    if (test.Opcode != 32 || test.Breakpoint || !test.Operand ||
+        test.FalsePointer != frame.InstructionPointer || test.TruePointer == 253)
+        return false;
+    const auto& search = *static_cast<const Primitives::VMSetToNextOperand*>(scan.Operand.get());
+    const auto& type = *static_cast<const Primitives::VMTestObjectTypeOperand*>(test.Operand.get());
+    if (search.SearchType() != Primitives::VMSetToNextSearchType::Object ||
+        search.TargetOwner != Scopes::VMVariableScope::StackObjectID ||
+        search.TargetData != 0 || type.IdOwner != search.TargetOwner || type.IdData != 0)
+        return false;
+
+    const auto& order = machine.TS1ObjectManagerOrder;
+    auto next = order.begin();
+    const auto id = frame.StackObjectID();
+    if (id != 0) {
+        auto* cursor = machine.GetObjectById(id);
+        if (!cursor) return false;
+        next = std::find(next, order.end(), cursor);
+        if (next == order.end()) return false;
+        ++next;
+    }
+
+    VMEntity* last = nullptr;
+    bool matched = false;
+    int32_t extra = 0;
+    for (; next != order.end(); ++next) {
+        auto* candidate = *next;
+        if (!candidate || !candidate->Object) return false;
+        if (candidate->Dead) continue;
+        if (machine.GetObjectById(candidate->ObjectID) != candidate) return false;
+        if (candidate->Object->GUID == type.GUID ||
+            (candidate->MasterDefinition && candidate->MasterDefinition->GUID == type.GUID)) {
+            last = candidate;
+            matched = true;
+            ++extra;
+            break;
+        }
+        last = candidate;
+        extra += 2;
+        if (extra > instructionBudget - TicksThisFrame) return false;
+    }
+    // The dispatch loop already charged the first search. Commit only if
+    // the full walk fits, leaving the original cursor untouched on fallback.
+    if (!last || extra > instructionBudget - TicksThisFrame) return false;
+    TicksThisFrame += extra;
+    frame.StackObject = last;
+    frame.StackObjectRawID = last->ObjectID;
+    HandleResult(&frame, matched ? &test : &scan,
+                 matched ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
+    return true;
+}
+#endif
+
 bool VMThread::TryPortablePersonCheck() {
     auto& machine = *Context->VM;
     if (!machine.TS1 || !machine.PortableAtomicOwners || !machine.PortableBudgetActive ||
@@ -1087,6 +1173,134 @@ bool VMThread::TryPortablePersonCheck() {
 #endif
     auto& frame = *Stack.back();
     const auto* routine = frame.Routine;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    if (routine && (routine->ID == 321 || routine->ID == 365) &&
+        frame.SpecialResult == VMSpecialResult::Normal && !frame.PrimitiveState && !frame.TS1LegacyReach &&
+        !frame.ActionTree && Context->Primitives[2] && TicksThisFrame <= MAX_CHECK_LOOP_COUNT - 5) {
+        using Op = Primitives::VMExpressionOperator;
+        using Scope = Scopes::VMVariableScope;
+        auto& code = frame.Routine->Instructions;
+        const auto matches = [&](size_t pc, Op op, Scope lhs, int l, Scope rhs, int r, int yes, int no) {
+            const auto& ins = code[pc];
+            if (ins.Opcode != 2 || !ins.Operand || ins.Breakpoint || ins.TruePointer != yes || ins.FalsePointer != no)
+                return false;
+            const auto& arg = *static_cast<const Primitives::VMExpressionOperand*>(ins.Operand.get());
+            return arg.Operator == op && arg.LhsOwner == lhs && arg.LhsData == l &&
+                arg.RhsOwner == rhs && arg.RhsData == r;
+        };
+        if (routine->ID == 321 && frame.InstructionPointer == 0 && code.size() == 6 &&
+            routine->Arguments == 0 && routine->Locals == 1 && frame.Locals.size() == 1 &&
+            Context->Primitives[1] && machine.GlobalState.size() > 10 &&
+            matches(0, Op::Assign, Scope::Local, 0, Scope::Temps, 0, 1, 253) &&
+            matches(1, Op::Assign, Scope::Temps, 0, Scope::Global, 10, 2, 253) &&
+            matches(3, Op::Equals, Scope::Temps, 0, Scope::Literal, 0, 4, 5) &&
+            matches(4, Op::Assign, Scope::Temps, 0, Scope::Local, 0, 254, 253) &&
+            matches(5, Op::Assign, Scope::Temps, 0, Scope::Local, 0, 255, 253)) {
+            const auto& zone = code[2];
+            if (zone.Opcode != 1 || !zone.Operand || zone.Breakpoint || zone.TruePointer != 3 ||
+                zone.FalsePointer != 253 || int(static_cast<const Primitives::VMGenericTSOCallOperand&>(*zone.Operand).Call) != 28)
+                return false;
+            VM::TS1InterpreterScope running(machine);
+            frame.Locals[0] = TempRegisters[0];
+            TempRegisters[0] = machine.GetGlobalValue(10);
+            frame.InstructionPointer = 2;
+            TicksThisFrame += 2;
+            auto result = Context->Primitives[1]->GetHandler()->Execute(&frame, zone.Operand.get());
+            if (result != VMPrimitiveExitCode::GOTO_TRUE) {
+                HandleResult(&frame, &code[2], result);
+                return true;
+            }
+            const bool residential = TempRegisters[0] == 0;
+            TempRegisters[0] = frame.Locals[0];
+            TicksThisFrame += 2;
+            Pop(residential ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE,
+                residential ? 254 : 255);
+            return true;
+        }
+        if (routine->ID == 365 && code.size() == 5 && routine->Arguments == 0 && routine->Locals == 0 &&
+            (frame.InstructionPointer == 0 || frame.InstructionPointer == 3) &&
+            matches(0, Op::Equals, Scope::MyPersonData, 58, Scope::Literal, 0, 255, 1) &&
+            matches(1, Op::LessThan, Scope::MyPersonData, 58, Scope::Literal, 18, 254, 4) &&
+            matches(2, Op::LessThan, Scope::StackObjectPersonData, 58, Scope::Literal, 18, 254, 255) &&
+            matches(3, Op::Equals, Scope::StackObjectPersonData, 58, Scope::Literal, 0, 255, 2) &&
+            code[4].Opcode == 355 && code[4].Operand && !code[4].Breakpoint &&
+            code[4].TruePointer == 3 && code[4].FalsePointer == 255) {
+            const bool first = frame.InstructionPointer == 0;
+            auto* person = dynamic_cast<VMAvatar*>(first ? frame.Caller : frame.StackObject);
+            if (!person) return false;
+            VM::TS1InterpreterScope running(machine);
+            const int16_t age = person->GetPersonData(VMPersonDataVariable::PersonsAge);
+            if (age != 0) ++TicksThisFrame;
+            if (first && age >= 18) {
+                frame.InstructionPointer = 4;
+                ContinueExecution = true;
+                return true;
+            }
+            const bool child = age != 0 && age < 18;
+            Pop(child ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE, child ? 254 : 255);
+            return true;
+        }
+    }
+    if (routine && ((routine->ID == 0x21a9 && routine->Instructions.size() == 19) ||
+        (routine->ID == 0x2055 && routine->Instructions.size() == 35)) && frame.InstructionPointer == 0 &&
+        frame.SpecialResult == VMSpecialResult::Normal && frame.PrimitiveState == 0 &&
+        !frame.TS1LegacyReach && !frame.ActionTree && Context->Primitives[2] &&
+        !Entity->GetBadObjects() &&
+        TicksThisFrame <= MAX_CHECK_LOOP_COUNT - int32_t(routine->Instructions.size())) {
+        using Op = Primitives::VMExpressionOperator;
+        using Scope = Scopes::VMVariableScope;
+        const auto& sequence = routine->Instructions;
+        // Read every operand live. The caller and target can change between checks.
+        // Unsupported instructions, breakpoints and cyclic code stay in the interpreter.
+        const auto read = [&](Scope scope, int16_t field) -> int32_t {
+            if (scope == Scope::Literal) return field;
+            return Utils::VMMemory::GetVariable(&frame, scope, field);
+        };
+        const auto allowed = [](Scope scope, int16_t field) {
+            switch (scope) {
+                case Scope::Literal:
+                case Scope::StackObjectID:
+                case Scope::MyPersonData:
+                case Scope::StackObjectPersonData:
+                case Scope::Tuning: return true;
+                case Scope::MyObject:
+                case Scope::StackObject: return field != int16_t(VMStackObjectVariable::LockoutCount);
+                default: return false;
+            }
+        };
+        uint64_t visited = 0;
+        VM::TS1InterpreterScope running(machine);
+        for (;;) {
+            const auto pc = frame.InstructionPointer;
+            if (pc >= sequence.size() || (visited & (uint64_t(1) << pc))) return false;
+            const auto& instruction = sequence[pc];
+            if (instruction.Opcode != 2 || !instruction.Operand || instruction.Breakpoint ||
+                instruction.TruePointer == 253 || instruction.FalsePointer == 253) return false;
+            const auto& op = static_cast<const Primitives::VMExpressionOperand&>(*instruction.Operand);
+            if (!allowed(op.LhsOwner, op.LhsData) || !allowed(op.RhsOwner, op.RhsData)) return false;
+            if (op.Operator != Op::Equals && op.Operator != Op::LessThan && op.Operator != Op::IsFlagSet) return false;
+            if (op.Operator == Op::LessThan && op.LhsOwner == Scope::MyObject &&
+                op.LhsData == int16_t(VMStackObjectVariable::Room)) return false;
+            const int32_t lhs = read(op.LhsOwner, op.LhsData);
+            const int32_t rhs = read(op.RhsOwner, op.RhsData);
+            bool pass = lhs == rhs;
+            if (op.Operator == Op::LessThan) pass = lhs < rhs;
+            if (op.Operator == Op::IsFlagSet) {
+                if (rhs < 1 || rhs > 16) return false;
+                pass = (lhs & int32_t(1u << (rhs - 1))) > 0;
+            }
+            const auto next = pass ? instruction.TruePointer : instruction.FalsePointer;
+            if (next == 254 || next == 255) {
+                Pop(next == 254 ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE, next);
+                return true;
+            }
+            if (next >= sequence.size() || sequence[next].Breakpoint || (visited & (uint64_t(1) << next))) return false;
+            visited |= uint64_t(1) << pc;
+            frame.InstructionPointer = next;
+            ++TicksThisFrame;
+        }
+    }
+#endif
     if (!routine || routine->ID != 355 || frame.InstructionPointer != 0 ||
         routine->Arguments != 0 || routine->Locals != 1 || frame.Locals.size() != 1 ||
         frame.SpecialResult != VMSpecialResult::Normal || !Context->SetToNextCache ||
@@ -1832,12 +2046,21 @@ bool VMThread::ExecuteAction(std::shared_ptr<VMQueuedAction> action) {
 }
 
 namespace {
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+bool CheckTS1ActionInto(VMThread& thread, const VMQueuedAction* action, TS1ActionCheck check,
+                        bool autonomous, bool joining, std::vector<VMPieMenuInteraction>& result) {
+    if (!action) return false;
+    result.clear();
+    auto* choices = &result;
+#else
 std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
     VMThread& thread, const std::shared_ptr<VMQueuedAction>& action, TS1ActionCheck check,
     bool autonomous, bool joining) {
     if (!action) return nullptr;
     std::unique_ptr<std::vector<VMPieMenuInteraction>> result(new std::vector<VMPieMenuInteraction>());
-    if (!action->Callee || action->Callee->Dead || action->Callee->GetFlag(VMEntityFlags::Burning)) return nullptr;
+    auto* choices = result.get();
+#endif
+    if (!action->Callee || action->Callee->Dead || action->Callee->GetFlag(VMEntityFlags::Burning)) return {};
 
     auto* entity = thread.GetEntity();
     auto* context = thread.Context;
@@ -1848,19 +2071,19 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
             //interaction can only be performed by cats or dogs
             //if (!avatar.IsPet) return null;
             //check we're the correct type
-            if (avatar->IsCat() && (action->Flags & TTABFlags::TS1AllowCats) == 0) return nullptr;
-            if (avatar->IsDog() && (action->Flags & TTABFlags::TS1AllowDogs) == 0) return nullptr;
-        } else if (avatar->IsPet()) return nullptr; //not allowed
+            if (avatar->IsCat() && (action->Flags & TTABFlags::TS1AllowCats) == 0) return {};
+            if (avatar->IsDog() && (action->Flags & TTABFlags::TS1AllowDogs) == 0) return {};
+        } else if (avatar->IsPet()) return {}; //not allowed
 
         // The original pending-action check can execute hidden rows queued
         // by scripts, such as the attendant handing over rental equipment.
-        if (check != TS1ActionCheck::Queue && (action->Flags & TTABFlags::Debug) != 0) return nullptr;
+        if (check != TS1ActionCheck::Queue && (action->Flags & TTABFlags::Debug) != 0) return {};
 
         const auto age = avatar->GetPersonData(VMPersonDataVariable::PersonsAge);
         const bool child = age > 0 && age < 18;
-        if (child && (action->Flags & TTABFlags::TS1NoChild) != 0) return nullptr;
+        if (child && (action->Flags & TTABFlags::TS1NoChild) != 0) return {};
         if (!child && !avatar->IsPet() && (action->Flags & TTABFlags::TS1NoAdult) != 0)
-            return nullptr;
+            return {};
 
         // DVD 458485: the same admission rule applies to menu and autonomy checks.
         if (avatar->GetPersonData(VMPersonDataVariable::PersonType) != 0 &&
@@ -1873,15 +2096,15 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
                 (action->Flags & communityVisitor) != 0 && neighbourhood->GetZoning(lot) != 0;
             if (!allowedOnPublicLot) {
                 const auto category = action->Callee->GetValue(VMStackObjectVariable::Category);
-                if (!neighbourhood || (category != 4 && category != 7)) return nullptr;
+                if (!neighbourhood || (category != 4 && category != 7)) return {};
                 const auto nid = avatar->GetPersonData(VMPersonDataVariable::NeighborId);
                 const auto* inventory = neighbourhood->GetInventoryByNID(nid);
-                if (!inventory) return nullptr;
+                if (!inventory) return {};
                 const auto key = std::find_if(inventory->begin(), inventory->end(), [](const InventoryItem& item) {
                     return item.Type == 0 && item.GUID == 0x3AC022D6; // Hotel key.
                 });
                 // The original inventory lookup returns the first record's signed count.
-                if (key == inventory->end() || key->Count == 0 || key->Count > 0x7fff) return nullptr;
+                if (key == inventory->end() || key->Count == 0 || key->Count > 0x7fff) return {};
             }
         }
     }
@@ -1901,11 +2124,35 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
             const auto row = table->InteractionByIndex.find(uint32_t(action->InteractionNumber));
             if (row != table->InteractionByIndex.end()) checkedInteraction = row->second;
         }
-        if (VMThread::EvaluateCheck(context, entity, frame, nullptr, result.get(), checkedInteraction) != VMPrimitiveExitCode::RETURN_TRUE) return nullptr;
+        if (VMThread::EvaluateCheck(context, entity, frame, nullptr, choices, checkedInteraction) != VMPrimitiveExitCode::RETURN_TRUE) return {};
     }
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    return true;
+}
+
+std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
+    VMThread& thread, const std::shared_ptr<VMQueuedAction>& action, TS1ActionCheck check,
+    bool autonomous, bool joining) {
+    auto result = std::make_unique<std::vector<VMPieMenuInteraction>>();
+    if (!CheckTS1ActionInto(thread, action.get(), check, autonomous, joining, *result)) return nullptr;
     return result;
 }
 }
+
+bool VMThread::CanPrepareChoices(const VM& machine) {
+    return PortablePersonCheck && machine.PortableAtomicOwners && machine.PortableBudgetActive &&
+        !machine.OnTraceInstruction && !machine.OnTraceFrameReturn;
+}
+
+bool VMThread::CheckPreparedChoice(const VMQueuedAction* action, bool joining,
+                                   std::vector<VMPieMenuInteraction>& result) {
+    return CheckTS1ActionInto(*this, action, TS1ActionCheck::Choice, true, joining, result);
+}
+#else
+    return result;
+}
+}
+#endif
 
 std::unique_ptr<std::vector<VMPieMenuInteraction>> VMThread::CheckTS1Action(std::shared_ptr<VMQueuedAction> action, bool autonomous, bool joining) {
     return CheckTS1ActionFor(*this, action, TS1ActionCheck::Choice, autonomous, joining);

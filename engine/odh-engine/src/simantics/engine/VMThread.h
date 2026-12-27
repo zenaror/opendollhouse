@@ -191,6 +191,11 @@ public:
     std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckAction(std::shared_ptr<VMQueuedAction> action, bool autonomous = false);
     /// TS1(sims): FreeSO CheckTS1Action — TS1 TTAB flags (pets, children/adults, visitors, debug), then the check tree.
     std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1Action(std::shared_ptr<VMQueuedAction> action, bool autonomous, bool joining = false);
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    static bool CanPrepareChoices(const VM& machine);
+    bool CheckPreparedChoice(const VMQueuedAction* action, bool joining,
+                             std::vector<VMPieMenuInteraction>& result);
+#endif
 
     VMEntity* GetEntity() const { return Entity; }
 
@@ -222,6 +227,9 @@ private:
     void UnwindLegacyTS1MoveAside(VMEntity* destination);
     void EndCurrentInteraction(); // TS1(sims): FreeSO
     bool TryPortablePersonCheck();
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    bool TryPortableObjectTypeWalk(int32_t instructionBudget);
+#endif
     void NextInstruction();
     void ExecuteInstruction(VMStackFrame* frame);
     void HandleResult(VMStackFrame* frame, VMInstruction* instruction, VMPrimitiveExitCode result);

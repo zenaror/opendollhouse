@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+#include <bitset>
+#endif
 #include <unordered_set>
 #include <vector>
 #include "simantics/engine/VMStackFrame.h"
@@ -154,7 +157,18 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
         }
     }
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    auto* machine = context->VM();
+    const bool batchChoice = VMThread::CanPrepareChoices(*machine);
+    auto ents = std::vector<VMEntity*>(machine->Entities);
+    // Keep each search independent, including nested checks. Sparse IDs
+    // outside the bitmap use the original set without changing encounter order.
+    std::bitset<2048> visited;
+    std::vector<VMPieMenuInteraction> checked;
+    std::vector<VMPieMenuInteraction> pie;
+#else
     auto ents = std::vector<VMEntity*>(context->VM()->Entities); // C#: ObjectQueries.WithAutonomy (objects with auto interactions)
+#endif
     std::unordered_set<int16_t> processed;
     auto caller = callerAvatar;
     auto pos1 = caller->Position();
@@ -227,8 +241,17 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
         // resident/visitor person type, to exclude human self-interactions.
         if (obj == caller && caller->GetPersonData(VMPersonDataVariable::Gender) < 2) continue;
         auto gobj = dynamic_cast<VMGameObject*>(obj);
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+        if (gobj != nullptr && (int)gobj->Disabled > 0) continue;
+        const auto slot = static_cast<uint16_t>(obj->ObjectID);
+        if (batchChoice && slot < visited.size()) {
+            if (visited[slot]) continue;
+            visited.set(slot);
+        } else if (!processed.insert(obj->ObjectID).second) continue;
+#else
         if (processed.count(obj->ObjectID) || (gobj != nullptr && (int)gobj->Disabled > 0)) continue;
         processed.insert(obj->ObjectID);
+#endif
 
         // TS1(sims): lockout count. The Sims 1 trees set the used/failed object's "lockout count" (object data 25,
         // e.g. global 'Standard Exit' := param, 'fail food chain object' := 200) and the engine counts it down every
@@ -265,27 +288,81 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
             const auto threshold = static_cast<int16_t>(entry->AutonomyThreshold);
             if (!joining && (threshold <= 0 || threshold > caller->GetPersonData(VMPersonDataVariable::AutonomyLevel))) return;
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+            auto* vmContext = machine->Context;
+            auto ttas = obj->TreeTableStrings;
+            VMQueuedAction prepared;
+            const auto* action = &prepared;
+            std::shared_ptr<VMQueuedAction> original;
+            if (!batchChoice) {
+                original = obj->GetAction((int32_t)id, caller, vmContext);
+                action = original.get();
+            } else {
+                // Keep the same owner, missing-tree rules and assembly order as GetAction.
+                const auto& rows = obj->TreeTable->InteractionByIndex;
+                const auto it = rows.find(id);
+                const auto* row = it == rows.end() ? nullptr : it->second;
+                auto tree = row ? obj->ResolveBHAV(row->ActionFunction, vmContext) : nullptr;
+                if (tree) {
+                    prepared.ActionRoutine = machine->Assemble(tree);
+                    prepared.CodeOwner = obj->Object;
+                    if (row->TestFunction) {
+                        tree = obj->ResolveBHAV(row->TestFunction, vmContext);
+                        if (tree) prepared.CheckRoutine = machine->Assemble(tree);
+                    }
+                    prepared.Callee = obj;
+                    prepared.StackObject = obj;
+                    prepared.InteractionNumber = id;
+                    prepared.Flags = row->Flags;
+                }
+                if (!tree) action = nullptr;
+            }
+#else
             auto action = obj->GetAction((int32_t)id, caller, context->VM()->Context);
             auto ttas = obj->TreeTableStrings;
+#endif
 
             caller->ObjectData[(int)VMStackObjectVariable::HideInteraction] = 0;
 #if defined(__vita__)
             const auto checkStarted = trace.BeginCheck();
 #endif
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+            std::unique_ptr<std::vector<VMPieMenuInteraction>> originalStrings;
+            const std::vector<VMPieMenuInteraction>* actionStrings = nullptr;
+            if (batchChoice) {
+                if (caller->Thread->CheckPreparedChoice(action, joining, checked)) actionStrings = &checked;
+            } else {
+                originalStrings = caller->Thread->CheckTS1Action(original, true, joining);
+                actionStrings = originalStrings.get();
+            }
+#else
             auto actionStrings = caller->Thread->CheckTS1Action(action, true, joining);
+#endif
 #if defined(__vita__)
             trace.EndCheck(checkStarted);
 #endif
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+            pie.clear();
+#else
             std::vector<VMPieMenuInteraction> pie;
+#endif
             if (actionStrings != nullptr) {
                 if (actionStrings->size() > 0) {
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+                    for (auto actionS : *actionStrings) {
+#else
                     for (auto& actionS : *actionStrings) {
+#endif
                         if (actionS.Name.empty()) actionS.Name = (ttas != nullptr) ? ttas->GetString((int32_t)id) : std::string("***MISSING***");
                         actionS.ID = (uint8_t)id;
                         actionS.Entry = entry;
                         actionS.Global = false;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+                        pie.push_back(std::move(actionS));
+#else
                         pie.push_back(actionS);
+#endif
                     }
                 } else {
                     if (ttas != nullptr) {
@@ -294,7 +371,11 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
                         item.ID = (uint8_t)id;
                         item.Entry = entry;
                         item.Global = false;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+                        pie.push_back(std::move(item));
+#else
                         pie.push_back(item);
+#endif
                     }
                 }
             }
@@ -372,7 +453,11 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
                         item.Callee = obj;
                         // FIX(sims): C# adds `first` once per action string (so only the first sub-option of a
                         // social could ever be chosen); add each string, carrying its own name/param.
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+                        validActions.push_back(std::move(item));
+#else
                         validActions.push_back(item);
+#endif
                     }
                 }
             }

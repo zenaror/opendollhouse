@@ -137,6 +137,14 @@ Additional private candidates are selected independently:
 - `vita-native-lot-sprite-prefetch` prepares bounded raw sprite requests on lot loading.
 - `vita-native-create-read-ahead` is a local opt-in for builds that accept local markers. During lot loading it prepares archive ranges for object definitions and fixed outfits, including idle hand textures. It can follow one already decoded local routine to find a person created after a failed type search. The cache keeps partial archive blocks around deferred bitmaps and can skip whole blocks of deferred strings and sounds when the fourth slot is in use. Raw data is limited to 512 KiB. The regular loader decodes the data and handles requests that cross a skipped range.
 - `vita-native-functional-prefilter` applies the native area/score filters before functional-search checks.
+- `vita-vm-person-check` enables the guarded person lookup during a simulation visit.
+  To include the experimental autonomy workspace, configure Vita with
+  `-DODH_VITA_REUSE_CHOICE_WORKSPACE=ON` or set the same variable to `ON`
+  when running `engine/cmake/build-vita-package.sh`. This build option defaults
+  to `OFF`. With the marker active, a search reuses temporary storage within
+  that search and the interpreter can combine supported checks and object
+  scans. It reads live values and keeps the original candidate order and
+  instruction counts. Unsupported instructions use the ordinary interpreter.
 - `vita-native-adaptive-clocks` uses the Vita's normal and fast clock profiles with load and deadline hysteresis.
 - `vita-trace-lot` contains a lot number when the detailed trace is enabled; its default is 85.
 - `vita-lot-slow-entity` is for a separate diagnostic run. It reports Vita VM entity dispatches taking at least 400 ms with the tick, entry BHAV and instruction pointer, plus the process-wide direct I/O delta. It does not trace every instruction.
