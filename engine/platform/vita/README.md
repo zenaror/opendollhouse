@@ -99,10 +99,11 @@ workers before returning App ownership to the host. It is off by default and
 requires the continuous Life owner and asynchronous native scene worker.
 `vita-native-sim-thread` requires that path, portable frame pacing and
 simulation debt. It captures a scene before advancing the VM. The next
-capture requires both a completed batch and a consumed publication.
+capture requires both a completed batch and a consumed publication. The marker
+can be set in the save root or included in a packaged Vita feature profile.
 `vita-native-sim-before-swap` allows that next capture after a successful
 draw, before vblank and swap. Pending input still returns control to the
-host. Both markers are local to Vita and off by default.
+host. This marker is available only in the save root. Both options are off by default.
 With `ODH_VITA_PSP2_TOOLING`, `vita-native-benchmark-fixture` sets the private
 Studio85 benchmark seed and reference camera and logs read-back clocks. It is
 intended for paired diagnostics and is off by default.

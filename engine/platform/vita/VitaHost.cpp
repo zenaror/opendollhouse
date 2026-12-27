@@ -399,7 +399,7 @@ int Run(Options options) {
     const bool requestContinuousScene=requestContinuousLife &&
         featureEnabled("vita-native-continuous-scene", glMarkerError);
     const bool requestSimThread = requestContinuousScene &&
-        localMarkerEnabled("vita-native-sim-thread", glMarkerError);
+        featureEnabled("vita-native-sim-thread", glMarkerError);
     const bool requestSimBeforeSwap = requestSimThread &&
         localMarkerEnabled("vita-native-sim-before-swap", glMarkerError);
     bool continuousSceneUnavailable=false;
