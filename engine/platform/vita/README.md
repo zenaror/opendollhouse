@@ -135,7 +135,7 @@ Additional private candidates are selected independently:
 - `vita-native-load-natural-camera` leaves the game camera in its natural entry position when the private fixture is enabled. It logs the first deliberate touch and the corresponding visible pause for a separate loading-control probe.
 - `vita-native-avatar-mesh-cache` reuses the prepared GPU geometry of unchanged poses.
 - `vita-native-lot-sprite-prefetch` prepares bounded raw sprite requests on lot loading.
-- `vita-native-create-read-ahead` is a local opt-in that prepares archive ranges for object definitions and fixed outfits during lot loading. It includes idle hand textures and can leave the middle of a large block of deferred bitmaps on disk to fit more outfit data within the 512 KiB raw data limit. The regular loader handles decoding and reads any missing range from the archive.
+- `vita-native-create-read-ahead` is a local opt-in for builds that accept local markers. During lot loading it prepares archive ranges for object definitions and fixed outfits, including idle hand textures. It can follow one already decoded local routine to find a person created after a failed type search. The cache keeps partial archive blocks around deferred bitmaps and can skip whole blocks of deferred strings and sounds when the fourth slot is in use. Raw data is limited to 512 KiB. The regular loader decodes the data and handles requests that cross a skipped range.
 - `vita-native-functional-prefilter` applies the native area/score filters before functional-search checks.
 - `vita-native-adaptive-clocks` uses the Vita's normal and fast clock profiles with load and deadline hysteresis.
 - `vita-trace-lot` contains a lot number when the detailed trace is enabled; its default is 85.

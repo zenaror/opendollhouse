@@ -123,54 +123,72 @@ void PrepareOutfits(const std::vector<uint8_t>& bytes, const FSO::Content::TS1::
     }
 }
 
-// IffFile::ReadMappedFile defers BMP_ chunks. Keep the IFF prefix, the
-// resource map and both ends of the bitmap run for adjacent records. Any
-// read crossing the discarded bytes falls back to the ordinary file pool.
-std::pair<size_t,size_t> BitmapGap(const std::vector<uint8_t>& bytes) {
-    constexpr size_t edge=4096;
-    if (bytes.size()<140 || !FSO::Files::Formats::IFF::IffFile::DEFER_HEAVY_CHUNKS) return {};
-    const auto word=[&](size_t pos) {
-        return (uint32_t(bytes[pos])<<24) | (uint32_t(bytes[pos+1])<<16) |
-            (uint32_t(bytes[pos+2])<<8) | uint32_t(bytes[pos+3]);
+// Keep the mapped IFF prefix and the edges of deferred runs. A request
+// crossing a gap falls back to FilePool. No decoded chunks are cached here.
+struct Gap {
+    size_t Begin = 0;
+    size_t End = 0;
+};
+
+std::vector<Gap> DeferredGaps(const std::vector<uint8_t>& bytes, int64_t archiveOffset, bool extended) {
+    constexpr size_t prefix = 16 * 1024;
+    if (bytes.size() < 140 || !FSO::Files::Formats::IFF::IffFile::DEFER_HEAVY_CHUNKS) return {};
+    const auto word = [&](size_t pos) {
+        return (uint32_t(bytes[pos]) << 24) | (uint32_t(bytes[pos + 1]) << 16) |
+            (uint32_t(bytes[pos + 2]) << 8) | uint32_t(bytes[pos + 3]);
     };
-    if (word(60)!=64 || std::memcmp(bytes.data()+64,"rsmp",4)!=0) return {};
-    size_t run=0, begin=0, end=0;
-    for (size_t pos=64; pos<bytes.size();) {
-        if (bytes.size()-pos<76) return {};
-        const size_t length=word(pos+4);
-        if (length<76 || length>bytes.size()-pos) return {};
-        if (std::memcmp(bytes.data()+pos,"BMP_",4)!=0) {
-            run=0;
-        } else {
-            if (!run) run=pos;
-            const auto first=std::max<size_t>(16*1024,run+edge);
-            if (pos+length>first+edge) {
-                const auto last=pos+length-edge;
-                if (last-first>end-begin) {
-                    begin=first;
-                    end=last;
-                }
-            }
-        }
-        pos+=length;
+    if (word(60) != 64 || std::memcmp(bytes.data() + 64, "rsmp", 4) != 0) return {};
+    std::vector<Gap> gaps;
+    for (size_t pos = 64; pos < bytes.size();) {
+        if (bytes.size() - pos < 76) return {};
+        const auto* type = bytes.data() + pos;
+        const bool bitmap = std::memcmp(type, "BMP_", 4) == 0;
+        const bool strings = extended && std::memcmp(type, "STR#", 4) == 0;
+        const bool sounds = extended && std::memcmp(type, "FWAV", 4) == 0;
+        const size_t start = pos;
+        do {
+            if (bytes.size() - pos < 76) return {};
+            const size_t length = word(pos + 4);
+            if (length < 76 || length > bytes.size() - pos) return {};
+            pos += length;
+        } while (pos < bytes.size() && bytes.size() - pos >= 76 &&
+                 std::memcmp(type, bytes.data() + pos, 4) == 0);
+        if (!bitmap && !strings && !sounds) continue;
+        constexpr size_t block = 4096;
+        if (strings && pos - start < 32 * 1024) continue;
+        const size_t first = std::max(prefix, start);
+        if (first >= pos) continue;
+        // Keep the partial blocks next to live data. FilePool can still
+        // fetch a deferred chunk on demand, even across several pieces.
+        const size_t alignment = size_t(archiveOffset % block);
+        const size_t begin = first + (block - (alignment + first) % block) % block;
+        const size_t end = pos - (alignment + pos) % block;
+        if (end > begin && end - begin >= block) gaps.push_back({begin, end});
     }
-    return {begin,end};
+    return gaps;
 }
 
-void TrimBitmaps(std::vector<ReadAheadPart>& parts,size_t index,size_t& resident) {
-    auto& part=parts[index];
-    const auto [begin,end]=BitmapGap(part.Bytes);
-    if (begin==end) return;
-    const auto tail=part.Bytes.size()-end;
-    // Account for the new copies while the original is still live.
-    if (begin+tail>BudgetBytes-resident) return;
-    ReadAheadPart suffix{{part.Range.Path,part.Range.Offset+int64_t(end),tail},
-                {part.Bytes.begin()+end,part.Bytes.end()}};
-    std::vector<uint8_t> prefix(part.Bytes.begin(),part.Bytes.begin()+begin);
-    part.Bytes.swap(prefix);
-    part.Range.Length=begin;
-    resident-=end-begin;
-    parts.push_back(std::move(suffix));
+void TrimDeferred(std::vector<ReadAheadPart>& parts, size_t index, size_t& resident, bool extended) {
+    const auto& original = parts[index];
+    auto gaps = DeferredGaps(original.Bytes, original.Range.Offset, extended);
+    if (gaps.empty()) return;
+    size_t retained = original.Bytes.size();
+    for (const auto& gap : gaps) retained -= gap.End - gap.Begin;
+    // Charge the replacement before releasing the original, including all splits.
+    if (retained > BudgetBytes - resident) return;
+    std::vector<ReadAheadPart> pieces;
+    pieces.reserve(gaps.size() + 1);
+    size_t start = 0;
+    for (const auto& gap : gaps) {
+        pieces.push_back({{original.Range.Path, original.Range.Offset + int64_t(start), gap.Begin - start},
+                          {original.Bytes.begin() + start, original.Bytes.begin() + gap.Begin}});
+        start = gap.End;
+    }
+    pieces.push_back({{original.Range.Path, original.Range.Offset + int64_t(start), original.Bytes.size() - start},
+                      {original.Bytes.begin() + start, original.Bytes.end()}});
+    resident -= original.Bytes.size() - retained;
+    parts[index] = std::move(pieces.front());
+    for (size_t i = 1; i < pieces.size(); ++i) parts.push_back(std::move(pieces[i]));
 }
 
 size_t PrepareRanges(std::vector<FileReadRange>& selected,
@@ -179,6 +197,7 @@ size_t PrepareRanges(std::vector<FileReadRange>& selected,
     size_t resident = 0;
     parts.reserve(selected.size());
     for (auto& range : selected) {
+        if (range.Length > BudgetBytes - resident) continue;
         ReadAheadPart part{std::move(range), {}};
         if (!ReadRaw(part.Range, part.Bytes)) continue;
         resident += part.Bytes.size();
@@ -199,22 +218,32 @@ size_t PrepareRanges(std::vector<FileReadRange>& selected,
     };
     if (catalog) {
         std::vector<FileReadRange> pending;
+        std::vector<FileReadRange> secondary;
         for (size_t i = 0; i < objects; ++i) {
             // Copies of the original archive bytes are only needed to
             // discover fixed outfits. The normal loader owns all parsing.
             try {
-                PrepareOutfits(parts[i].Bytes, *catalog, read, pending);
+                auto& queue = i == MaxJobs - 1 ? secondary : pending;
+                PrepareOutfits(parts[i].Bytes, *catalog, read, queue);
             } catch (const std::bad_alloc&) {
                 throw;
             } catch (const std::exception&) {
                 // A malformed optional outfit must not stop the load.
             }
         }
-        for (size_t i=0; i<objects; ++i) TrimBitmaps(parts,i,resident);
+        // With a fourth definition, trim deferred strings and sounds too.
+        const bool extended = objects == MaxJobs;
+        std::vector<size_t> order;
+        for (size_t i = 0; i < objects; ++i) order.push_back(i);
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return parts[a].Range.Length < parts[b].Range.Length;
+        });
+        for (const auto i : order) TrimDeferred(parts, i, resident, extended);
         std::stable_sort(pending.begin(), pending.end(), [](const auto& a, const auto& b) {
             return a.Length < b.Length;
         });
         for (const auto& range : pending) read(range);
+        for (const auto& range : secondary) read(range);
     }
 
     return resident;
@@ -282,6 +311,8 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
         using FSO::Files::Formats::IFF::Chunks::BHAV;
         std::vector<FileReadRange> selected;
         std::vector<uint32_t> social;
+        std::vector<uint32_t> localPeople;
+        std::unordered_set<const BHAV*> localScans;
         std::unordered_set<const BHAV*> scanned;
         auto* globals=lot.VM()->Context->Globals;
         auto* globalIff=globals && globals->Resource ? globals->Resource->MainIff() : nullptr;
@@ -329,6 +360,31 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
                         social.push_back(guidOf(create));
                 }
             }
+            // Follow one local subroutine only. A failed search by type can
+            // lead straight to Create or through one assignment first.
+            for (const auto& call : code) {
+                if (call.Opcode < 4096 || call.Opcode >= 8192) continue;
+                const BHAV* child = nullptr;
+                for (const auto* chunk : iff->SilentListAll()) {
+                    if (chunk->ChunkType == "BHAV" && chunk->ChunkID == call.Opcode && chunk->ChunkProcessed) {
+                        child = static_cast<const BHAV*>(chunk);
+                        break;
+                    }
+                }
+                if (!child || !localScans.insert(child).second) continue;
+                const auto& instructions = child->Instructions;
+                for (const auto& search : instructions) {
+                    if (search.Opcode != 31 || (search.Operand[4] & 0x7f) != 4 ||
+                        search.FalsePointer >= instructions.size()) continue;
+                    auto pc = search.FalsePointer;
+                    const auto& next = instructions[pc];
+                    if (next.Opcode == 2 && next.Operand[5] == 5) pc = next.TruePointer;
+                    if (pc >= instructions.size()) continue;
+                    const auto& create = instructions[pc];
+                    if (create.Opcode == 42 && !(create.Operand[5] & 4) &&
+                        guidOf(search) == guidOf(create)) localPeople.push_back(guidOf(create));
+                }
+            }
             for (const auto& test : code) {
                 if (test.Opcode != 32 || test.FalsePointer >= code.size()) continue;
                 const auto& next = code[test.FalsePointer];
@@ -350,19 +406,24 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
                 selected.push_back(*range);
             }
         }
-        for (const auto guid:social) {
-            if (!seen.insert(guid).second || selected.size()>=MaxJobs) continue;
-            const auto entry=content->WorldObjects->Entries.find(guid);
-            if (entry==content->WorldObjects->Entries.end() || entry->second.Person ||
-                entry->second.Source!=FSO::Content::GameObjectSource::Far ||
-                FSO::Files::Formats::IFF::PIFFRegistry::GetPIFFs(entry->second.FileName+".iff")) continue;
-            auto range=content->WorldObjects->UnloadedObjectFile(guid,MaxFileBytes);
-            if (!range || range->Length>BudgetBytes-reserved) continue;
-            if (std::any_of(selected.begin(),selected.end(),[&](const auto& other){return Same(*range,other);})) continue;
-            reserved+=range->Length;
-            selected.push_back(*range);
-        }
-        std::sort(selected.begin(),selected.end(),[](const auto& a,const auto& b) {
+        const auto addObjects = [&](const std::vector<uint32_t>& candidates, bool people) {
+            for (const auto guid : candidates) {
+                if (!seen.insert(guid).second || selected.size()>=MaxJobs) continue;
+                const auto entry=content->WorldObjects->Entries.find(guid);
+                if (entry==content->WorldObjects->Entries.end() || entry->second.Person != people ||
+                    entry->second.Source!=FSO::Content::GameObjectSource::Far ||
+                    FSO::Files::Formats::IFF::PIFFRegistry::GetPIFFs(entry->second.FileName+".iff")) continue;
+                auto range=content->WorldObjects->UnloadedObjectFile(guid,MaxFileBytes);
+                if (!range || range->Length>BudgetBytes-reserved) continue;
+                if (std::any_of(selected.begin(),selected.end(),[&](const auto& other){return Same(*range,other);})) continue;
+                reserved+=range->Length;
+                selected.push_back(*range);
+            }
+        };
+        addObjects(social, false);
+        const size_t primaryCount = selected.size();
+        addObjects(localPeople, true);
+        std::sort(selected.begin(),selected.begin()+primaryCount,[](const auto& a,const auto& b) {
             return std::tie(a.Path,a.Offset)<std::tie(b.Path,b.Offset);
         });
         std::vector<ReadAheadPart> parts;
