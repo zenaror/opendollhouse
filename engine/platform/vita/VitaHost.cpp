@@ -909,8 +909,7 @@ int Run(Options options) {
     if (localMarkerEnabled("vita-native-create-read-ahead", traceMarkerError)) {
         try {
             nativeObjectReadAhead=std::make_unique<odh::vita::ObjectReadAhead>();
-            if (!nativeObjectReadAhead->Available()) nativeObjectReadAhead.reset();
-            else std::printf("[vita-native-create-read-ahead] enabled\n");
+            std::printf("[vita-native-create-read-ahead] enabled\n");
         } catch (const std::bad_alloc&) {}
     }
 #endif

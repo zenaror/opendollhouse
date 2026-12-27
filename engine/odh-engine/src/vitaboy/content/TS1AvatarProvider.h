@@ -21,6 +21,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "files/FilePool.h"
 #include "vitaboy/BCF.h"
 #include "vitaboy/Mesh.h"
 #include "vitaboy/Texture.h"
@@ -48,6 +49,14 @@ public:
     /// true when the file comes from a bare folder (not a FAR).
     bool IsLoose(const std::string& lowerName) const;
     bool IsArchived(const std::string& lowerName) const;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    bool ArchiveRange(const std::string& lowerName, FSO::Files::FileReadRange& range) const {
+        const auto* e=Find(lowerName);
+        if (!e || e->Far<0 || size_t(e->Far)>=FarPaths.size() || !e->Size) return false;
+        range={FarPaths[size_t(e->Far)],e->Offset,e->Size};
+        return true;
+    }
+#endif
     /// TS1(sims) hardware pass: the avatars.cache key of this index ("" = no cache); also keys bcfnames.cache.
     std::string IndexKey;
 

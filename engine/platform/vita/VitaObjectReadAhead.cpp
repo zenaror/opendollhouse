@@ -1,42 +1,44 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "VitaObjectReadAhead.h"
-#include "VitaFrameWorker.h"
+#include "files/formats/iff/chunks/BHAV.h"
+#include <unordered_set>
+#include <tuple>
+#include <cctype>
+#include "vitaboy/content/TS1AvatarProvider.h"
+#include "vitaboy/BCF.h"
+#include "vitaboy/Outfit.h"
+#include "files/formats/iff/PIFFRegistry.h"
+#include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/STR.h"
+#include "odh/ts1_texture_name.hpp"
 #include "app/LotSession.h"
 #include "content/ContentManager.h"
-#include "content/TS1NeighbourProvider.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
-#include "simantics/VMClock.h"
-#include "simantics/engine/VMStackFrame.h"
-#include "simantics/engine/VMTS1Neighbourhood.h"
 #include "simantics/entities/VMEntity.h"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <exception>
 #include <mutex>
 #include <unordered_map>
 #if defined(__vita__)
 #include <psp2/io/fcntl.h>
-#include <psp2/kernel/threadmgr.h>
 #endif
 
 namespace odh::vita {
 using FSO::Files::FileReadRange;
-using FSO::SimAntics::PortableCreateDecision;
-using FSO::SimAntics::Engine::VMStackFrame;
-using Clock=std::chrono::steady_clock;
 namespace {
 constexpr size_t MaxFileBytes=256u*1024;
 constexpr size_t BudgetBytes=512u*1024;
 constexpr size_t MaxJobs=4;
-constexpr uint64_t TimeoutTicks=24;
-constexpr auto Timeout=std::chrono::seconds(1);
 bool Same(const FileReadRange& a,const FileReadRange& b) {
     return a.Path==b.Path && a.Offset==b.Offset && a.Length==b.Length;
 }
 bool ReadRaw(const FileReadRange& range,std::vector<uint8_t>& bytes) {
+    if (range.Offset < 0 || !range.Length || range.Length > MaxFileBytes ||
+        range.Offset > INT64_MAX - int64_t(range.Length)) return false;
     bytes.resize(range.Length);
 #if defined(__vita__)
     const auto file=sceIoOpen(range.Path.c_str(),SCE_O_RDONLY,0);
@@ -56,180 +58,253 @@ bool ReadRaw(const FileReadRange& range,std::vector<uint8_t>& bytes) {
     return size_t(file.gcount())==bytes.size();
 #endif
 }
+
+std::string LowerName(std::string s) {
+    for (auto& c : s) c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// Only predict exact, fixed outfits. Never install a decoded object in a game cache.
+template<class Read>
+void PrepareOutfits(const std::vector<uint8_t>& bytes, const FSO::Content::TS1::TS1Provider& catalog,
+                    Read&& read, std::vector<FileReadRange>& pending) {
+    using namespace FSO::Files::Formats::IFF;
+    using namespace Chunks;
+    using namespace FSO::Vitaboy;
+    IffFile iff;
+    iff.Read(bytes);
+    const auto objects=iff.List<OBJD>();
+    if (objects.size()!=1 || !objects.front() || objects.front()->ObjectType!=OBJDType::Person) return;
+    auto* strings=iff.Get<STR>(objects.front()->BodyStringID);
+    if (!strings) return;
+    for (int idx : {1,2}) {
+        const auto text=strings->GetString(idx,STRLangCode::EnglishUS);
+        const auto comma=text.find(',');
+        const auto equal=text.find('=');
+        if (comma==std::string::npos || equal==std::string::npos || comma>=equal ||
+            text.find_first_of(";*?")!=std::string::npos) continue;
+        const auto suit=LowerName(text.substr(0,comma));
+        const auto host=suit+".cmx.bcf";
+        if (catalog.Has(suit+".cmx") || !catalog.IsArchived(host)) continue;
+        FileReadRange range;
+        if (!catalog.ArchiveRange(host,range)) continue;
+        const auto* data=read(range);
+        if (!data) continue;
+        const BCF bcf(*data,false);
+        if (bcf.Appearances.size()!=1 || !bcf.Appearances.front() || LowerName(bcf.Appearances.front()->Name)!=suit) continue;
+        for (const auto& binding:bcf.Appearances.front()->Bindings) {
+            if (!binding.HasRealBinding || !binding.RealBinding.HasMeshName) continue;
+            auto mesh=LowerName(binding.RealBinding.MeshName);
+            if (mesh.size()>=5 && mesh.compare(mesh.size()-5,5,".mesh")==0) mesh.resize(mesh.size()-5);
+            mesh+=".bmf";
+            if (catalog.ArchiveRange(mesh,range)) pending.push_back(range);
+        }
+        const auto tex=LowerName(odh::ts1_bmp_filename(Outfit::ToTex(text)));
+        if (catalog.ArchiveRange(tex,range)) pending.push_back(range);
+    }
+}
 }
 
 struct ObjectReadAhead::Impl {
-    enum class State { Queued,Reading,Ready,Failed };
-    enum class Result { Pending,Ready,Unavailable };
-    struct Job {
+    struct Part {
         FileReadRange Range;
-        Clock::time_point Started;
-        uint64_t Tick=0,Used=0;
-        State Status=State::Queued;
         std::vector<uint8_t> Bytes;
+        bool WholeFileOnly = false;
     };
-    struct Claim {
-        const VMStackFrame* Frame=nullptr;
-        int16_t Caller=0;
-        uint64_t Tick=0;
-        Clock::time_point Started;
-    };
-    struct Counts {
-        uint64_t Submitted=0,Finished=0,Failed=0,Waits=0,Timeouts=0,Hits=0,Bytes=0,RawBytes=0,Rejected=0;
-        double ReadMs=0;
-    } Stats;
+    struct Stats {
+        size_t Submitted = 0, Objects = 0, RawBytes = 0, Hits = 0, Bytes = 0;
+    } Usage;
+
     std::mutex Mutex;
-    std::vector<std::shared_ptr<Job>> Jobs;
-    std::unordered_map<int16_t,Claim> Claims; // game owner only
-    uint64_t UseClock=0;
-#if defined(__vita__)
-    int MainPriority=sceKernelGetThreadCurrentPriority();
-#endif
-    FrameWorker Worker{true,false,128*1024};
+    std::vector<Part> Parts;
+    uint64_t Generation = 0;
 
-    void ReadJobs() {
-#if defined(__vita__)
-        // This service must yield to the interactive/presentation threads.
-        if (MainPriority>=0) sceKernelChangeThreadPriority(sceKernelGetThreadId(),MainPriority+1);
-#endif
-        for (;;) {
-            std::shared_ptr<Job> job;
-            {
-                std::lock_guard<std::mutex> lock(Mutex);
-                const auto it=std::find_if(Jobs.begin(),Jobs.end(),[](const auto& item) {
-                    return item->Status==State::Queued;
-                });
-                if (it==Jobs.end()) return;
-                job=*it;job->Status=State::Reading;
-            }
-            const auto started=Clock::now();
-            std::vector<uint8_t> bytes;
-            bool ok=false;
-            try { ok=ReadRaw(job->Range,bytes); }
-            catch (const std::bad_alloc&) {}
-            const double ms=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
-            std::lock_guard<std::mutex> lock(Mutex);
-            if (std::find(Jobs.begin(),Jobs.end(),job)==Jobs.end()) continue;
-            Stats.ReadMs+=ms;
-            if (ok) {
-                job->Bytes=std::move(bytes);job->Status=State::Ready;
-                ++Stats.Finished;Stats.RawBytes+=job->Bytes.size();
-            } else {job->Status=State::Failed;++Stats.Failed;}
+    // The caller owns the mutex. A new lot, a clear or a file invalidation
+    // must prevent an older preparation from publishing its results.
+    uint64_t Reset() {
+        Parts.clear();
+        if (Usage.Submitted) {
+            std::printf("[vita-native-create-read-ahead] submitted=%zu completed=%zu failed=%zu "
+                        "waits=0 timeouts=0 hits=%zu bytes=%zu raw_bytes=%zu\n",
+                        Usage.Submitted, Usage.Objects, Usage.Submitted - Usage.Objects,
+                        Usage.Hits, Usage.Bytes, Usage.RawBytes);
         }
-    }
-
-    Result Request(const FileReadRange& range,uint64_t tick) {
-        Result result=Result::Unavailable;
-        {
-            std::lock_guard<std::mutex> lock(Mutex);
-            auto found=std::find_if(Jobs.begin(),Jobs.end(),[&](const auto& item){return Same(item->Range,range);});
-            if (found!=Jobs.end()) {
-                auto& job=**found;
-                job.Used=++UseClock;
-                if (job.Status==State::Ready) return Result::Ready;
-                if (job.Status==State::Failed) return Result::Unavailable;
-                if (tick-job.Tick>=TimeoutTicks || Clock::now()-job.Started>=Timeout) {
-                    ++Stats.Timeouts;return Result::Unavailable;
-                }
-                result=Result::Pending;
-            } else {
-                size_t reserved=0;
-                for (const auto& item:Jobs) reserved+=item->Range.Length;
-                while (Jobs.size()>=MaxJobs || reserved+range.Length>BudgetBytes) {
-                    auto victim=Jobs.end();
-                    for (auto it=Jobs.begin();it!=Jobs.end();++it)
-                        if (((*it)->Status==State::Ready || (*it)->Status==State::Failed) &&
-                            (victim==Jobs.end() || (*it)->Used<(*victim)->Used)) victim=it;
-                    if (victim==Jobs.end()) return Result::Unavailable;
-                    reserved-=(*victim)->Range.Length;
-                    Jobs.erase(victim);
-                }
-                auto job=std::make_shared<Job>();
-                job->Range=range;job->Started=Clock::now();job->Tick=tick;job->Used=++UseClock;
-                Jobs.push_back(std::move(job));++Stats.Submitted;
-                result=Result::Pending;
-            }
-            ++Stats.Waits;
-        }
-        // A request racing the worker's empty-queue return will be kicked
-        // on the next poll; no caller blocks on the I/O owner.
-        if (Worker.Ready()) Worker.Start([this]{ReadJobs();});
-        return result;
-    }
-
-    PortableCreateDecision BeforeCreate(VMStackFrame& frame,uint32_t guid,int16_t neighbor) {
-        auto* vm=frame.VM();
-        if (!vm || !vm->Context || !vm->Context->Clock || !frame.Caller)
-            return PortableCreateDecision::Proceed;
-        // OP42 can name a person by its GUID without the use-neighbor flag.
-        // Its birth routine resolves the same neighborhood identity by GUID.
-        if (!neighbor) if (auto* provider=FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::Provider())
-            provider->GetNeighborIDForGUID(guid,neighbor);
-        const auto tick=static_cast<uint64_t>(vm->Context->Clock->Ticks);
-        const int16_t caller=frame.Caller->ObjectID;
-        const auto now=Clock::now();
-        auto claim=Claims.find(neighbor);
-        if (claim!=Claims.end() && claim->second.Frame!=&frame &&
-            (tick-claim->second.Tick>=TimeoutTicks || now-claim->second.Started>=Timeout)) {
-            Claims.erase(claim);claim=Claims.end();
-        }
-        if (neighbor && claim!=Claims.end() && claim->second.Frame!=&frame) {
-            ++Stats.Rejected;
-            return PortableCreateDecision::Reject;
-        }
-        // A delayed neighbor request can race the normal visitor selection
-        // on another tick. As in Marco's reader, reject an identity already
-        // present before initiating or resuming an asynchronous creation.
-        if (neighbor && FSO::SimAntics::Engine::Utils::VMTS1Neighbourhood::FindAvatarForNeighbor(vm,neighbor)) {
-            if (claim!=Claims.end() && claim->second.Frame==&frame) Claims.erase(claim);
-            ++Stats.Rejected;
-            return PortableCreateDecision::Reject;
-        }
-        Result result=Result::Unavailable;
-        if (auto* content=FSO::Content::Content::Get();content && content->WorldObjects) {
-            if (auto range=content->WorldObjects->UnloadedObjectFile(guid,MaxFileBytes))
-                result=Request(*range,tick);
-        }
-        if (result==Result::Pending) {
-            if (neighbor && claim==Claims.end()) Claims.emplace(neighbor,Claim{&frame,caller,tick,now});
-            return PortableCreateDecision::Pending;
-        }
-        if (neighbor && claim!=Claims.end() && claim->second.Frame==&frame) Claims.erase(claim);
-        return PortableCreateDecision::Proceed;
+        Usage = {};
+        return ++Generation;
     }
 };
 
-ObjectReadAhead::ObjectReadAhead():P(std::make_shared<Impl>()) {
-    if (Available()) FSO::Files::FilePool::SetReadAhead(this);
+ObjectReadAhead::ObjectReadAhead() : P(std::make_unique<Impl>()) {
+    FSO::Files::FilePool::SetReadAhead(this);
 }
+
 ObjectReadAhead::~ObjectReadAhead() {
     FSO::Files::FilePool::SetReadAhead(nullptr);
     Clear();
 }
-bool ObjectReadAhead::Available() const {return P->Worker.Available();}
 
 void ObjectReadAhead::Bind(simapp::LotSession& lot) {
-    Clear();
-    if (!Available() || !lot.VM()) return;
-    const std::weak_ptr<Impl> weak=P;
-    lot.VM()->PortableCreateReadAhead=[weak](VMStackFrame& frame,uint32_t guid,int16_t neighbor){
-        try {
-            if (const auto owner=weak.lock()) return owner->BeforeCreate(frame,guid,neighbor);
-        } catch (const std::bad_alloc&) {}
-        return PortableCreateDecision::Proceed;
-    };
+    const auto generation = [&] {
+        std::lock_guard<std::mutex> lock(P->Mutex);
+        return P->Reset();
+    }();
+    if (!lot.VM() || !lot.VM()->Context) return;
+    try {
+        // Discover direct OP42 dependencies from already decoded
+        // scripts. Do not ask the VM to load an IFF or execute a tree.
+        auto* content=FSO::Content::Content::Get();
+        if (!content || !content->WorldObjects) return;
+        using FSO::Files::Formats::IFF::Chunks::BHAV;
+        std::vector<FileReadRange> selected;
+        std::vector<uint32_t> social;
+        std::unordered_set<const BHAV*> scanned;
+        auto* globals=lot.VM()->Context->Globals;
+        auto* globalIff=globals && globals->Resource ? globals->Resource->MainIff() : nullptr;
+        std::unordered_map<uint16_t,const BHAV*> globalTrees;
+        if (globalIff) {
+            for (auto* chunk:globalIff->SilentListAll()) {
+                if (chunk->ChunkProcessed && chunk->ChunkType=="BHAV")
+                    globalTrees.emplace(chunk->ChunkID,static_cast<const BHAV*>(chunk));
+            }
+        }
+        std::unordered_set<uint16_t> visited;
+        std::unordered_set<uint32_t> seen;
+        size_t reserved=0;
+        const auto guidOf=[](const auto& create) {
+            return uint32_t(create.Operand[0]) | (uint32_t(create.Operand[1]) << 8) |
+                (uint32_t(create.Operand[2]) << 16) | (uint32_t(create.Operand[3]) << 24);
+        };
+        for (auto* entity : lot.VM()->Entities) {
+            if (!entity || entity->Dead || entity->GhostImage || !entity->Object ||
+                !entity->Object->Resource || entity->EntryPoints.size() < 2) continue;
+            const auto main = entity->EntryPoints[1].ActionFunction;
+            auto* iff = entity->Object->Resource->MainIff();
+            if (!iff || main < 4096 || main >= 8192) continue;
+            const BHAV* action = nullptr;
+            for (auto* chunk : iff->SilentListAll()) {
+                if (chunk->ChunkType == "BHAV" && chunk->ChunkID == main && chunk->ChunkProcessed) {
+                    action = static_cast<const BHAV*>(chunk);
+                    break;
+                }
+            }
+            if (!action || !scanned.insert(action).second) continue;
+            const auto& code = action->Instructions;
+            // A direct global call can look up an object by type and create it
+            // on a miss. Only follow already decoded trees and a matching GUID.
+            for (const auto& call:code) {
+                if (call.Opcode<256 || call.Opcode>=4096 || !visited.insert(call.Opcode).second) continue;
+                const auto found=globalTrees.find(call.Opcode);
+                if (found==globalTrees.end()) continue;
+                const auto& global=found->second->Instructions;
+                for (const auto& search:global) {
+                    if (search.Opcode!=31 || (search.Operand[4]&0x7f)!=4 ||
+                        search.FalsePointer>=global.size()) continue;
+                    const auto& create=global[search.FalsePointer];
+                    if (create.Opcode==42 && !(create.Operand[5]&4) && guidOf(search)==guidOf(create))
+                        social.push_back(guidOf(create));
+                }
+            }
+            for (const auto& test : code) {
+                if (test.Opcode != 32 || test.FalsePointer >= code.size()) continue;
+                const auto& next = code[test.FalsePointer];
+                if (next.Opcode != 31 || (next.Operand[4] & 0x7f) != 1 ||
+                    next.TruePointer != size_t(&test - code.data()) || next.FalsePointer >= code.size()) continue;
+                const auto& create = code[next.FalsePointer];
+                if (create.Opcode != 42 || (create.Operand[5] & 4) ||
+                    !std::equal(test.Operand.begin(), test.Operand.begin() + 4, create.Operand.begin())) continue;
+                const auto guid = guidOf(create);
+                if (!seen.insert(guid).second) continue;
+                const auto entry = content->WorldObjects->Entries.find(guid);
+                if (entry == content->WorldObjects->Entries.end() || !entry->second.Person ||
+                    entry->second.Source != FSO::Content::GameObjectSource::Far) continue;
+                if (FSO::Files::Formats::IFF::PIFFRegistry::GetPIFFs(entry->second.FileName+".iff")) continue;
+                auto range = content->WorldObjects->UnloadedObjectFile(guid, MaxFileBytes);
+                if (!range || range->Length > BudgetBytes - reserved || selected.size() >= MaxJobs) continue;
+                if (std::any_of(selected.begin(), selected.end(), [&](const auto& other) { return Same(other, *range); })) continue;
+                reserved += range->Length;
+                selected.push_back(*range);
+            }
+        }
+        for (const auto guid:social) {
+            if (!seen.insert(guid).second || selected.size()>=MaxJobs) continue;
+            const auto entry=content->WorldObjects->Entries.find(guid);
+            if (entry==content->WorldObjects->Entries.end() || entry->second.Person ||
+                entry->second.Source!=FSO::Content::GameObjectSource::Far ||
+                FSO::Files::Formats::IFF::PIFFRegistry::GetPIFFs(entry->second.FileName+".iff")) continue;
+            auto range=content->WorldObjects->UnloadedObjectFile(guid,MaxFileBytes);
+            if (!range || range->Length>BudgetBytes-reserved) continue;
+            if (std::any_of(selected.begin(),selected.end(),[&](const auto& other){return Same(*range,other);})) continue;
+            reserved+=range->Length;
+            selected.push_back(*range);
+        }
+        std::sort(selected.begin(),selected.end(),[](const auto& a,const auto& b) {
+            return std::tie(a.Path,a.Offset)<std::tie(b.Path,b.Offset);
+        });
+        std::vector<Impl::Part> parts;
+        size_t resident = 0;
+        parts.reserve(selected.size());
+        for (auto& range : selected) {
+            Impl::Part part{std::move(range), {}};
+            if (!ReadRaw(part.Range, part.Bytes)) continue;
+            resident += part.Bytes.size();
+            parts.push_back(std::move(part));
+        }
+        const auto objects = parts.size();
+        if (!objects) return;
+        const auto read = [&](const FileReadRange& range) -> const std::vector<uint8_t>* {
+            for (const auto& part : parts) {
+                if (Same(part.Range, range)) return &part.Bytes;
+            }
+            if (range.Length > BudgetBytes - resident) return nullptr;
+            Impl::Part part{range, {}, true};
+            if (!ReadRaw(range, part.Bytes)) return nullptr;
+            resident += part.Bytes.size();
+            parts.push_back(std::move(part));
+            return &parts.back().Bytes;
+        };
+        auto* avatars = FSO::Content::TS1::TS1AvatarContent::Get();
+        if (avatars && avatars->Initialized()) {
+            std::vector<FileReadRange> pending;
+            for (size_t i = 0; i < objects; ++i) {
+                // Copies of the original archive bytes are only needed to
+                // discover fixed outfits. The normal loader owns all parsing.
+                try {
+                    PrepareOutfits(parts[i].Bytes, avatars->TS1Global, read, pending);
+                } catch (const std::bad_alloc&) {
+                    throw;
+                } catch (const std::exception&) {
+                    // A malformed optional outfit must not stop the load.
+                }
+            }
+            std::stable_sort(pending.begin(), pending.end(), [](const auto& a, const auto& b) {
+                return a.Length < b.Length;
+            });
+            for (const auto& range : pending) read(range);
+        }
+
+        std::lock_guard<std::mutex> lock(P->Mutex);
+        if (P->Generation != generation) return;
+        P->Parts.swap(parts);
+        P->Usage.Submitted = selected.size();
+        P->Usage.Objects = objects;
+        P->Usage.RawBytes = resident;
+    } catch (const std::bad_alloc&) {
+        // An incomplete cache is never published. FilePool handles misses.
+    }
 }
 
-bool ObjectReadAhead::CopyIfReady(const std::string& path,int64_t offset,void* dst,size_t length) {
-    if (offset<0) return false;
+bool ObjectReadAhead::CopyIfReady(const std::string& path, int64_t offset, void* dst, size_t length) {
+    if (!dst || !length || offset < 0) return false;
     std::lock_guard<std::mutex> lock(P->Mutex);
-    for (const auto& job:P->Jobs) {
-        if (job->Status!=Impl::State::Ready || job->Range.Path!=path || offset<job->Range.Offset) continue;
-        const auto relative=uint64_t(offset-job->Range.Offset);
-        if (relative>job->Bytes.size() || length>job->Bytes.size()-relative) continue;
-        std::memcpy(dst,job->Bytes.data()+relative,length);
-        job->Used=++P->UseClock;
-        ++P->Stats.Hits;P->Stats.Bytes+=length;
+    for (auto it = P->Parts.begin(); it != P->Parts.end(); ++it) {
+        if (it->Range.Path != path || offset < it->Range.Offset) continue;
+        const auto relative = uint64_t(offset - it->Range.Offset);
+        if (relative > it->Bytes.size() || length > it->Bytes.size() - relative) continue;
+        if (it->WholeFileOnly && (relative || length != it->Bytes.size())) continue;
+        std::memcpy(dst, it->Bytes.data() + relative, length);
+        ++P->Usage.Hits;
+        P->Usage.Bytes += length;
+        if (it->WholeFileOnly) P->Parts.erase(it);
         return true;
     }
     return false;
@@ -237,28 +312,14 @@ bool ObjectReadAhead::CopyIfReady(const std::string& path,int64_t offset,void* d
 
 void ObjectReadAhead::ForgetFile(const std::string& path) {
     std::lock_guard<std::mutex> lock(P->Mutex);
-    P->Jobs.erase(std::remove_if(P->Jobs.begin(),P->Jobs.end(),
-        [&](const auto& job){return job->Range.Path==path;}),P->Jobs.end());
+    ++P->Generation;
+    P->Parts.erase(std::remove_if(P->Parts.begin(), P->Parts.end(), [&](const auto& part) {
+        return part.Range.Path == path;
+    }), P->Parts.end());
 }
 
 void ObjectReadAhead::Clear() {
-    {
-        std::lock_guard<std::mutex> lock(P->Mutex);
-        P->Jobs.clear();
-    }
-    if (Available()) {
-        try { P->Worker.Wait(); }
-        catch (...) { /* outstanding reads are discarded; normal reads still work */ }
-    }
-    P->Claims.clear();
-    const auto& s=P->Stats;
-    if (s.Submitted) std::printf(
-        "[vita-native-create-read-ahead] submitted=%llu completed=%llu failed=%llu waits=%llu timeouts=%llu hits=%llu bytes=%llu raw_bytes=%llu duplicates=%llu read_ms=%.3f\n",
-        static_cast<unsigned long long>(s.Submitted),static_cast<unsigned long long>(s.Finished),
-        static_cast<unsigned long long>(s.Failed),static_cast<unsigned long long>(s.Waits),
-        static_cast<unsigned long long>(s.Timeouts),static_cast<unsigned long long>(s.Hits),
-        static_cast<unsigned long long>(s.Bytes),static_cast<unsigned long long>(s.RawBytes),
-        static_cast<unsigned long long>(s.Rejected),s.ReadMs);
-    P->Stats={};
+    std::lock_guard<std::mutex> lock(P->Mutex);
+    P->Reset();
 }
 }
