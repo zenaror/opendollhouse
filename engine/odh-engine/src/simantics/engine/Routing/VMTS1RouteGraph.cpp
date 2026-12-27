@@ -22,6 +22,12 @@ int WeightCell(int coord){
  return div-(coord<0&&coord%WeightCellSize!=0);
 }
 uint64_t WeightCellKey(int x,int y){return (uint64_t(uint32_t(x))<<32)|uint32_t(y);}
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+constexpr uint32_t GridAxis = 16;
+size_t GridBucket(int x,int y) {
+ return (uint32_t(y) & (GridAxis-1)) * GridAxis + (uint32_t(x) & (GridAxis-1));
+}
+#endif
 }
 bool VMTS1RouteGraph::Overlaps(const TS1RouteRect& a,const TS1RouteRect& b){return a.X1<b.X2&&b.X1<a.X2&&a.Y1<b.Y2&&b.Y1<a.Y2;}
 TS1RouteRect VMTS1RouteGraph::Portal(const TS1RouteRect& a,const TS1RouteRect& b){
@@ -74,6 +80,37 @@ void VMTS1RouteGraph::PrepareWeightGrid(){
  size_t references=0;
  try{
   WeightGrid.Marks.resize(State.Weights.size());
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+  WeightGrid.Offsets.resize(GridAxis * GridAxis + 1);
+  const auto cells = [](const TS1RouteRect& r, auto visit) {
+   const int x0 = WeightCell(r.X1), x1 = WeightCell(r.X2 - 1);
+   const int y0 = WeightCell(r.Y1), y1 = WeightCell(r.Y2 - 1);
+   const auto count = int64_t(x1 - x0 + 1) * (y1 - y0 + 1);
+   if (count > maxCellsPerRect) return false;
+   for (int y = y0; y <= y1; ++y)
+    for (int x = x0; x <= x1; ++x) visit(GridBucket(x, y));
+   return true;
+  };
+  for (uint32_t i = 0; i < State.Weights.size(); ++i) {
+   if (!cells(State.Weights[i], [&](size_t bucket) {
+    ++WeightGrid.Offsets[bucket + 1];
+    ++references;
+   })) WeightGrid.Global.push_back(i);
+   if (references > maxReferences) { WeightGrid = {}; return; }
+  }
+  for (size_t i = 1; i < WeightGrid.Offsets.size(); ++i)
+   WeightGrid.Offsets[i] += WeightGrid.Offsets[i - 1];
+  WeightGrid.Indices.resize(references);
+  // Fill backwards and turn the end offsets into start offsets.
+  // Begin limits weights to 65536, so the largest index fits in uint16_t.
+  for (size_t i = State.Weights.size(); i-- > 0;)
+   cells(State.Weights[i], [&](size_t bucket) {
+    WeightGrid.Indices[--WeightGrid.Offsets[bucket + 1]] = uint16_t(i);
+   });
+  for (size_t i = 0; i < GridAxis * GridAxis; ++i)
+   WeightGrid.Offsets[i] = WeightGrid.Offsets[i + 1];
+  WeightGrid.Offsets.back() = uint32_t(references);
+#else
   WeightGrid.Cells.reserve(std::min(maxCells,State.Weights.size()*2));
   for(uint32_t i=0;i<State.Weights.size();++i){
    const auto& r=State.Weights[i];
@@ -87,6 +124,7 @@ void VMTS1RouteGraph::PrepareWeightGrid(){
     if(WeightGrid.Cells.size()>maxCells){WeightGrid={};return;}
    }
   }
+#endif
   WeightGrid.Source=State.Weights.data();WeightGrid.Count=State.Weights.size();
  }catch(const std::bad_alloc&){WeightGrid={};}
 }
@@ -127,8 +165,18 @@ int VMTS1RouteGraph::Filter(const TS1RouteRect& r)const{
  };
  for(auto i:WeightGrid.Global)visit(i);
  for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+  const size_t bucket = GridBucket(x,y);
+  const auto end = WeightGrid.Offsets[bucket+1];
+  for (auto j = WeightGrid.Offsets[bucket]; j < end; ++j) {
+   const auto i = WeightGrid.Indices[j];
+   if (i >= firstSolid) break;
+   visit(i);
+  }
+#else
   const auto found=WeightGrid.Cells.find(WeightCellKey(x,y));
   if(found!=WeightGrid.Cells.end())for(auto i:found->second)visit(i);
+#endif
  }
  return firstSolid==INT32_MAX?last:firstSolid;
 }
@@ -139,7 +187,10 @@ bool VMTS1RouteGraph::SearchIndexValid() const {
 }
 void VMTS1RouteGraph::IndexRegion(const TS1RouteRect& r) {
  if(!Search.Active)return;
- constexpr size_t maxCells=8192,maxReferences=262144,maxCellsPerRect=64;
+ constexpr size_t maxReferences=262144,maxCellsPerRect=64;
+#if !defined(__vita__) && !defined(ODH_VITA_R2_PREVIEW)
+ constexpr size_t maxCells=8192;
+#endif
  const int x0=WeightCell(r.X1),x1=WeightCell(r.X2-1),y0=WeightCell(r.Y1),y1=WeightCell(r.Y2-1);
  const int64_t count=int64_t(x1-x0+1)*(y1-y0+1);
  const uint32_t index=uint32_t(State.Regions.size()-1);
@@ -147,10 +198,16 @@ void VMTS1RouteGraph::IndexRegion(const TS1RouteRect& r) {
   if(count>maxCellsPerRect)Search.GlobalRegions.push_back(index);
   else {
    if(size_t(count)>maxReferences-Search.RegionReferences){Search={};return;}
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+   if(Search.Regions.empty())Search.Regions.resize(GridAxis*GridAxis);
+   for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x)
+    Search.Regions[GridBucket(x,y)].push_back(index);
+#else
    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
     Search.Regions[WeightCellKey(x,y)].push_back(index);
     if(Search.Regions.size()>maxCells){Search={};return;}
    }
+#endif
    Search.RegionReferences+=size_t(count);
   }
   Search.RegionSource=State.Regions.data();
@@ -190,10 +247,16 @@ int VMTS1RouteGraph::Region(const TS1RouteRect& r)const{
     }
    };
    visit(Search.GlobalRegions);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+   if(!Search.Regions.empty())
+    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x)
+     visit(Search.Regions[GridBucket(x,y)]);
+#else
    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
     const auto found=Search.Regions.find(WeightCellKey(x,y));
     if(found!=Search.Regions.end())visit(found->second);
    }
+#endif
    return first==State.Regions.size()?-1:int(first);
   }
  }

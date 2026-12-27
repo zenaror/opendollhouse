@@ -69,7 +69,14 @@ private:
     } SmallWeights;
     uint64_t SmallCandidates(const TS1RouteRect&) const;
     struct RouteWeightGrid {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        // Immutable cell ranges in source order. One allocation for the
+        // references instead of a map node and a vector per occupied cell.
+        std::vector<uint32_t> Offsets;
+        std::vector<uint16_t> Indices;
+#else
         std::unordered_map<uint64_t,std::vector<uint32_t>,WeightCellHash> Cells;
+#endif
         std::vector<uint32_t> Global;
         mutable std::vector<uint32_t> Marks;
         mutable uint32_t Stamp=0;
@@ -79,7 +86,13 @@ private:
     // Dynamic rectangles and nodes belong to this one fresh graph query.
     // The recorded State remains the canonical ordered representation.
     struct SearchGrid {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        // The query owns its buckets. Wrap coordinates outside one lot;
+        // an exact intersection test rejects aliases.
+        std::vector<std::vector<uint32_t>> Regions;
+#else
         std::unordered_map<uint64_t,std::vector<uint32_t>,WeightCellHash> Regions;
+#endif
         std::vector<uint32_t> GlobalRegions;
         std::unordered_map<uint64_t,int32_t,WeightCellHash> Nodes;
         std::vector<uint8_t> Membership; // 0: neither, 1: open, 2: closed
