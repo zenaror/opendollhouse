@@ -866,6 +866,9 @@ void App::EnterLoadedLot() {
         auto frame = _Session->World()->PortableFrame();
         if (frame && _Cfg.WarmPortableGpu && !_Cfg.WarmPortableGpu(std::move(frame))) DisablePortableGpu();
     };
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    bool singleEntry = false;
+#endif
     if (_Cfg.PortableGpuWorld && _Session->CanEnterLive() && _Session->SceneScale()==1 &&
         _Session->World()->PortableSceneSupported()) {
         _Session->World()->State.PortablePoseBudget=_Cfg.PortablePoseBudget;
@@ -880,7 +883,16 @@ void App::EnterLoadedLot() {
         const auto* selected=_Session->SelectedSim();
         _Session->World()->State.PortablePriorityAvatar=selected?selected->ObjectID:-1;
         _Session->World()->EnablePortableScene(true);
-        _Session->Draw();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        // The final warm-up uses the camera after LiveFrame. There is no
+        // pointer to pick during a trip's initial, synthetic input frame.
+        singleEntry = _Cfg.PortableWarmFinalEntry && _Cfg.PortableControls &&
+            _Cfg.Desktop && _HostSurfaceAvailable && !_Lot && _Session->Dialogs.empty() &&
+            _TravelFrom > 0 && _TravelFrom != _LoadHouse &&
+            Engine::Utils::VMTS1Travel::IsMagicTownVisitLot(_LoadHouse);
+        if (!singleEntry)
+#endif
+            _Session->Draw();
         if (!_Cfg.PortableWarmFinalEntry) warmEntry();
     }
     _Mode = Mode::Live;
@@ -888,7 +900,13 @@ void App::EnterLoadedLot() {
     FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": first frame");
     _TraceFirstLotFrame = _Cfg.LotOpenProbe != nullptr;
     MarkLotOpen(LotOpenPhase::BeforeRender);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    AppInput entry;
+    if (singleEntry) entry.TouchX = entry.TouchY = -1;
+    LiveFrame(entry, 0);
+#else
     LiveFrame(AppInput(), 0);
+#endif
     if (_Cfg.PortableWarmFinalEntry && _Mode == Mode::Live && _Session &&
         _Session->World()->HasPortableScene() && _Session->World()->PortableFrame()) warmEntry();
     FSO::Files::LoadProgress::Step("lot " + std::to_string(_LoadHouse) + ": playing");
