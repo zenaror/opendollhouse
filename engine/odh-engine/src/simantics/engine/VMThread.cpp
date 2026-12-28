@@ -1457,6 +1457,31 @@ VMRoutingFrame* VMThread::PushNewRoutingFrame(VMStackFrame* frame, bool failureT
     return childFrame.get();
 }
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+std::shared_ptr<VMStackFrame> VMThread::AcquireCallFrame() {
+    auto& machine = *Context->VM;
+    if (machine.TS1 && CanPrepareChoices(machine)) {
+        for (auto& slot : machine.PortableCallFrames) {
+            if (slot && slot.use_count() != 1) continue;
+            if (!slot) {
+                slot = std::make_shared<VMStackFrame>();
+            } else {
+                // Start a new invocation, keeping only the two allocations.
+                // Push and the caller initialize all words, including locals
+                // restored from the original TS1 call storage.
+                auto args = std::move(slot->Args);
+                auto locals = std::move(slot->Locals);
+                *slot = VMStackFrame{};
+                slot->Args = std::move(args);
+                slot->Locals = std::move(locals);
+            }
+            return slot;
+        }
+    }
+    return std::make_shared<VMStackFrame>();
+}
+#endif
+
 void VMThread::ExecuteSubRoutine(VMStackFrame* frame, BHAV* bhav, FSO::Content::GameObject* codeOwner, const Primitives::VMSubRoutineOperand& args) {
     if (bhav == nullptr) {
         Pop(VMPrimitiveExitCode::ERROR);
@@ -1464,7 +1489,11 @@ void VMThread::ExecuteSubRoutine(VMStackFrame* frame, BHAV* bhav, FSO::Content::
     }
 
     auto routine = Context->VM->Assemble(bhav);
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    auto childFrame = AcquireCallFrame();
+#else
     auto childFrame = std::make_shared<VMStackFrame>();
+#endif
     childFrame->Routine = routine;
     childFrame->Caller = frame->Caller;
     childFrame->Callee = frame->Callee;
@@ -2111,7 +2140,11 @@ std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1ActionFor(
         }
     }
     if (action->CheckRoutine != nullptr) {
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+        auto frame = thread.AcquireCallFrame();
+#else
         auto frame = std::make_shared<VMStackFrame>();
+#endif
         frame->Caller = entity;
         frame->Callee = action->Callee;
         frame->CodeOwner = action->CodeOwner;

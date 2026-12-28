@@ -304,6 +304,11 @@ private:
     bool PortableFinishingSweep = false;
     // Preserve the visit policy through a pending sweep, including save completion.
     bool PortableAtomicOwners = false;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    // Only scratch for the simulation owner. A live continuation keeps its
+    // own reference, even while the producer is between batches.
+    std::array<std::shared_ptr<Engine::VMStackFrame>, 8> PortableCallFrames;
+#endif
     std::function<bool()> PortableYieldAfterOwner;
     uint64_t PortableDeadlineUs = 0;
     int16_t PortableOwnerCursor = 0;
