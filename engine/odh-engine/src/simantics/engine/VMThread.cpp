@@ -1090,14 +1090,15 @@ bool VMThread::TryPortableObjectTypeWalk(int32_t instructionBudget) {
     // Only an atomic visit may skip the dispatch between a failed type
     // test and the next search. The last object survives exhaustion.
     if (TicksThisFrame > MAX_CHECK_LOOP_COUNT || Stack.empty() || !Stack.back()) return false;
-    const auto current = Stack.back();
-    auto& frame = *current;
-    if (frame.IsRoutingFrame() || !frame.Routine || frame.PrimitiveState ||
-        frame.TS1LegacyReach || frame.SpecialResult != VMSpecialResult::Normal ||
-        frame.InstructionPointer >= frame.Routine->Instructions.size()) return false;
+    // Most instructions are not searches. Borrow the frame until a walk
+    // is committed, before HandleResult can pop it from the stack.
+    auto& frame = *Stack.back();
+    if (!frame.Routine || frame.InstructionPointer >= frame.Routine->Instructions.size()) return false;
     auto& code = frame.Routine->Instructions;
     auto& scan = code[frame.InstructionPointer];
-    if (scan.Opcode != 31 || scan.Breakpoint || !scan.Operand ||
+    if (scan.Opcode != 31 || frame.IsRoutingFrame() || frame.PrimitiveState ||
+        frame.TS1LegacyReach || frame.SpecialResult != VMSpecialResult::Normal) return false;
+    if (scan.Breakpoint || !scan.Operand ||
         scan.TruePointer >= 253 || scan.TruePointer >= code.size() ||
         scan.FalsePointer == 253) return false;
 
@@ -1153,10 +1154,11 @@ bool VMThread::TryPortableObjectTypeWalk(int32_t instructionBudget) {
     // The dispatch loop already charged the first search. Commit only if
     // the full walk fits, leaving the original cursor untouched on fallback.
     if (!last || extra > instructionBudget - TicksThisFrame) return false;
+    const auto current = Stack.back();
     TicksThisFrame += extra;
     frame.StackObject = last;
     frame.StackObjectRawID = last->ObjectID;
-    HandleResult(&frame, matched ? &test : &scan,
+    HandleResult(current.get(), matched ? &test : &scan,
                  matched ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
     return true;
 }
