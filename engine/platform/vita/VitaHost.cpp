@@ -2023,7 +2023,6 @@ int Run(Options options) {
 #if defined(ODH_VITA_R2_PREVIEW)
     odh::vita::BatchLedger batchLedger;
     const bool recordBatches = benchmarkFixture && benchmarkLotSeed && cadenceLedger.Active();
-    double completedLoadingMs = 0;
     if (recordBatches) batchLedger.Start(config);
 #endif
     if (!app.Init(config)) throw std::runtime_error("Game initialization failed; inspect preceding log entries.");
@@ -2971,10 +2970,7 @@ int Run(Options options) {
                 vm->Context->RandomSeed=*benchmarkLotSeed;
                 vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
 #if defined(ODH_VITA_R2_PREVIEW)
-                if (recordBatches) {
-                    completedLoadingMs = NowMs();
-                    batchLedger.Begin(*lot);
-                }
+                if (recordBatches) batchLedger.Begin(*lot);
 #endif
             }
             if (!benchmarkNaturalCamera && (!benchmarkCameraPrepared || camera.CenterTile()!=st::Vector2(benchmarkX,benchmarkY)))
@@ -3328,8 +3324,10 @@ int Run(Options options) {
     studioFlush(true);
     if(!cadenceLedger.Finish())std::fprintf(stderr,"[vita-native-cadence] incomplete ledger\n");
 #if defined(ODH_VITA_R2_PREVIEW)
+    // The benchmark seed can be applied after the first interactive frame.
+    // Keep both timestamps tied to the same loading transition.
     if (recordBatches && !batchLedger.Finish((options.cache / "vita-native-batches.csv").string(),
-            completedLoadingMs, loadingProbe.InputReady))
+            loadingProbe.LoadingEnded, loadingProbe.InputReady))
         std::fprintf(stderr, "[vita-native-batches] incomplete ledger\n");
 #endif
     FSO::Files::PublishVitaSpritePayloads();
