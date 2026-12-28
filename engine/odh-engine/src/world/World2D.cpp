@@ -448,6 +448,8 @@ void World2D::CapturePortableFrame(WorldState& state,bool commandsChanged,bool t
         if (Blueprint->Floors) {
             _2d->Begin(state.Camera()); Blueprint->FloorComp->Draw(state); _2d->End();
         }
+        // Keep the stamps with the floor, before walls, objects and avatars.
+        if (RenderShadows) ApplyObjectShadows(st::Rectangle(0,0,bw,bh),state);
         if (Blueprint->Walls && Blueprint->WallsAt) {
             _2d->Begin(state.Camera()); Blueprint->WallComp->Draw(state); _2d->End();
         }
@@ -714,7 +716,8 @@ void World2D::PreDraw(WorldState& state) {
         }
     }
     bool spatialEnabled = false;
-    if (!state.PortableScene && VisualLight && HaveSpatialSources && state.ObjectLighting) {
+    const bool surfaceLighting = !state.PortableScene || state.PortableSurfaceLighting;
+    if (surfaceLighting && VisualLight && HaveSpatialSources && state.ObjectLighting) {
         const auto* content = FSO::Content::Content::Get();
         spatialEnabled = content && SpatialMasks.Prepare(content->BasePath, int(state.Zoom()));
     }
@@ -793,16 +796,16 @@ void World2D::PreDraw(WorldState& state) {
     RenderVisualEnabled = VisualLight != nullptr;
     RenderVisualGeneration = VisualLight ? VisualLight->Generation : 0;
     RenderVisualGeometry = VisualLight ? VisualLight->GeometryGeneration : 0;
-    const bool renderShadows = !state.PortableScene && state.OriginalObjectShadows && !state.RenderingThumbnail && VisualLight &&
+    const bool renderShadows = surfaceLighting && state.OriginalObjectShadows && !state.RenderingThumbnail && VisualLight &&
         !Blueprint->ObjectShadows.empty() && PrepareObjectShadowMasks(int(state.Zoom()));
     const bool surfaceRelight = relight;
     const bool shadowChanged = renderShadows != RenderShadows ||
         (renderShadows && ShadowRevision != Blueprint->ObjectShadowRevision);
-    if (shadowChanged) relight = true;
+    if (shadowChanged && !state.PortableScene) relight = true;
     RenderShadows = renderShadows;
     ShadowRevision = Blueprint->ObjectShadowRevision;
     const int terrainPeriod = Blueprint->Terrain ? state.TerrainPeriod : -1;
-    const bool trackReceivers = renderShadows && terrainPeriod >= 0 &&
+    const bool trackReceivers = !state.PortableScene && renderShadows && terrainPeriod >= 0 &&
         Blueprint->Terrain->HasOriginalDetailSource(Blueprint->Width);
     if (trackReceivers && !TrackTerrainShadowReceivers) redrawFloor = true;
     if (!trackReceivers && !StaticFloor.Buffer.TerrainShadowReceivers.empty())
@@ -849,6 +852,7 @@ void World2D::PreDraw(WorldState& state) {
         }
         const bool commandsChanged=dimensions || camera || clearChanged || redrawFloor || redrawWall || cutChanged ||
             relight || visualGeometryChanged || redrawStaticObjects;
+        if (shadowChanged && !commandsChanged) scene->InvalidateArchitecture();
         CapturePortableFrame(state,commandsChanged,
             dimensions || camera || clearChanged || redrawFloor || relight,textureChanged);
         return;
@@ -1576,11 +1580,27 @@ void World2D::ApplyObjectShadows(const st::Rectangle& rect, WorldState& state) {
         const int x0 = std::max<int32_t>(left, rect.X), y0 = std::max<int32_t>(top, rect.Y);
         const int x1 = std::min(left + tile.Width, rect.Right()), y1 = std::min(top + tile.Height, rect.Bottom());
         if (x0 >= x1 || y0 >= y1) continue;
-        const auto* mask = ShadowMasks->Get(RotateObjectShadowPattern(caster.Pattern, unsigned(state.Rotation())));
+        const auto pattern = RotateObjectShadowPattern(caster.Pattern, unsigned(state.Rotation()));
+        const auto* mask = ShadowMasks->Get(pattern);
         if (!mask || mask->size() != size_t(tile.Width) * tile.Height) continue;
         const auto backCorner = WorldSpace::GetWorldFromTile(
             st::Vector3(caster.X + backX, caster.Y + backY, depthHeight));
         const float depthStart = state.Camera()->Depth(backCorner) - receiverMargin;
+        if (state.PortableScene) {
+            // The portable GPU darkens the floor already on screen. Applying
+            // the desktop's ambient bias here would fade the shadow twice.
+            const auto front = backCorner + Utils::_2DWorldBatch::FrontDirForRot(rotation);
+            PortableSceneSprite shadow;
+            shadow.X = left;
+            shadow.Y = top;
+            shadow.HasDepth = true;
+            shadow.BackDepth = depthStart;
+            shadow.Step = (state.Camera()->Depth(front) - state.Camera()->Depth(backCorner)) / (255.f * .4f);
+            shadow.DepthPerRow = rowStep;
+            state.PortableScene->SubmitShadow(shadow, tile.Width, tile.Height, pattern,
+                std::clamp(int(caster.Brightness), 0, 255), *mask);
+            continue;
+        }
         for (int y = y0; y < y1; ++y) {
             const float receiverDepth = depthStart + (y - top + 0.5f) * rowStep;
             const int terrainLimit = casterGround ? GroundShadowReceiverLimit(casterGround, tile.Height, y - top) : 0;

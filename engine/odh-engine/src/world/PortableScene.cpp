@@ -174,10 +174,36 @@ uint32_t PortableSceneCollector::AddImage(std::shared_ptr<const PortableSceneIma
     return index;
 }
 
+void PortableSceneCollector::SubmitShadow(PortableSceneSprite sprite, int width, int height,
+        uint8_t pattern, int brightness, const std::vector<uint8_t>& mask) {
+    if (!_Active || mask.size() != size_t(width) * height) return;
+    const auto key = std::make_tuple(width, pattern, brightness);
+    const auto found = _ShadowImages.find(key);
+    if (found != _ShadowImages.end()) {
+        sprite.ImageIndex = found->second;
+    } else {
+        auto image = std::make_shared<PortableSceneImage>();
+        image->width = width;
+        image->height = height;
+        image->rgba.reserve(mask.size());
+        for (uint8_t shade : mask) {
+            const int keep = std::clamp(int(shade) + brightness, 0, 255);
+            image->rgba.push_back(uint32_t(255 - keep) << 24);
+        }
+#if defined(__vita__)
+        image = Common::VitaMemoryTrace::TrackImage(std::move(image), Common::VitaMemoryTrace::ImageKind::World);
+#endif
+        sprite.ImageIndex = AddImage(std::move(image));
+        _ShadowImages.emplace(key, sprite.ImageIndex);
+    }
+    _Building->Sprites.push_back(sprite);
+}
+
 void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
-        const Utils::WorldCamera& camera, st::Vector2 scroll,
-        const st::Color* ambient, const Common::TS1::VisualLighting* light) {
+        const Utils::WorldCamera& camera, st::Vector2 scroll, Utils::_2DWorldBatch& batch) {
     if (!_Active) return;
+    const auto* ambient = batch.AmbientLight;
+    const auto* light = batch.VisualLight;
     using Visual = Common::TS1::VisualLighting;
     auto* color = sprite.Pixel;
     const auto& src = sprite.SrcRect;
@@ -207,9 +233,10 @@ void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
     }
     const bool fractional = visual && !grayscale && sprite.OriginalFractionalObject &&
         !sprite.PlacementRejected && depth && color->Palette;
+    const auto spatial = batch.PrepareSurfaceLight(sprite);
     const SpriteKey key{color, depth, mask, src.X, src.Y, src.Width, src.Height,
         dst.Width, dst.Height, sprite.FlipHorizontally, sprite.FlipVertically,
-        opaque, tone, grayscale, sprite.PlacementRejected, fractional};
+        opaque, tone, grayscale, sprite.PlacementRejected, fractional, spatial.Key};
     auto existing = _SpriteImages.find(key);
     uint32_t imageIndex;
     if (existing != _SpriteImages.end()) imageIndex = existing->second;
@@ -252,7 +279,11 @@ void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
                         (color->ZeroAlphaRunBits[sample / 8] & (1u << (sample % 8))))) c.A = 255;
                 }
                 if (hasDepth && (c.A <= 2 || (fractional && (c.A >> 3) < 8))) c.A = 0;
-                if (visual) {
+                if (spatial.Count) {
+                    const auto value = spatial.Tone(column, row, batch.SpatialSamples, batch.SpatialInvalidCoordinates);
+                    const auto lit = Common::TS1::PresentVisual565(c, value);
+                    c.R = lit.R; c.G = lit.G; c.B = lit.B;
+                } else if (visual) {
                     const auto lit = light->Transform(c, uint16_t(sprite.VisualSample));
                     c.R = lit.R; c.G = lit.G; c.B = lit.B;
                 }
@@ -573,6 +604,7 @@ void PortableSceneCollector::InvalidateImages() {
         return;
     }
     _SpriteImages.clear();
+    _ShadowImages.clear();
     _RawAssets.clear();_RawPalettes.clear();
     _AvatarImages.clear();
     _Images.clear();

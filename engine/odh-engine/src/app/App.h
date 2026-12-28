@@ -71,6 +71,7 @@ public:
         bool PortablePreparedObjects = false;
         bool PortableSpriteGroups = false;
         bool PortableNativeStaticRoles = false;
+        bool PortableSurfaceLighting = false;
         bool PortableRawObjects = false;
         bool PortableRawInstances = false;
         bool PortableSnapshotVersions = false;

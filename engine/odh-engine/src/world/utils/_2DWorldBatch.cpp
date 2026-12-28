@@ -243,7 +243,7 @@ void _2DWorldBatch::End(MosaicDepth* capture, uint8_t replayLayer) {
     for (int m : order) {
         if (PortableCapture) {
             for (auto* sprite : Sprites[m])
-                PortableCapture->Submit(*sprite,*WorldCamera_,Scroll,AmbientLight,VisualLight);
+                PortableCapture->Submit(*sprite,*WorldCamera_,Scroll,*this);
         } else if (capture) {
             for (auto* sprite : Sprites[m]) RenderSprite<true>(sprite,capture,replayLayer);
         } else {
@@ -321,6 +321,68 @@ void _2DWorldBatch::PrepareCoverage(Texture2D& tex) {
     coveredRows.push_back(std::move(rows));
     tex.coveredRows = coveredRows.back().get();
     coverageBytes += size_t(tex.Height) * sizeof(Texture2D::Coverage);
+}
+
+uint8_t SurfaceLight::Tone(int column, int row, uint64_t& samples, uint64_t& invalid) const {
+    unsigned sum = Intensity;
+    for (int i = 0; i < Count; ++i) {
+        const auto& mask = Masks[i];
+        uint8_t value;
+        if (!mask.View.Read(mask.X + column, mask.Y + row, value)) {
+            ++invalid;
+            return Intensity >> 3;
+        }
+        sum += value;
+        ++samples;
+    }
+    return uint8_t(std::min(sum,255u) >> 3);
+}
+
+SurfaceLight _2DWorldBatch::PrepareSurfaceLight(const _2DSprite& sprite) const {
+    SurfaceLight light;
+    if (!SpatialEnabled || !SpatialMasks || !SpatialMasks->Ready() || !VisualLight ||
+        !sprite.SpatialSurface || !sprite.SpatialFrameExact ||
+        sprite.VisualSample < Common::TS1::VisualLighting::FirstKey) return light;
+    const size_t sample = size_t(sprite.VisualSample - Common::TS1::VisualLighting::FirstKey);
+    if (sample >= VisualLight->Tones.size() || sample >= VisualLight->Intensities.size() ||
+        VisualLight->Tones[sample] == 32) return light;
+    const auto* cell = VisualLight->SpatialAt(sprite.SpatialX, sprite.SpatialY, sprite.SpatialStory);
+    if (!cell) return light;
+
+    const int zoom = SpatialMasks->SelectedZoom();
+    const int u = sprite.AbsoluteDestRect.X - sprite.SpatialFrameScreen.X;
+    const int v = sprite.AbsoluteDestRect.Y - (sprite.SpatialSurface == 1 ?
+        sprite.SpatialFrameScreen.Y : sprite.SpatialReferenceScreenY + (1 << zoom));
+    for (const auto offset : cell->Slots) {
+        if (offset.Dx == 127) continue;
+        int dx = offset.Dx, dy = offset.Dy;
+        TS1LightMap::RotatePair(dx, dy, SpatialRotation);
+        TS1LightMask view;
+        int ox = 0, oy = 0;
+        if (sprite.SpatialSurface == 1) {
+            if (dx < -3 || dx > 3 || dy < -3 || dy > 3) continue;
+            view = SpatialMasks->FloorMask();
+            const int step = 32 << (zoom - 1);
+            ox = (6 + dx - dy) * (step / 2);
+            oy = (6 + dx + dy) * (step / 4);
+        } else {
+            view = SpatialMasks->WallMask(sprite.SpatialSurface - 1, dx, dy);
+        }
+        if (!view.Data) continue;
+        light.Key[6 + 2 * light.Count] = dx;
+        light.Key[7 + 2 * light.Count] = dy;
+        light.Masks[light.Count++] = {view,ox + u,oy + v};
+    }
+    if (light.Count) {
+        light.Intensity = VisualLight->Intensities[sample];
+        light.Key[0] = light.Intensity;
+        light.Key[1] = zoom;
+        light.Key[2] = sprite.SpatialSurface;
+        light.Key[3] = light.Count;
+        light.Key[4] = u;
+        light.Key[5] = v;
+    }
+    return light;
 }
 
 template<bool Capture>
@@ -460,35 +522,8 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
                 fb.NoteSpatialDependency(uint16_t(sprite->VisualSample),dst);
         }
     }
-    // At most two immutable authored views per sprite. Pixel coordinates stay
-    // in the unflipped full raster through source crops and viewport clipping.
-    struct MaskSample { TS1LightMask View; int X = 0, Y = 0; } masks[2];
-    int maskCount = 0;
-    uint8_t intensity = 0;
-    if (visual && sprite->SpatialSurface && sprite->SpatialFrameExact && SpatialEnabled &&
-        SpatialMasks && SpatialMasks->Ready() && sprite->VisualSample != Common::TS1::VisualLighting::BaseKey) {
-        const size_t sample = size_t(sprite->VisualSample - Common::TS1::VisualLighting::FirstKey);
-        if (sample < VisualLight->Tones.size() && sample < VisualLight->Intensities.size() && VisualLight->Tones[sample] != 32) {
-            intensity = VisualLight->Intensities[sample];
-            if (const auto* cell = VisualLight->SpatialAt(sprite->SpatialX, sprite->SpatialY, sprite->SpatialStory)) {
-                for (const auto offset : cell->Slots) {
-                    if (offset.Dx == 127) continue;
-                    int dx = offset.Dx, dy = offset.Dy;
-                    TS1LightMap::RotatePair(dx, dy, SpatialRotation);
-                    TS1LightMask view;
-                    int ox = 0, oy = 0;
-                    if (sprite->SpatialSurface == 1) {
-                        if (dx < -3 || dx > 3 || dy < -3 || dy > 3) continue;
-                        view = SpatialMasks->FloorMask();
-                        const int step = 32 << (SpatialMasks->SelectedZoom() - 1);
-                        ox = (6 + dx - dy) * (step / 2); oy = (6 + dx + dy) * (step / 4);
-                    } else view = SpatialMasks->WallMask(sprite->SpatialSurface - 1, dx, dy);
-                    if (view.Data) masks[maskCount++] = {view,ox,oy};
-                }
-            }
-        }
-    }
-    const bool spatial = maskCount != 0;
+    const auto surfaceLight = PrepareSurfaceLight(*sprite);
+    const bool spatial = surfaceLight.Count != 0;
     const uint16_t roomId = spatial ? uint16_t(65535) : visual ? uint16_t(sprite->VisualSample) :
         ((!useDepth || grayscale) ? (uint16_t)65535 : sprite->Room);
     if (roomBuf && !replayLayer) fb.CacheLight = AmbientLight;
@@ -617,20 +652,9 @@ void _2DWorldBatch::RenderSprite(_2DSprite* sprite, MosaicDepth* capture, uint8_
             // Cached opaque source RGB remains unlit. Every partial coverage
             // block is resolved from original fragments by World2D before use.
             if (spatial) {
-                const int u = x + int32_t(Scroll.X) - sprite->SpatialFrameScreen.X;
-                const int v = sprite->SpatialSurface == 1 ? y + int32_t(Scroll.Y) - sprite->SpatialFrameScreen.Y :
-                    y + int32_t(Scroll.Y) - sprite->SpatialReferenceScreenY - (1 << SpatialMasks->SelectedZoom());
-                unsigned sum = intensity;
-                bool valid = true;
-                for (int i = 0; i < maskCount; ++i) {
-                    uint8_t value;
-                    if (!masks[i].View.Read(masks[i].X + u, masks[i].Y + v, value)) { valid = false; break; }
-                    sum += value; ++SpatialSamples;
-                }
-                // An unsupported full-frame adapter remains an explicit gate;
-                // it must not read outside an authored payload or wrap a row.
-                if (!valid) { ++SpatialInvalidCoordinates; sum = intensity; }
-                const auto lit = Common::TS1::PresentVisual565(c, uint8_t(std::min(sum,255u) >> 3));
+                const auto tone = surfaceLight.Tone(x + int32_t(Scroll.X) - sprite->AbsoluteDestRect.X,
+                    y + int32_t(Scroll.Y) - sprite->AbsoluteDestRect.Y, SpatialSamples, SpatialInvalidCoordinates);
+                const auto lit = Common::TS1::PresentVisual565(c, tone);
                 r = lit.R; g = lit.G; b = lit.B;
             } else if (visual && !roomBuf) {
                 const auto lit = VisualLight->Transform(c, roomId);

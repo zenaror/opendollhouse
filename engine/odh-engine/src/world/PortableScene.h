@@ -17,7 +17,7 @@ namespace FSO::Files::Formats::IFF { class IffFile; namespace Chunks { class SPR
 namespace FSO::Common::TS1 { struct VisualLighting; }
 namespace FSO::LotView {
 class Framebuffer;
-namespace Utils { class _2DSprite; class WorldCamera; struct Texture2D; }
+namespace Utils { class _2DSprite; class WorldCamera; class _2DWorldBatch; struct Texture2D; }
 
 // Render-only packet built from the ODH world and avatar components. Neither
 // the platform nor a rendering worker needs access to Blueprint or the VM.
@@ -37,6 +37,7 @@ struct PortableSceneSprite {
     uint32_t Tint = 0xffffffffu;
     bool HasDepth = false;
     uint8_t OrderMode = 0;
+    float DepthPerRow = 0;
 };
 
 using PortableSpriteGroup = std::vector<PortableSceneSprite>;
@@ -207,9 +208,10 @@ public:
     void SetWarmSpritePayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads) { _WarmSpritePayloads=std::move(payloads); }
     void Begin(int width, int height);
     void SetTerrain(const Framebuffer& buffer);
+    void SubmitShadow(PortableSceneSprite sprite, int width, int height,
+                      uint8_t pattern, int brightness, const std::vector<uint8_t>& mask);
     void Submit(const Utils::_2DSprite& sprite, const Utils::WorldCamera& camera,
-                st::Vector2 scroll, const st::Color* ambient,
-                const Common::TS1::VisualLighting* visual);
+                st::Vector2 scroll, Utils::_2DWorldBatch& batch);
     void SubmitTriangle(const Vitaboy::Texture& texture, PortableSceneTriangle triangle);
     void SetAvatarReadModel(std::shared_ptr<const PortableAvatarReadModel> snapshot);
     void SubmitCensor(const PortableCensorRegion& region) { if (_Building) _Building->Censors.push_back(region); }
@@ -223,6 +225,7 @@ public:
     void SaveAvatar(int32_t identity, uint64_t context, uint64_t pose, st::Vector3 position,
                     bool priority, size_t first, bool counted = false);
     bool AppendArchitecture();
+    void InvalidateArchitecture() { _Architecture.reset(); }
     void SaveArchitecture();
     size_t SpriteCount() const { return _Building ? _Building->Sprites.size() : 0; }
     bool AppendObject(uintptr_t identity);
@@ -244,8 +247,10 @@ public:
 
 private:
     using SpriteKey = std::tuple<const Utils::Texture2D*,const Utils::Texture2D*,
-        const Utils::Texture2D*,int,int,int,int,int,int,bool,bool,bool,int,bool,bool,bool>;
+        const Utils::Texture2D*,int,int,int,int,int,int,bool,bool,bool,int,bool,bool,bool,
+        std::array<int,10>>;
     std::map<SpriteKey,uint32_t> _SpriteImages;
+    std::map<std::tuple<int,uint8_t,int>,uint32_t> _ShadowImages;
     std::map<const Vitaboy::Texture*,uint32_t> _AvatarImages;
     std::vector<std::shared_ptr<const PortableSceneImage>> _Images;
     std::shared_ptr<const PortableSceneImage> _Terrain;

@@ -674,6 +674,7 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
         worldState.PortablePreparedObjects=_Cfg.PortablePreparedObjects;
         worldState.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
         worldState.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
+        worldState.PortableSurfaceLighting=_Cfg.PortableSurfaceLighting;
         worldState.PortableRawObjects=_Cfg.PortableRawObjects;
         worldState.PortableRawInstances=_Cfg.PortableRawInstances;
         worldState.PortableSnapshotVersions=_Cfg.PortableSnapshotVersions;
@@ -875,6 +876,7 @@ void App::EnterLoadedLot() {
         _Session->World()->State.PortablePreparedObjects=_Cfg.PortablePreparedObjects;
         _Session->World()->State.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
         _Session->World()->State.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
+        _Session->World()->State.PortableSurfaceLighting=_Cfg.PortableSurfaceLighting;
         _Session->World()->State.PortableRawObjects=_Cfg.PortableRawObjects;
         _Session->World()->State.PortableRawInstances=_Cfg.PortableRawInstances;
         _Session->World()->State.PortableSnapshotVersions=_Cfg.PortableSnapshotVersions;

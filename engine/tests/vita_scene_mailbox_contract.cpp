@@ -81,6 +81,12 @@ void CheckDisplayedHover() {
     auto& near=scene.List.sprite(sprite,2,2);near.owner=11;near.depth=ts::DepthMode::Sprite;near.dc=5;
     auto& far=scene.List.sprite(sprite,2,2);far.owner=12;far.depth=ts::DepthMode::Plane;far.dc=2;
     Check(PickDisplayedObject(scene,3,3,0,1)==11,"depth order must win over sprite submission order");
+    auto& shadow=scene.List.sprite(sprite,2,2);
+    shadow.depth=ts::DepthMode::Plane;
+    shadow.ground_shadow=true;
+    shadow.db=0.125f;
+    shadow.dc=6;
+    Check(PickDisplayedObject(scene,3,3,0,1)==11,"a shadow cannot intercept the object beneath it");
     sprite.rgba[5]=0;
     Check(PickDisplayedObject(scene,3,3,0,1)==0,"transparent texel must not pick a sprite");
     Check(PickDisplayedObject(scene,6,6,2,2)==11,"scaled radius must find adjacent opaque texel");

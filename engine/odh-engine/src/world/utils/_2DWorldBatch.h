@@ -38,6 +38,21 @@ namespace FSO::LotView { class MosaicDepth; class PortableSceneCollector; struct
 
 namespace FSO { namespace LotView { namespace Utils {
 
+// Coordinates are relative to the destination sprite, independent of the camera.
+struct SurfaceLight {
+    struct Mask {
+        TS1LightMask View;
+        int X = 0, Y = 0;
+    };
+    std::array<Mask,2> Masks{};
+    int Count = 0;
+    uint8_t Intensity = 0;
+    // Keep cached images distinct when two tiles use the same art but different lamps.
+    std::array<int,10> Key{};
+
+    uint8_t Tone(int column, int row, uint64_t& samples, uint64_t& invalid) const;
+};
+
 class _2DWorldBatch {
 public:
     _2DWorldBatch();
@@ -71,6 +86,7 @@ public:
     bool SpatialEnabled = false;
     int SpatialRotation = 0;
     uint64_t SpatialSamples = 0, SpatialInvalidCoordinates = 0;
+    SurfaceLight PrepareSurfaceLight(const _2DSprite& sprite) const;
     void LightingPosition(float x, float y, int story, uint8_t segments, bool object = false) {
         LightX = int(std::floor(x)); LightY = int(std::floor(y)); LightStory = story;
         LightSubX = int((x - LightX) * 16); LightSubY = int((y - LightY) * 16);

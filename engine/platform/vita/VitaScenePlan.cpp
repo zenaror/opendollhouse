@@ -92,6 +92,11 @@ Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const 
             result.DepthScale=ts::kSpriteDepthScale / -source.Step;
             command.depth=image.depth.empty()?ts::DepthMode::Plane:ts::DepthMode::Sprite;
             command.dc=-source.BackDepth*result.DepthScale;
+            if (source.DepthPerRow != 0) {
+                command.ground_shadow = true;
+                command.db = -source.DepthPerRow * result.DepthScale;
+                command.dc -= command.db * source.Y;
+            }
         }
         return result;
     };
@@ -301,7 +306,8 @@ static bool Same(const ts::DrawCmd& a, const ts::DrawCmd& b) {
         return true;
     }
     return a.image == b.image && a.x == b.x && a.y == b.y &&
-        a.color == b.color && a.depth == b.depth && a.dc == b.dc;
+        a.color == b.color && a.depth == b.depth && a.db == b.db && a.dc == b.dc &&
+        a.ground_shadow == b.ground_shadow;
 }
 
 DrawBounds Whole(int w,int h) { return {0,0,float(w),float(h)}; }
@@ -473,6 +479,8 @@ std::optional<int16_t> PickDisplayedObject(const Scene& scene,int x,int y,int ra
         const int x1=std::min(right,int(std::ceil(bounds.x1))),y1=std::min(bottom,int(std::ceil(bounds.y1)));
         if(x0>=x1 || y0>=y1)continue;
         if(command.kind==ts::DrawKind::Sprite) {
+            // A ground shadow darkens a surface without replacing its hit target.
+            if (command.ground_shadow) continue;
             if(!command.image || !command.image->has_pixels())return std::nullopt;
             const auto& image=*command.image;
             const bool spriteDepth=command.depth==ts::DepthMode::Sprite;

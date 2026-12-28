@@ -14,6 +14,7 @@
 #include "world/utils/_2DWorldBatch.h"
 #include "world/utils/WorldCamera.h"
 #undef private
+#include "world/PortableScene.h"
 using namespace FSO::LotView;
 using namespace FSO::LotView::Utils;
 using namespace FSO::Common::TS1;
@@ -85,6 +86,32 @@ static void Fragments(){
     };
     auto draw=[&](bool cached){Framebuffer f(4,2);f.Clear(cached?0:0xff203040u);if(cached)f.EnableRoom(true);
         paint(f);return f;};
+    PortableSceneCollector scene;
+    Framebuffer portableTarget(4,2);
+    auto capture = [&]() {
+        scene.Begin(4,2);
+        batch.Target = &portableTarget;
+        batch.PortableCapture = &scene;
+        batch.Begin(&camera);
+        batch.Sprites[int(sprite.RenderMode)].push_back(&sprite);
+        batch.End();
+        batch.PortableCapture = nullptr;
+        scene.Finish();
+        const auto frame = scene.Latest();
+        Check(frame && frame->Sprites.size() == 1, "one portable surface");
+        return frame->Images.at(frame->Sprites.front().ImageIndex);
+    };
+    const auto first = capture();
+    Check(first->rgba == draw(false).Color, "portable and desktop use the same spatial light");
+    light.Intensities[0] = 135;
+    const auto brighter = capture();
+    Check(brighter->rgba == draw(false).Color && brighter != first,
+          "a changed intensity within one ambient tone must not reuse the old sprite");
+    light.SpatialMaps[0][0].Slots[1] = {};
+    Check(capture()->rgba == draw(false).Color, "a single lamp must not reuse a two-lamp image");
+    light.SpatialMaps[0][0].Slots[1] = {0,0};
+    light.Intensities[0] = 128;
+    Check(capture() == first, "unchanged surface lighting reuses the immutable sprite");
     for(int alpha:{255,128})for(int q:{128,135,255}){
         for(auto& p:pixels)p.A=uint8_t(alpha);light.Intensities[0]=uint8_t(q);light.Tones[0]=uint8_t(q>>3);
         auto direct=draw(false),layer=draw(true);Framebuffer joined(4,2);joined.Clear(0xff203040u);

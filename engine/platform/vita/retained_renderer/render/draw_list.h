@@ -142,6 +142,8 @@ struct DrawCmd {
     // Drawn only by the depth compositing, not in painter's order (a ghost: see-through, it
     // would show twice where drawn again; drawn once in order, things after it covered it).
     bool composite_only = false;
+    // A shadow tests the receiver's depth but must never hide a later sprite.
+    bool ground_shadow = false;
     // Triangle: corners on screen, texture coordinates in texels (they wrap),
     // and a colour per corner (0xAABBGGRR) multiplied into the texture.
     float px[3] = {}, py[3] = {}, u[3] = {}, v[3] = {};

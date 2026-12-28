@@ -1054,9 +1054,15 @@ bool SpriteRenderer::draw_odh_depth(const DrawList &list, int view_w, int view_h
     constexpr float zscale = 255.f * kSpriteDepthScale / kDepthRange;
     int page = -1;
     int mode = -1;
+    bool shadowPass = false;
     for (const auto &command : list.cmds) {
         const auto b = bounds_of(command);
         if (b.x1 <= clip.x0 || b.x0 >= clip.x1 || b.y1 <= clip.y0 || b.y0 >= clip.y1) continue;
+        if (shadowPass != command.ground_shadow) {
+            if (page >= 0) flush_depth(pages_[size_t(page)]);
+            shadowPass = command.ground_shadow;
+            glDepthMask(shadowPass ? GL_FALSE : GL_TRUE);
+        }
         if (command.kind == DrawKind::Mesh) {
             if (page >= 0) flush_depth(pages_[size_t(page)]);
             page = mode = -1;
@@ -1107,6 +1113,7 @@ bool SpriteRenderer::draw_odh_depth(const DrawList &list, int view_w, int view_h
         depth_quad(command, slot);
     }
     if (page >= 0) flush_depth(pages_[size_t(page)]);
+    if (shadowPass) glDepthMask(GL_TRUE);
     glDisable(GL_DEPTH_TEST);
     return true;
 }

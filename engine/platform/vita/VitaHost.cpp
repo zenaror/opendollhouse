@@ -1918,6 +1918,7 @@ int Run(Options options) {
             config.PortablePreparedObjects=featureEnabled("vita-native-prepared-objects", pacingError);
             config.PortableSpriteGroups=featureEnabled("vita-native-world-sprite-groups", pacingError);
             config.PortableNativeStaticRoles=featureEnabled("vita-native-static-roles", pacingError);
+            config.PortableSurfaceLighting=featureEnabled("vita-native-surface-lighting", pacingError);
             gpuPresenter->EnableInvalidSpriteSkip(
                 localMarkerEnabled("vita-native-skip-invalid-sprites", pacingError));
             gpuPresenter->EnableGroupedDamage(featureEnabled("vita-native-grouped-damage", pacingError));
