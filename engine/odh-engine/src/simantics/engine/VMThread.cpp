@@ -169,7 +169,20 @@ VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity
     // false. In particular, opening a pie menu must not overwrite live action
     // registers. Keep the existing in-tick writeback for simulation checks.
     const bool persistTemps = context->VM && context->VM->EntityTickRunning();
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)))
+    // Only the allocation is reusable. A nested check gets a separate
+    // vector while its caller owns the storage. Never retain a live frame.
+    const bool reuse = persistTemps && ts1CheckedInteraction && context->VM->TS1 &&
+        CanPrepareChoices(*context->VM);
+    static thread_local std::vector<std::shared_ptr<VMStackFrame>> spareFrames;
+    VMThread temp(context, entity, reuse ? 0 : 5);
+    if (reuse) {
+        temp.Stack.swap(spareFrames);
+        temp.Stack.reserve(5);
+    }
+#else
     VMThread temp(context, entity, 5);
+#endif
     auto* thread = entity->Thread.get();
     auto* enclosing = thread && context->VM->TS1 ? thread->ActiveTS1Call : nullptr;
     auto* registers = enclosing ? enclosing : thread;
@@ -204,6 +217,11 @@ VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity
         temp.ThreadBreak = VMThreadBreakMode::Active; //cannot breakpoint in check trees
     }
     temp.DropFrames();
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)))
+    if (reuse && temp.Stack.empty() && temp.Stack.capacity() <= 32 &&
+        temp.Stack.capacity() > spareFrames.capacity())
+        temp.Stack.swap(spareFrames);
+#endif
     // Reference checks share registers only during entity execution.
     if (persistTemps && registers) {
         registers->TempRegisters = temp.TempRegisters;
@@ -919,10 +937,34 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         Entity->Delete(true, Context);
 
                     ContinueExecution = false;
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)))
+                    if (IsCheck && PortablePersonCheck && !Stack.empty() && Stack.back()) {
+                        const auto& frame = *Stack.back();
+                        const auto* routine = frame.Routine;
+                        // Skip dispatch for instructions with no supported entry.
+                        // The fast paths still validate the complete bytecode.
+                        if (routine && (frame.InstructionPointer == 0 ||
+                            (frame.InstructionPointer == 3 && routine->ID == 365)) &&
+                            (routine->ID == 321 || routine->ID == 355 || routine->ID == 365 ||
+                             routine->ID == 0x2055 || routine->ID == 0x21a9) &&
+                            TryPortablePersonCheck()) continue;
+                    }
+#else
                     if (IsCheck && PortablePersonCheck && TryPortablePersonCheck()) continue;
+#endif
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
                     if (atomicOwner && PortablePersonCheck && TryPortableObjectTypeWalk(instructionBudget))
                         continue;
+#endif
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)))
+                    // Tick already owns the interpreter scope. Ordinary check
+                    // frames use the same instruction dispatch as NextInstruction.
+                    if (IsCheck && machine.TS1 && CanPrepareChoices(machine) && !Stack.empty() &&
+                        Stack.back() && !Stack.back()->IsRoutingFrame()) {
+                        auto currentFrame = Stack.back();
+                        ExecuteInstruction(currentFrame.get());
+                        continue;
+                    }
 #endif
                     NextInstruction();
                 }

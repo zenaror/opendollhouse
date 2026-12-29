@@ -15,7 +15,11 @@ float Distance(st::Point a,st::Point b){
 st::Point Center(const TS1RouteRect& r){return {(r.X1+r.X2)/2,(r.Y1+r.Y2)/2};}
 bool Inside(const TS1RouteRect& a,const TS1RouteRect& b){return a.X1>=b.X1&&a.X2<=b.X2&&a.Y1>=b.Y1&&a.Y2<=b.Y2;}
 int32_t Word(uint32_t v){return v<=0x7fffffff?int32_t(v):int32_t(int64_t(v)-INT64_C(0x100000000));}
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+constexpr int WeightCellSize=32;
+#else
 constexpr int WeightCellSize=64;
+#endif
 constexpr size_t GridThreshold=48;
 int WeightCell(int coord){
  const int div=coord/WeightCellSize;
@@ -23,7 +27,11 @@ int WeightCell(int coord){
 }
 uint64_t WeightCellKey(int x,int y){return (uint64_t(uint32_t(x))<<32)|uint32_t(y);}
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+#if defined(ODH_VITA_FAST_VM_DISPATCH)
+constexpr uint32_t GridAxis = 32;
+#else
 constexpr uint32_t GridAxis = 16;
+#endif
 size_t GridBucket(int x,int y) {
  return (uint32_t(y) & (GridAxis-1)) * GridAxis + (uint32_t(x) & (GridAxis-1));
 }
@@ -288,9 +296,43 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
      case 2: strip.X1 = r.X2 - delta; break;
      case 3: strip.Y1 = r.Y2 - delta; break;
     }
-    const int filter = Filter(strip);
-    blocked = filter > initial || (filter >= 0 && State.Weights[filter].Weight == INT32_MAX) ||
-              Region(strip) >= 0;
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    // On an accepted seed, growth only needs a yes/no answer. A solid or
+    // a weight later than the seed blocks the strip, regardless of order.
+    // Do not write query stamps, resolve a winning index or revisit
+    // an intersection after the first blocker.
+    if (SearchIndexValid() && WeightGrid.Source == State.Weights.data() &&
+        WeightGrid.Count == State.Weights.size() && !WeightGrid.Offsets.empty() &&
+        strip.X1 < strip.X2 && strip.Y1 < strip.Y2 &&
+        int64_t(WeightCell(strip.X2-1)-WeightCell(strip.X1)+1) *
+            (WeightCell(strip.Y2-1)-WeightCell(strip.Y1)+1) <= 128) {
+     const int x0=WeightCell(strip.X1),x1=WeightCell(strip.X2-1);
+     const int y0=WeightCell(strip.Y1),y1=WeightCell(strip.Y2-1);
+     const auto weightBlocks = [&](uint32_t i) {
+      const auto& weight = State.Weights[i];
+      return (int(i)>initial || weight.Weight==INT32_MAX) && Overlaps(strip,weight);
+     };
+     const auto regionBlocks = [&](uint32_t i) { return Overlaps(strip,State.Regions[i]); };
+     blocked=std::any_of(WeightGrid.Global.begin(),WeightGrid.Global.end(),weightBlocks) ||
+             std::any_of(Search.GlobalRegions.begin(),Search.GlobalRegions.end(),regionBlocks);
+     for(int y=y0;y<=y1&&!blocked;++y)for(int x=x0;x<=x1&&!blocked;++x) {
+      const auto bucket=GridBucket(x,y);
+      const auto first=WeightGrid.Indices.begin()+WeightGrid.Offsets[bucket];
+      const auto last=WeightGrid.Indices.begin()+WeightGrid.Offsets[bucket+1];
+      blocked=std::any_of(first,last,weightBlocks);
+      if (!blocked && !Search.Regions.empty()) {
+       const auto& regions=Search.Regions[bucket];
+       blocked=std::any_of(regions.begin(),regions.end(),regionBlocks);
+      }
+     }
+    } else {
+#endif
+     const int filter = Filter(strip);
+     blocked = filter > initial || (filter >= 0 && State.Weights[filter].Weight == INT32_MAX) ||
+               Region(strip) >= 0;
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    }
+#endif
    } else if (!blocked) {
     const int filter = Filter(r);
     blocked = filter != initial || Region(r) >= 0;
