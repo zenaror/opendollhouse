@@ -152,6 +152,10 @@ public:
     explicit TS1AvatarTextureProvider(TS1Provider* provider) : BaseProvider(provider) {}
     FSO::Vitaboy::Texture* Get(const std::string& name);
     std::shared_ptr<FSO::Vitaboy::Texture> GetShared(const std::string& name);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // Load a bounded archived skin with the normal decoder during lot preparation.
+    bool PrepareArchivedTexture(const std::string& name, size_t& remaining);
+#endif
     size_t MemoryBytes() const;
     size_t TrimForNextLot(const std::vector<std::string>& residentHeads);
     void Clear() { Cache.clear(); } // FIX(sims): see TS1AvatarContent::ReleaseCaches

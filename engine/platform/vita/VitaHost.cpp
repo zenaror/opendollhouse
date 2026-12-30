@@ -929,9 +929,20 @@ int Run(Options options) {
     const bool nativeRotationSpritePrefetch=featureEnabled("vita-native-rotation-payload-prefetch", traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     std::unique_ptr<odh::vita::ObjectReadAhead> nativeObjectReadAhead;
-    if (localMarkerEnabled("vita-native-create-read-ahead", traceMarkerError)) {
+    constexpr auto objectReadAheadMarker = "vita-native-create-read-ahead";
+    const bool warmVisitorTextures=privateMeasurement &&
+        probeMarker("vita-native-visitor-textures", traceMarkerError);
+    // Use the same regular SELF to measure loading with private read-ahead on or off.
+    if (warmVisitorTextures || featureEnabled(objectReadAheadMarker, traceMarkerError) ||
+        probeMarker(objectReadAheadMarker, traceMarkerError)) {
         try {
-            nativeObjectReadAhead=std::make_unique<odh::vita::ObjectReadAhead>();
+            const bool warmMagicVisitors=privateMeasurement &&
+                probeMarker("vita-native-visitor-prefetch", traceMarkerError);
+            const bool warmMagicJanitor=privateMeasurement &&
+                probeMarker("vita-native-janitor-prewarm", traceMarkerError);
+            nativeObjectReadAhead=std::make_unique<odh::vita::ObjectReadAhead>(
+                warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,
+                privateMeasurement && probeMarker("vita-native-magic-arrival",traceMarkerError));
             std::printf("[vita-native-create-read-ahead] enabled\n");
         } catch (const std::bad_alloc&) {}
     }

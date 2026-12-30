@@ -707,6 +707,38 @@ std::shared_ptr<Texture> TS1AvatarTextureProvider::GetShared(const std::string& 
     return tex;
 }
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+bool TS1AvatarTextureProvider::PrepareArchivedTexture(const std::string& name, size_t& remaining) {
+    if (name.empty() || remaining <= sizeof(Texture)) return false;
+    const auto key = Lower(odh::ts1_bmp_filename(name));
+    if (Cache.find(key) != Cache.end()) return false;
+    FSO::Files::FileReadRange range;
+    if (!BaseProvider->ArchiveRange(key, range) || range.Length > 128 * 1024) return false;
+    std::vector<uint8_t> data;
+    if (!BaseProvider->GetBytes(key, data) || data.size() < 54 ||
+        data[0] != 'B' || data[1] != 'M' || data[28] != 8 || data[29] != 0) return false;
+    const auto word = [&](size_t offset) {
+        return uint32_t(data[offset]) | (uint32_t(data[offset + 1]) << 8) |
+            (uint32_t(data[offset + 2]) << 16) | (uint32_t(data[offset + 3]) << 24);
+    };
+    const uint32_t width = word(18), signedHeight = word(22);
+    const uint32_t height = signedHeight & 0x80000000u ? 0u - signedHeight : signedHeight;
+    // Bound decode work before allocating. Ordinary loading still supports larger and custom images.
+    if (!width || !height || width > 256 || height > 256) return false;
+    const size_t overhead = sizeof(Texture) + name.size() + key.size() + 128;
+    if (overhead + size_t(width) * height > remaining) return false;
+
+    auto texture = std::make_shared<Texture>();
+    texture->Name = name;
+    if (!texture->LoadBMP(data) || !texture->Paletted) return false;
+    const size_t charge = overhead + texture->Indices.capacity();
+    if (charge > remaining) return false;
+    Cache.emplace(key, std::move(texture));
+    remaining -= charge;
+    return true;
+}
+#endif
+
 size_t TS1AvatarTextureProvider::MemoryBytes() const {
     size_t n = 0;
     for (auto& kv : Cache) if (kv.second) n += kv.second->MemoryBytes();

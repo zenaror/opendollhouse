@@ -6,11 +6,12 @@
 namespace simapp { class LotSession; }
 
 namespace odh::vita {
-// During lot loading, keep a bounded set of archive ranges for the normal
+// During lot loading, keep a bounded set of raw IFF and archive ranges for the normal
 // resource loader. The VM never waits for a background task.
 class ObjectReadAhead final : public FSO::Files::FileReadAhead {
 public:
-    ObjectReadAhead();
+    explicit ObjectReadAhead(bool warmMagicVisitors = false, bool warmMagicJanitor = false,
+                             bool warmVisitorTextures = false, bool warmMagicArrival = false);
     ~ObjectReadAhead() override;
     void Bind(simapp::LotSession& lot);
     bool CopyIfReady(const std::string& path,int64_t offset,void* dst,size_t length) override;
