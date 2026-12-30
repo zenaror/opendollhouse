@@ -87,6 +87,10 @@ public:
     /// Gets a sound effect from the sound effects cache (C# GetSFX(InstanceID)): the patch's XA/WAV/UTK decoded
     /// to PCM. Returns null for unknown patches, and for long WAVs (stings) which play as streams instead.
     /// </summary>
+#if defined(__vita__)
+    static inline bool StreamMonoXA = false;
+    std::unique_ptr<simaudio::AudioStream> VitaOneShot(uint32_t id, FSO::HIT::HITResourceGroup* prefer);
+#endif
     simaudio::SoundBufferPtr GetSFX(uint32_t InstanceID, FSO::HIT::HITResourceGroup* prefer = nullptr);
     /// Opens a long sample (a WAV sting inside a FAR) as a stream; null if the patch is not such a sample.
     std::unique_ptr<simaudio::AudioStream> GetSFXStream(uint32_t InstanceID, FSO::HIT::HITResourceGroup* prefer = nullptr);
@@ -151,6 +155,13 @@ private:
     std::map<uint32_t, StationInfo> _StationPaths;
     std::map<int, std::string> _MusicModes;
 
+#if defined(__vita__)
+    // Keep at most four compressed sounds, each <=128 KiB. Eviction cannot
+    // invalidate a playing voice. The mixer never accesses the cache.
+    struct PackedXA { uint64_t key = 0; std::shared_ptr<const std::vector<uint8_t>> data; };
+    std::array<PackedXA, 4> _PackedXA{};
+    size_t _NextXA = 0;
+#endif
     // decoded sample cache (LRU, byte budget). Keyed by archive location.
     struct CacheEntry { simaudio::SoundBufferPtr Buf; std::list<uint64_t>::iterator It; };
     std::unordered_map<uint64_t, CacheEntry> _Cache;

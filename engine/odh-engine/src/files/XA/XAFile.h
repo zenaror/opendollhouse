@@ -24,6 +24,7 @@ enum class SoundType
 class XAFile
 {
 private:
+    friend class VitaMonoStream;
     int32_t m_CurSampleLeft = 0;
     int32_t m_PrevSampleLeft = 0;
 

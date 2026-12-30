@@ -382,6 +382,10 @@ if(BUILD_TESTING)
   target_link_libraries(odh-handheld-lot-scene PRIVATE odh_engine)
   add_test(NAME handheld-lot-scene COMMAND odh-handheld-lot-scene)
 
+  add_executable(odh-vita-mono-xa tests/vita_mono_xa.cpp)
+  target_link_libraries(odh-vita-mono-xa PRIVATE odh_engine)
+  add_test(NAME vita-mono-xa COMMAND odh-vita-mono-xa)
+
   add_executable(odh-lot-positional-sound tests/lot_positional_sound.cpp)
   target_link_libraries(odh-lot-positional-sound PRIVATE odh_engine)
   add_test(NAME lot-positional-sound COMMAND odh-lot-positional-sound)

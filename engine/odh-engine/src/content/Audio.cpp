@@ -21,6 +21,9 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "files/UTK/UTKFile2.h"
 #include "files/XA/XAFile.h"
+#if defined(__vita__)
+#include "files/XA/VitaMonoStream.h"
+#endif
 
 #if !defined(__3DS__) || defined(ST_HAVE_DIRENT)
 #include <dirent.h>
@@ -616,6 +619,31 @@ simaudio::SoundBufferPtr Audio::GetSampleByName(const std::string& fileName, HIT
 }
 
 static const uint32_t kStreamThreshold = 256 * 1024; // WAV stings above this play as streams
+
+#if defined(__vita__)
+std::unique_ptr<simaudio::AudioStream> Audio::VitaOneShot(uint32_t id, HITResourceGroup* prefer) {
+    if (!id) return {};
+    HITResourceGroup* owner = nullptr;
+    auto patch = GetPatch(id, prefer, &owner);
+    if (!patch || !EndsWithI(patch->Filename, ".xa")) return {};
+    auto loc = FindSample(patch->Filename, owner);
+    if (!loc || loc->Size < 8192 || loc->Size > 128 * 1024) return {};
+    const uint64_t key = (uint64_t(uint32_t(loc->Far)) << 32) | loc->Offset;
+    if (_Cache.count(key)) return {};
+    try {
+        for (const auto& slot : _PackedXA)
+            if (slot.data && slot.key == key) return Files::XA::VitaMonoStream::Open(slot.data);
+        auto data = std::make_shared<std::vector<uint8_t>>();
+        if (!ReadArchive(loc->Far, loc->Offset, loc->Size, *data)) return {};
+        auto voice = Files::XA::VitaMonoStream::Open(data);
+        if (voice) _PackedXA[_NextXA++ % _PackedXA.size()] = {key, std::move(data)};
+        return voice;
+    } catch (const std::bad_alloc&) {
+        for (auto& slot : _PackedXA) slot = {};
+        return {};
+    }
+}
+#endif
 
 simaudio::SoundBufferPtr Audio::GetSFX(uint32_t InstanceID, HITResourceGroup* prefer) {
     if (InstanceID == 0) return nullptr;
