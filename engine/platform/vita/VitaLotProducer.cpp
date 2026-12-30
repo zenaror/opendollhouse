@@ -239,7 +239,7 @@ void VitaLotProducer::Run() {
             _Game.CompleteDeferredSimulation();
             if (!published || !keepGoing || !StableLife(_Game) ||
                 !_Game.CanContinuePortableSimulation()) break;
-            if (!_SimulationGate.FinishBatchAndWait()) break;
+            if (!_SimulationGate.FinishBatchAndWait(sequence)) break;
             continue;
         }
         if(!keepGoing) break;

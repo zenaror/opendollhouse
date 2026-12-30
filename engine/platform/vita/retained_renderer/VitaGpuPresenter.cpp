@@ -328,7 +328,7 @@ struct GpuPresenter::Impl {
         }
         if (atlas!=Renderer.atlas_resets()) full=true;
         const auto damageStart=Stamp();
-        const bool planned=prepared && Previous && prepared->Base==Previous->Frame;
+        const bool planned=prepared && prepared->HasDamageFor(Previous ? Previous->Frame.get() : nullptr);
         auto dirty = full ? std::vector<DrawBounds>{Whole(w,h)} :
             planned?prepared->Dirty:UseGroupedDamage?GroupedDamage(*Previous,*next,w,h):Damage(*Previous,*next,w,h);
         if (!full) {

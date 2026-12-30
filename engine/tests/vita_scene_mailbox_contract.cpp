@@ -10,6 +10,7 @@
 #include "core/io.h"
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -384,29 +385,72 @@ void CheckContinuousScene() {
 static void CheckSimulationHandshake() {
     VitaSimulationGate gate;
     gate.Start();
+    std::future<bool> first,second,stopped;
+    struct StopOnExit { VitaSimulationGate& Gate; ~StopOnExit(){ Gate.Stop(); } } onExit{gate};
     Check(!gate.ReadyBeforeSwap(), "early input admitted before the first publication");
     Check(!gate.ReadyForInput(), "input admitted before the first publication");
-    gate.Presented();
+    gate.Presented(1);
     Check(!gate.ReadyBeforeSwap(), "early input admitted while the simulation is busy");
     Check(!gate.ReadyForInput(), "input admitted while the simulation is busy");
-    auto batch = std::async(std::launch::async, [&] { return gate.FinishBatchAndWait(); });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (!gate.ReadyForInput()) {
-        if (std::chrono::steady_clock::now() >= deadline) {
-            gate.Stop();
-            throw std::runtime_error("simulation completion was lost");
-        }
-    }
+    first=std::async(std::launch::async,[&]{return gate.FinishBatchAndWait(1);});
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while (!gate.ReadyForInput())
+        Check(std::chrono::steady_clock::now()<deadline,"simulation completion was lost");
     Check(gate.ReadyBeforeSwap(), "completed batch unavailable before swap");
     gate.Advance();
+    Check(first.get(), "a completed batch did not resume");
     Check(!gate.ReadyBeforeSwap(), "early acknowledgement reused");
-    Check(batch.get(), "a completed batch did not resume");
-    Check(!gate.ReadyForInput(), "the previous publication was reused as an acknowledgement");
-    auto stopped = std::async(std::launch::async, [&] { return gate.FinishBatchAndWait(); });
-    gate.Stop();
-    Check(!stopped.get(), "shutdown left the simulation waiting for a swap");
+
+    // Sequences can jump when a partial VM sweep suppresses a publication.
+    second=std::async(std::launch::async,[&]{return gate.FinishBatchAndWait(5);});
+    auto neutral=[] { return true; };
+    bool early=false;
+    while (!(early=gate.AdvancePrepared(5,neutral)))
+        Check(std::chrono::steady_clock::now()<deadline,"prepared publication could not advance");
+    Check(early && second.get(),"early release did not unblock the exact batch");
+    stopped=std::async(std::launch::async,[&]{return gate.FinishBatchAndWait(6);});
+    gate.Presented(5);
+    Check(!gate.ReadyBeforeSwap() && !gate.ReadyForInput(),"late draw released its successor");
+    Check(!gate.AdvancePrepared(5,neutral),"the same prepared ticket released twice");
+    Check(!gate.AdvancePrepared(7,neutral),"a future prepared ticket released the wrong batch");
+
+    // A command polled before lookahead keeps the existing FIFO handoff.
+    std::deque<int> input{11,17};
+    bool pollRan=false;
+    const auto inputPending=[&] { pollRan=true;return input.empty(); };
+    while (!pollRan) {
+        Check(!gate.AdvancePrepared(6,inputPending),"pending input allowed lookahead");
+        Check(std::chrono::steady_clock::now()<deadline,"action poll did not run");
+    }
+    Check(input==std::deque<int>{11,17},"lookahead consumed or reordered queued input");
+    Check(!gate.AdvancePrepared(6,[&]{gate.Stop();return true;}),
+        "stop during the unlocked poll granted a stale permit");
+    Check(!stopped.get(), "shutdown left the worker waiting at a prepared ticket");
+
+    gate.Start();
+    Check(!gate.ReadyBeforeSwap() && !gate.ReadyForInput(),"start reused a ticket from the previous lot");
 }
 
+static void CheckPreparedDamageBase() {
+    auto terrain=std::make_shared<PortableSceneImage>();
+    terrain->width=terrain->height=4;terrain->rgba.assign(16,0xffffffffu);
+    auto make=[&] {
+        auto frame=std::make_shared<PortableSceneFrame>();
+        frame->Width=frame->Height=4;frame->Terrain=terrain;
+        return frame;
+    };
+    auto displayed=make(),drawing=make(),next=make();
+    const auto a=BuildNativeScenePlan(displayed,{},true);
+    const auto b=BuildNativeScenePlan(drawing,a,true);
+    const auto early=BuildNativeScenePlan(next,a,true);
+    Check(a && b && early && early->HasDamageFor(displayed.get()),
+        "early scene did not retain its true damage base");
+    Check(!early->HasDamageFor(drawing.get()) && !early->HasDamageFor(nullptr),
+        "the presenter accepted damage computed for a different displayed frame");
+    const auto refreshed=BuildNativeScenePlan(next,a,true,[&]{return b;});
+    Check(refreshed && refreshed->HasDamageFor(drawing.get()) && !refreshed->HasDamageFor(displayed.get()),
+        "refreshed scene did not use the confirmed displayed frame");
+}
 static void CheckPacingBackoff() {
     DisplayClock clock;
     clock.Reset(DisplayClock::Policy::Adaptive);
@@ -425,6 +469,7 @@ static void CheckPacingBackoff() {
 int main() {
     try {
         CheckSimulationHandshake();
+        CheckPreparedDamageBase();
         CheckPacingBackoff();
         CheckDisplayedHover();
         CheckOwnedObjectGroups();

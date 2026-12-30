@@ -65,6 +65,10 @@ struct PreparedScene {
     std::shared_ptr<const PortableSceneFrame> Base;
     std::vector<DrawBounds> Dirty;
     double BuildMs=0, DamageMs=0;
+
+    bool HasDamageFor(const PortableSceneFrame* displayed) const {
+        return displayed && Base.get() == displayed;
+    }
 };
 using ScenePlan=std::shared_ptr<const PreparedScene>;
 DrawBounds Whole(int width,int height);

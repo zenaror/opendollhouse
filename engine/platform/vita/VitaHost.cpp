@@ -402,6 +402,8 @@ int Run(Options options) {
         featureEnabled("vita-native-sim-thread", glMarkerError);
     const bool requestSimBeforeSwap = requestSimThread &&
         localMarkerEnabled("vita-native-sim-before-swap", glMarkerError);
+    const bool requestPreparedRelease = requestSimBeforeSwap &&
+        localMarkerEnabled("vita-native-plan-ready-release", glMarkerError);
     bool continuousSceneUnavailable=false;
     const bool requestSceneMailbox=requestContinuousLife ||
         featureEnabled("vita-native-scene-mailbox", glMarkerError);
@@ -2457,6 +2459,7 @@ int Run(Options options) {
             const bool simThread = requestSimThread && sceneProducer &&
                 config.PortableFramePacing && config.PortableSimulationDebt;
             const bool simBeforeSwap = simThread && requestSimBeforeSwap;
+            const bool prepareAhead = simBeforeSwap && requestPreparedRelease;
             ownerConfig.SimulateAfterCapture = simThread;
             if(sceneProducer)ownerConfig.PublishScene=[&](auto publication) {
                 return gpuPresenter->PublishContinuousScene(std::move(publication));
@@ -2596,6 +2599,17 @@ int Run(Options options) {
                         if(ready)++latchReady;
                     }
                 }
+                // Releasing the worker keeps this publication immutable. Its
+                // draw still determines the visible scene and damage base.
+                if (prepareAhead && ready && !stopping && !progressVisible &&
+                    wanted->Scene == visible && wanted->SimSpeed == visibleSpeed &&
+                    wanted->Width == width && wanted->Height == height) {
+                    owner.SimulationGate().AdvancePrepared(wanted->Sequence,[&] {
+                        pollOwner();
+                        return !stopping;
+                    });
+                    if (stopping) break;
+                }
                 if(ready) {
                     const auto hudStarted=NowMs();
                     bool uploaded=false;
@@ -2631,13 +2645,13 @@ int Run(Options options) {
                         // allowing the worker to prepare its successor during vblank.
                         gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
                         if (displayedHover) owner.SetPresentedScene(gpuPresenter->DisplayedScene());
-                        owner.SimulationGate().Presented();
+                        owner.SimulationGate().Presented(wanted->Sequence);
                         if (owner.SimulationGate().ReadyBeforeSwap()) advanceSimulation();
                     }
                     presentDisplay(visible,visibleTick,CadenceSource::Ordinary,visibleSpeed);
                     if (!simBeforeSwap) {
                         if(sceneProducer)gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
-                        if (simThread) owner.SimulationGate().Presented();
+                        if (simThread) owner.SimulationGate().Presented(wanted->Sequence);
                         if(displayedHover)owner.SetPresentedScene(gpuPresenter->DisplayedScene());
                     }
                     const auto drawn=gpuPresenter->LastDrawTiming();
