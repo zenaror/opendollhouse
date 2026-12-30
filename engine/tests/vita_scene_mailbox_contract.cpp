@@ -3,6 +3,7 @@
 #include "VitaSceneStage.h"
 #include "VitaLotProducer.h"
 #include "VitaDisplayClock.h"
+#include "VitaCadenceLedger.h"
 #include <future>
 #include "VitaImageLifetime.h"
 #include "common/VitaSpritePayloadCache.h"
@@ -451,6 +452,48 @@ static void CheckPreparedDamageBase() {
     Check(refreshed && refreshed->HasDamageFor(drawing.get()) && !refreshed->HasDamageFor(displayed.get()),
         "refreshed scene did not use the confirmed displayed frame");
 }
+
+static void CheckBufferedCadence() {
+    namespace fs=std::filesystem;
+    const auto directory=fs::temp_directory_path()/
+        ("odh-cadence-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directory(directory);
+    struct RemoveOnExit {
+        fs::path Directory;
+        ~RemoveOnExit() { std::error_code error; fs::remove_all(Directory,error); }
+    } cleanup{directory};
+    const auto bufferedPath=directory/"buffered.csv", streamedPath=directory/"streamed.csv";
+    CadenceLedger buffered,streamed;
+    Check(buffered.Start(bufferedPath.string(),true) && streamed.Start(streamedPath.string()),
+          "cadence ledgers could not start");
+    const auto header=fs::file_size(bufferedPath);
+    auto frame=simapp::FramePresentation{};
+    frame.scene=simapp::FramePresentation::Scene::Lot;
+    frame.house=94;
+    for (unsigned i=1;i<=1500;++i) {
+        frame.modal=(i%2)==0;
+        const auto source=frame.modal ? CadenceLedger::Source::Repeat : CadenceLedger::Source::Ordinary;
+        for (auto* ledger : {&buffered,&streamed})
+            ledger->Record(frame,33333*i,4+i/2,source,true,frame.modal,false,2,2,1,7+i/2);
+    }
+    Check(fs::file_size(streamedPath)>header && fs::file_size(bufferedPath)==header,
+          "buffered rows hit storage during the frame loop");
+    Check(buffered.Finish() && streamed.Finish(),"cadence ledger failed at shutdown");
+    const auto text=[](const fs::path& path) {
+        std::ifstream file(path,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>());
+    };
+    Check(text(bufferedPath)==text(streamedPath),"deferred output changed the cadence CSV");
+
+    const auto overflowPath=directory/"overflow.csv";
+    CadenceLedger limit;
+    Check(limit.Start(overflowPath.string(),true),"limited cadence ledger could not start");
+    for (unsigned i=0;i<16385;++i)
+        limit.Record(frame,33333*i,7,CadenceLedger::Source::Ordinary,true,false,false,2,2,1,3);
+    Check(!limit.Finish(),"an overflowing trace was treated as complete");
+    Check(text(overflowPath).find("# end id=16385 dropped=1 write_failures=0")!=std::string::npos,
+          "cadence footer omitted the discarded row");
+}
 static void CheckPacingBackoff() {
     DisplayClock clock;
     clock.Reset(DisplayClock::Policy::Adaptive);
@@ -470,6 +513,7 @@ int main() {
     try {
         CheckSimulationHandshake();
         CheckPreparedDamageBase();
+        CheckBufferedCadence();
         CheckPacingBackoff();
         CheckDisplayedHover();
         CheckOwnedObjectGroups();

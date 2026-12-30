@@ -2,10 +2,12 @@
 #pragma once
 #include "app/App.h"
 #include "simantics/VM.h"
+#include "simantics/VMArchitecture.h"
 #include "simantics/VMClock.h"
 #include "simantics/VMContext.h"
 #include "simantics/entities/VMAvatar.h"
 #include <cstdio>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -17,7 +19,7 @@ class BatchLedger {
         int64_t tick;
         uint64_t start;
         uint32_t vm, lighting, finish;
-        int people;
+        int people,onLot;
     };
     std::vector<Row> rows;
     uint32_t batches = 0;
@@ -28,8 +30,12 @@ class BatchLedger {
         else rows.push_back(row);
     }
 public:
-    void Start(simapp::App::Config& config) {
-        rows.reserve(16384);
+    bool Start(simapp::App::Config& config) {
+        try {
+            rows.reserve(16384);
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
         config.CompletedTick = [this](simapp::LotSession& lot) {
             if (started) Population(lot);
         };
@@ -37,8 +43,9 @@ public:
             if (!started) return;
             ++batches;
             Append({-1, uint64_t(start * 1000), uint32_t(vm * 1000),
-                    uint32_t(lighting * 1000), uint32_t(finish * 1000), -1});
+                    uint32_t(lighting * 1000), uint32_t(finish * 1000), -1,-1});
         };
+        return true;
     }
     void Begin(simapp::LotSession& lot) {
         started = true;
@@ -47,22 +54,33 @@ public:
 private:
     void Population(simapp::LotSession& lot) {
         auto* vm = lot.VM();
+        const auto* bounds=vm->Context->Architecture();
+        using FSO::SimAntics::Model::VMPersonDataVariable;
         int count = 0;
-        for (auto* entity : vm->Entities)
-            if (entity && !entity->Dead && !entity->GhostImage &&
-                dynamic_cast<FSO::SimAntics::VMAvatar*>(entity)) ++count;
-        Append({vm->Context->Clock->Ticks, 0, 0, 0, 0, count});
+        int onLot = 0;
+        for (auto* entity : vm->Entities) {
+            auto* avatar=dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
+            if (!avatar || avatar->Dead || avatar->GhostImage) continue;
+            ++count;
+            const auto pos=avatar->Position();
+            if (bounds && pos.x>=0 && pos.y>=0 &&
+                pos.TileX()<bounds->Width && pos.TileY()<bounds->Height &&
+                !(avatar->GetPersonData(VMPersonDataVariable::IsGhost)&1) &&
+                !(avatar->GetPersonData(static_cast<VMPersonDataVariable>(84))&1))
+                ++onLot;
+        }
+        Append({vm->Context->Clock->Ticks, 0, 0, 0, 0, count,onLot});
     }
 public:
     bool Finish(const std::string& path, double endMs, double inputMs) const {
         FILE* file = std::fopen(path.c_str(), "wb");
         if (!file) return false;
-        std::fprintf(file, "batch,tick,people,start_us,vm_us,lighting_us,finish_us\n");
+        std::fprintf(file, "batch,tick,people,start_us,vm_us,lighting_us,finish_us,on_lot\n");
         unsigned batch = 1;
         for (const auto& row : rows) {
-            std::fprintf(file, "%u,%lld,%d,%llu,%u,%u,%u\n", batch,
+            std::fprintf(file, "%u,%lld,%d,%llu,%u,%u,%u,%d\n", batch,
                 static_cast<long long>(row.tick), row.people, static_cast<unsigned long long>(row.start),
-                row.vm, row.lighting, row.finish);
+                row.vm, row.lighting, row.finish,row.onLot);
             if (row.tick < 0) ++batch;
         }
         std::fprintf(file, "# batches=%u overflow=%d load_end_ms=%.3f input_ready_ms=%.3f\n",

@@ -42,8 +42,8 @@
 #include "VitaHudFrame.h"
 #include "app/ui/PortableHudDrawList.h"
 #include "VitaThreadScheduling.h"
-#include "common/TS1/TS1PersonBirth.h"
 #endif
+#include "common/TS1/TS1PersonBirth.h"
 #include "app/front/FrontEnd.h"
 #include "app/front/LotSave.h"
 #include "app/front/FrontAudio.h"
@@ -55,9 +55,7 @@
 #include "SdlNeighborhoodAtlas.h"
 #include "VitaStudioFrameLog.h"
 #include "VitaCadenceLedger.h"
-#if defined(ODH_VITA_R2_PREVIEW)
 #include "VitaBatchLedger.h"
-#endif
 #include <ctime>
 #include "common/VitaMemoryTrace.h"
 #include "simantics/VM.h"
@@ -65,9 +63,7 @@
 #include "simantics/engine/VMThread.h"
 #include "common/TS1AnimationBindingPolicy.h"
 #include "common/TS1ModelPosePolicy.h"
-#if defined(ODH_VITA_PSP2_TOOLING)
 #include "simantics/engine/VMTS1Travel.h"
-#endif
 #include "common/VitaVmMetadataTrace.h"
 #include "common/VitaSpriteWindowTrace.h"
 #include "SdlConsoleKeyboard.h"
@@ -463,7 +459,11 @@ int Run(Options options) {
     const bool ownerReadyLatch = readyPacing &&
         localMarkerEnabled("vita-native-owner-ready-latch", displayPacingError);
     const bool displayedHover = featureEnabled("vita-native-displayed-hover", displayPacingError);
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
+    // Prepare() already normalizes the roots and checks that they are disjoint.
+    // On the regular build, paired-run controls belong to the tooling tree.
+    const fs::path toolingRoot("ux0:/data/PluginDevVita");
+    const bool privateMeasurement = odh::hostfs::contains_path(toolingRoot,options.saves) &&
+        odh::hostfs::contains_path(toolingRoot,options.cache);
 #if defined(ODH_VITA_R2_PREVIEW)
     // Only explicit private profiles can opt into the R2 observations.
     const auto probeMarker = [&](const char* name, std::error_code& error) {
@@ -471,8 +471,12 @@ int Run(Options options) {
                options.cache != "ux0:/data/OpenDollhouse/cache" &&
                fs::is_regular_file(options.saves / name, error);
     };
-#else
+#elif defined(ODH_VITA_PSP2_TOOLING)
     const auto& probeMarker = localMarkerEnabled;
+#else
+    const auto probeMarker = [&](const char* name,std::error_code& error) {
+        return privateMeasurement && fs::is_regular_file(options.saves / name,error);
+    };
 #endif
     const bool benchmarkFixture = probeMarker("vita-native-benchmark-fixture", displayPacingError);
     const bool benchmarkNaturalCamera = benchmarkFixture &&
@@ -480,7 +484,7 @@ int Run(Options options) {
     bool benchmarkCentered=false;
     bool benchmarkCameraPrepared=false;
     double benchmarkClockAt=-1000;
-#if defined(ODH_VITA_VITAGL)
+#if defined(ODH_VITA_VITAGL) && (defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW))
     double gpuCensusAt=-5000;
     double largeRegionReportAt=-10000;
 #endif
@@ -507,8 +511,11 @@ int Run(Options options) {
             std::printf("[vita-benchmark-scenario] house=%d x=%.6f y=%.6f rotation=%d zoom=%d seed=%u\n",
                 benchmarkHouse,benchmarkX,benchmarkY,benchmarkRotation,benchmarkZoom,seed);
         }
-    }
+#if !defined(ODH_VITA_PSP2_TOOLING) && !defined(ODH_VITA_R2_PREVIEW)
+        if (!benchmarkLotSeed)
+            throw std::runtime_error("The private Vita benchmark requires an explicit scenario");
 #endif
+    }
 
     odh::vita::DisplayClock displayClock;
     using PresentationScene = simapp::FramePresentation::Scene;
@@ -533,21 +540,28 @@ int Run(Options options) {
     bool vitaSchedulingActive=false;
 #endif
     odh::vita::CadenceLedger cadenceLedger;
+    odh::vita::BatchLedger batchLedger;
     using CadenceSource=odh::vita::CadenceLedger::Source;
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
     struct {
         double LoadingShown=0,LoadingEnded=0,InputReady=0,InputDelivered=0,InputCompleted=0;
         double ProbePress=0;
         bool ResponseShown=false, ProbeShown=false;
     } loadingProbe;
-#endif
 #if defined(ODH_VITA_R2_PREVIEW)
-    if(benchmarkFixture && probeMarker("vita-native-cadence-ledger", displayPacingError) &&
+    const bool recordPresentations=benchmarkFixture && probeMarker("vita-native-cadence-ledger",displayPacingError);
+    const bool bufferCadence=false;
+#elif defined(ODH_VITA_PSP2_TOOLING)
+    const bool recordPresentations=probeMarker("vita-native-cadence-ledger",displayPacingError);
+    const bool bufferCadence=false;
 #else
-    if(localMarkerEnabled("vita-native-cadence-ledger", displayPacingError) &&
+    const bool recordPresentations=probeMarker("vita-native-cadence-ledger",displayPacingError) ||
+        localMarkerEnabled("vita-native-cadence-ledger",displayPacingError);
+    const bool bufferCadence=privateMeasurement;
 #endif
-       !cadenceLedger.Start((options.cache/"vita-native-cadence.csv").string()))
+    if (recordPresentations && !cadenceLedger.Start((options.cache/"vita-native-cadence.csv").string(),bufferCadence)) {
+        if (benchmarkFixture) throw std::runtime_error("Cannot start the private Vita presentation ledger");
         std::fprintf(stderr,"[vita-native-cadence] cannot start ledger\n");
+    }
     uint64_t visiblePublication=0;
 #if defined(ODH_VITA_R2_PREVIEW)
     double firstLifeMs=0;
@@ -562,13 +576,12 @@ int Run(Options options) {
             benchmarkComplete=lastSwap-firstLifeMs>=120000.0;
         }
 #endif
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
         if(benchmarkFixture && scene.scene==PresentationScene::Lot && scene.house==benchmarkHouse && lastSwap-benchmarkClockAt>=1000) {
             benchmarkClockAt=lastSwap;
             std::printf("[vita-benchmark-clock] at_ms=%.3f arm=%d bus=%d gpu=%d xbar=%d\n",lastSwap,
                 scePowerGetArmClockFrequency(),scePowerGetBusClockFrequency(),
                 scePowerGetGpuClockFrequency(),scePowerGetGpuXbarClockFrequency());
-#if defined(ODH_VITA_VITAGL)
+#if defined(ODH_VITA_VITAGL) && (defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW))
             if (useVitaGL && FSO::Common::VitaMemoryTrace::Census && lastSwap-gpuCensusAt>=5000) {
                 gpuCensusAt=lastSwap;
                 ConsoleGpuMemoryCensus(lastSwap);
@@ -580,7 +593,6 @@ int Run(Options options) {
             }
 #endif
         }
-#endif
         bool packet=false,reused=false,stale=false;
 #if defined(ODH_VITA_VITAGL)
         if(gpuPresenter && scene.scene==PresentationScene::Lot) {
@@ -603,7 +615,6 @@ int Run(Options options) {
         const auto precedingSwap=lastSwap;
         const bool life=scene.scene==PresentationScene::Lot && scene.lot_mode==0 && !scene.modal && simSpeed>0;
         const auto submitted=[&] {
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
             if (benchmarkFixture && scene.house==benchmarkHouse) {
                 if (scene.scene==PresentationScene::Loading) {
                     if (!loadingProbe.LoadingShown || loadingProbe.LoadingEnded) {
@@ -628,7 +639,6 @@ int Run(Options options) {
                     }
                 }
             }
-#endif
             if(life && precedingSwap>0 && lastSubmittedScene==scene && lastSubmittedSpeed>0)
                 waitsMeasured.LifeMs+=lastSwap-precedingSwap;
 #if defined(ODH_VITA_VITAGL)
@@ -1804,7 +1814,6 @@ int Run(Options options) {
         nativeObjectReadAhead->Bind(lot);
     };
 #endif
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
     if (benchmarkFixture && !benchmarkNaturalCamera &&
         (benchmarkLotSeed || probeMarker("vita-native-load-final-camera", displayPacingError))) {
         const auto prepareCamera = [&](simapp::LotSession& lot, const char* phase) {
@@ -1832,7 +1841,6 @@ int Run(Options options) {
         config.PreparePortableLotView=[prepareCamera](simapp::LotSession& lot) {prepareCamera(lot,"initial");};
         config.FinalizePortableLotView=[prepareCamera](simapp::LotSession& lot) {prepareCamera(lot,"final");};
     }
-#endif
     config.Desktop = true;
     config.PortableControls = portable.Enabled();
     std::error_code travelArtMarkerError;
@@ -2016,17 +2024,13 @@ int Run(Options options) {
     config.LogSteps = true;
     config.MemInfo = ConsoleMemoryInfo; // existing flushed load-step/progress/heartbeat lines
     ConsoleStage("app-init-begin");
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
     if(benchmarkFixture) {
         FSO::SimAntics::VMContext::DebugSeed=123456;
         FSO::Common::TS1::NaturalPersonCRTStream().State=0x12345678;
     }
-#endif
-#if defined(ODH_VITA_R2_PREVIEW)
-    odh::vita::BatchLedger batchLedger;
     const bool recordBatches = benchmarkFixture && benchmarkLotSeed && cadenceLedger.Active();
-    if (recordBatches) batchLedger.Start(config);
-#endif
+    if (recordBatches && !batchLedger.Start(config))
+        throw std::runtime_error("Cannot allocate the private Vita batch ledger");
     if (!app.Init(config)) throw std::runtime_error("Game initialization failed; inspect preceding log entries.");
 #if defined(ODH_VITA_VITAGL)
     static_assert(simapp::Canvas::HudCellWidth==odh::vita::HudFrame::CellWidth &&
@@ -2323,7 +2327,6 @@ int Run(Options options) {
         }
         inputDiagnostics.QueuePeak=std::max(inputDiagnostics.QueuePeak,inputs.Pending());
         auto packet=inputs.Next();
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
         if (benchmarkNaturalCamera && loadingProbe.LoadingEnded && !loadingProbe.ProbePress &&
             inputFocused() && packet.Type==InputKind::Action && packet.Input.TouchDown &&
             lastSubmittedScene.scene==PresentationScene::Lot && lastSubmittedScene.house==benchmarkHouse &&
@@ -2346,7 +2349,6 @@ int Run(Options options) {
                     benchmarkHouse,loadingProbe.InputDelivered,unsigned(packet.Input.Down),int(packet.Input.TouchDown));
             }
         }
-#endif
 #if defined(ODH_VITA_VITAGL)
         const auto& in=packet.Input;
         const bool passiveFrame=packet.Type==InputKind::State && !packet.Quit && inputFocused() &&
@@ -2432,9 +2434,7 @@ int Run(Options options) {
         if(requestContinuousLife && !requestNativeSimulation && passiveFrame && frameWorker &&
            gpuPresenter && gpuPresenter->HasRetainedWorld() && gpuPresenter->HasDirectHud() &&
            retainedWorld && havePresented && odh::vita::VitaLotProducer::StableLife(app)
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
            && (!benchmarkFixture || app.Session()->HouseNumber!=benchmarkHouse || benchmarkCentered)
-#endif
            ) {
             // Transfer ownership once for a Life interval. No presenter
             // operation below reads App while its owner is running.
@@ -2464,14 +2464,12 @@ int Run(Options options) {
             if(sceneProducer)ownerConfig.PublishScene=[&](auto publication) {
                 return gpuPresenter->PublishContinuousScene(std::move(publication));
             };
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
             if(benchmarkFixture && visible.house==benchmarkHouse) {
                 auto& camera=app.Session()->World()->State;
                 const auto center=camera.CenterTile();
                 std::printf("[vita-benchmark-camera] at_ms=%.3f x=%.6f y=%.6f rotation=%d zoom=%d house=%d\n",
                     NowMs(),center.X,center.Y,int(camera.Rotation()),int(camera.Zoom()),benchmarkHouse);
             }
-#endif
             const int priority=sceKernelGetThreadCurrentPriority();
             ownerConfig.EnterOwner=[&] {
                 if(priority>=0)sceKernelChangeThreadPriority(sceKernelGetThreadId(),priority+1);
@@ -2963,7 +2961,6 @@ int Run(Options options) {
 #else
         app.Frame(packet.Input, elapsed);
 #endif
-#if defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW)
         if (benchmarkFixture && loadingProbe.InputDelivered && !loadingProbe.InputCompleted)
             loadingProbe.InputCompleted=NowMs();
         if(auto* lot=app.Session();benchmarkFixture && lot && app.CurrentMode()==simapp::App::Mode::Live &&
@@ -2983,9 +2980,7 @@ int Run(Options options) {
                 }
                 vm->Context->RandomSeed=*benchmarkLotSeed;
                 vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
-#if defined(ODH_VITA_R2_PREVIEW)
                 if (recordBatches) batchLedger.Begin(*lot);
-#endif
             }
             if (!benchmarkNaturalCamera && (!benchmarkCameraPrepared || camera.CenterTile()!=st::Vector2(benchmarkX,benchmarkY)))
                 camera.CenterTile(st::Vector2(benchmarkX,benchmarkY));
@@ -3004,7 +2999,6 @@ int Run(Options options) {
                 };
             }
         }
-#endif
         metadata::FrameActive=false;
         if (!app.Log.empty()) {
 #if defined(ODH_VITA_PSP2_TOOLING)
@@ -3337,13 +3331,11 @@ int Run(Options options) {
     if (cadenceEnabled) reportCadence("exit");
     studioFlush(true);
     if(!cadenceLedger.Finish())std::fprintf(stderr,"[vita-native-cadence] incomplete ledger\n");
-#if defined(ODH_VITA_R2_PREVIEW)
     // The benchmark seed can be applied after the first interactive frame.
     // Keep both timestamps tied to the same loading transition.
     if (recordBatches && !batchLedger.Finish((options.cache / "vita-native-batches.csv").string(),
             loadingProbe.LoadingEnded, loadingProbe.InputReady))
         std::fprintf(stderr, "[vita-native-batches] incomplete ledger\n");
-#endif
     FSO::Files::PublishVitaSpritePayloads();
     consoleKeyboard.Close();
     SDL_StopTextInput();

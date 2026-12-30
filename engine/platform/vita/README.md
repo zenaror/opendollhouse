@@ -114,6 +114,19 @@ in a packaged profile and turned off with their respective `.disabled` files.
 With `ODH_VITA_PSP2_TOOLING`, `vita-native-benchmark-fixture` sets the private
 Studio85 benchmark seed and reference camera and logs read-back clocks. It is
 intended for paired diagnostics and is off by default.
+
+For a paired run on the regular VPK, use separate save and cache directories
+inside `ux0:/data/PluginDevVita` and place `vita-native-cadence-ledger` in the
+private save directory. Presentation rows stay in RAM until the application
+exits normally. For a paired lot, add `vita-native-benchmark-fixture` and a
+`vita-native-benchmark-scenario.txt` file with the house, tile X, tile Y,
+rotation, zoom and seed. This also records the simulation batches, census and
+loading timestamps. The batch CSV keeps the historical `people` field for live
+avatars and adds `on_lot` for the non-ghost avatars inside the lot.
+`vita-native-load-natural-camera` observes the existing camera for a separate
+loading run. Reject incomplete CSVs and runs with dropped or overflowing
+samples. These files are not needed in a player's save directory.
+
 The experimental marker `vita-native-pose-pool` uses a Vita-specific geometry
 builder and two native worker threads in addition to the scene owner. It
 consumes captured visible-actor poses and keeps the ordinary pose-cache
