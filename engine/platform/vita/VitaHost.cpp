@@ -401,9 +401,9 @@ int Run(Options options) {
     const bool requestSimThread = requestContinuousScene &&
         featureEnabled("vita-native-sim-thread", glMarkerError);
     const bool requestSimBeforeSwap = requestSimThread &&
-        localMarkerEnabled("vita-native-sim-before-swap", glMarkerError);
+        featureEnabled("vita-native-sim-before-swap", glMarkerError);
     const bool requestPreparedRelease = requestSimBeforeSwap &&
-        localMarkerEnabled("vita-native-plan-ready-release", glMarkerError);
+        featureEnabled("vita-native-plan-ready-release", glMarkerError);
     bool continuousSceneUnavailable=false;
     const bool requestSceneMailbox=requestContinuousLife ||
         featureEnabled("vita-native-scene-mailbox", glMarkerError);
