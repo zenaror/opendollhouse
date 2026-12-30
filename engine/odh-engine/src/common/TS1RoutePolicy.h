@@ -7,6 +7,10 @@
 
 namespace FSO::Common::TS1RoutePolicy {
 inline bool IndexedWeights=false;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+inline bool CompactRouteIndex=false;
+#endif
+inline bool RememberExhaustedSearches=false;
 inline bool UseIndexedWeights() {
 #if defined(__linux__) && !defined(__ANDROID__)
     // Explicit host opt-in for route equivalence tests and private profiles.
@@ -17,6 +21,18 @@ inline bool UseIndexedWeights() {
     return IndexedWeights || hostOptIn;
 #else
     return IndexedWeights;
+#endif
+}
+
+inline bool UseExhaustedSearchMemo() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const bool hostOptIn=[] {
+        const char* value=std::getenv("ODH_TS1_ROUTE_EXHAUSTED_MEMO");
+        return value && std::strcmp(value,"1")==0;
+    }();
+    return RememberExhaustedSearches || hostOptIn;
+#else
+    return RememberExhaustedSearches;
 #endif
 }
 }

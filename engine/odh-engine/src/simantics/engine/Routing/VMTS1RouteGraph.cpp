@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "simantics/engine/Routing/VMTS1RouteGraph.h"
 #include "common/TS1/TS1AutonomyFloat.h"
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+#include "common/TS1RoutePolicy.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -207,9 +210,28 @@ void VMTS1RouteGraph::IndexRegion(const TS1RouteRect& r) {
   else {
    if(size_t(count)>maxReferences-Search.RegionReferences){Search={};return;}
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
-   if(Search.Regions.empty())Search.Regions.resize(GridAxis*GridAxis);
-   for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x)
-    Search.Regions[GridBucket(x,y)].push_back(index);
+   if(Search.Compact) {
+    // Cap links at 512 KiB, including the sentinel. The linear search
+    // always has the full State if this index is dropped.
+    if(Search.RegionReferences+size_t(count)>=65536){Search={};return;}
+    if(Search.Chains.empty()) {
+     Search.Chains.resize(GridAxis*GridAxis);
+     Search.Links.reserve(1024);
+     Search.Links.push_back({});
+    }
+    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
+     auto& cell=Search.Chains[GridBucket(x,y)];
+     const auto next=uint32_t(Search.Links.size());
+     Search.Links.push_back({index,0});
+     if(cell.Last)Search.Links[cell.Last].Next=next;
+     else cell.First=next;
+     cell.Last=next;
+    }
+   } else {
+    if(Search.Regions.empty())Search.Regions.resize(GridAxis*GridAxis);
+    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x)
+     Search.Regions[GridBucket(x,y)].push_back(index);
+   }
 #else
    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
     Search.Regions[WeightCellKey(x,y)].push_back(index);
@@ -228,7 +250,17 @@ void VMTS1RouteGraph::IndexNode(int candidate,int region) {
  try {
   // Duplicate (candidate, region) nodes exist in the source; keep the first,
   // exactly as the old Perimeter scan does.
-  Search.Nodes.emplace(WeightCellKey(candidate,region),int32_t(State.Nodes.size()-1));
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+  const auto slot=Search.DenseSlot(candidate,region,State.Goals.size());
+  if(slot!=SIZE_MAX) {
+   // The 16384-node guard above keeps one-based IDs within uint16_t.
+   if(slot>=Search.ByRegion.size())Search.ByRegion.resize(slot+1);
+   if(!Search.ByRegion[slot])Search.ByRegion[slot]=uint16_t(State.Nodes.size());
+  } else
+#endif
+  {
+   Search.Nodes.emplace(WeightCellKey(candidate,region),int32_t(State.Nodes.size()-1));
+  }
   Search.Membership.push_back(0);
   Search.NodeSource=State.Nodes.data();
   Search.NodeCount=State.Nodes.size();
@@ -236,6 +268,10 @@ void VMTS1RouteGraph::IndexNode(int candidate,int region) {
 }
 int VMTS1RouteGraph::FindNode(int candidate,int region) const {
  if(SearchIndexValid()) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+  const auto slot=Search.DenseSlot(candidate,region,State.Goals.size());
+  if(slot!=SIZE_MAX)return slot<Search.ByRegion.size()?int(Search.ByRegion[slot])-1:-1;
+#endif
   const auto found=Search.Nodes.find(WeightCellKey(candidate,region));
   return found==Search.Nodes.end()?-1:found->second;
  }
@@ -256,7 +292,14 @@ int VMTS1RouteGraph::Region(const TS1RouteRect& r)const{
    };
    visit(Search.GlobalRegions);
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
-   if(!Search.Regions.empty())
+   if(!Search.Chains.empty()) {
+    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x)
+     for(auto k=Search.Chains[GridBucket(x,y)].First;k;k=Search.Links[k].Next) {
+      const auto i=Search.Links[k].Region;
+      if(i>=first)break;
+      if(Overlaps(r,State.Regions[i])){first=i;break;}
+     }
+   } else if(!Search.Regions.empty())
     for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x)
      visit(Search.Regions[GridBucket(x,y)]);
 #else
@@ -320,7 +363,10 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
       const auto first=WeightGrid.Indices.begin()+WeightGrid.Offsets[bucket];
       const auto last=WeightGrid.Indices.begin()+WeightGrid.Offsets[bucket+1];
       blocked=std::any_of(first,last,weightBlocks);
-      if (!blocked && !Search.Regions.empty()) {
+      if (!blocked && !Search.Chains.empty()) {
+       for(auto k=Search.Chains[bucket].First;k;k=Search.Links[k].Next)
+        if(regionBlocks(Search.Links[k].Region)){blocked=true;break;}
+      } else if (!blocked && !Search.Regions.empty()) {
        const auto& regions=Search.Regions[bucket];
        blocked=std::any_of(regions.begin(),regions.end(),regionBlocks);
       }
@@ -385,6 +431,10 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
  State.Weights=a;State.Weights.insert(State.Weights.end(),b.begin(),b.end());
  // Small rooms use bounded masks instead of allocating both spatial grids.
  Search.Active=IndexRequested && State.Weights.size()>=GridThreshold;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ // Latch the policy once. Every lookup must use the layout built by Begin.
+ Search.Compact=Search.Active && FSO::Common::TS1RoutePolicy::CompactRouteIndex;
+#endif
  PrepareWeightGrid();
  TS1RouteRect initial{start.X,start.Y,start.X+1,start.Y+1,0};Grow(initial, Filter(initial));
  if(AddRegion(initial)<0||AddNode(-1,0,0)<0||AddNode(-1,-1,0)<0)return false;

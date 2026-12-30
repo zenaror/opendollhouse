@@ -32,9 +32,11 @@
 #include "content/ContentManager.h"
 #include <unordered_map>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <optional>
+#include <tuple>
 
 namespace FSO { namespace SimAntics { namespace Engine {
 using namespace FSO::Files::Formats::IFF::Chunks;
@@ -409,6 +411,66 @@ struct TS1PlannedWalk {
     std::vector<Point> Points;
 };
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+// Passage retries can ask the same bounded graph question in one tick.
+// Keep only exhausted searches. The graph's ordered input is the key;
+// blocker removal, movement or a change in authored priority misses it.
+class TS1ExhaustedSearchMemo {
+    struct Entry {
+        Point Start;
+        Routing::TS1RouteGraphOptions Options;
+        int64_t Budget;
+        std::vector<Routing::TS1RouteRect> Weights;
+        std::vector<Routing::TS1RouteGraphGoal> Goals;
+    };
+    static constexpr size_t MaxWeights = 2048;
+    static constexpr size_t MaxGoals = 64;
+    std::array<std::optional<Entry>,3> History;
+    const VMContext* Context = nullptr;
+    int64_t Tick = -1;
+    size_t Next = 0;
+
+    static bool EqualRect(const Routing::TS1RouteRect& a, const Routing::TS1RouteRect& b) {
+        return a.X1==b.X1 && a.Y1==b.Y1 && a.X2==b.X2 && a.Y2==b.Y2 && a.Weight==b.Weight;
+    }
+    static auto OptionsKey(const Routing::TS1RouteGraphOptions& o) {
+        return std::tie(o.LimitSize,o.LimitAspect,o.Refine,o.AppendGoalCenter,o.MaxSize,
+                        o.MaxAspect,o.DefaultWeight,o.MaxRegions,o.MaxNodes,o.MaxEdges);
+    }
+public:
+    void Enter(const VMContext& context) {
+        const auto tick = context.Clock->Ticks;
+        if (Context==&context && Tick==tick) return;
+        History={};
+        Next=0;
+        Context=&context;
+        Tick=tick;
+    }
+
+    bool Contains(Point start, const Routing::TS1RouteGraphOptions& options, int64_t budget,
+                  const std::vector<Routing::TS1RouteRect>& first,
+                  const std::vector<Routing::TS1RouteRect>& second,
+                  const std::vector<Routing::TS1RouteGraphGoal>& goals) const {
+        return std::any_of(History.begin(),History.end(),[&](const auto& entry) {
+            return entry && entry->Start==start && OptionsKey(entry->Options)==OptionsKey(options) &&
+                entry->Budget==budget &&
+                entry->Weights.size()==first.size()+second.size() && entry->Goals.size()==goals.size() &&
+                std::equal(goals.begin(),goals.end(),entry->Goals.begin(),[](const auto& a,const auto& b) {
+                    return a.OriginalIndex==b.OriginalIndex && EqualRect(a.Rect,b.Rect);
+                }) &&
+                std::equal(first.begin(),first.end(),entry->Weights.begin(),EqualRect) &&
+                std::equal(second.begin(),second.end(),entry->Weights.begin()+first.size(),EqualRect);
+        });
+    }
+
+    void Remember(Routing::TS1RouteGraphState& graph, int64_t budget) {
+        if (graph.Weights.capacity()>MaxWeights || graph.Goals.capacity()>MaxGoals) return;
+        History[Next]=Entry{graph.Start,graph.Options,budget,std::move(graph.Weights),std::move(graph.Goals)};
+        Next=(Next+1)%History.size();
+    }
+};
+#endif
+
 std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
         const std::vector<VMFindLocationResult>& candidates, int32_t maximumScore,
         VMAvatar* ignoredBlocker = nullptr) {
@@ -473,7 +535,19 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
     VMTS1RouteGraph graph;
     graph.EnableIndexedWeights(FSO::Common::TS1RoutePolicy::UseIndexedWeights());
     const st::Point start(position.x,position.y);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    TS1ExhaustedSearchMemo* exhausted = nullptr;
+    if (FSO::Common::TS1RoutePolicy::UseExhaustedSearchMemo()) {
+        static thread_local TS1ExhaustedSearchMemo memo;
+        memo.Enter(context);
+        exhausted = &memo;
+    }
+#endif
     const auto run=[&](TS1RouteGraphOptions config) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        if (exhausted && exhausted->Contains(start,config,budget,weightsA,weightsB,goals))
+            return false;
+#endif
         const bool begun=[&]{
 #if defined(__vita__)
             trace::Timer timer(trace::Current.Begin);
@@ -499,6 +573,12 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
             auto& s=trace::Current;++s.GraphRuns;s.Weights+=graph.State.Weights.size();
             s.Regions+=graph.State.Regions.size();s.Nodes+=graph.State.Nodes.size();s.Growth+=graph.State.GrowthAttempts;
             s.SearchSteps+=graph.State.SearchSteps;s.RefineSteps+=graph.State.RefineSteps;
+        }
+#endif
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        if (exhausted && graph.State.Stage==TS1RouteGraphStage::Searching && !withinBudget()) {
+            exhausted->Remember(graph.State,budget);
+            return false;
         }
 #endif
         return !graph.State.Points.empty() && (graph.State.Stage==TS1RouteGraphStage::Done ||

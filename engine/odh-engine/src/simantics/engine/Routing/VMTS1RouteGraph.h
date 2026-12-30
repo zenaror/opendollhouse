@@ -90,6 +90,19 @@ private:
         // The query owns its buckets. Wrap coordinates outside one lot;
         // an exact intersection test rejects aliases.
         std::vector<std::vector<uint32_t>> Regions;
+        // Store links by index so a vector reallocation cannot invalidate a
+        // chain. Zero is the sentinel. Appending preserves source order.
+        struct Chain { uint32_t First=0, Last=0; };
+        struct Link { uint32_t Region, Next; };
+        std::vector<Chain> Chains;
+        std::vector<Link> Links;
+        std::vector<uint16_t> ByRegion;
+        bool Compact=false;
+        size_t DenseSlot(int candidate, int region, size_t goals) const {
+            if (!Compact || candidate<0 || size_t(candidate)>=goals ||
+                goals>16 || region<0 || region>=4096) return SIZE_MAX;
+            return size_t(region)*goals+size_t(candidate);
+        }
 #else
         std::unordered_map<uint64_t,std::vector<uint32_t>,WeightCellHash> Regions;
 #endif

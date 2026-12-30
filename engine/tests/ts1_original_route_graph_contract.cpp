@@ -99,7 +99,7 @@ void CapturedDVDGraph(bool indexed=false){
  graph.Step();Check(graph.State.Points==std::vector<Point>{{361,486},{369,471},{371,467},{381,449},{397,445}}&&graph.State.RefinePass==8,"captured refinement sweep differs");
  Check(graph.State.Stage==TS1RouteGraphStage::Done&&graph.State.RefineSteps==5&&graph.SelectedOriginalIndex()==0,"captured query final state differs");
 }
-void IndexedLargeRoom(){
+void IndexedLargeRoom(size_t goalCount=3){
  std::vector<TS1RouteRect> weights{{-32,-32,0,1056,INT32_MAX},{1024,-32,1056,1056,INT32_MAX},
      {0,-32,1024,0,INT32_MAX},{0,1024,1024,1056,INT32_MAX}};
  for(int y=64;y<960;y+=64)for(int x=64;x<960;x+=64){
@@ -111,6 +111,9 @@ void IndexedLargeRoom(){
  // overlapping later weights must still match the source's first-solid rule.
  weights.push_back({-2048,1000,2048,1040,4});
  std::vector<TS1RouteGraphGoal> goals{Goal(940,920,0,1),Goal(926,934,2,2),Goal(29,60,1,3)};
+ // Duplicate goals exercise first-node priority across dense and sparse keys.
+ for(size_t i=goals.size();i<goalCount;++i)
+  goals.push_back(Goal(940,920,20+int(i),uint32_t(i+1)));
  TS1RouteGraphOptions options;options.LimitSize=true;options.MaxSize=128;
  VMTS1RouteGraph baseline,indexed;indexed.EnableIndexedWeights(true);
  Check(baseline.Begin({32,32},goals,weights,{},options)==indexed.Begin({32,32},goals,weights,{},options),"indexed large-room begin result differs");
@@ -142,4 +145,15 @@ int main(){try{
  Check(FSO::Common::TS1RoutePolicy::UseIndexedWeights()==requested,"route grid must be opt-in");
  Check(!FSO::Common::TS1RoutePolicy::IndexedWeights,"contract must not modify the runtime marker");
 #endif
- RectangleControls();QueryControls();RefinementControls();CapturedDVDGraph();CapturedDVDGraph(true);IndexedLargeRoom();std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+ RectangleControls();QueryControls();RefinementControls();CapturedDVDGraph();CapturedDVDGraph(true);IndexedLargeRoom();
+#if defined(ODH_VITA_R2_PREVIEW)
+ {
+  auto& compact=FSO::Common::TS1RoutePolicy::CompactRouteIndex;
+  struct Restore { bool& flag; bool old; ~Restore(){flag=old;} } restore{compact,compact};
+  compact=true;
+  IndexedLargeRoom();
+  IndexedLargeRoom(16);
+  IndexedLargeRoom(17);
+ }
+#endif
+ std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

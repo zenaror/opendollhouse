@@ -830,6 +830,13 @@ int Run(Options options) {
     FSO::Common::VitaHudTrace::FastCopy=localMarkerEnabled("vita-neon-copy", traceMarkerError);
     FSO::Common::VitaRouteTrace::Enabled=lotTrace::Enabled&&localMarkerEnabled("vita-route-trace", traceMarkerError);
     FSO::Common::TS1RoutePolicy::IndexedWeights=featureEnabled("vita-route-grid", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::CompactRouteIndex=
+        privateMeasurement && FSO::Common::TS1RoutePolicy::IndexedWeights &&
+        probeMarker("vita-route-compact-index", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::RememberExhaustedSearches=
+        privateMeasurement && probeMarker("vita-route-exhausted-memo", traceMarkerError);
+    if (FSO::Common::TS1RoutePolicy::RememberExhaustedSearches)
+        std::puts("[vita-route-exhausted-memo] enabled");
     simapp::front::PortableReuseLotPictures =
         featureEnabled("vita-save-reuse-pictures", traceMarkerError);
     FSO::SimAntics::Engine::VMThread::PortablePersonCheck =
