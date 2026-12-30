@@ -62,6 +62,9 @@ public:
         bool PortableFramePacing = false;
         // The host may request a yield only after a complete TS1 owner visit.
         std::function<bool(double)> PortableOwnerDeadlineReached;
+#if defined(__vita__)
+        bool PublishResumedTick = false;
+#endif
         bool PortableSimulationDebt = false; // limit catch-up work and slow simulation during overload.
         bool PortableGpuWorld = false;
         bool PortablePoseBudget = false;

@@ -1927,6 +1927,8 @@ int Run(Options options) {
     config.VMBudgetMs = 14.0;
 #if defined(ODH_VITA_VITAGL)
     if(requestContinuousLife) config.VMBudgetMs=20.0;
+    config.PublishResumedTick = requestSimThread && privateMeasurement &&
+        probeMarker("vita-native-publish-resumed", traceMarkerError);
 #endif
     std::printf("[portable-perf] VM budget %.0f ms per frame\n", config.VMBudgetMs);
     std::error_code pacingError;

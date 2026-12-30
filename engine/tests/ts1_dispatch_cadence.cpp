@@ -54,7 +54,19 @@ int main() {
         Need(debt.DebtMs() == 116 && debt.HasFrameCapacity(1),
             "resume on next frame does not charge debt twice");
         debt.Reset();
+        debt.BeginFrame(0, 42);
+        Need(debt.TakePass(), "start a tick before interruption");
+        debt.BeginFrame(90, 42);
+        debt.ReserveResumeOnly(42);
+        Need(debt.HasFrameCapacity(0) && !debt.HasFrameCapacity(1) && debt.DebtMs()==90,
+            "resume alone without buying a second pass");
+        debt.BeginFrame(0, 42);
+        Need(debt.HasFrameCapacity(1) && debt.TakePass() && debt.TakePass() && debt.DebtMs()==6,
+            "ordinary catch-up restores the frame cap and keeps both owed passes");
+        debt.Reset();
         debt.BeginFrame(0, 14);
+        debt.ReserveResumeOnly(14);
+        Need(debt.HasFrameCapacity(1), "fast forward retains its normal cap");
         Need(debt.TakePass() && !debt.TakePass(), "speed reset clears old debt");
         debt.BeginFrame(10000, 14);
         Need(debt.DebtMs() == 600 && debt.HasFrameCapacity(3) &&

@@ -82,6 +82,12 @@ public:
         _Debt -= 42.0;
         return true;
     }
+    // A resumed sweep has already paid for its tick. At normal speed let
+    // its result reach capture before a new sweep can hide it again.
+    // BeginFrame restores the usual limit without discarding elapsed time.
+    void ReserveResumeOnly(uint32_t period) {
+        if (period == DispatchCadence::PeriodForRaw(760)) _FrameLimit = 1;
+    }
     bool HasFrameCapacity(int ownerPasses) const { return ownerPasses < _FrameLimit; }
     float Fraction() const { return float(std::min(1.0, _Debt / 42.0)); }
     double DebtMs() const { return _Debt; }

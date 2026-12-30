@@ -356,8 +356,13 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, doub
         const bool boundedDebt = _Cfg.PortableFramePacing && _Cfg.PortableSimulationDebt && !restricted;
         if (!runSimulation || restricted) _PortableDebt.Reset();
         if (runSimulation) {
-            if (boundedDebt) _PortableDebt.BeginFrame(dtMs, _TS1Cadence.Period());
-            else _TS1Cadence.BeginFrame(dtMs);
+            if (boundedDebt) {
+                _PortableDebt.BeginFrame(dtMs, _TS1Cadence.Period());
+#if defined(__vita__)
+                if (_Cfg.PublishResumedTick && !deferred && s.VM()->PortableOwnerSweepPending())
+                    _PortableDebt.ReserveResumeOnly(_TS1Cadence.Period());
+#endif
+            } else _TS1Cadence.BeginFrame(dtMs);
             // A portable sweep consumed its cadence token when it began.
             // Resume its remaining owners without charging a second tick.
             const auto takeOwnerPass = [&] {
