@@ -154,6 +154,12 @@ int main(){try{
   IndexedLargeRoom();
   IndexedLargeRoom(16);
   IndexedLargeRoom(17);
+  auto& reuse=FSO::Common::TS1RoutePolicy::ReuseBorders;
+  Restore restoreBorders{reuse,reuse};
+  reuse=true;
+  IndexedLargeRoom();
+  IndexedLargeRoom(16);
+  IndexedLargeRoom(17);
  }
 #endif
  std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

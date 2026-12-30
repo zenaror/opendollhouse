@@ -97,6 +97,9 @@ private:
         std::vector<Chain> Chains;
         std::vector<Link> Links;
         std::vector<uint16_t> ByRegion;
+        // Indices, not pointers: adding a node or edge may reallocate its vector.
+        struct Border { int32_t Base=-1, Count=0; };
+        std::vector<Border> Borders;
         bool Compact=false;
         size_t DenseSlot(int candidate, int region, size_t goals) const {
             if (!Compact || candidate<0 || size_t(candidate)>=goals ||

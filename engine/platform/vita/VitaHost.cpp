@@ -834,6 +834,9 @@ int Run(Options options) {
     FSO::Common::TS1RoutePolicy::CompactRouteIndex=
         privateMeasurement && FSO::Common::TS1RoutePolicy::IndexedWeights &&
         probeMarker("vita-route-compact-index", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::ReuseBorders=
+        FSO::Common::TS1RoutePolicy::CompactRouteIndex &&
+        probeMarker("vita-route-shared-borders", traceMarkerError);
     FSO::Common::TS1RoutePolicy::RememberExhaustedSearches=
         privateMeasurement && probeMarker("vita-route-exhausted-memo", traceMarkerError);
     if (FSO::Common::TS1RoutePolicy::RememberExhaustedSearches)
@@ -938,7 +941,8 @@ int Run(Options options) {
     if(nativeLotSpritePrefetch || localMarkerEnabled("vita-sprite-window-64k", traceMarkerError))
         FSO::Common::VitaSpriteWindowTrace::ReadSize=64u*1024;
     FSO::Common::VitaMemoryTrace::TrimAudio=featureEnabled("vita-audio-trim", traceMarkerError);
-    FSO::Content::Audio::StreamMonoXA=featureEnabled("vita-audio-mono-stream", traceMarkerError);
+    FSO::Content::Audio::StreamMonoXA=featureEnabled("vita-audio-mono-stream", traceMarkerError) ||
+        (privateMeasurement && probeMarker("vita-audio-mono-stream", traceMarkerError));
     FSO::Common::VitaMemoryTrace::Census=localMarkerEnabled("vita-native-memory-census", traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     if (useVitaGL && FSO::Common::VitaMemoryTrace::Census) ConsoleGpuMemoryCensus(NowMs());

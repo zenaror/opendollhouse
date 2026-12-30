@@ -627,7 +627,11 @@ std::unique_ptr<simaudio::AudioStream> Audio::VitaOneShot(uint32_t id, HITResour
     auto patch = GetPatch(id, prefer, &owner);
     if (!patch || !EndsWithI(patch->Filename, ".xa")) return {};
     auto loc = FindSample(patch->Filename, owner);
-    if (!loc || loc->Size < 8192 || loc->Size > 128 * 1024) return {};
+    // Large ride sounds should not force a complete PCM decode before playback.
+    // Keep the bounds for a single voice separate from the four cache slots.
+    constexpr uint32_t maxVoiceBytes = 256 * 1024;
+    constexpr uint32_t maxCachedBytes = 128 * 1024;
+    if (!loc || loc->Size < 8192 || loc->Size > maxVoiceBytes) return {};
     const uint64_t key = (uint64_t(uint32_t(loc->Far)) << 32) | loc->Offset;
     if (_Cache.count(key)) return {};
     try {
@@ -636,7 +640,8 @@ std::unique_ptr<simaudio::AudioStream> Audio::VitaOneShot(uint32_t id, HITResour
         auto data = std::make_shared<std::vector<uint8_t>>();
         if (!ReadArchive(loc->Far, loc->Offset, loc->Size, *data)) return {};
         auto voice = Files::XA::VitaMonoStream::Open(data);
-        if (voice) _PackedXA[_NextXA++ % _PackedXA.size()] = {key, std::move(data)};
+        if (voice && loc->Size <= maxCachedBytes)
+            _PackedXA[_NextXA++ % _PackedXA.size()] = {key, std::move(data)};
         return voice;
     } catch (const std::bad_alloc&) {
         for (auto& slot : _PackedXA) slot = {};

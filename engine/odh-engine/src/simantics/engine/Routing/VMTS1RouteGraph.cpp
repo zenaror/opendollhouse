@@ -452,6 +452,27 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
 }
 bool VMTS1RouteGraph::Perimeter(int node){
  const int candidate=State.Nodes[node].Candidate;const auto region=State.Regions[State.Nodes[node].Region];
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ // The first traversal covers all four sides with solids or permanent
+ // regions. Later goals see the same ordered border, but need their own
+ // nodes. Exclude terminal and same-region edges added by Neighbors().
+ const int source=State.Nodes[node].Region;
+ const bool share=Search.Compact && SearchIndexValid() && State.Goals.size()>1 &&
+                  source>=0 && source<4096 && FSO::Common::TS1RoutePolicy::ReuseBorders;
+ if(share && size_t(source)<Search.Borders.size()) {
+  const auto saved=Search.Borders[source];
+  if(saved.Base>=0) {
+   for(int i=0;i<saved.Count;++i) {
+    const int id=State.Nodes[State.Edges[saved.Base+i]].Region;
+    int neighbor=FindNode(candidate,id);
+    if(neighbor<0) neighbor=AddNode(candidate,id,State.Regions[id].Weight);
+    if(neighbor<0 || !AppendEdge(neighbor))return false;
+    ++State.Nodes[node].NeighborCount;
+   }
+   return true;
+  }
+ }
+#endif
  TS1RouteRect seed{region.X1,region.Y1-1,region.X1+1,region.Y1,0};
  for(int side=0;side<4;){
   const int filter=Filter(seed);TS1RouteRect hit;
@@ -474,6 +495,14 @@ bool VMTS1RouteGraph::Perimeter(int node){
   if(!dx&&!dy){State.Stage=TS1RouteGraphStage::Failed;return false;}
   seed.X1+=dx;seed.X2+=dx;seed.Y1+=dy;seed.Y2+=dy;
  }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ if(share && SearchIndexValid()) {
+  try {
+   if(Search.Borders.size()<=size_t(source))Search.Borders.resize(size_t(source)+1);
+   Search.Borders[source]={State.Nodes[node].NeighborBase,State.Nodes[node].NeighborCount};
+  } catch(const std::bad_alloc&) { /* Optional acceleration, retain the computed edges. */ }
+ }
+#endif
  return true;
 }
 bool VMTS1RouteGraph::Neighbors(int node){
