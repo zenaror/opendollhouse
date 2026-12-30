@@ -50,7 +50,11 @@ constexpr size_t MagicJanitorBudgetBytes=256u*1024;
 constexpr size_t VisitorTextureBudget=3u*1024*1024;
 // IffFile::OpenReadOnly reads this prefix before resolving deferred chunks.
 constexpr size_t VisitorPrefixBytes=16u*1024;
-using VisitorFiles = std::unordered_map<std::string,std::vector<uint8_t>>;
+struct VisitorFile {
+    std::vector<uint8_t> Prefix, Tail;
+    size_t TailOffset = 0;
+};
+using VisitorFiles = std::unordered_map<std::string,VisitorFile>;
 bool Same(const FileReadRange& a,const FileReadRange& b) {
     return a.Path==b.Path && a.Offset==b.Offset && a.Length==b.Length;
 }
@@ -130,7 +134,7 @@ size_t PrepareMagicVisitorFiles(const std::vector<std::string>& files, VisitorFi
         std::vector<uint8_t> data;
         if (!ReadRaw({path,0,prefix},data)) continue;
         bytes+=data.size();
-        visitors.emplace(path,std::move(data));
+        visitors.emplace(path,VisitorFile{std::move(data),{},0});
     }
     return bytes;
 }
@@ -155,7 +159,9 @@ size_t VisitorFileSize(const std::string& path) {
 }
 
 void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
-                                 FSO::Content::TS1::TS1AvatarTextureProvider& textures) {
+                                 FSO::Content::TS1::TS1AvatarTextureProvider& textures,
+                                 VisitorFiles* windows, size_t& retained,
+                                 std::vector<std::string>& suits) {
     using FSO::Files::Formats::IFF::IffFile;
     using namespace FSO::Files::Formats::IFF::Chunks;
     using FSO::SimAntics::Engine::Utils::VMTS1Travel;
@@ -168,6 +174,21 @@ void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
             if (remaining<4096 || people>=size_t(VMTS1Travel::MAGIC_TOWNIES)) break;
             const auto size=VisitorFileSize(path);
             if (!size || !ReadRaw({path,0,size},bytes)) continue;
+            // Texture inspection already fetched the whole IFF. Keep its
+            // directory and trailing chunks without a second open or seek.
+            if (windows && windows->size()<size_t(VMTS1Travel::MAGIC_TOWNIES)) {
+                constexpr size_t tailLimit=4096;
+                const size_t prefix=std::min(size,VisitorPrefixBytes);
+                const size_t tail=std::min(size-prefix,tailLimit);
+                constexpr size_t limit=VisitorBudgetBytes+128u*1024;
+                if (prefix+tail<=limit-retained) {
+                    VisitorFile file;
+                    file.Prefix.assign(bytes.begin(),bytes.begin()+prefix);
+                    file.Tail.assign(bytes.end()-tail,bytes.end());
+                    file.TailOffset=size-tail;
+                    if (windows->emplace(path,std::move(file)).second) retained+=prefix+tail;
+                }
+            }
             try {
                 IffFile iff;
                 iff.Read(bytes);
@@ -181,6 +202,12 @@ void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
                     auto text=body->GetString(index);
                     if (index==1) text.resize(std::min(text.size(),text.find(';')));
                     if (text.find_first_of(";*?")!=std::string::npos) continue;
+                    if (windows && index==1) {
+                        const auto comma=text.find(',');
+                        const auto equal=text.find('=');
+                        if (comma>0 && comma<equal && equal!=std::string::npos)
+                            suits.push_back(LowerName(text.substr(0,comma)));
+                    }
                     const auto name=Outfit::ToTex(text);
                     if (!name.empty() && seen.insert(LowerName(odh::ts1_bmp_filename(name))).second &&
                         textures.PrepareArchivedTexture(name,remaining))
@@ -200,6 +227,66 @@ void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
 }
 #endif
 
+template<class Read>
+bool QueueSuitMeshes(const std::string& suit, const FSO::Content::TS1::TS1Provider& catalog,
+                     Read&& read, std::vector<FileReadRange>& pending) {
+    using FSO::Vitaboy::BCF;
+    FileReadRange range;
+    const auto host=suit+".cmx.bcf";
+    if (catalog.Has(suit+".cmx") || !catalog.IsArchived(host)) return false;
+    if (!catalog.ArchiveRange(host,range)) return false;
+    const auto* data=read(range);
+    if (!data) return false;
+    const BCF bcf(*data,false);
+    if (bcf.Appearances.size()!=1 || !bcf.Appearances.front() || LowerName(bcf.Appearances.front()->Name)!=suit) return false;
+    for (const auto& binding:bcf.Appearances.front()->Bindings) {
+        if (!binding.HasRealBinding || !binding.RealBinding.HasMeshName) continue;
+        auto mesh=LowerName(binding.RealBinding.MeshName);
+        if (mesh.size()>=5 && mesh.compare(mesh.size()-5,5,".mesh")==0) mesh.resize(mesh.size()-5);
+        mesh+=".bmf";
+        if (catalog.ArchiveRange(mesh,range)) pending.push_back(range);
+    }
+    return true;
+}
+
+// Prefer outfits shared by multiple residents. Read only unmodified archive
+// ranges and let the original provider parse them when the Sim actually enters.
+size_t PrepareVisitorSuits(std::vector<std::string>& suits,
+                           const FSO::Content::TS1::TS1Provider& catalog,
+                           std::vector<ReadAheadPart>& parts) {
+    constexpr size_t limit=768u*1024;
+    size_t used=0;
+    std::unordered_map<std::string,size_t> counts;
+    for (const auto& suit:suits) ++counts[suit];
+    std::sort(suits.begin(),suits.end(),[&](const auto& a,const auto& b) {
+        const auto ca=counts.at(a), cb=counts.at(b);
+        return ca!=cb ? ca>cb : a<b;
+    });
+    suits.erase(std::unique(suits.begin(),suits.end()),suits.end());
+    const auto read=[&](const FileReadRange& range) -> const std::vector<uint8_t>* {
+        for (const auto& part:parts)
+            if (Same(part.Range,range)) return &part.Bytes;
+        if (!range.Length || range.Length>limit-used) return nullptr;
+        ReadAheadPart part{range,{},true};
+        if (!ReadRaw(range,part.Bytes)) return nullptr;
+        parts.push_back(std::move(part));
+        used+=range.Length;
+        return &parts.back().Bytes;
+    };
+    std::vector<FileReadRange> pending;
+    for (const auto& suit:suits) {
+        try {
+            QueueSuitMeshes(suit,catalog,read,pending);
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception&) {
+            // The normal path retains responsibility for unsupported outfits.
+        }
+    }
+    for (const auto& mesh:pending) read(mesh);
+    return used;
+}
+
 // Only predict exact, fixed outfits. Never install a decoded object in a game cache.
 template<class Read, class PrepareTexture>
 void PrepareOutfits(const std::vector<uint8_t>& bytes, const FSO::Content::TS1::TS1Provider& catalog,
@@ -214,22 +301,7 @@ void PrepareOutfits(const std::vector<uint8_t>& bytes, const FSO::Content::TS1::
     auto* strings=iff.Get<STR>(objects.front()->BodyStringID);
     if (!strings) return;
     const auto queueMesh=[&](const std::string& suit) {
-        FileReadRange range;
-        const auto host=suit+".cmx.bcf";
-        if (catalog.Has(suit+".cmx") || !catalog.IsArchived(host)) return false;
-        if (!catalog.ArchiveRange(host,range)) return false;
-        const auto* data=read(range);
-        if (!data) return false;
-        const BCF bcf(*data,false);
-        if (bcf.Appearances.size()!=1 || !bcf.Appearances.front() || LowerName(bcf.Appearances.front()->Name)!=suit) return false;
-        for (const auto& binding:bcf.Appearances.front()->Bindings) {
-            if (!binding.HasRealBinding || !binding.RealBinding.HasMeshName) continue;
-            auto mesh=LowerName(binding.RealBinding.MeshName);
-            if (mesh.size()>=5 && mesh.compare(mesh.size()-5,5,".mesh")==0) mesh.resize(mesh.size()-5);
-            mesh+=".bmf";
-            if (catalog.ArchiveRange(mesh,range)) pending.push_back(range);
-        }
-        return true;
+        return QueueSuitMeshes(suit,catalog,read,pending);
     };
     for (int idx : {1,2}) {
         const auto text=strings->GetString(idx,STRLangCode::EnglishUS);
@@ -421,9 +493,11 @@ bool CopyRange(std::vector<ReadAheadPart>& parts,const std::string& path,int64_t
 }
 
 struct ObjectReadAhead::Impl {
-    Impl(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,bool warmMagicArrival)
+    Impl(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,
+         bool warmMagicArrival,bool warmVisitorRanges)
         : WarmMagicVisitors(warmMagicVisitors), WarmMagicJanitor(warmMagicJanitor),
-          WarmVisitorTextures(warmVisitorTextures), WarmMagicArrival(warmMagicArrival) {}
+          WarmVisitorTextures(warmVisitorTextures), WarmMagicArrival(warmMagicArrival),
+          WarmVisitorRanges(warmVisitorRanges) {}
 
     struct Stats {
         size_t Submitted = 0, Objects = 0, RawBytes = 0, Hits = 0, Bytes = 0;
@@ -435,6 +509,7 @@ struct ObjectReadAhead::Impl {
     const bool WarmMagicJanitor;
     const bool WarmVisitorTextures;
     const bool WarmMagicArrival;
+    const bool WarmVisitorRanges;
     std::mutex Mutex;
     std::vector<ReadAheadPart> Parts;
     VisitorFiles Visitors;
@@ -465,8 +540,9 @@ struct ObjectReadAhead::Impl {
     }
 };
 
-ObjectReadAhead::ObjectReadAhead(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,bool warmMagicArrival)
-    : P(std::make_unique<Impl>(warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,warmMagicArrival)) {
+ObjectReadAhead::ObjectReadAhead(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,
+                                 bool warmMagicArrival,bool warmVisitorRanges)
+    : P(std::make_unique<Impl>(warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,warmMagicArrival,warmVisitorRanges)) {
     FSO::Files::FilePool::SetReadAhead(this);
 }
 
@@ -608,7 +684,7 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
         auto* avatars=FSO::Content::TS1::TS1AvatarContent::Get();
         const auto* catalog=avatars && avatars->Initialized() ? &avatars->TS1Global : nullptr;
         size_t objects=0;
-        const auto resident=PrepareRanges(selected,catalog,parts,objects);
+        auto resident=PrepareRanges(selected,catalog,parts,objects);
         VisitorFiles visitors;
         size_t visitorBytes=0;
         std::vector<ReadAheadPart> janitorParts;
@@ -616,16 +692,27 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
         using FSO::SimAntics::Engine::Utils::VMTS1Travel;
         const bool magicLot=VMTS1Travel::IsMagicTownVisitLot(lot.HouseNumber);
         if (magicLot && (P->WarmMagicVisitors || P->WarmVisitorTextures)) {
+            const auto originalParts=parts.size();
             try {
                 const auto visitorPaths=MagicVisitorPaths(*content);
-                if (P->WarmMagicVisitors) visitorBytes=PrepareMagicVisitorFiles(visitorPaths,visitors);
+                bool combined=false;
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+                combined=P->WarmMagicVisitors && P->WarmVisitorTextures && P->WarmVisitorRanges && catalog;
+#endif
+                if (P->WarmMagicVisitors && !combined)
+                    visitorBytes=PrepareMagicVisitorFiles(visitorPaths,visitors);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+                std::vector<std::string> suits;
                 if (P->WarmVisitorTextures && catalog)
-                    PrepareMagicVisitorTextures(visitorPaths,avatars->AvatarTextures);
+                    PrepareMagicVisitorTextures(visitorPaths,avatars->AvatarTextures,
+                                                combined ? &visitors : nullptr,visitorBytes,suits);
+                if (!suits.empty()) resident+=PrepareVisitorSuits(suits,*catalog,parts);
 #endif
             } catch (const std::bad_alloc&) {
                 // Keep the existing archive cache when the optional visitor bank fails.
+                parts.resize(originalParts);
                 visitors.clear();
+                visitorBytes=0;
             }
         }
         if (magicLot && (P->WarmMagicJanitor || P->WarmMagicArrival)) {
@@ -719,7 +806,10 @@ bool ObjectReadAhead::CopyIfReady(const std::string& path, int64_t offset, void*
     if (P->Visitors.empty()) return false;
     const auto visitor=P->Visitors.find(path);
     if (visitor==P->Visitors.end()) return false;
-    const auto& bytes=visitor->second;
+    const auto& file=visitor->second;
+    const bool tail=!file.Tail.empty() && uint64_t(offset)>=file.TailOffset;
+    const auto& bytes=tail ? file.Tail : file.Prefix;
+    if (tail) offset-=int64_t(file.TailOffset);
     if (uint64_t(offset)>bytes.size() || length>bytes.size()-size_t(offset)) return false;
     std::memcpy(dst,bytes.data()+size_t(offset),length);
     ++P->Usage.VisitorHits;

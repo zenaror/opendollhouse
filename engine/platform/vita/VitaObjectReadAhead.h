@@ -11,7 +11,8 @@ namespace odh::vita {
 class ObjectReadAhead final : public FSO::Files::FileReadAhead {
 public:
     explicit ObjectReadAhead(bool warmMagicVisitors = false, bool warmMagicJanitor = false,
-                             bool warmVisitorTextures = false, bool warmMagicArrival = false);
+                             bool warmVisitorTextures = false, bool warmMagicArrival = false,
+                             bool warmVisitorRanges = false);
     ~ObjectReadAhead() override;
     void Bind(simapp::LotSession& lot);
     bool CopyIfReady(const std::string& path,int64_t offset,void* dst,size_t length) override;

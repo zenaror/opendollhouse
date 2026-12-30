@@ -945,7 +945,8 @@ int Run(Options options) {
                 probeMarker("vita-native-janitor-prewarm", traceMarkerError);
             nativeObjectReadAhead=std::make_unique<odh::vita::ObjectReadAhead>(
                 warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,
-                privateMeasurement && probeMarker("vita-native-magic-arrival",traceMarkerError));
+                privateMeasurement && probeMarker("vita-native-magic-arrival",traceMarkerError),
+                warmMagicVisitors && warmVisitorTextures && probeMarker("vita-native-visitor-ranges",traceMarkerError));
             std::printf("[vita-native-create-read-ahead] enabled\n");
         } catch (const std::bad_alloc&) {}
     }
