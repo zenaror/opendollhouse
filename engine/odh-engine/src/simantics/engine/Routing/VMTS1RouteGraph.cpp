@@ -191,6 +191,58 @@ int VMTS1RouteGraph::Filter(const TS1RouteRect& r)const{
  }
  return firstSolid==INT32_MAX?last:firstSolid;
 }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+void VMTS1RouteGraph::SearchGrid::Frontier::Place(size_t index,Item item) {
+ const auto earlier=[](const Item& a,const Item& b) {
+  return a.Cost<b.Cost || (a.Cost==b.Cost && a.Order<b.Order);
+ };
+ const auto put=[&](size_t slot,Item value) {
+  Heap[slot]=value;
+  Positions[value.Node]=uint16_t(slot+1);
+ };
+ while(index && earlier(item,Heap[(index-1)/2])) {
+  const size_t parent=(index-1)/2;
+  put(index,Heap[parent]);
+  index=parent;
+ }
+ while(index*2+1<Heap.size()) {
+  size_t child=index*2+1;
+  if(child+1<Heap.size() && earlier(Heap[child+1],Heap[child]))++child;
+  if(!earlier(Heap[child],item))break;
+  put(index,Heap[child]);
+  index=child;
+ }
+ put(index,item);
+}
+void VMTS1RouteGraph::SearchGrid::Frontier::Update(int node,float cost) {
+ // No ordering for nonfinite costs. Leave the original scan in charge
+ // if the query exceeds the auxiliary memory or sequence limits.
+ if(node<0 || node>=4096 || !std::isfinite(cost) || Serial==UINT32_MAX) {
+  Enabled=false;
+  return;
+ }
+ try {
+  if(size_t(node)>=Positions.size())Positions.resize(size_t(node)+1);
+  const auto pos=Positions[node];
+  if(pos) {
+   // Decreasing a cost does not move this node in the original list.
+   Place(pos-1,{cost,Heap[pos-1].Order,node});
+  } else {
+   // A reopened node goes to the end, even when it was seen earlier.
+   Heap.emplace_back();
+   Place(Heap.size()-1,{cost,++Serial,node});
+  }
+ } catch(const std::bad_alloc&) { Enabled=false; }
+}
+void VMTS1RouteGraph::SearchGrid::Frontier::Remove(int node) {
+ if(size_t(node)>=Positions.size() || !Positions[node]){Enabled=false;return;}
+ const size_t slot=Positions[node]-1;
+ Positions[node]=0;
+ const auto last=Heap.back();
+ Heap.pop_back();
+ if(slot<Heap.size())Place(slot,last);
+}
+#endif
 bool VMTS1RouteGraph::SearchIndexValid() const {
  return IndexRequested && Search.Active && Search.RegionCount==State.Regions.size() &&
      Search.NodeCount==State.Nodes.size() && Search.Membership.size()==State.Nodes.size() &&
@@ -318,15 +370,86 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
  const auto& o=State.Options;const auto seed=r;
  const auto tooLarge=[&]{return o.LimitSize&&(r.X2-r.X1>o.MaxSize||r.Y2-r.Y1>o.MaxSize);};
  if(tooLarge()||(initial>=0&&State.Weights[initial].Weight==INT32_MAX)||Region(r)>=0)return false;
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+ const bool clip=Search.ClipGrowth && SearchIndexValid() &&
+     WeightGrid.Source==State.Weights.data() && WeightGrid.Count==State.Weights.size() &&
+     !WeightGrid.Offsets.empty() && (!o.LimitSize || o.MaxSize<=128);
+#endif
  const int step=o.LimitSize?std::max<int32_t>(1,o.MaxSize/4):32;
  int steps[4]={-step,-step,step,step};int zeros=0;
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+ // Compute clearance from a blocking face. Shrinking cannot introduce
+ // a new intersection in cells already checked, so visit each cell once.
+ const auto clipStrip=[&](int side,int32_t* const* edges) {
+    auto& size=steps[side];
+    const int axis=side&1;
+    const int edge=*edges[side];
+    // Preserve the original retry count even for the last failed step.
+    const auto shorten=[&](int limit) {
+     while(size && std::abs(size)>limit) {
+      size/=2;
+      if(size)++State.GrowthAttempts;
+     }
+    };
+    if(o.LimitSize)shorten(o.MaxSize-(*edges[axis+2]-*edges[axis]));
+    if(initial>=0) {
+     const auto& w=State.Weights[initial];
+     if(!Inside(r,w))shorten(0);
+     else {
+      const int bound[]={w.X1,w.Y1,w.X2,w.Y2};
+      shorten(std::abs(bound[side]-edge));
+     }
+    }
+    if(!size)return;
+    auto strip=r;
+    int32_t* limits[]={&strip.X1,&strip.Y1,&strip.X2,&strip.Y2};
+    *limits[side^2]=edge;
+    *limits[side]=edge+size;
+    const int x0=WeightCell(strip.X1),x1=WeightCell(strip.X2-1);
+    const int y0=WeightCell(strip.Y1),y1=WeightCell(strip.Y2-1);
+    const auto test=[&](const TS1RouteRect& obstacle) {
+     if(!Overlaps(strip,obstacle))return;
+     int space;
+     switch(side) {
+      case 0: space=edge-obstacle.X2;break;
+      case 1: space=edge-obstacle.Y2;break;
+      case 2: space=obstacle.X1-edge;break;
+      default:space=obstacle.Y1-edge;break;
+     }
+     shorten(space);
+     *limits[side]=edge+size;
+    };
+    const auto weight=[&](uint32_t i) {
+     if(int(i)>initial || State.Weights[i].Weight==INT32_MAX)test(State.Weights[i]);
+    };
+    for(auto i:WeightGrid.Global) { if(!size)break;weight(i); }
+    for(auto i:Search.GlobalRegions) { if(!size)break;test(State.Regions[i]); }
+    for(int y=y0;y<=y1 && size;++y)for(int x=x0;x<=x1 && size;++x) {
+     const auto bucket=GridBucket(x,y);
+     for(auto n=WeightGrid.Offsets[bucket];n<WeightGrid.Offsets[bucket+1] && size;++n)
+      weight(WeightGrid.Indices[n]);
+     if(!Search.Chains.empty())
+      for(auto k=Search.Chains[bucket].First;k && size;k=Search.Links[k].Next)
+       test(State.Regions[Search.Links[k].Region]);
+    }
+ };
+#endif
  for(int attempt=0;attempt<200&&zeros<4;++attempt){
   const int side=attempt&3;bool accepted=false;
   // 469d75 retries THIS side after halving. Only acceptance or zero advances
   // the side and consumes the source's 200-visit budget.
   while(steps[side]){
    ++State.GrowthAttempts;const int delta=steps[side];zeros=0;
-   int32_t* edges[]={&r.X1,&r.Y1,&r.X2,&r.Y2};*edges[side]+=delta;
+   int32_t* edges[]={&r.X1,&r.Y1,&r.X2,&r.Y2};
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+   if(clip && r.X2-r.X1<=1024 && r.Y2-r.Y1<=1024) {
+    clipStrip(side,edges);
+    *edges[side]+=steps[side];
+    accepted=steps[side]!=0;
+    break;
+   }
+#endif
+   *edges[side]+=delta;
    bool blocked = tooLarge() || (initial >= 0 && !Inside(r, State.Weights[initial]));
    if (!blocked && IndexRequested) {
     // The accepted rectangle already has the initial weight and no region
@@ -434,6 +557,8 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
  // Latch the policy once. Every lookup must use the layout built by Begin.
  Search.Compact=Search.Active && FSO::Common::TS1RoutePolicy::CompactRouteIndex;
+ Search.ClipGrowth=Search.Compact && FSO::Common::TS1RoutePolicy::ClipGrowth;
+ Search.Queue.Enabled=Search.ClipGrowth;
 #endif
  PrepareWeightGrid();
  TS1RouteRect initial{start.X,start.Y,start.X+1,start.Y+1,0};Grow(initial, Filter(initial));
@@ -586,9 +711,30 @@ TS1RouteGraphStage VMTS1RouteGraph::Step(){
    if(open!=State.Open.end()){if(!(g<State.Nodes[neighbor].G))continue;}else State.Open.push_back(neighbor);
   }
   auto& node=State.Nodes[neighbor];node.G=g;node.Entry=entry;node.H=Heuristic(neighbor);node.F=Round(node.G+node.H);node.Parent=current;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+  if(Search.Queue.Enabled && !Search.Queue.Heap.empty())Search.Queue.Update(neighbor,node.F);
+#endif
  }
  State.Open.erase(std::remove(State.Open.begin(),State.Open.end(),current),State.Open.end());State.Closed.push_back(current);if(SearchIndexValid())Search.Membership[current]=2;
  if(State.Open.empty()){State.Stage=TS1RouteGraphStage::Failed;return State.Stage;}
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ // Small frontiers stay linear. Seed from canonical insertion order on
+ // the first wide step, after removing the current node.
+ auto& queue=Search.Queue;
+ if(queue.Enabled && SearchIndexValid()) {
+  if(!queue.Heap.empty())queue.Remove(current);
+  else if(State.Open.size()>=160) {
+   for(int id:State.Open) {
+    queue.Update(id,State.Nodes[id].F);
+    if(!queue.Enabled)break;
+   }
+  }
+  if(queue.Enabled && queue.Heap.size()==State.Open.size()) {
+   State.Current=queue.Heap.front().Node;
+   return State.Stage;
+  }
+ }
+#endif
  size_t best=0;for(size_t i=1;i<State.Open.size();++i)if(State.Nodes[State.Open[i]].F<State.Nodes[State.Open[best]].F)best=i;
  State.Current=State.Open[best];return State.Stage;
 }

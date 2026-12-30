@@ -100,6 +100,19 @@ private:
         // Indices, not pointers: adding a node or edge may reallocate its vector.
         struct Border { int32_t Base=-1, Count=0; };
         std::vector<Border> Borders;
+        bool ClipGrowth=false;
+        // State.Open remains authoritative. This optional heap selects its
+        // first minimum without scanning every region of every goal.
+        struct Frontier {
+            struct Item { float Cost; uint32_t Order; int32_t Node; };
+            std::vector<Item> Heap;
+            std::vector<uint16_t> Positions; // one-based, zero if closed
+            uint32_t Serial=0;
+            bool Enabled=false;
+            void Update(int node,float cost);
+            void Remove(int node);
+            void Place(size_t index,Item item);
+        } Queue;
         bool Compact=false;
         size_t DenseSlot(int candidate, int region, size_t goals) const {
             if (!Compact || candidate<0 || size_t(candidate)>=goals ||

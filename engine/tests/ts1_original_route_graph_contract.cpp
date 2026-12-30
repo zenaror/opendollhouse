@@ -99,7 +99,7 @@ void CapturedDVDGraph(bool indexed=false){
  graph.Step();Check(graph.State.Points==std::vector<Point>{{361,486},{369,471},{371,467},{381,449},{397,445}}&&graph.State.RefinePass==8,"captured refinement sweep differs");
  Check(graph.State.Stage==TS1RouteGraphStage::Done&&graph.State.RefineSteps==5&&graph.SelectedOriginalIndex()==0,"captured query final state differs");
 }
-void IndexedLargeRoom(size_t goalCount=3){
+void IndexedLargeRoom(size_t goalCount=3,bool wide=false){
  std::vector<TS1RouteRect> weights{{-32,-32,0,1056,INT32_MAX},{1024,-32,1056,1056,INT32_MAX},
      {0,-32,1024,0,INT32_MAX},{0,1024,1024,1056,INT32_MAX}};
  for(int y=64;y<960;y+=64)for(int x=64;x<960;x+=64){
@@ -114,6 +114,12 @@ void IndexedLargeRoom(size_t goalCount=3){
  // Duplicate goals exercise first-node priority across dense and sparse keys.
  for(size_t i=goals.size();i<goalCount;++i)
   goals.push_back(Goal(940,920,20+int(i),uint32_t(i+1)));
+ // Equal-cost goals behind the same obstacles force a wide frontier.
+ if(wide) {
+  goals.clear();
+  for(uint32_t i=0;i<12;++i)goals.push_back(Goal(940,920,0,i));
+ }
+ size_t peak=0;
  TS1RouteGraphOptions options;options.LimitSize=true;options.MaxSize=128;
  VMTS1RouteGraph baseline,indexed;indexed.EnableIndexedWeights(true);
  Check(baseline.Begin({32,32},goals,weights,{},options)==indexed.Begin({32,32},goals,weights,{},options),"indexed large-room begin result differs");
@@ -134,8 +140,10 @@ void IndexedLargeRoom(size_t goalCount=3){
  compare();
  for(int i=0;i<1000&&(baseline.State.Stage==TS1RouteGraphStage::Searching||baseline.State.Stage==TS1RouteGraphStage::Refining);++i){
   baseline.Step();indexed.Step();compare();
+  if(peak<indexed.State.Open.size())peak=indexed.State.Open.size();
  }
- Check(baseline.State.Stage==TS1RouteGraphStage::Done&&baseline.State.GrowthAttempts>0,"large-room fixture did not exercise original search");
+ if(wide)Check(peak>=160,"fixture must cross the stable frontier threshold");
+ if(!wide)Check(baseline.State.Stage==TS1RouteGraphStage::Done&&baseline.State.GrowthAttempts>0,"large-room fixture did not exercise original search");
 }
 }
 int main(){try{
@@ -160,6 +168,12 @@ int main(){try{
   IndexedLargeRoom();
   IndexedLargeRoom(16);
   IndexedLargeRoom(17);
+  auto& clip=FSO::Common::TS1RoutePolicy::ClipGrowth;
+  Restore restoreGrowth{clip,clip};
+  clip=true;
+  IndexedLargeRoom();
+  IndexedLargeRoom(17);
+  IndexedLargeRoom(12,true);
  }
 #endif
  std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
