@@ -687,7 +687,32 @@ bool VMTS1RouteGraph::RefineSweep(){
   ++State.RefinePass;if(step<=1)return true;
  }
 }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+namespace {
+void PackOpen(std::vector<int32_t>& open,size_t& removed) {
+ if(!removed)return;
+ open.erase(std::remove(open.begin(),open.end(),-1),open.end());
+ removed=0;
+}
+}
+
+void VMTS1RouteGraph::SearchThrough(int64_t budget) {
+ size_t removed=0;
+ struct Restore {
+  std::vector<int32_t>& Open;
+  size_t& Removed;
+  ~Restore(){PackOpen(Open,Removed);}
+ } restore{State.Open,removed};
+ while(State.Stage==TS1RouteGraphStage::Searching &&
+       int64_t(State.SearchSteps+State.RefineSteps)<=budget)
+  Advance(&removed);
+}
+
+TS1RouteGraphStage VMTS1RouteGraph::Step(){return Advance(nullptr);}
+TS1RouteGraphStage VMTS1RouteGraph::Advance(size_t* removed){
+#else
 TS1RouteGraphStage VMTS1RouteGraph::Step(){
+#endif
  if(State.Stage==TS1RouteGraphStage::Refining){++State.RefineSteps;if(RefineSweep())State.Stage=TS1RouteGraphStage::Done;return State.Stage;}
  if(State.Stage!=TS1RouteGraphStage::Searching)return State.Stage;
  ++State.SearchSteps;const int current=State.Current;
@@ -695,6 +720,16 @@ TS1RouteGraphStage VMTS1RouteGraph::Step(){
  if(!Neighbors(current))return State.Stage;
  const int base=State.Nodes[current].NeighborBase,count=State.Nodes[current].NeighborCount;
  for(int k=0;k<count;++k){const int neighbor=State.Edges[base+k];st::Point entry;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+  // No portal geometry can improve an already cheaper path when
+  // the wrapped edge weight is nonnegative. Preserve negative costs.
+  if(removed && current>=2 && SearchIndexValid() && Search.Membership[neighbor]) {
+   const auto& src=State.Nodes[current];
+   const auto& dst=State.Nodes[neighbor];
+   if(dst.G<=src.G && (neighbor==1 || Word(uint32_t(src.Weight)+uint32_t(dst.Weight)+2u)>=0))
+    continue;
+  }
+#endif
   const float g=Round(State.Nodes[current].G+EdgeCost(current,neighbor,entry));
   if(SearchIndexValid()) {
    auto& membership=Search.Membership[neighbor];
@@ -715,6 +750,32 @@ TS1RouteGraphStage VMTS1RouteGraph::Step(){
   if(Search.Queue.Enabled && !Search.Queue.Heap.empty())Search.Queue.Update(neighbor,node.F);
 #endif
  }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ // A stable heap gives each insertion a one-based serial. During an
+ // uninterrupted search it is also the slot in the uncompressed open list.
+ // Mark the slot in O(1) and pack once before exposing State to the caller.
+ if(removed) {
+  auto& q=Search.Queue;
+  if(q.Enabled && SearchIndexValid() && !q.Heap.empty() &&
+     q.Serial==State.Open.size() && q.Heap.size()+*removed==State.Open.size() &&
+     size_t(current)<q.Positions.size() && q.Positions[current]) {
+   const auto slot=q.Heap[q.Positions[current]-1].Order-1;
+   if(slot<State.Open.size() && State.Open[slot]==current) {
+    State.Closed.push_back(current);
+    State.Open[slot]=-1;
+    ++*removed;
+    Search.Membership[current]=2;
+    q.Remove(current);
+    if(q.Heap.empty())State.Stage=TS1RouteGraphStage::Failed;
+    else State.Current=q.Heap.front().Node;
+    return State.Stage;
+   }
+  }
+  // The optional index or heap may have run out of memory during Neighbors.
+  // Restore the original order before falling back to linear selection.
+  PackOpen(State.Open,*removed);
+ }
+#endif
  State.Open.erase(std::remove(State.Open.begin(),State.Open.end(),current),State.Open.end());State.Closed.push_back(current);if(SearchIndexValid())Search.Membership[current]=2;
  if(State.Open.empty()){State.Stage=TS1RouteGraphStage::Failed;return State.Stage;}
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)

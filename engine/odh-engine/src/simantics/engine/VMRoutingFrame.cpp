@@ -560,7 +560,11 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
 #if defined(__vita__)
             trace::Timer timer(trace::Current.Search);
 #endif
-            while (graph.State.Stage==TS1RouteGraphStage::Searching&&withinBudget()) graph.Step();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+            if (FSO::Common::TS1RoutePolicy::BatchFrontier) graph.SearchThrough(budget);
+            else
+#endif
+                while (graph.State.Stage==TS1RouteGraphStage::Searching&&withinBudget()) graph.Step();
         }
         {
 #if defined(__vita__)

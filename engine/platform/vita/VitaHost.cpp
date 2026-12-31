@@ -837,6 +837,9 @@ int Run(Options options) {
     FSO::Common::TS1RoutePolicy::ClipGrowth=
         FSO::Common::TS1RoutePolicy::CompactRouteIndex &&
         probeMarker("vita-route-clip-growth", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::BatchFrontier=
+        FSO::Common::TS1RoutePolicy::ClipGrowth &&
+        probeMarker("vita-route-batch-frontier", traceMarkerError);
     FSO::Common::TS1RoutePolicy::ReuseBorders=
         FSO::Common::TS1RoutePolicy::CompactRouteIndex &&
         probeMarker("vita-route-shared-borders", traceMarkerError);

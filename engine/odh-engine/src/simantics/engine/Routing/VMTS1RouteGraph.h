@@ -50,6 +50,10 @@ public:
                const TS1RouteGraphOptions& options={});
     // Original query83023: one expansion OR one refinement sweep per call.
     TS1RouteGraphStage Step();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // Same inclusive search budget as a sequence of Step calls.
+    void SearchThrough(int64_t budget);
+#endif
     uint32_t SelectedOriginalIndex() const;
     static bool Overlaps(const TS1RouteRect&,const TS1RouteRect&);
     static TS1RouteRect Portal(const TS1RouteRect&,const TS1RouteRect&);
@@ -130,6 +134,9 @@ private:
         size_t RegionCount=0, NodeCount=0, RegionReferences=0;
         bool Active=false;
     } Search;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    TS1RouteGraphStage Advance(size_t* removed);
+#endif
     bool IndexRequested=false;
     bool SearchIndexValid() const;
     void IndexRegion(const TS1RouteRect&);

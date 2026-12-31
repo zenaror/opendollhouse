@@ -143,6 +143,21 @@ void IndexedLargeRoom(size_t goalCount=3,bool wide=false){
   if(peak<indexed.State.Open.size())peak=indexed.State.Open.size();
  }
  if(wide)Check(peak>=160,"fixture must cross the stable frontier threshold");
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ if(wide) {
+  // A batch ending inside the wide search must expose the exact ordered
+  // frontier. Restart from it using ordinary Step calls, including ties.
+  for (int cut : {199, 499, 999}) {
+   Check(baseline.Begin({32,32},goals,weights,{},options) &&
+         indexed.Begin({32,32},goals,weights,{},options),"restart wide route");
+   while(baseline.State.Stage==TS1RouteGraphStage::Searching &&
+         baseline.State.SearchSteps<=uint64_t(cut))baseline.Step();
+   indexed.SearchThrough(cut);
+   compare();
+   for(int n=0;n<16;++n){baseline.Step();indexed.Step();compare();}
+  }
+ }
+#endif
  if(!wide)Check(baseline.State.Stage==TS1RouteGraphStage::Done&&baseline.State.GrowthAttempts>0,"large-room fixture did not exercise original search");
 }
 }
