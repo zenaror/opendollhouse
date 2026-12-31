@@ -20,6 +20,10 @@
 #include <string_view>
 #include <vector>
 #include "app/App.h"
+#include "app/buy/UICatalog.h"
+#include "content/ContentManager.h"
+#include "files/FilePool.h"
+#include "app/WorldPicking.h"
 #include "world/World.h"
 #include "world/PortableScene.h"
 #include "common/VitaLotTrace.h"
@@ -1845,6 +1849,18 @@ int Run(Options options) {
         nativeObjectReadAhead->Bind(lot);
     };
 #endif
+    if (privateMeasurement && probeMarker("vita-native-load-catalog",traceMarkerError)) {
+        const auto prepare=config.PreparePortableLotResources;
+        config.PreparePortableLotResources=[prepare](simapp::LotSession& lot) {
+            if (prepare) prepare(lot);
+            else FSO::Files::WarmVitaSpritePayloadCache(lot.HouseNumber);
+            // Use the existing catalog on the owner during loading. Its loose
+            // objects, overlays and special entries must follow normal rules.
+            auto* content=FSO::Content::Content::Get();
+            if (content && content->WorldObjects && !simapp::UICatalog::Get().Ready())
+                simapp::UICatalog::Get().Init(content->CacheDir.empty() ? content->SimsCompleteDir : content->CacheDir);
+        };
+    }
     if (benchmarkFixture && !benchmarkNaturalCamera &&
         (benchmarkLotSeed || probeMarker("vita-native-load-final-camera", displayPacingError))) {
         const auto prepareCamera = [&](simapp::LotSession& lot, const char* phase) {
@@ -1960,6 +1976,8 @@ int Run(Options options) {
             std::printf("[vita-native-offscreen-model] enabled=%d\n",int(config.PortableOffscreenModel));
             config.PortablePreparedObjects=featureEnabled("vita-native-prepared-objects", pacingError);
             config.PortableSpriteGroups=featureEnabled("vita-native-world-sprite-groups", pacingError);
+            simapp::PortableEditScene = privateMeasurement && config.PortableSpriteGroups &&
+                probeMarker("vita-native-edit-scene", traceMarkerError);
             config.PortableNativeStaticRoles=featureEnabled("vita-native-static-roles", pacingError);
             config.PortableSurfaceLighting=featureEnabled("vita-native-surface-lighting", pacingError);
             gpuPresenter->EnableInvalidSpriteSkip(

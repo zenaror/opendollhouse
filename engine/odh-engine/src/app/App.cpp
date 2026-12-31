@@ -689,7 +689,12 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
         const auto* selected=s.SelectedSim();
         worldState.PortablePriorityAvatar=selected?selected->ObjectID:-1;
         const bool gpu=s.SceneScale()==1 && s.World()->PortableSceneSupported() &&
-            (lot.CurrentMode==LotScreen::Mode::Live || lot.CurrentMode==LotScreen::Mode::Options);
+            (lot.CurrentMode==LotScreen::Mode::Live || lot.CurrentMode==LotScreen::Mode::Options
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_EDIT_SCENE)
+             || (PortableEditScene && worldState.PortableSpriteGroups &&
+                 (lot.CurrentMode==LotScreen::Mode::Buy || lot.CurrentMode==LotScreen::Mode::Build))
+#endif
+            );
         if (!gpu && _Cfg.PortableOffscreenModel) s.RestorePortableModelPoses();
         if (!gpu && s.World()->HasPortableScene() && _Cfg.ReleasePortableGpu) _Cfg.ReleasePortableGpu();
         s.World()->EnablePortableScene(gpu);

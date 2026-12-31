@@ -25,6 +25,11 @@
 namespace FSO { namespace LotView { class World; class Framebuffer; } }
 
 namespace simapp {
+
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_EDIT_SCENE)
+// Configured once by the host, before creating the game owner.
+inline bool PortableEditScene = false;
+#endif
 class Canvas;
 
 struct PickResult {

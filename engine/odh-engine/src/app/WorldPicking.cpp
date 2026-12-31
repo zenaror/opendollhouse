@@ -76,7 +76,46 @@ PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int displayX
     const float INF = std::numeric_limits<float>::infinity();
     const float EPS = 0.75f; // world units (a tile is 3)
 
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_EDIT_SCENE)
+    // The GPU does not populate Frame.Depth. Sample the opaque architecture
+    // covering just the pick square. Objects and avatars use the ordinary
+    // hit pass below. No GPU readback or full-screen software replay.
+    std::vector<float> occlusion;
+    if (PortableEditScene && !lastFrame && state.BuildMode() > 0) {
+        auto packet = world.PortableFrame();
+        if (packet && packet->ArchitectureSprites) {
+            occlusion.assign(size_t(n) * n, INF);
+            for (const auto& sprite : *packet->ArchitectureSprites) {
+                if (!sprite.HasDepth || sprite.DepthPerRow != 0 ||
+                    sprite.ImageIndex >= packet->Images.size()) continue;
+                const auto& ref = packet->Images[sprite.ImageIndex];
+                if (!ref || !ref->has_pixels()) continue;
+                const auto& image = *ref;
+                const int left = sprite.X - x + radius, top = sprite.Y - y + radius;
+                const int right = std::min(n, left + image.width);
+                const int bottom = std::min(n, top + image.height);
+                if (left >= n || top >= n || right <= 0 || bottom <= 0) continue;
+                for (int j = std::max(0, top); j < bottom; ++j) {
+                    for (int i = std::max(0, left); i < right; ++i) {
+                        const size_t k = size_t(j - top) * image.width + (i - left);
+                        if (!(image.rgba[k] >> 24)) continue;
+                        float z = sprite.BackDepth;
+                        if (k < image.depth.size()) z += (255 - image.depth[k]) * sprite.Step;
+                        auto& nearest = occlusion[size_t(j) * n + i];
+                        nearest = std::min(nearest, z);
+                    }
+                }
+            }
+        }
+    }
+#endif
     auto frameDepth = [&](int px, int py) -> float {
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_EDIT_SCENE)
+        // Like the software framebuffer, do not occlude outside the viewport.
+        if (!occlusion.empty() && px >= 0 && py >= 0 &&
+            px < state.WorldSpace.WorldPxWidth && py < state.WorldSpace.WorldPxHeight)
+            return occlusion[size_t(py - y + radius) * n + (px - x + radius)];
+#endif
         if (lastFrame == nullptr || px < 0 || py < 0 || px >= lastFrame->Width || py >= lastFrame->Height) return INF;
         return lastFrame->Depth[(size_t)py * lastFrame->Width + px];
     };
