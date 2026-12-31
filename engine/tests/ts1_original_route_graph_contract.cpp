@@ -189,6 +189,12 @@ int main(){try{
   IndexedLargeRoom();
   IndexedLargeRoom(17);
   IndexedLargeRoom(12,true);
+  auto& batch=FSO::Common::TS1RoutePolicy::BatchFrontier;
+  Restore restoreBatch{batch,batch};
+  batch=true;
+  IndexedLargeRoom();
+  IndexedLargeRoom(12,true);
+  IndexedLargeRoom(17);
  }
 #endif
  std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

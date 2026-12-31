@@ -161,6 +161,22 @@ int VMTS1RouteGraph::Filter(const TS1RouteRect& r)const{
     r.X1>=r.X2||r.Y1>=r.Y2)return FilterLinear(r);
  const int x0=WeightCell(r.X1),x1=WeightCell(r.X2-1),y0=WeightCell(r.Y1),y1=WeightCell(r.Y2-1);
  constexpr int maxQueryCells=128;
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+ // A single bucket is in source order. Use the generic scan when
+ // global obstacles could interleave with its entries.
+ if(Search.ClipGrowth && FSO::Common::TS1RoutePolicy::BatchFrontier &&
+    x0==x1 && y0==y1 && WeightGrid.Global.empty()) {
+  int last=-1;
+  const auto bucket=GridBucket(x0,y0);
+  for(auto j=WeightGrid.Offsets[bucket];j<WeightGrid.Offsets[bucket+1];++j) {
+   const auto i=WeightGrid.Indices[j];
+   if(!Overlaps(r,State.Weights[i]))continue;
+   if(State.Weights[i].Weight==INT32_MAX)return int(i);
+   last=int(i);
+  }
+  return last;
+ }
+#endif
  if(int64_t(x1-x0+1)*(y1-y0+1)>maxQueryCells)return FilterLinear(r);
  // The original scan stops at the first solid obstacle, otherwise returning
  // the last overlapping weighted rectangle. Minimum/maximum source indices
@@ -369,7 +385,14 @@ int VMTS1RouteGraph::Region(const TS1RouteRect& r)const{
 bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
  const auto& o=State.Options;const auto seed=r;
  const auto tooLarge=[&]{return o.LimitSize&&(r.X2-r.X1>o.MaxSize||r.Y2-r.Y1>o.MaxSize);};
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+ const bool remember=Search.ClipGrowth && FSO::Common::TS1RoutePolicy::BatchFrontier;
+ // Begin and Perimeter only grow unoccupied seeds. The initial seed
+ // is special but is inserted into an empty region list.
+ if(tooLarge()||(initial>=0&&State.Weights[initial].Weight==INT32_MAX)||(!remember&&Region(r)>=0))return false;
+#else
  if(tooLarge()||(initial>=0&&State.Weights[initial].Weight==INT32_MAX)||Region(r)>=0)return false;
+#endif
 #if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
  const bool clip=Search.ClipGrowth && SearchIndexValid() &&
      WeightGrid.Source==State.Weights.data() && WeightGrid.Count==State.Weights.size() &&
@@ -378,6 +401,9 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
  const int step=o.LimitSize?std::max<int32_t>(1,o.MaxSize/4):32;
  int steps[4]={-step,-step,step,step};int zeros=0;
 #if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+ // A face hit by an earlier strip still bounds this side: its
+ // perpendicular span can only widen until the final aspect correction.
+ int clearance[4]={INT32_MAX,INT32_MAX,INT32_MAX,INT32_MAX};
  // Compute clearance from a blocking face. Shrinking cannot introduce
  // a new intersection in cells already checked, so visit each cell once.
  const auto clipStrip=[&](int side,int32_t* const* edges) {
@@ -391,6 +417,7 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
       if(size)++State.GrowthAttempts;
      }
     };
+    if(remember)shorten(clearance[side]);
     if(o.LimitSize)shorten(o.MaxSize-(*edges[axis+2]-*edges[axis]));
     if(initial>=0) {
      const auto& w=State.Weights[initial];
@@ -416,6 +443,7 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
       case 2: space=obstacle.X1-edge;break;
       default:space=obstacle.Y1-edge;break;
      }
+     if(remember)clearance[side]=space;
      shorten(space);
      *limits[side]=edge+size;
     };
@@ -444,6 +472,7 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
 #if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
    if(clip && r.X2-r.X1<=1024 && r.Y2-r.Y1<=1024) {
     clipStrip(side,edges);
+    if(remember)clearance[side]-=std::abs(steps[side]);
     *edges[side]+=steps[side];
     accepted=steps[side]!=0;
     break;
@@ -600,10 +629,24 @@ bool VMTS1RouteGraph::Perimeter(int node){
 #endif
  TS1RouteRect seed{region.X1,region.Y1-1,region.X1+1,region.Y1,0};
  for(int side=0;side<4;){
-  const int filter=Filter(seed);TS1RouteRect hit;
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+  // An integer perimeter seed occupies a single unit. If a non-start
+  // region contains it, the seed and every extension already passed
+  // the solid test. Region zero still needs the blocked-start check.
+  const bool known=Search.ClipGrowth && FSO::Common::TS1RoutePolicy::BatchFrontier && SearchIndexValid();
+  const int cached=known ? Region(seed) : -1;
+  const int filter=cached>0 ? -1 : Filter(seed);
+#else
+  const int filter=Filter(seed);
+#endif
+  TS1RouteRect hit;
   if(filter>=0&&State.Weights[filter].Weight==INT32_MAX)hit=State.Weights[filter];
   else{
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+   int regionID=known ? cached : Region(seed);
+#else
    int regionID=Region(seed);
+#endif
    if(regionID<0){hit=seed;if(!Grow(hit, filter)){State.Stage=TS1RouteGraphStage::InvalidGrowth;return false;}
     hit.Weight=filter<0?State.Options.DefaultWeight:State.Weights[filter].Weight;
     regionID=AddRegion(hit);if(regionID<0)return false;
