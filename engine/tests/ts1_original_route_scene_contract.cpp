@@ -2,6 +2,7 @@
 // Pure source producer controls. Original captured B rectangles alone are not
 // input tile evidence; matching the actual VM scene is a separate integration gate.
 #include "simantics/engine/Routing/VMTS1RouteScene.h"
+#include "simantics/engine/Routing/TS1RoomGeometryCache.h"
 #include <iostream>
 #include <stdexcept>
 using namespace FSO::SimAntics::Engine::Routing;
@@ -105,5 +106,37 @@ void ObjectGeometry(){
  result=BuildTS1RouteObjectObstacle(input);
  Check(result&&Equal(*result,{INT32_MAX-6,14,INT32_MIN+6,46,10000}),"portal endpoint subtraction/inflation did not use source32-bit words");
 }
+void RoomReuse(){
+ TS1RoomGeometryCache cache;
+ auto check=[&](TS1RouteSceneInput input){
+  const auto original=BuildTS1RouteScene(input);
+  const auto flag=input.RoomRouteFlag72;
+  auto result=cache.Build(input);
+  Check(flag==input.RoomRouteFlag72,"room flag changed during admission");
+  Check(original.Status==result.Status && original.MinX==result.MinX && original.MinY==result.MinY &&
+        original.MaxX==result.MaxX && original.MaxY==result.MaxY &&
+        original.InflatedPrefix==result.InflatedPrefix &&
+        original.Rectangles.size()==result.Rectangles.size(),"stale cached room bounds");
+  for(size_t i=0;i<result.Rectangles.size();++i)
+   Check(Equal(original.Rectangles[i],result.Rectangles[i]),"stale cached room geometry");
+  result.Rectangles.clear(); // The caller owns the returned obstacles.
+ };
+ auto in=Grid();
+ for(int i=0;i<3;++i){in.RequestedRoom=1;Tile(in,3,3).Room=2+i;check(in);}
+ check(in);
+ Tile(in,3,3).PortalToRequestedRoom=true;check(in);
+ Tile(in,3,3).GroundByte=1;check(in);
+ Tile(in,3,3).HasObjectFlag1000=true;check(in);
+ Tile(in,2,2).WallBits=12;check(in);
+ Tile(in,2,2).WallStyle4=3;check(in);
+ in.RoomRouteFlag72=true;in.WorldZoningKind=1;
+ Tile(in,4,4).FloorWord=1;Tile(in,4,4).TerrainFlags=32;check(in);
+ in.TerrainOverride=true;check(in);
+ in.OptionalPhaseRequested=false;check(in);
+ in.MaxRectangles=1;check(in);
+ in.MaxRectangles=65536;in.RequestedRoom=4;check(in);
+ in.Tiles.clear();check(in);
 }
-int main(){try{Admission();OuterAndMerge();Walls();OptionalWeights();ObjectGeometry();std::cout<<"PASS source TS1 scene rectangle controls\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+
+}
+int main(){try{RoomReuse();Admission();OuterAndMerge();Walls();OptionalWeights();ObjectGeometry();std::cout<<"PASS source TS1 scene rectangle controls\n";return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

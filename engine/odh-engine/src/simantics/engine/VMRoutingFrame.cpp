@@ -10,6 +10,9 @@
 #include "simantics/engine/VMRoutingFrame.h"
 #include "common/VitaLotTrace.h"
 #include "common/TS1RoutePolicy.h"
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+#include "simantics/engine/Routing/TS1RoomGeometryCache.h"
+#endif
 #if defined(__vita__)
 #include "common/VitaRouteTrace.h"
 #endif
@@ -508,6 +511,12 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
         auto built=[&]{
 #if defined(__vita__)
             trace::Timer timer(trace::Current.Build);
+#endif
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+            if (FSO::Common::TS1RoutePolicy::BatchFrontier) {
+                static thread_local TS1RoomGeometryCache rooms;
+                return rooms.Build(scene);
+            }
 #endif
             return BuildTS1RouteScene(scene);
         }();

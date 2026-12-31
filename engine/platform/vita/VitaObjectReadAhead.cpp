@@ -249,6 +249,56 @@ bool QueueSuitMeshes(const std::string& suit, const FSO::Content::TS1::TS1Provid
     return true;
 }
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+// Cache raw, exact archived entries only. Animation selection, keyframe
+// decoding and overrides remain with TS1Provider when the action runs.
+size_t PrepareVisitorMotion(const FSO::Content::TS1::TS1Provider& catalog,
+                            std::vector<ReadAheadPart>& parts) {
+    constexpr size_t limit=160u*1024;
+    std::vector<FileReadRange> ranges;
+    size_t bytes=0;
+    const auto queue=[&](const std::string& name) {
+        FileReadRange range;
+        if (!catalog.ArchiveRange(name,range) || range.Offset<0 ||
+            !range.Length || range.Length>limit-bytes) return;
+        for (const auto& part:parts) if (Same(part.Range,range)) return;
+        for (const auto& other:ranges) if (Same(other,range)) return;
+        bytes+=range.Length;
+        ranges.push_back(std::move(range));
+    };
+    for (bool kid:{false,true}) {
+        const std::string age=kid ? "kid-" : "adult-";
+        const std::string skill=kid ? "c2o-" : "a2o-";
+        queue(kid ? "kid-walking-loop.cmx.bcf" : "ross-walking-loop.cmx.bcf");
+        queue("xskill-"+skill+"walking-loop.cfp");
+        queue(skill+"running-start.cmx.bcf");
+        queue("xskill-"+skill+"running-loop.cfp");
+        for (const auto* turn:{"90-cw","90-ccw","180-cw","180-ccw"}) {
+            queue(age+"standing-turn-"+turn+".cmx.bcf");
+            queue("xskill-"+skill+"standing-turn-"+turn+".cfp");
+        }
+    }
+    queue("adult-idle-transition-armscrossed-armsdown.cmx.bcf");
+    queue("xskill-a2o-idle-transition-armscrossed-armsdown.cfp");
+    queue("a2o-idle-neutral-rstart.cmx.bcf");
+    queue("xskill-a2o-idle-neutral-trans-stand-rstand.cfp");
+    std::sort(ranges.begin(),ranges.end(),[](const auto& a,const auto& b) {
+        return std::tie(a.Path,a.Offset)<std::tie(b.Path,b.Offset);
+    });
+    size_t resident=0;
+    for (const auto& range:ranges) {
+        ReadAheadPart part{range,{},true};
+        if (FSO::Files::FilePool::ReadAt(range.Path,range.Offset,range.Length,part.Bytes) &&
+            part.Bytes.size()==range.Length) {
+            parts.push_back(std::move(part));
+            resident+=range.Length;
+        }
+    }
+    return resident;
+}
+
+#endif
+
 // Prefer outfits shared by multiple residents. Read only unmodified archive
 // ranges and let the original provider parse them when the Sim actually enters.
 size_t PrepareVisitorSuits(std::vector<std::string>& suits,
@@ -706,7 +756,10 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
                 if (P->WarmVisitorTextures && catalog)
                     PrepareMagicVisitorTextures(visitorPaths,avatars->AvatarTextures,
                                                 combined ? &visitors : nullptr,visitorBytes,suits);
-                if (!suits.empty()) resident+=PrepareVisitorSuits(suits,*catalog,parts);
+                size_t extra=0;
+                if (!suits.empty()) extra+=PrepareVisitorSuits(suits,*catalog,parts);
+                if (combined) extra+=PrepareVisitorMotion(*catalog,parts);
+                resident+=extra;
 #endif
             } catch (const std::bad_alloc&) {
                 // Keep the existing archive cache when the optional visitor bank fails.
