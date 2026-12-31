@@ -5,6 +5,9 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // FSO.SimAntics.VM
+#if defined(__vita__) || defined(ODH_VITA_NEIGHBOR_PREVIEW)
+#include "common/VitaNeighborWalk.h"
+#endif
 #include "simantics/VM.h"
 #include "common/VitaLotTrace.h"
 #include "common/VitaVmMetadataTrace.h"
@@ -446,6 +449,9 @@ void VM::RecoverTS1Breakpoint(VMEntity& entity) {
 }
 
 void VM::InternalTick() {
+#if defined(__vita__) || defined(ODH_VITA_NEIGHBOR_PREVIEW)
+    FSO::Common::VitaNeighborWalk::Tick neighborWalk;
+#endif
     if (TS1 && TS1DrainingRemovals)
         throw std::runtime_error("Object removal did not finish; reload the last saved lot");
     // STUB(3ds): GlobalLink.Tick / EODHost.Tick — no TSO server.

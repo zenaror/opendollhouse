@@ -74,6 +74,9 @@ public:
         bool PortablePreparedObjects = false;
         bool PortableSpriteGroups = false;
         bool PortableNativeStaticRoles = false;
+#if defined(__vita__)
+        bool PortableReuseTerrainOnRoomLight = false;
+#endif
         bool PortableSurfaceLighting = false;
         bool PortableRawObjects = false;
         bool PortableRawInstances = false;
@@ -123,7 +126,8 @@ public:
     // Capture a passive Life frame before its owner advances the VM.
     enum class PortableCapture { Drawn, Suppressed };
     PortableCapture CapturePortableSimulationFrame(const AppInput& in, double dtMs,
-                                                    bool suppressIncomplete = false);
+                                                    bool suppressIncomplete = false,
+                                                    bool allowCameraStick = false);
     bool CanContinuePortableSimulation() const;
     bool HasDeferredSimulation() const { return _DeferredSimulationMs.has_value(); }
     void RunDeferredSimulation(bool yieldAtDeadline = false);
@@ -312,11 +316,11 @@ private:
     uint64_t _NoticeId = 0; // front OK notice being timed, see App::Frame
     double _NoticeMs = 0;
     bool ResizeDesktopCanvas(bool lot);
-    void FrameInternal(const AppInput& in, double dtMs, bool* suppressed);
-    void LiveFrame(const AppInput& in, double dtMs, bool* suppressed = nullptr);
+    void FrameInternal(const AppInput& in, double dtMs, bool* suppressed, bool allowCameraStick = false);
+    void LiveFrame(const AppInput& in, double dtMs, bool* suppressed = nullptr, bool allowCameraStick = false);
     void AdvanceLiveSimulation(LotSession& session, LotScreen& lot, double dtMs, double budgetMs,
                                bool deferred = false);
-    bool CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const;
+    bool CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs, bool allowCameraStick) const;
     std::optional<double> _DeferredSimulationMs;
     bool _DeferredSimulationCompleted = false;
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)

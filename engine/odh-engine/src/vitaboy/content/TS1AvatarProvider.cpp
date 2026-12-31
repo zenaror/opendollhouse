@@ -275,6 +275,10 @@ bool TS1Provider::GetBytes(const std::string& name, std::vector<uint8_t>& out) {
         return false;
     }
     auto& e = *found;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (e.Far<0 && e.Offset<LoosePaths.size() &&
+        FSO::Files::FilePool::CopyWholeIfReady(LoosePaths[e.Offset],out)) return true;
+#endif
     if (e.Far < 0) return e.Offset < LoosePaths.size() && ReadFile(LoosePaths[e.Offset], out);
     // (FAR1Archive.GetEntry searches the manifest by name; we index once and seek directly.)
     if (e.Far >= (int32_t)FarPaths.size()) return false;

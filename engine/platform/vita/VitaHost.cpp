@@ -3,10 +3,12 @@
 #include "VitaHost.h"
 #include "VitaDisplayClock.h"
 #include "VitaPowerProfile.h"
+#include "world/utils/PortableRasterRows.h"
 #include "VitaLotSpritePrefetch.h"
 #include <psp2/display.h>
 #include <SDL.h>
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -20,10 +22,10 @@
 #include <string_view>
 #include <vector>
 #include "app/App.h"
+#include "app/WorldPicking.h"
 #include "app/buy/UICatalog.h"
 #include "content/ContentManager.h"
 #include "files/FilePool.h"
-#include "app/WorldPicking.h"
 #include "world/World.h"
 #include "world/PortableScene.h"
 #include "common/VitaLotTrace.h"
@@ -42,6 +44,9 @@
 #include "VitaLargeAllocations.h"
 #include "VitaLotProducer.h"
 #include "VitaObjectReadAhead.h"
+#include "VitaInteractionResources.h"
+#include "world/utils/PortableTerrainWork.h"
+#include "world/utils/PortableCameraWork.h"
 #include "VitaPosePool.h"
 #include "VitaHudFrame.h"
 #include "app/ui/PortableHudDrawList.h"
@@ -60,16 +65,20 @@
 #include "VitaStudioFrameLog.h"
 #include "VitaCadenceLedger.h"
 #include "VitaBatchLedger.h"
+#include "VitaBenchmarkClock.h"
+#include "VitaBenchmarkScenario.h"
 #include <ctime>
 #include "common/VitaMemoryTrace.h"
 #include "content/Audio.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
+#include "simantics/VMArchitecture.h"
 #include "simantics/engine/VMThread.h"
 #include "common/TS1AnimationBindingPolicy.h"
 #include "common/TS1ModelPosePolicy.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "common/VitaVmMetadataTrace.h"
+#include "common/VitaNeighborWalk.h"
 #include "common/VitaSpriteWindowTrace.h"
 #include "SdlConsoleKeyboard.h"
 #include "SdlPortableLanguage.h"
@@ -80,6 +89,8 @@
 #include "ConsoleDiagnostics.h"
 #include <malloc.h>
 #include "files/FilePool.h"
+#include "files/formats/iff/IffFile.h"
+#include "files/formats/iff/chunks/SIMI.h"
 #include "platform/common/SessionLogHooks.h"
 #include "platform/common/NewlibSessionLog.h"
 #include <psp2/appmgr.h>
@@ -483,10 +494,36 @@ int Run(Options options) {
         return privateMeasurement && fs::is_regular_file(options.saves / name,error);
     };
 #endif
+    // Only execution paths can be bundled. Fixture inputs and telemetry
+    // continue to require explicit markers under the private tooling roots.
+    const auto executionFeature = [&](const char* name, std::error_code& error) {
+#if defined(ODH_VITA_PACKAGED_FEATURE_PROFILE)
+        if (featureEnabled(name, error)) return true;
+#endif
+        return privateMeasurement && probeMarker(name, error);
+    };
+#if defined(ODH_VITA_VITAGL)
+    const bool ignoreNeutralStickEvents = requestContinuousLife &&
+        executionFeature("vita-native-ignore-neutral-stick-events", displayPacingError);
+    const bool requestPlanDeadline = readyPacing &&
+        executionFeature("vita-native-scene-deadline",displayPacingError);
+    const bool requestOwnedCamera = requestContinuousLife &&
+        executionFeature("vita-native-owner-camera", displayPacingError);
+    const bool requestCameraOverlap = requestOwnedCamera && requestPlanDeadline &&
+        executionFeature("vita-native-camera-overlap",displayPacingError);
+#endif
+#if defined(ODH_VITA_VITAGL)
+    const bool requestResumeOnFinish = requestPreparedRelease &&
+        executionFeature("vita-native-release-on-finish", displayPacingError);
+#endif
     const bool benchmarkFixture = probeMarker("vita-native-benchmark-fixture", displayPacingError);
     const bool benchmarkNaturalCamera = benchmarkFixture &&
         probeMarker("vita-native-load-natural-camera", displayPacingError);
-    bool benchmarkCentered=false;
+    const bool benchmarkAuthoredClock = benchmarkFixture && privateMeasurement &&
+        probeMarker("vita-native-benchmark-authored-clock", displayPacingError);
+    std::atomic_bool benchmarkCentered{false};
+    int benchmarkLeadTicks=0;
+    int64_t benchmarkSeedTick=-1;
     bool benchmarkCameraPrepared=false;
     double benchmarkClockAt=-1000;
 #if defined(ODH_VITA_VITAGL) && (defined(ODH_VITA_PSP2_TOOLING) || defined(ODH_VITA_R2_PREVIEW))
@@ -494,6 +531,7 @@ int Run(Options options) {
     double largeRegionReportAt=-10000;
 #endif
     int benchmarkHouse=85, benchmarkRotation=1, benchmarkZoom=2;
+    int benchmarkWalls=-1;
     float benchmarkX=41.269f, benchmarkY=22.732f;
     std::optional<uint32_t> benchmarkLotSeed;
     // The old marker by itself keeps the already validated Studio85 fixture.
@@ -502,24 +540,26 @@ int Run(Options options) {
         const auto scenario=options.saves/"vita-native-benchmark-scenario.txt";
         if(fs::is_regular_file(scenario,displayPacingError)) {
             auto* file=std::fopen(scenario.string().c_str(),"r");
-            unsigned seed=0;
-            char extra=0;
-            const int fields=file?std::fscanf(file,"%d %f %f %d %d %u %c",
-                &benchmarkHouse,&benchmarkX,&benchmarkY,&benchmarkRotation,&benchmarkZoom,&seed,&extra):0;
+            const auto settings=odh::vita::ReadBenchmarkScenario(file,benchmarkNaturalCamera,privateMeasurement);
             if(file)std::fclose(file);
-            if(fields!=6 || benchmarkHouse<1 || benchmarkHouse>99 ||
-                !std::isfinite(benchmarkX) || !std::isfinite(benchmarkY) ||
-                benchmarkX<0 || benchmarkX>128 || benchmarkY<0 || benchmarkY>128 ||
-                benchmarkRotation<0 || benchmarkRotation>3 || benchmarkZoom<1 || benchmarkZoom>3)
-                throw std::runtime_error("Invalid private Vita benchmark scenario");
-            benchmarkLotSeed=uint32_t(seed);
-            std::printf("[vita-benchmark-scenario] house=%d x=%.6f y=%.6f rotation=%d zoom=%d seed=%u\n",
-                benchmarkHouse,benchmarkX,benchmarkY,benchmarkRotation,benchmarkZoom,seed);
+            if(!settings)throw std::runtime_error("Invalid private Vita benchmark scenario");
+            benchmarkHouse=settings->House;
+            benchmarkX=settings->X;
+            benchmarkY=settings->Y;
+            benchmarkRotation=settings->Rotation;
+            benchmarkZoom=settings->Zoom;
+            benchmarkLotSeed=uint32_t(settings->Seed);
+            benchmarkLeadTicks=settings->LeadTicks;
+            benchmarkWalls=settings->Walls;
+            std::printf("[vita-benchmark-scenario] house=%d x=%.6f y=%.6f rotation=%d zoom=%d seed=%u walls=%d\n",
+                benchmarkHouse,benchmarkX,benchmarkY,benchmarkRotation,benchmarkZoom,settings->Seed,benchmarkWalls);
         }
 #if !defined(ODH_VITA_PSP2_TOOLING) && !defined(ODH_VITA_R2_PREVIEW)
         if (!benchmarkLotSeed)
             throw std::runtime_error("The private Vita benchmark requires an explicit scenario");
 #endif
+        if (benchmarkAuthoredClock && (!benchmarkLotSeed || benchmarkNaturalCamera))
+            throw std::runtime_error("The authored clock requires a private paired scenario");
     }
 
     odh::vita::DisplayClock displayClock;
@@ -563,10 +603,28 @@ int Run(Options options) {
         localMarkerEnabled("vita-native-cadence-ledger",displayPacingError);
     const bool bufferCadence=privateMeasurement;
 #endif
-    if (recordPresentations && !cadenceLedger.Start((options.cache/"vita-native-cadence.csv").string(),bufferCadence)) {
+    const bool requestMotionCapture=recordPresentations && benchmarkFixture && privateMeasurement &&
+        benchmarkHouse==69 && probeMarker("vita-native-benchmark-residential-motion",displayPacingError);
+    if (recordPresentations && !cadenceLedger.Start((options.cache/"vita-native-cadence.csv").string(),
+                                                    bufferCadence,requestMotionCapture)) {
         if (benchmarkFixture) throw std::runtime_error("Cannot start the private Vita presentation ledger");
         std::fprintf(stderr,"[vita-native-cadence] cannot start ledger\n");
     }
+    const bool recordCamera=requestMotionCapture && cadenceLedger.Active();
+    FSO::LotView::PortableSceneCollector::RecordCamera=recordCamera;
+    std::atomic<int64_t> motionSeedTick{-1};
+    uint64_t motionStartUs=0;
+#if defined(ODH_VITA_VITAGL)
+    // Private camera diagnosis uses the existing owner timings independently
+    // of the legacy opcode/studio switches. No writes while Life is running.
+    odh::vita::VitaStudioFrameLog cameraPhaseLog;
+    const bool cameraPhases=requestMotionCapture && requestOwnedCamera &&
+        probeMarker("vita-pipeline-trace",displayPacingError) &&
+        cameraPhaseLog.Start((options.cache/"vita-native-camera-phases.log").string());
+    if (cameraPhases)
+        sceClibPrintf("[vita-camera-phases] armed house=%d windows_ms=6000-10000,16000-20000\n",benchmarkHouse);
+#endif
+    unsigned motionSyncCount=0;
     uint64_t visiblePublication=0;
 #if defined(ODH_VITA_R2_PREVIEW)
     double firstLifeMs=0;
@@ -599,12 +657,22 @@ int Run(Options options) {
 #endif
         }
         bool packet=false,reused=false,stale=false;
+        FSO::LotView::PortableSceneCamera camera;
 #if defined(ODH_VITA_VITAGL)
         if(gpuPresenter && scene.scene==PresentationScene::Lot) {
             const auto draw=gpuPresenter->LastDrawTiming();
             packet=draw.WorldPacket;reused=draw.Repeat;stale=draw.Stale;
+            if (recordCamera && packet) {
+                // Repeats and mailbox fallback keep the camera of the actual
+                // displayed world, independent of what the owner is preparing.
+                if (const auto shown=gpuPresenter->DisplayedScene()) camera=shown->Frame->Camera;
+            }
         }
 #endif
+        // Buy and Build use the software canvas. The metadata travels with
+        // that drawing, including on repeats. Never read the next owner's VM.
+        if (recordCamera && !packet && scene.scene==PresentationScene::Lot)
+            camera=scene.drawnCamera;
         // An ordinary software frame also publishes a fresh world image. A
         // cursor-only or repeat submission of that image does not.
         if(scene.scene==PresentationScene::Lot && source==CadenceSource::Ordinary && !packet) {
@@ -612,8 +680,21 @@ int Run(Options options) {
             reused=false;
             stale=false;
         }
-        cadenceLedger.Record(scene,uint64_t(lastSwap*1000+.5),tick,source,packet,reused,stale,
-            displayRefreshes,displayTarget,simSpeed,visiblePublication);
+        const auto atUs=uint64_t(lastSwap*1000+.5);
+        if (recordCamera && camera.Zoom>0 && scene.house==benchmarkHouse && scene.lot_mode==0 &&
+            !scene.modal && simSpeed==1 && motionSyncCount<3) {
+            const auto seedTick=motionSeedTick.load(std::memory_order_acquire);
+            if (seedTick>=0 && tick>=seedTick &&
+                (!motionStartUs || atUs-motionStartUs>=uint64_t(motionSyncCount)*1000000)) {
+                const char* marker=motionStartUs ? "sync_us" : "start_us";
+                if (!motionStartUs) motionStartUs=atUs;
+                ++motionSyncCount;
+                sceClibPrintf("[odh-residential-motion] %s=%llu tick=%lld\n",marker,
+                    static_cast<unsigned long long>(atUs),static_cast<long long>(tick));
+            }
+        }
+        cadenceLedger.Record(scene,atUs,tick,source,packet,reused,stale,
+            displayRefreshes,displayTarget,simSpeed,visiblePublication,camera);
     };
     auto presentDisplay = [&](const simapp::FramePresentation& scene,int64_t tick=-1,
                               CadenceSource source=CadenceSource::Callback,int simSpeed=-1) {
@@ -936,6 +1017,9 @@ int Run(Options options) {
     FSO::Common::VitaVmMetadataTrace::WarmArchivedDefinitions = FSO::Common::VitaVmMetadataTrace::IndexedDefinitions &&
         featureEnabled("vita-neighbor-catalog-warm", traceMarkerError);
     const bool nativeLotSpritePrefetch=localMarkerEnabled("vita-native-lot-sprite-prefetch", traceMarkerError);
+    const bool zoomPayloads=executionFeature("vita-native-zoom-payloads", traceMarkerError);
+    FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;
+    FSO::LotView::Utils::PortableRasterRows=zoomPayloads;
     const bool nativeRotationSpritePrefetch=featureEnabled("vita-native-rotation-payload-prefetch", traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     std::unique_ptr<odh::vita::ObjectReadAhead> nativeObjectReadAhead;
@@ -943,8 +1027,13 @@ int Run(Options options) {
     const bool warmVisitorTextures=privateMeasurement &&
         probeMarker("vita-native-visitor-textures", traceMarkerError);
     // Use the same regular SELF to measure loading with private read-ahead on or off.
-    if (warmVisitorTextures || featureEnabled(objectReadAheadMarker, traceMarkerError) ||
-        probeMarker(objectReadAheadMarker, traceMarkerError)) {
+    const bool readPetEffects=executionFeature("vita-native-pet-effects",traceMarkerError);
+    const bool readObjects=warmVisitorTextures || featureEnabled(objectReadAheadMarker, traceMarkerError) ||
+        probeMarker(objectReadAheadMarker, traceMarkerError);
+    const bool warmFame=executionFeature("vita-native-fame-preparation",traceMarkerError);
+    FSO::Common::VitaNeighborWalk::Enabled=warmFame;
+    const bool readFame=warmFame || (executionFeature("vita-native-fame-resources",traceMarkerError));
+    if (readObjects || readPetEffects || readFame) {
         try {
             const bool warmMagicVisitors=privateMeasurement &&
                 probeMarker("vita-native-visitor-prefetch", traceMarkerError);
@@ -953,7 +1042,8 @@ int Run(Options options) {
             nativeObjectReadAhead=std::make_unique<odh::vita::ObjectReadAhead>(
                 warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,
                 privateMeasurement && probeMarker("vita-native-magic-arrival",traceMarkerError),
-                warmMagicVisitors && warmVisitorTextures && probeMarker("vita-native-visitor-ranges",traceMarkerError));
+                warmMagicVisitors && warmVisitorTextures && probeMarker("vita-native-visitor-ranges",traceMarkerError),
+                privateMeasurement && probeMarker("vita-native-visitor-loose",traceMarkerError));
             std::printf("[vita-native-create-read-ahead] enabled\n");
         } catch (const std::bad_alloc&) {}
     }
@@ -991,9 +1081,9 @@ int Run(Options options) {
         lotTrace::MapToolbarSurface ? "retained" : "draw");
     if (lotTrace::Enabled) std::puts("[vita-lot-trace] enabled");
     else if (cadenceEnabled) std::puts("[vita-cadence] enabled (no detailed probes)");
-    if (cadenceEnabled || nativeLotSpritePrefetch || nativeRotationSpritePrefetch) {
-        if (nativeLotSpritePrefetch || nativeRotationSpritePrefetch || featureEnabled("vita-sprite-cache", traceMarkerError)) {
-            FSO::Files::EnableVitaSpritePayloadCache(options.data.generic_string());
+    if (cadenceEnabled || nativeLotSpritePrefetch || nativeRotationSpritePrefetch || zoomPayloads) {
+        if (nativeLotSpritePrefetch || nativeRotationSpritePrefetch || zoomPayloads || featureEnabled("vita-sprite-cache", traceMarkerError)) {
+            FSO::Files::EnableVitaSpritePayloadCache(options.data.generic_string(),zoomPayloads);
             const auto manifest = options.saves / "vita-sprite-warm.tsv";
             const auto recording = localMarkerEnabled("vita-sprite-record", traceMarkerError)
                 ? (options.saves / "vita-sprite-observed.tsv").generic_string() : std::string{};
@@ -1571,6 +1661,7 @@ int Run(Options options) {
         double CopyMs=0,PixelTransferMs=0,HudCaptureMs=0;
     } pendingGpu;
     odh::vita::HudFrameCache hudFrames;
+    hudFrames.CompareBlocks=requestHudCells && executionFeature("vita-native-hud-blocks", glMarkerError);
     auto pipelineRow=[&](const char* row,int count,std::size_t capacity) {
         if(count>0 && std::size_t(count)<capacity)studioLog.Append(row,std::size_t(count));
         else studioLog.DropRow();
@@ -1844,12 +1935,29 @@ int Run(Options options) {
     if (nativeLotSpritePrefetch)
         config.PreparePortableLotResources=odh::vita::PrepareLotSpritePayloads;
 #if defined(ODH_VITA_VITAGL)
-    if (nativeObjectReadAhead) config.PreparePortableLotResources=[&](simapp::LotSession& lot) {
-        if (nativeLotSpritePrefetch) odh::vita::PrepareLotSpritePayloads(lot);
-        nativeObjectReadAhead->Bind(lot);
-    };
+    FSO::LotView::PortableTerrainWork::RecolorSinglePixelBlades =
+        executionFeature("vita-native-blade-coverage", traceMarkerError);
+    FSO::LotView::PortableTerrainWork::ClipTerrainRows =
+        executionFeature("vita-native-terrain-rows", traceMarkerError);
+    FSO::LotView::PortableCameraWork::StreamMovingGroups =
+        executionFeature("vita-native-camera-stream",traceMarkerError);
+    const bool prepareSocialResources = executionFeature("vita-native-interaction-resources", traceMarkerError);
+    if (nativeObjectReadAhead || prepareSocialResources) {
+        config.PreparePortableLotResources = [&, remaining = 2u](simapp::LotSession& lot) mutable {
+            if (nativeLotSpritePrefetch) odh::vita::PrepareLotSpritePayloads(lot);
+            if (nativeObjectReadAhead) {
+                if (readObjects) nativeObjectReadAhead->Bind(lot);
+                else nativeObjectReadAhead->Clear();
+                if (readPetEffects) nativeObjectReadAhead->PreparePetEffects(lot);
+                if (readFame) nativeObjectReadAhead->PrepareFameResources(lot,warmFame);
+            }
+            // The provider owns decoded definitions for the session. Bound
+            // speculative additions across visits, as well as per loading screen.
+            if (prepareSocialResources && remaining && odh::vita::PrepareInteractionResource(lot)) --remaining;
+        };
+    }
 #endif
-    if (privateMeasurement && probeMarker("vita-native-load-catalog",traceMarkerError)) {
+    if (executionFeature("vita-native-load-catalog",traceMarkerError)) {
         const auto prepare=config.PreparePortableLotResources;
         config.PreparePortableLotResources=[prepare](simapp::LotSession& lot) {
             if (prepare) prepare(lot);
@@ -1870,6 +1978,7 @@ int Run(Options options) {
                 for (int i=0;i<4 && int(camera.Rotation())!=benchmarkRotation;++i)lot.Rotate(1);
                 for (int i=0;i<3 && lot.DisplayZoom()!=benchmarkZoom;++i)lot.Zoom(lot.DisplayZoom()<benchmarkZoom?1:-1);
             }
+            if (benchmarkWalls>=0 && lot.WallsMode!=benchmarkWalls)lot.SetWallsMode(benchmarkWalls);
             const st::Vector2 center(benchmarkX,benchmarkY);
             if (camera.CenterTile()!=center) camera.CenterTile(center);
             if (!benchmarkCameraPrepared) {
@@ -1881,12 +1990,39 @@ int Run(Options options) {
                 };
                 benchmarkCameraPrepared=true;
             }
-            std::printf("[vita-benchmark-loading-camera] at_ms=%.3f house=%d phase=%s family=%u selected=%d rotation=%d zoom=%d x=%.6f y=%.6f\n",
+            std::printf("[vita-benchmark-loading-camera] at_ms=%.3f house=%d phase=%s family=%u selected=%d rotation=%d zoom=%d x=%.6f y=%.6f walls=%d\n",
                 NowMs(),lot.HouseNumber,phase,unsigned(lot.Family.size()),int(lot.SelectedSim()!=nullptr),
-                int(camera.Rotation()),lot.DisplayZoom(),camera.CenterTile().X,camera.CenterTile().Y);
+                int(camera.Rotation()),lot.DisplayZoom(),camera.CenterTile().X,camera.CenterTile().Y,lot.WallsMode);
         };
-        config.PreparePortableLotView=[prepareCamera](simapp::LotSession& lot) {prepareCamera(lot,"initial");};
-        config.FinalizePortableLotView=[prepareCamera](simapp::LotSession& lot) {prepareCamera(lot,"final");};
+        config.PreparePortableLotView=[&,prepareCamera](simapp::LotSession& lot) {
+            if (benchmarkAuthoredClock && lot.HouseNumber==benchmarkHouse && !benchmarkCentered) {
+                using FSO::Files::Formats::IFF::Chunks::SIMI;
+                auto* house=lot.LoadedHouseResource();
+                const auto* simi=house?house->Get<SIMI>(1):nullptr;
+                auto* vm=lot.VM();
+                auto& context=*vm->Context;
+                auto& clock=*context.Clock;
+                if (!simi || !odh::vita::SetBenchmarkAuthoredClock(clock,simi->GlobalData))
+                    throw std::runtime_error("Invalid authored clock for the Vita fixture lot");
+                vm->SetGlobalValue(0,int16_t(clock.Hours));
+                vm->SetGlobalValue(4,int16_t(clock.TimeOfDay()));
+                vm->SetGlobalValue(5,int16_t(clock.Minutes));
+                vm->SetGlobalValue(6,int16_t(clock.Seconds()));
+                if (auto* architecture=context.Architecture()) {
+                    const int seconds=clock.Hours*3600+clock.Minutes*60+clock.Seconds();
+                    architecture->SetTimeOfDay(seconds/86400.0);
+                    context.ObserveSpatialPeriod();
+                }
+                std::printf("[vita-benchmark-authored-clock] house=%d time=%02d:%02d:%02d tick=%lld\n",
+                    lot.HouseNumber,clock.Hours,clock.Minutes,clock.Seconds(),static_cast<long long>(clock.Ticks));
+            }
+            prepareCamera(lot,"initial");
+        };
+        config.FinalizePortableLotView=[&,prepareCamera](simapp::LotSession& lot) {
+            prepareCamera(lot,"final");
+            if (benchmarkLeadTicks && lot.HouseNumber==benchmarkHouse && !benchmarkCentered)
+                benchmarkSeedTick=lot.VM()->Context->Clock->Ticks+benchmarkLeadTicks;
+        };
     }
     config.Desktop = true;
     config.PortableControls = portable.Enabled();
@@ -1976,9 +2112,39 @@ int Run(Options options) {
             std::printf("[vita-native-offscreen-model] enabled=%d\n",int(config.PortableOffscreenModel));
             config.PortablePreparedObjects=featureEnabled("vita-native-prepared-objects", pacingError);
             config.PortableSpriteGroups=featureEnabled("vita-native-world-sprite-groups", pacingError);
-            simapp::PortableEditScene = privateMeasurement && config.PortableSpriteGroups &&
-                probeMarker("vita-native-edit-scene", traceMarkerError);
+            simapp::PortableEditScene = config.PortableSpriteGroups &&
+                executionFeature("vita-native-edit-scene", traceMarkerError);
             config.PortableNativeStaticRoles=featureEnabled("vita-native-static-roles", pacingError);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+            FSO::LotView::PortableSceneCollector::UseEditGround = simapp::PortableEditScene &&
+                executionFeature("vita-native-edit-ground", pacingError);
+            FSO::LotView::PortableSceneCollector::PrepareZoomGround = zoomPayloads &&
+                executionFeature("vita-native-entry-ground", pacingError);
+            FSO::LotView::PortableTerrainWork::PrepareEditPair =
+                FSO::LotView::PortableSceneCollector::UseEditGround &&
+                FSO::LotView::PortableSceneCollector::PrepareZoomGround &&
+                executionFeature("vita-native-entry-edit-pair", pacingError);
+            FSO::LotView::PortableTerrainWork::KeepEntryViews =
+                FSO::LotView::PortableTerrainWork::PrepareEditPair &&
+                executionFeature("vita-native-entry-views", pacingError);
+            const bool terrainStrips=
+                executionFeature("vita-native-retained-owner-terrain",pacingError);
+            FSO::LotView::PortableSceneCollector::UseTerrainStrips=terrainStrips;
+            FSO::LotView::PortableSceneCollector::UseRetainedCameraPan=terrainStrips &&
+                executionFeature("vita-native-retained-camera-pan",pacingError);
+            FSO::LotView::PortableSceneCollector::UseRollingTerrain =
+                FSO::LotView::PortableSceneCollector::UseRetainedCameraPan &&
+                executionFeature("vita-native-rolling-terrain",pacingError);
+            if (FSO::LotView::PortableSceneCollector::UseRetainedCameraPan)
+                std::puts("[vita-camera] retained terrain and object appearances enabled");
+            gpuPresenter->EnableTerrainTransfer(terrainStrips,
+                FSO::LotView::PortableSceneCollector::UseRetainedCameraPan &&
+                executionFeature("vita-native-camera-layer",pacingError));
+#endif
+            config.PortableReuseTerrainOnRoomLight=
+                executionFeature("vita-native-reuse-terrain-on-room-light",pacingError);
+            if (config.PortableReuseTerrainOnRoomLight)
+                std::puts("[vita-native-terrain] reuse on room light enabled");
             config.PortableSurfaceLighting=featureEnabled("vita-native-surface-lighting", pacingError);
             gpuPresenter->EnableInvalidSpriteSkip(
                 localMarkerEnabled("vita-native-skip-invalid-sprites", pacingError));
@@ -1987,7 +2153,7 @@ int Run(Options options) {
             const bool ownedObjectGroups=requestOwnedObjectGroups && requestImageLifetime && rawObjects;
             if (featureEnabled("vita-native-deferred-poses", pacingError) &&
                 gpuPresenter->EnableDeferredPoses(featureEnabled("vita-native-scene-worker", pacingError),
-                    featureEnabled("vita-native-avatar-mesh-cache", pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry,ownedObjectGroups)) {
+                    featureEnabled("vita-native-avatar-mesh-cache", pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry,ownedObjectGroups,zoomPayloads)) {
                 config.PortableAvatarReadModel=true;
                 config.PortableRawObjects=rawObjects;
                 config.PortableRawInstances=ownedObjectGroups && featureEnabled("vita-native-instance-templates", pacingError);
@@ -2006,15 +2172,21 @@ int Run(Options options) {
                     std::fprintf(stderr,"[vita-native-poses] allocation failed; keeping the existing pose path\n");
                 }
             }
-            gpuPresenter->EnableProfile(FSO::Common::VitaVmMetadataTrace::StudioEnabled);
+            gpuPresenter->EnableProfile(FSO::Common::VitaVmMetadataTrace::StudioEnabled || cameraPhases);
             gpuPresenter->EnableDirectHud(featureEnabled("vita-gpu-direct-hud", pacingError));
             gpuPresenter->EnableHudLifetimeRing(requestHudCells || featureEnabled("vita-native-hud-lifetime-ring", pacingError));
             if(requestHudCells)std::printf("[vita-native-hud] immutable HUD cells enabled\n");
             const bool sharedSpritePayloads=config.PortableRawInstances &&
-                featureEnabled("vita-native-shared-sprite-payloads", pacingError);
+                (zoomPayloads || featureEnabled("vita-native-shared-sprite-payloads", pacingError));
             if (sharedSpritePayloads) config.PreparePortableSceneResources=[&](simapp::LotSession& lot) {
-                warmScenePayloads=odh::vita::PrepareSharedSpritePayloads(lot);
-                lot.World()->SetPortableWarmPayloads(warmScenePayloads);
+                warmScenePayloads=odh::vita::PrepareSharedSpritePayloads(lot,zoomPayloads);
+                std::shared_ptr<const std::vector<FSO::LotView::PortableRawSprite>> warmZoomSprites;
+                if (zoomPayloads && warmScenePayloads) {
+                    try { warmZoomSprites=odh::vita::DiscoverZoomSprites(lot,*warmScenePayloads); }
+                    catch (const std::exception&) { warmZoomSprites.reset(); }
+                }
+                lot.World()->SetPortableWarmPayloads(warmScenePayloads,std::move(warmZoomSprites));
+                if (zoomPayloads) warmScenePayloads.reset();
             };
             config.PortableWarmFinalEntry = featureEnabled("vita-native-final-entry-warm", pacingError);
             config.WarmPortableGpu=[&,sharedSpritePayloads](auto frame){
@@ -2080,8 +2252,56 @@ int Run(Options options) {
         FSO::Common::TS1::NaturalPersonCRTStream().State=0x12345678;
     }
     const bool recordBatches = benchmarkFixture && benchmarkLotSeed && cadenceLedger.Active();
-    if (recordBatches && !batchLedger.Start(config))
+    if (recordBatches && !batchLedger.Start(config,benchmarkAuthoredClock && benchmarkHouse==94))
         throw std::runtime_error("Cannot allocate the private Vita batch ledger");
+    const auto setBenchmarkSeed = [&](simapp::LotSession& lot) {
+        auto* vm=lot.VM();
+        vm->Context->RandomSeed=*benchmarkLotSeed;
+        vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
+        if (recordCamera) motionSeedTick.store(vm->Context->Clock->Ticks,std::memory_order_release);
+        if (recordBatches) batchLedger.Begin(lot);
+    };
+    const auto reportBenchmarkStart = [&](simapp::LotSession& lot) {
+        const auto* vm=lot.VM();
+        const auto& camera=lot.World()->State;
+        if(benchmarkLotSeed)
+            std::printf("[vita-benchmark-ready] at_ms=%.3f house=%d tick=%lld seed=%llu sim_seed=%llu\n",
+                NowMs(),benchmarkHouse,static_cast<long long>(vm->Context->Clock->Ticks),
+                static_cast<unsigned long long>(vm->Context->RandomSeed),
+                static_cast<unsigned long long>(vm->Context->TS1SimulationRandomSeed));
+        std::printf("[vita-benchmark-camera-ready] natural=%d prepared=%d rotation=%d zoom=%d x=%.6f y=%.6f walls=%d\n",
+            int(benchmarkNaturalCamera),int(benchmarkCameraPrepared),int(camera.Rotation()),lot.DisplayZoom(),
+            camera.CenterTile().X,camera.CenterTile().Y,lot.WallsMode);
+        if (benchmarkAuthoredClock) {
+            const auto& clock=*vm->Context->Clock;
+            std::printf("[vita-benchmark-clock-ready] house=%d time=%02d:%02d:%02d tick=%lld\n",
+                lot.HouseNumber,clock.Hours,clock.Minutes,clock.Seconds(),static_cast<long long>(clock.Ticks));
+        }
+    };
+    if (benchmarkLeadTicks) {
+        if (!recordBatches) throw std::runtime_error("A delayed Vita benchmark requires the private cadence ledger");
+        const auto prepareLotView=config.PreparePortableLotView;
+        config.PreparePortableLotView=[&,prepareLotView](simapp::LotSession& lot) {
+            if (prepareLotView) prepareLotView(lot);
+            // Include the arrival before the seeded window without scanning
+            // the population until the existing completed-tick boundary.
+            if (!benchmarkCentered && lot.HouseNumber==benchmarkHouse)
+                batchLedger.BeginPhases();
+        };
+        const auto recordTick=config.CompletedTick;
+        config.CompletedTick=[&,recordTick](simapp::LotSession& lot) {
+            if (!benchmarkCentered && lot.HouseNumber==benchmarkHouse && benchmarkSeedTick>=0 &&
+                lot.VM()->Context->Clock->Ticks==benchmarkSeedTick && lot.SelectedSim()) {
+                // The VM owner has completed this tick. Seed before a
+                // second tick in the batch can consume random values.
+                setBenchmarkSeed(lot);
+                reportBenchmarkStart(lot);
+                benchmarkCentered=true;
+                return;
+            }
+            recordTick(lot);
+        };
+    }
     if (!app.Init(config)) throw std::runtime_error("Game initialization failed; inspect preceding log entries.");
 #if defined(ODH_VITA_VITAGL)
     static_assert(simapp::Canvas::HudCellWidth==odh::vita::HudFrame::CellWidth &&
@@ -2402,13 +2622,19 @@ int Run(Options options) {
         }
 #if defined(ODH_VITA_VITAGL)
         const auto& in=packet.Input;
-        const bool passiveFrame=packet.Type==InputKind::State && !packet.Quit && inputFocused() &&
+        const bool passiveInput=packet.Type==InputKind::State && !packet.Quit && inputFocused() &&
             !in.Held && !in.Down && !in.Touching && !in.TouchDown && !in.TouchUp &&
             !in.MouseRightHeld && !in.MouseRightDown && !in.MouseRightUp && !in.PointerCancelled &&
-            !in.WheelY && !in.ReadingScroll && !in.CircleX && !in.CircleY && !in.CStickX && !in.CStickY &&
+            !in.WheelY && !in.ReadingScroll && !in.CStickX && !in.CStickY &&
             !in.DesktopAccept && !in.DesktopEscape && !in.DesktopDelete && !in.DesktopRotateLeft && !in.DesktopRotateRight &&
             !in.DesktopCtrl && !in.DesktopShift && in.DesktopAction==simapp::DesktopCommand::None &&
             in.TextEvents.empty() && in.TextUTF8.empty() && !in.ConsoleText;
+        const bool passiveFrame=passiveInput && !in.CircleX && !in.CircleY;
+        const auto ownerController=portable.ControllerId();
+        const bool ownerCamera=requestOwnedCamera && passiveInput && !inputs.Pending() &&
+            in.DesktopPointer && ownerController>=0 &&
+            !keyboard[SDL_SCANCODE_LEFT] && !keyboard[SDL_SCANCODE_RIGHT] &&
+            !keyboard[SDL_SCANCODE_UP] && !keyboard[SDL_SCANCODE_DOWN];
 #endif
         const bool mapPointerMoved = lotTrace::Enabled &&
             (cursorInput.TouchX != packet.Input.TouchX || cursorInput.TouchY != packet.Input.TouchY);
@@ -2482,10 +2708,11 @@ int Run(Options options) {
         }
 #if defined(ODH_VITA_VITAGL)
         auto retainedWorld=app.PortableWorldFrame();
-        if(requestContinuousLife && !requestNativeSimulation && passiveFrame && frameWorker &&
+        if(requestContinuousLife && !requestNativeSimulation && (passiveFrame || ownerCamera) && frameWorker &&
            gpuPresenter && gpuPresenter->HasRetainedWorld() && gpuPresenter->HasDirectHud() &&
            retainedWorld && havePresented && odh::vita::VitaLotProducer::StableLife(app)
-           && (!benchmarkFixture || app.Session()->HouseNumber!=benchmarkHouse || benchmarkCentered)
+           && (!benchmarkFixture || app.Session()->HouseNumber!=benchmarkHouse || benchmarkCentered ||
+               (benchmarkLeadTicks>0 && benchmarkCameraPrepared))
            ) {
             // Transfer ownership once for a Life interval. No presenter
             // operation below reads App while its owner is running.
@@ -2504,14 +2731,17 @@ int Run(Options options) {
             ownerConfig.FirstElapsedMs=elapsed;
             ownerConfig.NowMs=NowMs;
             ownerConfig.PickDisplayedHover=displayedHover;
+            ownerConfig.OwnCameraStick=ownerCamera;
             if(displayedHover)owner.SetPresentedScene(gpuPresenter->DisplayedScene());
             const bool sceneProducer=requestContinuousScene && !continuousSceneUnavailable &&
-                gpuPresenter->BeginContinuousScene();
+                gpuPresenter->BeginContinuousScene(requestPlanDeadline && requestSimThread);
             const bool simThread = requestSimThread && sceneProducer &&
                 config.PortableFramePacing && config.PortableSimulationDebt;
+            const bool planDeadline = requestPlanDeadline && simThread;
             const bool simBeforeSwap = simThread && requestSimBeforeSwap;
             const bool prepareAhead = simBeforeSwap && requestPreparedRelease;
             ownerConfig.SimulateAfterCapture = simThread;
+            ownerConfig.OverlapCameraCapture = requestCameraOverlap && ownerCamera && prepareAhead;
             if(sceneProducer)ownerConfig.PublishScene=[&](auto publication) {
                 return gpuPresenter->PublishContinuousScene(std::move(publication));
             };
@@ -2552,34 +2782,58 @@ int Run(Options options) {
                     if(sceneProducer)gpuPresenter->RequestContinuousSceneStop();
                 }
             };
+            const auto orderedOwnerEvent=[&](bool includeAxes) {
+                const auto firstControllerEvent=includeAxes?SDL_CONTROLLERAXISMOTION:SDL_CONTROLLERBUTTONDOWN;
+                return !inputFocused() || SDL_HasEvent(SDL_QUIT) || SDL_HasEvent(SDL_WINDOWEVENT) ||
+                    SDL_HasEvents(SDL_KEYDOWN,SDL_TEXTINPUT) ||
+                    SDL_HasEvents(SDL_MOUSEMOTION,SDL_MOUSEWHEEL) ||
+                    SDL_HasEvents(firstControllerEvent,SDL_CONTROLLERDEVICEREMAPPED) ||
+                    SDL_HasEvents(SDL_FINGERDOWN,SDL_FINGERMOTION) ||
+                    SDL_HasEvent(SDL_RENDER_DEVICE_RESET) || SDL_HasEvent(SDL_RENDER_TARGETS_RESET);
+            };
             const auto pollOwner=[&] {
                 SDL_PumpEvents();
+                if (ownerCamera && !stopping) {
+                    // Leave the original queue untouched when a discrete
+                    // event must go through the ordinary input owner.
+                    if (inputs.Pending() || portable.ControllerId()!=ownerController ||
+                        orderedOwnerEvent(false)) {
+                        stopOwner();
+                        return;
+                    }
+                    odh::desktop::SdlPortableInput::DropOwnedVitaCameraEvents(ownerController);
+                    if (SDL_HasEvent(SDL_CONTROLLERAXISMOTION)) {
+                        stopOwner();
+                        return;
+                    }
+                    // Frame adds the sampled stick to the keyboard base.
+                    state.CircleX=state.CircleY=0;
+                } else if (ignoreNeutralStickEvents) {
+                    odh::desktop::SdlPortableInput::DropNeutralVitaStickEvents(portable.ControllerId());
+                }
                 const double now=NowMs();
                 portable.Frame(now-lastPoll,state,inputs,inputFocused());
                 lastPoll=now;
-                // Any input is handed to the normal App input path, in its
-                // existing FIFO order, after the producer releases App.
-                if(inputs.Pending() || !inputFocused() || SDL_HasEvent(SDL_QUIT) ||
-                    SDL_HasEvent(SDL_WINDOWEVENT) ||
-                    SDL_HasEvents(SDL_KEYDOWN,SDL_TEXTINPUT) ||
-                    SDL_HasEvents(SDL_MOUSEMOTION,SDL_MOUSEWHEEL) ||
-                    SDL_HasEvents(SDL_CONTROLLERAXISMOTION,SDL_CONTROLLERDEVICEREMAPPED) ||
-                    SDL_HasEvents(SDL_FINGERDOWN,SDL_FINGERMOTION) ||
-                    SDL_HasEvent(SDL_RENDER_DEVICE_RESET) || SDL_HasEvent(SDL_RENDER_TARGETS_RESET))
-                    stopOwner();
+                const bool orderedEvent=orderedOwnerEvent(true) ||
+                    (ownerCamera && portable.ControllerId()!=ownerController);
+                if (ownerCamera && !stopping && !orderedEvent) {
+                    float x=0,y=0;
+                    if (inputs.TakeCameraState(x,y)) owner.SetCameraStick(x,y);
+                }
+                if (orderedEvent || inputs.Pending()) stopOwner();
             };
             const auto advanceSimulation=[&] {
                 pollOwner();
                 if (!stopping) owner.SimulationGate().Advance();
             };
-            const auto readyScene=[&] {
+            const auto readyScene=[&](unsigned waitUs=0) {
                 if(sceneProducer) {
                     if(gpuPresenter->ContinuousSceneFailed()) {
                         continuousSceneUnavailable=true;stopOwner();return false;
                     }
                     if(stopping || progressVisible)return false;
                     if(!wanted) {
-                        sceneReady=gpuPresenter->TakeContinuousScene();
+                        sceneReady=gpuPresenter->TakeContinuousScene(waitUs);
                         if(sceneReady)wanted=sceneReady->Source;
                     }
                     return bool(wanted);
@@ -2595,6 +2849,8 @@ int Run(Options options) {
                     pollOwner();
                 } else if (owner.SimulationGate().ReadyForInput()) {
                     advanceSimulation();
+                } else if (ownerCamera && !stopping) {
+                    pollOwner();
                 } else {
                     // Leave gameplay events queued. A lifecycle event still
                     // has to be able to release an owner awaiting presentation.
@@ -2627,7 +2883,22 @@ int Run(Options options) {
                     }
                 }
                 bool ready=readyScene();
-                if(!simThread && ownerReadyLatch && !ready && !stopping && !progressVisible && lastSwap>0 &&
+                if(planDeadline && !ready && !stopping && !progressVisible && lastSwap>0 &&
+                    visible.scene==PresentationScene::Lot && visible.lot_mode==0 && !visible.modal &&
+                    previousScene==visible.scene && previousHouse==visible.house && !owner.Ready()) {
+                    const double began=NowMs();
+                    const auto remaining=displayClock.Remaining(uint16_t(sceDisplayGetVcount()));
+                    const double refreshMs=1000.0/60.0;
+                    const double displayDeadline=std::min(lastSwap+displayClock.Target()*refreshMs,
+                        began+remaining*refreshMs);
+                    const double available=displayDeadline-began-renderReserveMs;
+                    if (available>0.001) {
+                        ++latchAttempts;
+                        ready=readyScene(static_cast<unsigned>(available*1000));
+                        latchWaitMs+=NowMs()-began;
+                        if (ready) ++latchReady;
+                    }
+                } else if(!simThread && ownerReadyLatch && !ready && !stopping && !progressVisible && lastSwap>0 &&
                     previousScene==visible.scene && previousHouse==visible.house) {
                     // Use the idle part of the existing 30 Hz refresh interval to
                     // admit a completed scene. Submitting a repeat immediately
@@ -2650,9 +2921,10 @@ int Run(Options options) {
                 }
                 // Releasing the worker keeps this publication immutable. Its
                 // draw still determines the visible scene and damage base.
-                if (prepareAhead && ready && !stopping && !progressVisible &&
+                const bool stablePlan = prepareAhead && ready && !stopping && !progressVisible &&
                     wanted->Scene == visible && wanted->SimSpeed == visibleSpeed &&
-                    wanted->Width == width && wanted->Height == height) {
+                    wanted->Width == width && wanted->Height == height;
+                if (stablePlan) {
                     owner.SimulationGate().AdvancePrepared(wanted->Sequence,[&] {
                         pollOwner();
                         return !stopping;
@@ -2681,7 +2953,7 @@ int Run(Options options) {
                     if(!uploaded || !gpuPresenter->Draw(renderer.get(),texture.get(),dvdBackdrop.get(),
                         viewport,width,height,world,inputFocused()&&cursor?&*cursor:nullptr,
                         state.TouchX,state.TouchY)) {renderFailed=true;break;}
-                    if(ownerReadyLatch) {
+                    if(ownerReadyLatch || planDeadline) {
                         const double observed=NowMs()-hudStarted+2;
                         // React immediately to a slower draw and decay the
                         // reservation gradually after less expensive frames.
@@ -2694,7 +2966,10 @@ int Run(Options options) {
                         // allowing the worker to prepare its successor during vblank.
                         gpuPresenter->SetContinuousDisplayed(sceneReady->Plan);
                         if (displayedHover) owner.SetPresentedScene(gpuPresenter->DisplayedScene());
-                        owner.SimulationGate().Presented(wanted->Sequence);
+                        const bool resume = requestResumeOnFinish && stablePlan;
+                        if ((resume || (requestCameraOverlap && ownerCamera && prepareAhead)) && !stopping)
+                            pollOwner();
+                        owner.SimulationGate().Presented(wanted->Sequence, resume && !stopping);
                         if (owner.SimulationGate().ReadyBeforeSwap()) advanceSimulation();
                     }
                     presentDisplay(visible,visibleTick,CadenceSource::Ordinary,visibleSpeed);
@@ -2710,16 +2985,27 @@ int Run(Options options) {
                         std::printf("[vita-slow-state] house=%d tick=%lld at_ms=%.3f owner_ms=%.3f vm_ms=%.3f world_ms=%.3f ui_ms=%.3f scene_ms=%.3f\n",
                             visible.house,static_cast<long long>(wanted->Tick),lastSwap,ownerMs,
                             wanted->Stats.Vm,wanted->Stats.World,wanted->Stats.Ui,sceneMs);
-                    if(pipelineTrace && visible.house==traceLot) {
+                    const bool legacyOwnerTrace=pipelineTrace && visible.house==traceLot;
+                    bool traceCameraFrame=false;
+                    if (cameraPhases && motionStartUs && visible.house==benchmarkHouse) {
+                        const uint64_t elapsedUs=uint64_t(lastSwap*1000+.5)-motionStartUs;
+                        traceCameraFrame=(elapsedUs>=6000000 && elapsedUs<10000000) ||
+                                         (elapsedUs>=16000000 && elapsedUs<20000000);
+                    }
+                    if(legacyOwnerTrace || traceCameraFrame) {
                         char row[512];
                         const int count=std::snprintf(row,sizeof row,
-                            "[vita-native-owner-frame] seq=%llu tick=%lld at_ms=%.3f vm_ms=%.3f world_ms=%.3f ui_ms=%.3f job_wall_ms=%.3f transfer_ms=%.3f swapped=%d hud_upload_ms=%.3f scene_worker_ms=%.3f scene_wait_ms=%.3f world_draw_ms=%.3f hud_draw_ms=%.3f\n",
+                            "[vita-native-owner-frame] seq=%llu tick=%lld at_ms=%.3f vm_ms=%.3f world_ms=%.3f ui_ms=%.3f job_wall_ms=%.3f transfer_ms=%.3f swapped=%d hud_upload_ms=%.3f scene_worker_ms=%.3f scene_wait_ms=%.3f world_draw_ms=%.3f hud_draw_ms=%.3f atlas_ms=%.3f damage_ms=%.3f full=%d\n",
                             static_cast<unsigned long long>(wanted->Sequence),static_cast<long long>(wanted->Tick),NowMs(),
                             wanted->Stats.Vm,wanted->Stats.World,wanted->Stats.Ui,ownerMs,
                             wanted->ExchangeMs,int(wanted->Swapped),hudMs,
                             sceneMs,drawn.SceneWait,
-                            drawn.WorldDraw,drawn.HudBlit+drawn.NativeHudDraw);
-                        pipelineRow(row,count,sizeof row);
+                            drawn.WorldDraw,drawn.HudBlit+drawn.NativeHudDraw,drawn.Atlas,drawn.Damage,int(drawn.Full));
+                        if (legacyOwnerTrace) pipelineRow(row,count,sizeof row);
+                        if (traceCameraFrame) {
+                            if (count>0 && size_t(count)<sizeof row) cameraPhaseLog.Append(row,size_t(count));
+                            else cameraPhaseLog.DropRow();
+                        }
                     }
                     noteCadence(visible,NowMs());
                     ++shown;wanted.reset();sceneReady.reset();
@@ -2756,7 +3042,7 @@ int Run(Options options) {
                 NowMs()-ownerBegan,static_cast<unsigned long long>(counts.Steps),
                 static_cast<unsigned long long>(counts.Published),static_cast<unsigned long long>(counts.Overwritten),
                 static_cast<unsigned long long>(counts.NoBuffer),shown,repeated);
-            if(ownerReadyLatch)std::printf("[vita-native-owner-latch] attempts=%u ready=%u wait_ms=%.3f reserve_ms=%.3f\n",
+            if(ownerReadyLatch || planDeadline)std::printf("[vita-native-owner-latch] attempts=%u ready=%u wait_ms=%.3f reserve_ms=%.3f\n",
                 latchAttempts,latchReady,latchWaitMs,renderReserveMs);
             if(displayedHover)std::printf("[vita-native-displayed-hover] queries=%llu fallbacks=%llu\n",
                 static_cast<unsigned long long>(counts.HoverQueries),static_cast<unsigned long long>(counts.HoverFallbacks));
@@ -3014,7 +3300,7 @@ int Run(Options options) {
 #endif
         if (benchmarkFixture && loadingProbe.InputDelivered && !loadingProbe.InputCompleted)
             loadingProbe.InputCompleted=NowMs();
-        if(auto* lot=app.Session();benchmarkFixture && lot && app.CurrentMode()==simapp::App::Mode::Live &&
+        if(auto* lot=app.Session();benchmarkFixture && !benchmarkLeadTicks && lot && app.CurrentMode()==simapp::App::Mode::Live &&
             lot->HouseNumber==benchmarkHouse && !benchmarkCentered && !lot->Family.empty() &&
             (!benchmarkLotSeed || lot->SelectedSim())) {
             benchmarkCentered=true;
@@ -3029,19 +3315,11 @@ int Run(Options options) {
                     for(int i=0;i<3 && lot->DisplayZoom()!=benchmarkZoom;++i)
                         lot->Zoom(lot->DisplayZoom()<benchmarkZoom?1:-1);
                 }
-                vm->Context->RandomSeed=*benchmarkLotSeed;
-                vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
-                if (recordBatches) batchLedger.Begin(*lot);
+                setBenchmarkSeed(*lot);
             }
             if (!benchmarkNaturalCamera && (!benchmarkCameraPrepared || camera.CenterTile()!=st::Vector2(benchmarkX,benchmarkY)))
                 camera.CenterTile(st::Vector2(benchmarkX,benchmarkY));
-            if(benchmarkLotSeed)
-                std::printf("[vita-benchmark-ready] at_ms=%.3f house=%d tick=%lld seed=%llu sim_seed=%llu\n",
-                    NowMs(),benchmarkHouse,static_cast<long long>(vm->Context->Clock->Ticks),
-                    static_cast<unsigned long long>(vm->Context->RandomSeed),
-                    static_cast<unsigned long long>(vm->Context->TS1SimulationRandomSeed));
-            std::printf("[vita-benchmark-camera-ready] natural=%d prepared=%d rotation=%d zoom=%d x=%.6f y=%.6f\n",
-                int(benchmarkNaturalCamera),int(benchmarkCameraPrepared),int(camera.Rotation()),lot->DisplayZoom(),camera.CenterTile().X,camera.CenterTile().Y);
+            reportBenchmarkStart(*lot);
             if (!benchmarkNaturalCamera && !benchmarkCameraPrepared) {
                 auto event=vm->OnTS1Event;
                 vm->OnTS1Event=[event](int32_t code,int32_t value) {
@@ -3381,6 +3659,14 @@ int Run(Options options) {
         static_cast<unsigned long long>(waitsMeasured.OwnerBlockingCalls),waitsMeasured.OwnerBlockingMs,waitsMeasured.OwnerBlockingCalls/lifeMinutes);
     if (cadenceEnabled) reportCadence("exit");
     studioFlush(true);
+#if defined(ODH_VITA_VITAGL)
+    if (cameraPhases) {
+        const auto bytes=cameraPhaseLog.Pending();
+        const bool ok=cameraPhaseLog.Flush();
+        sceClibPrintf("[vita-camera-phases] end bytes=%u dropped=%u written=%d\n",
+                      unsigned(bytes),cameraPhaseLog.Dropped(),int(ok));
+    }
+#endif
     if(!cadenceLedger.Finish())std::fprintf(stderr,"[vita-native-cadence] incomplete ledger\n");
     // The benchmark seed can be applied after the first interactive frame.
     // Keep both timestamps tied to the same loading transition.

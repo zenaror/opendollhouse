@@ -104,6 +104,12 @@ void VitaLotProducer::SetPointer(int x,int y) {
     _Input.TouchX=x;_Input.TouchY=y;
 }
 
+void VitaLotProducer::SetCameraStick(float x,float y) {
+    std::lock_guard<std::mutex> lock(_Mailbox);
+    _Input.CircleX=x;
+    _Input.CircleY=y;
+}
+
 void VitaLotProducer::SetPresentedScene(std::shared_ptr<const Scene> scene) {
     std::lock_guard<std::mutex> lock(_Mailbox);
     _Presented=std::move(scene);
@@ -158,7 +164,7 @@ void VitaLotProducer::Run() {
     }
 #endif
 
-    uint64_t sequence=0;
+    uint64_t sequence=0,awaitDraw=0;
     double last=_Options.NowMs()-_Options.FirstElapsedMs;
     while(!_Stop.load(std::memory_order_acquire)) {
         const double begun=_Options.NowMs();
@@ -172,7 +178,7 @@ void VitaLotProducer::Run() {
         last=begun;
         bool suppressed = false;
         if (_Options.SimulateAfterCapture)
-            suppressed = _Game.CapturePortableSimulationFrame(input, elapsed, true) ==
+            suppressed = _Game.CapturePortableSimulationFrame(input, elapsed, true, _Options.OwnCameraStick) ==
                 simapp::App::PortableCapture::Suppressed;
         else
             _Game.Frame(input,elapsed);
@@ -182,6 +188,16 @@ void VitaLotProducer::Run() {
             std::lock_guard<std::mutex> lock(_Mailbox);
             ++_Counts.Steps;
             _Counts.LastCaptureSuppressed = suppressed;
+        }
+        // Finish the captured step on cancellation, but never submit it to
+        // the scene worker after a stop or a failed predecessor.
+        if (awaitDraw) {
+            if (!_SimulationGate.WaitForDraw(awaitDraw)) {
+                _Game.RunDeferredSimulation(true);
+                _Game.CompleteDeferredSimulation();
+                break;
+            }
+            awaitDraw=0;
         }
         // A UI modal, transition, save or exit is handed back to the normal
         // app path after the owner stops. No renderer may read the live VM.
@@ -239,7 +255,10 @@ void VitaLotProducer::Run() {
             _Game.CompleteDeferredSimulation();
             if (!published || !keepGoing || !StableLife(_Game) ||
                 !_Game.CanContinuePortableSimulation()) break;
-            if (!_SimulationGate.FinishBatchAndWait(sequence)) break;
+            const bool overlap=_Options.OverlapCameraCapture && _Options.OwnCameraStick &&
+                (input.CircleX || input.CircleY) && !_Stop.load(std::memory_order_acquire);
+            if (!_SimulationGate.FinishBatchAndWait(sequence,overlap)) break;
+            if (overlap) awaitDraw=sequence;
             continue;
         }
         if(!keepGoing) break;

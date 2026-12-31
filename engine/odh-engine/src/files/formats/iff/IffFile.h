@@ -15,6 +15,9 @@
 #include "files/formats/iff/AbstractIffChunk.h"
 #include "files/formats/iff/IffRuntimeInfo.h"
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+namespace FSO::Files { struct VitaSpritePayloadCache; }
+#endif
 namespace FSO { namespace Files { namespace Formats { namespace IFF {
 
 namespace Chunks { class PIFF; }
@@ -105,6 +108,11 @@ public:
     /// (read-only files: walls, floors, objects). Only when nothing references decoded pixels (zoom change after the
     /// texture cache was cleared, lot left). Returns the bytes freed.
     static size_t DropDecodedFrames();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    // Loading and zoom run exclusively on the lot owner. No retained frame pointers.
+    static size_t WarmIndexedFrames(const VitaSpritePayloadCache& bank);
+    static size_t DropDecodedFrames(const VitaSpritePayloadCache* keep);
+#endif
 #if defined(__vita__)
     struct SpriteMemoryCensus {
         size_t files = 0, chunks = 0, frames = 0;

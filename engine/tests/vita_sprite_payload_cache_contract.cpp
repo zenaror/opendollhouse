@@ -9,6 +9,14 @@ static void Check(bool ok,const char* message){if(!ok)throw std::runtime_error(m
 int main() {
     try {
         auto cache=std::make_unique<VitaSpritePayloadCache>();
+        Check(cache->Bytes.size()==2u*1024*1024,"default payload budget");
+        auto zoom=std::make_unique<VitaSpritePayloadCache>(true);
+        Check(zoom->Bytes.size()==3u*1024*1024,"zoom payload budget");
+        const std::vector<uint8_t> large(256*1024-1,73);
+        for (int i=0;i<13;++i) zoom->Insert("x",int64_t(i)*large.size(),large);
+        Check(zoom->Count==12 && zoom->Used==zoom->Bytes.size(),"zoom budget enforced");
+        zoom->Reset();
+        Check(!zoom->Find("x",0,large.size()) && zoom->Bytes.size()==3u*1024*1024,"lot reset");
         for(size_t n=0;n<cache->MaxEntries;++n) {
             const auto name="archive"+std::to_string(n%17);
             const std::vector<uint8_t> payload(13+n%5,uint8_t(n));

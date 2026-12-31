@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "VitaScenePlan.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/PortableTerrainDelta.h"
+#include "world/utils/PortableCameraWork.h"
+#include "VitaCameraLayer.h"
+#endif
 #include "core/fast_clock.h"
 #include <algorithm>
 #include <cmath>
@@ -107,6 +112,36 @@ Scene::Scene(std::shared_ptr<const PortableSceneFrame> frame,bool grouped,const 
             scratch->Next(uint16_t(source.Object)):++ordinals[source.Object];
         Keys.push_back((uint64_t(uint32_t(source.Object))<<32)|ordinal);
     };
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    // During a pan all placements change. Emit directly into the final
+    // draw list, keeping the same global pass order. Frame owns the
+    // sources and images until the last consumer releases the plan.
+    if (FSO::LotView::PortableCameraWork::StreamMovingGroups && previous &&
+        (Frame->ArchitectureSprites || !Frame->ObjectSprites.empty()) &&
+        previous->Frame->Terrain && previous->Frame->Terrain!=Frame->Terrain &&
+        Frame->TerrainScroll.Base.lock()==previous->Frame->Terrain) {
+        if (!Frame->OwnedObjectSprites.empty() && Frame->OwnedObjectSprites.size()!=Frame->ObjectSprites.size())
+            throw std::runtime_error("owned sprite group mismatch");
+        const auto indexed=[&](const auto& source) {
+            if (source.ImageIndex<Frame->Images.size())
+                appendSprite(prepareSprite(source,*Frame->Images[source.ImageIndex]));
+        };
+        if (Frame->ArchitectureSprites)
+            for (const auto& source:*Frame->ArchitectureSprites) indexed(source);
+        for (unsigned pass=0;pass<3;++pass) {
+            for (size_t i=0;i<Frame->ObjectSprites.size();++i) {
+                if (!Frame->OwnedObjectSprites.empty() && Frame->OwnedObjectSprites[i]) {
+                    for (const auto& item:*Frame->OwnedObjectSprites[i])
+                        if (item.Image && std::min(unsigned(item.Sprite.OrderMode),2u)==pass)
+                            appendSprite(prepareSprite(item.Sprite,*item.Image));
+                } else if (const auto& group=Frame->ObjectSprites[i]) {
+                    for (const auto& source:*group)
+                        if (std::min(unsigned(source.OrderMode),2u)==pass) indexed(source);
+                }
+            }
+        }
+    } else
+#endif
     if (Frame->ArchitectureSprites || !Frame->ObjectSprites.empty()) {
         std::unordered_map<const void*,std::shared_ptr<const PreparedGroup>> previousGroups;
         bool previousIndexed=false;
@@ -421,7 +456,7 @@ std::vector<DrawBounds> GroupedDamage(const Scene& a,const Scene& b,int w,int h)
 }
 
 ScenePlan BuildNativeScenePlan(std::shared_ptr<const PortableSceneFrame> frame,
-        const ScenePlan& previous,bool grouped,const std::function<ScenePlan()>& displayedBase) {
+        const ScenePlan& previous,bool grouped,const std::function<ScenePlan()>& displayedBase,bool retainCameraLayer) {
     if (!frame || !frame->Terrain || frame->AvatarReadModel) return {};
     if (previous && previous->Data->Frame==frame) return previous;
     try {
@@ -442,6 +477,11 @@ ScenePlan BuildNativeScenePlan(std::shared_ptr<const PortableSceneFrame> frame,
                 plan->Dirty=grouped?GroupedDamage(*damageBase->Data,*plan->Data,after.Width,after.Height):
                     Damage(*damageBase->Data,*plan->Data,after.Width,after.Height);
             }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+            else if (retainCameraLayer && PlanCameraLayer(*damageBase->Data,*plan)) {
+                plan->Base=damageBase->Data->Frame;
+            }
+#endif
         }
         plan->DamageMs=std::chrono::duration<double,std::milli>(ts::FastClock::now()-made).count();
         return plan;
@@ -481,7 +521,13 @@ std::optional<int16_t> PickDisplayedObject(const Scene& scene,int x,int y,int ra
         if(command.kind==ts::DrawKind::Sprite) {
             // A ground shadow darkens a surface without replacing its hit target.
             if (command.ground_shadow) continue;
-            if(!command.image || !command.image->has_pixels())return std::nullopt;
+            if (!command.image) return std::nullopt;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+            // The terrain backdrop has no hit owner and does not write depth.
+            if (command.image->TerrainDelta && command.image==scene.Frame->Terrain.get() &&
+                !command.owner && command.depth==ts::DepthMode::None) continue;
+#endif
+            if (!command.image->has_pixels()) return std::nullopt;
             const auto& image=*command.image;
             const bool spriteDepth=command.depth==ts::DepthMode::Sprite;
             if(spriteDepth && image.depth.size()!=image.rgba.size())return std::nullopt;

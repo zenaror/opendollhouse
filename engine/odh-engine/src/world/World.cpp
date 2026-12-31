@@ -248,8 +248,14 @@ void World::EnablePortableScene(bool enabled) {
     }
 }
 
-void World::SetPortableWarmPayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads) {
-    if (_PortableCollector) _PortableCollector->SetWarmSpritePayloads(std::move(payloads));
+void World::SetPortableWarmPayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads,
+        std::shared_ptr<const std::vector<PortableRawSprite>> loadingSprites) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (PortableSceneCollector::PrepareZoomGround && _PortableCollector && Blueprint &&
+        _PortableFrameProduced && PresentationScale==1 && payloads)
+        _PortableCollector->WarmZoomGround(State, *Blueprint, _2DWorld.ClearColor);
+#endif
+    if (_PortableCollector) _PortableCollector->SetWarmSpritePayloads(std::move(payloads),std::move(loadingSprites));
 }
 
 bool World::PortableSceneSupported() const {

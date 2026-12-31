@@ -16,6 +16,14 @@ public:
         std::vector<const Image*> Retired;
         unsigned Added=0;
     };
+    // Only immutable images survive. A new packet must still rebuild the
+    // complete layer. The sealed bank identifies one lot, never a raw address
+    // from the texture cache that was cleared by the camera change.
+    static bool AcrossEpoch(const Frame& previous,const Frame& next) {
+        return previous.WarmSpritePayloads &&
+            previous.WarmSpritePayloads==next.WarmSpritePayloads &&
+            previous.Width==next.Width && previous.Height==next.Height;
+    }
     Changes Observe(const Frame& frame) {
         Changes result;
         for(auto it=Owners.begin();it!=Owners.end();) {

@@ -1019,6 +1019,9 @@ if(BUILD_TESTING)
   add_test(NAME player-action-contract COMMAND odh-player-action-contract)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
     find_package(Threads REQUIRED)
+    add_executable(odh-vita-neighbor-walk-contract tests/vita_neighbor_walk_contract.cpp)
+    target_include_directories(odh-vita-neighbor-walk-contract PRIVATE odh-engine/src)
+    add_test(NAME vita-neighbor-walk-contract COMMAND odh-vita-neighbor-walk-contract)
     add_executable(odh-vita-scene-mailbox-contract
       tests/vita_scene_mailbox_contract.cpp
       platform/vita/VitaFrameWorker.cpp

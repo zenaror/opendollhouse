@@ -19,6 +19,10 @@ namespace FSO::LotView {
 class Framebuffer;
 namespace Utils { class _2DSprite; class WorldCamera; class _2DWorldBatch; struct Texture2D; }
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+struct PortableTerrainDelta;
+#endif
+
 // Render-only packet built from the ODH world and avatar components. Neither
 // the platform nor a rendering worker needs access to Blueprint or the VM.
 struct PortableSceneImage {
@@ -27,6 +31,9 @@ struct PortableSceneImage {
     std::vector<uint8_t> depth;
     bool from_palette = false;
     mutable float mean_z = -1.f;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    std::shared_ptr<const PortableTerrainDelta> TerrainDelta;
+#endif
     bool has_pixels() const { return width > 0 && height > 0 && rgba.size() == size_t(width) * height; }
 };
 
@@ -163,8 +170,25 @@ struct PortableCensorRegion {
     int32_t Object=0;
     int X=0,Y=0,Width=0,Height=0,Block=2;
 };
+struct PortableSceneCamera {
+    float X=0, Y=0;
+    int Rotation=-1, Zoom=-1;
+};
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+struct PortableTerrainScroll {
+    std::weak_ptr<const PortableSceneImage> Base;
+    st::Point Shift{};
+    std::vector<st::Rectangle> Repaired;
+};
+#endif
 struct PortableSceneFrame {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    PortableTerrainScroll TerrainScroll;
+#endif
     int Width = 0, Height = 0;
+#if defined(__vita__)
+    PortableSceneCamera Camera;
+#endif
     uint64_t ImageGeneration = 0;
     uint64_t TerrainGeneration = 0;
     std::shared_ptr<const PortableSceneImage> Terrain;
@@ -174,6 +198,8 @@ struct PortableSceneFrame {
     std::vector<std::shared_ptr<const PortableSpriteGroup>> ObjectSprites;
     std::vector<std::shared_ptr<const PortableRawSpriteGroup>> RawObjectSprites;
     std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> WarmSpritePayloads;
+    // Optional immutable hints only on the loading packet. Never drawn.
+    std::shared_ptr<const std::vector<PortableRawSprite>> WarmZoomSprites;
     // Aligned with ObjectSprites when present; an entry uses either the
     // ordinary image table or a locally owned group, never both.
     std::vector<std::shared_ptr<const PortableOwnedSpriteGroup>> OwnedObjectSprites;
@@ -199,15 +225,54 @@ private:
     std::shared_ptr<State> _State;
 };
 
+class WorldState;
+namespace Model { class Blueprint; }
 class PortableSceneCollector {
 public:
     // Opt-in host policy, set at startup before any native scene producer.
     static inline bool PrecomputeTexelAxes=false;
+    static inline bool ShadeIndexedSurfaces=false;
     void EnableSpriteGroups(bool enabled);
     void EnableRawObjects(bool enabled,bool instances=false);
-    void SetWarmSpritePayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads) { _WarmSpritePayloads=std::move(payloads); }
+    void SetWarmSpritePayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads,
+        std::shared_ptr<const std::vector<PortableRawSprite>> loadingSprites = {}) {
+        _WarmSpritePayloads=std::move(payloads);
+        // The final loading frame is also the first interactive publication.
+        // Replace the immutable snapshot once, before either consumer sees it.
+        // Updating only future Begin() calls would undo the warm-up on entry.
+        if (_Latest && _WarmSpritePayloads && loadingSprites) {
+            try {
+                auto entry=std::make_shared<PortableSceneFrame>(*_Latest);
+                entry->WarmSpritePayloads=_WarmSpritePayloads;
+                entry->WarmZoomSprites=std::move(loadingSprites);
+                _Latest=std::move(entry);
+            } catch (const std::bad_alloc&) {
+                // Keep the original playable scene. Future frames still have the bank.
+            }
+        }
+    }
     void Begin(int width, int height);
-    void SetTerrain(const Framebuffer& buffer);
+#if defined(__vita__)
+    // The private cadence ledger reads the camera from the presented packet.
+    static inline bool RecordCamera=false;
+    void SetCamera(PortableSceneCamera camera) { _Building->Camera=camera; }
+#endif
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    static inline bool UseTerrainStrips = false;
+    static inline bool UseEditGround = false;
+    static inline bool PrepareZoomGround = false;
+    void WarmZoomGround(WorldState&, Model::Blueprint&, uint32_t clear);
+    void DropZoomGround() { _ZoomGround = {}; }
+    bool RestoreZoomGround(WorldState&, uint32_t clear, st::Point& shift);
+    bool ReuseEditingGround(bool gridOnly, bool editing);
+    static inline bool UseRollingTerrain = false;
+    static inline bool UseRetainedCameraPan = false;
+#endif
+    void SetTerrain(const Framebuffer& buffer
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        , st::Point shift={},std::vector<st::Rectangle> repaired={}
+#endif
+    );
     void SubmitShadow(PortableSceneSprite sprite, int width, int height,
                       uint8_t pattern, int brightness, const std::vector<uint8_t>& mask);
     void Submit(const Utils::_2DSprite& sprite, const Utils::WorldCamera& camera,
@@ -237,7 +302,11 @@ public:
     std::shared_ptr<const PortableRawSpriteAsset> DescribeRawAsset(
         FSO::Files::Formats::IFF::Chunks::SPR2& sprite,const FSO::Files::Formats::IFF::Chunks::SPR2Frame& frame);
     void FinishObjectGroup(size_t first);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    void InvalidateCommands(bool keepRawAppearances=false);
+#else
     void InvalidateCommands();
+#endif
     void Finish();
     void InvalidateImages();
     void Invalidate();
@@ -254,6 +323,23 @@ private:
     std::map<const Vitaboy::Texture*,uint32_t> _AvatarImages;
     std::vector<std::shared_ptr<const PortableSceneImage>> _Images;
     std::shared_ptr<const PortableSceneImage> _Terrain;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    // One full, immutable image from this lot. Never retain a pan history.
+    std::shared_ptr<const PortableSceneImage> _LiveGround;
+    bool _GroundHasGrid = false;
+    struct GroundView {
+        st::Vector2 center{};
+        std::shared_ptr<const PortableSceneImage> image;
+    };
+    struct EntryGround {
+        GroundView medium, near;
+        int rotation=0, period=-1, detail=0;
+        uint32_t clear=0;
+        GroundView far{};
+    } _ZoomGround;
+    PortableTerrainScroll _TerrainScroll;
+    std::shared_ptr<struct PortableTerrainRoll> _TerrainRoll;
+#endif
     std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> _WarmSpritePayloads;
     std::shared_ptr<const PortableSpriteGroup> _Architecture;
     struct Object {

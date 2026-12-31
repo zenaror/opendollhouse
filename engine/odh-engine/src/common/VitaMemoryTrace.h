@@ -18,9 +18,9 @@ inline std::atomic<size_t> PoseGeometryBytes{0};
 // obsolete generations waiting for the presenter. Only the diagnostic profile
 // creates the additional aliasing owner/control block.
 template<class Image>
-std::shared_ptr<Image> TrackImage(std::shared_ptr<Image> image, ImageKind kind) {
+std::shared_ptr<Image> TrackImage(std::shared_ptr<Image> image, ImageKind kind, size_t extraBytes=0) {
     if (!Census || !image) return image;
-    const size_t bytes = image->rgba.capacity() * sizeof(uint32_t) + image->depth.capacity();
+    const size_t bytes = image->rgba.capacity() * sizeof(uint32_t) + image->depth.capacity() + extraBytes;
     auto* pointer = image.get();
     auto& counter = ImageBytes[static_cast<unsigned>(kind)];
     counter.fetch_add(bytes, std::memory_order_relaxed);

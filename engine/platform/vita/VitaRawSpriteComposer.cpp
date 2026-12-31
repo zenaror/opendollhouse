@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "VitaRawSpriteComposer.h"
+#include <chrono>
 #include "common/VitaSpritePayloadCache.h"
 #include "common/TS1/TS1VisualLighting.h"
 #include "files/formats/iff/IffFile.h"
@@ -135,18 +136,39 @@ struct RawSpriteComposer::Reader {
     }
 };
 
-RawSpriteComposer::RawSpriteComposer(bool stableImageEpoch,bool ownedObjectGroups)
+RawSpriteComposer::RawSpriteComposer(bool stableImageEpoch,bool ownedObjectGroups,bool reuseZoomPixels)
     :_stableImageEpoch(stableImageEpoch),_ownedObjectGroups(ownedObjectGroups) {
+    _reuseZoomPixels=reuseZoomPixels;
     if (_ownedObjectGroups && !_stableImageEpoch)
         throw std::invalid_argument("owned sprite groups require stable image lifetime");
 }
 RawSpriteComposer::~RawSpriteComposer(){Reset();}
 
+bool RawSpriteComposer::Key::operator==(const Key& rhs) const {
+    if (Tone!=rhs.Tone || Flags!=rhs.Flags || Slot!=rhs.Slot) return false;
+    if (Source==rhs.Source) return true;
+    if (!Slot || Source->Version!=rhs.Source->Version ||
+        Source->DefaultPalette!=rhs.Source->DefaultPalette) return false;
+    // Distinct descriptors may use the same encoded bytes but a different
+    // palette. Compare all channels before allowing an image across zooms.
+    const auto& a=Source->Palettes;
+    const auto& b=rhs.Source->Palettes;
+    if (a==b) return true;
+    if (!a || !b || a->size()!=b->size()) return false;
+    for (size_t i=0;i<a->size();++i)
+        if ((*a)[i].ID!=(*b)[i].ID || (*a)[i].Colors!=(*b)[i].Colors) return false;
+    return true;
+}
+
 size_t RawSpriteComposer::KeyHash::operator()(const Key& k) const {
-    return std::hash<const Asset*>{}(k.Source)^(size_t(unsigned(k.Tone+1))*0x9e3779b1u)^(k.Flags*0x85ebca6bu);
+    return std::hash<const void*>{}(k.Slot?k.Slot:k.Source)^(size_t(unsigned(k.Tone+1))*0x9e3779b1u)^(k.Flags*0x85ebca6bu);
 }
 
 void RawSpriteComposer::Reset(bool preserveStorage) {
+    ResetGeneration(preserveStorage,false);
+}
+
+void RawSpriteComposer::ResetGeneration(bool preserveStorage,bool keepSealed) {
     if(_reader) {
         std::printf("[vita-native-sprite-stage] decoded=%llu reused=%llu reads=%llu raw_bytes=%llu window_hits=%llu resident_bytes=%zu\n",
             static_cast<unsigned long long>(_decoded),static_cast<unsigned long long>(_reused),
@@ -159,18 +181,31 @@ void RawSpriteComposer::Reset(bool preserveStorage) {
             static_cast<unsigned long long>(_groupsBuilt),static_cast<unsigned long long>(_groupsReused),
             static_cast<unsigned long>(_ownedImageBytes));
     if (_warmHits) std::printf("[vita-native-shared-payloads] hits=%llu\n",static_cast<unsigned long long>(_warmHits));
-    _warmHits=0;_warmPayloads.reset();
+    _warmHits=0;
     ClearOwnedGroups();
     _groupFrame=_groupsBuilt=_groupsReused=0;
-    _headers.clear();_images.clear();_lastSource.reset();_lastFrame.reset();
+    _headers.clear();_lastSource.reset();_lastFrame.reset();
+    if (keepSealed) {
+        // Preserve only immutable pixel data. Placements, depth order and
+        // groups always follow the new frame. Keep the same LRU budget.
+        for (auto it=_images.begin();it!=_images.end();) {
+            if (it->first.Slot) {++it;continue;}
+            _bytes-=Bytes(*it->second.Pixels);
+            it=_images.erase(it);
+        }
+    } else {
+        _images.clear();_warmPayloads.reset();_bytes=0;_use=0;
+    }
     if (!preserveStorage) _frames.Reset();
-    _bytes=0;_use=0;_decoded=0;_reused=0;++_generation;_sourceGeneration=0;
+    _decoded=0;_reused=0;++_generation;_sourceGeneration=0;
 }
 
 std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const Sprite& s,int width,int height) {
     const unsigned flags=unsigned(s.Flip)|(unsigned(s.Opaque)<<1)|(unsigned(s.Grayscale)<<2)|
         (unsigned(s.Rejected)<<3)|(unsigned(s.Fractional)<<4);
-    const Key key{s.Asset.get(),s.Tone,flags};
+    const auto* slot=_reuseZoomPixels && _warmPayloads
+        ? _warmPayloads->Find(s.Asset->Path,s.Asset->Offset,s.Asset->Length) : nullptr;
+    const Key key{s.Asset.get(),s.Tone,flags,slot};
     auto cached=_images.find(key);
     if(cached!=_images.end()) {
         cached->second.Use=++_use;++_reused;
@@ -184,7 +219,7 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
     if(header==_headers.end() && !s.Asset->HasHeader && s.Asset->KnownWidth>0 && s.Asset->KnownHeight>0 &&
        !s.Visible(s.Asset->KnownWidth,s.Asset->KnownHeight,width,height))return {};
     PayloadView payload;
-    if (_warmPayloads) if (const auto* entry=_warmPayloads->Find(s.Asset->Path,s.Asset->Offset,s.Asset->Length)) {
+    if (_warmPayloads) if (const auto* entry=_reuseZoomPixels?slot:_warmPayloads->Find(s.Asset->Path,s.Asset->Offset,s.Asset->Length)) {
         payload={_warmPayloads->Bytes.data()+entry->Start+entry->PathSize,entry->PayloadSize};
         ++_warmHits;
     }
@@ -207,14 +242,18 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
     if(!image)return {};
     ++_decoded;
     const auto bytes=Bytes(*image);
-    while(_bytes+bytes>ImageBudget) {
+    // Borrow from the decoded image budget only when the sealed store grew.
+    const size_t extra=_warmPayloads && _warmPayloads->Bytes.size()>FSO::Files::VitaSpritePayloadCache::DefaultBytes ?
+        _warmPayloads->Bytes.size()-FSO::Files::VitaSpritePayloadCache::DefaultBytes : 0;
+    const size_t budget=ImageBudget-std::min(extra,ImageBudget);
+    while(_bytes+bytes>budget) {
         auto victim=_images.end();
         for(auto it=_images.begin();it!=_images.end();++it)
             if(it->second.Pixels.use_count()==1 && (victim==_images.end()||it->second.Use<victim->second.Use))victim=it;
         if(victim==_images.end())break;
         _bytes-=Bytes(*victim->second.Pixels);_images.erase(victim);
     }
-    if(_bytes+bytes<=ImageBudget) {
+    if(_bytes+bytes<=budget) {
         _images.emplace(key,Entry{s.Asset,image,++_use});_bytes+=bytes;
     }
     if(!_stableImageEpoch)++_generation;
@@ -227,10 +266,39 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
         return source;
     }
     if(source==_lastSource)return _lastFrame;
-    if(source->ImageGeneration!=_sourceGeneration) {Reset(true);_sourceGeneration=source->ImageGeneration;}
+    if (source->ImageGeneration!=_sourceGeneration ||
+        (_reuseZoomPixels && _warmPayloads!=source->WarmSpritePayloads)) {
+        ResetGeneration(true,_reuseZoomPixels && _warmPayloads && _warmPayloads==source->WarmSpritePayloads);
+        _sourceGeneration=source->ImageGeneration;
+    }
     _warmPayloads=source->WarmSpritePayloads;
     if(source->RawObjectSprites.size()!=source->ObjectSprites.size())throw std::runtime_error("native raw sprite group mismatch");
-    if (_ownedObjectGroups) return ComposeOwned(std::move(source));
+    if (_ownedObjectGroups) {
+        auto hints=source->WarmZoomSprites;
+        auto result=ComposeOwned(std::move(source));
+        if (!_reuseZoomPixels || !_warmPayloads || !hints) return result;
+        // Current view first. Warm only sealed data, never evict a demand
+        // image or exceed the ordinary LRU limit to serve a prediction.
+        const auto start=std::chrono::steady_clock::now();
+        const size_t extra=_warmPayloads->Bytes.size()>FSO::Files::VitaSpritePayloadCache::DefaultBytes ?
+            _warmPayloads->Bytes.size()-FSO::Files::VitaSpritePayloadCache::DefaultBytes : 0;
+        const size_t limit=std::min(ImageBudget-std::min(extra,ImageBudget),_bytes+4u*1024u*1024u);
+        for (auto hint:*hints) {
+            if (_bytes>=limit || std::chrono::steady_clock::now()-start>std::chrono::milliseconds(900)) break;
+            if (!hint.Asset || !hint.Asset->Palettes) continue;
+            const auto& a=*hint.Asset;
+            const auto* slot=_warmPayloads->Find(a.Path,a.Offset,a.Length);
+            if (!slot || slot->PayloadSize<16) continue;
+            const auto* data=_warmPayloads->Bytes.data()+slot->Start+slot->PathSize;
+            st::Reader header(data,slot->PayloadSize);
+            const int w=header.u16(),h=header.u16();
+            if (!w || !h || w>2048 || h>2048 || (header.u32()&3)!=3 || size_t(w)*h>(limit-_bytes)/5) continue;
+            hint.BaseLine=float(h);
+            try { Resolve(hint,w,h); }
+            catch (const std::exception&) { break; }
+        }
+        return result;
+    }
     auto frame=_frames.Acquire(source.get());
     std::unordered_map<const Image*,uint32_t> indices;
     auto addImage=[&](const std::shared_ptr<const Image>& image) {
@@ -277,7 +345,7 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
         frame->ObjectSprites[i]=std::move(group);
     }
     frame->RawObjectSprites.clear();
-    frame->WarmSpritePayloads.reset();
+    if (!_reuseZoomPixels) frame->WarmSpritePayloads.reset();
     frame->ImageGeneration=_generation;
     _frames.Prime(*frame);
     _lastSource=std::move(source);_lastFrame=frame;
@@ -353,7 +421,8 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::ComposeOwned(
         throw;
     }
     frame->RawObjectSprites.clear();
-    frame->WarmSpritePayloads.reset();
+    if (!_reuseZoomPixels) frame->WarmSpritePayloads.reset();
+    frame->WarmZoomSprites.reset();
     frame->OwnedObjectImageBytes=_ownedImageBytes;
     frame->ImageGeneration=_generation;
     _frames.Prime(*frame);

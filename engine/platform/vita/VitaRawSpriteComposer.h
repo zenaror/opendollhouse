@@ -10,7 +10,7 @@ namespace odh::vita {
 class RawSpriteComposer {
 public:
     using Frame=FSO::LotView::PortableSceneFrame;
-    explicit RawSpriteComposer(bool stableImageEpoch=false,bool ownedObjectGroups=false);
+    explicit RawSpriteComposer(bool stableImageEpoch=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false);
     ~RawSpriteComposer();
     std::shared_ptr<const Frame> Compose(std::shared_ptr<const Frame> source);
     void Reset(bool preserveStorage=false);
@@ -29,7 +29,10 @@ private:
         const Asset* Source=nullptr;
         int Tone=-1;
         unsigned Flags=0;
-        bool operator==(const Key& rhs) const {return Source==rhs.Source && Tone==rhs.Tone && Flags==rhs.Flags;}
+        // A slot belongs to one sealed lot cache. A null slot uses the
+        // original single-generation identity, including all cache misses.
+        const void* Slot=nullptr;
+        bool operator==(const Key& rhs) const;
     };
     struct KeyHash {
         size_t operator()(const Key& key) const;
@@ -45,6 +48,8 @@ private:
     uint64_t _warmHits=0;
     std::unordered_map<const Asset*,Header> _headers;
     std::unordered_map<Key,Entry,KeyHash> _images;
+    bool _reuseZoomPixels=false;
+    void ResetGeneration(bool preserveStorage,bool keepSealed);
     bool _stableImageEpoch=false;
     bool _ownedObjectGroups=false;
     struct OwnedEntry {

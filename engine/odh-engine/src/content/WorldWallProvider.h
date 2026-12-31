@@ -66,6 +66,8 @@ public:
     WallStyle* GetWallStyle(uint64_t id);
 
     Wall* Get(uint64_t id, bool ts1);
+    // Inspect resident metadata without opening any expansion archives.
+    const auto& LoadedPatterns() const { return ById; }
 
     // FSO_CPP: kept for the old stub's callers (iteration over styles).
     std::map<uint16_t, WallStyle>& Styles() { return StyleById; }

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "world/utils/TriangleRaster.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/utils/PortableTerrainWork.h"
+#endif
 #include "common/TS1/TS1TerrainBlades.h"
 #include "common/TS1/TS1TerrainLighting.h"
 #include <algorithm>
+#include "world/utils/PortableRasterRows.h"
 #include <cmath>
 
 namespace FSO { namespace LotView { namespace Utils {
@@ -96,6 +100,13 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
             }
             ++drawn;
         };
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        // A one-pixel blade recolors its own ground pixel. Remember which
+        // lanes passed the depth test, so a hidden blade stays hidden too.
+        const bool recolor = PortableTerrainWork::RecolorSinglePixelBlades &&
+                             PortableTerrainWork::InWorldDitherTerrain && bladeReach == 1;
+        std::array<uint8_t, 64> coverage;
+#endif
         bool visible = false;
         for (int k=0; k<strips; ++k) {
             const int band = side == 0 ? k : 2*strips-1-k;
@@ -114,16 +125,79 @@ void DrawOriginalTerrainQuad(Framebuffer& fb, const std::array<RasterVertex,4>& 
             const auto shade = Interpolate(int(v.v),int(corners[1].v),int(corners[3].v),progress,strips,height);
             const auto grass = Interpolate(int(v.u),int(corners[1].u),int(corners[3].u),progress,strips,height);
             visible = true;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+            const bool track = recolor && height <= int(coverage.size());
+#else
+            constexpr bool track = false;
+#endif
+            // Full four-pixel bands share one ramp lookup and one depth
+            // term per row. Keep X terms separate to preserve FP rounding.
+            const bool fullBand=PortableRasterRows && fb.DeferredOutsideTint &&
+                !receivers && fb.Room.empty() && x>=x0 && x+4<=x1 &&
+                selection==Common::TS1::TerrainSelectionColor::None && !track;
+            float base[4];
+            if (fullBand) for (int lane=0;lane<4;++lane)
+                base[lane]=plane.Origin.z+depthBias+plane.Dx*(x+lane+0.5f-plane.Origin.x);
             for (int y = std::max(start,y0); y < std::min(end,y1); ++y) {
                 const int row = y-top;
                 const int g = grass.At(row), s = shade.At(row);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                // Camera translation must move the underlying dither, too.
+                const int phaseY=PortableTerrainWork::InWorldDitherTerrain ?
+                    height+y-baseYAtZero : end-view.Y+y-start;
+                const int firstLane=(phaseY&1)*4;
+#else
                 const int firstLane = ((end-view.Y + y-start)&1)*4;
+#endif
+                if (fullBand) {
+                    const auto* ramp=palette.Colors.data()+std::clamp(g,0,31)*palette.Shades+
+                        std::clamp(s,0,127)-palette.MinShade;
+                    const float dy=plane.Dy*(y+0.5f-plane.Origin.y);
+                    const size_t pos=size_t(y)*fb.Width+x;
+                    const auto write=[&](int lane,int offset) {
+                        const float depth=base[lane]+dy;
+                        if (depth<=fb.Depth[pos+lane]) {
+                            fb.Depth[pos+lane]=depth;
+                            fb.Color[pos+lane]=ramp[-offset];
+                            ++drawn;
+                        }
+                    };
+                    if (!firstLane) {write(0,0);write(1,8);write(2,0);write(3,6);}
+                    else {write(0,6);write(1,0);write(2,8);write(3,0);}
+                    continue;
+                }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                if (track) {
+                    uint8_t mask = 0;
+                    for (int px=std::max(x,x0); px<std::min(x+4,x1); ++px) {
+                        const int before = drawn;
+                        store(px,y,palette.DitherColor(g,s,firstLane+px-x,selection));
+                        if (drawn != before) mask |= 1u << (px-x);
+                    }
+                    coverage[row] = mask;
+                    continue;
+                }
+#endif
                 for (int px=std::max(x,x0); px<std::min(x+4,x1); ++px)
                     store(px,y,palette.DitherColor(g,s,firstLane+px-x,selection));
             }
             if (!bladeReach) continue;
             const auto range = blades->BandSpan(band);
             const auto& samples = blades->Pool->Bands[band];
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+            if (track) {
+                for (size_t i=range.first; i<range.second; ++i) {
+                    const auto& sample = samples[i];
+                    const int row = int(double(height)*sample.FractionY);
+                    const int y = top+row;
+                    if (y < y0 || y >= y1 || !(coverage[row] & (1u << sample.Lane))) continue;
+                    const int brightness = std::clamp(shade.At(row)+sample.ShadeDelta,0,127);
+                    fb.Color[size_t(y)*fb.Width + x+sample.Lane] = palette.Color(grass.At(row),brightness);
+                    ++drawn;
+                }
+                continue;
+            }
+#endif
             for (size_t i=range.first; i<range.second; ++i) {
                 const auto& sample = samples[i];
                 const int px = x+sample.Lane;

@@ -5,6 +5,9 @@
  */
 // FSO.LotView.WorldState / WorldSpace (World/WorldState.cs)
 #include "world/WorldState.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/PortableScene.h"
+#endif
 #include "world/World.h"
 #include "world/model/Blueprint.h"
 
@@ -28,7 +31,14 @@ void WorldState::SetDimensions(const st::Vector2& dim) {
 }
 
 void WorldState::BuildMode(int32_t value) {
-    if (_BuildMode != value && World_ != nullptr) World_->InvalidateFloor();
+    if (_BuildMode != value && World_ != nullptr) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        if (PortableSceneCollector::UseEditGround && World_->GetBlueprint())
+            World_->GetBlueprint()->Damage.emplace_back(Model::BlueprintDamageType::EDIT_GRID_CHANGED);
+        else
+#endif
+            World_->InvalidateFloor();
+    }
     _BuildMode = value;
 }
 

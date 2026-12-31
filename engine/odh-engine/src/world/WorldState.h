@@ -131,6 +131,9 @@ public:
     bool PortablePreparedObjects = false;
     bool PortableSpriteGroups = false;
     bool PortableNativeStaticRoles = false;
+#if defined(__vita__)
+    bool PortableReuseTerrainOnRoomLight = false;
+#endif
     bool PortableSurfaceLighting = false;
     bool PortableRawObjects = false;
     bool PortableRawInstances = false;

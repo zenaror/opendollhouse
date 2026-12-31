@@ -19,7 +19,10 @@ struct VitaSpritePayloadCache {
         int64_t Offset;
         size_t Start, PathSize, PayloadSize;
     };
-    std::array<uint8_t,2*1024*1024> Bytes;
+    static constexpr size_t DefaultBytes=2u*1024u*1024u;
+    static constexpr size_t ZoomBytes=3u*1024u*1024u;
+    explicit VitaSpritePayloadCache(bool zoom=false) : Bytes(zoom ? ZoomBytes : DefaultBytes) {}
+    std::vector<uint8_t> Bytes;
     std::array<Entry,MaxEntries> Entries;
     std::array<uint16_t,2*MaxEntries> Index{};
     size_t Used=0,Count=0;

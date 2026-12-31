@@ -47,6 +47,17 @@ public:
     void ReadDeferred(uint32_t version, st::Reader& io);
 
     void DecodeIfRequired();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    void AdoptZoomPixels(SPRFrame& decoded) noexcept {
+        if (Parent!=decoded.Parent || !HasToDecode || !ToDecode.empty()) return;
+        Index.swap(decoded.Index);
+        Alpha.swap(decoded.Alpha);
+        Width=decoded.Width;
+        Height=decoded.Height;
+        PalColors=decoded.PalColors;
+        HasToDecode=false;
+    }
+#endif
 
     // FIX(sims) memory: decoded frames are palettised, 2 bytes per pixel (Index + Alpha, colour = PalColors[Index]
     // with that alpha; was RGBA, 4 bytes). The renderer looks the palette up per drawn pixel (same output).

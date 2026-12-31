@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "VitaGpuPresenter.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "VitaTerrainTransfer.h"
+#endif
 #include "../VitaSceneStage.h"
 #include "../VitaPosePool.h"
 #include "../VitaHudFrame.h"
@@ -58,9 +61,17 @@ struct GpuPresenter::Impl {
     bool HasInvert = false;
     bool Profile = false;
     bool DirectHud = false;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    TerrainTransfer Terrain;
+    bool UseTerrainTransfer = false;
+    bool TerrainWasSeparate = false;
+#endif
+    bool UseCameraLayer = false;
+    unsigned CameraLayerScrolls=0;
     bool UseGroupedDamage = false;
     bool UseImageLifetime = false;
     ImageLifetime ImageOwners;
+    bool KeepLotAtlas=false;
     // This vitaGL release retains sampled textures for four submitted frames.
     // A five-slot ring can reuse a texture outside that window even when
     // every presentation contains new content and no repetitions occur.
@@ -246,6 +257,15 @@ struct GpuPresenter::Impl {
     }
 
     void ResetWorld(bool resetPoses=true) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        TerrainWasSeparate=false;
+        if (resetPoses) {
+            Terrain.Release();
+            Renderer.release_terrain_pixels();
+        } else {
+            Terrain.Invalidate();
+        }
+#endif
         if (resetPoses && NativePoseStage) NativePoseStage->Reset();
         if (CensorActive && CensorSamples)
             std::printf("[vita-native-censor] end samples=%u mean_ms=%.3f max_ms=%.3f\n",
@@ -292,16 +312,42 @@ struct GpuPresenter::Impl {
         bool full = !Previous || !Layer.ready(w,h);
         if (!Layer.ensure(w,h)) return false;
         if (Previous && Previous->Frame->ImageGeneration != frame->ImageGeneration) {
-            ResetWorld(false);
+            if (KeepLotAtlas && ImageLifetime::AcrossEpoch(*Previous->Frame,*frame)) {
+                // Discard geometry/damage history before retiring old image
+                // owners. Observe + forget below runs before any atlas lookup.
+                Previous.reset();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                TerrainWasSeparate=false;
+                Terrain.Invalidate();
+#endif
+            } else ResetWorld(false);
             full = true;
             if (Profile && UseImageLifetime) ++Timings.imageEpochs;
         }
+        const bool pan=UseCameraLayer && prepared && (prepared->PanX || prepared->PanY) &&
+            Previous && prepared->HasDamageFor(Previous->Frame.get());
         if (Previous && Previous->Frame->Terrain != frame->Terrain) {
-            if(!UseImageLifetime)Renderer.forget({Previous->Frame->Terrain.get()});
-            full = true;
+            if (!UseImageLifetime
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                || frame->Terrain->TerrainDelta || Previous->Frame->Terrain->TerrainDelta
+#endif
+                ) Renderer.forget({Previous->Frame->Terrain.get()});
+            if (!pan) full=true;
         }
         const auto sceneStart=Stamp();
         auto next=prepared?prepared->Data:std::make_shared<Scene>(std::move(frame),UseGroupedDamage,Previous.get());
+        const ts::Image* separateTerrain=nullptr;
+        GLuint terrainTexture=0;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        if (UseTerrainTransfer) {
+            const auto work=Terrain.Prepare(Renderer,*next->Frame,Previous?Previous->Frame.get():nullptr);
+            if (work.Mode!=TerrainTransfer::Pass::Atlas) {
+                separateTerrain=next->Frame->Terrain.get();
+                terrainTexture=Terrain.TextureForDraw();
+            }
+            if (TerrainWasSeparate!=bool(separateTerrain) || (pan && !separateTerrain)) full=true;
+        }
+#endif
         const auto atlasStart=Stamp();
         const auto atlas = Renderer.atlas_resets();
         // A reset requires all of this frame's images to be in the atlas
@@ -316,7 +362,7 @@ struct GpuPresenter::Impl {
             // An existing packet image can acquire a new use (atlas sprite
             // or repeating mesh texture), so prepare the active draw list.
             // Already resident immutable images are only looked up.
-            if(!Renderer.prepare(next->List)) return false;
+            if (!Renderer.prepare_odh(next->List,separateTerrain)) return false;
             if(Profile)++Timings.imagePrepares;
             if(atlas!=Renderer.atlas_resets()) {
                 ImageOwners.Clear();
@@ -324,7 +370,7 @@ struct GpuPresenter::Impl {
             }
         } else if (full || !Previous || Previous->Frame->Images.size()!=next->Frame->Images.size() ||
             Renderer.atlas_resets()!=0) {
-            if(!Renderer.prepare(next->List)) return false;
+            if (!Renderer.prepare_odh(next->List,separateTerrain)) return false;
         }
         if (atlas!=Renderer.atlas_resets()) full=true;
         const auto damageStart=Stamp();
@@ -336,18 +382,25 @@ struct GpuPresenter::Impl {
             for (const auto& censor:next->Censors) dirty.push_back(censor.Bounds);
         }
         const auto drawStart=Stamp();
+        if (pan && !full) {
+            glDisable(GL_SCISSOR_TEST);
+            Layer.scroll(Renderer,prepared->PanX,prepared->PanY);
+        }
         Layer.bind();
         glEnable(GL_SCISSOR_TEST);
-        for (const auto& r : dirty) {
+        for (size_t k=0;k<dirty.size();++k) {
+            const auto& r=dirty[k];
             glScissor(int(r.x0),h-int(r.y1),int(r.x1-r.x0),int(r.y1-r.y0));
             glDepthMask(GL_TRUE); glClearDepth(1.0); glClearColor(0,0,0,1);
             glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-            if (!Renderer.draw_odh_depth(next->List,w,h,r)) {
+            if (!Renderer.draw_odh_depth(next->List,w,h,r,separateTerrain,terrainTexture,
+                    pan && !full ? &prepared->RegionCommands[k] : nullptr)) {
                 glDisable(GL_SCISSOR_TEST);
                 return false;
             }
         }
         glDisable(GL_SCISSOR_TEST);
+        if (pan && !full) ++CameraLayerScrolls;
         const auto censorStart=Stamp();
         for(const auto& censor:next->Censors)
             if (!Renderer.draw_odh_censor(censor.Bounds,censor.Block,censor.NearDepth,w,h)) return false;
@@ -384,6 +437,9 @@ struct GpuPresenter::Impl {
             Timings.posesDeferred+=next->Frame->AvatarPosesDeferred;
             for (const auto& rectangle:dirty) Timings.pixels+=static_cast<uint64_t>(Area(rectangle));
         }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        TerrainWasSeparate=bool(separateTerrain);
+#endif
         Previous = std::move(next);
         return true;
     }
@@ -456,6 +512,12 @@ GpuPresenter::GpuPresenter() : _Impl(std::make_unique<Impl>()) {}
 GpuPresenter::~GpuPresenter() = default;
 void GpuPresenter::EnableProfile(bool enabled) { _Impl->Profile=enabled; }
 void GpuPresenter::EnableDirectHud(bool enabled) { _Impl->DirectHud=enabled; }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+void GpuPresenter::EnableTerrainTransfer(bool enabled,bool cameraLayer) {
+    _Impl->UseTerrainTransfer=enabled;
+    _Impl->UseCameraLayer=enabled && cameraLayer;
+}
+#endif
 void GpuPresenter::EnableInvalidSpriteSkip(bool enabled) {
     _Impl->Renderer.set_skip_invalid_sprites(enabled);
 }
@@ -468,12 +530,13 @@ void GpuPresenter::EnableHudLifetimeRing(bool enabled) {
     _Impl->HudSlots=enabled?5:3;
     if (enabled) std::printf("[vita-native-hud] texture lifetime ring=%d\n",_Impl->HudSlots);
 }
-bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool preparedGeometry,bool ownedObjectGroups) {
+bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool preparedGeometry,bool ownedObjectGroups,bool reuseZoomPixels) {
     try {
         auto pool=std::make_shared<PosePool>(preparedGeometry);
         _Impl->NativePoseStage=std::make_unique<SceneStage>(
-            [pool](const auto& input,auto& output){pool->Build(input,output);},sceneWorker,_Impl->UseGroupedDamage,retainMeshes,mailbox,stableImageEpoch,ownedObjectGroups);
+            [pool](const auto& input,auto& output){pool->Build(input,output);},sceneWorker,_Impl->UseGroupedDamage,retainMeshes,mailbox,stableImageEpoch,ownedObjectGroups,reuseZoomPixels);
         _Impl->UseImageLifetime=stableImageEpoch;
+        _Impl->KeepLotAtlas=stableImageEpoch && reuseZoomPixels;
         std::printf("[vita-native-pose-prepared] enabled=%d\n",int(preparedGeometry));
         std::printf("[vita-native-image-lifetime] enabled=%d\n",int(stableImageEpoch));
         std::printf("[vita-native-owned-sprite-groups] enabled=%d\n",int(ownedObjectGroups));
@@ -493,11 +556,11 @@ void GpuPresenter::QueueNativeScene(std::shared_ptr<const PortableSceneFrame> sc
     }
 }
 
-bool GpuPresenter::BeginContinuousScene() {
+bool GpuPresenter::BeginContinuousScene(bool notifyPresenter) {
     if(!_Impl->NativePoseStage)return false;
     auto previous=CurrentScenePlan();
     if(previous && previous->Data!=_Impl->Previous)previous.reset();
-    return _Impl->NativePoseStage->BeginContinuous(std::move(previous));
+    return _Impl->NativePoseStage->BeginContinuous(std::move(previous),notifyPresenter,_Impl->UseCameraLayer);
 }
 
 bool GpuPresenter::PublishContinuousScene(std::shared_ptr<const VitaLotPublication> publication) {
@@ -506,8 +569,8 @@ bool GpuPresenter::PublishContinuousScene(std::shared_ptr<const VitaLotPublicati
     return _Impl->NativePoseStage && _Impl->NativePoseStage->SubmitContinuous(std::move(publication));
 }
 
-std::optional<ContinuousScenePublication> GpuPresenter::TakeContinuousScene() {
-    return _Impl->NativePoseStage?_Impl->NativePoseStage->TakeContinuous():std::nullopt;
+std::optional<ContinuousScenePublication> GpuPresenter::TakeContinuousScene(unsigned waitUs) {
+    return _Impl->NativePoseStage?_Impl->NativePoseStage->TakeContinuous(waitUs):std::nullopt;
 }
 
 void GpuPresenter::SetContinuousDisplayed(ScenePlan plan) {
@@ -524,6 +587,10 @@ void GpuPresenter::RequestContinuousSceneStop() {
 }
 
 ContinuousSceneStats GpuPresenter::EndContinuousScene() {
+    if (_Impl->UseCameraLayer && _Impl->CameraLayerScrolls) {
+        std::printf("[vita-camera-layer] completed_scrolls=%u\n",_Impl->CameraLayerScrolls);
+        _Impl->CameraLayerScrolls=0;
+    }
     return _Impl->NativePoseStage?_Impl->NativePoseStage->EndContinuous():ContinuousSceneStats{};
 }
 

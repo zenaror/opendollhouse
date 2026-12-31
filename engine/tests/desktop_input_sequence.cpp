@@ -227,12 +227,52 @@ static void InactiveQuitIsInertAndRetained() {
           "later-poll inactive quit must also be inert");
     InputSequence active;active.Push(stale,Kind::Action,true);active.SetFocused(false);
     active.Next();Check(active.Next().Quit,"focus loss after queued close must preserve it");
+
+}
+
+static void NativeOwnerCameraState() {
+    InputSequence queue;
+    auto camera=Pointer(120,150);
+    queue.Push(camera,Kind::State);
+    queue.Next();
+    float x=0,y=0;
+    camera.CircleX=.45f;camera.CircleY=-.20f;
+    queue.Push(camera,Kind::State);
+    Check(queue.TakeCameraState(x,y) && x==.45f && y==-.20f && !queue.Pending(),
+          "the stationary pointer lets the Life owner take the camera sample");
+    queue.Push(camera,Kind::State);
+    Check(!queue.TakeCameraState(x,y) && !queue.Pending(),"a held sample is not queued repeatedly");
+    camera.CircleX=camera.CircleY=0;
+    queue.Push(camera,Kind::State);
+    Check(queue.TakeCameraState(x,y) && x==0 && y==0,"neutral reaches the owner");
+    camera.CircleX=.5f;camera.TouchX=121;
+    queue.Push(camera,Kind::State);
+    Check(!queue.TakeCameraState(x,y) && queue.Pending()==1,"pointer moves keep the normal input owner");
+    const auto moved=queue.Next();
+    Check(moved.Input.TouchX==121 && moved.Input.CircleX==.5f,"camera sample follows its queued pointer");
+    queue.Push(Pointer(121,150,true),Kind::Action);
+    queue.Push(camera,Kind::State);
+    Check(!queue.TakeCameraState(x,y),"camera sampling must not pass a button edge");
+    Check(queue.Next().Input.TouchDown && queue.Next().Input.TouchX==121,"click then camera state");
+    queue.SetFocused(false);
+    Check(!queue.TakeCameraState(x,y) && queue.Next().Input.PointerCancelled,
+          "focus cancellation needs to reach the normal owner");
+    queue.SetFocused(true);
+    queue.BeginPoll();
+    auto neutral=Pointer(-1,-1);
+    queue.Push(neutral,Kind::State);
+    queue.Next();
+    neutral.Down=simapp::BTN_A;
+    neutral.CircleX=.25f;
+    queue.Push(neutral,Kind::State);
+    Check(!queue.TakeCameraState(x,y) && queue.Next().Input.Down==simapp::BTN_A,
+          "an action must not be consumed as a camera sample");
 }
 
 int main() {
     try {
-        OutsideRelease();DifferentTargetsAndRapidClicks();FocusBeforeText();MotionAndState();CancellationAndBounds();QuitAndModifiers();SecondaryCameraCapture();CameraBlockedOriginsAndEdges();InactiveFocusRejectsHoverMotion();InactiveQuitIsInertAndRetained();
-        std::cout<<"desktop input sequence: 10 grouped regression scenarios passed\n";
+        OutsideRelease();DifferentTargetsAndRapidClicks();FocusBeforeText();MotionAndState();CancellationAndBounds();QuitAndModifiers();SecondaryCameraCapture();CameraBlockedOriginsAndEdges();InactiveFocusRejectsHoverMotion();InactiveQuitIsInertAndRetained();NativeOwnerCameraState();
+        std::cout<<"desktop input sequence: 11 grouped regression scenarios passed\n";
         return EXIT_SUCCESS;
     } catch(const std::exception& error) {
         std::cerr<<"desktop input sequence: "<<error.what()<<'\n';return EXIT_FAILURE;

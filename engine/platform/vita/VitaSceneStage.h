@@ -30,7 +30,7 @@ public:
         double WorkerMs=0, WaitMs=0;
         bool Stale=false;
     };
-    SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool ownedObjectGroups=false);
+    SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false);
     ~SceneStage();
     bool Asynchronous() const { return bool(Worker); }
     struct WaitTotals {uint64_t Count=0;double Milliseconds=0;};
@@ -43,9 +43,9 @@ public:
     void Reset();
     // A continuous CPU-only consumer for the Life producer. Only Submit is
     // called by the game owner; the remaining public calls belong to the host.
-    bool BeginContinuous(ScenePlan previous);
+    bool BeginContinuous(ScenePlan previous, bool notifyPresenter=false,bool retainCameraLayer=false);
     bool SubmitContinuous(std::shared_ptr<const VitaLotPublication> publication);
-    std::optional<ContinuousScenePublication> TakeContinuous();
+    std::optional<ContinuousScenePublication> TakeContinuous(unsigned waitUs=0);
     void SetContinuousDisplayed(ScenePlan previous);
     bool ContinuousFailed() const;
     void RequestContinuousStop();

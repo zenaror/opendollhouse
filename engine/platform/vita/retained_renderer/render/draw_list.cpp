@@ -3,6 +3,9 @@
  * ODH retains its own world, simulation and resource pipeline.
  */
 #include "render/draw_list.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/PortableTerrainDelta.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -91,6 +94,12 @@ struct Target {
 void draw_sprite(Target &t, const DrawCmd &c)
 {
     const Image &img = *c.image;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    std::vector<uint32_t> scratch;
+    const auto* pixels=FSO::LotView::PortableTerrainDelta::Read(img,scratch);
+#else
+    const auto* pixels=img.rgba.data();
+#endif
     const bool has_depth = c.depth != DepthMode::None;
     for (int sy = c.src_y; sy < c.src_y + c.src_h && sy < img.height; sy++) {
         const int y = c.y + t.dy + (c.flip_v ? img.height - 1 - sy : sy);
@@ -100,7 +109,7 @@ void draw_sprite(Target &t, const DrawCmd &c)
             const int x = c.x + t.dx + (c.flip_h ? img.width - 1 - sx : sx);
             if (x < 0 || x >= t.canvas.width)
                 continue;
-            uint32_t color = img.rgba[size_t(sy) * img.width + sx];
+            uint32_t color = pixels[size_t(sy) * img.width + sx];
             if (!(color >> 24))
                 continue;
             if (c.color) {   // tinted (text): multiply each channel

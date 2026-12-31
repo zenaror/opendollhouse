@@ -50,6 +50,10 @@ public:
     bool IsLoose(const std::string& lowerName) const;
     bool IsArchived(const std::string& lowerName) const;
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    const std::string* LoosePath(const std::string& name) const {
+        const auto* e=Find(name);
+        return e && e->Far<0 && e->Offset<LoosePaths.size() ? &LoosePaths[e->Offset] : nullptr;
+    }
     bool ArchiveRange(const std::string& lowerName, FSO::Files::FileReadRange& range) const {
         const auto* e=Find(lowerName);
         if (!e || e->Far<0 || size_t(e->Far)>=FarPaths.size() || !e->Size) return false;
@@ -102,6 +106,12 @@ public:
 #if defined(__vita__)
     // Build the existing name index during a loading screen, without retaining parsed meshes.
     bool PrepareSuitNamesForLoading();
+#endif
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    const std::string* IndexedSuitHost(const std::string& name) const {
+        const auto it=SkinHostBCF.find(name);
+        return it==SkinHostBCF.end() ? nullptr : &it->second;
+    }
 #endif
     std::unordered_map<std::string, std::string> SkelHostBCF;
 

@@ -9,6 +9,9 @@
 #include "world/utils/MosaicDepth.h"
 #include "world/WorldState.h"
 #include "world/PortableScene.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/utils/PortableTerrainWork.h"
+#endif
 #include "common/TS1/TS1TerrainLighting.h"
 #include "common/VitaLotTrace.h"
 #include "common/VitaReplayFloorTrace.h"
@@ -46,7 +49,11 @@ static WorldObjectRenderInfo* GetRenderInfo(WorldComponent* component) {
 // overlap is reusable where neither clip boundary can affect a four-pixel
 // strip. Include the vacated area so the overscan also matches a cold render.
 static std::vector<st::Rectangle> TerrainPanAreas(const st::Rectangle& old, const st::Rectangle& view,
-                                                   int stripHeight, int bufferWidth, int bufferHeight) {
+                                                   int stripHeight, int bufferWidth, int bufferHeight
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                                                   , bool worldDither=false
+#endif
+                                                   ) {
     std::vector<st::Rectangle> areas;
     const int dx = view.X-old.X, dy = view.Y-old.Y;
     if (!dx && !dy) return areas;
@@ -61,12 +68,20 @@ static std::vector<st::Rectangle> TerrainPanAreas(const st::Rectangle& old, cons
     // rows even in the interior. Floor sprites can occlude or blend with this
     // terrain, so redraw their normal layer order across the changed view.
     const int marginX = dx ? 3 : 0;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    const int marginY = dy && !worldDither ? stripHeight+4 : 0;
+#else
     const int marginY = dy ? stripHeight+4 : 0;
+#endif
     const int x0 = std::max<int32_t>(left,std::max<int32_t>(old.Left(),view.Left())+marginX);
     const int y0 = std::max<int32_t>(top,std::max<int32_t>(old.Top(),view.Top())+marginY);
     const int x1 = std::min<int32_t>(right,std::min<int32_t>(old.Right(),view.Right())-marginX);
     const int y1 = std::min<int32_t>(bottom,std::min<int32_t>(old.Bottom(),view.Bottom())-marginY);
-    if ((dy%2)!=0 || x1<=x0 || y1<=y0) {
+    if (((dy%2)!=0
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+         && !worldDither
+#endif
+         ) || x1<=x0 || y1<=y0) {
         add(left,top,right,bottom);
     } else {
         add(left,top,right,y0);
@@ -413,14 +428,58 @@ void World2D::ReleaseSoftwareLayers() {
     Invalidate();
 }
 
-void World2D::CapturePortableFrame(WorldState& state,bool commandsChanged,bool terrainChanged,bool textureChanged) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+std::vector<st::Rectangle> World2D::RepaintPortableTerrainPan(WorldState& state, st::Point shift) {
+    if (!shift.X && !shift.Y) return {};
+    const int w=Composite.Width,h=Composite.Height;
+    const st::Rectangle viewport(0,0,w,h);
+    const st::Rectangle translated(shift.X,shift.Y,w,h);
+    auto strips=TerrainPanAreas(translated,viewport,0,w,h,true);
+    int64_t area=0;
+    for (const auto& strip:strips) area+=int64_t(strip.Width)*strip.Height;
+    if (strips.empty() || area>int64_t(w)*h/4) return {};
+
+    // The published image owns the interior. In patch mode the CPU target
+    // is scratch for the exposed strips, including their depth test.
+    if (!PortableSceneCollector::UseRetainedCameraPan)
+        ShiftBuffer(Composite,shift.X,shift.Y);
+    struct ResetClip {
+        Framebuffer& Buffer;
+        ~ResetClip() { Buffer.ResetClip(); }
+    } reset{Composite};
+    for (const auto& strip:strips) {
+        Composite.SetClip(strip.Left(),strip.Top(),strip.Right(),strip.Bottom());
+        Composite.ClearRect(strip.Left(),strip.Top(),strip.Right(),strip.Bottom(),ClearColor);
+        Blueprint->Terrain->DrawInto(state,Composite);
+        ++TerrainPanRedraws;
+        TerrainPanPixels+=int64_t(strip.Width)*strip.Height;
+    }
+    return strips;
+}
+#endif
+
+void World2D::CapturePortableFrame(WorldState& state,bool commandsChanged,bool terrainChanged,bool textureChanged
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    , st::Point terrainPan, bool reuseTerrain, bool panOnly
+#endif
+) {
     auto* scene=state.PortableScene;
     auto* _2d=state._2D;
     const int bw=Composite.Width,bh=Composite.Height;
     scene->EnableRawObjects(state.PortableRawObjects,state.PortableRawInstances);
     scene->EnableSpriteGroups(state.PortableSpriteGroups||state.PortableRawObjects);
     scene->Begin(bw,bh);
+#if defined(__vita__)
+    if (PortableSceneCollector::RecordCamera) {
+        const auto center=state.CenterTile();
+        scene->SetCamera({center.X,center.Y,int(state.Rotation()),int(state.Zoom())});
+    }
+#endif
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (commandsChanged) scene->InvalidateCommands(panOnly && PortableSceneCollector::UseRetainedCameraPan);
+#else
     if (commandsChanged) scene->InvalidateCommands();
+#endif
     struct RestoreBatch {
         WorldState& State;
         Utils::_2DWorldBatch& Batch;
@@ -440,9 +499,23 @@ void World2D::CapturePortableFrame(WorldState& state,bool commandsChanged,bool t
     Composite.CacheLight = AmbientLight;
     Composite.CacheOutsideLight = OutsideLight;
     if (terrainChanged || !scene->HasTerrain()) {
-        Composite.ClearRect(0,0,bw,bh,ClearColor);
-        if (Blueprint->Terrain) Blueprint->Terrain->DrawInto(state,Composite);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        struct RestoreDither {
+            bool Previous=PortableTerrainWork::InWorldDitherTerrain;
+            ~RestoreDither() { PortableTerrainWork::InWorldDitherTerrain=Previous; }
+        } restoreDither;
+        PortableTerrainWork::InWorldDitherTerrain=reuseTerrain;
+        auto strips=RepaintPortableTerrainPan(state,terrainPan);
+        if (strips.empty()) {
+#endif
+            Composite.ClearRect(0,0,bw,bh,ClearColor);
+            if (Blueprint->Terrain) Blueprint->Terrain->DrawInto(state,Composite);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        }
+        scene->SetTerrain(Composite,terrainPan,std::move(strips));
+#else
         scene->SetTerrain(Composite);
+#endif
     }
     if (!scene->AppendArchitecture()) {
         if (Blueprint->Floors) {
@@ -546,6 +619,12 @@ void World2D::PreDraw(WorldState& state) {
     RenderPondAntialiasing = state.OriginalSpriteAntialiasing;
     auto redrawWall = false;
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    bool zoomRequested=false;
+    bool resetView=redrawFloor || !CompositeValid || !Blueprint->Terrain ||
+        Blueprint->Terrain->TerrainDirty || Blueprint->Terrain->DrawGrid;
+#endif
+    bool gridChanged = false;
     auto recacheWalls = false;
     auto recacheFloors = false;
     auto recacheTerrain = false;
@@ -574,7 +653,19 @@ void World2D::PreDraw(WorldState& state) {
             trace.ScrollChanges += item.Type == BlueprintDamageType::SCROLL;
         }
 #endif
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        if (item.Type==BlueprintDamageType::ZOOM) zoomRequested=true;
+        if (item.Type==BlueprintDamageType::FLOOR_CHANGED || item.Type==BlueprintDamageType::WALL_CHANGED ||
+            item.Type==BlueprintDamageType::LEVEL_CHANGED || item.Type==BlueprintDamageType::ROTATE ||
+            item.Type==BlueprintDamageType::PRECISE_ZOOM || item.Type==BlueprintDamageType::ROOM_CHANGED)
+            resetView=true;
+#endif
         switch (item.Type) {
+            case BlueprintDamageType::EDIT_GRID_CHANGED:
+                gridChanged = true;
+                floorCommandsChanged = true;
+                recacheObjects = recacheWalls = true;
+                break;
             case BlueprintDamageType::ROTATE:
             case BlueprintDamageType::ZOOM:
             case BlueprintDamageType::LEVEL_CHANGED:
@@ -673,6 +764,8 @@ void World2D::PreDraw(WorldState& state) {
         if (recacheWalls) redrawWall = true;
         if (recacheObjects) redrawStaticObjects = true;
     }
+    if (gridChanged && (!state.PortableScene || (Blueprint->Terrain && Blueprint->Terrain->TerrainDirty)))
+        redrawFloor = recacheTerrain = true;
     damage.clear();
     st::Rectangle cutRect; // buffer-independent world pixels; Width 0 = nothing
     if (cutChanged && !redrawWall) {
@@ -698,6 +791,9 @@ void World2D::PreDraw(WorldState& state) {
 
     int32_t bw = (int32_t)state.WorldSpace.WorldPxWidth + SCROLL_BUFFER, bh = (int32_t)state.WorldSpace.WorldPxHeight + SCROLL_BUFFER;
     AmbientLight = Blueprint->RoomColors.data();
+#if defined(__vita__) || defined(ODH_VITA_TERRAIN_STRIPS)
+    const auto previousOutside = OutsideLight;
+#endif
     // Roofs and legacy terrain use the settled outside sprite color.
     OutsideLight = Blueprint->Light.size() > 1 ? Blueprint->RoomColors[1] : state.OutsideColor;
     if (OutsideLight.A == 0) OutsideLight = st::Color::White();
@@ -815,6 +911,12 @@ void World2D::PreDraw(WorldState& state) {
 #if defined(__vita__)
     if(vitaTrace::Enabled&&(terrainPeriod!=RenderTerrainPeriod||terrainDetail!=RenderTerrainDetail))trace.InvalidationMask|=1024u;
 #endif
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (state.PortableScene && PortableSceneCollector::PrepareZoomGround &&
+        (resetView || terrainPeriod!=RenderTerrainPeriod || terrainDetail!=RenderTerrainDetail ||
+         visualGeometryChanged || visualModeChanged || state.RenderingThumbnail))
+        state.PortableScene->DropZoomGround();
+#endif
     redrawFloor |= terrainPeriod != RenderTerrainPeriod || terrainDetail != RenderTerrainDetail;
     RenderTerrainPeriod = terrainPeriod;
     RenderTerrainDetail = terrainDetail;
@@ -840,6 +942,31 @@ void World2D::PreDraw(WorldState& state) {
         const bool camera = !HaveOrigin || Origin != pxOffset;
         const bool clearChanged = ClearColor != RenderClearColor;
         RenderClearColor=ClearColor;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        const bool reuseTerrain=PortableSceneCollector::UseTerrainStrips &&
+            Blueprint->Terrain && terrainPeriod>=0 && !state.RenderingThumbnail &&
+            state.BuildMode()==0 && !Blueprint->Terrain->DrawGrid;
+        const bool terrainModeChanged=WorldDitherTerrain!=reuseTerrain;
+        WorldDitherTerrain=reuseTerrain;
+        const auto displacement=Origin-pxOffset;
+        st::Point terrainPan{};
+        bool sameTerrainLight=previousOutside==OutsideLight;
+#if defined(__vita__)
+        // The retained original terrain stores unlit pixels. A changed room
+        // palette still invalidates sprite commands, not the backdrop strips.
+        if (state.PortableReuseTerrainOnRoomLight && Composite.DeferredOutsideTint)
+            sameTerrainLight=true;
+#endif
+        if (reuseTerrain && !terrainModeChanged && !dimensions && !clearChanged && !redrawFloor &&
+            !StaticFloor.Valid && camera && HaveOrigin && CompositeValid && scene->HasTerrain() &&
+            sameTerrainLight &&
+            std::abs(displacement.X)<=PortableTerrainWork::MaxPanStep &&
+            std::abs(displacement.Y)<=PortableTerrainWork::MaxPanStep) {
+            const int dx=int(displacement.X),dy=int(displacement.Y);
+            if (displacement.X==float(dx) && displacement.Y==float(dy))
+                terrainPan={dx,dy};
+        }
+#endif
         if (dimensions) Composite.Resize(bw,bh);
         Origin = pxOffset;
         HaveOrigin = true;
@@ -850,13 +977,59 @@ void World2D::PreDraw(WorldState& state) {
             scene->InvalidateImages();
             PortableTextureGeneration = _2d->TextureGeneration();
         }
-        const bool commandsChanged=dimensions || camera || clearChanged || redrawFloor || redrawWall || cutChanged ||
+        const bool commandsChanged=dimensions || camera || clearChanged || redrawFloor || gridChanged || redrawWall || cutChanged ||
             relight || visualGeometryChanged || redrawStaticObjects;
         if (shadowChanged && !commandsChanged) scene->InvalidateArchitecture();
+        bool terrainRelight=relight;
+#if defined(__vita__)
+        // The backdrop is rasterized with deferred tint. Room-light changes
+        // still rebuild commands and shadows. Actual terrain inputs have
+        // their own invalidations above.
+        // The grid is depth-tested black over untinted terrain. Relighting
+        // must still refresh commands, but need not evict either backdrop.
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        const bool editUnlit = PortableTerrainWork::KeepEntryViews &&
+            PortableSceneCollector::UseEditGround && Composite.DeferredOutsideTint &&
+            terrainPeriod >= 0 && Blueprint->Terrain && !Blueprint->Terrain->TerrainDirty;
+#else
+        constexpr bool editUnlit = false;
+#endif
+        if (state.PortableReuseTerrainOnRoomLight && !state.RenderingThumbnail &&
+            (state.BuildMode()==0 || editUnlit))
+            terrainRelight=false;
+#endif
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        if (terrainRelight || textureChanged) terrainPan={};
+        const bool panOnly=(terrainPan.X || terrainPan.Y) && !redrawWall && !cutChanged &&
+            !relight && !visualGeometryChanged && !redrawStaticObjects;
+        bool redrawGround = dimensions || camera || clearChanged || redrawFloor || gridChanged ||
+                            terrainRelight || terrainModeChanged;
+        if (redrawGround && PortableSceneCollector::UseEditGround) {
+            const bool gridOnly = gridChanged && !redrawFloor && !camera && !dimensions &&
+                !clearChanged && !textureChanged && !terrainRelight && !state.RenderingThumbnail &&
+                CompositeValid && Blueprint->Terrain && !Blueprint->Terrain->TerrainDirty &&
+                !Blueprint->Terrain->DrawGrid && terrainPeriod >= 0 &&
+                PortableSceneCollector::UseRetainedCameraPan;
+            redrawGround = !scene->ReuseEditingGround(gridOnly, state.BuildMode() > 0);
+        }
+        if (PortableSceneCollector::PrepareZoomGround) {
+            if (dimensions || clearChanged || (camera && !zoomRequested)) scene->DropZoomGround();
+            else if (redrawGround && zoomRequested && reuseTerrain && !gridChanged &&
+                     scene->RestoreZoomGround(state,ClearColor,terrainPan))
+                redrawGround=terrainPan.X || terrainPan.Y;
+        }
         CapturePortableFrame(state,commandsChanged,
-            dimensions || camera || clearChanged || redrawFloor || relight,textureChanged);
+            redrawGround,
+            textureChanged,terrainPan,reuseTerrain,panOnly);
+#else
+        CapturePortableFrame(state,commandsChanged,
+            dimensions || camera || clearChanged || redrawFloor || terrainRelight,textureChanged);
+#endif
         return;
     }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    WorldDitherTerrain=false;
+#endif
     bool sizeChanged = Composite.Width != bw || Composite.Height != bh;
     auto newOrigin = GetBufferOrigin(pxOffset);
     const bool bufferShifted = HaveOrigin && newOrigin != Origin;

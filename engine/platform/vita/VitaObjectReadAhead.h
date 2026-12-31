@@ -12,10 +12,15 @@ class ObjectReadAhead final : public FSO::Files::FileReadAhead {
 public:
     explicit ObjectReadAhead(bool warmMagicVisitors = false, bool warmMagicJanitor = false,
                              bool warmVisitorTextures = false, bool warmMagicArrival = false,
-                             bool warmVisitorRanges = false);
+                             bool warmVisitorRanges = false, bool warmLoose = false);
     ~ObjectReadAhead() override;
     void Bind(simapp::LotSession& lot);
+    void PrepareFameResources(simapp::LotSession& lot, bool decodeTextures=false);
+    void PreparePetEffects(simapp::LotSession& lot);
     bool CopyIfReady(const std::string& path,int64_t offset,void* dst,size_t length) override;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    bool CopyWholeIfReady(const std::string& path,std::vector<uint8_t>& out) override;
+#endif
     void ForgetFile(const std::string& path) override;
     void Clear() override;
 private:

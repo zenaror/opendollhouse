@@ -2,10 +2,12 @@
 #include "VitaLotSpritePrefetch.h"
 #include "app/LotSession.h"
 #include "content/ContentManager.h"
+#include "common/VitaSpritePayloadCache.h"
 #include "files/LoadProgress.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/DGRP.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/SPR.h"
 #include "files/formats/iff/chunks/SPR2.h"
 #include "simantics/VM.h"
 #include "simantics/entities/VMGameObject.h"
@@ -103,8 +105,8 @@ std::vector<SpritePayloadRequest> DiscoverLotSpritePayloads(
 }
 // Only inspect metadata already materialized by the initial scene. Calling
 // IffFile::Get here would introduce additional deferred I/O during loading.
-static std::vector<SpritePayloadRequest> DiscoverRotationSpritePayloads(
-        simapp::LotSession& lot,size_t byteBudget,double timeBudgetMs) {
+static std::vector<SpritePayloadRequest> DiscoverCameraSpritePayloads(
+        simapp::LotSession& lot,size_t byteBudget,double timeBudgetMs,bool zoomPayloads=false) {
     std::vector<SpritePayloadRequest> requests;
     if (!lot.VM() || !lot.World() || !byteBudget || timeBudgetMs<=0) return requests;
     const auto started=Clock::now();
@@ -117,15 +119,21 @@ static std::vector<SpritePayloadRequest> DiscoverRotationSpritePayloads(
     std::unordered_map<IffFile*,std::unordered_map<uint16_t,SPR2*>> resident;
     std::set<std::tuple<std::string,int64_t,size_t>> seen;
     size_t used=0;
-    for (unsigned delta:{1u,3u,2u}) {
-        const auto candidate=(rotation+delta)%4;
+    // Inspect the two other levels without touching the live camera.
+    // Gather candidates before admission so large close-ups cannot starve
+    // a whole zoom level. Requests carry metadata, never decoded pixels.
+    const unsigned choices=zoomPayloads ? 2 : 3;
+    const unsigned rotations[]={1,3,2};
+    for (unsigned index=0;index<choices;++index) {
+        const auto candidate=zoomPayloads ? rotation : (rotation+rotations[index])%4;
+        const auto level=zoomPayloads ? (zoom+index)%3+1 : zoom;
         for (auto* entity:lot.VM()->Entities) {
             if (expired() || requests.size()>=1024) return requests;
             auto* object=dynamic_cast<VMGameObject*>(entity);
             if (!object || object->Dead || object->GhostImage) continue;
             const auto* view=dynamic_cast<FSO::LotView::Components::ObjectComponent*>(object->WorldUI.get());
             if (!view || !view->VisibleForRendering() || !view->DGRP || !view->DGRP->ChunkParent) continue;
-            const auto* image=view->DGRP->GetImage(static_cast<uint32_t>(view->Direction),zoom,candidate);
+            const auto* image=view->DGRP->GetImage(static_cast<uint32_t>(view->Direction),level,candidate);
             if (!image) continue;
             auto* iff=view->DGRP->ChunkParent;
             auto [entry,inserted]=resident.try_emplace(iff);
@@ -156,6 +164,202 @@ static std::vector<SpritePayloadRequest> DiscoverRotationSpritePayloads(
     return requests;
 }
 
+// Use only graphics already resident in the initial scene. Never change
+// camera, advance a tick, or seek to a sprite to build a speculative image.
+std::shared_ptr<const std::vector<FSO::LotView::PortableRawSprite>>
+DiscoverZoomSprites(simapp::LotSession& lot,const FSO::Files::VitaSpritePayloadCache& bank) {
+    using namespace FSO::LotView;
+    using namespace FSO::Files::Formats::IFF::Chunks;
+    if (!lot.World() || !lot.VM()) return {};
+    auto scene=lot.World()->PortableFrame();
+    if (!scene) return {};
+    auto hints=std::make_shared<std::vector<PortableRawSprite>>();
+    std::unordered_map<int,const PortableRawSpriteGroup*> objects;
+    for (const auto& group:scene->RawObjectSprites)
+        if (group && group->Instance.Appearance) objects.emplace(group->Instance.Object,group.get());
+    const auto start=Clock::now();
+    const auto zoom=unsigned(lot.World()->State.Zoom());
+    const auto rotation=unsigned(lot.World()->State.Rotation());
+    using Iff=FSO::Files::Formats::IFF::IffFile;
+    std::unordered_map<Iff*,std::unordered_map<uint16_t,const SPR2*>> resident;
+    // Predict the footprint only for loading. Actual draws still test
+    // visibility against the live camera and the decoded dimensions.
+    if (zoom<1 || zoom>3) return {};
+    for (unsigned level:{3u,2u,1u}) if (level!=zoom) {
+        for (auto* entity:lot.VM()->Entities) {
+            if (hints->size()>=384 || Clock::now()-start>std::chrono::milliseconds(150)) return hints;
+            if (!entity || entity->Dead || entity->GhostImage) continue;
+            auto it=objects.find(entity->ObjectID);
+            if (it==objects.end()) continue;
+            const auto* view=dynamic_cast<Components::ObjectComponent*>(entity->WorldUI.get());
+            if (!view || !view->DGRP || !view->DGRP->ChunkParent) continue;
+            auto* iff=view->DGRP->ChunkParent;
+            const auto* image=view->DGRP->GetImage(unsigned(view->Direction),level,rotation);
+            if (!image) continue;
+            const auto& instance=it->second->Instance;
+            const auto& appearance=*instance.Appearance;
+            if (image->Sprites.size()!=appearance.size()) continue;
+            auto [chunks,added]=resident.try_emplace(iff);
+            if (added) for (auto* raw:iff->SilentListAll()) {
+                if (raw->ChunkProcessed && raw->GetTypeKey()==SPR2::TYPE)
+                    chunks->second.emplace(raw->ChunkID,static_cast<SPR2*>(raw));
+            }
+            for (size_t i=0;i<appearance.size() && hints->size()<384;++i) {
+                const auto& entry=appearance[i];
+                if (!instance.Active(entry) || !entry.Sprite.Asset ||
+                    entry.Sprite.Asset->Path!=iff->SourcePath) continue;
+                const auto& sprite=image->Sprites[i];
+                const auto found=chunks->second.find(uint16_t(sprite.SpriteID));
+                if (found==chunks->second.end()) continue;
+                const auto* chunk=found->second;
+                if (!chunk || chunk->AddedByPatch || sprite.SpriteFrameIndex>=chunk->Frames.size()) continue;
+                const auto* frame=chunk->Frames[sprite.SpriteFrameIndex].get();
+                if (!frame || frame->SrcSize<16) continue;
+                const auto* slot=bank.Find(iff->SourcePath,frame->SrcOffset,frame->SrcSize);
+                if (!slot) continue;
+                const auto current=instance.Place(entry,false);
+                const float scale=float(1u<<level)/float(1u<<zoom);
+                const float x=(current.X-scene->Width*0.5f)*scale+scene->Width*0.5f;
+                const float bottom=(current.Y(0)-scene->Height*0.5f)*scale+scene->Height*0.5f;
+                const auto* bytes=bank.Bytes.data()+slot->Start+slot->PathSize;
+                const int width=bytes[0]+256*bytes[1],height=bytes[2]+256*bytes[3];
+                constexpr float pad=24.f;
+                const bool likely=x+width>=-pad && x<scene->Width+pad &&
+                    bottom>=-pad && bottom-height<scene->Height+pad;
+                if (!likely) continue;
+                auto asset=std::make_shared<PortableRawSpriteAsset>();
+                asset->Path=iff->SourcePath;asset->Offset=frame->SrcOffset;asset->Length=frame->SrcSize;
+                asset->DefaultPalette=chunk->DefaultPaletteID;asset->Version=frame->EncodedVersion();
+                asset->Palettes=entry.Sprite.Asset->Palettes;
+                PortableRawSprite hint;
+                hint.Asset=std::move(asset);hint.Flip=sprite.Flip();
+                instance.Styles[(sprite.Flags&DGRPSpriteFlags::Luminous)>0?1:0].Apply(hint);
+                hints->push_back(std::move(hint));
+            }
+        }
+    }
+    return hints;
+}
+
+std::vector<SpritePayloadRequest> DiscoverSharedSpritePayloads(simapp::LotSession& lot,bool zoomPayloads) {
+    if (!lot.World() || !lot.VM()) return {};
+    using Cache=FSO::Files::VitaSpritePayloadCache;
+    const size_t byteBudget=zoomPayloads ? Cache::ZoomBytes : Cache::DefaultBytes;
+    std::vector<SpritePayloadRequest> requests;
+    std::set<std::tuple<std::string,int64_t,size_t>> seen;
+    size_t used=0;
+    // The first scene has already captured its raw descriptors inside
+    // loading. Give its visible assets priority over other rotations.
+    const auto frame=lot.World()->PortableFrame();
+    if (frame) for (const auto& group:frame->RawObjectSprites) if (group) {
+        group->Visit([&](const FSO::LotView::PortableRawSprite& sprite) {
+            const auto& asset=sprite.Asset;
+            if (!asset || asset->Path.empty() || requests.size()>=1024 ||
+                asset->Path.size()>byteBudget-used || asset->Length>byteBudget-used-asset->Path.size()) return;
+            if (asset->HasHeader && ((asset->KnownFlags&3)!=3 ||
+                !sprite.Visible(asset->KnownWidth,asset->KnownHeight,frame->Width,frame->Height))) return;
+            if (!seen.emplace(asset->Path,asset->Offset,asset->Length).second) return;
+            requests.push_back({asset->Path,asset->Offset,asset->Length});
+            used+=asset->Path.size()+asset->Length;
+        },false);
+    }
+
+    const auto appendCamera=[&](bool zoomOnly) {
+        if (used>=byteBudget || requests.size()>=1024) return;
+        auto extra=DiscoverCameraSpritePayloads(lot,zoomOnly ? SIZE_MAX : byteBudget-used,500,zoomOnly);
+        if (zoomOnly) std::stable_sort(extra.begin(),extra.end(),[](const auto& a,const auto& b) {
+            return a.Length<b.Length;
+        });
+        for (auto& request:extra) {
+            if (requests.size()>=1024) break;
+            if (request.Path.size()>byteBudget-used || request.Length>byteBudget-used-request.Path.size() ||
+                !seen.emplace(request.Path,request.Offset,request.Length).second) continue;
+            used+=request.Path.size()+request.Length;
+            requests.push_back(std::move(request));
+        }
+    };
+    // Preserve every existing rotation hit when the experiment is on.
+    appendCamera(false);
+    if (zoomPayloads) {
+        // Follow only already used sides/tiles. Include the current level
+        // because a round trip drops its decoded sprites too.
+        const auto collect=[&](auto* far,auto* medium,auto* near,bool allFrames=false) {
+            const auto* current=lot.World()->State.Zoom()==FSO::LotView::WorldZoom::Far ? far :
+                lot.World()->State.Zoom()==FSO::LotView::WorldZoom::Medium ? medium : near;
+            if (!current) return;
+            for (size_t i=0;i<current->Frames.size() && requests.size()<1024;++i) {
+                if (!current->Frames[i] || (!allFrames && !current->Frames[i]->HasColor())) continue;
+                for (const auto* chunk:{medium,near,far}) {
+                    if (!chunk || !chunk->ChunkParent || i>=chunk->Frames.size()) continue;
+                    const auto* frame=chunk->Frames[i].get();
+                    const auto& path=chunk->ChunkParent->SourcePath;
+                    if (!frame || frame->SrcOffset<0 || !frame->SrcSize || frame->SrcSize>256*1024 ||
+                        requests.size()>=1024 || path.empty() || path.size()>byteBudget-used ||
+                        frame->SrcSize>byteBudget-used-path.size() ||
+                        !seen.emplace(path,frame->SrcOffset,frame->SrcSize).second) continue;
+                    requests.push_back({path,frame->SrcOffset,frame->SrcSize});
+                    used+=path.size()+frame->SrcSize;
+                }
+            }
+        };
+        const auto* content=FSO::Content::Content::Get();
+        if (content && content->WorldWalls) {
+            auto& walls=*content->WorldWalls;
+            for (const auto& item:walls.Styles()) {
+                const auto& style=item.second;
+                collect(style.WallsUpFar,style.WallsUpMedium,style.WallsUpNear);
+                collect(style.WallsDownFar,style.WallsDownMedium,style.WallsDownNear);
+            }
+            const auto& j=walls.Junctions;
+            collect(j.Far,j.Medium,j.Near);
+            for (uint16_t i=0;i<256;++i)
+                if (auto* w=walls.Get(i,true)) collect(w->Far,w->Medium,w->Near);
+        }
+        if (content && content->WorldFloors) {
+            auto& floors=*content->WorldFloors;
+            for (uint16_t i=1;i<256;++i) {
+                const auto it=floors.Entries.find(i);
+                if (it==floors.Entries.end() || it->second.FileName!="global") continue;
+                if (auto* f=floors.Get(i,true)) collect(f->Far,f->Medium,f->Near);
+            }
+        }
+        // Pond art stores all zooms as frames of a single SPR2. Shadow
+        // support and penumbra masks are outside the floor catalog.
+        if (content && content->WorldFloors && content->WorldFloors->Globals()) {
+            auto& floors=*content->WorldFloors;
+            for (auto* chunk:floors.Globals()->SilentListAll()) {
+                if (!chunk->ChunkProcessed || chunk->GetTypeKey()!=SPR2::TYPE ||
+                    chunk->ChunkID<0x800 || chunk->ChunkID>=0x810) continue;
+                const auto* tile=static_cast<const SPR2*>(chunk);
+                for (const auto& frame:tile->Frames) if (frame && frame->HasColor()) {
+                    collect(tile,tile,tile,true);
+                    break;
+                }
+            }
+            for (int z=0;z<3;++z) for (int id:{z*256,768+z*32,784+z*32}) {
+                auto* mask=floors.GetGlobalSPR(uint16_t(id));
+                if (mask) collect(mask,mask,mask,true);
+            }
+        }
+        // Expansion patterns may have IDs outside the global range. Avoid
+        // provider Get() here: enumeration must not open a new archive.
+        const auto expansion=[&](const auto& provider) {
+            const auto& patterns=provider.LoadedPatterns();
+            std::vector<uint16_t> ids;
+            for (const auto& entry:patterns) ids.push_back(entry.first);
+            std::sort(ids.begin(),ids.end());
+            for (auto id:ids) {
+                const auto& pattern=patterns.at(id);
+                collect(pattern.Far,pattern.Medium,pattern.Near);
+            }
+        };
+        if (content && content->WorldFloors) expansion(*content->WorldFloors);
+        if (content && content->WorldWalls) expansion(*content->WorldWalls);
+        appendCamera(true);
+    }
+    return requests;
+}
+
 #if defined(__vita__)
 void PrepareRotationSpritePayloads(simapp::LotSession& lot) {
     if (!FSO::Files::BeginVitaSpriteLot()) return;
@@ -164,7 +368,7 @@ void PrepareRotationSpritePayloads(simapp::LotSession& lot) {
     try {
         constexpr size_t byteBudget=2*1024*1024;
         constexpr double budgetMs=3000;
-        auto requests=DiscoverRotationSpritePayloads(lot,byteBudget,500);
+        auto requests=DiscoverCameraSpritePayloads(lot,byteBudget,500);
         const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
         std::printf("[vita-native-rotation-prefetch] house=%d requests=%zu discovery_ms=%.3f\n",
             lot.HouseNumber,requests.size(),elapsed);
@@ -173,46 +377,26 @@ void PrepareRotationSpritePayloads(simapp::LotSession& lot) {
         std::fprintf(stderr,"[vita-native-rotation-prefetch] ordinary sprite reads retained: %s\n",error.what());
     }
 }
-std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePayloads(simapp::LotSession& lot) {
+std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePayloads(simapp::LotSession& lot,bool zoomPayloads) {
     if (!FSO::Files::BeginVitaSpriteLot()) return {};
     const auto started=Clock::now();
     FSO::Files::LoadProgress::Step("lot "+std::to_string(lot.HouseNumber)+": scene resources");
-    constexpr size_t byteBudget=2*1024*1024;
     constexpr double budgetMs=3000;
     try {
-        std::vector<SpritePayloadRequest> requests;
-        std::set<std::tuple<std::string,int64_t,size_t>> seen;
-        size_t used=0;
-        // The first scene has already captured its raw descriptors inside
-        // loading. Give its visible assets priority over other rotations.
-        const auto frame=lot.World()->PortableFrame();
-        if (frame) for (const auto& group:frame->RawObjectSprites) if (group) {
-            group->Visit([&](const FSO::LotView::PortableRawSprite& sprite) {
-                const auto& asset=sprite.Asset;
-                if (!asset || asset->Path.empty() || requests.size()>=1024 ||
-                    asset->Path.size()>byteBudget-used || asset->Length>byteBudget-used-asset->Path.size()) return;
-                if (asset->HasHeader && ((asset->KnownFlags&3)!=3 ||
-                    !sprite.Visible(asset->KnownWidth,asset->KnownHeight,frame->Width,frame->Height))) return;
-                if (!seen.emplace(asset->Path,asset->Offset,asset->Length).second) return;
-                requests.push_back({asset->Path,asset->Offset,asset->Length});
-                used+=asset->Path.size()+asset->Length;
-            },false);
-        }
-        const auto visibleCount=requests.size();
-        if (used<byteBudget && requests.size()<1024) {
-            auto rotations=DiscoverRotationSpritePayloads(lot,byteBudget-used,500);
-            for (auto& request:rotations)
-                if (requests.size()<1024 && seen.emplace(request.Path,request.Offset,request.Length).second)
-                    requests.push_back(std::move(request));
-        }
+        const auto requests=DiscoverSharedSpritePayloads(lot,zoomPayloads);
         const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
         FSO::Files::PrefetchVitaSpritePayloads(requests,budgetMs-elapsed);
-        std::printf("[vita-native-shared-prefetch] house=%d visible=%zu total=%zu discovery_ms=%.3f\n",
-            lot.HouseNumber,visibleCount,requests.size(),elapsed);
+        std::printf("[vita-native-shared-prefetch] house=%d zoom=%d total=%zu discovery_ms=%.3f\n",
+            lot.HouseNumber,int(zoomPayloads),requests.size(),elapsed);
     } catch (const std::exception& error) {
         std::fprintf(stderr,"[vita-native-shared-prefetch] ordinary sprite reads retained: %s\n",error.what());
     }
-    return FSO::Files::SealVitaSpritePayloadCache();
+    auto sealed=FSO::Files::SealVitaSpritePayloadCache();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (zoomPayloads && sealed)
+        FSO::Files::Formats::IFF::IffFile::WarmIndexedFrames(*sealed);
+#endif
+    return sealed;
 }
 
 void PrepareLotSpritePayloads(simapp::LotSession& lot) {

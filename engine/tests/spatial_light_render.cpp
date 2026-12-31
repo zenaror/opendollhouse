@@ -15,6 +15,7 @@
 #include "world/utils/WorldCamera.h"
 #undef private
 #include "world/PortableScene.h"
+#include "world/utils/PortableRasterRows.h"
 using namespace FSO::LotView;
 using namespace FSO::LotView::Utils;
 using namespace FSO::Common::TS1;
@@ -165,4 +166,63 @@ static void Fragments(){
     Check(!World2D::ChangedSpatialBounds(partial,oldTones,oldIntensities,light),"incomplete geometry snapshot must fall back to full repaint");
     std::cout<<"fragment/cache/clip checks passed; samples="<<batch.SpatialSamples<<'\n';
 }
-int main(){try{Loader();Fragments();std::cout<<"spatial authored render checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+static void IndexedSurfaces() {
+    Check(!PortableSceneCollector::ShadeIndexedSurfaces,"indexed shading must be opt-in");
+    const auto previous=PortableSceneCollector::PrecomputeTexelAxes;
+    PortableSceneCollector::PrecomputeTexelAxes=true;
+    std::array<st::Color,256> palette{};
+    palette[255]=st::Color(240,130,78,0);
+    palette[1]=st::Color(8,13,127,200);
+    const uint8_t pixels[]={255,1,0,255,1,255,0,1};
+    const uint8_t alpha[]={1,2,3,128,0,255,2,4};
+    const uint8_t masks[]={255,0,1,2,3,254};
+    const uint8_t z[]={99,111,55,66};
+    Texture2D tex,mask,depth;
+    tex.Width=4;tex.Height=2;tex.Index=pixels;tex.Alpha=alpha;tex.Palette=palette.data();
+    mask=tex;mask.Width=2;mask.Height=3;mask.Alpha=masks;
+    depth.Width=depth.Height=2;depth.Alpha8=z;
+    VisualLighting light;light.Enabled=true;light.Tones={16};
+    _2DWorldBatch batch;batch.VisualLight=&light;
+    WorldCamera camera;
+    _2DSprite sprite;sprite.Pixel=&tex;sprite.Depth=&depth;sprite.VisualSample=VisualLighting::FirstKey;
+    sprite.SrcRect={0,0,4,2};sprite.AbsoluteDestRect={0,0,7,5};
+    auto capture=[&](bool enabled) {
+        PortableSceneCollector::ShadeIndexedSurfaces=enabled;
+        PortableSceneCollector scene;
+        scene.Begin(7,5);
+        scene.Submit(sprite,camera,st::Vector2(0,0),batch);
+        scene.Finish();
+        return scene.Latest()->Images.at(0);
+    };
+    for (int flags=0;flags<16;++flags) {
+        sprite.FlipHorizontally=flags&1;sprite.FlipVertically=flags&2;
+        sprite.Mask=(flags&4)?&mask:nullptr;
+        sprite.RenderMode=sprite.Mask?_2DBatchRenderMode::WALL:_2DBatchRenderMode::Z_BUFFER;
+        light.Tones[0]=(flags&8)?32:16;
+        const auto expected=capture(false),actual=capture(true);
+        Check(expected->rgba.size()==35 && expected->depth.size()==35 &&
+            expected->rgba==actual->rgba && expected->depth==actual->depth,
+            "indexed shading must preserve color, alpha and depth");
+    }
+    // Contiguous X with a subrectangle, optional mask, vertical flip
+    // and independently scaled sample rows. Match the generic path.
+    mask=tex;
+    depth.Width=4;depth.Height=1;
+    sprite.SrcRect={1,0,3,2};sprite.AbsoluteDestRect={0,0,3,5};
+    for (int flags=0;flags<8;++flags) {
+        sprite.FlipHorizontally=flags&1;sprite.FlipVertically=flags&2;
+        sprite.Mask=(flags&4)?&mask:nullptr;
+        sprite.RenderMode=sprite.Mask?_2DBatchRenderMode::WALL:_2DBatchRenderMode::Z_BUFFER;
+        PortableRasterRows=false;
+        const auto expected=capture(false);
+        PortableRasterRows=true;
+        const auto actual=capture(true);
+        Check(expected->rgba.size()==15 && expected->depth.size()==15 &&
+            expected->rgba==actual->rgba && expected->depth==actual->depth,
+            "contiguous surface changed alpha, RGB or depth");
+    }
+    PortableRasterRows=false;
+    PortableSceneCollector::ShadeIndexedSurfaces=false;
+    PortableSceneCollector::PrecomputeTexelAxes=previous;
+}
+int main(){try{IndexedSurfaces();Loader();Fragments();std::cout<<"spatial authored render checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

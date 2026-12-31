@@ -1,6 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "world/PortableScene.h"
 #include "world/Framebuffer.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/PortableTerrainDelta.h"
+#include "world/utils/PortableCameraWork.h"
+#include "world/WorldState.h"
+#include "simantics/utils/VMOriginalRoomCut.h"
+#include "world/utils/PortableTerrainWork.h"
+#endif
 #include "world/utils/_2DWorldBatch.h"
 #include "vitaboy/Texture.h"
 #include "files/formats/iff/IffFile.h"
@@ -8,8 +15,10 @@
 #include "common/TS1/TS1VisualLighting.h"
 #if defined(__vita__)
 #include "common/VitaMemoryTrace.h"
+#include <malloc.h>
 #endif
 #include <algorithm>
+#include "world/utils/PortableRasterRows.h"
 #include <cmath>
 #include <type_traits>
 #include <new>
@@ -63,11 +72,19 @@ struct PortableSceneFramePool::State {
         // Release all assets as soon as the last consumer finishes. Retain
         // only vector capacity; a retired frame cannot pin a lot's images.
         frame->Terrain.reset();frame->ArchitectureSprites.reset();
-        frame->WarmSpritePayloads.reset();frame->AvatarReadModel.reset();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        frame->TerrainScroll.Base.reset();
+        frame->TerrainScroll.Shift={};
+        frame->TerrainScroll.Repaired.clear();
+#endif
+        frame->WarmZoomSprites.reset();frame->WarmSpritePayloads.reset();frame->AvatarReadModel.reset();
         frame->Images.clear();frame->Sprites.clear();frame->ObjectSprites.clear();
         frame->RawObjectSprites.clear();frame->OwnedObjectSprites.clear();
         frame->Triangles.clear();frame->Censors.clear();frame->AvatarMeshes.clear();
         frame->Width=frame->Height=0;
+#if defined(__vita__)
+        frame->Camera={};
+#endif
         frame->ImageGeneration=frame->TerrainGeneration=0;
         frame->OwnedObjectImageBytes=0;
         frame->AvatarPosesBuilt=frame->AvatarPosesReused=frame->AvatarPosesDeferred=0;
@@ -149,14 +166,227 @@ void PortableSceneCollector::Begin(int width, int height) {
     _Active = true;
 }
 
-void PortableSceneCollector::SetTerrain(const Framebuffer& buffer) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+// Prepare entry views in scratch buffers. No live zoom, actor or camera
+// invalidation is allowed here. Images belong to this collector.
+void PortableSceneCollector::WarmZoomGround(WorldState& state, Model::Blueprint& lot, uint32_t clear) {
+    DropZoomGround();
+    if (!UseTerrainStrips || !UseRetainedCameraPan || state.RenderingThumbnail ||
+        state.BuildMode() || state.Zoom()!=WorldZoom::Medium || state.PreciseZoom()!=1 ||
+        state.TerrainPeriod<0 || !lot.Terrain || lot.Terrain->TerrainDirty || lot.Terrain->DrawGrid ||
+        !lot.Terrain->CanDrawOriginalTerrain(lot.Width) || !_Terrain || !_Terrain->has_pixels() ||
+        _Terrain->TerrainDelta || _Terrain->rgba.capacity()>960u*544u) return;
+    const int w=_Terrain->width,h=_Terrain->height;
+    if (h<=100 || w!=state.WorldSpace.WorldPxWidth || h!=state.WorldSpace.WorldPxHeight) return;
+#if defined(__vita__)
+    const auto heap=mallinfo();
+    constexpr size_t limit=128u*1024u*1024u;
+    const size_t growth=size_t(heap.arena)<limit ? limit-size_t(heap.arena) : 0;
+    if (growth+size_t(heap.keepcost)<16u*1024u*1024u) return;
+#endif
+    try {
+        // The details panel occupies 100 pixels. A collapsed panel or a
+        // camera clamped at a lot edge can miss, and then draws normally.
+        const st::Point center(w/2,(h-100)/2);
+        st::Point anchor(-1,-1);
+        namespace cut=FSO::SimAntics::Utils;
+        cut::PickOriginalWallTile(state,lot,center,1,&anchor);
+        if (anchor.X<0 || anchor.Y<0 || anchor.X>=lot.Width*16 || anchor.Y>=lot.Height*16) return;
+        WorldState view(float(w),float(h),nullptr);
+        view.WorldSize=state.WorldSize;
+        view.InvalidateWorldSize();
+        view.Rotation(state.Rotation());
+        // Paint each view into scratch storage. Edit uses the original
+        // screen-space dither and grid depth, Life uses world-space dither.
+        auto render=[&](WorldZoom zoom, bool grid) {
+            view.Zoom(zoom);
+            view.SilentBuildMode(grid ? 1 : 0);
+            view.CenterTile(state.CenterTile());
+            view.TerrainDetail=state.TerrainDetail;
+            view.SimpleTerrain=state.SimpleTerrain;
+            view.TerrainPeriod=state.TerrainPeriod;
+            view.TerrainSourceClip=st::Rectangle(0,0,w,h);
+            if (!grid) {
+                auto desired=center-cut::ProjectOriginalCameraAnchor(view,lot,anchor,1);
+                desired.X=(desired.X+1)&~3;
+                const auto delta=cut::OriginalRoomCutDetail::CameraOrigin(view,1)-desired;
+                view.CenterTile(view.CenterTile()+view.WorldSpace.GetTileFromScreen(st::Vector2(float(delta.X),float(delta.Y))));
+            }
+            auto batch=std::make_unique<Utils::_2DWorldBatch>();
+            view._2D=batch.get();
+            auto offset=view.WorldSpace.GetScreenOffset();
+            batch->SetScroll(st::Vector2(-offset.X,-offset.Y));
+            // DrawInto mutates blade pools, strip bounds and counters.
+            auto terrain=std::make_unique<Components::TerrainComponent>(*lot.Terrain);
+            Framebuffer dst(w,h);
+            dst.Clear(clear);
+            dst.DeferredOutsideTint=true;
+            struct Restore {
+                bool old=PortableTerrainWork::InWorldDitherTerrain;
+                ~Restore(){ PortableTerrainWork::InWorldDitherTerrain=old; }
+            } restore;
+            PortableTerrainWork::InWorldDitherTerrain=!grid;
+            terrain->DrawInto(view,dst);
+            auto image=std::make_shared<PortableSceneImage>();
+            image->width=w; image->height=h; image->rgba=std::move(dst.Color);
+#if defined(__vita__)
+            image=Common::VitaMemoryTrace::TrackImage(std::move(image),Common::VitaMemoryTrace::ImageKind::Terrain,0);
+#endif
+            view._2D=nullptr;
+            return image;
+        };
+        auto image=render(WorldZoom::Near,false);
+        _ZoomGround={{state.CenterTile(),_Terrain},{view.CenterTile(),std::move(image)},
+            int(view.Rotation()),view.TerrainPeriod,view.SimpleTerrain?0:view.TerrainDetail,clear};
+        if (PortableTerrainWork::PrepareEditPair && UseEditGround && !_GroundHasGrid) {
+            _LiveGround.reset();
+            try { _LiveGround = render(WorldZoom::Medium,true); }
+            catch (const std::bad_alloc&) { _LiveGround.reset(); }
+        }
+        if (PortableTerrainWork::KeepEntryViews) {
+#if defined(__vita__)
+            // A second scratch pass needs color and depth in addition to the
+            // retained pair. Prefer the normal on-demand path on tight lots.
+            const auto now=mallinfo();
+            const size_t available=(size_t(now.arena)<limit ? limit-size_t(now.arena) : 0)
+                + size_t(now.keepcost);
+            if (available < 20u*1024u*1024u) return;
+#endif
+            try {
+                auto farImage=render(WorldZoom::Far,false);
+                _ZoomGround.far={view.CenterTile(),std::move(farImage)};
+            } catch(const std::bad_alloc&) { _ZoomGround.far={}; }
+        }
+    } catch(const std::bad_alloc&) { DropZoomGround(); }
+}
+
+bool PortableSceneCollector::RestoreZoomGround(WorldState& state,uint32_t clear,st::Point& shift) {
+    if (!_ZoomGround.medium.image || state.BuildMode() || state.RenderingThumbnail ||
+        state.PreciseZoom()!=1 || int(state.Rotation())!=_ZoomGround.rotation ||
+        state.TerrainPeriod!=_ZoomGround.period || clear!=_ZoomGround.clear ||
+        (state.SimpleTerrain?0:state.TerrainDetail)!=_ZoomGround.detail) return false;
+    const auto& target=state.Zoom()==WorldZoom::Near ? _ZoomGround.near :
+        state.Zoom()==WorldZoom::Far ? _ZoomGround.far : _ZoomGround.medium;
+    if (!target.image ||
+        target.image->width!=state.WorldSpace.WorldPxWidth ||
+        target.image->height!=state.WorldSpace.WorldPxHeight) return false;
+    // Tile picking rounds to the camera grid. A round trip can move a
+    // few pixels. Keep the new anchor and repair the exposed strips.
+    auto& space=state.WorldSpace;
+    const auto delta=space.GetScreenFromTile(target.center)-space.GetScreenFromTile(state.CenterTile());
+    if (!(std::abs(delta.X)<=16 && std::abs(delta.Y)<=16) ||
+        int(delta.X)!=delta.X || int(delta.Y)!=delta.Y) return false;
+    shift={int(delta.X),int(delta.Y)};
+    _Terrain=target.image;
+    _TerrainRoll.reset();
+    _TerrainScroll={};
+    ++_TerrainGeneration;
+    return true;
+}
+
+bool PortableSceneCollector::ReuseEditingGround(bool gridOnly, bool editing) {
+    const bool hadGrid = _GroundHasGrid;
+    _GroundHasGrid = editing;
+    if (!gridOnly || !_Terrain || !_Terrain->has_pixels() || _Terrain->TerrainDelta) {
+        _LiveGround.reset();
+        return false;
+    }
+    // Buy and Build share the same dots. Floors above ground and object
+    // commands still follow ordinary mode invalidation.
+    if (editing == hadGrid) return true;
+    // With paired views _LiveGround holds the opposite projection: the
+    // grid during Life and the plain image during Buy/Build. gridOnly
+    // excludes changes to projection, selection and terrain.
+    // The two full immutable images can outlive the producer publication.
+    if (PortableTerrainWork::PrepareEditPair && _LiveGround) {
+        _Terrain.swap(_LiveGround);
+        _TerrainScroll = {};
+        _TerrainRoll.reset();
+        ++_TerrainGeneration;
+        return true;
+    }
+    if (editing) {
+        _LiveGround.reset();
+        constexpr size_t maxPixels = 960u * 544u;
+        if (_Terrain->rgba.capacity() > maxPixels) return false;
+#if defined(__vita__)
+        // As in VitaLargeAllocations, use only growth room and the top chunk.
+        // Leave room for the next full image and in-flight scene buffers.
+        const auto heap = mallinfo();
+        constexpr size_t sdkHeap = 128u * 1024u * 1024u;
+        const size_t arena = static_cast<size_t>(heap.arena);
+        const size_t growth = arena < sdkHeap ? sdkHeap - arena : 0;
+        if (growth + size_t(heap.keepcost) < 4u * maxPixels * sizeof(uint32_t)) return false;
+#endif
+        _LiveGround = _Terrain;
+        return false;
+    }
+    if (!_LiveGround) return false;
+    _Terrain = std::move(_LiveGround);
+    _TerrainScroll = {};
+    _TerrainRoll.reset();
+    ++_TerrainGeneration;
+    return true;
+}
+#endif
+
+void PortableSceneCollector::SetTerrain(const Framebuffer& buffer
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        , st::Point shift,std::vector<st::Rectangle> repaired
+#endif
+) {
     if (!_Active) return;
     auto image = std::make_shared<PortableSceneImage>();
     image->width = buffer.Width;
     image->height = buffer.Height;
-    image->rgba = buffer.Color;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (UseTerrainStrips) {
+        try {
+            image->TerrainDelta=PortableTerrainDelta::Capture(_Terrain,buffer.Width,buffer.Height,
+                buffer.Color,shift,repaired);
+        } catch (const std::bad_alloc&) {
+            // Fall back to a complete publication when the strip cannot be stored.
+        }
+    }
+    if (UseRollingTerrain && image->TerrainDelta) {
+        try {
+            PortableTerrainRoll::Advance(_TerrainRoll,_Terrain,image->TerrainDelta);
+        } catch (const std::bad_alloc&) {
+            // The original patch remains valid even if the next anchor cannot fit.
+            _TerrainRoll.reset();
+        }
+    } else {
+        _TerrainRoll.reset();
+    }
+    if (!image->TerrainDelta && UseRetainedCameraPan && _Terrain && !repaired.empty()) {
+        // The interior of buffer.Color was never moved. At the history cap
+        // rebuild it from the owned image, then apply this frame's strips.
+        PortableTerrainDelta::CopyShifted(*_Terrain,image->rgba,shift);
+        for (const auto& strip:repaired) {
+            for (int y=strip.Top();y<strip.Bottom();++y) {
+                const size_t row=size_t(y)*buffer.Width+strip.X;
+                std::copy_n(buffer.Color.data()+row,strip.Width,image->rgba.data()+row);
+            }
+        }
+    } else if (!image->TerrainDelta)
+#endif
+        image->rgba = buffer.Color;
 #if defined(__vita__)
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    const size_t patchBytes=image->TerrainDelta?image->TerrainDelta->StoredBytes():0;
+    image = Common::VitaMemoryTrace::TrackImage(std::move(image), Common::VitaMemoryTrace::ImageKind::Terrain,patchBytes);
+#else
     image = Common::VitaMemoryTrace::TrackImage(std::move(image), Common::VitaMemoryTrace::ImageKind::Terrain);
+#endif
+#endif
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (_Terrain && !repaired.empty()) {
+        _TerrainScroll.Base=_Terrain;
+        _TerrainScroll.Shift=shift;
+        _TerrainScroll.Repaired=std::move(repaired);
+    } else {
+        _TerrainScroll={};
+    }
 #endif
     _Terrain = std::move(image);
     ++_TerrainGeneration;
@@ -335,7 +565,76 @@ void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
                 for (int row=0;row<dst.Height;++row)
                     rows[row]=axis(row,dst.Height,src.Y,src.Height,sprite.FlipVertically,
                         color->Height,mask ? mask->Height : 0,depth ? depth->Height : 0);
-                emitPixels(std::true_type{},columns.data(),rows.data());
+                // A surface with one visual tone can share the exact RGB conversion
+                // across all uses of a palette index. Alpha and depth still use
+                // their own texel coordinates, including on transparent pixels.
+                if (ShadeIndexedSurfaces && !color->Data && color->Alpha && depth &&
+                    visual && !spatial.Count && !opaque && !fractional && !grayscale &&
+                    !sprite.PlacementRejected && (!mask || (!mask->Data && mask->Alpha))) {
+                    std::array<uint32_t,256> shaded{};
+                    // Prove all three source lanes are contiguous once. Rows
+                    // may still be flipped, clamped, scaled or repeated.
+                    const int channel=mask ? 1 : 0;
+                    const auto origin=columns[0];
+                    bool linear=Utils::PortableRasterRows;
+                    for (int x=1;linear && x<dst.Width;++x)
+                        linear=columns[x][0]==origin[0]+x &&
+                            columns[x][channel]==origin[channel]+x && columns[x][2]==origin[2]+x;
+                    // SPR and SPR2 pad their palette to 256 entries before
+                    // exposing it. Large contiguous planes use the same light
+                    // sample throughout. Resolve RGB outside of the pixel loop.
+                    const bool dense=linear && pixels>=4096;
+                    if (dense) {
+                        for (size_t i=0;i<shaded.size();++i)
+                            shaded[i]=Pack(light->Transform(color->Palette[i],
+                                uint16_t(sprite.VisualSample))) & 0xffffffu;
+                    }
+                    if (linear) {
+                        image->rgba.resize(pixels);
+                        image->depth.resize(pixels);
+                    }
+                    for (int row=0;row<dst.Height;++row) {
+                        const size_t base=size_t(rows[row][0])*color->Width;
+                        const auto* indices=color->Index+base;
+                        const auto* alpha=mask ? mask->Alpha+size_t(rows[row][1])*mask->Width :
+                            color->Alpha+base;
+                        const auto* z=depth->Alpha8+size_t(rows[row][2])*depth->Width;
+                        if (linear) {
+                            const size_t offset=size_t(row)*dst.Width;
+                            std::copy_n(z+origin[2],dst.Width,image->depth.data()+offset);
+                            auto* out=image->rgba.data()+offset;
+                            if (dense) {
+                                const auto* in=indices+origin[0];
+                                const auto* coverage=alpha+origin[channel];
+                                for (int x=0;x<dst.Width;++x) {
+                                    const uint32_t a=coverage[x];
+                                    out[x]=shaded[in[x]] | (a>2 ? a<<24 : 0u);
+                                }
+                                continue;
+                            }
+                            for (int x=0;x<dst.Width;++x) {
+                                auto& rgb=shaded[indices[origin[0]+x]];
+                                if (!rgb) rgb=(Pack(light->Transform(color->Palette[indices[origin[0]+x]],
+                                    uint16_t(sprite.VisualSample))) & 0xffffffu) | 0x1000000u;
+                                const auto a=alpha[origin[channel]+x];
+                                out[x]=(rgb&0xffffffu) | (a>2 ? uint32_t(a)<<24 : 0u);
+                            }
+                            continue;
+                        }
+                        for (int column=0;column<dst.Width;++column) {
+                            const auto& sample=columns[column];
+                            const uint8_t index=indices[sample[0]];
+                            auto& rgb=shaded[index];
+                            // Bit 24 marks a populated slot even for black. Read
+                            // only indices actually present in this image.
+                            if (!rgb) rgb=(Pack(light->Transform(color->Palette[index],
+                                uint16_t(sprite.VisualSample))) & 0xffffffu) | 0x1000000u;
+                            const auto a=alpha[sample[channel]];
+                            image->rgba.push_back((rgb & 0xffffffu) | (a>2 ? uint32_t(a)<<24 : 0u));
+                            image->depth.push_back(z[sample[2]]);
+                        }
+                    }
+                } else emitPixels(std::true_type{},columns.data(),rows.data());
             } else emitPixels(std::false_type{},nullptr,nullptr);
         } else emitPixels(std::false_type{},nullptr,nullptr);
 #if defined(__vita__)
@@ -438,6 +737,9 @@ void PortableSceneCollector::Finish() {
     _Building->ImageGeneration = _ImageGeneration;
     _Building->TerrainGeneration = _TerrainGeneration;
     _Building->Terrain = _Terrain;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    _Building->TerrainScroll = _TerrainScroll;
+#endif
     _Building->Images = _Images;
     _Frames.Prime(*_Building);
     _Latest = std::move(_Building);
@@ -475,6 +777,9 @@ bool PortableSceneCollector::AppendObject(uintptr_t identity) {
     if (_RawObjectsEnabled) {
         const auto raw=_RawObjects.find(identity);
         if (raw!=_RawObjects.end()) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+            if (PortableCameraWork::StreamMovingGroups && !raw->second.LastUsed) return false;
+#endif
             if (raw->second.PotentiallyVisible) {
                 _Building->ObjectSprites.push_back(nullptr);
                 _Building->RawObjectSprites.push_back(raw->second.Group);
@@ -515,19 +820,32 @@ void PortableSceneCollector::SaveObject(uintptr_t identity,size_t first) {
 }
 
 void PortableSceneCollector::SaveRawObject(uintptr_t identity,PortableRawSpriteGroup group) {
+#if !defined(ODH_VITA_TERRAIN_STRIPS)
     auto packet=std::make_shared<PortableRawSpriteGroup>(std::move(group));
+#endif
     // Raw screen coordinates are fixed for this captured group. A camera,
     // dimension or visual-command change invalidates the group cache. Omit
     // completely invisible groups from the consumer's packet without
     // discarding their immutable source descriptors. Unknown headers stay.
     bool visible=false;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    group.Visit([&](const PortableRawSprite& sprite) {
+#else
     packet->Visit([&](const PortableRawSprite& sprite) {
+#endif
         if (visible) return;
         const auto& asset=sprite.Asset;
         visible=!asset || !asset->HasHeader || ((asset->KnownFlags&3)==3 &&
             sprite.Visible(asset->KnownWidth,asset->KnownHeight,_Building->Width,_Building->Height));
     },false);
     _Objects.erase(identity);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    // A known hidden instance needs only its visibility decision. New
+    // commands force a fresh placement before it can be appended again.
+    std::shared_ptr<PortableRawSpriteGroup> packet;
+    if (visible || !PortableCameraWork::StreamMovingGroups)
+        packet=std::make_shared<PortableRawSpriteGroup>(std::move(group));
+#endif
     _RawObjects[identity]={packet,visible,_SceneFrame};
     if (visible) {
         _Building->ObjectSprites.push_back(nullptr);
@@ -590,11 +908,29 @@ void PortableSceneCollector::FinishObjectGroup(size_t first) {
     }
 }
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+void PortableSceneCollector::InvalidateCommands(bool keepRawAppearances) {
+#else
 void PortableSceneCollector::InvalidateCommands() {
+#endif
     _Architecture.reset();
     _Objects.clear();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (keepRawAppearances && PortableCameraWork::StreamMovingGroups &&
+        PortableSceneFramePool::Enabled) {
+        // Retain the table nodes only. Invalidate placement, release our
+        // reference to the packet and let Finish prune departed objects.
+        for (auto& entry:_RawObjects) entry.second={};
+    } else
+#endif
     _RawObjects.clear();
+    // A pure translation changes the visible instances and their placement.
+    // The appearance stores only sprite-local geometry and the source assets.
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (!keepRawAppearances) _RawAppearances.clear();
+#else
     _RawAppearances.clear();
+#endif
     _UsedObjects.clear();
 }
 
@@ -622,6 +958,13 @@ void PortableSceneCollector::Invalidate() {
     _Latest.reset();
     _Frames.Reset();
     _Terrain.reset();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    _LiveGround.reset();
+    _GroundHasGrid = false;
+    DropZoomGround();
+    _TerrainRoll.reset();
+    _TerrainScroll={};
+#endif
     InvalidateImages();
     ++_TerrainGeneration;
 }

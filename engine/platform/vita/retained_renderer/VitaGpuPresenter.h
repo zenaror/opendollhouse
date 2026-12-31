@@ -20,14 +20,17 @@ public:
     bool Init(std::string& error);
     void EnableProfile(bool enabled);
     void EnableDirectHud(bool enabled);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    void EnableTerrainTransfer(bool enabled,bool cameraLayer=false);
+#endif
     void EnableHudLifetimeRing(bool enabled);
     void EnableInvalidSpriteSkip(bool enabled);
     void EnableGroupedDamage(bool enabled);
-    bool EnableDeferredPoses(bool sceneWorker=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool preparedGeometry=false,bool ownedObjectGroups=false);
+    bool EnableDeferredPoses(bool sceneWorker=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool preparedGeometry=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false);
     void QueueNativeScene(std::shared_ptr<const FSO::LotView::PortableSceneFrame> scene);
-    bool BeginContinuousScene();
+    bool BeginContinuousScene(bool notifyPresenter=false);
     bool PublishContinuousScene(std::shared_ptr<const VitaLotPublication> publication);
-    std::optional<ContinuousScenePublication> TakeContinuousScene();
+    std::optional<ContinuousScenePublication> TakeContinuousScene(unsigned waitUs=0);
     void SetContinuousDisplayed(ScenePlan plan);
     bool ContinuousSceneFailed() const;
     void RequestContinuousSceneStop();

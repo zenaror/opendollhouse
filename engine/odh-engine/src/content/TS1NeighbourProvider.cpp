@@ -5,6 +5,9 @@
  */
 // FSO.Content.TS1.TS1NeighborhoodProvider — see TS1NeighbourProvider.h
 #include "files/SafeFile.h" // FIX(sims) SAVE
+#if defined(__vita__) || defined(ODH_VITA_NEIGHBOR_PREVIEW)
+#include "common/VitaNeighborWalk.h"
+#endif
 #include "content/TS1NeighbourProvider.h"
 #include "content/TS1FriendshipThreshold.h"
 #include "content/TS1LotLocationFiles.h"
@@ -340,6 +343,10 @@ bool TS1NeighborhoodProvider::GetNeighborIDForGUID(uint32_t GUID, int16_t& resul
 int16_t TS1NeighborhoodProvider::SetToNext(int16_t current)
 {
     if (Neighbors == nullptr) return -1;
+#if defined(__vita__) || defined(ODH_VITA_NEIGHBOR_PREVIEW)
+    if (auto* cursor = FSO::Common::VitaNeighborWalk::Active)
+        return cursor->Find(Neighbors->Entries, current);
+#endif
     // C#: Neighbors.Entries.FirstOrDefault(x => x.NeighbourID > current) (entries are sorted by id)
     for (auto& x : Neighbors->Entries) {
         if (x->NeighbourID > current) return x->NeighbourID;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "world/utils/TriangleRaster.h"
+#include "world/utils/PortableRasterRows.h"
 #include "world/model/Blueprint.h"
 #include "world/WorldState.h"
 #include "world/utils/_2DWorldBatch.h"
@@ -273,7 +274,31 @@ static void LotPictureTerrainFollowsBuildableShape() {
     Check(drawn() == rectangle, "lot pictures retain fallback for a lot without buildable cells");
 }
 
+static void PortableBands() {
+    Check(!PortableRasterRows,"row path must be opt-in");
+    const TerrainPalette palette;
+    for (int zoom=1;zoom<=3;++zoom) for (int shift=0;shift<8;++shift) {
+        auto corners=MakeCorners(zoom,heights,shift,100);
+        for (int k=0;k<4;++k) corners[k].z=(17*k+shift)*0.117f;
+        Framebuffer reference(138,144);
+        reference.DeferredOutsideTint=true;
+        reference.SetClip(3,5,131,141);
+        for (size_t i=0;i<reference.Depth.size();i+=7) reference.Depth[i]=-1.f;
+        auto actual=reference;
+        RasterStats a{},b{};
+        PortableRasterRows=false;
+        DrawOriginalTerrainQuad(reference,corners,heights,100,zoom,palette,-0.002f,&a);
+        PortableRasterRows=true;
+        DrawOriginalTerrainQuad(actual,corners,heights,100,zoom,palette,-0.002f,&b);
+        Check(a.Pixels>0 && a.Pixels==b.Pixels && a.Triangles==b.Triangles &&
+            reference.Color==actual.Color && reference.Depth==actual.Depth,
+            "terrain band coverage, dither or depth changed");
+    }
+    PortableRasterRows=false;
+}
+
 int main() {
+    PortableBands();
     const auto p=IndexedPalette();
     ScanConformance(p); ClipConformance(p); OcclusionAndLight(); BladeStrokes(p); FloorAltitudeMatchesSourceStrips();
     ObjectAltitudeFollowsTerrainEdits();

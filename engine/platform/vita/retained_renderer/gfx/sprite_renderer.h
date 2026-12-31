@@ -53,9 +53,17 @@ public:
     bool prepare(const DrawList *const *lists, size_t count) { return prepare(lists, count, 0); }
     // The first list from its draw `first` on (the draws before it prepared already, with neither a forget() nor
     // an atlas reset since: the caller's to know); an atlas found full and started over takes them all.
-    bool prepare(const DrawList *const *lists, size_t count, size_t first);
+    bool prepare(const DrawList *const *lists, size_t count, size_t first,const Image* separate=nullptr);
+    bool prepare_odh(const DrawList& list,const Image* terrain) {
+        const auto* draws=&list;
+        return prepare(&draws,1,0,terrain);
+    }
     // Forgets the atlas contents, e.g. when the sprites a list points at are freed.
     void reset_atlas();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    const uint32_t* terrain_pixels(const Image& image);
+    void release_terrain_pixels() { std::vector<uint32_t>().swap(terrain_pixels_); }
+#endif
     // Images freed elsewhere: their places in the atlas forgotten (left empty until the next
     // reset), and their own textures (a sprite cut into triangles has one) deleted. Both are found
     // by the image's address, which a later image may be given.
@@ -87,7 +95,8 @@ public:
     // ODH adapter: direct depth pass for authored sprite commands. The caller
     // clears the affected region and binds the retained framebuffer.
     bool draw_odh_depth(const DrawList &list, int view_w, int view_h,
-                        const DrawBounds &clip);
+                        const DrawBounds &clip,const Image* separate=nullptr,GLuint terrainTexture=0,
+                        const std::vector<size_t>* commands=nullptr);
     // Pixelated blocks from the retained colour picture, depth-tested
     // against the world so nearby opaque scenery can cover the effect.
     bool draw_odh_censor(const DrawBounds& bounds,int block,float nearest,int view_w,int view_h);
@@ -215,7 +224,10 @@ private:
     };
     using Vertex = GpuVertex;   // (draw_list.h: z is the clip-space depth, only tested for DepthMode::Own triangles)
 
-    bool place(const Image &img, Slot &slot);
+    bool place(const Image &img, Slot &slot,const uint32_t* pixels);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    std::vector<uint32_t> terrain_pixels_;
+#endif
     bool prepare_repeating(const Image* image);
     static bool sane(const Image &img);   // a size that can be right (see prepare)
     int insane_ = 0;                      // pictures skipped for an impossible size
@@ -266,8 +278,8 @@ private:
     std::vector<FreePlace> free_[kRowClasses];   // by height class
     Shelf open_[kRowClasses];                    // each class's shelf being filled
     unsigned reused_ = 0;                        // places taken again since the atlas was started over
-    bool place_old(const Image &img, Slot &slot);
-    void filled(const Image &img, const Slot &slot);
+    bool place_old(const Image &img, Slot &slot,const uint32_t* pixels);
+    void filled(const Image &img, const Slot &slot,const uint32_t* pixels);
     void verify_atlas();   // debug (TS_ATLAS_VERIFY=1): no two places, held or free, may share a pixel
     unsigned forgets_ = 0;
 };

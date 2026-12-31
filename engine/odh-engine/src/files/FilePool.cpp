@@ -184,6 +184,11 @@ FILE* OpenBuffered(const char* path, const char* mode) {
     return f;
 }
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+bool FilePool::CopyWholeIfReady(const std::string& path,std::vector<uint8_t>& out) {
+    return !g_ShutDown && g_ReadAhead && g_ReadAhead->CopyWholeIfReady(path,out);
+}
+#endif
 void FilePool::SetReadAhead(FileReadAhead* reader) { g_ReadAhead=reader; }
 
 int64_t FilePool::ReadAt(const std::string& path, int64_t offset, void* dst, size_t len, std::string* err) {
@@ -323,18 +328,18 @@ bool ValidRelativeSpritePath(const std::string& name) {
 }
 }
 
-void EnableVitaSpritePayloadCache(std::string installRoot) {
+void EnableVitaSpritePayloadCache(std::string installRoot,bool zoom) {
     if (installRoot.empty()) return;
     if (installRoot.back() != '/') installRoot += '/';
     vitaSpriteRoot = std::move(installRoot);
     pendingSpriteRecording = {};
     vitaSpriteLotMode=false;
     vitaSpriteSealed=false;
-    try { vitaSpriteCache=std::make_shared<VitaSpritePayloadCache>(); }
+    try { vitaSpriteCache=std::make_shared<VitaSpritePayloadCache>(zoom); }
     catch (const std::bad_alloc&) { vitaSpriteCache.reset(); }
     vitaSpriteWindows.reset(FSO::Common::VitaSpriteWindowTrace::Enabled?new (std::nothrow) VitaSpriteReadWindows:nullptr);
     std::printf("[vita-sprite-cache] enabled=%d allocation_bytes=%zu\n",
-                int(bool(vitaSpriteCache)), vitaSpriteCache ? sizeof(VitaSpritePayloadCache) : size_t(0));
+                int(bool(vitaSpriteCache)), vitaSpriteCache ? sizeof(VitaSpritePayloadCache)+vitaSpriteCache->Bytes.capacity() : size_t(0));
 }
 
 void ConfigureVitaSpritePrefetch(std::string manifest, std::string recording) {
@@ -384,7 +389,8 @@ bool BeginVitaSpriteLot() {
     PublishVitaSpritePayloads();
     if (pendingSpriteRecording.End) return false; // keep unpublished indices valid
     if (vitaSpriteCache.use_count()>1) {
-        try { vitaSpriteCache=std::make_shared<VitaSpritePayloadCache>(); }
+        const bool zoom=vitaSpriteCache->Bytes.size()==VitaSpritePayloadCache::ZoomBytes;
+        try { vitaSpriteCache=std::make_shared<VitaSpritePayloadCache>(zoom); }
         catch (const std::bad_alloc&) {vitaSpriteLotMode=false;return false;}
     }
     vitaSpriteSealed=false;

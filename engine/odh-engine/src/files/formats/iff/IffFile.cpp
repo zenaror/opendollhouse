@@ -6,6 +6,9 @@
 // Translated from FreeSims sims.files/formats/iff/IffFile.cs
 #include "files/formats/iff/IffFile.h"
 #include "files/FilePool.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "common/VitaSpritePayloadCache.h"
+#endif
 #include <algorithm>
 #include <cstring>
 #include "files/formats/iff/PIFFRegistry.h"
@@ -141,14 +144,72 @@ IffFile::~IffFile()
     }
 }
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+static constexpr size_t IndexedZoomBytes=2u*1024*1024;
+
+size_t IffFile::WarmIndexedFrames(const VitaSpritePayloadCache& bank) {
+    size_t remaining=IndexedZoomBytes;
+    for (auto* file:LiveSourced()) {
+        auto list=file->ByChunkType.find("SPR#");
+        if (list==file->ByChunkType.end()) continue;
+        for (auto* raw:list->second) {
+            if (!raw->ChunkProcessed) continue;
+            auto* spr=static_cast<Chunks::SPR*>(raw);
+            for (const auto& frame:spr->Frames) {
+                if (!frame || frame->SrcOffset<0 || frame->SrcSize<8) continue;
+                const auto* entry=bank.Find(file->SourcePath,frame->SrcOffset,frame->SrcSize);
+                if (!entry) continue;
+                const auto* encoded=bank.Bytes.data()+entry->Start+entry->PathSize;
+                st::Reader header(encoded,entry->PayloadSize,spr->ByteOrd);
+                header.skip(4);
+                const size_t height=header.u16(),width=header.u16();
+                if (!height || !width || width>remaining/2/height) continue;
+                if (!frame->HasColor()) {
+                    // Decode only sealed bytes. A bad optional frame must leave the
+                    // lazy source intact for its normal error handling on demand.
+                    try {
+                        Chunks::SPRFrame candidate(spr);
+                        st::Reader input(encoded,entry->PayloadSize,spr->ByteOrd);
+                        candidate.ReadDeferred(frame->Version,input);
+                        if (!candidate.HasColor() ||
+                            candidate.Index.capacity()+candidate.Alpha.capacity()>remaining) continue;
+                        frame->AdoptZoomPixels(candidate);
+                    } catch (const std::bad_alloc&) { return IndexedZoomBytes-remaining; }
+                      catch (const std::exception&) { continue; }
+                }
+                const auto bytes=frame->Index.capacity()+frame->Alpha.capacity();
+                if (bytes<=remaining) remaining-=bytes;
+            }
+        }
+    }
+    return IndexedZoomBytes-remaining;
+}
+
+size_t IffFile::DropDecodedFrames() { return DropDecodedFrames(nullptr); }
+size_t IffFile::DropDecodedFrames(const VitaSpritePayloadCache* keep)
+{
+    size_t remaining=IndexedZoomBytes;
+#else
 size_t IffFile::DropDecodedFrames()
 {
+#endif
     size_t bytes = 0;
     for (auto* f : LiveSourced()) {
         auto spr = f->ByChunkType.find("SPR#");
         if (spr != f->ByChunkType.end())
             for (auto* c : spr->second) if (c->ChunkProcessed)
-                for (auto& fr : static_cast<Chunks::SPR*>(c)->Frames) if (fr) bytes += fr->DropDecoded();
+                for (auto& fr : static_cast<Chunks::SPR*>(c)->Frames) if (fr) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                    if (keep && fr->HasColor() && fr->SrcOffset>=0) {
+                        const size_t cost=fr->Index.capacity()+fr->Alpha.capacity();
+                        if (cost<=remaining && keep->Find(f->SourcePath,fr->SrcOffset,fr->SrcSize)) {
+                            remaining-=cost;
+                            continue;
+                        }
+                    }
+#endif
+                    bytes+=fr->DropDecoded();
+                }
         auto spr2 = f->ByChunkType.find("SPR2");
         if (spr2 != f->ByChunkType.end())
             for (auto* c : spr2->second) if (c->ChunkProcessed)

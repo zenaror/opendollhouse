@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // Exercise exact-camera handover with a deliberately held scene worker.
 #include "VitaSceneStage.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/utils/PortableCameraWork.h"
+#endif
 #include "VitaLotProducer.h"
 #include "VitaDisplayClock.h"
 #include "VitaCadenceLedger.h"
@@ -133,7 +136,18 @@ void CheckFrameStorage() {
     collector.EnableSpriteGroups(true);
     collector.Begin(8,8);collector.SaveObject(1,0);collector.Finish();
     auto published=collector.Latest();
+    auto bank=std::make_shared<FSO::Files::VitaSpritePayloadCache>();
+    auto hints=std::make_shared<std::vector<PortableRawSprite>>();
+    collector.SetWarmSpritePayloads(bank,hints);
+    const auto entry=collector.Latest();
+    Check(entry!=published && !published->WarmSpritePayloads && !published->WarmZoomSprites,
+        "loading mutated an already published packet");
+    Check(entry->WarmSpritePayloads==bank && entry->WarmZoomSprites==hints &&
+        entry->ObjectSprites==published->ObjectSprites && entry->ImageGeneration==published->ImageGeneration,
+        "first playable packet lost the warm bank or changed its scene");
     collector.Begin(8,8);Check(collector.AppendObject(1),"retained group lost between frames");collector.Finish();
+    Check(collector.Latest()->WarmSpritePayloads==bank && !collector.Latest()->WarmZoomSprites,
+        "next tick dropped the bank or replayed speculative work");
     collector.Begin(8,8);collector.Finish();
     collector.Begin(8,8);Check(!collector.AppendObject(1),"unseen group survived the next publication");collector.Finish();
     Check(published->ObjectSprites.size()==1,"later frame mutated previously published groups");
@@ -281,7 +295,88 @@ void CheckOwnedObjectGroups() {
     Check(std::filesystem::remove(path),"remove fixture before immutable payload read");
     RawSpriteComposer fromWarm(true,true);
     checkScenes(Scene(diskFrame),Scene(fromWarm.Compose(prepared.second)));
+    // The initial view only needs A. B has a different descriptor at
+    // first use. Its speculative owner must survive the epoch, not the lot.
+    {
+        RawSpriteComposer warm(true,true,true);
+        std::weak_ptr<const PortableRawSpriteAsset> predicted;
+        auto first=source({one});
+        first->ImageGeneration=1;
+        first->WarmSpritePayloads=shared;
+        {
+            auto hints=std::make_shared<std::vector<PortableRawSprite>>(1);
+            hints->front().Asset=asset(pixelsA.size(),pixelsB.size());
+            predicted=hints->front().Asset;
+            first->WarmZoomSprites=hints;
+        }
+        auto actual=warm.Compose(first);
+        Check(!actual->WarmZoomSprites && actual->OwnedObjectSprites.size()==1,
+            "prediction leaked into displayed scene");
+        first.reset();
+        auto close=source({three});
+        close->ImageGeneration=2;
+        close->WarmSpritePayloads=shared;
+        auto next=warm.Compose(close);
+        Check(!predicted.expired(),"zoom did not find the predicted image");
+        RawSpriteComposer cold(true,true,true);
+        checkScenes(Scene(next),Scene(cold.Compose(close)));
+        warm.Reset();
+        Check(predicted.expired(),"prediction retained after reset");
+    }
+    // Only an identical sealed source and appearance may cross image epochs.
+    RawSpriteComposer across(true,true,true);
+    unsigned epoch=1;
+    auto resolve=[&](const auto& bank,const auto& descriptor,int tone=-1,bool flip=false) {
+        auto group=raw(descriptor,1,11);
+        group->Sprites.front().Tone=tone;
+        group->Sprites.front().Flip=flip;
+        auto packet=source({group});
+        packet->ImageGeneration=epoch++;
+        packet->WarmSpritePayloads=bank;
+        const auto result=across.Compose(packet);
+        Check(result->WarmSpritePayloads==bank,"lost sealed lot at publication");
+        return result->OwnedObjectSprites.at(0)->at(0).Image;
+    };
+    auto firstPixels=resolve(shared,a);
+    auto same=asset(0,pixelsA.size());
+    same->Palettes=std::make_shared<std::vector<PortableSpritePalette>>(*palettes);
+    Check(resolve(shared,same)==firstPixels,"identical zoom pixels not retained");
+    Check(resolve(shared,same,12)!=firstPixels,"reused stale lighting");
+    Check(resolve(shared,same,-1,true)!=firstPixels,"reused stale orientation");
+    auto changed=asset(0,pixelsA.size());
+    auto different=std::make_shared<std::vector<PortableSpritePalette>>(*palettes);
+    for (auto& color:different->front().Colors) color.G^=255;
+    changed->Palettes=different;
+    Check(resolve(shared,changed)->rgba!=firstPixels->rgba,"reused stale palette");
+    Check(resolve(shared,same)==firstPixels,"old palette was overwritten");
+    auto otherLot=std::make_shared<FSO::Files::VitaSpritePayloadCache>();
+    otherLot->Insert(path.string(),0,pixelsA);
+    auto secondPixels=resolve(otherLot,same);
+    Check(secondPixels!=firstPixels,"sealed images crossed lot boundary");
+    across.Reset();
+    Check(resolve(otherLot,same)!=secondPixels,"explicit reset retained images");
+
+    PortableSceneFrame prior,next;
+    prior.WarmSpritePayloads=shared;
+    next.WarmSpritePayloads=otherLot;
+    Check(!ImageLifetime::AcrossEpoch(prior,next),"atlas crossed lots");
+    next.WarmSpritePayloads=shared;
+    Check(ImageLifetime::AcrossEpoch(prior,next),"same lot discarded atlas");
+    ++next.Width;
+    Check(!ImageLifetime::AcrossEpoch(prior,next),"atlas crossed resolution");
+    prior.WarmSpritePayloads.reset();next.WarmSpritePayloads.reset();--next.Width;
+    Check(!ImageLifetime::AcrossEpoch(prior,next),"empty banks authorized atlas");
     ImageLifetime lifetime;
+    // Return to a prior zoom with one retained sprite and one retired sprite.
+    prior.Images={firstPixels,std::make_shared<PortableSceneImage>()};
+    const auto retired=prior.Images.back().get();
+    Check(lifetime.Observe(prior).Added==2,"initial zoom admission");
+    next.Images={firstPixels,secondPixels};
+    prior.Images.clear();
+    auto delta=lifetime.Observe(next);
+    Check(delta.Added==1 && delta.Retired.size()==1 && delta.Retired[0]==retired,
+        "zoom ownership lost a resident or retained a retired sprite");
+    lifetime.Clear();
     {
         PortableSceneFrame imageFrame;
         auto group=std::make_shared<PortableOwnedSpriteGroup>();
@@ -330,11 +425,12 @@ void CheckContinuousScene() {
         return packet;
     };
     const auto one=publication(1),two=publication(2),three=publication(3);
-    Check(stage.BeginContinuous({}),"continuous scene worker unavailable");
+    Check(stage.BeginContinuous({},true),"continuous scene worker unavailable");
     Check(stage.SubmitContinuous(one),"first publication rejected");
     gate.WaitEntered(1);
     Check(stage.SubmitContinuous(two) && stage.SubmitContinuous(three),"pending publications rejected");
     for(int i=0;i<100;++i)Check(!stage.TakeContinuous(),"held scene exposed a partial publication");
+    Check(!stage.TakeContinuous(2000),"deadline exposed an unfinished scene");
     gate.Release(1);
     // The worker must start the latest pending frame without a host poll or
     // a request to harvest the first result.
@@ -343,13 +439,13 @@ void CheckContinuousScene() {
     Check(first && first->Source==one && first->Plan && !first->Plan->Data->Frame->AvatarReadModel,
         "continuous first world/HUD transaction was not completed");
     stage.SetContinuousDisplayed(first->Plan);
-    gate.Release(2);
-    std::optional<ContinuousScenePublication> latest;
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-    while(!(latest=stage.TakeContinuous())) {
-        Check(std::chrono::steady_clock::now()<deadline,"continuous latest publication never arrived");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    auto release=std::async(std::launch::async,[&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        gate.Release(2);
+    });
+    auto latest=stage.TakeContinuous(500000);
+    release.get();
+    Check(bool(latest),"presenter missed the completed plan before its deadline");
     Check(latest->Source==three && latest->Source->Pixels==three->Pixels && latest->Plan &&
         latest->Plan->Data->Frame->Terrain==terrain,"pending replacement dissociated world and HUD");
     Check(latest->Plan->Base==first->Plan->Data->Frame,
@@ -381,6 +477,41 @@ void CheckContinuousScene() {
     Check(replacedStats.Completed==2 && replacedStats.CompleteOverwritten==1 && replacedStats.Taken==1,
         "completed replacement counters differ");
 }
+}
+
+static void CheckReleaseOnFinish() {
+    using namespace std::chrono_literals;
+    VitaSimulationGate gate;
+    std::future<bool> work;
+    struct StopOnExit { VitaSimulationGate& Gate; ~StopOnExit(){ Gate.Stop(); } } cleanup{gate};
+    gate.Start();
+    gate.Presented(3,true);
+    work=std::async(std::launch::async,[&]{return gate.FinishBatchAndWait(3);});
+    Check(work.wait_for(2s)==std::future_status::ready && work.get(),"late batch waited for another swap");
+    gate.Presented(3,true);
+    work=std::async(std::launch::async,[&]{return gate.FinishBatchAndWait(5);});
+    const auto deadline=std::chrono::steady_clock::now()+2s;
+    for (;;) {
+        if (work.wait_for(0ms)==std::future_status::ready)
+            Check(false,"late acknowledgement released a successor");
+        bool parked=false;
+        gate.AdvancePrepared(5,[&]{parked=true;return false;});
+        if (parked) break;
+        Check(std::chrono::steady_clock::now()<deadline,"batch did not park");
+        std::this_thread::yield();
+    }
+    gate.Presented(5,true);
+    Check(work.wait_for(2s)==std::future_status::ready && work.get(),"draw did not release parked batch");
+    gate.Presented(6,true);
+    gate.Stop();
+    Check(!gate.FinishBatchAndWait(6),"approval survived stop");
+    gate.Start();
+    gate.Presented(6);
+    work=std::async(std::launch::async,[&]{return gate.FinishBatchAndWait(6);});
+    const auto end=std::chrono::steady_clock::now()+2s;
+    while (!gate.ReadyForInput()) Check(std::chrono::steady_clock::now()<end,"approval survived restart");
+    gate.Advance();
+    Check(work.get(),"ordinary advance failed after restart");
 }
 
 static void CheckSimulationHandshake() {
@@ -432,6 +563,30 @@ static void CheckSimulationHandshake() {
     Check(!gate.ReadyBeforeSwap() && !gate.ReadyForInput(),"start reused a ticket from the previous lot");
 }
 
+static void CheckOverlappedCameraCapture() {
+    using namespace std::chrono_literals;
+    VitaSimulationGate gate;
+    std::future<bool> waiting;
+    struct StopOnExit { VitaSimulationGate& Gate; ~StopOnExit(){ Gate.Stop(); } } onExit{gate};
+    gate.Start();
+    Check(gate.FinishBatchAndWait(2,true),"capture cannot overlap composition");
+    waiting=std::async(std::launch::async,[&]{ return gate.WaitForDraw(2); });
+    gate.Presented(1);
+    Check(!gate.AdvancePrepared(2,[]{return true;}),"double release");
+    Check(waiting.wait_for(15ms)==std::future_status::timeout,"stale draw authorized next scene");
+    gate.Presented(2);
+    Check(waiting.wait_for(1s)==std::future_status::ready && waiting.get(),"draw not observed");
+    gate.Presented(6);
+    Check(gate.FinishBatchAndWait(6,true) && gate.WaitForDraw(6),"early draw lost");
+    Check(!gate.FinishBatchAndWait(6,true),"reused ticket");
+    gate.Start();
+    Check(gate.FinishBatchAndWait(1,true),"fresh lot did not restart");
+    waiting=std::async(std::launch::async,[&]{return gate.WaitForDraw(1);});
+    Check(waiting.wait_for(15ms)==std::future_status::timeout,"old lot leaked a ticket");
+    gate.Stop();
+    Check(!waiting.get(),"cancel submitted an undrawn scene");
+}
+
 static void CheckPreparedDamageBase() {
     auto terrain=std::make_shared<PortableSceneImage>();
     terrain->width=terrain->height=4;terrain->rgba.assign(16,0xffffffffu);
@@ -452,6 +607,75 @@ static void CheckPreparedDamageBase() {
     Check(refreshed && refreshed->HasDamageFor(drawing.get()) && !refreshed->HasDamageFor(displayed.get()),
         "refreshed scene did not use the confirmed displayed frame");
 }
+
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+static void CheckMovingGroups() {
+    auto make=[] {
+        auto image=std::make_shared<PortableSceneImage>();
+        image->width=image->height=16;
+        image->rgba.assign(256,0xffffffffu);
+        auto frame=std::make_shared<PortableSceneFrame>();
+        frame->Width=frame->Height=16;
+        frame->Terrain=image;
+        frame->Images.push_back(image);
+        return frame;
+    };
+    auto old=make(),moving=make();
+    moving->TerrainScroll.Base=old->Terrain;
+    moving->TerrainScroll.Shift={1,0};
+    auto architecture=std::make_shared<PortableSpriteGroup>();
+    architecture->push_back({});
+    moving->ArchitectureSprites=architecture;
+    for (int i=0;i<100;++i) {
+        auto raw=std::make_shared<PortableSpriteGroup>();
+        auto owned=std::make_shared<PortableOwnedSpriteGroup>();
+        for (int j=0;j<5;++j) {
+            PortableSceneSprite sprite;
+            sprite.X=i%8;sprite.Y=j;sprite.Object=i;
+            sprite.OrderMode=uint8_t((i+j)%4);
+            sprite.HasDepth=true;sprite.Step=-.02f;sprite.BackDepth=1.f+i;
+            sprite.Tint=0xff000000u+i*17+j;
+            if (j==4) sprite.ImageIndex=9;
+            raw->push_back(sprite);
+            owned->push_back({sprite,j==4?nullptr:moving->Terrain});
+        }
+        moving->ObjectSprites.push_back(raw);
+        moving->OwnedObjectSprites.push_back(i%2?owned:nullptr);
+    }
+    const Scene previous(old,true);
+    const Scene reference(moving,true,&previous);
+    PortableCameraWork::StreamMovingGroups=true;
+    const Scene actual(moving,true,&previous);
+    const Scene stationary(moving,true,&actual);
+    Check(actual.RetainedGroups.empty() && !stationary.RetainedGroups.empty(),"pan retained per-object commands");
+    for (const auto* result:{&actual,&stationary}) {
+        Check(reference.Keys==result->Keys && reference.List.cmds.size()==result->List.cmds.size() &&
+              reference.Sorted==result->Sorted && reference.ItemOf==result->ItemOf,"pan reordered objects");
+        for (size_t i=0;i<reference.List.cmds.size();++i) {
+            const auto &a=reference.List.cmds[i],&b=result->List.cmds[i];
+            Check(a.image==b.image && a.x==b.x && a.y==b.y && a.color==b.color &&
+                  a.owner==b.owner && a.depth==b.depth && a.dc==b.dc && a.db==b.db,
+                  "pan changed sprite placement");
+        }
+    }
+    PortableSceneFramePool::Enabled=true;
+    PortableSceneCollector collector;
+    collector.EnableRawObjects(true,true);
+    collector.Begin(16,16);
+    collector.SaveRawObject(42,{});
+    collector.Finish();
+    collector.Begin(16,16);
+    collector.InvalidateCommands(true);
+    Check(!collector.AppendObject(42),"stale placement reused after pan");
+    collector.SaveRawObject(42,{});
+    collector.Finish();
+    collector.Begin(16,16);
+    Check(collector.AppendObject(42),"hidden group lost on stationary frame");
+    collector.Finish();
+    PortableSceneFramePool::Enabled=false;
+    PortableCameraWork::StreamMovingGroups=false;
+}
+#endif
 
 static void CheckBufferedCadence() {
     namespace fs=std::filesystem;
@@ -484,6 +708,26 @@ static void CheckBufferedCadence() {
         return std::string(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>());
     };
     Check(text(bufferedPath)==text(streamedPath),"deferred output changed the cadence CSV");
+    Check(text(bufferedPath).find("publication\n")!=std::string::npos,
+          "standard capture changed its column layout");
+
+    const auto cameraPath=directory/"camera.csv";
+    CadenceLedger camera;
+    Check(camera.Start(cameraPath.string(),true,true),"camera cadence ledger could not start");
+    const FSO::LotView::PortableSceneCamera view{32.25f,21.5f,3,2};
+    camera.Record(frame,33333,7,CadenceLedger::Source::Ordinary,true,false,false,2,2,1,3,view);
+    camera.Record(frame,66666,7,CadenceLedger::Source::Repeat,true,true,true,2,2,1,3,view);
+    camera.Record(frame,99999,8,CadenceLedger::Source::Ordinary,true,false,false,2,2,1,4);
+    Check(camera.Finish(),"camera cadence ledger failed at shutdown");
+    const auto cameraRows=text(cameraPath);
+    Check(cameraRows.find("publication,camera_x,camera_y,camera_rotation,camera_zoom\n")!=std::string::npos,
+          "camera cadence ledger omitted its new columns");
+    const std::string unchangedView=",3,32.250000,21.500000,3,2\n";
+    const auto firstView=cameraRows.find(unchangedView);
+    Check(firstView!=std::string::npos && cameraRows.find(unchangedView,firstView+1)!=std::string::npos,
+          "recorded repeat lost its camera or publication");
+    Check(cameraRows.find(",4,,,,\n")!=std::string::npos,
+          "software fallback reported a camera without a presented world packet");
 
     const auto overflowPath=directory/"overflow.csv";
     CadenceLedger limit;
@@ -512,7 +756,12 @@ static void CheckPacingBackoff() {
 int main() {
     try {
         CheckSimulationHandshake();
+        CheckReleaseOnFinish();
+        CheckOverlappedCameraCapture();
         CheckPreparedDamageBase();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        CheckMovingGroups();
+#endif
         CheckBufferedCadence();
         CheckPacingBackoff();
         CheckDisplayedHover();

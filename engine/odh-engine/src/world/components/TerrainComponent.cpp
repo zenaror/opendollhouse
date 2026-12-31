@@ -16,6 +16,9 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/utils/PortableTerrainWork.h"
+#endif
 
 namespace FSO { namespace LotView { namespace Components {
 
@@ -463,9 +466,89 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
                         std::find(pictureTiles->begin(), pictureTiles->end(), true) == pictureTiles->end()))
         pictureTiles = nullptr;
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    struct TileSpan { int Begin=0, End=0; };
+    constexpr int maximumOriginalRows=64;
+    std::array<TileSpan,maximumOriginalRows> projectedRows{};
+    // Grass and depth use the existing path. Only the quads whose strip
+    // width can overlap the scissor need projected vertices.
+    const bool horizontallyClipped=target.ClipX0>0 || target.ClipX1<target.Width;
+    const bool clipRows=PortableTerrainWork::ClipTerrainRows &&
+        (target.ClipY0>0 || target.ClipY1<target.Height);
+    const bool originalClip=PortableTerrainWork::InWorldDitherTerrain && (horizontallyClipped || clipRows) &&
+        original && !world.RenderingThumbnail &&
+        !DrawGrid && world.BuildMode()==0 && zoom>=1 && zoom<=3 && y1-y0<=maximumOriginalRows;
+    if (originalClip) {
+        const auto view=world.TerrainSourceClip.Width>0 ? world.TerrainSourceClip :
+            st::Rectangle(0,0,target.Width,target.Height);
+        const int left=std::max<int32_t>({0,target.ClipX0,view.Left()});
+        const int right=std::min({target.Width,target.ClipX1,view.Right()});
+        if (left>=right) return;
+        const int rotation=int(world.Rotation());
+        const int leftCorner=(-rotation)&3;
+        constexpr int cornerX[]={0,0,1,1};
+        constexpr int cornerY[]={1,0,0,1};
+        const float stripSpan=float(8*(2<<zoom));
+        const float pitch=(rotation==1 || rotation==2) ? -ws.TilePxWidthHalf : ws.TilePxWidthHalf;
+        const float count=float(x1-x0);
+        // The one-pixel guard covers rounding at the four-pixel strip pad.
+        // The additional tile on each side keeps interpolation conservative.
+        for (int y=y0;y<y1;++y) {
+            const auto origin=ws.GetScreenFromTile(st::Vector3(float(x0+cornerX[leftCorner]),
+                float(y+cornerY[leftCorner]),0));
+            const float scanLeft=origin.X+K.X;
+            const float a=(float(left)-stripSpan-1-scanLeft)/pitch;
+            const float b=(float(right)+1-scanLeft)/pitch;
+            projectedRows[size_t(y-y0)]={
+                x0+int(std::clamp(std::floor(std::min(a,b))-1,0.f,count)),
+                x0+int(std::clamp(std::ceil(std::max(a,b))+1,0.f,count))
+            };
+            if (!clipRows) continue;
+
+            // Project only vertices that can touch this horizontal repair.
+            // Each raster endpoint is baseY minus a weighted sum of two
+            // corner heights (coefficients sum to n), plus at most 2*n.
+            // Keep a rounding guard, blade reach and all unknown border tiles.
+            auto& span=projectedRows[size_t(y-y0)];
+            const int n=2<<zoom;
+            const float stepY=rotation<2 ? ws.TilePxHeightHalf : -ws.TilePxHeightHalf;
+            const int reach=originalBlades ? OriginalBladePool.MaximumLength-1 : 0;
+            const auto outside=[&](int x) {
+                const auto* heights=OriginalGroundHeightsAt(x,y,*Blueprint);
+                if (!heights) return false;
+                const auto& h=heights->Corners;
+                const auto extent=std::minmax_element(h.begin(),h.end());
+                const float base=origin.Y+K.Y+float(x-x0)*stepY;
+                return base-n*(*extent.first)+2*n+1 < target.ClipY0 ||
+                       base-n*(*extent.second)-2*n-reach-1 >= target.ClipY1;
+            };
+            while (span.Begin<span.End && outside(span.Begin)) ++span.Begin;
+            while (span.Begin<span.End && outside(span.End-1)) --span.End;
+        }
+    }
+    const auto spanForRow=[&](int y) -> TileSpan {
+        if (!originalClip) return {x0,x1};
+        return projectedRows[size_t(y-y0)];
+    };
+    const auto verticesForRow=[&](int y) -> TileSpan {
+        if (!originalClip) return {x0,x1};
+        auto a=y==y0 ? TileSpan{} : spanForRow(y-1);
+        const auto b=y==y1 ? TileSpan{} : spanForRow(y);
+        if (a.Begin==a.End) a=b;
+        else if (b.Begin!=b.End) a={std::min(a.Begin,b.Begin),std::max(a.End,b.End)};
+        return a.Begin==a.End ? TileSpan{0,-1} : a;
+    };
+#endif
     int vw = x1 - x0 + 1;
     std::vector<RasterVertex> verts((size_t)(vw * (y1 - y0 + 1)));
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    for (int y = y0; y <= y1; y++) {
+        const auto span=verticesForRow(y);
+        const int vertexFirst=span.Begin,vertexLast=span.End;
+        for (int x=vertexFirst;x<=vertexLast;++x) {
+#else
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+#endif
         // the colour of a vertex blends the lawn state of the tiles around it (C# GrassState per vertex)
         float state = (StateAt(x - 1, y - 1) + StateAt(x, y - 1) + StateAt(x - 1, y) + StateAt(x, y)) * 0.25f;
         st::Vector3 p((float)x, (float)y, GetElevationPoint(x, y));
@@ -496,6 +579,9 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
         }
         v.r = r * lr * shade; v.g = g * lg * shade; v.b = b * lb * shade;
     }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    }
+#endif
     // FSO_CPP: behind the floor plane, so floor sprites always cover the grass: the generated floor z-buffers step
     // 1.525 per row (exact would be 1.594) and are quantized to bytes, so floors are up to ~0.2 world units behind
     // the exact plane.
@@ -529,7 +615,14 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
     }
     // The vertex colors are normalized for the grass texture's neutral value (200).
     constexpr uint32_t flatGrass = 0xffc8c8c8u;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    for (int y = y0; y < y1; y++) {
+        const auto span=spanForRow(y);
+        const int tileFirst=span.Begin,tileLast=span.End;
+        for (int x=tileFirst;x<tileLast;++x) {
+#else
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+#endif
         const size_t tile = size_t(y) * Blueprint->Width + x;
         // Lot pictures omit terrain outside the authored boundary, including
         // notches inside its enclosing rectangle.
@@ -601,6 +694,9 @@ void TerrainComponent::DrawInto(WorldState& world, Framebuffer& target) {
             DrawTriangle(target, a, c, d, grassTexture, flatGrass, bias, &LastStats);
         }
     }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    }
+#endif
     if (!world.RenderingThumbnail && (DrawGrid || world.BuildMode()>0)) {
         const auto eligible=[&](int x,int y) -> bool {
             if(x<x0 || y<y0 || x>=x1 || y>=y1)return false;

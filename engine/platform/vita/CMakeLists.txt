@@ -59,12 +59,14 @@ endif()
 target_link_libraries(opendollhouse PRIVATE odh_engine SDL2::SDL2-static SceSysmem_stub SceAppMgr_stub SceCommonDialog_stub SceNet_stub SceSysmodule_stub ScePower_stub SceDisplay_stub)
 if(ODH_VITA_VITAGL_PREFIX)
   target_compile_definitions(opendollhouse PRIVATE ODH_VITA_VITAGL)
+  target_compile_definitions(odh_engine PUBLIC ODH_VITA_TERRAIN_STRIPS)
   target_sources(opendollhouse PRIVATE
     VitaFrameWorker.cpp
     VitaLargeRegion.cpp
     VitaLargeAllocations.cpp
     VitaLotProducer.cpp
     VitaObjectReadAhead.cpp
+    VitaInteractionResources.cpp
     VitaAvatarPoser.cpp
     VitaPosePool.cpp
     VitaPoseComposer.cpp

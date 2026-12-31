@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
+#if defined(__vita__)
+#include "world/PortableScene.h"
+#endif
 
 namespace simapp {
 
@@ -11,6 +14,11 @@ struct FramePresentation {
     int house = -1, area = -1, lot_mode = -1;
     bool modal = false, family_picker = false, destination_picker = false;
     bool cheats = false, pie = false;
+
+#if defined(__vita__)
+    // Diagnostic payload belonging to this canvas, never part of UI identity.
+    FSO::LotView::PortableSceneCamera drawnCamera;
+#endif
 
     bool operator==(const FramePresentation& other) const {
         return scene == other.scene && house == other.house && area == other.area &&

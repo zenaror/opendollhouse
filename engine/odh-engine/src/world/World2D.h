@@ -197,7 +197,15 @@ private:
     bool HaveObjectView = false, ObjectViewFallback = false, ResolveAllObjects = false;
     bool PreviousPreparedObjectView = false;
     bool CaptureObjects(WorldState& state, bool& memberChanged,bool preparedBoundsValid=false);
-    void CapturePortableFrame(WorldState& state,bool commandsChanged,bool terrainChanged,bool textureChanged);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    std::vector<st::Rectangle> RepaintPortableTerrainPan(WorldState& state, st::Point shift);
+    bool WorldDitherTerrain = false;
+#endif
+    void CapturePortableFrame(WorldState& state,bool commandsChanged,bool terrainChanged,bool textureChanged
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    , st::Point terrainPan, bool reuseTerrain, bool panOnly
+#endif
+    );
     bool PrepareResolvedGroups(bool& memberChanged, st::Rectangle* coverageDamage = nullptr,
                                std::vector<st::Rectangle>* coverageParts = nullptr);
     static void ShiftBuffer(Framebuffer& fb, int32_t sx, int32_t sy);

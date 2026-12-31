@@ -51,7 +51,30 @@ struct HudFrame {
 
 class HudFrameCache {
     std::shared_ptr<const HudFrame> Previous;
+    // Full raster cells only. Partial cells still use the bounded scalar path.
+    // Test equality and transparency in one pass without reading past a row.
+    static void CompareFull(const uint32_t* source, int stride, const HudCell* old,
+                            bool& equal, bool& empty) {
+        using Words = uint32_t __attribute__((vector_size(16)));
+        Words changed{}, occupied{};
+        constexpr int width = HudFrame::CellWidth;
+        static_assert(width % 4 == 0);
+        for (int y=0; y<HudFrame::CellHeight; ++y) {
+            const auto row = source + size_t(y)*stride;
+            const auto ref = old ? old->Pixels.data() + y*width : nullptr;
+            for (int x=0; x<width; x+=4) {
+                Words now, prior{};
+                std::memcpy(&now, row+x, sizeof now);
+                if (ref) std::memcpy(&prior, ref+x, sizeof prior);
+                occupied |= now;
+                changed |= now ^ prior;
+            }
+        }
+        empty = !(occupied[0]|occupied[1]|occupied[2]|occupied[3]);
+        equal = !(changed[0]|changed[1]|changed[2]|changed[3]);
+    }
 public:
+    bool CompareBlocks=false;
     unsigned HintedLast=0,ScannedLast=0;
     void Reset() { Previous.reset();HintedLast=ScannedLast=0; }
     std::shared_ptr<const HudFrame> Capture(const std::vector<uint32_t>& pixels,int width,int height,
@@ -88,16 +111,19 @@ public:
                 continue;
             }
             ++ScannedLast;
-            bool equal=true;
-            for(int row=0;row<ch && equal;++row) {
-                const auto compare=oldCell ? oldCell->Pixels.data()+size_t(row)*cw : zeros;
-                equal=std::memcmp(source+size_t(row)*width,compare,size_t(cw)*sizeof(uint32_t))==0;
+            bool equal=true,empty=true;
+            if (CompareBlocks && cw==HudFrame::CellWidth && ch==HudFrame::CellHeight) {
+                CompareFull(source,width,oldCell.get(),equal,empty);
+            } else {
+                for(int row=0;row<ch && equal;++row) {
+                    const auto compare=oldCell ? oldCell->Pixels.data()+size_t(row)*cw : zeros;
+                    equal=std::memcmp(source+size_t(row)*width,compare,size_t(cw)*sizeof(uint32_t))==0;
+                }
+                if(!equal) for(int row=0;row<ch && empty;++row)
+                    empty=std::memcmp(source+size_t(row)*width,zeros,size_t(cw)*sizeof(uint32_t))==0;
             }
             if(equal) {next->Cells.push_back(oldCell);continue;}
             unchanged=false;
-            bool empty=true;
-            for(int row=0;row<ch && empty;++row)
-                empty=std::memcmp(source+size_t(row)*width,zeros,size_t(cw)*sizeof(uint32_t))==0;
             if(empty) {next->Cells.push_back(nullptr);continue;}
             auto cell=std::make_shared<HudCell>();
             cell->Pixels.resize(size_t(cw)*ch);

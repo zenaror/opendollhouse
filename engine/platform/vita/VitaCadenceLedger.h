@@ -2,6 +2,7 @@
 #pragma once
 #include "VitaStudioFrameLog.h"
 #include "app/FramePresentation.h"
+#include "world/PortableScene.h"
 #include <cstdint>
 #include <cstdio>
 #include <new>
@@ -14,7 +15,7 @@ namespace odh::vita {
 class CadenceLedger {
 public:
     enum class Source : unsigned { Ordinary, Cursor, Repeat, Callback };
-    bool Start(const std::string& path, bool bufferUntilExit=false) {
+    bool Start(const std::string& path, bool bufferUntilExit=false, bool cameraColumns=false) {
         if (bufferUntilExit) {
             try {
                 Pending.reserve(MaxSamples);
@@ -23,10 +24,12 @@ public:
             }
         }
         DeferredOutput=bufferUntilExit;
+        CameraColumns=cameraColumns;
         FILE* file=std::fopen(path.c_str(),"wb");
         if(!file)return false;
-        const char header[]="id,time_us,scene,house,area,mode,modal,pie,cheats,family_picker,destination_picker,source,vm_tick,world_packet,world_reused,stale_world,refreshes,target,sim_speed,publication\n";
-        const bool written=std::fwrite(header,1,sizeof(header)-1,file)==sizeof(header)-1;
+        const bool written=std::fputs(
+            "id,time_us,scene,house,area,mode,modal,pie,cheats,family_picker,destination_picker,source,vm_tick,world_packet,world_reused,stale_world,refreshes,target,sim_speed,publication",
+            file)>=0 && std::fputs(cameraColumns ? ",camera_x,camera_y,camera_rotation,camera_zoom\n" : "\n",file)>=0;
         const bool closed=std::fclose(file)==0;
         Enabled=written && closed && Log.Start(path);
         return Enabled;
@@ -34,10 +37,10 @@ public:
     bool Active() const {return Enabled;}
     void Record(const simapp::FramePresentation& scene,uint64_t timeUs,int64_t tick,
                 Source source,bool packet,bool reused,bool stale,unsigned refreshes,unsigned target,int simSpeed=-1,
-                uint64_t publication=0) {
+                uint64_t publication=0, FSO::LotView::PortableSceneCamera camera={}) {
         if(!Enabled)return;
         ++Id;
-        const Sample sample{scene,timeUs,tick,publication,refreshes,target,simSpeed,source,packet,reused,stale};
+        const Sample sample{scene,timeUs,tick,publication,refreshes,target,simSpeed,source,packet,reused,stale,camera};
         if (!DeferredOutput) {
             Write(sample,Id);
         } else if (Pending.size()<MaxSamples) {
@@ -71,22 +74,36 @@ private:
         int Speed;
         Source Kind;
         bool Packet,Reused,Stale;
+        FSO::LotView::PortableSceneCamera Camera;
     };
     void Write(const Sample& sample,uint64_t id) {
         const auto& scene=sample.Scene;
-        char row[192];
-        const auto count=std::snprintf(row,sizeof row,"%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%lld,%d,%d,%d,%u,%u,%d,%llu\n",
+        char row[256];
+        const auto count=std::snprintf(row,sizeof row,"%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%lld,%d,%d,%d,%u,%u,%d,%llu",
             static_cast<unsigned long long>(id),static_cast<unsigned long long>(sample.TimeUs),
             int(scene.scene),scene.house,scene.area,scene.lot_mode,int(scene.modal),int(scene.pie),int(scene.cheats),int(scene.family_picker),int(scene.destination_picker),
             unsigned(sample.Kind),static_cast<long long>(sample.Tick),int(sample.Packet),int(sample.Reused),int(sample.Stale),
             sample.Refreshes,sample.Target,sample.Speed,static_cast<unsigned long long>(sample.Publication));
-        if(count>0 && size_t(count)<sizeof row)Log.Append(row,size_t(count));
-        else Log.DropRow();
+        if(count<=0 || size_t(count)>=sizeof row) {
+            Log.DropRow();
+            return;
+        }
+        const auto& camera=sample.Camera;
+        const size_t remaining=sizeof row-size_t(count);
+        const auto* suffix=CameraColumns ? ",,,,\n" : "\n";
+        const auto suffixSize=CameraColumns && camera.Zoom>0
+            ? std::snprintf(row+count,remaining,",%.6f,%.6f,%d,%d\n",
+                            camera.X,camera.Y,camera.Rotation,camera.Zoom)
+            : std::snprintf(row+count,remaining,"%s",suffix);
+        if(suffixSize>0 && size_t(suffixSize)<remaining)
+            Log.Append(row,size_t(count)+size_t(suffixSize));
+        else
+            Log.DropRow();
         if(Log.Due())Log.Flush();
     }
     VitaStudioFrameLog Log;
     std::vector<Sample> Pending;
     uint64_t Id=0;
-    bool Enabled=false,DeferredOutput=false;
+    bool Enabled=false,DeferredOutput=false,CameraColumns=false;
 };
 }

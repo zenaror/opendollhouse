@@ -29,8 +29,58 @@ struct SceneStage::ContinuousState {
     bool Started=false,Stop=false;
 #if defined(__vita__)
     SceUID Semaphore=sceKernelCreateSema("odh_scene_mailbox",0,0,1,nullptr);
-    ~ContinuousState() {if(Semaphore>=0)sceKernelDeleteSema(Semaphore);}
+    SceUID PlanSemaphore=-1;
+    ~ContinuousState() {
+        if (Semaphore>=0) sceKernelDeleteSema(Semaphore);
+        if (PlanSemaphore>=0) sceKernelDeleteSema(PlanSemaphore);
+    }
+#else
+    std::condition_variable PlanReady;
 #endif
+    bool NotifyPresenter=false, PresenterWaiting=false, RetainCameraLayer=false;
+
+    void ConfigurePresenter(bool enable) {
+#if defined(__vita__)
+        if (enable && PlanSemaphore<0)
+            PlanSemaphore=sceKernelCreateSema("odh_plan_complete",0,0,1,nullptr);
+        enable=enable && PlanSemaphore>=0;
+#endif
+        NotifyPresenter=enable;
+    }
+
+    // Protected by Mutex. Pending raw scenes wake the composer; only a
+    // completed plan (or shutdown) can wake the waiting presenter.
+    void SignalPresenter() {
+        if (!PresenterWaiting) return;
+#if defined(__vita__)
+        sceKernelSignalSema(PlanSemaphore,1);
+#else
+        PlanReady.notify_one();
+#endif
+    }
+
+    bool WaitForPlan(std::unique_lock<std::mutex>& lock,unsigned waitUs) {
+        if (!NotifyPresenter || !waitUs || Stop || !Started) return false;
+        const auto deadline=ts::FastClock::now()+std::chrono::microseconds(waitUs);
+        PresenterWaiting=true;
+#if defined(__vita__)
+        while (!Latest && !Stop) {
+            const auto left=std::chrono::duration_cast<std::chrono::microseconds>(
+                deadline-ts::FastClock::now()).count();
+            if (left<=0) break;
+            SceUInt timeout=static_cast<SceUInt>(left);
+            lock.unlock();
+            const int result=sceKernelWaitSema(PlanSemaphore,1,&timeout);
+            lock.lock();
+            if (result<0) break;
+        }
+#else
+        PlanReady.wait_until(lock,deadline,[&]{return Latest || Stop;});
+#endif
+        PresenterWaiting=false;
+        return !Stop && Latest && ts::FastClock::now()<=deadline;
+    }
+
     bool Available() const {
 #if defined(__vita__)
         return Semaphore>=0;
@@ -57,8 +107,8 @@ struct SceneStage::ContinuousState {
     }
 };
 
-SceneStage::SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool ownedObjectGroups)
-    : Composer(std::move(build),retainMeshes,stableImageEpoch),Sprites(stableImageEpoch,ownedObjectGroups),GroupedDamage(groupedDamage),Mailbox(mailbox) {
+SceneStage::SceneStage(FSO::LotView::PortablePoseBatch build,bool asynchronous,bool groupedDamage,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool ownedObjectGroups,bool reuseZoomPixels)
+    : Composer(std::move(build),retainMeshes,stableImageEpoch),Sprites(stableImageEpoch,ownedObjectGroups,reuseZoomPixels),GroupedDamage(groupedDamage),Mailbox(mailbox) {
     if(!asynchronous)return;
 #if defined(__vita__)
     MainPriority=sceKernelGetThreadCurrentPriority();
@@ -73,7 +123,7 @@ SceneStage::~SceneStage() {
     Worker.reset();
 }
 
-bool SceneStage::BeginContinuous(ScenePlan previous) {
+bool SceneStage::BeginContinuous(ScenePlan previous,bool notifyPresenter,bool retainCameraLayer) {
     if(!Worker || !Worker->Ready())return false;
     try {
         DiscardQueued();
@@ -84,6 +134,8 @@ bool SceneStage::BeginContinuous(ScenePlan previous) {
         {
             std::lock_guard<std::mutex> lock(state.Mutex);
             if(state.Started)return false;
+            state.ConfigurePresenter(notifyPresenter);
+            state.RetainCameraLayer=retainCameraLayer;
             state.Pending.reset();state.Latest.reset();state.Displayed=std::move(previous);
             state.Stats={};state.Failure=nullptr;state.Stop=false;state.Started=true;
         }
@@ -137,7 +189,7 @@ void SceneStage::RunContinuous() {
             result.Plan=BuildNativeScenePlan(std::move(frame),previous,GroupedDamage,[&] {
                 std::lock_guard<std::mutex> guard(state.Mutex);
                 return state.Displayed;
-            });
+            },state.RetainCameraLayer);
             if(!result.Plan)throw std::runtime_error("continuous scene plan unavailable");
             result.QueueMs=queueMs;result.WorkerMs=Since(began);
         } catch(...) {
@@ -145,6 +197,7 @@ void SceneStage::RunContinuous() {
             state.Failure=std::current_exception();
             state.Stats.Failed=true;state.Stop=true;
             state.Pending.reset();state.Latest.reset();
+            state.SignalPresenter();
             return;
         }
         previous.reset();
@@ -155,6 +208,7 @@ void SceneStage::RunContinuous() {
         if(state.Latest)++state.Stats.CompleteOverwritten;
         auto replaced=std::move(state.Latest);
         state.Latest=std::move(result);
+        state.SignalPresenter();
         // Render packet destruction can release many images/meshes. Do not
         // serialize that work with the game or presentation mailbox calls.
         lock.unlock();
@@ -163,11 +217,11 @@ void SceneStage::RunContinuous() {
     }
 }
 
-std::optional<ContinuousScenePublication> SceneStage::TakeContinuous() {
+std::optional<ContinuousScenePublication> SceneStage::TakeContinuous(unsigned waitUs) {
     if(!Continuous)return {};
     auto& state=*Continuous;
-    std::lock_guard<std::mutex> lock(state.Mutex);
-    if(!state.Latest)return {};
+    std::unique_lock<std::mutex> lock(state.Mutex);
+    if(!state.Latest && !state.WaitForPlan(lock,waitUs))return {};
     ++state.Stats.Taken;
     auto result=std::move(state.Latest);state.Latest.reset();
     return result;
@@ -198,6 +252,7 @@ void SceneStage::RequestContinuousStop() {
     Continuous->Stop=true;
     Continuous->Pending.reset();Continuous->Latest.reset();
     Continuous->Signal();
+    Continuous->SignalPresenter();
 }
 
 ContinuousSceneStats SceneStage::EndContinuous() {

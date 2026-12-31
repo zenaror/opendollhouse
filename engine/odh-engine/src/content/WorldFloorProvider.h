@@ -59,6 +59,8 @@ public:
     FSO::Files::Formats::IFF::Chunks::SPR2* GetGlobalSPR(uint16_t id);
 
     Floor* Get(uint64_t id, bool ts1);
+    // Inspect resident metadata without opening any expansion archives.
+    const auto& LoadedPatterns() const { return ById; }
     /// Authored catalog bitmaps remain owned by the same global resource.
     FSO::Files::Formats::IFF::IffFile* Globals() { return FloorGlobals.get(); }
 

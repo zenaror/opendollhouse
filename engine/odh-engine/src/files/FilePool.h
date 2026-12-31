@@ -69,9 +69,15 @@ public:
     virtual bool CopyIfReady(const std::string& path,int64_t offset,void* dst,size_t length)=0;
     virtual void ForgetFile(const std::string& path)=0;
     virtual void Clear()=0;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    virtual bool CopyWholeIfReady(const std::string&,std::vector<uint8_t>&) { return false; }
+#endif
 };
 class FilePool {
 public:
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    static bool CopyWholeIfReady(const std::string& path,std::vector<uint8_t>& out);
+#endif
     static void SetReadAhead(FileReadAhead* reader);
     /// Maximum simultaneously open files held by the pool.
     static int MaxOpen;
@@ -102,7 +108,7 @@ bool BeginVitaSpriteLot();
 // readers of the old publication still retain it.
 std::shared_ptr<const VitaSpritePayloadCache> SealVitaSpritePayloadCache();
 void PrefetchVitaSpritePayloads(const std::vector<SpritePayloadRequest>& requests,double budgetMs);
-void EnableVitaSpritePayloadCache(std::string installRoot);
+void EnableVitaSpritePayloadCache(std::string installRoot,bool zoom=false);
 void ConfigureVitaSpritePrefetch(std::string manifest, std::string recording);
 size_t VitaSpritePayloadCount();
 void RecordVitaSpritePayloads(size_t first, int house);

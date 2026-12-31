@@ -78,6 +78,16 @@ public:
         }
     }
     ~SdlPortableInput(){if(pad_)SDL_GameControllerClose(pad_);if(Enabled()&&oldCursor_>=0)SDL_ShowCursor(oldCursor_);}
+#if defined(ODH_PLATFORM_VITA)
+    static void DropNeutralVitaStickEvents(SDL_JoystickID controller) {
+        if(controller<0 || !SDL_HasEvent(SDL_CONTROLLERAXISMOTION)) return;
+        SDL_FilterEvents(KeepVitaControllerEvent,&controller);
+    }
+    static void DropOwnedVitaCameraEvents(SDL_JoystickID controller) {
+        if (controller<0 || (!SDL_HasEvent(SDL_CONTROLLERAXISMOTION) && !SDL_HasEvent(SDL_JOYAXISMOTION))) return;
+        SDL_FilterEvents(KeepVitaNonCameraEvent,&controller);
+    }
+#endif
     SdlPortableInput(const SdlPortableInput&)=delete;
     SdlPortableInput& operator=(const SdlPortableInput&)=delete;
     void SetRenderer(SDL_Renderer* renderer) { renderer_ = renderer; }
@@ -482,6 +492,27 @@ private:
     std::array<bool,SDL_CONTROLLER_BUTTON_MAX> buttons_{};
     double x_=0,y_=0;unsigned touchTrace_=0,padTrace_=0;
     static bool Same(Finger f,const SDL_TouchFingerEvent& e){return f.Device==e.touchId&&f.Id==e.fingerId;}
+#if defined(ODH_PLATFORM_VITA)
+    static int SDLCALL KeepVitaNonCameraEvent(void* context,SDL_Event* event) {
+        const auto controller=*static_cast<const SDL_JoystickID*>(context);
+        // SDL already translates these raw axis samples to controller state.
+        // The ordinary event loop ignores the duplicate joystick reports.
+        if (event->type==SDL_JOYAXISMOTION && event->jaxis.which==controller) return 0;
+        if (event->type!=SDL_CONTROLLERAXISMOTION || event->caxis.which!=controller) return 1;
+        const auto axis=event->caxis.axis;
+        if (axis==SDL_CONTROLLER_AXIS_LEFTX || axis==SDL_CONTROLLER_AXIS_LEFTY) return 0;
+        if (axis==SDL_CONTROLLER_AXIS_RIGHTX || axis==SDL_CONTROLLER_AXIS_RIGHTY)
+            return Axis(event->caxis.value)!=0.f;
+        return 1;
+    }
+    static int SDLCALL KeepVitaControllerEvent(void* context,SDL_Event* event) {
+        if(event->type!=SDL_CONTROLLERAXISMOTION) return 1;
+        const auto& axis=event->caxis;
+        if(axis.which!=*static_cast<const SDL_JoystickID*>(context) ||
+           axis.axis>SDL_CONTROLLER_AXIS_RIGHTY) return 1;
+        return Axis(axis.value)!=0.f;
+    }
+#endif
     static float Axis(Sint16 value){const float v=float(value)/32768.f;return std::abs(v)<.18f?0.f:std::copysign((std::abs(v)-.18f)/.82f,v);}
     void SetPoint(simapp::AppInput& state)const{state.DesktopPointer=true;state.TouchX=pointerInside_?int(x_):-1;state.TouchY=pointerInside_?int(y_):-1;}
     void Use(const std::array<int,2>& point,simapp::AppInput& state){x_=point[0];y_=point[1];pointerInside_=true;SetPoint(state);}

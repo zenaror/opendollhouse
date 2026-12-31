@@ -9,6 +9,10 @@
 #include "core/env.h"
 #include "core/fast_clock.h"
 #include "gfx/sprite_renderer.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/PortableTerrainDelta.h"
+#include <new>
+#endif
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -316,9 +320,18 @@ namespace {
 uint64_t fingerprint(const Image &img)
 {
     uint64_t h = 1469598103934665603ull ^ (uint64_t(img.width) << 32 | uint32_t(img.height));
-    const size_t n = img.rgba.size();
+    size_t n = img.rgba.size();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (img.TerrainDelta) n=size_t(img.width)*img.height;
+#endif
     for (size_t k = 0; k < 64 && n; k++) {
-        h ^= img.rgba[k * n / 64];
+        const size_t index=k*n/64;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        if (img.TerrainDelta)
+            h ^= FSO::LotView::PortableTerrainDelta::Sample(img,int(index%img.width),int(index/img.width));
+        else
+#endif
+            h ^= img.rgba[index];
         h *= 1099511628211ull;
     }
     return h;
@@ -435,7 +448,7 @@ bool SpriteRenderer::sane(const Image &img)
 // tallest picture, a place never used twice. Measured in play on the test Vita: four pages (64 MB, and 16 of
 // depth) holding 26-30 MB of pictures placed, 7.5-9.3 MB of them still pointed at; started over 7 times in
 // 11 minutes (a whole redraw each).
-bool SpriteRenderer::place_old(const Image &img, Slot &slot)
+bool SpriteRenderer::place_old(const Image &img, Slot &slot,const uint32_t* pixels)
 {
     if (pages_.empty())
         new_page();
@@ -450,7 +463,7 @@ bool SpriteRenderer::place_old(const Image &img, Slot &slot)
             slot = { int(pages_.size()) - 1, p.shelf_x, p.shelf_y, img.width * img.height, img.from_palette, img.width, -1 };
             p.shelf_x += img.width + kPadding;
             p.shelf_h = std::max(p.shelf_h, img.height);
-            filled(img, slot);
+            filled(img, slot,pixels);
             return true;
         }
         static const int most = TS_ENV("TS_ATLAS_PAGES") ? std::atoi(TS_ENV("TS_ATLAS_PAGES")) : kMaxPages;   // debug
@@ -461,14 +474,14 @@ bool SpriteRenderer::place_old(const Image &img, Slot &slot)
 }
 
 // A picture's pixels (and its depth) into its place, counted.
-void SpriteRenderer::filled(const Image &img, const Slot &slot)
+void SpriteRenderer::filled(const Image &img, const Slot &slot,const uint32_t* pixels)
 {
     placed_px_ += size_t(slot.pixels);
     live_px_ += size_t(slot.pixels);
     if (slot.from_palette)
         palette_px_ += size_t(slot.pixels);
     const auto t0 = ts::FastClock::now();
-    write_page(pages_[size_t(slot.page)].texture, slot, img.width, img.height, img.rgba.data(), 4, GL_RGBA);
+    write_page(pages_[size_t(slot.page)].texture, slot, img.width, img.height, pixels, 4, GL_RGBA);
     upload_depth(img, slot);
     uploads_++;
     upload_ms_ += std::chrono::duration<double, std::milli>(ts::FastClock::now() - t0).count();
@@ -502,12 +515,12 @@ static int class_rows(int c)
 // is), else at the shelf's end; a full shelf's end is kept as a place, and a new shelf is opened on the first
 // page with the rows for it. With no room left: a freed place of a taller class, then a new page, then nothing
 // (the caller starts the atlas over).
-bool SpriteRenderer::place(const Image &img, Slot &slot)
+bool SpriteRenderer::place(const Image &img, Slot &slot,const uint32_t* pixels)
 {
-    if (!sane(img))
+    if (!pixels)
         return false;
     if (atlas_old())
-        return place_old(img, slot);
+        return place_old(img, slot,pixels);
     if (pages_.empty())
         new_page();
     const int cls = row_class(img.height), rows = class_rows(cls);
@@ -530,7 +543,7 @@ bool SpriteRenderer::place(const Image &img, Slot &slot)
         }
         slot = { f.page, f.x, f.y, img.width * img.height, img.from_palette, w, c };
         reused_ += f.freed != 0;
-        filled(img, slot);
+        filled(img, slot,pixels);
         return true;
     };
     if (take_free(cls))
@@ -540,7 +553,7 @@ bool SpriteRenderer::place(const Image &img, Slot &slot)
         if (shelf.page >= 0 && shelf.x + img.width <= kPageSize) {
             slot = { shelf.page, shelf.x, shelf.y, img.width * img.height, img.from_palette, img.width, cls };
             shelf.x += img.width + kPadding;
-            filled(img, slot);
+            filled(img, slot,pixels);
             return true;
         }
         // Before a new shelf: the end of an open one that is a little taller (to half as tall again). Each
@@ -555,7 +568,7 @@ bool SpriteRenderer::place(const Image &img, Slot &slot)
                     shared = true;
                 }
             if (shared) {
-                filled(img, slot);
+                filled(img, slot,pixels);
                 return true;
             }
         }
@@ -592,7 +605,13 @@ bool SpriteRenderer::prepare_repeating(const Image* image)
     return image && repeating(*image);
 }
 
-bool SpriteRenderer::prepare(const DrawList *const *lists, size_t count, size_t first)
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+const uint32_t* SpriteRenderer::terrain_pixels(const Image& image) {
+    return FSO::LotView::PortableTerrainDelta::Read(image,terrain_pixels_);
+}
+#endif
+
+bool SpriteRenderer::prepare(const DrawList *const *lists, size_t count, size_t first,const Image* separate)
 {
     gl_check("prepare");
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -628,12 +647,19 @@ bool SpriteRenderer::prepare(const DrawList *const *lists, size_t count, size_t 
                 if (skip_invalid_sprites_) continue;
                 return false;
             }
+            if (c.image==separate) continue;
             if (skip_known && c.image == known)
                 continue;
             const bool cached = slots_.count(c.image) != 0;
             // A stale atlas entry must not revive a rejected picture during
             // the color or depth pass. A full atlas still needs a retry.
-            if ((!cached || skip_invalid_sprites_) && !sane(*c.image)) {
+            if ((!cached || skip_invalid_sprites_) && !sane(*c.image)
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                && !(c.image->TerrainDelta && c.image->depth.empty() &&
+                    c.image->width>0 && c.image->height>0 &&
+                    c.image->width<=kPageSize && c.image->height<=kPageSize)
+#endif
+                ) {
                 if (insane_++ < 8)
                     std::printf("atlas: a picture with an impossible size rejected: %p %d x %d, %lu pixels, %lu depth\n",
                                 static_cast<const void *>(c.image), c.image->width, c.image->height,
@@ -648,7 +674,17 @@ bool SpriteRenderer::prepare(const DrawList *const *lists, size_t count, size_t 
                 continue;
             }
             Slot s;
-            if (!place(*c.image, s)) {
+            const auto* pixels=c.image->rgba.data();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+            if (c.image->TerrainDelta) {
+                try {
+                    pixels=terrain_pixels(*c.image);
+                } catch (const std::bad_alloc&) {
+                    return false;
+                }
+            }
+#endif
+            if (!place(*c.image,s,pixels)) {
                 full = true;
                 break;
             }
@@ -1033,9 +1069,10 @@ void SpriteRenderer::depth_quad(const DrawCmd &c, const Slot &s)
 // per-texel depth program. Smaller ODH depth is nearer; the adapter converts
 // it to the normalized depth expected by depth_quad.
 bool SpriteRenderer::draw_odh_depth(const DrawList &list, int view_w, int view_h,
-                                    const DrawBounds &clip)
+                                    const DrawBounds &clip,const Image* separate,GLuint terrainTexture,
+                                    const std::vector<size_t>* commands)
 {
-    if (!depth_program_ || pages_.empty()) return false;
+    if (!depth_program_ || (pages_.empty() && !separate)) return false;
     glViewport(0, 0, view_w, view_h);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1055,9 +1092,13 @@ bool SpriteRenderer::draw_odh_depth(const DrawList &list, int view_w, int view_h
     int page = -1;
     int mode = -1;
     bool shadowPass = false;
-    for (const auto &command : list.cmds) {
-        const auto b = bounds_of(command);
-        if (b.x1 <= clip.x0 || b.x0 >= clip.x1 || b.y1 <= clip.y0 || b.y0 >= clip.y1) continue;
+    const size_t count=commands?commands->size():list.cmds.size();
+    for (size_t idx=0;idx<count;++idx) {
+        const auto& command=list.cmds[commands?(*commands)[idx]:idx];
+        if (!commands) {
+            const auto b=bounds_of(command);
+            if (b.x1<=clip.x0 || b.x0>=clip.x1 || b.y1<=clip.y0 || b.y0>=clip.y1) continue;
+        }
         if (shadowPass != command.ground_shadow) {
             if (page >= 0) flush_depth(pages_[size_t(page)]);
             shadowPass = command.ground_shadow;
@@ -1098,6 +1139,27 @@ bool SpriteRenderer::draw_odh_depth(const DrawList &list, int view_w, int view_h
             continue;
         }
         if (command.kind != DrawKind::Sprite || !command.image) continue;
+        if (command.image==separate) {
+            // The external framebuffer has its first row at the bottom.
+            // Keep the world program (including its near-transparent cutoff).
+            if (!terrainTexture || command.depth!=DepthMode::None || command.x || command.y ||
+                command.src_x || command.src_y || command.flip_h || command.flip_v ||
+                command.src_w!=separate->width || command.src_h!=separate->height) return false;
+            if (page>=0) flush_depth(pages_[size_t(page)]);
+            page=mode=-1;
+            glDisable(GL_DEPTH_TEST);
+            gl::Uniform4f(depth_params_,zscale,0,0,0);
+            gl::ActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D,terrainTexture);
+            gl::ActiveTexture(GL_TEXTURE0);
+            const float width=float(separate->width),height=float(separate->height);
+            const uint32_t color=command.color?command.color:0xffffffffu;
+            const Vertex a{0,0,0,0,1,color},b{width,0,0,1,1,color},
+                c{width,height,0,1,0,color},d{0,height,0,0,0,color};
+            verts_.insert(verts_.end(),{a,b,c,a,c,d});
+            flush(terrainTexture);
+            continue;
+        }
         auto found = slots_.find(command.image);
         if (found == slots_.end()) continue;
         const auto &slot = found->second;

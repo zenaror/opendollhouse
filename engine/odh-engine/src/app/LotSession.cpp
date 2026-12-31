@@ -69,6 +69,10 @@
 #include "simantics/engine/VMDialogOperand.h"
 #include "files/formats/iff/IffFile.h"
 #include "world/World.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/PortableScene.h"
+#include "world/utils/PortableRasterRows.h"
+#endif
 #include "world/utils/TriangleRaster.h"
 #include "world/model/Blueprint.h"
 #include "world/components/AvatarComponent.h"
@@ -2046,6 +2050,12 @@ void LotSession::Zoom(int dir, std::optional<st::Point> viewportSize) {
         if (Blueprint) UpdateCutaway(); // only the framebuffer changed
         return;
     }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    const auto keep=[](const auto& world) {
+        auto scene=FSO::LotView::Utils::PortableRasterRows ? world.PortableFrame() : nullptr;
+        return scene ? scene->WarmSpritePayloads : nullptr;
+    }(*_World);
+#endif
     st.Zoom(assetZoom);
     if (viewportSize) CenterDesktopCameraOn(*viewportSize, anchor);
     // TS1(sims): sprite memory. An object's SPR2 holds the frames of all three zooms and decoded frames stay in
@@ -2055,7 +2065,11 @@ void LotSession::Zoom(int dir, std::optional<st::Point> viewportSize) {
     auto content = FSO::Content::Content::Get();
     if (content && content->WorldObjects) content->WorldObjects->DropDecodedSprites();
     // FIX(sims) memory: the wall/floor frames (SPR#, walls.iff/floors.iff/*.wll/*.flr) of the old zoom as well
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    FSO::Files::Formats::IFF::IffFile::DropDecodedFrames(keep.get());
+#else
     FSO::Files::Formats::IFF::IffFile::DropDecodedFrames();
+#endif
     if (Blueprint) UpdateCutaway();
 }
 

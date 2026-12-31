@@ -3,6 +3,7 @@
 #include "files/formats/iff/chunks/BHAV.h"
 #include <unordered_set>
 #include <tuple>
+#include <optional>
 #include <cctype>
 #include "vitaboy/content/TS1AvatarProvider.h"
 #include "vitaboy/BCF.h"
@@ -18,6 +19,7 @@
 #include "simantics/VMContext.h"
 #include "simantics/engine/VMTS1Travel.h"
 #include "simantics/entities/VMEntity.h"
+#include "simantics/entities/VMAvatar.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -53,6 +55,7 @@ constexpr size_t VisitorPrefixBytes=16u*1024;
 struct VisitorFile {
     std::vector<uint8_t> Prefix, Tail;
     size_t TailOffset = 0;
+    bool Whole = false;
 };
 using VisitorFiles = std::unordered_map<std::string,VisitorFile>;
 bool Same(const FileReadRange& a,const FileReadRange& b) {
@@ -158,10 +161,53 @@ size_t VisitorFileSize(const std::string& path) {
 #endif
 }
 
+// Stage only complete loose resources from the installed index. Never satisfy
+// a whole-file request from an IFF prefix, and leave decoding to the provider.
+struct LooseSkins {
+    const FSO::Content::TS1::TS1AvatarContent& Avatars;
+    VisitorFiles Files;
+    size_t Bytes=0, Attempts=0;
+    const std::vector<uint8_t>* Stage(const std::string& key) {
+        const auto* path=Avatars.TS1Global.LoosePath(key);
+        if (!path) return nullptr;
+        const auto existing=Files.find(*path);
+        if (existing!=Files.end()) return existing->second.Whole ? &existing->second.Prefix : nullptr;
+        if (Attempts>=24) return nullptr;
+        ++Attempts;
+        const auto size=VisitorFileSize(*path);
+        if (!size || size>256u*1024-Bytes) return nullptr;
+        VisitorFile file;
+        if (!ReadRaw({*path,0,size},file.Prefix) || file.Prefix.size()!=size) return nullptr;
+        file.Whole=true;
+        const auto result=Files.emplace(*path,std::move(file));
+        Bytes+=size;
+        return &result.first->second.Prefix;
+    }
+    void Prepare(const std::string& text) {
+        const auto comma=text.find(',');
+        if (!comma || comma==std::string::npos) return;
+        const auto suit=LowerName(text.substr(0,comma));
+        const auto* host=Avatars.BCF.IndexedSuitHost(suit);
+        if (!host || host->size()<4 || host->compare(host->size()-4,4,".cmx")!=0) return;
+        const auto* bytes=Stage(*host);
+        if (!bytes || bytes->size()>16384) return;
+        // Scan text references only. No new mesh decoding or suit registration.
+        const auto cmx=LowerName(std::string(bytes->begin(),bytes->end()));
+        for (size_t pos=0;pos<cmx.size();) {
+            const auto end=cmx.find_first_of("\r\n",pos);
+            const auto line=cmx.substr(pos,end-pos);
+            if (line.compare(0,6,"xskin-")==0 && !Avatars.TS1Global.Has(line+".bmf"))
+                Stage(line+".skn");
+            if (end==std::string::npos) break;
+            pos=end+1;
+        }
+    }
+};
+
 void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
                                  FSO::Content::TS1::TS1AvatarTextureProvider& textures,
                                  VisitorFiles* windows, size_t& retained,
-                                 std::vector<std::string>& suits) {
+                                 std::vector<std::string>& suits, LooseSkins* loose) {
     using FSO::Files::Formats::IFF::IffFile;
     using namespace FSO::Files::Formats::IFF::Chunks;
     using FSO::SimAntics::Engine::Utils::VMTS1Travel;
@@ -209,6 +255,10 @@ void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
                             suits.push_back(LowerName(text.substr(0,comma)));
                     }
                     const auto name=Outfit::ToTex(text);
+                    if (loose && index==2) {
+                        loose->Prepare(text);
+                        if (!name.empty()) loose->Stage(LowerName(odh::ts1_bmp_filename(name)));
+                    }
                     if (!name.empty() && seen.insert(LowerName(odh::ts1_bmp_filename(name))).second &&
                         textures.PrepareArchivedTexture(name,remaining))
                         ++prepared;
@@ -544,10 +594,10 @@ bool CopyRange(std::vector<ReadAheadPart>& parts,const std::string& path,int64_t
 
 struct ObjectReadAhead::Impl {
     Impl(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,
-         bool warmMagicArrival,bool warmVisitorRanges)
+         bool warmMagicArrival,bool warmVisitorRanges,bool warmLoose)
         : WarmMagicVisitors(warmMagicVisitors), WarmMagicJanitor(warmMagicJanitor),
           WarmVisitorTextures(warmVisitorTextures), WarmMagicArrival(warmMagicArrival),
-          WarmVisitorRanges(warmVisitorRanges) {}
+          WarmVisitorRanges(warmVisitorRanges), WarmLoose(warmLoose) {}
 
     struct Stats {
         size_t Submitted = 0, Objects = 0, RawBytes = 0, Hits = 0, Bytes = 0;
@@ -559,10 +609,11 @@ struct ObjectReadAhead::Impl {
     const bool WarmMagicJanitor;
     const bool WarmVisitorTextures;
     const bool WarmMagicArrival;
-    const bool WarmVisitorRanges;
+    const bool WarmVisitorRanges, WarmLoose;
     std::mutex Mutex;
     std::vector<ReadAheadPart> Parts;
     VisitorFiles Visitors;
+    std::vector<ReadAheadPart> Fame;
     std::vector<ReadAheadPart> JanitorParts;
     uint64_t Generation = 0;
 
@@ -571,6 +622,7 @@ struct ObjectReadAhead::Impl {
     uint64_t Reset() {
         Parts.clear();
         Visitors.clear();
+        Fame.clear();
         JanitorParts.clear();
         if (Usage.Submitted) {
             std::printf("[vita-native-create-read-ahead] submitted=%zu completed=%zu failed=%zu "
@@ -591,8 +643,8 @@ struct ObjectReadAhead::Impl {
 };
 
 ObjectReadAhead::ObjectReadAhead(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,
-                                 bool warmMagicArrival,bool warmVisitorRanges)
-    : P(std::make_unique<Impl>(warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,warmMagicArrival,warmVisitorRanges)) {
+                                 bool warmMagicArrival,bool warmVisitorRanges,bool warmLoose)
+    : P(std::make_unique<Impl>(warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,warmMagicArrival,warmVisitorRanges,warmLoose)) {
     FSO::Files::FilePool::SetReadAhead(this);
 }
 
@@ -753,9 +805,14 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
                     visitorBytes=PrepareMagicVisitorFiles(visitorPaths,visitors);
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
                 std::vector<std::string> suits;
-                if (P->WarmVisitorTextures && catalog)
+                if (P->WarmVisitorTextures && catalog) {
+                    LooseSkins loose{*avatars,{}};
                     PrepareMagicVisitorTextures(visitorPaths,avatars->AvatarTextures,
-                                                combined ? &visitors : nullptr,visitorBytes,suits);
+                                                combined ? &visitors : nullptr,visitorBytes,suits,
+                                                combined && P->WarmLoose ? &loose : nullptr);
+                    visitors.merge(loose.Files);
+                    visitorBytes+=loose.Bytes;
+                }
                 size_t extra=0;
                 if (!suits.empty()) extra+=PrepareVisitorSuits(suits,*catalog,parts);
                 if (combined) extra+=PrepareVisitorMotion(*catalog,parts);
@@ -843,6 +900,174 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
     }
 }
 
+// Home Fame Decay draws two members of the Studio celebrity cohort at runtime.
+// Read only the original bytes here. Leave RNG, object creation and decoding
+// of the live avatar to the regular VM and content provider.
+void ObjectReadAhead::PrepareFameResources(simapp::LotSession& lot, bool decodeTextures) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (!lot.VM()) return;
+    constexpr uint32_t HomeFameDecay=0x20e32c3c;
+    constexpr int CelebrityFamily=5000; // VMTS1Travel::StudioCohort
+    constexpr size_t MaxCelebrities=12;
+    constexpr size_t limit=1536u*1024;
+    bool active=false;
+    for (auto* e:lot.VM()->Entities) {
+        if (e && !e->Dead && !e->GhostImage && e->Object && e->Object->OBJ &&
+            e->Object->OBJ->GUID==HomeFameDecay) { active=true; break; }
+    }
+    if (!active) return;
+    uint64_t generation;
+    {
+        std::lock_guard<std::mutex> lock(P->Mutex);
+        if (!P->Fame.empty()) return;
+        generation=P->Generation;
+    }
+    try {
+        auto* content=FSO::Content::Content::Get();
+        if (!content || !content->WorldObjects || !content->Neighborhood ||
+            !content->Neighborhood->Neighbors) return;
+        constexpr auto field=FSO::Content::TS1::TS1NeighborhoodProvider::PERSON_FAMILY_NUMBER;
+        std::vector<FileReadRange> files;
+        for (const auto& n:content->Neighborhood->Neighbors->Entries) {
+            if (!n || n->PersonData.size()<=field || n->PersonData[field]!=CelebrityFamily) continue;
+            const auto it=content->WorldObjects->Entries.find(n->GUID);
+            if (it==content->WorldObjects->Entries.end() || !it->second.Person ||
+                it->second.Source!=FSO::Content::GameObjectSource::Standalone) continue;
+            const auto& path=it->second.FileName;
+            const auto size=VisitorFileSize(path);
+            if (!size || size>VisitorPrefixBytes) continue;
+            files.push_back({path,0,size});
+            if (files.size()>=MaxCelebrities) break;
+        }
+        if (files.empty()) return;
+        auto* avatars=FSO::Content::TS1::TS1AvatarContent::Get();
+        const auto* catalog=avatars && avatars->Initialized()?&avatars->TS1Global:nullptr;
+        std::vector<ReadAheadPart> parts;
+        size_t loaded=0;
+        const auto bytes=PrepareRanges(files,catalog,parts,loaded,limit,true,
+            decodeTextures && catalog ? &avatars->AvatarTextures : nullptr);
+        if (!bytes) return;
+        std::sort(parts.begin(),parts.end(),[](const auto& a,const auto& b){
+            return std::tie(a.Range.Path,a.Range.Offset)<std::tie(b.Range.Path,b.Range.Offset);
+        });
+        std::lock_guard<std::mutex> lock(P->Mutex);
+        if (generation!=P->Generation || !P->Fame.empty()) return;
+        P->Fame.swap(parts);
+        P->Usage.Submitted+=files.size();
+        P->Usage.Objects+=loaded;
+        P->Usage.RawBytes+=bytes;
+    } catch (const std::bad_alloc&) {
+        // A miss always goes through the ordinary file reader.
+    }
+#else
+    (void)lot; (void)decodeTextures;
+#endif
+}
+
+// On a lot with a dog, the end of a single action may require the
+// shared puddle, a final animation and a new sprite in the same frame.
+// Keep only original archive bytes. Nothing is instantiated or posed.
+void ObjectReadAhead::PreparePetEffects(simapp::LotSession& lot) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (!lot.VM()) return;
+    auto* content=FSO::Content::Content::Get();
+    if (!content || !content->WorldObjects) return;
+    bool dog=false,bowl=false;
+    for (auto* entity:lot.VM()->Entities) {
+        if (!entity || entity->Dead || entity->GhostImage) continue;
+        auto* actor=dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
+        if (actor && actor->IsDog()) dog=true;
+        const auto* obj=entity->Object;
+        if (obj && obj->Resource && obj->Resource->Name.size()==11 &&
+            LowerName(obj->Resource->Name)=="petfoodbowl") bowl=true;
+    }
+    if (!dog) return;
+    const auto generation=[&]{std::lock_guard<std::mutex> lock(P->Mutex);return P->Generation;}();
+    try {
+        // Limit the extra bank independently of the visitor banks. Ask the
+        // installed catalogs for ranges. No save-specific offsets or GUIDs.
+        size_t limit=384u*1024;
+        size_t reserved=0;
+        std::vector<FileReadRange> ranges;
+        std::optional<FileReadRange> effectFile;
+        const auto want=[&](const FileReadRange& range) {
+            if (!range.Length || range.Length>MaxFileBytes || range.Length>limit-reserved) return;
+            if (std::any_of(ranges.begin(),ranges.end(),[&](const auto& r){return Same(range,r);})) return;
+            reserved+=range.Length;
+            ranges.push_back(range);
+        };
+        auto& objects=*content->WorldObjects;
+        for (const auto& [guid,ref]:objects.Entries) {
+            if (ref.Person || ref.Source!=FSO::Content::GameObjectSource::Far ||
+                ref.FileName.size()!=5 || LowerName(ref.FileName)!="flood" ||
+                objects.HasShadowedObject(guid) ||
+                FSO::Files::Formats::IFF::PIFFRegistry::GetPIFFs(ref.FileName+".iff")) continue;
+            effectFile=objects.UnloadedObjectFile(guid,MaxFileBytes);
+            if (effectFile) want(*effectFile);
+            break;
+        }
+        auto* avatars=FSO::Content::TS1::TS1AvatarContent::Get();
+        if (avatars && avatars->Initialized()) {
+            const auto request=[&](const char* name) {
+                FileReadRange range;
+                if (avatars->TS1Global.ArchiveRange(name,range)) want(range);
+            };
+            if (bowl) {
+                for (const auto* item:{"a2o-petbowl-fill.cmx.bcf","xskill-a2o-petbowl-fill.cfp",
+                        "accessory-petfoodbag.cmx.bcf","xskin-petfoodbag-r_hand-petfoodbag.bmf",
+                        "petfoodbag.bmp"}) request(item);
+            }
+            for (const auto* action:{"d2o-female-pee.cmx.bcf","xskill-d2o-female-pee-stop.cfp",
+                    "xskill-d2o-pee-at-stop.cfp","xskill-d2o-female-pee-start.cfp",
+                    "xskill-d2o-pee-at-start.cfp","xskill-d2o-female-pee-happy.cfp",
+                    "xskill-d2o-female-pee-bored.cfp","xskill-d2o-female-pee-sigh.cfp",
+                    "xskill-d2o-female-pee-wiggly.cfp"}) request(action);
+            // Preserve first claim for effects. Use at most another 160 KiB
+            // for the transition into a paired action, including both actors.
+            // These are logical catalog names; loose overrides still win.
+            limit=reserved+160u*1024;
+            for (const auto* motion:{"adult-standing-turn-180-cw.cmx.bcf",
+                    "xskill-a2o-standing-turn-180-cw.cfp",
+                    "adult-standing-turn-180-ccw.cmx.bcf",
+                    "xskill-a2o-standing-turn-180-ccw.cfp",
+                    "a2d-fun-wrestle-start.cmx.bcf",
+                    "xskill-a2d-fun-wrestle-start.cfp","xskill-d2a-fun-wrestle-start.cfp",
+                    "a2o-idle-neutral-lstart.cmx.bcf",
+                    "xskill-a2o-idle-neutral-trans-stand-lstand.cfp",
+                    "adult-idle-armsdown.cmx.bcf","xskill-a2o-idle-armsdown-breathe.cfp"})
+                request(motion);
+        }
+        std::sort(ranges.begin(),ranges.end(),[](const auto& a,const auto& b){
+            return std::tie(a.Path,a.Offset)<std::tie(b.Path,b.Offset);
+        });
+        std::vector<ReadAheadPart> effects;
+        size_t bytes=0;
+        for (const auto& range:ranges) {
+            // One-shot avatar files can retire on first use. The object
+            // archive is read in pieces, including a later sprite lookup.
+            ReadAheadPart part{range,{},!effectFile || !Same(range,*effectFile)};
+            // Reuse open archives. No cache mutex is held during FilePool I/O.
+            if (!FSO::Files::FilePool::ReadAt(range.Path,range.Offset,range.Length,part.Bytes) ||
+                part.Bytes.size()!=range.Length) continue;
+            bytes+=part.Bytes.size();
+            effects.emplace_back(std::move(part));
+        }
+        if (effects.empty()) return;
+        std::lock_guard<std::mutex> lock(P->Mutex);
+        if (generation!=P->Generation) return;
+        P->Parts.reserve(P->Parts.size()+effects.size());
+        for(auto& part:effects) P->Parts.emplace_back(std::move(part));
+        P->Usage.Submitted+=ranges.size();
+        P->Usage.Objects+=effects.size();
+        P->Usage.RawBytes+=bytes;
+    } catch (const std::bad_alloc&) {
+        // The loader continues to use the original archives on any miss.
+    }
+#else
+    (void)lot;
+#endif
+}
+
 bool ObjectReadAhead::CopyIfReady(const std::string& path, int64_t offset, void* dst, size_t length) {
     if (!dst || !length || offset < 0) return false;
     std::lock_guard<std::mutex> lock(P->Mutex);
@@ -850,6 +1075,24 @@ bool ObjectReadAhead::CopyIfReady(const std::string& path, int64_t offset, void*
         ++P->Usage.Hits;
         P->Usage.Bytes += length;
         return true;
+    }
+    if (!P->Fame.empty()) {
+        const auto key=std::tie(path,offset);
+        auto pos=std::upper_bound(P->Fame.begin(),P->Fame.end(),key,[](const auto& k,const auto& item){
+            return k<std::tie(item.Range.Path,item.Range.Offset);
+        });
+        if (pos!=P->Fame.begin()) {
+            const auto& part=*--pos;
+            const auto relative=offset-part.Range.Offset;
+            if (part.Range.Path==path && relative>=0 && uint64_t(relative)<=part.Bytes.size() &&
+                length<=part.Bytes.size()-size_t(relative) &&
+                (!part.WholeFileOnly || (!relative && length==part.Bytes.size()))) {
+                std::memcpy(dst,part.Bytes.data()+relative,length);
+                ++P->Usage.Hits;
+                P->Usage.Bytes+=length;
+                return true;
+            }
+        }
     }
     if (CopyRange(P->JanitorParts,path,offset,dst,length)) {
         ++P->Usage.JanitorHits;
@@ -870,10 +1113,26 @@ bool ObjectReadAhead::CopyIfReady(const std::string& path, int64_t offset, void*
     return true;
 }
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+bool ObjectReadAhead::CopyWholeIfReady(const std::string& path,std::vector<uint8_t>& out) {
+    if (!P->WarmLoose) return false;
+    std::lock_guard<std::mutex> lock(P->Mutex);
+    const auto it=P->Visitors.find(path);
+    if (it==P->Visitors.end() || !it->second.Whole) return false;
+    out=it->second.Prefix;
+    ++P->Usage.VisitorHits;
+    P->Usage.VisitorBytes+=out.size();
+    return true;
+}
+#endif
+
 void ObjectReadAhead::ForgetFile(const std::string& path) {
     std::lock_guard<std::mutex> lock(P->Mutex);
     ++P->Generation;
     P->Visitors.erase(path);
+    P->Fame.erase(std::remove_if(P->Fame.begin(),P->Fame.end(),[&](const auto& part) {
+        return part.Range.Path==path;
+    }),P->Fame.end());
     P->Parts.erase(std::remove_if(P->Parts.begin(), P->Parts.end(), [&](const auto& part) {
         return part.Range.Path == path;
     }), P->Parts.end());

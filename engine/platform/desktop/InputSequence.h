@@ -83,6 +83,21 @@ public:
         return true;
     }
 
+    // The Vita Life owner can consume just the sampled pan axes. Keep
+    // discrete input and changes to the pointer on the ordered App path.
+    bool TakeCameraState(float& x, float& y) {
+        if (_Discard || !_Focused || _Queue.size() != 1) return false;
+        const auto& packet = _Queue.front();
+        if (packet.Quit || packet.Type != Kind::State ||
+            !packet.Input.DesktopPointer || packet.Input.PointerCancelled ||
+            packet.Input.Down || packet.Input.TouchDown || packet.Input.TouchUp ||
+            !SameState(_Delivered, packet.Input, false)) return false;
+        x = packet.Input.CircleX;
+        y = packet.Input.CircleY;
+        Next();
+        return true;
+    }
+
     Packet Next() {
         if(_Queue.empty())return {_Delivered,false,Kind::State};
         auto packet=std::move(_Queue.front());_Queue.pop_front();
@@ -101,11 +116,12 @@ private:
         if(input.ConsoleText)bytes+=input.ConsoleText->Value.size();
         return bytes;
     }
-    static bool SameState(const simapp::AppInput& a,const simapp::AppInput& b) {
+    static bool SameState(const simapp::AppInput& a,const simapp::AppInput& b,bool compareCamera=true) {
         return a.TouchX==b.TouchX && a.TouchY==b.TouchY && a.Touching==b.Touching && a.MouseRightHeld==b.MouseRightHeld && a.TouchCamera==b.TouchCamera && a.Held==b.Held &&
             a.TouchAwaitingLivePick==b.TouchAwaitingLivePick &&
             a.DesktopCtrl==b.DesktopCtrl && a.DesktopShift==b.DesktopShift &&
-            a.CircleX==b.CircleX && a.CircleY==b.CircleY && a.CStickX==b.CStickX && a.CStickY==b.CStickY;
+            (!compareCamera || (a.CircleX==b.CircleX && a.CircleY==b.CircleY)) &&
+            a.CStickX==b.CStickX && a.CStickY==b.CStickY;
     }
     static simapp::AppInput StateOnly(const simapp::AppInput& input) {
         simapp::AppInput state;

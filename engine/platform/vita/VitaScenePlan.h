@@ -64,6 +64,8 @@ struct PreparedScene {
     std::shared_ptr<const Scene> Data;
     std::shared_ptr<const PortableSceneFrame> Base;
     std::vector<DrawBounds> Dirty;
+    int PanX=0,PanY=0;
+    std::vector<std::vector<size_t>> RegionCommands;
     double BuildMs=0, DamageMs=0;
 
     bool HasDamageFor(const PortableSceneFrame* displayed) const {
@@ -76,7 +78,7 @@ float Area(DrawBounds rectangle);
 std::vector<DrawBounds> Damage(const Scene& previous,const Scene& next,int width,int height);
 std::vector<DrawBounds> GroupedDamage(const Scene& previous,const Scene& next,int width,int height);
 ScenePlan BuildNativeScenePlan(std::shared_ptr<const PortableSceneFrame> frame,const ScenePlan& previous,bool grouped=false,
-    const std::function<ScenePlan()>& displayedBase={});
+    const std::function<ScenePlan()>& displayedBase={},bool retainCameraLayer=false);
 // Sample the immutable, displayed packet using the presenter's depth and alpha
 // rules. nullopt asks the owner to use its regular CPU picking path.
 std::optional<int16_t> PickDisplayedObject(const Scene& scene,int x,int y,int radius,int scale);

@@ -256,12 +256,13 @@ bool App::CanContinuePortableSimulation() const {
     return hood && hood->GameState.PendingLotSwitch<=0;
 }
 
-bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs) const {
+bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs, bool allowCameraStick) const {
     if (!_Cfg.PortableDeferredSimulation || dtMs <= 0 || flowConsumed ||
         !CanContinuePortableSimulation()) return false;
     if (in.PointerCancelled || in.Held || in.Down || in.Touching || in.TouchDown || in.TouchUp ||
         in.MouseRightHeld || in.MouseRightDown || in.MouseRightUp || in.WheelY || in.ReadingScroll ||
-        in.CircleX || in.CircleY || in.CStickX || in.CStickY || in.DesktopAccept || in.DesktopEscape ||
+        ((!allowCameraStick || !in.DesktopPointer) && (in.CircleX || in.CircleY)) ||
+        in.CStickX || in.CStickY || in.DesktopAccept || in.DesktopEscape ||
         in.DesktopDelete || in.DesktopRotateLeft || in.DesktopRotateRight || in.DesktopCtrl ||
         in.DesktopShift || in.DesktopAction!=DesktopCommand::None ||
         !in.TextEvents.empty() || !in.TextUTF8.empty() || in.ConsoleText)
@@ -270,7 +271,7 @@ bool App::CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs)
 }
 
 App::PortableCapture App::CapturePortableSimulationFrame(const AppInput& in, double dtMs,
-                                                          bool suppressIncomplete) {
+                                                          bool suppressIncomplete, bool allowCameraStick) {
     struct Restore {
         bool& Enabled;
         const bool Previous;
@@ -278,7 +279,7 @@ App::PortableCapture App::CapturePortableSimulationFrame(const AppInput& in, dou
     } restore{_Cfg.PortableDeferredSimulation, _Cfg.PortableDeferredSimulation};
     _Cfg.PortableDeferredSimulation = true;
     bool suppressed = false;
-    FrameInternal(in, dtMs, suppressIncomplete ? &suppressed : nullptr);
+    FrameInternal(in, dtMs, suppressIncomplete ? &suppressed : nullptr, allowCameraStick);
     return suppressed ? PortableCapture::Suppressed : PortableCapture::Drawn;
 }
 
@@ -466,7 +467,7 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, doub
     Stats.Vm = Now() - t0;
 }
 
-void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
+void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed, bool allowCameraStick) {
     auto& s = *_Session;
     const bool newLot = !_Lot;
 #ifndef __3DS__
@@ -622,7 +623,7 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
     bool inlineBatch = false;
     double start = 0, advance = 0, finish = 0;
 #endif
-    if (CanDeferSimulation(in, flowConsumed, dtMs)) {
+    if (CanDeferSimulation(in, flowConsumed, dtMs, allowCameraStick)) {
         _DeferredSimulationMs = dtMs;
     } else {
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
@@ -679,6 +680,9 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
         worldState.PortablePreparedObjects=_Cfg.PortablePreparedObjects;
         worldState.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
         worldState.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
+#if defined(__vita__)
+        worldState.PortableReuseTerrainOnRoomLight=_Cfg.PortableReuseTerrainOnRoomLight;
+#endif
         worldState.PortableSurfaceLighting=_Cfg.PortableSurfaceLighting;
         worldState.PortableRawObjects=_Cfg.PortableRawObjects;
         worldState.PortableRawInstances=_Cfg.PortableRawInstances;
@@ -712,6 +716,14 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
 #else
     s.Draw();
 #endif
+#if defined(__vita__)
+    FSO::LotView::PortableSceneCamera drawnCamera;
+    if (FSO::LotView::PortableSceneCollector::RecordCamera) {
+        auto& state=s.World()->State;
+        const auto center=state.CenterTile();
+        drawnCamera={center.X,center.Y,int(state.Rotation()),int(state.Zoom())};
+    }
+#endif
     Stats.World = Now() - t1;
     entryMark("world");
     double t2 = Now();
@@ -739,6 +751,9 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed) {
     _DrawnFrame = {};
     _DrawnFrame.scene = FramePresentation::Scene::Lot;
     _DrawnFrame.house = s.HouseNumber;
+#if defined(__vita__)
+    _DrawnFrame.drawnCamera=drawnCamera;
+#endif
     _DrawnFrame.lot_mode = static_cast<int>(lot.CurrentMode);
     _DrawnFrame.modal = simDialogDrawn || lotDialogDrawn;
     _DrawnFrame.pie = lot.Pie.IsOpen;
@@ -886,6 +901,9 @@ void App::EnterLoadedLot() {
         _Session->World()->State.PortablePreparedObjects=_Cfg.PortablePreparedObjects;
         _Session->World()->State.PortableSpriteGroups=_Cfg.PortableSpriteGroups;
         _Session->World()->State.PortableNativeStaticRoles=_Cfg.PortableNativeStaticRoles;
+#if defined(__vita__)
+        _Session->World()->State.PortableReuseTerrainOnRoomLight=_Cfg.PortableReuseTerrainOnRoomLight;
+#endif
         _Session->World()->State.PortableSurfaceLighting=_Cfg.PortableSurfaceLighting;
         _Session->World()->State.PortableRawObjects=_Cfg.PortableRawObjects;
         _Session->World()->State.PortableRawInstances=_Cfg.PortableRawInstances;
@@ -928,7 +946,7 @@ void App::Frame(const AppInput& inRaw, double dtMs) {
     FrameInternal(inRaw, dtMs, nullptr);
 }
 
-void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed) {
+void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed, bool allowCameraStick) {
     RunDeferredSimulation();
     CompleteDeferredSimulation();
     Canvas::EndTransparentFrame();
@@ -1171,7 +1189,7 @@ void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed) {
             break;
         }
         case Mode::Live:
-            LiveFrame(in, dtMs, suppressed);
+            LiveFrame(in, dtMs, suppressed, allowCameraStick);
             break;
     }
     if (_HostSurfaceAvailable && Cheats.Open && (_Mode == Mode::Live || _Mode == Mode::Front)) {

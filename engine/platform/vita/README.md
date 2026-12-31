@@ -185,6 +185,17 @@ named `<marker>.disabled` in the save root. A regular VPK built without the
 setting uses the existing save-root markers. The packaged preset cannot enable
 diagnostics, private benchmark fixtures or adaptive clocks.
 
+The optional `engine/platform/vita/gameplay-profile.txt` preset combines
+the scene producer with camera input ownership, incremental terrain transfers,
+HUD block comparison, warm zoom views and loading-time resource preparation.
+Pass its absolute path to the setting above. Use a separate build directory
+or clear the CMake cache entry to return to the default configuration.
+
+The preset does not seed the game, select visitors or modify autonomy. Terrain
+reuse depends on the camera and world layers remaining compatible. A change
+of lot, zoom, palette or grid can require a fresh view. Verify a private
+save across Life, Buy, Build and zoom changes when updating the preset.
+
 ## PluginDevVita logs
 
 The regular VPK checks the local bridge once at startup. When the bridge is
