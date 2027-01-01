@@ -147,6 +147,10 @@ public:
     bool ExchangePortableDesktopPixels(const std::shared_ptr<std::vector<uint32_t>>& previous);
     // Release an outstanding frame exchange before returning ownership to the host.
     void FinishPortableDesktopExchange() noexcept { RestoreExchangedDesktopPixels(); }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // Only for producers which call FinishPortableDesktopExchange on every exit.
+    void HoldSkippedCanvas(bool enable) { _HoldSkippedCanvas = enable; }
+#endif
 #ifndef __3DS__
     void EnableMapAtlas(bool enabled) { _MapAtlasEnabled=enabled; }
     void EnablePortableHudCoverage(bool enabled) { Top.EnableHudCoverage(enabled); }
@@ -334,6 +338,9 @@ private:
     uint32_t _ShoulderPending = 0;
     int _ShoulderFrames = 0;
     bool _Chord = false;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    bool _HoldSkippedCanvas = false;
+#endif
     AppInput FilterChord(const AppInput& in, bool& openCheats);
     void LeaveLot();
 

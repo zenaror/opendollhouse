@@ -977,7 +977,16 @@ void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed, bo
     Top.InvalidateHudCoverage();
     struct EndOverlay {
         App& Owner;
-        ~EndOverlay() { Canvas::EndTransparentFrame(); Owner.RestoreExchangedDesktopPixels(); }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        bool hold = false;
+#endif
+        ~EndOverlay() {
+            Canvas::EndTransparentFrame();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+            if (hold) return;
+#endif
+            Owner.RestoreExchangedDesktopPixels();
+        }
     } endOverlay{*this};
     const auto previousDrawnFrame = _DrawnFrame;
     _DrawnFrame = {};
@@ -1247,6 +1256,13 @@ void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed, bo
         std::fflush(stdout);
         _LastLogLine = Now();
     }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // An incomplete sweep produced no canvas. Keep the published allocation
+    // pinned until DrawTop replaces every pixel or the producer exits. Only
+    // opt out of restoration after input, audio and cleanup have succeeded.
+    endOverlay.hold = _HoldSkippedCanvas && suppressed && *suppressed &&
+        _ExchangedDesktopPixels && CanContinuePortableSimulation();
+#endif
 }
 
 void App::PumpLoadAudio() {

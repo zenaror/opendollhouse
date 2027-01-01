@@ -863,6 +863,8 @@ int Run(Options options) {
     AudioLifetime audioLifetime;
     simapp::App app;
     std::error_code canvasMarkerError;
+    app.HoldSkippedCanvas(privateMeasurement &&
+        probeMarker("vita-native-hold-skipped-canvas", canvasMarkerError));
     const bool vitaFullCanvas = featureEnabled("vita-canvas-full", canvasMarkerError);
     const bool vitaMapAtlas = localMarkerEnabled("vita-map-atlas", canvasMarkerError);
     app.EnableMapAtlas(vitaMapAtlas);
