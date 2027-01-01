@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Literal original-PC manager/Sleep/wake cases, without commercial assets.
+#include "common/TS1TickPolicy.h"
 #include "simantics/VM.h"
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
@@ -182,6 +183,51 @@ static void portablePacingContracts(FSO::Content::GameObject& object) {
         }
         vm.Entities.clear();
     }
+}
+
+static void portableCountdown(FSO::Content::GameObject& object) {
+    auto& fast = FSO::Common::TS1TickPolicy::SilentCountdown;
+    const bool previous = fast;
+    for (bool enabled : {false, true}) {
+        fast = enabled;
+        VMContext context(nullptr);
+        VM vm(&context, nullptr);
+        vm.TS1 = true;
+        vm.GlobalState.resize(64, 0);
+        vm.GlobalState[10] = 7;
+        context.Architecture(std::make_unique<VMArchitecture>(8, 8, nullptr, &context));
+        context.Architecture()->Rooms[0].Map.assign(64, 0);
+        context.RoomInfo.resize(1);
+        std::vector<std::unique_ptr<CountedObject>> owners;
+        for (int id = 1; id <= 34; ++id) {
+            auto& obj = owners.emplace_back(std::make_unique<CountedObject>(&object));
+            obj->ObjectID = id;
+            obj->Thread = std::make_unique<VMThread>(&context, obj.get(), 8);
+            obj->TS1SchedulerState = 0x50002;
+            vm.Entities.push_back(obj.get());
+        }
+        auto sound = std::make_shared<CountedSound>();
+        sound->AddOwner(3);
+        Model::Sound::VMSoundEntry entry;
+        entry.Sound = sound;
+        owners[2]->SoundThreads.push_back(entry);
+        VM::UseWorld(true);
+        const auto tick = context.Clock->Ticks;
+        for (int last : {3, 16, 32, 34}) {
+            vm.BeginPortableOwnerPass([] { return true; });
+            vm.InternalTick();
+            vm.EndPortableOwnerBudget();
+            check(vm.PortableOwnerSweepPending() == (last < 34) &&
+                  context.Clock->Ticks == tick + (last == 34), "pass advances clock only at completion");
+            check(sound->updates == 1, "sleeping audio owner serviced once across resumes");
+            for (const auto& obj : owners)
+                check(!obj->visits && obj->TS1SchedulerState == (obj->ObjectID <= last ? 0x10001u : 0x50002u),
+                      "resume preserves unvisited breakpoints and decrements each owner once");
+        }
+        vm.Entities.clear();
+        VM::UseWorld(false);
+    }
+    fast = previous;
 }
 
 static void countdownSoundContracts(VM& vm,VMContext& context,FSO::Content::GameObject& object){
@@ -560,6 +606,7 @@ int main(){try{
     FSO::Content::GameObject object;object.OBJ=&definition;object.GUID=definition.GUID;object.Resource=&resource;
     breakpointRecovery(vm, context, object, iff);
     scheduledBreakpoints(object);
+    portableCountdown(object);
     CountedObject actor(&object);actor.Thread=std::make_unique<VMThread>(&context,&actor,16);
     VMStackFrame frame;frame.Thread=actor.Thread.get();frame.Caller=&actor;frame.Callee=&actor;
     VMSleep sleep;VMSleepOperand operand;

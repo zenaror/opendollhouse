@@ -74,6 +74,7 @@
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/engine/VMThread.h"
+#include "common/TS1TickPolicy.h"
 #include "common/TS1AnimationBindingPolicy.h"
 #include "common/TS1ModelPosePolicy.h"
 #include "simantics/engine/VMTS1Travel.h"
@@ -969,6 +970,10 @@ int Run(Options options) {
     FSO::SimAntics::VMContext::PortableCastAdmission=
         featureEnabled("vita-native-cast-admission", traceMarkerError);
     std::printf("[vita-native-cast-admission] enabled=%d\n",int(FSO::SimAntics::VMContext::PortableCastAdmission));
+    FSO::Common::TS1TickPolicy::SilentCountdown =
+        privateMeasurement && probeMarker("vita-vm-silent-countdown", traceMarkerError);
+    FSO::Common::TS1TickPolicy::BoundRotationWindow =
+        privateMeasurement && probeMarker("vita-vm-rotation-window", traceMarkerError);
     FSO::Common::TS1AnimationBindingPolicy::Enabled=
         featureEnabled("vita-native-bound-animation", traceMarkerError);
     std::printf("[vita-native-bound-animation] enabled=%d\n",

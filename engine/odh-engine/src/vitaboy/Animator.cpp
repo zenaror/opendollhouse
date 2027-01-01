@@ -4,6 +4,7 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // FSO.Vitaboy.Animator (SimsVille/Vitaboy/Animator.cs)
+#include "common/TS1TickPolicy.h"
 #include "vitaboy/Animator.h"
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/TS1Quaternion.h"
@@ -103,6 +104,12 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
         !avatar->Skeleton->Bones.empty() && animation->EnsureKeyframes()) {
         auto& T = animation->Translations;
         auto& R = animation->Rotations;
+        // All bound motions sample the same fractional frame. Beyond the
+        // blend window TS1 keeps the first key, including near the loop edge.
+        const bool sharedWindow = Bound && FSO::Common::TS1TickPolicy::BoundRotationWindow;
+        const float firstKey = sharedWindow && fraction >= 0.f
+            ? TS1QuaternionRound(1.f - fraction) : 0.f;
+        const bool keepFirst = sharedWindow && !(firstKey > 0.01f && firstKey < 0.99f);
         if constexpr (Bound) FSO::Common::TS1AnimationBindingPolicy::Counters.BoundMotions += animation->Motions.size();
         for (size_t motionIndex = 0; motionIndex < animation->Motions.size(); ++motionIndex) {
             auto& motion = animation->Motions[motionIndex];
@@ -139,7 +146,7 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                 size_t i1 = (size_t)motion.FirstRotationIndex + motionFrame;
                 if (i1 < R.size()) {
                     Quaternion quat;
-                    if (fraction >= 0) {
+                    if (fraction >= 0 && !keepFirst) {
                         auto quat1 = R[i1];
                         const size_t next = frame + 1 >= (int32_t)motion.FrameCount
                             ? (loop ? (size_t)motion.FirstRotationIndex : i1) : i1 + 1;
@@ -149,7 +156,7 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                         // ordinary sampling near integer-frame boundaries.
                         if (originalPose) {
                             quat = quat1;
-                            const float firstWeight = TS1QuaternionRound(1.0f - fraction);
+                            const float firstWeight = sharedWindow ? firstKey : TS1QuaternionRound(1.0f - fraction);
                             if (firstWeight > 0.01f && (quat1.X != quat2.X || quat1.Y != quat2.Y
                                 || quat1.Z != quat2.Z || quat1.W != quat2.W))
                                 TS1BlendQuaternion(quat1, quat2, firstWeight, quat);

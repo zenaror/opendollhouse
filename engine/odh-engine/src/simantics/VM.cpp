@@ -9,6 +9,7 @@
 #include "common/VitaNeighborWalk.h"
 #endif
 #include "simantics/VM.h"
+#include "common/TS1TickPolicy.h"
 #include "common/VitaLotTrace.h"
 #include "common/VitaVmMetadataTrace.h"
 #if defined(__vita__)
@@ -607,6 +608,19 @@ void VM::InternalTick() {
                 auto* obj = Entities[index];
                 const auto id = obj->ObjectID;
                 if (id > limit) break;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+                // Silent countdown cannot mutate the object table. Keep every
+                // deadline boundary, audio visit and restricted pass on dispatch.
+                if (FSO::Common::TS1TickPolicy::SilentCountdown && PortableAtomicOwners &&
+                    PortableBudgetActive && !restricted && id > 0 && !obj->Dead &&
+                    (obj->TS1SchedulerState & 0x00010000u) && obj->TS1SchedulerDelay() > 0 &&
+                    obj->SoundThreads.empty() && (index + 1) % 16 != 0) {
+                    obj->TS1SchedulerState &= ~TS1BreakpointPending;
+                    obj->TS1AdmitSchedulerTick();
+                    ++index;
+                    continue;
+                }
+#endif
                 bool worked = false;
                 if (id > 0) {
                     // A fault ends this pass before clock advance and deferred

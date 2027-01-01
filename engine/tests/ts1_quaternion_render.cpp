@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Exercise the real animation sampler, not a duplicate of its implementation.
 #include "vitaboy/Animator.h"
+#include "common/TS1TickPolicy.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace FSO::Vitaboy;
@@ -42,6 +43,27 @@ void CompositionModes() {
             bone->Rotation = Quaternion();
         }
     };
+    const std::vector<Bone*> bindings{root, pelvis, hand};
+    auto& window = FSO::Common::TS1TickPolicy::BoundRotationWindow;
+    const bool previous = window;
+    for (float t : {-1.f, 0.f, .009f, .01f, .011f, .5f, .989f, .99f, .991f, 1.f})
+    for (int frame : {0, 1}) for (bool loop : {false, true})
+    for (float w : {.25f, 1.f}) {
+        auto sample = [&](bool shared) {
+            window = shared;
+            reset();
+            Animator::RenderFrameTS1Bound(&avatar, &clip, bindings, frame, t, w, loop, 0, 0);
+            std::vector<float> result;
+            for (auto* bone : bindings) {
+                const auto q = bone->Rotation;
+                result.insert(result.end(), {q.X, q.Y, q.Z, q.W, bone->Translation.X});
+            }
+            return result;
+        };
+        const auto reference = sample(false);
+        check(sample(true) == reference, "bound rotation endpoints and loop match scalar sampling");
+    }
+    window = previous;
     for (const float fraction : {-1.f, .5f}) {
         const float translation = fraction < 0 ? 10.f : 15.f;
         const float rotation = fraction < 0 ? 1.f : .707106781f;

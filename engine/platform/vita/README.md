@@ -165,6 +165,10 @@ Additional private candidates are selected independently:
   that search and the interpreter can combine supported checks and object
   scans. It reads live values and keeps the original candidate order and
   instruction counts. Unsupported instructions use the ordinary interpreter.
+- `vita-vm-silent-countdown` (private, off by default) takes the direct
+  scheduler path for silent, sleeping owners between deadline checks.
+- `vita-vm-rotation-window` (private, off by default) shares the fractional
+  rotation weight across bound bones and skips unused second keys.
 - `vita-route-pass-grid` (private, off by default) requires
   `vita-route-batch-frontier`. Within one query, the size-limited second pass
   may reuse the immutable weights and spatial index of a successful unrestricted
