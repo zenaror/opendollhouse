@@ -9,6 +9,10 @@
 #include "files/formats/iff/chunks/SPR2FrameEncoder.h"
 #include "files/formats/iff/IffFile.h"
 
+#if defined(__vita__) || defined(ODH_VITA_SPRITE_RUN_TEST)
+#include "VitaSpriteRuns.h"
+#endif
+
 namespace FSO { namespace Files { namespace Formats { namespace IFF { namespace Chunks {
 
 void SPR2::Read(IffFile* iff, st::Reader& stream)
@@ -303,6 +307,9 @@ void SPR2Frame::Decode(st::Reader& io)
     if (palette!=&fallbackPalette) palette->References++;
     PalColors = palette->Colors.data();
 
+#if defined(__vita__) || defined(ODH_VITA_SPRITE_RUN_TEST)
+    const bool runs = VitaSpriteRuns && numPixels && hasPixels && hasZBuffer;
+#endif
     while (!endmarker)
     {
         auto marker = io.ReadUInt16();
@@ -326,6 +333,13 @@ void SPR2Frame::Decode(st::Reader& io)
                     int32_t pxCount = pxMarker & 0x1FFF;
                     bytes -= 2;
 
+#if defined(__vita__) || defined(ODH_VITA_SPRITE_RUN_TEST)
+                    if (runs && (pxCommand == 1 || pxCommand == 2 || pxCommand == 3 || pxCommand == 6)) {
+                        DecodeSpriteRun(*this, io, pxCommand, pxCount, x, y, bytes);
+                        x += pxCount;
+                        continue;
+                    }
+#endif
                     switch (pxCommand)
                     {
                         case 0x01:
@@ -419,6 +433,13 @@ void SPR2Frame::Decode(st::Reader& io)
                 }
 
                 /** If row isnt filled in, the rest is transparent **/
+#if defined(__vita__) || defined(ODH_VITA_SPRITE_RUN_TEST)
+                if (runs) {
+                    if (y < 0 || y >= Height) throw std::runtime_error("SPR2 invalid row");
+                    std::fill_n(ZBufferData.data() + size_t(y) * Width + x, Width - x, uint8_t(255));
+                    break;
+                }
+#endif
                 while (x < Width)
                 {
                     size_t offset = (size_t)(y * Width) + x;
@@ -433,6 +454,17 @@ void SPR2Frame::Decode(st::Reader& io)
             /**  Leave the next count rows in the color channel filled with the transparent color,
              * in the z-buffer channel filled with 255, and in the alpha channel filled with 0. **/
             case 0x04:
+#if defined(__vita__) || defined(ODH_VITA_SPRITE_RUN_TEST)
+                if (runs) {
+                    if (y < 0 || y > Height || count > Height - y) throw std::runtime_error("SPR2 invalid skip");
+                    const auto start = size_t(y) * Width;
+                    const auto length = size_t(count) * Width;
+                    std::fill_n(PalData.data() + start, length, uint8_t(TransparentColorIndex));
+                    std::fill_n(ZBufferData.data() + start, length, uint8_t(255));
+                    y += count - 1;
+                    break;
+                }
+#endif
                 for (int32_t row = 0; row < count; row++)
                 {
                     for (int32_t col = 0; col < Width; col++)

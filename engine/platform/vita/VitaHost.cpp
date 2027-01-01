@@ -93,6 +93,7 @@
 #include "files/FilePool.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/SIMI.h"
+#include "files/formats/iff/chunks/VitaSpriteRuns.h"
 #include "platform/common/SessionLogHooks.h"
 #include "platform/common/NewlibSessionLog.h"
 #include <psp2/appmgr.h>
@@ -1100,6 +1101,8 @@ int Run(Options options) {
         featureEnabled("vita-neighbor-catalog-warm", traceMarkerError);
     const bool nativeLotSpritePrefetch=localMarkerEnabled("vita-native-lot-sprite-prefetch", traceMarkerError);
     const bool zoomPayloads=executionFeature("vita-native-zoom-payloads", traceMarkerError);
+    FSO::Files::Formats::IFF::Chunks::VitaSpriteRuns =
+        executionFeature("vita-native-sprite-runs", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;
     FSO::LotView::Utils::PortableRasterRows=zoomPayloads;
     const bool nativeRotationSpritePrefetch=featureEnabled("vita-native-rotation-payload-prefetch", traceMarkerError);
