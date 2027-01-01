@@ -346,6 +346,12 @@ python3 tests/vita_compare_population.py \
   --marco "$MARCO_CSV" "$MARCO_SEED_TICK" "$MARCO_LAST_TICK"
 ```
 
+For Casa 69 add `--residential` and place each arm's `seed-admission.json`
+beside its CSV. Both receipts must confirm seed 123456 on the first measured
+presentation after 720 warm-up ticks. Marco records from the ready tick, so
+the comparator checks every warm-up row before excluding it from the result.
+ODH begins the ledger at the measurement seed.
+
 Use the same visitor and ghost filters in the reference capture. Exit 0
 confirms identical GUID lists throughout both windows. Exit 1 reports
 differences or unequal coverage. Exit 2 rejects a missing identity column,

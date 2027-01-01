@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vita_compare_population import compare, read_window
+from vita_compare_population import compare, read_window, residential_start
 
 
 class PopulationTest(unittest.TestCase):
@@ -26,6 +26,33 @@ class PopulationTest(unittest.TestCase):
                     path.write_text(data.replace(bad, ""))
                     with self.assertRaises(ValueError, msg=bad):
                         read_window(path, engine, start, start+1)
+
+    def test_residential_measurement_boundary(self):
+        def receipt(tick, ready):
+            return dict(seed=123456, warmup_ticks=720, marco_ready_tick=ready,
+                        seed_tick=tick, first_measured_tick=tick, admitted=True,
+                        ticks_between_reseed_and_first_presentation=0)
+
+        o, m = receipt(227964, None), receipt(723, 3)
+        self.assertEqual(residential_start(o, m, 227964, 723), 3)
+        for key in m:
+            with self.assertRaises(ValueError, msg=key):
+                residential_start(o, dict(m, **{key: None}), 227964, 723)
+        with self.assertRaises(ValueError):
+            residential_start(dict(o, seed=0), m, 227964, 723)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batches.csv"
+            rows = [f"1,{i},1,{i:08x}\n" for i in range(3, 725)]
+            def capture():
+                path.write_text("batch,tick,people,active_guids\n" + "".join(rows)
+                                + "1,-1,-1,\n# batches=1 overflow=0 input_ready_us=5\n")
+                return read_window(path, "marco", 723, 724, recording_start=3)
+            self.assertEqual(capture(), [["000002d3"], ["000002d4"]])
+            with self.assertRaises(ValueError):
+                read_window(path, "marco", 723, 724)
+            del rows[100]
+            with self.assertRaises(ValueError):
+                capture()
 
     def test_count_is_not_identity(self):
         result = compare([["a", "a"], []], [["a", "b"], [], []])

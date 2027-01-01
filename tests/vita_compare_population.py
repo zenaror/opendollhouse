@@ -13,7 +13,21 @@ from pathlib import Path
 import re
 
 
-def read_window(path, engine, seed, last):
+def residential_start(odh_receipt, marco_receipt, odh_seed, marco_seed):
+    """Validate both capture boundaries before excluding Marco's warm-up."""
+    for receipt, tick in ((odh_receipt, odh_seed), (marco_receipt, marco_seed)):
+        if (not isinstance(receipt, dict) or receipt.get("admitted") is not True
+                or receipt.get("seed_tick") != tick or receipt.get("first_measured_tick") != tick
+                or receipt.get("ticks_between_reseed_and_first_presentation") != 0
+                or receipt.get("seed") != 123456 or receipt.get("warmup_ticks") != 720):
+            raise ValueError("invalid Casa 69 measurement boundary")
+    start = marco_receipt.get("marco_ready_tick")
+    if type(start) is not int or start < 0 or start + 720 != marco_seed:
+        raise ValueError("unexpected Marco warm-up interval")
+    return start
+
+
+def read_window(path, engine, seed, last, *, recording_start=None):
     if seed < 0 or last < seed:
         raise ValueError("invalid tick range")
     lines = path.read_text().splitlines()
@@ -25,7 +39,10 @@ def read_window(path, engine, seed, last):
     required = {"batch", "tick", count, "active_guids"}
     if not required.issubset(rows.fieldnames or ()):
         raise ValueError(f"{engine} missing census columns")
-    batch, tick = 1, seed
+    tick = seed if recording_start is None else recording_start
+    if tick < 0 or tick > seed:
+        raise ValueError("invalid recording start")
+    batch = 1
     result = []
     pending = False
     for row in rows:
@@ -43,7 +60,7 @@ def read_window(path, engine, seed, last):
         if len(ids) != int(row[count]) or any(
                 not re.fullmatch("[0-9a-fA-F]{8}", g) or int(g, 16) == 0 for g in ids):
             raise ValueError(f"{engine} invalid population at {tick}")
-        if tick <= last:
+        if seed <= tick <= last:
             result.append(sorted(g.lower() for g in ids))
         pending = True
         tick += 1
@@ -70,11 +87,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for engine in ("odh", "marco"):
         parser.add_argument("--" + engine, required=True, nargs=3, metavar=("CSV", "SEED_TICK", "LAST_TICK"))
+    parser.add_argument("--residential", action="store_true",
+                        help="require Casa 69 seed-admission.json beside each CSV and validate warm-up")
     args = parser.parse_args()
     try:
+        start = None
+        if args.residential:
+            receipts = [json.loads(Path(params[0]).with_name("seed-admission.json").read_text())
+                        for params in (args.odh, args.marco)]
+            start = residential_start(*receipts, int(args.odh[1]), int(args.marco[1]))
+
         def load(engine, params):
             path, seed, last = params
-            return read_window(Path(path), engine, int(seed), int(last))
+            return read_window(Path(path), engine, int(seed), int(last),
+                               recording_start=start if engine == "marco" else None)
 
         odh = load("odh", args.odh)
         marco = load("marco", args.marco)
