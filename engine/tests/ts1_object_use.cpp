@@ -4,6 +4,7 @@
 #include "simantics/VM.h"
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
 #include "simantics/engine/ChoiceLookup.h"
+#include "simantics/engine/TS1SocialPreview.h"
 #include "common/TS1TickPolicy.h"
 #include "simantics/engine/TS1PersonAccess.h"
 #endif
@@ -624,6 +625,44 @@ static void personFlagWalk() {
     f.vm.EndPortableOwnerBudget();
 }
 
+static void socialPreviewContract() {
+    need(!FSO::Common::TS1TickPolicy::SocialPreview, "social preview default");
+    BHAV outer, inner;
+    outer.Instructions.resize(1);
+    inner.Instructions.resize(1);
+    outer.Instructions[0].Opcode = 8201;
+    auto& op = inner.Instructions[0];
+    op.Opcode = 26;
+    op.Operand = {0, 1, 1, 0, 25, 0, 1, 0};
+    int reads = 0;
+    auto resolve = [&](uint16_t id) -> BHAV* {
+        ++reads;
+        return id == 8200 ? &outer : id == 8201 ? &inner : nullptr;
+    };
+    TS1SocialPreview preview;
+    need(preview.Allows(&outer, 8200, resolve), "read without creating a relationship");
+    need(preview.Allows(&outer, 8200, resolve) && reads == 2, "reuse definition within a choice");
+    need(!preview.Allows(&inner, 8200, resolve), "other resource must fall back");
+    need(!preview.Allows(&outer, 8202, resolve), "missing routine");
+    auto allowed = [&] { return TS1SocialPreview{}.Allows(&outer, 8200, resolve); };
+    op.Operand[2] = 0;
+    need(!allowed(), "read can create a missing relationship");
+    op.Operand[2] = 5;
+    need(!allowed(), "relationship write");
+    op.Opcode = 2;
+    op.Operand = {0, 0, 0, 0, 0, 5, 29, 7};
+    need(!allowed(), "advertisement write");
+    op.Opcode = 8;
+    need(!allowed(), "nested random draw");
+    op.Opcode = 8200;
+    need(!allowed(), "recursive call");
+    op.Opcode = 51;
+    op.Operand[0] = 3;
+    need(allowed(), "inventory lookup");
+    op.Operand[0] = 1;
+    need(!allowed(), "inventory removal");
+}
+
 static void socialBlock(bool withArgs = false) {
     using Scope = Scopes::VMVariableScope;
     using Op = Primitives::VMExpressionOperator;
@@ -1101,6 +1140,7 @@ int main() {
         choiceLotBoundaries();
         residentialChoice();
         personFlagWalk();
+        socialPreviewContract();
         socialBlock();
         socialBlock(true);
         choiceWords();

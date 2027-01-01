@@ -1012,6 +1012,9 @@ int Run(Options options) {
         privateMeasurement && probeMarker("vita-vm-social-block", traceMarkerError);
     FSO::Common::TS1TickPolicy::SocialCalls =
         FSO::Common::TS1TickPolicy::SocialBlock && probeMarker("vita-vm-social-calls", traceMarkerError);
+    FSO::Common::TS1TickPolicy::SocialPreview =
+        privateMeasurement && FSO::Common::TS1TickPolicy::SocialCalls &&
+        probeMarker("vita-vm-social-preview", traceMarkerError);
     FSO::Common::TS1TickPolicy::ChoiceZones =
         privateMeasurement && probeMarker("vita-vm-choice-zones", traceMarkerError);
     FSO::Common::TS1TickPolicy::ChoiceStack =

@@ -15,6 +15,8 @@
 #include <cmath>
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
 #include "simantics/engine/ChoiceLookup.h"
+#include "simantics/engine/TS1SocialPreview.h"
+#include "common/TS1TickPolicy.h"
 #include <bitset>
 #endif
 #include <unordered_set>
@@ -234,6 +236,98 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
         }
     } restoreTemps(*context->Thread);
 
+    auto project = [&](VMEntity* obj, TTABInteraction* entry, float distance,
+                       const VMPieMenuInteraction* first) {
+        // DVD4214d4 evaluates every projected curve, including motives
+        // with no advertisement, with the same binary32 operation order.
+        float projectedSum = 0;
+        for (int weightInd = 0; weightInd < 9; ++weightInd) {
+            const auto motiveI = int(WeightMotives[weightInd]);
+            int16_t min = 0, max = 0, personality = 0;
+            if (motiveI < int(entry->MotiveEntries.size())) {
+                const auto& motiveScore = entry->MotiveEntries[motiveI];
+                min = motiveScore.EffectRangeMinimum;
+                max = motiveScore.EffectRangeMaximum;
+                personality = int16_t(motiveScore.PersonalityModifier);
+            }
+            if (first && first->MotiveAdChanges != nullptr) {
+                // FIX(sims): C# TryGetValue(key, out min) zeroes the value when the key is missing, so a
+                // check tree that changed one ad wiped all the others. Only replace what the tree set.
+                auto& ads = *first->MotiveAdChanges;
+                auto f = ads.find((0 << 16) | motiveI); if (f != ads.end()) min = f->second;
+                f = ads.find((1 << 16) | motiveI); if (f != ads.end()) max = f->second;
+                f = ads.find((2 << 16) | motiveI); if (f != ads.end()) personality = f->second;
+            }
+
+            // DVD 0045869b..004586ba adjusts the advertisement after
+            // the check tree: another room replaces only Room's delta
+            // with the 16-bit negation of its (possibly changed) minimum.
+            // Keep the personality selector and all other motives.
+            if (motiveI == int(VMMotive::Room) &&
+                caller->GetValue(VMStackObjectVariable::Room) !=
+                    obj->GetValue(VMStackObjectVariable::Room)) {
+                const int negated = -int(min);
+                max = negated == 32768 ? int16_t(-32768) : int16_t(negated);
+            }
+
+            auto myMotive = caller->GetMotiveDataFloat((VMMotive)motiveI);
+            float advertised;
+            if (personality > 0 && personality < 23) {
+                int weight = caller->GetPersonData(VaryByTypes[personality]);
+                if (personality < 13 && (personality & 1) == 0)
+                    weight = 1000 - weight;
+                const float product = Round(float(max) * float(weight));
+                const float delta = Round(product * 0.001f);
+                advertised = Round(delta + float(min));
+            } else {
+                advertised = float(int(min) + int(max));
+            }
+            const float argument = Round(myMotive + Round(advertised * 0.001f));
+            // Scripts can change motives during a check. Reuse only an
+            // identical argument's curve value, while still adding all
+            // nine terms in the source order. No per-row allocations.
+            const float value = FSO::Common::TS1::AutonomyFloat::Bits(argument) ==
+                FSO::Common::TS1::AutonomyFloat::Bits(baselineInputs[weightInd])
+                ? baselineValues[weightInd]
+                : interactionCurve[weightInd].GetPointForAutonomy(argument);
+            projectedSum = Round(projectedSum + value);
+        }
+        const float projectedHappy = Round(projectedSum / 9.0f);
+        float atten = (entry->AttenuationCode == 0 || entry->AttenuationCode >= 5) ?
+            entry->AttenuationValue : attenTable[entry->AttenuationCode];
+        // DVD45e280..45e2bb stores the reciprocal before multiplying
+        // the gain. The observed chooser uses24-bit nearest rounding;
+        // no global host FPU change or ABI-dependent long double.
+        const float reciprocal = Round(1.0f / Round(1.0f + Round(atten * distance)));
+        const float score = Round(Round(projectedHappy - baseHappy) * reciprocal);
+        return std::pair<float, float>{projectedHappy, score};
+    };
+
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    TS1SocialPreview preview;
+    using Hood = Engine::Utils::VMTS1Neighbourhood;
+    auto family = [](VMAvatar* sim) {
+        return sim->GetPersonData(static_cast<VMPersonDataVariable>(Hood::PD_FAMILY_NUMBER));
+    };
+    VMAvatar* finalPerson = nullptr;
+    int activeFamily = 0;
+    if (batchChoice && FSO::Common::TS1TickPolicy::SocialPreview && !DebugCandidate &&
+        registeredLot && !residential && personType == 1 && !caller->IsPet()) {
+        activeFamily = machine->GetGlobalValue(Hood::GLOBAL_CURRENT_FAMILY);
+        if (family(caller) != activeFamily) {
+            // Keep the last person's full checks for residual TS1 call words.
+            for (auto it = ents.rbegin(); it != ents.rend(); ++it) {
+                auto* sim = dynamic_cast<VMAvatar*>(*it);
+                if (!sim || sim == caller || sim->Dead || sim->Position() == LotTilePos::OUT_OF_WORLD ||
+                    sim->GetValue(VMStackObjectVariable::LockoutCount) > 0 ||
+                    sim->GetFlag(VMEntityFlags::Burning) || sim->IsPet() ||
+                    (sweep >= 2 && (sim->ObjectID & 1) != sweep - 2)) continue;
+                finalPerson = sim;
+                break;
+            }
+        }
+    }
+#endif
     std::vector<VMPieMenuInteraction> validActions;
     for (auto iobj : ents) {
 #if defined(__vita__)
@@ -284,6 +378,11 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
         // Each source menu record is checked/scored against its actual target,
         // while attenuation retains the distance to this outer candidate.
         // In particular, a person can advertise joining their active object.
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+        auto* target = finalPerson ? dynamic_cast<VMAvatar*>(obj) : nullptr;
+        const bool previewSocial = target && target != finalPerson && !target->IsPet() &&
+            family(target) > 0 && family(target) != activeFamily;
+#endif
         auto evaluate = [&](VMEntity* obj, TTABInteraction* entry, bool joining) {
             auto id = entry->TTAIndex;
             if (joining && obj->GetValue(VMStackObjectVariable::LockoutCount) > 0) return;
@@ -294,6 +393,15 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
 
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
             auto* vmContext = machine->Context;
+            // This opt-in visitor policy keeps authored order. Always run joins,
+            // uncertain trees, and any check that might raise an advertisement.
+            if (previewSocial && !joining &&
+                preview.Allows(obj->SemiGlobal, entry->TestFunction,
+                    [&](uint16_t number) { return obj->ResolveBHAV(number, vmContext); }) &&
+                project(obj, entry, distance, nullptr).second < minScore) {
+                caller->ObjectData[(int)VMStackObjectVariable::HideInteraction] = 0;
+                return;
+            }
             auto ttas = obj->TreeTableStrings;
             VMQueuedAction prepared;
             const auto* action = &prepared;
@@ -391,68 +499,7 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
             if (pie.size() == 0 && DebugCandidate) DebugCandidate(caller, obj, (ttas != nullptr) ? ttas->GetString((int32_t)id) : std::string("?"), false, 0);
             if (pie.size() > 0) {
                 auto& first = pie[0];
-                // DVD4214d4 evaluates every projected curve, including motives
-                // with no advertisement, with the same binary32 operation order.
-                float projectedSum = 0;
-                for (int weightInd = 0; weightInd < 9; ++weightInd) {
-                    const auto motiveI = int(WeightMotives[weightInd]);
-                    int16_t min = 0, max = 0, personality = 0;
-                    if (motiveI < int(entry->MotiveEntries.size())) {
-                        const auto& motiveScore = entry->MotiveEntries[motiveI];
-                        min = motiveScore.EffectRangeMinimum;
-                        max = motiveScore.EffectRangeMaximum;
-                        personality = int16_t(motiveScore.PersonalityModifier);
-                    }
-                    if (first.MotiveAdChanges != nullptr) {
-                        // FIX(sims): C# TryGetValue(key, out min) zeroes the value when the key is missing, so a
-                        // check tree that changed one ad wiped all the others. Only replace what the tree set.
-                        auto& ads = *first.MotiveAdChanges;
-                        auto f = ads.find((0 << 16) | motiveI); if (f != ads.end()) min = f->second;
-                        f = ads.find((1 << 16) | motiveI); if (f != ads.end()) max = f->second;
-                        f = ads.find((2 << 16) | motiveI); if (f != ads.end()) personality = f->second;
-                    }
-
-                    // DVD 0045869b..004586ba adjusts the advertisement after
-                    // the check tree: another room replaces only Room's delta
-                    // with the 16-bit negation of its (possibly changed) minimum.
-                    // Keep the personality selector and all other motives.
-                    if (motiveI == int(VMMotive::Room) &&
-                        caller->GetValue(VMStackObjectVariable::Room) !=
-                            obj->GetValue(VMStackObjectVariable::Room)) {
-                        const int negated = -int(min);
-                        max = negated == 32768 ? int16_t(-32768) : int16_t(negated);
-                    }
-
-                    auto myMotive = caller->GetMotiveDataFloat((VMMotive)motiveI);
-                    float advertised;
-                    if (personality > 0 && personality < 23) {
-                        int weight = caller->GetPersonData(VaryByTypes[personality]);
-                        if (personality < 13 && (personality & 1) == 0)
-                            weight = 1000 - weight;
-                        const float product = Round(float(max) * float(weight));
-                        const float delta = Round(product * 0.001f);
-                        advertised = Round(delta + float(min));
-                    } else {
-                        advertised = float(int(min) + int(max));
-                    }
-                    const float argument = Round(myMotive + Round(advertised * 0.001f));
-                    // Scripts can change motives during a check. Reuse only an
-                    // identical argument's curve value, while still adding all
-                    // nine terms in the source order. No per-row allocations.
-                    const float value = FSO::Common::TS1::AutonomyFloat::Bits(argument) ==
-                        FSO::Common::TS1::AutonomyFloat::Bits(baselineInputs[weightInd])
-                        ? baselineValues[weightInd]
-                        : interactionCurve[weightInd].GetPointForAutonomy(argument);
-                    projectedSum = Round(projectedSum + value);
-                }
-                const float projectedHappy = Round(projectedSum / 9.0f);
-                float atten = (entry->AttenuationCode == 0 || entry->AttenuationCode >= 5) ?
-                    entry->AttenuationValue : attenTable[entry->AttenuationCode];
-                // DVD45e280..45e2bb stores the reciprocal before multiplying
-                // the gain. The observed chooser uses24-bit nearest rounding;
-                // no global host FPU change or ABI-dependent long double.
-                const float reciprocal = Round(1.0f / Round(1.0f + Round(atten * distance)));
-                const float score = Round(Round(projectedHappy - baseHappy) * reciprocal);
+                const auto [projectedHappy, score] = project(obj, entry, distance, &first);
                 if (DebugCandidate) DebugCandidate(caller, obj, first.Name, true, score);
                 // The DVD excludes a zero projected mean before considering
                 // its gain, even when a negative baseline would make it positive.

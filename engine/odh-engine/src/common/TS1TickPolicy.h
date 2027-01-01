@@ -11,6 +11,7 @@ inline bool ChoiceStack = false;
 inline bool ChoiceShapes = false;
 inline bool SocialBlock = false;
 inline bool SocialCalls = false;
+inline bool SocialPreview = false;
 inline bool ChoiceZones = false;
 inline bool PersonIdWalk = false;
 inline bool ChoiceWords = false;
