@@ -146,6 +146,7 @@ Additional private candidates are selected independently:
 - `vita-native-deferred-sprites` publishes raw SPR2 descriptors for decoding in the native scene stage.
 - `vita-native-image-lifetime` keeps an atlas epoch stable while immutable images enter and leave the scene.
 - `vita-native-owned-object-groups` requires deferred sprites and image lifetime. It retains decoded image owners with each object group and avoids remapping retained commands through a packet-wide image index. This candidate is off by default.
+- `vita-native-object-slots` is off by default. A private profile can update prepared object records in place when the camera and sprite inputs allow bounds reuse and the object count matches. It checks the identity and visual inputs at every position. Reordered or changed objects still rebuild their records. Software rendering keeps separate previous and current views for damage calculations.
 - `vita-native-instance-templates` requires owned object groups. It publishes a shared immutable DGRP appearance and instance placement, lighting and layer flags, allowing the scene stage to resolve sprite commands without accessing the game owner.
 - `vita-native-snapshot-versions` compares captured avatar context and bone matrices in the scene stage instead of hashing the source avatar on the game owner.
 - `vita-native-shared-sprite-payloads` requires instance templates. It seals the bounded loading prefetch store and passes a read-only owner to the scene stage. The ordinary reader remains available on a miss.

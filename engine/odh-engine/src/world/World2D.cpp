@@ -128,13 +128,21 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged,bool prepare
     if (changed && hadMembers) memberChanged = true;
     ObjectViewFallback = false;
     try {
-        FrameObjects.clear();
-        FrameObjects.reserve(Blueprint->Objects.size());
+        // The native consumer needs only the current snapshot. When the
+        // view is stable, update each slot after comparing its old contents.
+        // The software damage path still needs both complete snapshots.
+        const bool patchSlots = canReuse && PreviousObjects.size() == Blueprint->Objects.size() &&
+            PortableSceneCollector::PatchObjectSlots;
+        if (!patchSlots) {
+            FrameObjects.clear();
+            FrameObjects.reserve(Blueprint->Objects.size());
+        }
+        size_t cursor = 0;
         for (auto* obj : Blueprint->Objects) {
+            const size_t index = cursor++;
             ObjectView view;
             view.Object = obj; view.ObjectID = obj->ObjectID; view.Identity = obj->ID;
             view.Resolved = obj->renderInfo.Composited;
-            const size_t index=FrameObjects.size();
             const auto position=prepared?obj->PreparedDrawPosition():obj->DrawPosition();
             const auto captureInputs=[&](bool visible) {
                 view.Position=position;view.Graphic=obj->DGRP;view.Definition=obj->Obj;
@@ -145,6 +153,13 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged,bool prepare
             if(prepared)captureInputs(obj->VisibleForRendering());
             if(canReuse && index<PreviousObjects.size() && view.SameInputs(PreviousObjects[index])) {
                 const auto& before=PreviousObjects[index];
+                if (patchSlots) {
+                    // SameInputs covers everything except derived bounds,
+                    // eligibility and alpha, all valid under canReuse.
+                    PreviousObjects[index].Resolved = view.Resolved;
+                    PreviousObjects[index].Changed = false;
+                    continue;
+                }
                 view.Bounds=before.Bounds;view.Eligible=before.Eligible;view.Partial=before.Partial;
             } else {
                 bool eligible = obj->VisibleForRendering() && !obj->CutawayHidden() && obj->Level <= state.Level() &&
@@ -164,7 +179,8 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged,bool prepare
                     if (!raw) view.Partial=obj->PreparedSpriteHasPartialAlpha();
                 } else view.Bounds = {};
             }
-            view.Changed = !HaveObjectView || index >= PreviousObjects.size() || !(view == PreviousObjects[index]);
+            // A nonmatching input already proves a changed view.
+            view.Changed = patchSlots || !HaveObjectView || index >= PreviousObjects.size() || !(view == PreviousObjects[index]);
             if (view.Changed) {
                 changed = true;
                 // Object order matters for overlapping translucent sources.
@@ -174,9 +190,12 @@ bool World2D::CaptureObjects(WorldState& state, bool& memberChanged,bool prepare
                      view.Identity != PreviousObjects[index].Identity ||
                      view.Definition != PreviousObjects[index].Definition)) memberChanged = true;
             }
-            FrameObjects.push_back(view);
+            if (patchSlots) PreviousObjects[index] = view;
+            else FrameObjects.push_back(view);
         }
-        if (FrameObjects.size() != PreviousObjects.size()) {
+        // CapturePortableFrame consumes FrameObjects and swaps them back.
+        if (patchSlots) PreviousObjects.swap(FrameObjects);
+        else if (FrameObjects.size() != PreviousObjects.size()) {
             changed = true;
             memberChanged |= hadMembers;
         }

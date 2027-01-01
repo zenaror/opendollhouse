@@ -965,6 +965,8 @@ int Run(Options options) {
         FSO::SimAntics::Engine::VMThread::PortableChoiceLookup &&
         executionFeature("vita-vm-choice-predicates", traceMarkerError);
 #endif
+    FSO::LotView::PortableSceneCollector::PatchObjectSlots =
+        executionFeature("vita-native-object-slots", traceMarkerError);
     FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =
         featureEnabled("vita-native-sprite-texel-axes", traceMarkerError);
     FSO::LotView::PortableSceneFramePool::Enabled =

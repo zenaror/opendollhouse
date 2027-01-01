@@ -232,6 +232,7 @@ public:
     // Opt-in host policy, set at startup before any native scene producer.
     static inline bool PrecomputeTexelAxes=false;
     static inline bool ShadeIndexedSurfaces=false;
+    static inline bool PatchObjectSlots=false;
     void EnableSpriteGroups(bool enabled);
     void EnableRawObjects(bool enabled,bool instances=false);
     void SetWarmSpritePayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads,
