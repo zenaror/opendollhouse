@@ -334,6 +334,24 @@ and gameplay markers when comparing performance. The existing optional cadence
 ledger still identifies newly published game states, repeated presentations and
 simulation ticks, which are distinct from hardware CPU/GPU metrics.
 
+For a private seeded fixture with the cadence ledger enabled, the batch CSV
+includes sorted on-lot GUIDs from the seed onward. The recorder retains
+duplicate IDs and expands roster changes after play. The authored clock
+marker is independent. Compare each engine's inclusive gameplay window with
+the seed tick and last tick recorded for that run (exclude teardown).
+
+```sh
+python3 tests/vita_compare_population.py \
+  --odh "$ODH_CSV" "$ODH_SEED_TICK" "$ODH_LAST_TICK" \
+  --marco "$MARCO_CSV" "$MARCO_SEED_TICK" "$MARCO_LAST_TICK"
+```
+
+Use the same visitor and ghost filters in the reference capture. Exit 0
+confirms identical GUID lists throughout both windows. Exit 1 reports
+differences or unequal coverage. Exit 2 rejects a missing identity column,
+overflow, malformed rows or incomplete windows. Check camera, clocks, save
+and control timing independently.
+
 See [psp2-tooling's retail documentation](https://github.com/Grarak/psp2-tooling/blob/main/RETAIL.md)
 for the USB setup, profiler and compatible firmware.
 

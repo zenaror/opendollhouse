@@ -2345,7 +2345,9 @@ int Run(Options options) {
         FSO::Common::TS1::NaturalPersonCRTStream().State=0x12345678;
     }
     const bool recordBatches = benchmarkFixture && benchmarkLotSeed && cadenceLedger.Active();
-    if (recordBatches && !batchLedger.Start(config,benchmarkAuthoredClock && benchmarkHouse==94))
+    // The authored clock is optional outside Magic Town. All private seeded
+    // scenarios need the on-lot identities, even when using a save's clock.
+    if (recordBatches && !batchLedger.Start(config,privateMeasurement))
         throw std::runtime_error("Cannot allocate the private Vita batch ledger");
     const auto setBenchmarkSeed = [&](simapp::LotSession& lot) {
         auto* vm=lot.VM();
