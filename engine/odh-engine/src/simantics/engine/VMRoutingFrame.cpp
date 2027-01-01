@@ -561,6 +561,13 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
 #if defined(__vita__)
             trace::Timer timer(trace::Current.Begin);
 #endif
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+            // The unrestricted pass above must have succeeded on these
+            // exact inputs. Never carry the grid over to a retry or a new Sim.
+            if (config.LimitSize && tileCount>=257 && config.MaxSize==128 &&
+                FSO::Common::TS1RoutePolicy::ReusePassGrid)
+                return graph.BeginLimitedPass();
+#endif
             return graph.Begin(start,goals,weightsA,weightsB,config);
         }();
         if (!begun) return false;

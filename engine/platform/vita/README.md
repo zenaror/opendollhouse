@@ -165,6 +165,11 @@ Additional private candidates are selected independently:
   that search and the interpreter can combine supported checks and object
   scans. It reads live values and keeps the original candidate order and
   instruction counts. Unsupported instructions use the ordinary interpreter.
+- `vita-route-pass-grid` (private, off by default) requires
+  `vita-route-batch-frontier`. Within one query, the size-limited second pass
+  may reuse the immutable weights and spatial index of a successful unrestricted
+  pass. Nodes, frontier and regions restart on each pass. Nothing is shared
+  across Sims, movement, or changes to obstacles.
 - `vita-vm-choice-lookup` is off by default. With the autonomy workspace and
   `vita-vm-person-check`, each choice may reuse BHAV definitions from the same
   resource for that search. Each test still runs in order with live arguments.

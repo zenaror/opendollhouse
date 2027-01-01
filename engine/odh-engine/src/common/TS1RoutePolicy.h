@@ -11,6 +11,7 @@ inline bool IndexedWeights=false;
 inline bool CompactRouteIndex=false;
 inline bool ClipGrowth=false;
 inline bool BatchFrontier=false;
+inline bool ReusePassGrid=false;
 inline bool ReuseBorders=false;
 #endif
 inline bool RememberExhaustedSearches=false;

@@ -53,6 +53,9 @@ public:
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     // Same inclusive search budget as a sequence of Step calls.
     void SearchThrough(int64_t budget);
+    // Only for the immediate second pass of the same immutable query.
+    // The caller must not edit State or replace the index between passes.
+    bool BeginLimitedPass();
 #endif
     uint32_t SelectedOriginalIndex() const;
     static bool Overlaps(const TS1RouteRect&,const TS1RouteRect&);
@@ -138,6 +141,7 @@ private:
     TS1RouteGraphStage Advance(size_t* removed);
 #endif
     bool IndexRequested=false;
+    bool SeedSearch(bool buildGrid);
     bool SearchIndexValid() const;
     void IndexRegion(const TS1RouteRect&);
     void IndexNode(int candidate,int region);

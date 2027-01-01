@@ -123,6 +123,20 @@ void IndexedLargeRoom(size_t goalCount=3,bool wide=false){
  TS1RouteGraphOptions options;options.LimitSize=true;options.MaxSize=128;
  VMTS1RouteGraph baseline,indexed;indexed.EnableIndexedWeights(true);
  Check(baseline.Begin({32,32},goals,weights,{},options)==indexed.Begin({32,32},goals,weights,{},options),"indexed large-room begin result differs");
+#if defined(ODH_VITA_R2_PREVIEW)
+ if(!wide) {
+  Check(!indexed.BeginLimitedPass(),"unfinished search accepted");
+  auto unlimited=options;
+  unlimited.LimitSize=false;
+  Check(indexed.Begin({32,32},goals,weights,{},unlimited),"unrestricted pass begin");
+  indexed.SearchThrough(10000);
+  Check(indexed.State.Stage==TS1RouteGraphStage::Refining,"unrestricted pass search");
+  const auto* storage=indexed.State.Weights.data();
+  Check(indexed.BeginLimitedPass(),"limited pass begin");
+  Check(indexed.State.Weights.data()==storage,"second pass copied weights");
+  Check(!indexed.BeginLimitedPass(),"restarted limited pass");
+ }
+#endif
  const auto compare=[&]{
   const auto& a=baseline.State;const auto& b=indexed.State;
   Check(a.Stage==b.Stage&&a.SearchSteps==b.SearchSteps&&a.RefineSteps==b.RefineSteps&&a.GrowthAttempts==b.GrowthAttempts&&

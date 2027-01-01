@@ -581,6 +581,27 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
     !std::all_of(a.begin(),a.end(),rect)||!std::all_of(b.begin(),b.end(),rect)||
     !std::all_of(goals.begin(),goals.end(),[&](const auto& g){return rect(g.Rect);})){State.Stage=TS1RouteGraphStage::Failed;return false;}
  State.Weights=a;State.Weights.insert(State.Weights.end(),b.begin(),b.end());
+ return SeedSearch(true);
+}
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+bool VMTS1RouteGraph::BeginLimitedPass(){
+ if(State.Options.LimitSize || State.Options.MaxSize!=128 ||
+    (State.Stage!=TS1RouteGraphStage::Done && State.Stage!=TS1RouteGraphStage::Refining))
+  return false;
+ // Only the size limit changes. Moving vectors with the same allocator
+ // preserves the storage referenced by WeightGrid and SmallWeights.
+ TS1RouteGraphState next;
+ next.Start=State.Start;
+ next.Options=State.Options;
+ next.Options.LimitSize=true;
+ next.Goals=std::move(State.Goals);
+ next.Weights=std::move(State.Weights);
+ State=std::move(next);
+ Search={};
+ return SeedSearch(false);
+}
+#endif
+bool VMTS1RouteGraph::SeedSearch(bool buildGrid){
  // Small rooms use bounded masks instead of allocating both spatial grids.
  Search.Active=IndexRequested && State.Weights.size()>=GridThreshold;
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
@@ -589,7 +610,9 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
  Search.ClipGrowth=Search.Compact && FSO::Common::TS1RoutePolicy::ClipGrowth;
  Search.Queue.Enabled=Search.ClipGrowth;
 #endif
- PrepareWeightGrid();
+ if(buildGrid)PrepareWeightGrid();
+ const auto start=State.Start;
+ const auto& goals=State.Goals;
  TS1RouteRect initial{start.X,start.Y,start.X+1,start.Y+1,0};Grow(initial, Filter(initial));
  if(AddRegion(initial)<0||AddNode(-1,0,0)<0||AddNode(-1,-1,0)<0)return false;
  for(size_t i=0;i<goals.size();++i){
