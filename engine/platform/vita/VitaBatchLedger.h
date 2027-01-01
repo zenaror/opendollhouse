@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
+#include "common/VitaAvatarScan.h"
 #include "app/App.h"
 #include "simantics/VM.h"
 #include "simantics/VMArchitecture.h"
@@ -67,7 +68,7 @@ private:
         int onLot = 0;
         PopulationRuns::List live;
         for (auto* entity : vm->Entities) {
-            auto* avatar=dynamic_cast<FSO::SimAntics::VMAvatar*>(entity);
+            auto* avatar=FSO::Common::VitaAvatarScan::Find(entity);
             if (!avatar || avatar->Dead || avatar->GhostImage) continue;
             ++count;
             const auto pos=avatar->Position();

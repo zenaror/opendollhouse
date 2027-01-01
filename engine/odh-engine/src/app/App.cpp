@@ -5,6 +5,9 @@
  */
 // sims app — see App.h
 #include "app/App.h"
+#if defined(__vita__)
+#include "common/VitaAvatarScan.h"
+#endif
 #include "common/VitaLotTrace.h"
 #include "common/TS1RoutePolicy.h"
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -428,7 +431,11 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, doub
                 s.ConfigurePortableModelPoses(admitOffscreenModels && !_TravelPending &&
                     !s.VM()->Departure.caller && s.Dialogs.empty() && !s.VM()->TS1RestrictedDispatch(), false);
             if (!s.VM()->TS1RestrictedDispatch()) for (auto obj : s.VM()->Entities) {
+#if defined(__vita__)
+                auto avatar = FSO::Common::VitaAvatarScan::Find(obj);
+#else
                 auto avatar = dynamic_cast<VMAvatar*>(obj);
+#endif
                 if (avatar && !avatar->Dead) avatar->FractionalAnim(boundedDebt ? _PortableDebt.Fraction() : _TS1Cadence.Fraction());
             }
         }
