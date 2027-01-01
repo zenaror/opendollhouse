@@ -654,6 +654,7 @@ bool VMTS1RouteGraph::SeedSearch(bool buildGrid){
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
  // Latch the policy once. Every lookup must use the layout built by Begin.
  Search.Compact=Search.Active && FSO::Common::TS1RoutePolicy::CompactRouteIndex;
+ Search.WideGoals=Search.Compact && FSO::Common::TS1RoutePolicy::WideGoalIndex;
  Search.ClipGrowth=Search.Compact && FSO::Common::TS1RoutePolicy::ClipGrowth;
  Search.Queue.Enabled=Search.ClipGrowth;
  if (Search.Compact && FSO::Common::TS1RoutePolicy::ReuseSearchStorage) {

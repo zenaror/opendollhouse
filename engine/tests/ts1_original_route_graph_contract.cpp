@@ -219,6 +219,14 @@ int main(){try{
   IndexedLargeRoom();
   IndexedLargeRoom(12,true);
   IndexedLargeRoom(17);
+  auto& wideGoals=FSO::Common::TS1RoutePolicy::WideGoalIndex;
+  Check(!wideGoals,"wide goal indexing must be opt-in");
+  Restore restoreWideGoals{wideGoals,wideGoals};
+  wideGoals=true;
+  IndexedLargeRoom(16);
+  IndexedLargeRoom(17);
+  IndexedLargeRoom(64);
+  IndexedLargeRoom(65);
   // A second live search may not borrow the first one's region list.
   auto weights=Room();
   for(int i=0;i<64;++i)weights.push_back({200+i,200,201+i,201,3});

@@ -123,10 +123,16 @@ private:
             void Place(size_t index,Item item);
         } Queue;
         bool Compact=false;
+        bool WideGoals=false;
         size_t DenseSlot(int candidate, int region, size_t goals) const {
             if (!Compact || candidate<0 || size_t(candidate)>=goals ||
-                goals>16 || region<0 || region>=4096) return SIZE_MAX;
-            return size_t(region)*goals+size_t(candidate);
+                region<0 || region>=4096) return SIZE_MAX;
+            // Keep the original ceiling of 4096 * 16 one-based node IDs.
+            // A wider row can use the same storage for the common low regions.
+            // Remaining slots keep their original (candidate, region) map keys.
+            if (goals>16 && (!WideGoals || goals>64)) return SIZE_MAX;
+            const size_t slot=size_t(region)*goals+size_t(candidate);
+            return slot<65536 ? slot : SIZE_MAX;
         }
 #else
         std::unordered_map<uint64_t,std::vector<uint32_t>,WeightCellHash> Regions;

@@ -17,6 +17,7 @@ inline bool CheckStorage=false;
 inline bool ReadRouteFields=false;
 inline bool RememberAcrossVisits=false;
 inline bool ReuseBorders=false;
+inline bool WideGoalIndex=false;
 #endif
 inline bool RememberExhaustedSearches=false;
 inline bool UseIndexedWeights() {
