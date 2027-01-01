@@ -1670,7 +1670,10 @@ void VMThread::ExecuteSubRoutine(VMStackFrame* frame, BHAV* bhav, FSO::Content::
 
     auto routine = Context->VM->Assemble(bhav);
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
-    auto childFrame = AcquireCallFrame();
+    // Sleeping scripts can retain every scratch frame across ticks. Only
+    // synchronous checks return their storage before the next candidate.
+    auto childFrame = PortableChoiceFrames && !IsCheck
+        ? std::make_shared<VMStackFrame>() : AcquireCallFrame();
 #else
     auto childFrame = std::make_shared<VMStackFrame>();
 #endif

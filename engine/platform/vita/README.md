@@ -195,6 +195,9 @@ Additional private candidates are selected independently:
   run directly using the current roster, ages and lot. Unknown scripts, tracing
   and checks near the instruction limit use the interpreter. The regular
   gameplay profile leaves this experiment off.
+- `vita-vm-choice-frames` requires `vita-vm-choice-lookup`. Reserve the existing
+  eight reusable frames for synchronous checks. Ordinary scripts may sleep
+  while holding frames across ticks and would exhaust this pool. Off by default.
 - `vita-vm-choice-predicates` extends `vita-vm-choice-lookup` to social
   checks 8277, 8592 and 8617. Avatar types are resolved once per check.
   Person data and motives are read live. Room comparisons that can test

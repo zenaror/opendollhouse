@@ -603,6 +603,44 @@ static void socialPredicates() {
     f.vm.EndPortableOwnerBudget();
 }
 
+static void choiceFrameLifetime() {
+    need(!VMThread::PortableChoiceFrames, "frame reservation default");
+    Fixture f;
+    configureResetEntries(f);
+    f.vm.BeginPortableOwnerPass([]{return false;});
+    VMThread::PortablePersonCheck = VMThread::PortableChoiceFrames = true;
+    f.frame();
+    auto* tree = f.iff.Get<BHAV>(4096);
+    Primitives::VMSubRoutineOperand args{};
+    auto& owner = f.thread();
+    for (int i=0; i<10; ++i)
+        owner.ExecuteSubRoutine(owner.Stack.back().get(),tree,&f.object,args);
+    need(owner.Stack.size()==11, "long-lived stack incomplete");
+    owner.Stack.back()->Args[0] = 73;
+    VMThread check(&f.context,f.actor.get(),5);
+    check.IsCheck = true;
+    auto enter = [&] {
+        check.ExecuteSubRoutine(owner.Stack.back().get(),tree,&f.object,args);
+        need(check.Stack.size()==1, "missing check frame");
+    };
+    enter();
+    std::weak_ptr<VMStackFrame> slot = check.Stack.back();
+    check.Stack.back()->TS1MotionToken = 72;
+    check.DropFrames();
+    need(!slot.expired(), "resident scripts exhausted check storage");
+    enter();
+    need(check.Stack.back()==slot.lock(), "check did not reuse its frame");
+    need(!check.Stack.back()->TS1MotionToken, "check inherited motion token");
+    auto retained = check.Stack.back();
+    check.DropFrames();
+    enter();
+    need(check.Stack.back()!=retained, "still referenced check frame was recycled");
+    need(owner.Stack.back()->Args[0]==73, "check clobbered suspended owner");
+    check.DropFrames();
+    VMThread::PortablePersonCheck = VMThread::PortableChoiceFrames = false;
+    f.vm.EndPortableOwnerBudget();
+}
+
 static void choiceLotBoundaries() {
     Fixture f;
     auto* tree = new BHAV();
@@ -694,6 +732,7 @@ int main() {
         VM::UseWorld(false);
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
         choiceLookupScope();
+        choiceFrameLifetime();
         choiceLotBoundaries();
         socialPredicates();
 #endif
