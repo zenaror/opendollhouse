@@ -1054,7 +1054,8 @@ int Run(Options options) {
     FSO::Content::WorldObjectProvider::TemplateNeighborDefinitionWords =
         FSO::Common::VitaVmMetadataTrace::IndexedDefinitions &&
         featureEnabled("vita-neighbor-template-definitions", traceMarkerError);
-    FSO::Common::VitaAvatarScan::Enabled = featureEnabled("vita-avatar-scan", traceMarkerError);
+    FSO::Common::VitaAvatarScan::Enabled =
+        executionFeature("vita-avatar-scan", traceMarkerError);
     FSO::Common::VitaVmMetadataTrace::AvatarRoster = featureEnabled("vita-avatar-roster", traceMarkerError);
     FSO::Common::VitaVmMetadataTrace::WarmArchivedDefinitions = FSO::Common::VitaVmMetadataTrace::IndexedDefinitions &&
         featureEnabled("vita-neighbor-catalog-warm", traceMarkerError);

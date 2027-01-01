@@ -222,6 +222,7 @@ Additional private candidates are selected independently:
   Nested choices restore their caller's table. If the table cannot be allocated,
   the interpreter looks up each definition normally. Use a private measurement
   profile for comparison. The regular gameplay profile omits this marker.
+- `vita-avatar-scan` is off by default. A private measurement profile can enable it for fractional animation and the population ledger. It rejects exact game objects before casting, keeps the original entity order and filters, and requires no roster cache. Compare the complete per-tick roster and VM hashes with the same input. Ledger savings alone do not establish a gameplay improvement.
 - `vita-vm-choice-definitions` is off by default and requires `vita-vm-choice-lookup`.
   Within one autonomy decision, reuse assembled routines keyed by BHAV and
   runtime version, and interaction rows keyed by table and index. Allocation
