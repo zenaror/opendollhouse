@@ -1081,6 +1081,8 @@ int Run(Options options) {
     // Use the same regular SELF to measure loading with private read-ahead on or off.
     const bool warmResidentVisitors = warmVisitorTextures &&
         probeMarker("vita-native-resident-visitors", traceMarkerError);
+    const bool warmMagicShow = warmVisitorTextures &&
+        probeMarker("vita-native-magic-show", traceMarkerError);
     const bool warmMagicStaff = warmVisitorTextures &&
         probeMarker("vita-native-magic-staff-textures", traceMarkerError);
     const bool readPetEffects=executionFeature("vita-native-pet-effects",traceMarkerError);
@@ -2004,7 +2006,7 @@ int Run(Options options) {
             if (nativeLotSpritePrefetch) odh::vita::PrepareLotSpritePayloads(lot);
             if (nativeObjectReadAhead) {
                 if (readObjects) {
-                    nativeObjectReadAhead->Bind(lot, warmMagicStaff);
+                    nativeObjectReadAhead->Bind(lot, warmMagicStaff, warmMagicShow);
                     if (warmResidentVisitors) nativeObjectReadAhead->PrepareResidentVisitors(lot);
                 } else nativeObjectReadAhead->Clear();
                 if (readPetEffects) nativeObjectReadAhead->PreparePetEffects(lot);

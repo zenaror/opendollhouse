@@ -677,7 +677,7 @@ ObjectReadAhead::~ObjectReadAhead() {
     Clear();
 }
 
-void ObjectReadAhead::Bind(simapp::LotSession& lot, bool warmMagicStaff) {
+void ObjectReadAhead::Bind(simapp::LotSession& lot, bool warmMagicStaff, bool warmMagicShow) {
     const auto generation = [&] {
         std::lock_guard<std::mutex> lock(P->Mutex);
         return P->Reset();
@@ -940,6 +940,41 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot, bool warmMagicStaff) {
                 janitorBytes=0;
             }
         }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        // The haunted-house show can start minutes after arrival. Decoding
+        // animation tracks here competes with the keyframe LRU. Keep only
+        // the exact archived payloads until their first full read instead.
+        if (warmMagicShow && P->WarmMagicArrival && catalog && lot.HouseNumber==94) {
+            try {
+                size_t textures=192u*1024;
+                for (const char* texture : {"magicfafitlgt_ghost", "magicmafitlgt_ghost",
+                        "cmagicfalgt_ghost", "cmagicmalgt_ghost", "huao_ghost"})
+                    avatars->AvatarTextures.PrepareArchivedTexture(texture,textures);
+                size_t remaining=320u*1024;
+                for (const char* name : {
+                        "a2o-spookshow-summonghosts-low.cmx.bcf",
+                        "xskill-a2o-spookshow-summonghosts-ghost1-low.cfp",
+                        "xskill-a2o-spookshow-summonghosts-ghost2-low.cfp",
+                        "xskill-a2o-spookshow-summonghosts-low.cfp",
+                        "magicfafit_ghost.cmx.bcf", "xskin-magicfafit_ghost-pelvis-body.bmf",
+                        "cmagicfa_ghost.cmx.bcf", "xskin-cmagicfa_ghost-head-head.bmf",
+                        "magicmafit_ghost.cmx.bcf", "xskin-magicmafit_ghost-pelvis-body.bmf",
+                        "cmagicma_ghost.cmx.bcf", "xskin-cmagicma_ghost-head-head.bmf",
+                        "a2o-ridehauntedhouse2-scared.cmx.bcf", "xskill-a2o-ridehauntedhouse2-scared.cfp"}) {
+                    FileReadRange range;
+                    if (!catalog->ArchiveRange(name,range) || !range.Length || range.Length>remaining) continue;
+                    ReadAheadPart part{range,{},true};
+                    if (!ReadRaw(range,part.Bytes) || part.Bytes.size()!=range.Length ||
+                        part.Bytes.capacity()>remaining) continue;
+                    remaining-=part.Bytes.capacity();
+                    janitorParts.push_back(std::move(part));
+                    janitorBytes+=range.Length;
+                }
+            } catch (const std::bad_alloc&) {
+                // Keep already staged ranges. Other requests use FilePool.
+            }
+        }
+#endif
         if (!objects && visitors.empty() && janitorParts.empty()) return;
 
         std::lock_guard<std::mutex> lock(P->Mutex);
