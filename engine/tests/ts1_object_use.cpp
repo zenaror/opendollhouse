@@ -17,6 +17,7 @@
 #include "simantics/primitives/VMRunFunctionalTree.h"
 #include "simantics/primitives/VMRunTreeByName.h"
 #include "simantics/primitives/VMExpression.h"
+#include "simantics/primitives/VMSetToNext.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/formats/iff/chunks/BHAV.h"
 #include "files/formats/iff/chunks/STR.h"
@@ -539,6 +540,60 @@ static void namedChildUsesStackObject() {
 }
 
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
+static void personFlagWalk() {
+    using Scope = Scopes::VMVariableScope;
+    Fixture f;
+    ChoiceLookup choices(f.vm,true);
+    f.vm.BeginPortableOwnerPass([]{return false;});
+    auto& fast = FSO::Common::TS1TickPolicy::PersonFlagWalk;
+    need(!fast, "person flag walk default");
+    VMThread::PortableDirectChecks = true;
+    auto& code = f.parent.Instructions;
+    code.resize(2);
+    auto scan = std::make_unique<Primitives::VMSetToNextOperand>();
+    scan->SearchType(Primitives::VMSetToNextSearchType::Person);
+    scan->TargetOwner = Scope::StackObjectID;
+    code[0].Opcode = 31;
+    code[0].TruePointer = 1;
+    code[0].FalsePointer = 255;
+    code[0].Operand = std::move(scan);
+    auto bit = std::make_unique<Primitives::VMExpressionOperand>();
+    bit->Operator = Primitives::VMExpressionOperator::IsFlagSet;
+    bit->LhsOwner = Scope::StackObjectPersonData;
+    bit->LhsData = int16_t(VMPersonDataVariable::Gender);
+    bit->RhsOwner = Scope::Literal;
+    bit->RhsData = 3;
+    code[1].Opcode = 2;
+    code[1].TruePointer = 254;
+    code[1].FalsePointer = 0;
+    code[1].Operand = std::move(bit);
+    VMAvatar guest(&f.person);
+    f.vm.AddEntity(&guest);
+    f.context.SetToNextCache->TS1Persons = {&guest, f.actor.get()};
+    for (bool enabled : {false,true}) {
+        fast = enabled;
+        for (int scenario=0; scenario<5; ++scenario) {
+            f.actor->SetPersonData(VMPersonDataVariable::Gender,scenario==0?0:4);
+            guest.SetPersonData(VMPersonDataVariable::Gender,scenario==1?0:4);
+            guest.Dead = scenario==2;
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = f.actor.get();
+            frame->CodeOwner = &f.person;
+            if (scenario==3) frame->StackObject = &guest;
+            if (scenario==4) frame->StackObject = f.actor.get();
+            auto* expected = (scenario==0) ? &guest : (scenario==4 ? nullptr : f.actor.get());
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            need(result == (expected ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "person flag search result");
+            need(frame->StackObject == expected && frame->StackObjectRawID == (expected ? expected->ObjectID : 0),
+                 "person flag search cursor");
+        }
+    }
+    fast = VMThread::PortableDirectChecks = false;
+    f.vm.EndPortableOwnerBudget();
+}
+
 static void socialPredicates() {
     using Scope = Scopes::VMVariableScope;
     using Op = Primitives::VMExpressionOperator;
@@ -826,6 +881,7 @@ int main() {
         choiceFrameLifetime();
         choiceLotBoundaries();
         residentialChoice();
+        personFlagWalk();
         socialPredicates();
 #endif
         duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();

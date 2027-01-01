@@ -995,6 +995,8 @@ int Run(Options options) {
         privateMeasurement && probeMarker("vita-vm-owner-prefetch", traceMarkerError);
     FSO::Common::TS1TickPolicy::SocialChecks =
         privateMeasurement && probeMarker("vita-vm-social-checks", traceMarkerError);
+    FSO::Common::TS1TickPolicy::PersonFlagWalk =
+        privateMeasurement && probeMarker("vita-vm-person-flag-walk", traceMarkerError);
     FSO::Common::TS1TickPolicy::NativePoseMath =
         privateMeasurement && probeMarker("vita-vm-pose-math", traceMarkerError);
     FSO::Common::TS1TickPolicy::IndexEventBindings =

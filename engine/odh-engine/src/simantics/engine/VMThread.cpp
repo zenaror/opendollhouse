@@ -972,6 +972,9 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         auto currentFrame = Stack.back();
                         if (PortableDirectChecks && instructionBudget == MAX_LOOP_COUNT) {
                             const auto id = currentFrame->GetCurrentInstruction().Opcode;
+                            if (id == 31 && FSO::Common::TS1TickPolicy::PersonFlagWalk &&
+                                machine.ActiveChoiceLookup && TryPersonFlagWalk(*currentFrame))
+                                continue;
                             if ((id == 355 || id == 365 || id == 424 ||
                                  (id == 321 && FSO::Common::TS1TickPolicy::SocialChecks)) &&
                                 TryPortableChoiceCall(*currentFrame, id))
@@ -1329,6 +1332,63 @@ bool ZoneTest(const VMRoutine* routine) {
 
 // Only for the standard atomic TS1 check runner. Validate all paths before
 // writing the original call words. Locals can outlive the call that wrote them.
+// TS1 "set to next person" followed by a live flag test that loops
+// on a miss. Success and exhaustion resume the original script. Restarting
+// the registration search for each rejected Sim would be quadratic.
+bool VMThread::TryPersonFlagWalk(VMStackFrame& frame) {
+    if (!Context->SetToNextCache || frame.StackObjectID() != 0 ||
+        frame.PrimitiveState || frame.TS1LegacyReach || ThreadBreak != VMThreadBreakMode::Active ||
+        TS1SynchronousActive || TS1NamedCheckActive) return false;
+#if defined(__vita__)
+    if (FSO::Common::VitaLotTrace::Enabled || FSO::Common::VitaVmMetadataTrace::Enabled) return false;
+#endif
+    auto& scan = frame.GetCurrentInstruction();
+    const auto& code = frame.Routine->Instructions;
+    if (scan.Breakpoint || !scan.Operand || scan.TruePointer >= 253 ||
+        scan.TruePointer >= code.size()) return false;
+    const auto& test = code[scan.TruePointer];
+    if (test.Opcode != 2 || test.Breakpoint || !test.Operand ||
+        test.FalsePointer != frame.InstructionPointer || test.FalsePointer >= 253) return false;
+    using Scope = Scopes::VMVariableScope;
+    const auto& cursor = static_cast<const Primitives::VMSetToNextOperand&>(*scan.Operand);
+    const auto& predicate = static_cast<const Primitives::VMExpressionOperand&>(*test.Operand);
+    if (cursor.SearchType() != Primitives::VMSetToNextSearchType::Person ||
+        cursor.TargetOwner != Scope::StackObjectID || cursor.TargetData != 0 ||
+        predicate.Operator != Primitives::VMExpressionOperator::IsFlagSet ||
+        predicate.LhsOwner != Scope::StackObjectPersonData || predicate.LhsData != int16_t(VMPersonDataVariable::Gender) ||
+        predicate.RhsOwner != Scope::Literal || predicate.RhsData < 1 || predicate.RhsData > 16 ||
+        !Context->Primitives[2] || !Context->Primitives[31]) return false;
+    auto* expression = Context->Primitives[2]->GetHandler();
+    auto* search = Context->Primitives[31]->GetHandler();
+    if (!expression || !search || typeid(*expression) != typeid(Primitives::VMExpression) ||
+        typeid(*search) != typeid(Primitives::VMSetToNext)) return false;
+
+    const auto mask = 1u << (predicate.RhsData - 1);
+    int cost = 0;
+    VMEntity* match = nullptr;
+    for (auto* person : Context->SetToNextCache->TS1Persons) {
+        if (person->Dead) continue;
+        auto* avatar = ScriptPerson(person);
+        if (!avatar || person->ObjectID <= 0 || Context->VM->GetObjectById(person->ObjectID) != person)
+            return false;
+        // No writes before admission. Tick has charged the first search.
+        cost += 2;
+        if (cost > MAX_CHECK_LOOP_COUNT - TicksThisFrame) return false;
+        if (avatar->GetPersonData(VMPersonDataVariable::Gender) & mask) {
+            match = person;
+            --cost; // No final failed search after a match.
+            break;
+        }
+    }
+    TicksThisFrame += cost;
+    frame.StackObject = match;
+    frame.StackObjectRawID = match ? match->ObjectID : 0;
+    if (match) frame.InstructionPointer = scan.TruePointer;
+    HandleResult(&frame, match ? &frame.GetCurrentInstruction() : &scan,
+        match ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
+    return true;
+}
+
 bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
     auto& machine = *Context->VM;
     auto* lookup = machine.ActiveChoiceLookup;

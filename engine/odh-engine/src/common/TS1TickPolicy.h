@@ -6,6 +6,7 @@ namespace FSO::Common::TS1TickPolicy {
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
 inline bool PrefetchOwners = false;
 inline bool SocialChecks = false;
+inline bool PersonFlagWalk = false;
 inline bool NativePoseMath = false;
 inline bool IndexEventBindings = false;
 #endif

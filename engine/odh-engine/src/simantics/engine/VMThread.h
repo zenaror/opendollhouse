@@ -234,6 +234,7 @@ private:
     void EndCurrentInteraction(); // TS1(sims): FreeSO
     bool TryPortablePersonCheck();
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    bool TryPersonFlagWalk(VMStackFrame& frame);
     bool TryPortableChoiceCall(VMStackFrame& parent, uint16_t id);
     bool TryPortableObjectTypeWalk(int32_t instructionBudget);
 #endif
