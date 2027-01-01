@@ -538,6 +538,58 @@ static void namedChildUsesStackObject() {
 }
 
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
+static void choiceLotBoundaries() {
+    Fixture f;
+    auto* tree = new BHAV();
+    tree->ChunkID = 424;
+    tree->ChunkProcessed = true;
+    auto compare = [&](Primitives::VMExpressionOperator op, int value, int yes) {
+        BHAVInstruction ins;
+        ins.Opcode = 2;
+        ins.TruePointer = yes;
+        ins.FalsePointer = 255;
+        Primitives::VMExpressionOperand operand;
+        operand.Operator = op;
+        operand.LhsOwner = Scopes::VMVariableScope::Global;
+        operand.LhsData = 10;
+        operand.RhsOwner = Scopes::VMVariableScope::Literal;
+        operand.RhsData = value;
+        operand.Write(ins.Operand.data());
+        tree->Instructions.push_back(ins);
+    };
+    compare(Primitives::VMExpressionOperator::GreaterThanOrEqualTo,40,1);
+    compare(Primitives::VMExpressionOperator::LessThanOrEqualTo,49,254);
+    f.iff.AddChunk(tree);
+    FSO::Content::GameGlobalResource globals(&f.iff,nullptr);
+    FSO::Content::GameGlobal global;
+    global.Resource = &globals;
+    f.context.Globals = &global;
+    auto& call = f.parent.Instructions.front();
+    call.Opcode = 424;
+    call.Operand = std::make_unique<Primitives::VMSubRoutineOperand>();
+    call.TruePointer = 254;
+    call.FalsePointer = 255;
+    ChoiceLookup scope(f.vm,true);
+    f.vm.BeginPortableOwnerPass([]{return false;});
+    VMThread::PortablePersonCheck = true;
+    for (bool direct : {false,true}) {
+        VMThread::PortableDirectChecks = direct;
+        for (int lot : {39,40,49,50}) {
+            f.vm.SetGlobalValue(10,lot);
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = f.actor.get();
+            frame->CodeOwner = &f.person;
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            const bool expected = lot >= 40 && lot <= 49;
+            need(result == (expected ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "lot bounds changed in autonomous check");
+        }
+    }
+    VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = false;
+    f.vm.EndPortableOwnerBudget();
+}
+
 static void choiceLookupScope() {
     VMContext context{nullptr};
     VM vm{&context,nullptr};
@@ -577,6 +629,7 @@ int main() {
         VM::UseWorld(false);
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
         choiceLookupScope();
+        choiceLotBoundaries();
 #endif
         duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();
         removedTarget();removedPetRestartsMainWithoutReset3();removedIconOnly();removedPendingIcon();

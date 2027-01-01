@@ -14,6 +14,9 @@
 #include <limits>
 #include "simantics/engine/VMThread.h"
 #include "common/VitaLotTrace.h"
+#if defined(__vita__)
+#include "common/VitaVmMetadataTrace.h"
+#endif
 #include "files/formats/iff/chunks/SLOT.h"
 #include "simantics/engine/VMRoutingFrame.h"
 #include "simantics/engine/VMActionCallback.h"
@@ -963,6 +966,11 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                     if (IsCheck && machine.TS1 && CanPrepareChoices(machine) && !Stack.empty() &&
                         Stack.back() && !Stack.back()->IsRoutingFrame()) {
                         auto currentFrame = Stack.back();
+                        if (PortableDirectChecks && instructionBudget == MAX_LOOP_COUNT) {
+                            const auto id = currentFrame->GetCurrentInstruction().Opcode;
+                            if ((id == 355 || id == 365 || id == 424) && TryPortableChoiceCall(*currentFrame, id))
+                                continue;
+                        }
                         ExecuteInstruction(currentFrame.get());
                         continue;
                     }
@@ -1207,6 +1215,168 @@ bool VMThread::TryPortableObjectTypeWalk(int32_t instructionBudget) {
 }
 #endif
 
+namespace {
+bool PersonWalk(VMContext& context, const VMRoutine* routine, int16_t wanted,
+                int32_t limit, int32_t& remaining, bool& found) {
+    using Op = Primitives::VMExpressionOperator;
+    using Scope = Scopes::VMVariableScope;
+    const auto& code = routine->Instructions;
+    if (code.size() != 5) return false;
+    const auto matches = [&](size_t pc, Op type, Scope lhs, Scope rhs, int yes, int no) {
+        const auto& ins = code[pc];
+        if (ins.Opcode != 2 || !ins.Operand || ins.Breakpoint ||
+            ins.TruePointer != yes || ins.FalsePointer != no) return false;
+        const auto& expr = static_cast<const Primitives::VMExpressionOperand&>(*ins.Operand);
+        return expr.Operator == type && expr.LhsOwner == lhs && expr.RhsOwner == rhs &&
+               expr.LhsData == 0 && expr.RhsData == 0;
+    };
+    if (!matches(0, Op::LessThanOrEqualTo, Scope::StackObjectID, Scope::Literal, 255, 1) ||
+        !matches(1, Op::Assign, Scope::Local, Scope::StackObjectID, 2, 253) ||
+        !matches(2, Op::Assign, Scope::StackObjectID, Scope::Literal, 3, 253) ||
+        !matches(4, Op::Equals, Scope::Local, Scope::StackObjectID, 254, 3)) return false;
+
+    const auto& scan = code[3];
+    if (scan.Opcode != 31 || !scan.Operand || scan.Breakpoint ||
+        scan.TruePointer != 4 || scan.FalsePointer != 255) return false;
+    const auto& walk = static_cast<const Primitives::VMSetToNextOperand&>(*scan.Operand);
+    if (wanted <= 0 || walk.SearchType() != Primitives::VMSetToNextSearchType::Person ||
+        walk.TargetOwner != Scope::StackObjectID || walk.TargetData != 0) return false;
+
+    // Tick already charged the first instruction. Each visited person costs
+    // one Set To Next and one comparison. Exhaustion costs one final search.
+    remaining = 2;
+    found = false;
+    for (const auto* person : context.SetToNextCache->TS1Persons) {
+        if (person->Dead) continue;
+        remaining += 2;
+        if (remaining > limit) return false;
+        if (person->ObjectID == wanted) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) ++remaining;
+    if (remaining > limit) return false;
+
+    return true;
+}
+}
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+namespace {
+using ChoiceOp = Primitives::VMExpressionOperator;
+using ChoiceScope = Scopes::VMVariableScope;
+struct ExpressionPattern {
+    const std::vector<VMInstruction>& code;
+    bool operator()(size_t pc, ChoiceOp op, ChoiceScope lhs, int l, ChoiceScope rhs, int r,
+                    int yes, int no) const {
+        const auto& ins = code[pc];
+        if (ins.Opcode != 2 || !ins.Operand || ins.Breakpoint || ins.TruePointer != yes || ins.FalsePointer != no)
+            return false;
+        const auto& arg = *static_cast<const Primitives::VMExpressionOperand*>(ins.Operand.get());
+        return arg.Operator == op && arg.LhsOwner == lhs && arg.LhsData == l &&
+               arg.RhsOwner == rhs && arg.RhsData == r;
+    }
+};
+
+bool AgeTest(const VMRoutine* routine) {
+    using Op = Primitives::VMExpressionOperator;
+    using Scope = Scopes::VMVariableScope;
+    const auto& code = routine->Instructions;
+    const ExpressionPattern matches{code};
+    return routine->ID == 365 && code.size() == 5 && routine->Arguments == 0 && routine->Locals == 0 &&
+        matches(0, Op::Equals, Scope::MyPersonData, 58, Scope::Literal, 0, 255, 1) &&
+        matches(1, Op::LessThan, Scope::MyPersonData, 58, Scope::Literal, 18, 254, 4) &&
+        matches(2, Op::LessThan, Scope::StackObjectPersonData, 58, Scope::Literal, 18, 254, 255) &&
+        matches(3, Op::Equals, Scope::StackObjectPersonData, 58, Scope::Literal, 0, 255, 2) &&
+        code[4].Opcode == 355 && code[4].Operand && !code[4].Breakpoint &&
+        code[4].TruePointer == 3 && code[4].FalsePointer == 255;
+}
+
+bool ZoneTest(const VMRoutine* routine) {
+    using Op = Primitives::VMExpressionOperator;
+    using Scope = Scopes::VMVariableScope;
+    const auto& code = routine->Instructions;
+    const ExpressionPattern matches{code};
+    return code.size() == 2 && !routine->Arguments && !routine->Locals &&
+        matches(0, Op::GreaterThanOrEqualTo, Scope::Global, 10, Scope::Literal, 40, 1, 255) &&
+        matches(1, Op::LessThanOrEqualTo, Scope::Global, 10, Scope::Literal, 49, 254, 255);
+}
+}
+
+// Only for the standard atomic TS1 check runner. Validate all paths before
+// writing the original call words. Locals can outlive the call that wrote them.
+bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
+    auto& machine = *Context->VM;
+    auto* lookup = machine.ActiveChoiceLookup;
+    if (!lookup || !TS1CallWords || parent.ActionTree || parent.GetCurrentInstruction().Breakpoint ||
+        ThreadBreak != VMThreadBreakMode::Active || TS1SynchronousActive || TS1NamedCheckActive ||
+        !Context->Primitives[2] || TicksThisFrame > MAX_CHECK_LOOP_COUNT - 12) return false;
+#if defined(__vita__)
+    if (FSO::Common::VitaLotTrace::Enabled || FSO::Common::VitaVmMetadataTrace::Enabled) return false;
+#endif
+    auto resolve = [&](uint16_t number) -> VMRoutine* {
+        auto* tree = lookup->Get(parent.Global()->Resource, number);
+        return tree && tree->ChunkID == number ? machine.Assemble(tree) : nullptr;
+    };
+    auto* routine = resolve(id);
+    if (!routine) return false;
+    const int16_t target = parent.StackObjectID();
+    bool passed = false, found = false;
+    int32_t cost = 1;
+    VMRoutine* scan = nullptr;
+    if (id == 424) {
+        if (!ZoneTest(routine) || machine.GlobalState.size() <= 10) return false;
+        const auto lot = machine.GetGlobalValue(10);
+        if (lot >= 40) { ++cost; passed = lot <= 49; }
+    } else {
+        if (id == 365) {
+            if (!AgeTest(routine)) return false;
+            auto* caller = dynamic_cast<VMAvatar*>(parent.Caller);
+            if (!caller || caller->GetPersonData(VMPersonDataVariable::PersonsAge) < 18) return false;
+            scan = resolve(355);
+            cost += 3; // second age comparison, call, first scan instruction
+        } else scan = routine;
+        if (!scan || scan->Arguments || scan->Locals != 1 || !Context->SetToNextCache ||
+            !Context->Primitives[31]) return false;
+        int32_t remaining;
+        if (!PersonWalk(*Context, scan, target, MAX_CHECK_LOOP_COUNT - TicksThisFrame - cost - 6,
+                        remaining, found)) return false;
+        cost += remaining;
+        passed = found;
+        if (id == 365 && found) {
+            auto* other = dynamic_cast<VMAvatar*>(parent.StackObject);
+            if (!other) return false;
+            const auto age = other->GetPersonData(VMPersonDataVariable::PersonsAge);
+            cost += age == 0 ? 1 : 2;
+            passed = age != 0 && age < 18;
+        }
+    }
+    // Nested calls leave their words above the parent even after both return.
+    // These shapes have no arguments, and the walk always writes its one local.
+    const auto offset = TS1FrameEnd();
+    auto& record = lookup->retained;
+    if (scan) {
+        record.Routine = scan;
+        record.Locals.assign(1, target);
+        record.StackObjectRawID = found ? target : 0;
+        record.InstructionPointer = found ? 254 : 255;
+        RetainTS1Frame(offset + (id == 365 ? TS1CallHeaderWords : 0), record);
+    }
+    if (routine != scan) {
+        record.Routine = routine;
+        record.StackObjectRawID = target;
+        record.InstructionPointer = passed ? 254 : 255;
+        RetainTS1Frame(offset, record);
+    }
+    record.Routine = nullptr;
+    TicksThisFrame += cost;
+    LastStackExitCode = passed ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE;
+    HandleResult(&parent, &parent.GetCurrentInstruction(),
+                 passed ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
+    return true;
+}
+#endif
+
 bool VMThread::TryPortablePersonCheck() {
     auto& machine = *Context->VM;
     if (!machine.TS1 || !machine.PortableAtomicOwners || !machine.PortableBudgetActive ||
@@ -1225,14 +1395,7 @@ bool VMThread::TryPortablePersonCheck() {
         using Op = Primitives::VMExpressionOperator;
         using Scope = Scopes::VMVariableScope;
         auto& code = frame.Routine->Instructions;
-        const auto matches = [&](size_t pc, Op op, Scope lhs, int l, Scope rhs, int r, int yes, int no) {
-            const auto& ins = code[pc];
-            if (ins.Opcode != 2 || !ins.Operand || ins.Breakpoint || ins.TruePointer != yes || ins.FalsePointer != no)
-                return false;
-            const auto& arg = *static_cast<const Primitives::VMExpressionOperand*>(ins.Operand.get());
-            return arg.Operator == op && arg.LhsOwner == lhs && arg.LhsData == l &&
-                arg.RhsOwner == rhs && arg.RhsData == r;
-        };
+        const ExpressionPattern matches{code};
         if (routine->ID == 321 && frame.InstructionPointer == 0 && code.size() == 6 &&
             routine->Arguments == 0 && routine->Locals == 1 && frame.Locals.size() == 1 &&
             Context->Primitives[1] && machine.GlobalState.size() > 10 &&
@@ -1262,14 +1425,7 @@ bool VMThread::TryPortablePersonCheck() {
                 residential ? 254 : 255);
             return true;
         }
-        if (routine->ID == 365 && code.size() == 5 && routine->Arguments == 0 && routine->Locals == 0 &&
-            (frame.InstructionPointer == 0 || frame.InstructionPointer == 3) &&
-            matches(0, Op::Equals, Scope::MyPersonData, 58, Scope::Literal, 0, 255, 1) &&
-            matches(1, Op::LessThan, Scope::MyPersonData, 58, Scope::Literal, 18, 254, 4) &&
-            matches(2, Op::LessThan, Scope::StackObjectPersonData, 58, Scope::Literal, 18, 254, 255) &&
-            matches(3, Op::Equals, Scope::StackObjectPersonData, 58, Scope::Literal, 0, 255, 2) &&
-            code[4].Opcode == 355 && code[4].Operand && !code[4].Breakpoint &&
-            code[4].TruePointer == 3 && code[4].FalsePointer == 255) {
+        if ((frame.InstructionPointer == 0 || frame.InstructionPointer == 3) && AgeTest(routine)) {
             const bool first = frame.InstructionPointer == 0;
             auto* person = dynamic_cast<VMAvatar*>(first ? frame.Caller : frame.StackObject);
             if (!person) return false;
@@ -1351,47 +1507,11 @@ bool VMThread::TryPortablePersonCheck() {
         frame.SpecialResult != VMSpecialResult::Normal || !Context->SetToNextCache ||
         !Context->Primitives[2] || !Context->Primitives[31]) return false;
 
-    using Op = Primitives::VMExpressionOperator;
-    using Scope = Scopes::VMVariableScope;
-    const auto& code = routine->Instructions;
-    if (code.size() != 5) return false;
-    const auto matches = [&](size_t pc, Op type, Scope lhs, Scope rhs, int yes, int no) {
-        const auto& ins = code[pc];
-        if (ins.Opcode != 2 || !ins.Operand || ins.Breakpoint ||
-            ins.TruePointer != yes || ins.FalsePointer != no) return false;
-        const auto& expr = static_cast<const Primitives::VMExpressionOperand&>(*ins.Operand);
-        return expr.Operator == type && expr.LhsOwner == lhs && expr.RhsOwner == rhs &&
-               expr.LhsData == 0 && expr.RhsData == 0;
-    };
-    if (!matches(0, Op::LessThanOrEqualTo, Scope::StackObjectID, Scope::Literal, 255, 1) ||
-        !matches(1, Op::Assign, Scope::Local, Scope::StackObjectID, 2, 253) ||
-        !matches(2, Op::Assign, Scope::StackObjectID, Scope::Literal, 3, 253) ||
-        !matches(4, Op::Equals, Scope::Local, Scope::StackObjectID, 254, 3)) return false;
-
-    const auto& scan = code[3];
-    if (scan.Opcode != 31 || !scan.Operand || scan.Breakpoint ||
-        scan.TruePointer != 4 || scan.FalsePointer != 255) return false;
-    const auto& walk = static_cast<const Primitives::VMSetToNextOperand&>(*scan.Operand);
-    const int16_t wanted = frame.StackObjectID();
-    if (wanted <= 0 || walk.SearchType() != Primitives::VMSetToNextSearchType::Person ||
-        walk.TargetOwner != Scope::StackObjectID || walk.TargetData != 0) return false;
-
-    // Tick already charged the first instruction. Each visited person costs
-    // one Set To Next and one comparison. Exhaustion costs one final search.
-    int32_t remaining = 2;
-    bool found = false;
-    for (const auto* person : Context->SetToNextCache->TS1Persons) {
-        if (person->Dead) continue;
-        remaining += 2;
-        if (remaining > MAX_CHECK_LOOP_COUNT - TicksThisFrame) return false;
-        if (person->ObjectID == wanted) {
-            found = true;
-            break;
-        }
-    }
-    if (!found) ++remaining;
-    if (remaining > MAX_CHECK_LOOP_COUNT - TicksThisFrame) return false;
-
+    const auto wanted = frame.StackObjectID();
+    int32_t remaining;
+    bool found;
+    if (!PersonWalk(*Context, routine, wanted, MAX_CHECK_LOOP_COUNT - TicksThisFrame,
+                    remaining, found)) return false;
     TicksThisFrame += remaining;
     frame.Locals[0] = wanted;
     frame.StackObjectRawID = found ? wanted : 0;

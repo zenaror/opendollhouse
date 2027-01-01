@@ -2,6 +2,7 @@
  * License, v. 2.0. See https://mozilla.org/MPL/2.0/. */
 #pragma once
 #include "simantics/VM.h"
+#include "simantics/engine/VMStackFrame.h"
 #include "content/ContentManager.h"
 #include "files/formats/iff/chunks/BHAV.h"
 #include <array>
@@ -10,7 +11,7 @@
 
 namespace FSO::SimAntics::Engine {
 // Resource definitions are stable within one synchronous TS1 choice.
-// Never cache a decision, a score, or a frame. In particular, a test tree
+// Never cache a decision, a score, or a live frame. In particular, a test tree
 // can change the RNG, temporary registers and the current advertisements.
 class ChoiceLookup {
     using Resource = FSO::Content::GameIffResource;
@@ -25,6 +26,8 @@ class ChoiceLookup {
     ChoiceLookup* previous;
 
 public:
+    // Scratch for writing retained words only. Never placed on the VM stack.
+    VMStackFrame retained;
     ChoiceLookup(VM& owner, bool enabled)
         : entries(enabled ? new (std::nothrow) Table{} : nullptr),
           machine(owner), previous(owner.ActiveChoiceLookup) {

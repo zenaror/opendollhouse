@@ -193,6 +193,7 @@ public:
     std::unique_ptr<std::vector<VMPieMenuInteraction>> CheckTS1Action(std::shared_ptr<VMQueuedAction> action, bool autonomous, bool joining = false);
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
     inline static bool PortableChoiceLookup = false;
+    inline static bool PortableDirectChecks = false;
     std::shared_ptr<VMStackFrame> AcquireCallFrame();
     static bool CanPrepareChoices(const VM& machine);
     bool CheckPreparedChoice(const VMQueuedAction* action, bool joining,
@@ -230,6 +231,7 @@ private:
     void EndCurrentInteraction(); // TS1(sims): FreeSO
     bool TryPortablePersonCheck();
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    bool TryPortableChoiceCall(VMStackFrame& parent, uint16_t id);
     bool TryPortableObjectTypeWalk(int32_t instructionBudget);
 #endif
     void NextInstruction();
