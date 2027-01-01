@@ -217,6 +217,10 @@ Additional private candidates are selected independently:
   to 256 KiB, reserve obstacle and weight vectors, and reuse empty stack
   capacity for synchronous checks. Intersection checks still resolve and run
   each script with the current object, arguments and retained call words.
+- `vita-route-object-fields` (private, off by default) requires
+  `vita-route-check-storage`. Read stored routing fields directly and skip room
+  lookups for objects that cannot block movement. Intersection scripts still
+  run in manager order. Read the current penalty again after each check.
 - `vita-route-pass-grid` (private, off by default) requires
   `vita-route-batch-frontier`. Within one query, the size-limited second pass
   may reuse the immutable weights and spatial index of a successful unrestricted

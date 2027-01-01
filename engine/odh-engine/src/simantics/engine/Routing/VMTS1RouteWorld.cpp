@@ -18,6 +18,18 @@ namespace FSO { namespace SimAntics { namespace Engine { namespace Routing {
 using Model::VMStackObjectVariable;
 using Files::Formats::IFF::Chunks::OBJDType;
 namespace {
+// Only these stored TS1 fields have no computed getter. Keep the whitelist
+// local to routing and never hold an ObjectData reference across a check tree.
+template<VMStackObjectVariable Field>
+int16_t RouteField(VMEntity& entity) {
+    static_assert(Field==VMStackObjectVariable::Room || Field==VMStackObjectVariable::Flags ||
+                  Field==VMStackObjectVariable::RoutePenalty || Field==VMStackObjectVariable::WallBlockFlags);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (FSO::Common::TS1RoutePolicy::ReadRouteFields)
+        return entity.ObjectData[int(Field)];
+#endif
+    return entity.GetValue(Field);
+}
 unsigned Heading(VMEntity& entity) {
     const auto direction=unsigned(entity.Direction());
     for (unsigned i=0;i<8;++i) if (direction==(1u<<i)) return i;
@@ -56,13 +68,19 @@ std::vector<TS1RouteRect> TS1CollectRouteObjectObstacles(VMEntity& caller, VMEnt
     const auto collect=[&](VMEntity* object) {
         if (!object || object==&caller || object->Dead || object->GhostImage ||
             !object->Object || !object->Object->OBJ ||
-            object->GetValue(VMStackObjectVariable::Room)<0 ||
-            context->GetEnvironmentRoomAt(object->Position())!=room) return;
+            RouteField<VMStackObjectVariable::Room>(*object)<0) return;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        const bool deferRoom=FSO::Common::TS1RoutePolicy::ReadRouteFields;
+#else
+        constexpr bool deferRoom=false;
+#endif
+        if (!deferRoom && context->GetEnvironmentRoomAt(object->Position())!=room) return;
         if (object->Container) return; // 43270d resolves the root attachment.
-        const auto flags=uint16_t(object->GetValue(VMStackObjectVariable::Flags));
-        const auto penalty=object->GetValue(VMStackObjectVariable::RoutePenalty);
+        const auto flags=uint16_t(RouteField<VMStackObjectVariable::Flags>(*object));
+        const auto penalty=RouteField<VMStackObjectVariable::RoutePenalty>(*object);
         const bool walkable=(flags&4) ? !(flags&2) : bool(flags&16);
         if (walkable && penalty==0) return;
+        if (deferRoom && context->GetEnvironmentRoomAt(object->Position())!=room) return;
         const auto admittedType=object->Object->OBJ->ObjectType;
         if (admittedType==OBJDType::Person) {
             if (!dynamic_cast<VMAvatar*>(object) || object==ignoredBlocker) return;
@@ -76,10 +94,10 @@ std::vector<TS1RouteRect> TS1CollectRouteObjectObstacles(VMEntity& caller, VMEnt
         // 48272f..482766 rereads penalty, numeric bounds and type, without
         // repeating the earlier room/container/flags admission.
         const auto bounds=NumericBounds(*object);
-        const auto currentPenalty=object->GetValue(VMStackObjectVariable::RoutePenalty);
+        const auto currentPenalty=RouteField<VMStackObjectVariable::RoutePenalty>(*object);
         const auto type=object->Object->OBJ->ObjectType;
         const auto mask=type==OBJDType::Portal
-            ? TS1ObjectWallMask(object->GetValue(VMStackObjectVariable::WallBlockFlags),Heading(*object)) : 0;
+            ? TS1ObjectWallMask(RouteField<VMStackObjectVariable::WallBlockFlags>(*object),Heading(*object)) : 0;
         // Geometry and portal-side precedence are shared with the pure source
         // contract. Source tuning006c296c=6 gives a clearance of three units.
         TS1RouteRect obstacle;
@@ -87,6 +105,12 @@ std::vector<TS1RouteRect> TS1CollectRouteObjectObstacles(VMEntity& caller, VMEnt
             result.push_back(obstacle);
     };
     for (size_t cursor=0;cursor<vm.TS1ObjectManagerOrder.size();) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        if (FSO::Common::TS1RoutePolicy::ReadRouteFields && cursor+6<vm.TS1ObjectManagerOrder.size()) {
+            const auto* upcoming=vm.TS1ObjectManagerOrder[cursor+6];
+            if (upcoming) __builtin_prefetch(upcoming->ObjectData.data(),0,1);
+        }
+#endif
         auto* object=vm.TS1ObjectManagerOrder[cursor];
         collect(object);
         // Source482911 reads the current object's live successor. A check may
@@ -153,7 +177,7 @@ TS1RouteSceneInput TS1CollectRouteRoomScene(VMEntity& caller, bool optionalPhase
         if (pos.Level!=level || pos.TileX()<0 || pos.TileY()<0 ||
             pos.TileX()>=arch.Width || pos.TileY()>=arch.Height) continue;
         auto& tile=scene.Tiles[size_t(pos.TileY())*arch.Width+pos.TileX()];
-        tile.HasObjectFlag1000 |= (uint16_t(entity->GetValue(VMStackObjectVariable::Flags))&0x1000)!=0;
+        tile.HasObjectFlag1000 |= (uint16_t(RouteField<VMStackObjectVariable::Flags>(*entity))&0x1000)!=0;
         if (!entity->Object || !entity->Object->OBJ || entity->Object->OBJ->ObjectType!=OBJDType::Portal ||
             entity->EntryPoints.size()<=15 || !entity->EntryPoints[15].ActionFunction || !entity->MultitileGroup) continue;
         for (auto* other : entity->MultitileGroup->Objects)

@@ -14,6 +14,7 @@ inline bool BatchFrontier=false;
 inline bool ReusePassGrid=false;
 inline bool ReuseSearchStorage=false;
 inline bool CheckStorage=false;
+inline bool ReadRouteFields=false;
 inline bool RememberAcrossVisits=false;
 inline bool ReuseBorders=false;
 #endif
