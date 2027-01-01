@@ -547,7 +547,8 @@ static void personFlagWalk() {
     f.vm.BeginPortableOwnerPass([]{return false;});
     auto& fast = FSO::Common::TS1TickPolicy::PersonFlagWalk;
     need(!fast, "person flag walk default");
-    VMThread::PortableDirectChecks = true;
+    VMThread::PortablePersonCheck = VMThread::PortableDirectChecks = true;
+    need(VMThread::CanPrepareChoices(f.vm), "person check dispatch disabled");
     auto& code = f.parent.Instructions;
     code.resize(2);
     auto scan = std::make_unique<Primitives::VMSetToNextOperand>();
@@ -590,7 +591,58 @@ static void personFlagWalk() {
                  "person flag search cursor");
         }
     }
-    fast = VMThread::PortableDirectChecks = false;
+    fast = VMThread::PortablePersonCheck = VMThread::PortableDirectChecks = false;
+    f.vm.EndPortableOwnerBudget();
+}
+
+static void choiceWords() {
+    using Scope = Scopes::VMVariableScope;
+    using Op = Primitives::VMExpressionOperator;
+    Fixture f;
+    ChoiceLookup lookup(f.vm, true);
+    f.vm.BeginPortableOwnerPass([]{return false;});
+    auto& fast = FSO::Common::TS1TickPolicy::ChoiceWords;
+    need(!fast, "choice words default");
+    VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = true;
+    need(VMThread::CanPrepareChoices(f.vm), "word dispatch disabled");
+    f.parent.Locals = 1;
+    auto& code = f.parent.Instructions;
+    code.resize(7);
+    auto expr = [&](int pc, Scope left, int l, Op kind, Scope right, int r, int yes, int no=255) {
+        auto op = std::make_unique<Primitives::VMExpressionOperand>();
+        op->LhsOwner = left; op->LhsData = l;
+        op->Operator = kind;
+        op->RhsOwner = right; op->RhsData = r;
+        code[pc].Opcode = 2;
+        code[pc].TruePointer = yes;
+        code[pc].FalsePointer = no;
+        code[pc].Operand = std::move(op);
+    };
+    expr(0,Scope::Local,0,Op::Assign,Scope::Literal,-32768,1);
+    expr(1,Scope::Local,0,Op::MinusEquals,Scope::Literal,1,2);
+    expr(2,Scope::Local,0,Op::Equals,Scope::Literal,32767,3);
+    expr(3,Scope::Temps,1,Op::Assign,Scope::Local,0,4);
+    // Side effects on the object must run once in the ordinary interpreter.
+    expr(4,Scope::MyObjectAttributes,11,Op::PlusEquals,Scope::Literal,1,5);
+    expr(5,Scope::StackObjectPersonData,int(VMPersonDataVariable::Gender),Op::IsFlagSet,Scope::Literal,3,6);
+    expr(6,Scope::Temps,1,Op::GreaterThan,Scope::Literal,0,254);
+    for (bool enabled : {false,true}) {
+        fast = enabled;
+        for (int gender : {0,4,0}) {
+            f.actor->SetPersonData(VMPersonDataVariable::Gender,gender);
+            f.actor->SetAttribute(11,7);
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = frame->StackObject = f.actor.get();
+            frame->CodeOwner = &f.person;
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            need(result == (gender ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "live choice branch");
+            need(f.actor->GetAttribute(11)==8, "word fallback lost or repeated a write");
+            need(frame->Locals[0]==32767, "word subtraction did not wrap");
+        }
+    }
+    fast = VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = false;
     f.vm.EndPortableOwnerBudget();
 }
 
@@ -882,6 +934,7 @@ int main() {
         choiceLotBoundaries();
         residentialChoice();
         personFlagWalk();
+        choiceWords();
         socialPredicates();
 #endif
         duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();

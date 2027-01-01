@@ -972,6 +972,9 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         auto currentFrame = Stack.back();
                         if (PortableDirectChecks && instructionBudget == MAX_LOOP_COUNT) {
                             const auto id = currentFrame->GetCurrentInstruction().Opcode;
+                            if (id == 2 && FSO::Common::TS1TickPolicy::ChoiceWords &&
+                                machine.ActiveChoiceLookup && TryChoiceWords(*currentFrame))
+                                continue;
                             if (id == 31 && FSO::Common::TS1TickPolicy::PersonFlagWalk &&
                                 machine.ActiveChoiceLookup && TryPersonFlagWalk(*currentFrame))
                                 continue;
@@ -1332,6 +1335,82 @@ bool ZoneTest(const VMRoutine* routine) {
 
 // Only for the standard atomic TS1 check runner. Validate all paths before
 // writing the original call words. Locals can outlive the call that wrote them.
+// Social checks often run a sequence of word operations before calling
+// another tree. Only frame-local storage can be written here. Never reuse a
+// decision or skip script calls, random draws, or changes to advertisements.
+bool VMThread::TryChoiceWords(VMStackFrame& frame) {
+    if (ThreadBreak != VMThreadBreakMode::Active || TS1SynchronousActive ||
+        TS1NamedCheckActive || frame.PrimitiveState || frame.TS1LegacyReach ||
+        !Context->Primitives[2]) return false;
+#if defined(__vita__)
+    if (FSO::Common::VitaLotTrace::Enabled || FSO::Common::VitaVmMetadataTrace::Enabled) return false;
+#endif
+    auto* handler = Context->Primitives[2]->GetHandler();
+    if (!handler || typeid(*handler) != typeid(Primitives::VMExpression)) return false;
+    using Scope = Scopes::VMVariableScope;
+    using Op = Primitives::VMExpressionOperator;
+    auto word = [&](Scope scope, uint16_t field) -> int16_t* {
+        if (scope == Scope::Local && field < frame.Locals.size()) return &frame.Locals[field];
+        if (scope == Scope::Temps && field < TempRegisters.size()) return &TempRegisters[field];
+        if (scope == Scope::Parameters && field < frame.Args.size()) return &frame.Args[field];
+        return nullptr;
+    };
+    auto read = [&](Scope scope, int16_t field, int& value) {
+        if (scope == Scope::Literal) value = field;
+        else if (scope == Scope::StackObjectID) value = frame.StackObjectID();
+        else if (scope == Scope::Global && uint16_t(field) < Context->VM->GlobalState.size())
+            value = Context->VM->GetGlobalValue(uint16_t(field));
+        else if (scope == Scope::MyPersonData || scope == Scope::StackObjectPersonData) {
+            auto* sim = ScriptPerson(scope == Scope::MyPersonData ? frame.Caller : frame.StackObject);
+            if (!sim || uint16_t(field) > 100) return false;
+            value = sim->GetPersonData(VMPersonDataVariable(field));
+        } else if (auto* p = word(scope, field)) value = *p;
+        else return false;
+        return true;
+    };
+    // Tick already charged the first instruction. On fallback, leave the
+    // first unhandled instruction charged and positioned for ExecuteInstruction.
+    for (;;) {
+        auto& ins = frame.GetCurrentInstruction();
+        if (ins.Opcode != 2 || ins.Breakpoint || !ins.Operand) return false;
+        const auto& a = static_cast<const Primitives::VMExpressionOperand&>(*ins.Operand);
+        int lhs = 0, rhs;
+        if (a.Operator != Op::Assign && !read(a.LhsOwner, a.LhsData, lhs)) return false;
+        if (!read(a.RhsOwner, a.RhsData, rhs)) return false;
+        bool pass;
+        switch (a.Operator) {
+        case Op::Equals: pass = lhs == rhs; break;
+        case Op::NotEqualTo: pass = lhs != rhs; break;
+        case Op::LessThan: pass = lhs < rhs; break;
+        case Op::GreaterThan: pass = lhs > rhs; break;
+        case Op::LessThanOrEqualTo: pass = lhs <= rhs; break;
+        case Op::GreaterThanOrEqualTo: pass = lhs >= rhs; break;
+        case Op::IsFlagSet:
+            if (rhs < 1 || rhs > 16) return false;
+            pass = (lhs & (1 << (rhs - 1))) != 0;
+            break;
+        case Op::Assign:
+        case Op::MinusEquals: {
+            auto* dst = word(a.LhsOwner, a.LhsData);
+            if (!dst) return false;
+            *dst = SignedWord(uint16_t(a.Operator == Op::Assign ? rhs : lhs - rhs));
+            pass = true;
+            break;
+        }
+        default: return false;
+        }
+        const auto next = pass ? ins.TruePointer : ins.FalsePointer;
+        auto& code = frame.Routine->Instructions;
+        if (next >= 253 || next >= code.size() || code[next].Breakpoint ||
+            code[next].Opcode != 2 || TicksThisFrame >= MAX_CHECK_LOOP_COUNT) {
+            HandleResult(&frame, &ins, pass ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
+            return true;
+        }
+        frame.InstructionPointer = next;
+        ++TicksThisFrame;
+    }
+}
+
 // TS1 "set to next person" followed by a live flag test that loops
 // on a miss. Success and exhaustion resume the original script. Restarting
 // the registration search for each rejected Sim would be quadratic.
