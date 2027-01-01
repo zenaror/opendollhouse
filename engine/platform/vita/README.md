@@ -120,8 +120,13 @@ inside `ux0:/data/PluginDevVita` and place `vita-native-cadence-ledger` in the
 private save directory. Presentation rows stay in RAM until the application
 exits normally. For a paired lot, add `vita-native-benchmark-fixture` and a
 `vita-native-benchmark-scenario.txt` file with the house, tile X, tile Y,
-rotation, zoom and seed. This also records the simulation batches, census and
-loading timestamps. The batch CSV keeps the historical `people` field for live
+rotation, zoom and seed. Optional trailing fields specify lead ticks and wall
+mode. For delayed seeding, count from the initial lot view after applying
+the fixture clock. Ticks completed during loading count toward the lead,
+even if camera finalization runs later. Check the seed tick in both the
+session log and the first census row before comparing runs.
+
+This also records the simulation batches, census and loading timestamps. The batch CSV keeps the historical `people` field for live
 avatars and adds `on_lot` for the non-ghost avatars inside the lot.
 `vita-native-load-natural-camera` observes the existing camera for a separate
 loading run. Reject incomplete CSVs and runs with dropped or overflowing

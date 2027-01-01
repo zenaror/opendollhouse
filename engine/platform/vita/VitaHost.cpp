@@ -2072,8 +2072,6 @@ int Run(Options options) {
         };
         config.FinalizePortableLotView=[&,prepareCamera](simapp::LotSession& lot) {
             prepareCamera(lot,"final");
-            if (benchmarkLeadTicks && lot.HouseNumber==benchmarkHouse && !benchmarkCentered)
-                benchmarkSeedTick=lot.VM()->Context->Clock->Ticks+benchmarkLeadTicks;
         };
     }
     config.Desktop = true;
@@ -2339,8 +2337,12 @@ int Run(Options options) {
             if (prepareLotView) prepareLotView(lot);
             // Include the arrival before the seeded window without scanning
             // the population until the existing completed-tick boundary.
-            if (!benchmarkCentered && lot.HouseNumber==benchmarkHouse)
+            if (!benchmarkCentered && lot.HouseNumber==benchmarkHouse) {
+                // Count ticks prepared during loading toward the same lead.
+                // Finalizing the camera happens after those ticks.
+                benchmarkSeedTick=lot.VM()->Context->Clock->Ticks+benchmarkLeadTicks;
                 batchLedger.BeginPhases();
+            }
         };
         const auto recordTick=config.CompletedTick;
         config.CompletedTick=[&,recordTick](simapp::LotSession& lot) {
