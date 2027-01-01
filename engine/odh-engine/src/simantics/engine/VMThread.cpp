@@ -999,6 +999,9 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                             if (id == 2 && FSO::Common::TS1TickPolicy::ChoiceWords &&
                                 machine.ActiveChoiceLookup && TryChoiceWords(*currentFrame))
                                 continue;
+                            if (id == 31 && FSO::Common::TS1TickPolicy::PersonIdWalk &&
+                                TryPersonIdWalk(*currentFrame))
+                                continue;
                             if (id == 31 && FSO::Common::TS1TickPolicy::PersonFlagWalk &&
                                 machine.ActiveChoiceLookup && TryPersonFlagWalk(*currentFrame))
                                 continue;
@@ -1191,6 +1194,7 @@ bool VMThread::TryPortableObjectTypeWalk(int32_t instructionBudget) {
         scan.FalsePointer == 253) return false;
 
     auto& machine = *Context->VM;
+    if (FSO::Common::TS1TickPolicy::PersonIdWalk && TryPersonIdWalk(frame)) return true;
     if (!machine.TS1ObjectManagerOrderKnown || machine.OnTraceInstruction ||
         machine.OnTraceFrameReturn || ThreadBreak != VMThreadBreakMode::Active ||
         Entity->GetBadObjects() || !Context->Primitives[31] || !Context->Primitives[32])
@@ -1434,6 +1438,68 @@ bool VMThread::TryChoiceWords(VMStackFrame& frame) {
         frame.InstructionPointer = next;
         ++TicksThisFrame;
     }
+}
+
+// In an atomic visit or synchronous check, a pure ID comparison can
+// consume the registration list once. No decision survives the call.
+bool VMThread::TryPersonIdWalk(VMStackFrame& frame) {
+    using Scope = Scopes::VMVariableScope;
+    auto& machine = *Context->VM;
+    if (!Context->SetToNextCache || frame.StackObjectID() != 0 || frame.PrimitiveState ||
+        frame.TS1LegacyReach || frame.SpecialResult != VMSpecialResult::Normal ||
+        ThreadBreak != VMThreadBreakMode::Active || TS1SynchronousActive || TS1NamedCheckActive ||
+        machine.OnTraceInstruction || machine.OnTraceFrameReturn || Entity->GetBadObjects() ||
+        TicksThisFrame > MAX_CHECK_LOOP_COUNT || !Context->Primitives[2] || !Context->Primitives[31])
+        return false;
+#if defined(__vita__)
+    if (FSO::Common::VitaLotTrace::Enabled || FSO::Common::VitaVmMetadataTrace::Enabled) return false;
+#endif
+    auto& scan = frame.GetCurrentInstruction();
+    auto& code = frame.Routine->Instructions;
+    if (scan.Breakpoint || !scan.Operand || scan.TruePointer >= 253 ||
+        scan.TruePointer >= code.size() || scan.FalsePointer == 253) return false;
+    auto& test = code[scan.TruePointer];
+    if (test.Opcode != 2 || test.Breakpoint || !test.Operand || test.TruePointer == 253 ||
+        test.FalsePointer != frame.InstructionPointer || test.FalsePointer >= 253) return false;
+    const auto& cursor = static_cast<const Primitives::VMSetToNextOperand&>(*scan.Operand);
+    const auto& cmp = static_cast<const Primitives::VMExpressionOperand&>(*test.Operand);
+    if (cursor.SearchType() != Primitives::VMSetToNextSearchType::Person ||
+        cursor.TargetOwner != Scope::StackObjectID || cursor.TargetData != 0 ||
+        cmp.Operator != Primitives::VMExpressionOperator::Equals ||
+        cmp.LhsOwner != Scope::StackObjectID || cmp.LhsData != 0) return false;
+    const auto index = uint16_t(cmp.RhsData);
+    int16_t wanted;
+    if (cmp.RhsOwner == Scope::Local && index < frame.Locals.size()) wanted = frame.Locals[index];
+    else if (cmp.RhsOwner == Scope::Parameters && index < frame.Args.size()) wanted = frame.Args[index];
+    else return false;
+    auto* expression = Context->Primitives[2]->GetHandler();
+    auto* search = Context->Primitives[31]->GetHandler();
+    if (!expression || !search || typeid(*expression) != typeid(Primitives::VMExpression) ||
+        typeid(*search) != typeid(Primitives::VMSetToNext)) return false;
+
+    // Tick charged the first search. A hit omits the final failed search.
+    // Fall back without writes if the check could cross a budget boundary.
+    int extra = 0;
+    VMEntity* match = nullptr;
+    for (auto* person : Context->SetToNextCache->TS1Persons) {
+        if (!person || person->ObjectID <= 0) return false;
+        if (person->Dead) continue;
+        extra += 2;
+        if (extra > MAX_CHECK_LOOP_COUNT - TicksThisFrame) return false;
+        if (person->ObjectID == wanted) {
+            if (machine.GetObjectById(wanted) != person) return false;
+            match = person;
+            --extra;
+            break;
+        }
+    }
+    TicksThisFrame += extra;
+    frame.StackObject = match;
+    frame.StackObjectRawID = match ? wanted : 0;
+    if (match) frame.InstructionPointer = scan.TruePointer;
+    HandleResult(&frame, match ? &test : &scan,
+        match ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
+    return true;
 }
 
 // TS1 "set to next person" followed by a live flag test that loops

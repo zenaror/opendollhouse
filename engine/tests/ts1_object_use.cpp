@@ -591,6 +591,34 @@ static void personFlagWalk() {
                  "person flag search cursor");
         }
     }
+    auto& walk = FSO::Common::TS1TickPolicy::PersonIdWalk;
+    need(!walk, "person ID walk default");
+    auto& cmp = static_cast<Primitives::VMExpressionOperand&>(*code[1].Operand);
+    cmp.Operator = Primitives::VMExpressionOperator::Equals;
+    cmp.LhsOwner = Scope::StackObjectID;
+    cmp.LhsData = 0;
+    cmp.RhsOwner = Scope::Parameters;
+    cmp.RhsData = 0;
+    for (bool enabled : {false,true}) {
+        walk = enabled;
+        for (int i = 0; i < 5; ++i) {
+            guest.Dead = i == 2;
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = f.actor.get();
+            frame->CodeOwner = &f.person;
+            frame->Args = {i == 1 ? f.actor->ObjectID : guest.ObjectID};
+            if (i == 3) frame->StackObject = &guest;
+            if (i == 4) frame->Args[0] = 0;
+            auto* hit = i == 0 ? &guest : (i == 1 ? f.actor.get() : nullptr);
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            need(result == (hit ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "person ID search result");
+            need(frame->StackObject == hit && frame->StackObjectRawID == (hit ? hit->ObjectID : 0),
+                 "person ID search cursor");
+        }
+    }
+    walk = false;
     fast = VMThread::PortablePersonCheck = VMThread::PortableDirectChecks = false;
     f.vm.EndPortableOwnerBudget();
 }
