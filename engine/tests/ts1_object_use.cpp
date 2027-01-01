@@ -4,6 +4,7 @@
 #include "simantics/VM.h"
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
 #include "simantics/engine/ChoiceLookup.h"
+#include "simantics/engine/TS1PersonAccess.h"
 #endif
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
@@ -641,6 +642,78 @@ static void choiceFrameLifetime() {
     f.vm.EndPortableOwnerBudget();
 }
 
+static void residentialChoice() {
+    using Scope = Scopes::VMVariableScope;
+    using Op = Primitives::VMExpressionOperator;
+    Fixture f;
+    auto* tree = new BHAV();
+    tree->ChunkID = 321;
+    tree->ChunkProcessed = true;
+    tree->Locals = 1;
+    auto expression = [&](Op op, Scope lhs, Scope rhs, int field, int yes, int no) {
+        BHAVInstruction ins;
+        ins.Opcode = 2;
+        ins.TruePointer = yes;
+        ins.FalsePointer = no;
+        Primitives::VMExpressionOperand operand;
+        operand.Operator = op;
+        operand.LhsOwner = lhs;
+        operand.LhsData = 0;
+        operand.RhsOwner = rhs;
+        operand.RhsData = field;
+        operand.Write(ins.Operand.data());
+        tree->Instructions.push_back(ins);
+    };
+    expression(Op::Assign, Scope::Local, Scope::Temps, 0, 1, 253);
+    expression(Op::Assign, Scope::Temps, Scope::Global, 10, 2, 253);
+    BHAVInstruction zone;
+    zone.Opcode = 1;
+    zone.TruePointer = 3;
+    zone.FalsePointer = 253;
+    Primitives::VMGenericTSOCallOperand operand;
+    operand.Call = Model::VMGenericTSOCallMode(28);
+    operand.Write(zone.Operand.data());
+    tree->Instructions.push_back(zone);
+    expression(Op::Equals, Scope::Temps, Scope::Literal, 0, 4, 5);
+    expression(Op::Assign, Scope::Temps, Scope::Local, 0, 254, 253);
+    expression(Op::Assign, Scope::Temps, Scope::Local, 0, 255, 253);
+    f.iff.AddChunk(tree);
+    FSO::Content::GameGlobalResource globals(&f.iff,nullptr);
+    FSO::Content::GameGlobal global;
+    global.Resource = &globals;
+    f.context.Globals = &global;
+    auto& call = f.parent.Instructions.front();
+    call.Opcode = 321;
+    call.Operand = std::make_unique<Primitives::VMSubRoutineOperand>();
+    call.TruePointer = 254;
+    call.FalsePointer = 255;
+    ChoiceLookup scope(f.vm,true);
+    f.vm.BeginPortableOwnerPass([]{return false;});
+    VMThread::PortablePersonCheck = VMThread::PortableDirectChecks = true;
+    auto& fast = FSO::Common::TS1TickPolicy::SocialChecks;
+    need(!fast, "social checks default");
+    for (bool enabled : {false,true}) {
+        fast = enabled;
+        need(!ScriptPerson(nullptr) && !ScriptPerson(f.target.get()) &&
+             ScriptPerson(f.actor.get()) == f.actor.get(), "person type lookup changed");
+        for (int lot : {0,90,92,93,94,98,127}) {
+            f.vm.SetGlobalValue(10,lot);
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = f.actor.get();
+            frame->CodeOwner = &f.person;
+            frame->StackObjectRawID = 1567;
+            f.thread().TempRegisters[0] = -127;
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            need(result == (lot <= 92 ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "residential choice changed");
+            need(f.thread().TempRegisters[0] == -127, "residential choice changed temp zero");
+        }
+    }
+    fast = VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = false;
+    f.vm.EndPortableOwnerBudget();
+}
+
 static void choiceLotBoundaries() {
     Fixture f;
     auto* tree = new BHAV();
@@ -734,6 +807,7 @@ int main() {
         choiceLookupScope();
         choiceFrameLifetime();
         choiceLotBoundaries();
+        residentialChoice();
         socialPredicates();
 #endif
         duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();

@@ -11,6 +11,7 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/engine/TS1PersonAccess.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMMotive.h"
@@ -36,7 +37,7 @@ template<class C> static auto& At(C& c, int idx, VMStackFrame* context) {
 
 static VMAvatar* AsAvatar(VMEntity* e, VMStackFrame* context) {
     // C# `(VMAvatar)x` throws InvalidCastException on non-avatars (and NullReference on null).
-    auto a = dynamic_cast<VMAvatar*>(e);
+    auto a = ScriptPerson(e);
     if (a == nullptr) throw VMSimanticsException("Specified cast is not valid.", context);
     return a;
 }
@@ -171,12 +172,12 @@ int16_t VMMemory::GetVariable(VMStackFrame* context, VMVariableScope scope, int1
             // FIX(sims): FreeSims tested `context.StackObject is VMAvatar` here (copy of the scope 15 case), so
             // "my motives" read 0 whenever the stack object was an object: a Sim in the shower ('tweak shower
             // finished': my hygiene >= ...) or on the toilet never finished. Test the caller, as SetVariable does.
-            if (dynamic_cast<VMAvatar*>(context->Caller) != nullptr) {
+            if (ScriptPerson(context->Caller) != nullptr) {
                 return AsAvatar(context->Caller, context)->GetMotiveData((VMMotive)data);
             }
             return 0;
         case VMVariableScope::StackObjectMotives: //15
-            if (context->StackObject != nullptr && dynamic_cast<VMAvatar*>(context->StackObject) != nullptr) {
+            if (context->StackObject != nullptr && ScriptPerson(context->StackObject) != nullptr) {
                 return ((VMAvatar*)context->StackObject)->GetMotiveData((VMMotive)data);
             }
             return 0;
@@ -194,7 +195,7 @@ int16_t VMMemory::GetVariable(VMStackFrame* context, VMVariableScope scope, int1
             return AsAvatar(context->Caller, context)->GetPersonData((VMPersonDataVariable)data);
 
         case VMVariableScope::StackObjectPersonData: //19
-            if (context->StackObject != nullptr && dynamic_cast<VMAvatar*>(context->StackObject) != nullptr) {
+            if (context->StackObject != nullptr && ScriptPerson(context->StackObject) != nullptr) {
                 return ((VMAvatar*)context->StackObject)->GetPersonData((VMPersonDataVariable)data);
             }
             return 0;

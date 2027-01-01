@@ -35,6 +35,7 @@
 #include "simantics/engine/VMDialogOperand.h"
 #include "simantics/entities/VMEntity.h"
 #include "simantics/entities/VMAvatar.h"
+#include "simantics/engine/TS1PersonAccess.h"
 #include "simantics/entities/VMGameObject.h"
 #include "simantics/entities/VMMultitileGroup.h"
 #include "simantics/model/VMDialogInfo.h"
@@ -969,7 +970,9 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         auto currentFrame = Stack.back();
                         if (PortableDirectChecks && instructionBudget == MAX_LOOP_COUNT) {
                             const auto id = currentFrame->GetCurrentInstruction().Opcode;
-                            if ((id == 355 || id == 365 || id == 424) && TryPortableChoiceCall(*currentFrame, id))
+                            if ((id == 355 || id == 365 || id == 424 ||
+                                 (id == 321 && FSO::Common::TS1TickPolicy::SocialChecks)) &&
+                                TryPortableChoiceCall(*currentFrame, id))
                                 continue;
                         }
                         ExecuteInstruction(currentFrame.get());
@@ -1279,6 +1282,24 @@ struct ExpressionPattern {
     }
 };
 
+bool ResidentialTest(const VMRoutine& routine) {
+    using Op = Primitives::VMExpressionOperator;
+    using Scope = Scopes::VMVariableScope;
+    const auto& code = routine.Instructions;
+    if (routine.ID != 321 || code.size() != 6 || routine.Arguments || routine.Locals != 1)
+        return false;
+    const auto& zone = code[2];
+    const ExpressionPattern matches{code};
+    return zone.Opcode == 1 && zone.Operand && !zone.Breakpoint && zone.TruePointer == 3 &&
+           zone.FalsePointer == 253 &&
+           int(static_cast<const Primitives::VMGenericTSOCallOperand&>(*zone.Operand).Call) == 28 &&
+           matches(0, Op::Assign, Scope::Local, 0, Scope::Temps, 0, 1, 253) &&
+           matches(1, Op::Assign, Scope::Temps, 0, Scope::Global, 10, 2, 253) &&
+           matches(3, Op::Equals, Scope::Temps, 0, Scope::Literal, 0, 4, 5) &&
+           matches(4, Op::Assign, Scope::Temps, 0, Scope::Local, 0, 254, 253) &&
+           matches(5, Op::Assign, Scope::Temps, 0, Scope::Local, 0, 255, 253);
+}
+
 bool AgeTest(const VMRoutine* routine) {
     using Op = Primitives::VMExpressionOperator;
     using Scope = Scopes::VMVariableScope;
@@ -1325,14 +1346,29 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
     bool passed = false, found = false;
     int32_t cost = 1;
     VMRoutine* scan = nullptr;
-    if (id == 424) {
+    if (id == 321) {
+        if (!ResidentialTest(*routine) || machine.GlobalState.size() <= 10 || !Context->Primitives[1])
+            return false;
+        auto* zone = Context->Primitives[1]->GetHandler();
+        if (!zone || typeid(*zone) != typeid(Primitives::VMGenericTSOCall)) return false;
+        // TS1 generic call 28 reads and writes only temp 0. Use the real
+        // handler so authored zoning and unlisted lots keep their semantics.
+        const auto saved = TempRegisters[0];
+        TempRegisters[0] = machine.GetGlobalValue(10);
+        const auto result = zone->Execute(&parent, routine->Instructions[2].Operand.get());
+        passed = TempRegisters[0] == 0;
+        TempRegisters[0] = saved;
+        if (result != VMPrimitiveExitCode::GOTO_TRUE) return false;
+        cost = 5;
+        lookup->retained.Locals.assign(1, saved);
+    } else if (id == 424) {
         if (!ZoneTest(routine) || machine.GlobalState.size() <= 10) return false;
         const auto lot = machine.GetGlobalValue(10);
         if (lot >= 40) { ++cost; passed = lot <= 49; }
     } else {
         if (id == 365) {
             if (!AgeTest(routine)) return false;
-            auto* caller = dynamic_cast<VMAvatar*>(parent.Caller);
+            auto* caller = ScriptPerson(parent.Caller);
             if (!caller || caller->GetPersonData(VMPersonDataVariable::PersonsAge) < 18) return false;
             scan = resolve(355);
             cost += 3; // second age comparison, call, first scan instruction
@@ -1345,7 +1381,7 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
         cost += remaining;
         passed = found;
         if (id == 365 && found) {
-            auto* other = dynamic_cast<VMAvatar*>(parent.StackObject);
+            auto* other = ScriptPerson(parent.StackObject);
             if (!other) return false;
             const auto age = other->GetPersonData(VMPersonDataVariable::PersonsAge);
             cost += age == 0 ? 1 : 2;
@@ -1393,22 +1429,10 @@ bool VMThread::TryPortablePersonCheck() {
     if (routine && (routine->ID == 321 || routine->ID == 365) &&
         frame.SpecialResult == VMSpecialResult::Normal && !frame.PrimitiveState && !frame.TS1LegacyReach &&
         !frame.ActionTree && Context->Primitives[2] && TicksThisFrame <= MAX_CHECK_LOOP_COUNT - 5) {
-        using Op = Primitives::VMExpressionOperator;
-        using Scope = Scopes::VMVariableScope;
         auto& code = frame.Routine->Instructions;
-        const ExpressionPattern matches{code};
-        if (routine->ID == 321 && frame.InstructionPointer == 0 && code.size() == 6 &&
-            routine->Arguments == 0 && routine->Locals == 1 && frame.Locals.size() == 1 &&
-            Context->Primitives[1] && machine.GlobalState.size() > 10 &&
-            matches(0, Op::Assign, Scope::Local, 0, Scope::Temps, 0, 1, 253) &&
-            matches(1, Op::Assign, Scope::Temps, 0, Scope::Global, 10, 2, 253) &&
-            matches(3, Op::Equals, Scope::Temps, 0, Scope::Literal, 0, 4, 5) &&
-            matches(4, Op::Assign, Scope::Temps, 0, Scope::Local, 0, 254, 253) &&
-            matches(5, Op::Assign, Scope::Temps, 0, Scope::Local, 0, 255, 253)) {
+        if (frame.InstructionPointer == 0 && frame.Locals.size() == 1 &&
+            Context->Primitives[1] && machine.GlobalState.size() > 10 && ResidentialTest(*routine)) {
             const auto& zone = code[2];
-            if (zone.Opcode != 1 || !zone.Operand || zone.Breakpoint || zone.TruePointer != 3 ||
-                zone.FalsePointer != 253 || int(static_cast<const Primitives::VMGenericTSOCallOperand&>(*zone.Operand).Call) != 28)
-                return false;
             VM::TS1InterpreterScope running(machine);
             frame.Locals[0] = TempRegisters[0];
             TempRegisters[0] = machine.GetGlobalValue(10);
@@ -1428,7 +1452,7 @@ bool VMThread::TryPortablePersonCheck() {
         }
         if ((frame.InstructionPointer == 0 || frame.InstructionPointer == 3) && AgeTest(routine)) {
             const bool first = frame.InstructionPointer == 0;
-            auto* person = dynamic_cast<VMAvatar*>(first ? frame.Caller : frame.StackObject);
+            auto* person = ScriptPerson(first ? frame.Caller : frame.StackObject);
             if (!person) return false;
             VM::TS1InterpreterScope running(machine);
             const int16_t age = person->GetPersonData(VMPersonDataVariable::PersonsAge);
@@ -1459,8 +1483,8 @@ bool VMThread::TryPortablePersonCheck() {
         const auto& sequence = routine->Instructions;
         // Resolve avatar types once per check, but read live values on every
         // branch. Unsupported instructions and cycles resume in the interpreter.
-        auto* caller = predicates ? dynamic_cast<VMAvatar*>(frame.Caller) : nullptr;
-        auto* target = predicates ? dynamic_cast<VMAvatar*>(frame.StackObject) : nullptr;
+        auto* caller = predicates ? ScriptPerson(frame.Caller) : nullptr;
+        auto* target = predicates ? ScriptPerson(frame.StackObject) : nullptr;
         const auto read = [&](Scope scope, int16_t field) -> int32_t {
             if (scope == Scope::Literal) return field;
             if (caller && scope == Scope::MyPersonData) return caller->GetPersonData(VMPersonDataVariable(field));
