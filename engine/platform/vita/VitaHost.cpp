@@ -931,6 +931,9 @@ int Run(Options options) {
     FSO::Common::TS1RoutePolicy::BatchFrontier=
         FSO::Common::TS1RoutePolicy::ClipGrowth &&
         probeMarker("vita-route-batch-frontier", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::BoundStrips=
+        privateMeasurement && FSO::Common::TS1RoutePolicy::BatchFrontier &&
+        probeMarker("vita-route-bound-strips", traceMarkerError);
     FSO::Common::TS1RoutePolicy::ReuseSearchStorage=
         FSO::Common::TS1RoutePolicy::BatchFrontier &&
         probeMarker("vita-route-search-storage", traceMarkerError);

@@ -99,7 +99,7 @@ void CapturedDVDGraph(bool indexed=false){
  graph.Step();Check(graph.State.Points==std::vector<Point>{{361,486},{369,471},{371,467},{381,449},{397,445}}&&graph.State.RefinePass==8,"captured refinement sweep differs");
  Check(graph.State.Stage==TS1RouteGraphStage::Done&&graph.State.RefineSteps==5&&graph.SelectedOriginalIndex()==0,"captured query final state differs");
 }
-void IndexedLargeRoom(size_t goalCount=3,bool wide=false){
+void IndexedLargeRoom(size_t goalCount=3,bool wide=false,int maxSize=128){
  std::vector<TS1RouteRect> weights{{-32,-32,0,1056,INT32_MAX},{1024,-32,1056,1056,INT32_MAX},
      {0,-32,1024,0,INT32_MAX},{0,1024,1024,1056,INT32_MAX}};
  for(int y=64;y<960;y+=64)for(int x=64;x<960;x+=64){
@@ -120,7 +120,7 @@ void IndexedLargeRoom(size_t goalCount=3,bool wide=false){
   for(uint32_t i=0;i<12;++i)goals.push_back(Goal(940,920,0,i));
  }
  size_t peak=0;
- TS1RouteGraphOptions options;options.LimitSize=true;options.MaxSize=128;
+ TS1RouteGraphOptions options;options.LimitSize=true;options.MaxSize=maxSize;
  VMTS1RouteGraph baseline,indexed;indexed.EnableIndexedWeights(true);
  Check(baseline.Begin({32,32},goals,weights,{},options)==indexed.Begin({32,32},goals,weights,{},options),"indexed large-room begin result differs");
 #if defined(ODH_VITA_R2_PREVIEW)
@@ -219,6 +219,14 @@ int main(){try{
   IndexedLargeRoom();
   IndexedLargeRoom(12,true);
   IndexedLargeRoom(17);
+  {
+   auto& strips=FSO::Common::TS1RoutePolicy::BoundStrips;
+   Check(!strips,"bounded strips must be opt-in");
+   Restore guard{strips,strips};strips=true;
+   IndexedLargeRoom();
+   IndexedLargeRoom(12,true);
+   IndexedLargeRoom(17,true,76); // odd initial step, truncated toward zero
+  }
   auto& wideGoals=FSO::Common::TS1RoutePolicy::WideGoalIndex;
   Check(!wideGoals,"wide goal indexing must be opt-in");
   Restore restoreWideGoals{wideGoals,wideGoals};

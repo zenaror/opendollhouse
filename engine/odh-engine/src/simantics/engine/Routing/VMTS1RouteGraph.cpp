@@ -383,7 +383,17 @@ int VMTS1RouteGraph::Region(const TS1RouteRect& r)const{
  for(size_t i=0;i<State.Regions.size();++i)if(Overlaps(r,State.Regions[i]))return int(i);
  return -1;
 }
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
 bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
+ if(FSO::Common::TS1RoutePolicy::BoundStrips && Search.ClipGrowth && FSO::Common::TS1RoutePolicy::BatchFrontier)
+  return GrowRegion<true>(r,initial);
+ return GrowRegion<false>(r,initial);
+}
+template<bool BoundStrips>
+bool VMTS1RouteGraph::GrowRegion(TS1RouteRect& r, int initial){
+#else
+bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
+#endif
  const auto& o=State.Options;const auto seed=r;
  const auto tooLarge=[&]{return o.LimitSize&&(r.X2-r.X1>o.MaxSize||r.Y2-r.Y1>o.MaxSize);};
 #if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
@@ -413,19 +423,40 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
     const int edge=*edges[side];
     // Preserve the original retry count even for the last failed step.
     const auto shorten=[&](int limit) {
+     if constexpr(BoundStrips) {
+      // Repeated division toward zero leaves floor(log2(abs(size)))
+      // nonzero retries. The first attempt has already been counted.
+      if(limit<=0 && size) {
+       State.GrowthAttempts+=std::numeric_limits<unsigned>::digits-1-__builtin_clz(unsigned(std::abs(size)));
+       size=0;
+       return;
+      }
+     }
      while(size && std::abs(size)>limit) {
       size/=2;
       if(size)++State.GrowthAttempts;
      }
     };
-    if(remember)shorten(clearance[side]);
-    if(o.LimitSize)shorten(o.MaxSize-(*edges[axis+2]-*edges[axis]));
-    if(initial>=0) {
-     const auto& w=State.Weights[initial];
-     if(!Inside(r,w))shorten(0);
-     else {
-      const int bound[]={w.X1,w.Y1,w.X2,w.Y2};
-      shorten(std::abs(bound[side]-edge));
+    if constexpr(BoundStrips) {
+     // All three bounds constrain the same monotonically halved step.
+     int bound=clearance[side];
+     if(o.LimitSize)bound=std::min(bound,o.MaxSize-(*edges[axis+2]-*edges[axis]));
+     if(initial>=0) {
+      const auto& w=State.Weights[initial];
+      const int face[]={w.X1,w.Y1,w.X2,w.Y2};
+      bound=Inside(r,w)?std::min(bound,std::abs(face[side]-edge)):0;
+     }
+     shorten(bound);
+    } else {
+     if(remember)shorten(clearance[side]);
+     if(o.LimitSize)shorten(o.MaxSize-(*edges[axis+2]-*edges[axis]));
+     if(initial>=0) {
+      const auto& w=State.Weights[initial];
+      if(!Inside(r,w))shorten(0);
+      else {
+       const int bound[]={w.X1,w.Y1,w.X2,w.Y2};
+       shorten(std::abs(bound[side]-edge));
+      }
      }
     }
     if(!size)return;
@@ -433,10 +464,21 @@ bool VMTS1RouteGraph::Grow(TS1RouteRect& r, int initial){
     int32_t* limits[]={&strip.X1,&strip.Y1,&strip.X2,&strip.Y2};
     *limits[side^2]=edge;
     *limits[side]=edge+size;
-    const int x0=WeightCell(strip.X1),x1=WeightCell(strip.X2-1);
-    const int y0=WeightCell(strip.Y1),y1=WeightCell(strip.Y2-1);
+    const auto cell=[](int coord) {
+     if constexpr(BoundStrips) {
+      static_assert(WeightCellSize==32 && (-1 >> 5)==-1);
+      return coord >> 5; // floor division, including negative cells
+     }
+     return WeightCell(coord);
+    };
+    const int x0=cell(strip.X1),x1=cell(strip.X2-1);
+    const int y0=cell(strip.Y1),y1=cell(strip.Y2-1);
     const auto test=[&](const TS1RouteRect& obstacle) {
-     if(!Overlaps(strip,obstacle))return;
+     if constexpr(BoundStrips) {
+      const bool x=(strip.X1<obstacle.X2) & (obstacle.X1<strip.X2);
+      const bool y=(strip.Y1<obstacle.Y2) & (obstacle.Y1<strip.Y2);
+      if(!(x & y))return;
+     } else if(!Overlaps(strip,obstacle))return;
      int space;
      switch(side) {
       case 0: space=edge-obstacle.X2;break;

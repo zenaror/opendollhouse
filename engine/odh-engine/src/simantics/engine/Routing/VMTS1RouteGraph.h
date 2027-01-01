@@ -160,6 +160,9 @@ private:
     int Filter(const TS1RouteRect&) const;
     int Region(const TS1RouteRect&) const;
     bool Grow(TS1RouteRect&, int initial);
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    template<bool BoundStrips> bool GrowRegion(TS1RouteRect&, int initial);
+#endif
     int AddRegion(const TS1RouteRect&);
     int AddNode(int candidate,int region,int weight);
     bool AppendEdge(int node);

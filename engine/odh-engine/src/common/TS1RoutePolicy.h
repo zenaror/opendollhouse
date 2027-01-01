@@ -10,6 +10,7 @@ inline bool IndexedWeights=false;
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
 inline bool CompactRouteIndex=false;
 inline bool ClipGrowth=false;
+inline bool BoundStrips=false;
 inline bool BatchFrontier=false;
 inline bool ReusePassGrid=false;
 inline bool ReuseSearchStorage=false;
