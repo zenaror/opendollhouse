@@ -467,7 +467,8 @@ void App::AdvanceLiveSimulation(LotSession& s, LotScreen& lot, double dtMs, doub
     Stats.Vm = Now() - t0;
 }
 
-void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed, bool allowCameraStick) {
+void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed, bool allowCameraStick,
+                    bool setupArrival) {
     auto& s = *_Session;
     const bool newLot = !_Lot;
 #ifndef __3DS__
@@ -629,9 +630,23 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed, bool allo
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
         inlineBatch = bool(_Cfg.CompletedBatch);
         if (inlineBatch) start = Now();
+        const auto initialTick = setupArrival ? s.VM()->Context->Clock->Ticks : 0;
 #endif
         AdvanceLiveSimulation(s, lot, dtMs,_Cfg.VMBudgetMs);
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        // Finish arrival placement behind the travel artwork. Credit at most
+        // two ordinary periods before the first draw. Keep every owner pass,
+        // including route checks, on the normal simulation path.
+        if (setupArrival && newLot && _Cfg.PortableFramePacing && _Cfg.PortableSimulationDebt &&
+            _Cfg.PortableOwnerDeadlineReached && _TS1Cadence.RawSpeed() == 760) {
+            for (int i = 1; i <= 2 && CanContinuePortableSimulation(); ++i) {
+                if (s.VM()->PortableOwnerSweepPending() ||
+                    s.VM()->Context->Clock->Ticks != initialTick + i) break;
+                // Refresh room scores between passes just as Draw would.
+                if (auto* context = s.Context()) context->PrepareVisualLighting();
+                AdvanceLiveSimulation(s, lot, _TS1Cadence.Period(), _Cfg.VMBudgetMs, true);
+            }
+        }
         if (inlineBatch) advance = Now();
 #endif
         entryMark("vm");
@@ -870,7 +885,7 @@ void App::RestoreExchangedDesktopPixels() noexcept {
     _ExchangedDesktopPixels=nullptr;
 }
 
-void App::EnterLoadedLot() {
+void App::EnterLoadedLot(bool freshTrip) {
     _Front->EnteredLot();
     ApplyPlaySettings();
     _UpdateAccum = 0;
@@ -933,7 +948,7 @@ void App::EnterLoadedLot() {
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     AppInput entry;
     if (singleEntry) entry.TouchX = entry.TouchY = -1;
-    LiveFrame(entry, 0);
+    LiveFrame(entry, 0, nullptr, false, singleEntry && freshTrip && _Cfg.PortableArrivalSetup);
 #else
     LiveFrame(AppInput(), 0);
 #endif
@@ -1081,6 +1096,7 @@ void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed, bo
             const auto* neighbourhood = content ? content->Neighborhood.get() : nullptr;
             const auto* state = neighbourhood ? &neighbourhood->GameState : nullptr;
             // A resumed visit consumes the resume flag inside Load().
+            const bool freshTrip = _LoadTravel && state && !state->ResumeVisit;
             const bool firstVacationEntry = _LoadTravel && VMTS1Travel::IsVacationLot(_LoadHouse) &&
                 state && !state->ResumeVisit && state->ActiveFamily &&
                 state->ActiveFamily->HouseNumber == _TravelFrom;
@@ -1185,7 +1201,7 @@ void App::FrameInternal(const AppInput& inRaw, double dtMs, bool* suppressed, bo
 #ifndef __3DS__
             enteredLot = _Cfg.Desktop;
 #endif
-            EnterLoadedLot();
+            EnterLoadedLot(freshTrip);
             break;
         }
         case Mode::Live:

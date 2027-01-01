@@ -96,6 +96,9 @@ public:
         std::function<void(LotSession&)> PreparePortableLotView;
         std::function<void(LotSession&)> FinalizePortableLotView;
         bool PortableWarmFinalEntry = false;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        bool PortableArrivalSetup = false;
+#endif
         std::function<void(LotSession&)> PreparePortableLotResources;
         std::function<void(LotSession&)> PreparePortableSceneResources;
         std::function<double()> NowMs; // monotonic clock (for the budget and stats)
@@ -231,7 +234,7 @@ private:
     std::optional<bool> _PendingTutorialReset; // Confirmed reset, with optional save of the open lot.
     bool FrontBoot();
     void FrontFrame(const AppInput& in, double dtMs);
-    void EnterLoadedLot();
+    void EnterLoadedLot(bool freshTrip = false);
     bool LotFlow(const AppInput& in);
     void FinishLeave(bool save, bool quit);
     bool SaveOpenLot(bool leaving);
@@ -317,7 +320,8 @@ private:
     double _NoticeMs = 0;
     bool ResizeDesktopCanvas(bool lot);
     void FrameInternal(const AppInput& in, double dtMs, bool* suppressed, bool allowCameraStick = false);
-    void LiveFrame(const AppInput& in, double dtMs, bool* suppressed = nullptr, bool allowCameraStick = false);
+    void LiveFrame(const AppInput& in, double dtMs, bool* suppressed = nullptr,
+                   bool allowCameraStick = false, bool setupArrival = false);
     void AdvanceLiveSimulation(LotSession& session, LotScreen& lot, double dtMs, double budgetMs,
                                bool deferred = false);
     bool CanDeferSimulation(const AppInput& in, bool flowConsumed, double dtMs, bool allowCameraStick) const;

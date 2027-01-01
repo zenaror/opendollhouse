@@ -2236,6 +2236,8 @@ int Run(Options options) {
                 if (zoomPayloads) warmScenePayloads.reset();
             };
             config.PortableWarmFinalEntry = featureEnabled("vita-native-final-entry-warm", pacingError);
+            config.PortableArrivalSetup = config.PortableWarmFinalEntry && requestContinuousLife &&
+                privateMeasurement && probeMarker("vita-native-arrival-setup", traceMarkerError);
             config.WarmPortableGpu=[&,sharedSpritePayloads](auto frame){
                 if (sharedSpritePayloads && warmScenePayloads) {
                     try {
