@@ -7,6 +7,7 @@
 //#define THROW_SIMANTICS
 #define IDE_COMPAT
 
+#include "common/TS1RoutePolicy.h"
 #include "simantics/engine/VMTS1Neighbourhood.h"
 #include "files/formats/iff/chunks/FAMI.h"
 #include "content/TS1NeighbourProvider.h"
@@ -177,7 +178,8 @@ VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity
 #if defined(ODH_VITA_FAST_VM_DISPATCH) && (defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)))
     // Only the allocation is reusable. A nested check gets a separate
     // vector while its caller owns the storage. Never retain a live frame.
-    const bool reuse = persistTemps && ts1CheckedInteraction && context->VM->TS1 &&
+    const bool reuse = persistTemps && context->VM->TS1 &&
+        (ts1CheckedInteraction || FSO::Common::TS1RoutePolicy::CheckStorage) &&
         CanPrepareChoices(*context->VM);
     static thread_local std::vector<std::shared_ptr<VMStackFrame>> spareFrames;
     VMThread temp(context, entity, reuse ? 0 : 5);

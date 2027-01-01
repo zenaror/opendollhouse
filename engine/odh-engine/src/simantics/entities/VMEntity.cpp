@@ -1,3 +1,4 @@
+#include "common/TS1RoutePolicy.h"
 #include "simantics/utils/VMLotDemolitionScope.h"
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -531,7 +532,19 @@ bool VMEntity::ExecuteEntryPoint(int32_t entry, VMContext* context, bool runImme
 
 bool VMEntity::ExecuteEntryPoint(int32_t entry, VMContext* context, bool runImmediately, VMEntity* stackOBJ, const std::vector<int16_t>* argsIn) {
     if (context && context->VM && FSO::SimAntics::Utils::VMLotDemolitionScope::Active(context->VM)) return false;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    // Intersection checks initialize their arguments from the live bank below.
+    // Only borrow storage. The check itself may write shared call words.
+    const bool reuseCheck = FSO::Common::TS1RoutePolicy::CheckStorage &&
+        entry == 5 && runImmediately && !GhostImage && !argsIn && Thread &&
+        context && context->VM && context->VM->TS1 && context->VM->EntityTickRunning() &&
+        VMThread::CanPrepareChoices(*context->VM);
+    std::vector<int16_t> args;
+    if (argsIn) args = *argsIn;
+    else if (!reuseCheck) args.assign(4, 0);
+#else
     std::vector<int16_t> args = (argsIn == nullptr) ? std::vector<int16_t>(4, 0) : *argsIn;
+#endif
     if (entry == 11) {
         //user placement, hack to do auto floor removal/placement for stairs
         if (Object->OBJ->LevelOffset > 0 && Position() != LotTilePos::OUT_OF_WORLD) {
@@ -563,11 +576,21 @@ bool VMEntity::ExecuteEntryPoint(int32_t entry, VMContext* context, bool runImme
         }
 
         uint16_t ActionID = EntryPoints[entry].ActionFunction;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+        auto owned = reuseCheck ? nullptr : GetBHAVWithOwner(ActionID, context);
+        VMBHAVOwnerPair local(reuseCheck ? ResolveBHAV(ActionID, context) : nullptr, Object);
+        auto* tree = reuseCheck ? (local.bhav ? &local : nullptr) : owned.get();
+#else
         auto tree = GetBHAVWithOwner(ActionID, context);
+#endif
 
         if (tree != nullptr) {
             auto routine = context->VM->Assemble(tree->bhav);
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+            auto frame = reuseCheck ? Thread->AcquireCallFrame() : std::make_shared<VMStackFrame>();
+#else
             auto frame = std::make_shared<VMStackFrame>();
+#endif
             frame->Caller = this;
             frame->Callee = this;
             frame->CodeOwner = tree->owner;

@@ -929,6 +929,9 @@ int Run(Options options) {
     FSO::Common::TS1RoutePolicy::ReuseSearchStorage=
         FSO::Common::TS1RoutePolicy::BatchFrontier &&
         probeMarker("vita-route-search-storage", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::CheckStorage=
+        privateMeasurement && FSO::Common::TS1RoutePolicy::ReuseSearchStorage &&
+        probeMarker("vita-route-check-storage", traceMarkerError);
     FSO::Common::TS1RoutePolicy::ReusePassGrid=
         FSO::Common::TS1RoutePolicy::BatchFrontier && probeMarker("vita-route-pass-grid", traceMarkerError);
     FSO::Common::TS1RoutePolicy::ReuseBorders=

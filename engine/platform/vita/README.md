@@ -194,6 +194,11 @@ Additional private candidates are selected independently:
 - `vita-route-search-storage` (private, off by default) requires
   `vita-route-batch-frontier`. Keep up to 128 KiB of empty vector capacity
   per simulation thread. New searches still rebuild all geometry and costs.
+- `vita-route-check-storage` (private, off by default) requires
+  `vita-route-search-storage`. Raise the per-thread frontier storage limit
+  to 256 KiB, reserve obstacle and weight vectors, and reuse empty stack
+  capacity for synchronous checks. Intersection checks still resolve and run
+  each script with the current object, arguments and retained call words.
 - `vita-route-pass-grid` (private, off by default) requires
   `vita-route-batch-frontier`. Within one query, the size-limited second pass
   may reuse the immutable weights and spatial index of a successful unrestricted

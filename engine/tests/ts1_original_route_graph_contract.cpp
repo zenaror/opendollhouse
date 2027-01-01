@@ -211,6 +211,11 @@ int main(){try{
   Check(!scratch,"search storage must be opt-in");
   Restore restoreStorage{scratch,scratch};
   scratch=true;
+  auto& extended=FSO::Common::TS1RoutePolicy::CheckStorage;
+  Check(!extended,"extended storage must be opt-in");
+  Restore restoreExtended{extended,extended};
+  IndexedLargeRoom(17);
+  extended=true;
   IndexedLargeRoom();
   IndexedLargeRoom(12,true);
   IndexedLargeRoom(17);

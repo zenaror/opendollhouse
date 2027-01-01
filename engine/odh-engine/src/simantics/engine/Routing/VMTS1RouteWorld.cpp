@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+#include "common/TS1RoutePolicy.h"
 #include "simantics/engine/Routing/VMTS1RouteWorld.h"
 #include "simantics/engine/Routing/VMTS1RouteScene.h"
 #include "simantics/engine/VMTS1RelativePosition.h"
@@ -43,6 +44,15 @@ std::vector<TS1RouteRect> TS1CollectRouteObjectObstacles(VMEntity& caller, VMEnt
     // Native placement occupancy may differ or be absent while seated.
     const auto callerBounds=NumericBounds(caller);
     std::vector<TS1RouteRect> result;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (FSO::Common::TS1RoutePolicy::CheckStorage) {
+        try {
+            result.reserve(std::min<size_t>(1024, vm.TS1ObjectManagerOrder.size()));
+        } catch (const std::bad_alloc&) {
+            // Only the admitted objects need space. Fall back to incremental growth.
+        }
+    }
+#endif
     const auto collect=[&](VMEntity* object) {
         if (!object || object==&caller || object->Dead || object->GhostImage ||
             !object->Object || !object->Object->OBJ ||

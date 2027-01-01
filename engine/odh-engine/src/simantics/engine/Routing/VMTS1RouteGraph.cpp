@@ -581,6 +581,9 @@ bool VMTS1RouteGraph::Begin(st::Point start,const std::vector<TS1RouteGraphGoal>
     (options.LimitSize&&(options.MaxSize<1||options.MaxSize>0x10000000))||(options.LimitAspect&&options.MaxAspect<1)||
     !std::all_of(a.begin(),a.end(),rect)||!std::all_of(b.begin(),b.end(),rect)||
     !std::all_of(goals.begin(),goals.end(),[&](const auto& g){return rect(g.Rect);})){State.Stage=TS1RouteGraphStage::Failed;return false;}
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ if(FSO::Common::TS1RoutePolicy::CheckStorage)State.Weights.reserve(a.size()+b.size());
+#endif
  State.Weights=a;State.Weights.insert(State.Weights.end(),b.begin(),b.end());
  return SeedSearch(true);
 }
@@ -608,7 +611,8 @@ void VMTS1RouteGraph::ExchangeSearchStorage(bool release) noexcept {
  // Only move empty vectors. A nested search can borrow whatever remains
  // and returns its own storage without ever sharing a live frontier.
  static thread_local VMTS1RouteGraph spare;
- size_t remaining = 128 * 1024;
+ const bool extended = FSO::Common::TS1RoutePolicy::CheckStorage;
+ size_t remaining = (extended ? 256 : 128) * 1024;
  const auto exchange = [&](auto& live, auto& saved) {
   if (!release) {
    if (live.empty() && saved.capacity()) live.swap(saved);
@@ -633,6 +637,11 @@ void VMTS1RouteGraph::ExchangeSearchStorage(bool release) noexcept {
  exchange(Search.Queue.Positions,spare.Search.Queue.Positions);
  exchange(Search.Queue.Heap,spare.Search.Queue.Heap);
  exchange(State.Nodes,spare.State.Nodes);
+ if (extended) {
+  exchange(State.Starts,spare.State.Starts);
+  exchange(State.Ends,spare.State.Ends);
+  exchange(State.PathNodes,spare.State.PathNodes);
+ }
 }
 void VMTS1RouteGraph::ReleaseSearchStorage() noexcept {
  if (Search.Compact && FSO::Common::TS1RoutePolicy::ReuseSearchStorage)
