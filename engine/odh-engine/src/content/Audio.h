@@ -64,7 +64,7 @@ class Audio
 public:
     static Audio* Get();
     /// Indexes the install at basePath (the folder holding SoundData/, Music/, ExpansionPack*/ ...). Cheap: reads
-    /// the .hot/.hsm/.hit banks and the FAR manifests only. sfxCacheBytes bounds the decoded-sample cache.
+    /// the .hot/.hsm/.hit banks and the FAR manifests only. sfxCacheBytes bounds the sample cache.
     static Audio* Init(const std::string& basePath, size_t sfxCacheBytes = 8u * 1024 * 1024);
     static void Shutdown();
 
@@ -87,7 +87,7 @@ public:
     /// Gets a sound effect from the sound effects cache (C# GetSFX(InstanceID)): the patch's XA/WAV/UTK decoded
     /// to PCM. Returns null for unknown patches, and for long WAVs (stings) which play as streams instead.
     /// </summary>
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
     static inline bool StreamMonoXA = false;
     std::unique_ptr<simaudio::AudioStream> VitaOneShot(uint32_t id, FSO::HIT::HITResourceGroup* prefer);
 #endif
@@ -155,15 +155,22 @@ private:
     std::map<uint32_t, StationInfo> _StationPaths;
     std::map<int, std::string> _MusicModes;
 
-#if defined(__vita__)
-    // Keep at most four compressed sounds, each <=128 KiB. Eviction cannot
-    // invalidate a playing voice. The mixer never accesses the cache.
-    struct PackedXA { uint64_t key = 0; std::shared_ptr<const std::vector<uint8_t>> data; };
-    std::array<PackedXA, 4> _PackedXA{};
-    size_t _NextXA = 0;
+    // One byte budget per archive cache. A playing voice owns its sample
+    // independently, even after eviction or conversion to decoded PCM.
+    struct CacheEntry {
+        simaudio::SoundBufferPtr Buf;
+        std::list<uint64_t>::iterator It;
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
+        std::shared_ptr<const std::vector<uint8_t>> Packed;
 #endif
-    // decoded sample cache (LRU, byte budget). Keyed by archive location.
-    struct CacheEntry { simaudio::SoundBufferPtr Buf; std::list<uint64_t>::iterator It; };
+        size_t Bytes() const {
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
+            if (Packed) return Packed->capacity();
+#endif
+            return Buf->Bytes();
+        }
+    };
+    void RememberSample(uint64_t key, CacheEntry entry);
     std::unordered_map<uint64_t, CacheEntry> _Cache;
     std::list<uint64_t> _Lru;
     size_t _CacheBytes = 0, _CacheBudget = 8u * 1024 * 1024;

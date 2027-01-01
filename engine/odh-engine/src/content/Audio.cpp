@@ -21,7 +21,7 @@
 #include "files/formats/iff/chunks/STR.h"
 #include "files/UTK/UTKFile2.h"
 #include "files/XA/XAFile.h"
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
 #include "files/XA/VitaMonoStream.h"
 #endif
 
@@ -532,6 +532,17 @@ simaudio::SoundBufferPtr Audio::GetAmbienceSample(uint32_t mode, const std::stri
 
 simaudio::SoundBufferPtr Audio::Decode(const SampleLoc& loc, const std::string& name) {
     const uint64_t key = ((uint64_t)(uint32_t)loc.Far << 32) | loc.Offset;
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
+    // A subsequent loop needs PCM. Reuse the bytes of the one-shot, while
+    // any earlier voices continue reading their own independent cursors.
+    std::shared_ptr<const std::vector<uint8_t>> packed;
+    if (auto hit = _Cache.find(key); hit != _Cache.end() && hit->second.Packed) {
+        _CacheBytes -= hit->second.Bytes();
+        packed = std::move(hit->second.Packed);
+        _Lru.erase(hit->second.It);
+        _Cache.erase(hit);
+    }
+#endif
     auto c = _Cache.find(key);
     if (c != _Cache.end()) {
         // Move the existing node. A cache hit never allocates a new LRU node.
@@ -540,8 +551,15 @@ simaudio::SoundBufferPtr Audio::Decode(const SampleLoc& loc, const std::string& 
         return c->second.Buf;
     }
     const auto decode = [&]() -> simaudio::SoundBufferPtr {
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
+        std::vector<uint8_t> raw;
+        if (!packed && !ReadArchive(loc.Far, loc.Offset, loc.Size, raw)) return nullptr;
+        const auto& data = packed ? *packed : raw;
+        if (data.size() < 8) return nullptr;
+#else
         std::vector<uint8_t> data;
         if (!ReadArchive(loc.Far, loc.Offset, loc.Size, data) || data.size() < 8) return nullptr;
+#endif
         std::shared_ptr<simaudio::SoundBuffer> buf;
         if (data[0] == 'X' && data[1] == 'A') {
             Files::XA::XAFile xa(data);
@@ -572,8 +590,12 @@ simaudio::SoundBufferPtr Audio::Decode(const SampleLoc& loc, const std::string& 
             std::size_t released=0;
             for(auto it=_Lru.begin();it!=_Lru.end();){
                 auto found=_Cache.find(*it);
-                if(found==_Cache.end()||found->second.Buf.use_count()!=1){++it;continue;}
-                released+=found->second.Buf->Bytes();
+                if (found == _Cache.end() || (found->second.Packed
+                    ? found->second.Packed.use_count() : found->second.Buf.use_count()) != 1) {
+                    ++it;
+                    continue;
+                }
+                released+=found->second.Bytes();
                 _Cache.erase(found);
                 it=_Lru.erase(it);
             }
@@ -594,22 +616,34 @@ simaudio::SoundBufferPtr Audio::Decode(const SampleLoc& loc, const std::string& 
     }
     if (!buf || buf->Frames() == 0) return nullptr;
 
-    // Playback can still use the owned buffer when allocating a cache entry
-    // fails. Roll back the LRU node before returning it uncached.
+    CacheEntry entry{};
+    entry.Buf = buf;
+    RememberSample(key, std::move(entry));
+    return buf;
+}
+
+void Audio::RememberSample(uint64_t key, CacheEntry entry) {
+    const auto bytes = entry.Bytes();
+    // Playback can still use the owned sample when the index cannot grow.
     try {
         _Lru.push_front(key);
-        try { _Cache.emplace(key,CacheEntry{buf,_Lru.begin()}); }
-        catch(...) { _Lru.pop_front();throw; }
-    } catch(const std::bad_alloc&) { return buf; }
-    _CacheBytes += buf->Bytes();
-    // evict least recently used (playing voices keep their buffer alive through the shared_ptr)
+        entry.It = _Lru.begin();
+        try {
+            if (!_Cache.emplace(key, std::move(entry)).second) {
+                _Lru.pop_front();
+                return;
+            }
+        } catch (...) { _Lru.pop_front(); throw; }
+    } catch (const std::bad_alloc&) { return; }
+    _CacheBytes += bytes;
     while (_CacheBytes > _CacheBudget && _Lru.size() > 1) {
-        uint64_t k = _Lru.back();
+        auto victim = _Cache.find(_Lru.back());
         _Lru.pop_back();
-        auto e = _Cache.find(k);
-        if (e != _Cache.end()) { _CacheBytes -= e->second.Buf->Bytes(); _Cache.erase(e); }
+        if (victim != _Cache.end()) {
+            _CacheBytes -= victim->second.Bytes();
+            _Cache.erase(victim);
+        }
     }
-    return buf;
 }
 
 simaudio::SoundBufferPtr Audio::GetSampleByName(const std::string& fileName, HITResourceGroup* prefer) {
@@ -620,7 +654,7 @@ simaudio::SoundBufferPtr Audio::GetSampleByName(const std::string& fileName, HIT
 
 static const uint32_t kStreamThreshold = 256 * 1024; // WAV stings above this play as streams
 
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
 std::unique_ptr<simaudio::AudioStream> Audio::VitaOneShot(uint32_t id, HITResourceGroup* prefer) {
     if (!id) return {};
     HITResourceGroup* owner = nullptr;
@@ -628,23 +662,25 @@ std::unique_ptr<simaudio::AudioStream> Audio::VitaOneShot(uint32_t id, HITResour
     if (!patch || !EndsWithI(patch->Filename, ".xa")) return {};
     auto loc = FindSample(patch->Filename, owner);
     // Large ride sounds should not force a complete PCM decode before playback.
-    // Keep the bounds for a single voice separate from the four cache slots.
     constexpr uint32_t maxVoiceBytes = 256 * 1024;
-    constexpr uint32_t maxCachedBytes = 128 * 1024;
     if (!loc || loc->Size < 8192 || loc->Size > maxVoiceBytes) return {};
     const uint64_t key = (uint64_t(uint32_t(loc->Far)) << 32) | loc->Offset;
-    if (_Cache.count(key)) return {};
     try {
-        for (const auto& slot : _PackedXA)
-            if (slot.data && slot.key == key) return Files::XA::VitaMonoStream::Open(slot.data);
+        if (auto hit = _Cache.find(key); hit != _Cache.end()) {
+            if (!hit->second.Packed) return {};
+            _Lru.splice(_Lru.begin(), _Lru, hit->second.It);
+            return Files::XA::VitaMonoStream::Open(hit->second.Packed);
+        }
         auto data = std::make_shared<std::vector<uint8_t>>();
         if (!ReadArchive(loc->Far, loc->Offset, loc->Size, *data)) return {};
         auto voice = Files::XA::VitaMonoStream::Open(data);
-        if (voice && loc->Size <= maxCachedBytes)
-            _PackedXA[_NextXA++ % _PackedXA.size()] = {key, std::move(data)};
+        if (voice && data->capacity() <= _CacheBudget) {
+            CacheEntry entry{};
+            entry.Packed = std::move(data);
+            RememberSample(key, std::move(entry));
+        }
         return voice;
     } catch (const std::bad_alloc&) {
-        for (auto& slot : _PackedXA) slot = {};
         return {};
     }
 }

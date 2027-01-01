@@ -402,7 +402,7 @@ int HITThread::PlayPatch(bool loop)
 {
     auto mixer = VM != nullptr ? VM->Mixer : nullptr;
     if (mixer == nullptr || audContent == nullptr) return -1;
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
     auto mono = !loop && audContent->StreamMonoXA ? audContent->VitaOneShot(Patch, ResGroup) : nullptr;
     auto sound = mono ? nullptr : audContent->GetSFX(Patch, ResGroup);
 #else
@@ -422,7 +422,7 @@ int HITThread::PlayPatch(bool loop)
     else
     {
         // TS1(sims): long WAV samples (the stings) stream from their archive instead of being cached
-#if defined(__vita__)
+#if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
         auto stream = mono ? std::move(mono) : audContent->GetSFXStream(Patch, ResGroup);
 #else
         auto stream = audContent->GetSFXStream(Patch, ResGroup);
