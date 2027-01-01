@@ -162,6 +162,7 @@ void IndexedLargeRoom(size_t goalCount=3,bool wide=false){
   // A batch ending inside the wide search must expose the exact ordered
   // frontier. Restart from it using ordinary Step calls, including ties.
   for (int cut : {199, 499, 999}) {
+   indexed.ReleaseSearchStorage();
    Check(baseline.Begin({32,32},goals,weights,{},options) &&
          indexed.Begin({32,32},goals,weights,{},options),"restart wide route");
    while(baseline.State.Stage==TS1RouteGraphStage::Searching &&
@@ -206,9 +207,29 @@ int main(){try{
   auto& batch=FSO::Common::TS1RoutePolicy::BatchFrontier;
   Restore restoreBatch{batch,batch};
   batch=true;
+  auto& scratch=FSO::Common::TS1RoutePolicy::ReuseSearchStorage;
+  Check(!scratch,"search storage must be opt-in");
+  Restore restoreStorage{scratch,scratch};
+  scratch=true;
   IndexedLargeRoom();
   IndexedLargeRoom(12,true);
   IndexedLargeRoom(17);
+  // A second live search may not borrow the first one's region list.
+  auto weights=Room();
+  for(int i=0;i<64;++i)weights.push_back({200+i,200,201+i,201,3});
+  const std::vector<TS1RouteGraphGoal> goals{Goal(75,75,0,1)};
+  VMTS1RouteGraph first,second,third;
+  for(auto* g:{&first,&second,&third})g->EnableIndexedWeights(true);
+  Check(first.Begin({10,10},goals,weights),"first scratch graph");
+  Check(second.Begin({10,10},goals,weights),"nested scratch graph");
+  Check(first.State.Regions.data()!=second.State.Regions.data(),"live buffers alias");
+  Run(second);
+  const auto* storage=second.State.Regions.data();
+  second.ReleaseSearchStorage();
+  Check(third.Begin({10,10},goals,weights),"reusing scratch graph");
+  Check(third.State.Regions.data()==storage,"region storage not returned");
+  Run(first);Run(third);
+  Check(first.State.Points==third.State.Points,"stale route geometry");
  }
 #endif
  std::cout<<"PASS source TS1 route graph controls\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

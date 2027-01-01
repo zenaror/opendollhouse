@@ -53,6 +53,8 @@ public:
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
     // Same inclusive search budget as a sequence of Step calls.
     void SearchThrough(int64_t budget);
+    // Discard the completed query. Only empty storage survives this call.
+    void ReleaseSearchStorage() noexcept;
     // Only for the immediate second pass of the same immutable query.
     // The caller must not edit State or replace the index between passes.
     bool BeginLimitedPass();
@@ -138,6 +140,7 @@ private:
         bool Active=false;
     } Search;
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    void ExchangeSearchStorage(bool release) noexcept;
     TS1RouteGraphStage Advance(size_t* removed);
 #endif
     bool IndexRequested=false;

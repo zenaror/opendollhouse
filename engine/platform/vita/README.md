@@ -179,6 +179,9 @@ Additional private candidates are selected independently:
   scheduler path for silent, sleeping owners between deadline checks.
 - `vita-vm-rotation-window` (private, off by default) shares the fractional
   rotation weight across bound bones and skips unused second keys.
+- `vita-route-search-storage` (private, off by default) requires
+  `vita-route-batch-frontier`. Keep up to 128 KiB of empty vector capacity
+  per simulation thread. New searches still rebuild all geometry and costs.
 - `vita-route-pass-grid` (private, off by default) requires
   `vita-route-batch-frontier`. Within one query, the size-limited second pass
   may reuse the immutable weights and spatial index of a successful unrestricted

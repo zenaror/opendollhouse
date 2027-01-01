@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <type_traits>
 namespace FSO { namespace SimAntics { namespace Engine { namespace Routing {
 namespace {
 using Common::TS1::AutonomyFloat::Round;
@@ -596,9 +597,46 @@ bool VMTS1RouteGraph::BeginLimitedPass(){
  next.Options.LimitSize=true;
  next.Goals=std::move(State.Goals);
  next.Weights=std::move(State.Weights);
+ ReleaseSearchStorage();
  State=std::move(next);
  Search={};
  return SeedSearch(false);
+}
+#endif
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+void VMTS1RouteGraph::ExchangeSearchStorage(bool release) noexcept {
+ // Only move empty vectors. A nested search can borrow whatever remains
+ // and returns its own storage without ever sharing a live frontier.
+ static thread_local VMTS1RouteGraph spare;
+ size_t remaining = 128 * 1024;
+ const auto exchange = [&](auto& live, auto& saved) {
+  if (!release) {
+   if (live.empty() && saved.capacity()) live.swap(saved);
+   return;
+  }
+  live.clear();
+  if (live.capacity() > saved.capacity() && live.capacity() <= remaining / sizeof(live[0]))
+   live.swap(saved);
+  if (saved.capacity() > remaining / sizeof(saved[0]))
+   saved = std::decay_t<decltype(saved)>{};
+  remaining -= saved.capacity() * sizeof(saved[0]);
+ };
+ exchange(Search.Chains,spare.Search.Chains);
+ exchange(Search.Links,spare.Search.Links);
+ exchange(Search.Membership,spare.Search.Membership);
+ exchange(State.Regions,spare.State.Regions);
+ exchange(State.Edges,spare.State.Edges);
+ exchange(State.Open,spare.State.Open);
+ exchange(State.Closed,spare.State.Closed);
+ exchange(Search.ByRegion,spare.Search.ByRegion);
+ exchange(Search.Borders,spare.Search.Borders);
+ exchange(Search.Queue.Positions,spare.Search.Queue.Positions);
+ exchange(Search.Queue.Heap,spare.Search.Queue.Heap);
+ exchange(State.Nodes,spare.State.Nodes);
+}
+void VMTS1RouteGraph::ReleaseSearchStorage() noexcept {
+ if (Search.Compact && FSO::Common::TS1RoutePolicy::ReuseSearchStorage)
+  ExchangeSearchStorage(true);
 }
 #endif
 bool VMTS1RouteGraph::SeedSearch(bool buildGrid){
@@ -609,6 +647,12 @@ bool VMTS1RouteGraph::SeedSearch(bool buildGrid){
  Search.Compact=Search.Active && FSO::Common::TS1RoutePolicy::CompactRouteIndex;
  Search.ClipGrowth=Search.Compact && FSO::Common::TS1RoutePolicy::ClipGrowth;
  Search.Queue.Enabled=Search.ClipGrowth;
+ if (Search.Compact && FSO::Common::TS1RoutePolicy::ReuseSearchStorage) {
+  ExchangeSearchStorage(false);
+  // Empty vectors with capacity can have a non-null data pointer.
+  Search.RegionSource=State.Regions.data();
+  Search.NodeSource=State.Nodes.data();
+ }
 #endif
  if(buildGrid)PrepareWeightGrid();
  const auto start=State.Start;
