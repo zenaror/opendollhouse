@@ -165,6 +165,10 @@ Additional private candidates are selected independently:
   that search and the interpreter can combine supported checks and object
   scans. It reads live values and keeps the original candidate order and
   instruction counts. Unsupported instructions use the ordinary interpreter.
+- `vita-native-idle-window` (private, off by default) requires combined Magic
+  visitor prefetch, textures and ranges. During lot loading, stage up to
+  448 KiB of contiguous idle clips in the existing lot cache. Missing,
+  overridden or scattered endpoints fall back to the ordinary provider.
 - `vita-vm-silent-countdown` (private, off by default) takes the direct
   scheduler path for silent, sleeping owners between deadline checks.
 - `vita-vm-rotation-window` (private, off by default) shares the fractional

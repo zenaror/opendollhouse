@@ -12,7 +12,8 @@ class ObjectReadAhead final : public FSO::Files::FileReadAhead {
 public:
     explicit ObjectReadAhead(bool warmMagicVisitors = false, bool warmMagicJanitor = false,
                              bool warmVisitorTextures = false, bool warmMagicArrival = false,
-                             bool warmVisitorRanges = false, bool warmLoose = false);
+                             bool warmVisitorRanges = false, bool warmLoose = false,
+                             bool warmIdleWindow = false);
     ~ObjectReadAhead() override;
     void Bind(simapp::LotSession& lot);
     void PrepareFameResources(simapp::LotSession& lot, bool decodeTextures=false);

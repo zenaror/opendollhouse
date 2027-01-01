@@ -300,6 +300,28 @@ bool QueueSuitMeshes(const std::string& suit, const FSO::Content::TS1::TS1Provid
 }
 
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+// Idle clips are sampled in character-dependent order but are neighbours in
+// the shared archive. Read the bounded span once while the lot is loading.
+// Resolve both ends from the active catalog, never from recorded offsets.
+size_t PrepareIdleWindow(const FSO::Content::TS1::TS1Provider& catalog,
+                         std::vector<ReadAheadPart>& parts) {
+    constexpr size_t cap = 448u * 1024;
+    FileReadRange first, last;
+    if (!catalog.ArchiveRange("xskill-a2o-idle-neutral-lcrossed-breathe-1a-bail.cfp", first) ||
+        !catalog.ArchiveRange("xskill-a2o-idle-neutral-trans-stand-rstand.cfp", last) ||
+        first.Path != last.Path || first.Offset < 0 || last.Offset <= first.Offset ||
+        !last.Length || last.Length > cap || uint64_t(last.Offset - first.Offset) > cap - last.Length)
+        return 0;
+    const size_t span = size_t(last.Offset - first.Offset) + last.Length;
+    if (first.Length > span || first.Offset > INT64_MAX - int64_t(span)) return 0;
+    first.Length = span;
+    ReadAheadPart window{first, {}};
+    if (!FSO::Files::FilePool::ReadAt(first.Path, first.Offset, span, window.Bytes) ||
+        window.Bytes.size() != span) return 0;
+    parts.push_back(std::move(window));
+    return span;
+}
+
 // Cache raw, exact archived entries only. Animation selection, keyframe
 // decoding and overrides remain with TS1Provider when the action runs.
 size_t PrepareVisitorMotion(const FSO::Content::TS1::TS1Provider& catalog,
@@ -594,10 +616,10 @@ bool CopyRange(std::vector<ReadAheadPart>& parts,const std::string& path,int64_t
 
 struct ObjectReadAhead::Impl {
     Impl(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,
-         bool warmMagicArrival,bool warmVisitorRanges,bool warmLoose)
+         bool warmMagicArrival,bool warmVisitorRanges,bool warmLoose,bool warmIdleWindow)
         : WarmMagicVisitors(warmMagicVisitors), WarmMagicJanitor(warmMagicJanitor),
           WarmVisitorTextures(warmVisitorTextures), WarmMagicArrival(warmMagicArrival),
-          WarmVisitorRanges(warmVisitorRanges), WarmLoose(warmLoose) {}
+          WarmVisitorRanges(warmVisitorRanges), WarmLoose(warmLoose), WarmIdleWindow(warmIdleWindow) {}
 
     struct Stats {
         size_t Submitted = 0, Objects = 0, RawBytes = 0, Hits = 0, Bytes = 0;
@@ -609,7 +631,7 @@ struct ObjectReadAhead::Impl {
     const bool WarmMagicJanitor;
     const bool WarmVisitorTextures;
     const bool WarmMagicArrival;
-    const bool WarmVisitorRanges, WarmLoose;
+    const bool WarmVisitorRanges, WarmLoose, WarmIdleWindow;
     std::mutex Mutex;
     std::vector<ReadAheadPart> Parts;
     VisitorFiles Visitors;
@@ -643,8 +665,8 @@ struct ObjectReadAhead::Impl {
 };
 
 ObjectReadAhead::ObjectReadAhead(bool warmMagicVisitors,bool warmMagicJanitor,bool warmVisitorTextures,
-                                 bool warmMagicArrival,bool warmVisitorRanges,bool warmLoose)
-    : P(std::make_unique<Impl>(warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,warmMagicArrival,warmVisitorRanges,warmLoose)) {
+                                 bool warmMagicArrival,bool warmVisitorRanges,bool warmLoose,bool warmIdleWindow)
+    : P(std::make_unique<Impl>(warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,warmMagicArrival,warmVisitorRanges,warmLoose,warmIdleWindow)) {
     FSO::Files::FilePool::SetReadAhead(this);
 }
 
@@ -816,6 +838,13 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
                 size_t extra=0;
                 if (!suits.empty()) extra+=PrepareVisitorSuits(suits,*catalog,parts);
                 if (combined) extra+=PrepareVisitorMotion(*catalog,parts);
+                if (combined && P->WarmIdleWindow) {
+                    // Failure to stage this optional window must not evict
+                    // the already prepared outfits and movement clips.
+                    try {
+                        extra += PrepareIdleWindow(*catalog, parts);
+                    } catch (const std::bad_alloc&) {}
+                }
                 resident+=extra;
 #endif
             } catch (const std::bad_alloc&) {

@@ -1060,7 +1060,8 @@ int Run(Options options) {
                 warmMagicVisitors,warmMagicJanitor,warmVisitorTextures,
                 privateMeasurement && probeMarker("vita-native-magic-arrival",traceMarkerError),
                 warmMagicVisitors && warmVisitorTextures && probeMarker("vita-native-visitor-ranges",traceMarkerError),
-                privateMeasurement && probeMarker("vita-native-visitor-loose",traceMarkerError));
+                privateMeasurement && probeMarker("vita-native-visitor-loose",traceMarkerError),
+                privateMeasurement && probeMarker("vita-native-idle-window",traceMarkerError));
             std::printf("[vita-native-create-read-ahead] enabled\n");
         } catch (const std::bad_alloc&) {}
     }
