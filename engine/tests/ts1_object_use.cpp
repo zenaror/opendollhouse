@@ -3,6 +3,7 @@
 // Synthetic BHAVs isolate ownership; actual lot/save acceptance is separate.
 #include "simantics/VM.h"
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
+#include <optional>
 #include "simantics/engine/ChoiceLookup.h"
 #include "simantics/engine/TS1SocialPreview.h"
 #include "common/TS1TickPolicy.h"
@@ -1063,6 +1064,47 @@ static void choiceLotBoundaries() {
     f.vm.EndPortableOwnerBudget();
 }
 
+static void retainedDefinitions() {
+    VMContext context{nullptr};
+    VM vm{&context,nullptr};
+    BHAV oldTree, newTree, alternate;
+    for(auto* tree:{&oldTree,&newTree,&alternate}) {
+        tree->ChunkID=8197;tree->ChunkProcessed=true;
+    }
+    std::optional<IffFile> file;
+    file.emplace();
+    FSO::Content::GameGlobalResource source(&*file,nullptr);
+    file->AddChunk(&oldTree);
+    auto lookup=[&](BHAV* expected) {
+        ChoiceLookup scope(vm,true,true);
+        auto* result=scope.Get(&source,8197);
+        need(result==expected,"changed BHAV or IFF returned stale tree");
+        return result ? scope.Assemble(result) : nullptr;
+    };
+    auto* first=lookup(&oldTree);
+    need(first && lookup(&oldTree)==first,"lost routine between choices");
+    VM::BHAVChanged(&oldTree);
+    auto* second=lookup(&oldTree);
+    need(second && second!=first,"changed tree returned stale routine");
+    file->RemoveChunk(&oldTree);
+    need(!lookup(nullptr),"removed tree found");
+    file->AddChunk(&newTree);
+    auto* replacement=lookup(&newTree);
+    need(replacement && replacement!=second,"replaced tree returned stale routine");
+    auto* address=&*file;
+    file.reset();
+    file.emplace();
+    need(address==&*file,"file address reuse fixture");
+    source.Iff=&*file;
+    file->AddChunk(&alternate);
+    auto* reused=lookup(&alternate);
+    need(reused && reused!=replacement,"file address reuse returned stale routine");
+    file->MoveAndSwap(&alternate,8200);
+    need(!lookup(nullptr),"old number survived move");
+    file->MoveAndSwap(&alternate,8197);
+    need(lookup(&alternate)==reused,"moved tree unavailable");
+}
+
 static void choiceLookupScope() {
     VMContext context{nullptr};
     VM vm{&context,nullptr};
@@ -1136,6 +1178,12 @@ int main() {
         VM::UseWorld(false);
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
         choiceLookupScope();
+        auto& index = FSO::Common::TS1TickPolicy::ChoiceIndex;
+        need(!index, "choice index default");
+        retainedDefinitions();
+        index = true;
+        retainedDefinitions();
+        index = false;
         choiceFrameLifetime();
         choiceLotBoundaries();
         residentialChoice();

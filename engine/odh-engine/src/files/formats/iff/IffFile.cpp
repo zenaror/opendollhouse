@@ -4,6 +4,7 @@
  * http://mozilla.org/MPL/2.0/.
  */
 // Translated from FreeSims sims.files/formats/iff/IffFile.cs
+#include "common/TS1DefinitionEpoch.h"
 #include "files/formats/iff/IffFile.h"
 #include "files/FilePool.h"
 #if defined(ODH_VITA_TERRAIN_STRIPS)
@@ -138,6 +139,9 @@ IffFile::IffFile(const std::string& filepath) : IffFile()
 
 IffFile::~IffFile()
 {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    FSO::Common::TS1DefinitionEpoch::Invalidate();
+#endif
     if (!SourcePath.empty()) { // FIX(sims): see DetachSource
         auto& v = LiveSourced();
         v.erase(std::remove(v.begin(), v.end(), this), v.end());
@@ -713,6 +717,9 @@ IffChunk* IffFile::FindChunkByType(const std::string& typeKey, uint16_t id)
 
 void IffFile::RemoveChunk(IffChunk* chunk)
 {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    FSO::Common::TS1DefinitionEpoch::Invalidate();
+#endif
     std::string type = chunk->GetTypeKey();
     ByChunkId[type].erase(chunk->ChunkID);
     auto& list = ByChunkType[type];
@@ -750,6 +757,9 @@ void IffFile::InitHash()
 
 void IffFile::AddChunk(IffChunk* chunk)
 {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    FSO::Common::TS1DefinitionEpoch::Invalidate();
+#endif
     std::string type = chunk->GetTypeKey();
     chunk->ChunkParent = this;
 

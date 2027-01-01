@@ -1,3 +1,4 @@
+#include "common/TS1DefinitionEpoch.h"
 #include "simantics/primitives/VMTS1Budget.h"
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -1314,12 +1315,18 @@ VMRoutine* VM::Assemble(BHAV* bhav) {
 bool VM::ReleaseAssembled() { // TS1(sims): see VM.h
     if (!LiveVMs().empty()) return false;
     auto& assembled = _Assembled();
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    FSO::Common::TS1DefinitionEpoch::Invalidate();
+#endif
     assembled.clear();
     std::unordered_map<BHAV*, std::unique_ptr<VMRoutine>>().swap(assembled);
     return true;
 }
 
 void VM::BHAVChanged(BHAV* bhav) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    FSO::Common::TS1DefinitionEpoch::Invalidate();
+#endif
     bhav->RuntimeVer++;
     // NOTE: C# drops the cached routine; frames may still point at it, so we keep the old one alive
     // by leaking it into a graveyard instead of freeing it.
