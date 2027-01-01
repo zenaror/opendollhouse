@@ -1004,6 +1004,8 @@ int Run(Options options) {
         privateMeasurement && probeMarker("vita-vm-person-flag-walk", traceMarkerError);
     FSO::Common::TS1TickPolicy::PersonIdWalk =
         privateMeasurement && probeMarker("vita-vm-person-id-walk", traceMarkerError);
+    FSO::Common::TS1TickPolicy::ChoiceShapes =
+        privateMeasurement && probeMarker("vita-vm-choice-shapes", traceMarkerError);
     FSO::Common::TS1TickPolicy::ChoiceStack =
         privateMeasurement && probeMarker("vita-vm-choice-stack", traceMarkerError);
     FSO::Common::TS1TickPolicy::ChoiceWords =

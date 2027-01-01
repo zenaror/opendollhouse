@@ -4,6 +4,7 @@
 #include "simantics/VM.h"
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
 #include "simantics/engine/ChoiceLookup.h"
+#include "common/TS1TickPolicy.h"
 #include "simantics/engine/TS1PersonAccess.h"
 #endif
 #include "simantics/VMContext.h"
@@ -943,7 +944,23 @@ static void choiceLookupScope() {
         need(code && cache.Assemble(&local) == code, "assembled routine reuse");
         need(cache.Assemble(&other) != code, "routine resource collision");
         need(cache.Assemble(&local) == code, "routine lookup after collision");
+        using Shape = ChoiceLookup::Shape;
+        need(!FSO::Common::TS1TickPolicy::ChoiceShapes, "choice shape default");
+        int calls = 0;
+        auto verify = [&] { ++calls; return true; };
+        auto reject = [] { return false; };
+        need(!cache.Matches(Shape::Age, code, reject), "unknown pattern accepted");
+        need(cache.Matches(Shape::Age, code, verify), "failed validation cached");
+        need(cache.Matches(Shape::Age, code, verify) && calls == 1, "pattern revalidated");
+        need(!cache.Matches(Shape::Zone, code, reject), "pattern collision");
+        need(!cache.Matches(Shape::Age, cache.Assemble(&other), reject), "resource alias");
+        {
+            ChoiceLookup nested(vm, true, true);
+            need(!nested.Matches(Shape::Age, code, reject), "nested decision reused shape");
+        }
         VM::BHAVChanged(&local);
+        need(!cache.Matches(Shape::Age, code, reject), "stale shape version");
+        need(!cache.Matches(Shape::Age, cache.Assemble(&local), reject), "stale routine");
         need(cache.Assemble(&local) != code, "stale compiled definition");
         TTABInteraction one, two;
         std::unordered_map<uint32_t, TTABInteraction*> left{{1, &one}}, right{{1, &two}};

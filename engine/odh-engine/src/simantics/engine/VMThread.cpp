@@ -1257,8 +1257,7 @@ bool VMThread::TryPortableObjectTypeWalk(int32_t instructionBudget) {
 #endif
 
 namespace {
-bool PersonWalk(VMContext& context, const VMRoutine* routine, int16_t wanted,
-                int32_t limit, int32_t& remaining, bool& found) {
+bool PersonWalkShape(const VMRoutine* routine) {
     using Op = Primitives::VMExpressionOperator;
     using Scope = Scopes::VMVariableScope;
     const auto& code = routine->Instructions;
@@ -1280,8 +1279,12 @@ bool PersonWalk(VMContext& context, const VMRoutine* routine, int16_t wanted,
     if (scan.Opcode != 31 || !scan.Operand || scan.Breakpoint ||
         scan.TruePointer != 4 || scan.FalsePointer != 255) return false;
     const auto& walk = static_cast<const Primitives::VMSetToNextOperand&>(*scan.Operand);
-    if (wanted <= 0 || walk.SearchType() != Primitives::VMSetToNextSearchType::Person ||
-        walk.TargetOwner != Scope::StackObjectID || walk.TargetData != 0) return false;
+    return walk.SearchType() == Primitives::VMSetToNextSearchType::Person &&
+        walk.TargetOwner == Scope::StackObjectID && walk.TargetData == 0;
+}
+
+bool ScanPeople(VMContext& context, int16_t wanted, int32_t limit, int32_t& remaining, bool& found) {
+    if (wanted <= 0) return false;
 
     // Tick already charged the first instruction. Each visited person costs
     // one Set To Next and one comparison. Exhaustion costs one final search.
@@ -1300,6 +1303,11 @@ bool PersonWalk(VMContext& context, const VMRoutine* routine, int16_t wanted,
     if (remaining > limit) return false;
 
     return true;
+}
+
+bool PersonWalk(VMContext& context, const VMRoutine* routine, int16_t wanted,
+                int32_t limit, int32_t& remaining, bool& found) {
+    return PersonWalkShape(routine) && ScanPeople(context, wanted, limit, remaining, found);
 }
 }
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
@@ -1572,6 +1580,13 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
         auto* tree = lookup->Get(parent.Global()->Resource, number);
         return tree && tree->ChunkID == number ? lookup->Assemble(tree) : nullptr;
     };
+    // Only the immutable instruction pattern may be reused. Re-read
+    // people, ages, global values and zoning, and retain call words as usual.
+    using Shape = ChoiceLookup::Shape;
+    auto matches = [&](Shape shape, VMRoutine* code, auto verify) {
+        return FSO::Common::TS1TickPolicy::ChoiceShapes
+            ? lookup->Matches(shape, code, verify) : verify();
+    };
     auto* routine = resolve(id);
     if (!routine) return false;
     const int16_t target = parent.StackObjectID();
@@ -1579,7 +1594,7 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
     int32_t cost = 1;
     VMRoutine* scan = nullptr;
     if (id == 321) {
-        if (!ResidentialTest(*routine) || machine.GlobalState.size() <= 10 || !Context->Primitives[1])
+        if (!matches(Shape::Residence, routine, [&] { return ResidentialTest(*routine); }) || machine.GlobalState.size() <= 10 || !Context->Primitives[1])
             return false;
         auto* zone = Context->Primitives[1]->GetHandler();
         if (!zone || typeid(*zone) != typeid(Primitives::VMGenericTSOCall)) return false;
@@ -1594,12 +1609,12 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
         cost = 5;
         lookup->retained.Locals.assign(1, saved);
     } else if (id == 424) {
-        if (!ZoneTest(routine) || machine.GlobalState.size() <= 10) return false;
+        if (!matches(Shape::Zone, routine, [&] { return ZoneTest(routine); }) || machine.GlobalState.size() <= 10) return false;
         const auto lot = machine.GetGlobalValue(10);
         if (lot >= 40) { ++cost; passed = lot <= 49; }
     } else {
         if (id == 365) {
-            if (!AgeTest(routine)) return false;
+            if (!matches(Shape::Age, routine, [&] { return AgeTest(routine); })) return false;
             auto* caller = ScriptPerson(parent.Caller);
             if (!caller || caller->GetPersonData(VMPersonDataVariable::PersonsAge) < 18) return false;
             scan = resolve(355);
@@ -1608,7 +1623,8 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
         if (!scan || scan->Arguments || scan->Locals != 1 || !Context->SetToNextCache ||
             !Context->Primitives[31]) return false;
         int32_t remaining;
-        if (!PersonWalk(*Context, scan, target, MAX_CHECK_LOOP_COUNT - TicksThisFrame - cost - 6,
+        if (!matches(Shape::People, scan, [&] { return PersonWalkShape(scan); }) ||
+            !ScanPeople(*Context, target, MAX_CHECK_LOOP_COUNT - TicksThisFrame - cost - 6,
                         remaining, found)) return false;
         cost += remaining;
         passed = found;

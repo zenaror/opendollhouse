@@ -36,6 +36,11 @@ class ChoiceLookup {
             const Interaction* row = nullptr;
             uint32_t id = 0;
         };
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        // Only these four global calls have verified bytecode shapes. A new
+        // choice owns a fresh table, including when invoked recursively.
+        std::array<Code, 4> shapes{};
+#endif
         std::array<Code, 512> code{};
         std::array<Row, 256> rows{};
     };
@@ -67,6 +72,21 @@ public:
         slot = {tree, routine, tree->RuntimeVer};
         return routine;
     }
+
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    enum class Shape : unsigned { Residence, Age, Zone, People };
+    template<class Verify>
+    bool Matches(Shape shape, VMRoutine* routine, Verify verify) {
+        if (!compiled || !routine->Chunk) return verify();
+        auto& slot = compiled->shapes[static_cast<unsigned>(shape)];
+        auto* tree = routine->Chunk;
+        if (slot.routine == routine && slot.tree == tree && slot.version == tree->RuntimeVer)
+            return true;
+        if (!verify()) return false;
+        slot = {tree, routine, tree->RuntimeVer};
+        return true;
+    }
+#endif
 
     static const Interaction* LookupRow(const Rows& rows, uint32_t id, ChoiceLookup* lookup) {
         auto* slot = lookup && lookup->compiled
