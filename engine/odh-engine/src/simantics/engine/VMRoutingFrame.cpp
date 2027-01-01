@@ -11,6 +11,7 @@
 #include "common/VitaLotTrace.h"
 #include "common/TS1RoutePolicy.h"
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+#include <functional>
 #include "simantics/engine/Routing/TS1RoomGeometryCache.h"
 #endif
 #if defined(__vita__)
@@ -484,7 +485,11 @@ public:
 
 std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
         const std::vector<VMFindLocationResult>& candidates, int32_t maximumScore,
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        VMAvatar* ignoredBlocker = nullptr, const std::function<bool()>& canRequest = {}) {
+#else
         VMAvatar* ignoredBlocker = nullptr) {
+#endif
     using namespace Routing;
     if (candidates.empty()) return std::nullopt;
     auto& context = *caller.Thread->Context;
@@ -531,6 +536,11 @@ std::optional<TS1PlannedWalk> FindTS1OriginalPath(VMAvatar& caller,
         if (built.Status!=TS1RouteSceneStatus::Ready) return std::nullopt;
         weightsB=std::move(built.Rectangles);
     }
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // Slot scoring consumes RNG and obstacle check trees can mutate queues.
+    // Only the graph itself is pure. Recheck admission after those effects.
+    if (canRequest && !canRequest()) return std::nullopt;
+#endif
     std::vector<TS1RouteGraphGoal> goals;
     for (size_t i=0;i<candidates.size();++i) {
         const auto& goal=candidates[i];
@@ -2050,7 +2060,11 @@ VMPrimitiveExitCode VMRoutingFrame::ResolveMovementCollision(int16_t status, VME
     return VMPrimitiveExitCode::CONTINUE;
 }
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+int VMRoutingFrame::PlanTS1MoveAside(VMAvatar& blocker, bool initialPassage) {
+#else
 int VMRoutingFrame::PlanTS1MoveAside(VMAvatar& blocker) {
+#endif
     if (!VM()->TS1 || !TS1OriginalGraphRouting || !Slot || !Target ||
         !blocker.TS1NumericFootprintKnown || blocker.Container ||
         static_cast<VMAvatar*>(Caller)->GetPersonData(VMPersonDataVariable::Posture) != 0)
@@ -2061,7 +2075,15 @@ int VMRoutingFrame::PlanTS1MoveAside(VMAvatar& blocker) {
     auto goals = parser.FindAvaliableLocations(Target, context, Caller);
     // The hypothetical route is used only to give the blocker a direction.
     // The requester must still replan against every actual obstacle.
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    std::function<bool()> canRequest;
+    if (initialPassage && FSO::Common::TS1RoutePolicy::CheckPassageQueue)
+        canRequest = [this, &blocker] { return CanShooAvatar(&blocker); };
+    auto plan = FindTS1OriginalPath(*static_cast<VMAvatar*>(Caller), goals,
+                                    parser.TS1MaximumScore, &blocker, canRequest);
+#else
     auto plan = FindTS1OriginalPath(*static_cast<VMAvatar*>(Caller), goals, parser.TS1MaximumScore, &blocker);
+#endif
     if (!plan) return -1;
     const auto position = blocker.Position();
     return TS1MoveAsideHeading(plan->Points, {position.x, position.y}, blocker.TS1NumericFootprint);
@@ -2148,7 +2170,11 @@ bool VMRoutingFrame::TryTS1InitialPassage() {
     // A person can affect route planning even if their queue already holds
     // a request and they cannot receive another one.
     for (auto* candidate : candidates) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        const int heading = PlanTS1MoveAside(*candidate, true);
+#else
         const int heading = PlanTS1MoveAside(*candidate);
+#endif
         if (heading >= 0 && CanShooAvatar(candidate) && RequestTS1Passage(*candidate, heading))
             return true;
     }

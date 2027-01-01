@@ -207,7 +207,11 @@ private:
     bool PushEntryPoint(int32_t entryPoint, VMEntity* ent,
         std::optional<uint8_t> chairExit = std::nullopt);
     bool CanShooAvatar(VMAvatar* avatar);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    int PlanTS1MoveAside(VMAvatar& blocker, bool initialPassage=false);
+#else
     int PlanTS1MoveAside(VMAvatar& blocker);
+#endif
     VMEntity* CreateMoveAsideMarker(VMAvatar& blocker, int heading);
     bool RequestTS1Passage(VMAvatar& blocker, int heading);
     bool TryTS1InitialPassage();

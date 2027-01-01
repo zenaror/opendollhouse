@@ -938,6 +938,8 @@ int Run(Options options) {
         probeMarker("vita-route-object-fields", traceMarkerError);
     FSO::Common::TS1RoutePolicy::ReusePassGrid=
         FSO::Common::TS1RoutePolicy::BatchFrontier && probeMarker("vita-route-pass-grid", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::CheckPassageQueue=
+        privateMeasurement && probeMarker("vita-route-passage-queue", traceMarkerError);
     FSO::Common::TS1RoutePolicy::WideGoalIndex=
         privateMeasurement && FSO::Common::TS1RoutePolicy::CompactRouteIndex &&
         probeMarker("vita-route-wide-goals", traceMarkerError);
