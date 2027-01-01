@@ -624,23 +624,27 @@ static void personFlagWalk() {
     f.vm.EndPortableOwnerBudget();
 }
 
-static void socialBlock() {
+static void socialBlock(bool withArgs = false) {
     using Scope = Scopes::VMVariableScope;
     using Op = Primitives::VMExpressionOperator;
     auto& enabled = FSO::Common::TS1TickPolicy::SocialBlock;
-    need(!enabled, "social block default");
+    auto& calls = FSO::Common::TS1TickPolicy::SocialCalls;
+    need(!enabled && !calls, "social block default");
     Fixture f;
     FSO::Content::GameGlobalResource semi(&f.iff,nullptr);
     f.resource.SemiGlobal = &semi;
     auto* outer = new BHAV();
-    outer->ChunkID = 8230;
+    outer->ChunkID = withArgs ? 8450 : 8230;
+    if (withArgs) f.parent.ID = 8401;
     outer->ChunkProcessed = true;
     auto* inner = new BHAV();
-    inner->ChunkID = 8277;
+    inner->ChunkID = withArgs ? 8451 : 8277;
+    inner->Args = withArgs ? 2 : 0;
     inner->ChunkProcessed = true;
     inner->Locals = 1;
     BHAVInstruction invoke{};
-    invoke.Opcode = 8277;
+    invoke.Opcode = inner->ChunkID;
+    if (withArgs) invoke.Operand[2] = 1;
     invoke.TruePointer = 254;
     invoke.FalsePointer = 255;
     outer->Instructions.push_back(invoke);
@@ -660,12 +664,12 @@ static void socialBlock() {
     };
     expr(Op::Assign, Scope::Local, 0, Scope::MyPersonData, int(VMPersonDataVariable::Gender), 1, 255);
     expr(Op::Equals, Scope::Local, 0, Scope::Literal, 0, 255, 2);
-    expr(Op::MinusEquals, Scope::Local, 0, Scope::Literal, 1, 3, 255);
+    expr(Op::MinusEquals, Scope::Local, 0, withArgs ? Scope::Parameters : Scope::Literal, 1, 3, 255);
     expr(Op::PlusEquals, Scope::MyObjectAttributes, 11, Scope::Local, 0, 254, 255);
     f.iff.AddChunk(outer);
     f.iff.AddChunk(inner);
     auto& call = f.parent.Instructions.front();
-    call.Opcode = 8230;
+    call.Opcode = outer->ChunkID;
     call.Operand = std::make_unique<Primitives::VMSubRoutineOperand>();
     call.TruePointer = 254;
     call.FalsePointer = 255;
@@ -676,6 +680,7 @@ static void socialBlock() {
     TTABInteraction row;
     for (bool active : {false,true}) {
         enabled = active;
+        calls = withArgs && active;
         for (int gender : {0,4,0,5}) {
             f.actor->SetPersonData(VMPersonDataVariable::Gender,gender);
             f.actor->SetAttribute(11,7);
@@ -689,7 +694,7 @@ static void socialBlock() {
             need(f.actor->GetAttribute(11) == (gender ? 6+gender : 7), "social block repeated/lost local update");
         }
     }
-    enabled = FSO::Common::TS1TickPolicy::SocialChecks = FSO::Common::TS1TickPolicy::ChoiceWords = false;
+    calls = enabled = FSO::Common::TS1TickPolicy::SocialChecks = FSO::Common::TS1TickPolicy::ChoiceWords = false;
     VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = false;
     f.vm.EndPortableOwnerBudget();
 }
@@ -1097,6 +1102,7 @@ int main() {
         residentialChoice();
         personFlagWalk();
         socialBlock();
+        socialBlock(true);
         choiceWords();
         socialPredicates();
 #endif

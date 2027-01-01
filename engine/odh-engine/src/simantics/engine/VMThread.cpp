@@ -998,7 +998,9 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         if (PortableDirectChecks && instructionBudget == MAX_LOOP_COUNT) {
                             const auto id = currentFrame->GetCurrentInstruction().Opcode;
                             if (FSO::Common::TS1TickPolicy::SocialBlock &&
-                                (id == 8230 || id == 8591 || id == 8618 || id == 8473) &&
+                                (id == 8230 || id == 8591 || id == 8618 || id == 8473 ||
+                                 (FSO::Common::TS1TickPolicy::SocialCalls && id >= 8192 &&
+                                  currentFrame->Routine->ID >= 8192)) &&
                                 TrySocialBlock(*currentFrame, id)) continue;
                             if (id == 2 && FSO::Common::TS1TickPolicy::ChoiceWords &&
                                 machine.ActiveChoiceLookup && TryChoiceWords(*currentFrame))
@@ -1600,6 +1602,7 @@ bool VMThread::TrySocialBlock(VMStackFrame& parent, uint16_t id) {
 #endif
     auto* source = parent.ScopeResource();
     if (!source || !source->SemiGlobal) return false;
+    const bool socialCalls = FSO::Common::TS1TickPolicy::SocialCalls;
     auto& frames = lookup->social;
     size_t offsets[3]{TS1FrameEnd(), 0, 0};
     int depth = 0;
@@ -1609,7 +1612,8 @@ bool VMThread::TrySocialBlock(VMStackFrame& parent, uint16_t id) {
         auto* tree = number == 488 ? lookup->Get(parent.Global()->Resource, number)
                                    : lookup->Get(source->SemiGlobal, number);
         auto* routine = tree ? lookup->Assemble(tree) : nullptr;
-        if (!routine || routine->ID != number || routine->Arguments || routine->Locals > 5 ||
+        if (!routine || routine->ID != number ||
+            routine->Arguments > (socialCalls ? 4 : 0) || routine->Locals > 5 ||
             routine->Instructions.empty() || routine->Instructions[0].Breakpoint) return false;
         auto& child = frames[depth];
         child.Thread = this;
@@ -1627,7 +1631,9 @@ bool VMThread::TrySocialBlock(VMStackFrame& parent, uint16_t id) {
             child.Args[i] = value == -1 && args.UseTemp0() ? TempRegisters[i] : value;
         }
         child.Locals.assign(routine->Locals, 0);
-        const auto begin = offsets[depth] + TS1CallHeaderWords;
+        // Push restores residual locals after the declared arguments, even
+        // though every call operand supplies four words. Do not clear the tail.
+        const auto begin = offsets[depth] + TS1CallHeaderWords + routine->Arguments;
         if (routine->Locals && begin < TS1CallWords->size())
             std::copy_n(TS1CallWords->begin() + begin,
                         std::min(child.Locals.size(), TS1CallWords->size() - begin), child.Locals.begin());
@@ -1663,7 +1669,8 @@ bool VMThread::TrySocialBlock(VMStackFrame& parent, uint16_t id) {
             }
             auto result = handler->Execute(&frame, rel);
             next = result == VMPrimitiveExitCode::GOTO_TRUE ? ins.TruePointer : ins.FalsePointer;
-        } else if ((depth == 0 && (op == 8277 || op == 8592 || op == 8617)) ||
+        } else if ((socialCalls && op >= 8192 && size_t(depth + 1) < frames.size()) ||
+                   (depth == 0 && (op == 8277 || op == 8592 || op == 8617)) ||
                    (depth == 1 && op == 488 && Context->Globals)) {
             offsets[depth+1] = offsets[depth] + TS1FrameWords(frame);
             ++depth;
@@ -1690,6 +1697,7 @@ bool VMThread::TrySocialBlock(VMStackFrame& parent, uint16_t id) {
             next = next == 254 ? call.TruePointer : call.FalsePointer;
         }
         frames[depth].InstructionPointer = next;
+        if (next >= frames[depth].Routine->Instructions.size()) break;
     }
     for (int i = 0; i <= depth; ++i) {
         auto live = AcquireCallFrame();
