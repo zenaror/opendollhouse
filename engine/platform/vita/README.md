@@ -176,6 +176,10 @@ Additional private candidates are selected independently:
   run directly using the current roster, ages and lot. Unknown scripts, tracing
   and checks near the instruction limit use the interpreter. The regular
   gameplay profile leaves this experiment off.
+- `vita-vm-choice-predicates` extends `vita-vm-choice-lookup` to social
+  checks 8277, 8592 and 8617. Avatar types are resolved once per check.
+  Person data and motives are read live. Room comparisons that can test
+  the floor level stay in the interpreter. Off by default.
 - `vita-native-adaptive-clocks` uses the Vita's normal and fast clock profiles with load and deadline hysteresis.
 - `vita-trace-lot` contains a lot number when the detailed trace is enabled; its default is 85.
 - `vita-lot-slow-entity` is for a separate diagnostic run. It reports Vita VM entity dispatches taking at least 400 ms with the tick, entry BHAV and instruction pointer, plus the process-wide direct I/O delta. It does not trace every instruction.

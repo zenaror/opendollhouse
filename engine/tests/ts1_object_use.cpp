@@ -538,6 +538,71 @@ static void namedChildUsesStackObject() {
 }
 
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
+static void socialPredicates() {
+    using Scope = Scopes::VMVariableScope;
+    using Op = Primitives::VMExpressionOperator;
+    Fixture f;
+    ChoiceLookup scope(f.vm,true);
+    f.vm.BeginPortableOwnerPass([]{return false;});
+    need(!VMThread::PortableChoicePredicates, "predicate path default");
+    VMThread::PortablePersonCheck = true;
+    auto& code = f.parent.Instructions;
+    f.parent.ID = 0x2190;
+    code.resize(20);
+    auto expression = [&](int pc, Scope src, Op test, int rhs, int yes) {
+        auto op = std::make_unique<Primitives::VMExpressionOperand>();
+        op->LhsOwner = src;
+        op->LhsData = src == Scope::MyObject ? int16_t(VMStackObjectVariable::Room) :
+                      src == Scope::MyObjectAttributes ? 11 : int16_t(VMMotive::SleepState);
+        op->Operator = test;
+        op->RhsOwner = Scope::Literal;
+        op->RhsData = rhs;
+        code[pc].Opcode = 2;
+        code[pc].TruePointer = yes;
+        code[pc].FalsePointer = 255;
+        code[pc].Operand = std::move(op);
+    };
+    expression(0,Scope::MyMotives,Op::LessThan,1,1);
+    expression(1,Scope::StackObjectMotives,Op::Equals,-1,2);
+    // A write must resume in the interpreter at the current instruction.
+    expression(2,Scope::MyObjectAttributes,Op::Assign,37,254);
+    for (bool fast : {false,true}) {
+        VMThread::PortableChoicePredicates = fast;
+        for (int value : {-1,0,1,-1}) {
+            f.actor->SetMotiveData(VMMotive::SleepState,value);
+            f.actor->SetAttribute(11,0);
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = frame->StackObject = f.actor.get();
+            frame->CodeOwner = &f.person;
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            need(result == (value == -1 ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "social check did not use live motives");
+            need(f.actor->GetAttribute(11) == (value == -1 ? 37 : 0), "social check lost a write");
+        }
+    }
+    // With a higher caller, ordinary Room < 1023 is true but Room < 1024
+    // asks the original handler to compare floors and must be false.
+    f.target->Position(LotTilePos(80,64,1));
+    f.actor->Position(LotTilePos(64,64,2));
+    for (bool fast : {false,true}) {
+        VMThread::PortableChoicePredicates = fast;
+        for (int bound : {1023,1024}) {
+            expression(0,Scope::MyObject,Op::LessThan,bound,254);
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->StackObject = f.actor.get();
+            frame->Callee = f.target.get();
+            frame->CodeOwner = &f.person;
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            need(result == (bound == 1023 ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "social predicate changed the level comparison");
+        }
+    }
+    VMThread::PortableChoicePredicates = VMThread::PortablePersonCheck = false;
+    f.vm.EndPortableOwnerBudget();
+}
+
 static void choiceLotBoundaries() {
     Fixture f;
     auto* tree = new BHAV();
@@ -630,6 +695,7 @@ int main() {
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
         choiceLookupScope();
         choiceLotBoundaries();
+        socialPredicates();
 #endif
         duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();
         removedTarget();removedPetRestartsMainWithoutReset3();removedIconOnly();removedPendingIcon();

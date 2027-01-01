@@ -950,7 +950,8 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         if (routine && (frame.InstructionPointer == 0 ||
                             (frame.InstructionPointer == 3 && routine->ID == 365)) &&
                             (routine->ID == 321 || routine->ID == 355 || routine->ID == 365 ||
-                             routine->ID == 0x2055 || routine->ID == 0x21a9) &&
+                             routine->ID == 0x2055 || routine->ID == 0x21a9 ||
+                             (PortableChoicePredicates && routine->ID == 0x2190)) &&
                             TryPortablePersonCheck()) continue;
                     }
 #else
@@ -1442,7 +1443,12 @@ bool VMThread::TryPortablePersonCheck() {
             return true;
         }
     }
-    if (routine && ((routine->ID == 0x21a9 && routine->Instructions.size() == 19) ||
+    bool predicates = PortableChoicePredicates && machine.ActiveChoiceLookup;
+#if defined(__vita__)
+    if (FSO::Common::VitaVmMetadataTrace::Enabled) predicates = false;
+#endif
+    if (routine && ((predicates && routine->ID == 0x2190 && routine->Instructions.size() == 20) ||
+        (routine->ID == 0x21a9 && routine->Instructions.size() == 19) ||
         (routine->ID == 0x2055 && routine->Instructions.size() == 35)) && frame.InstructionPointer == 0 &&
         frame.SpecialResult == VMSpecialResult::Normal && frame.PrimitiveState == 0 &&
         !frame.TS1LegacyReach && !frame.ActionTree && Context->Primitives[2] &&
@@ -1451,19 +1457,27 @@ bool VMThread::TryPortablePersonCheck() {
         using Op = Primitives::VMExpressionOperator;
         using Scope = Scopes::VMVariableScope;
         const auto& sequence = routine->Instructions;
-        // Read every operand live. The caller and target can change between checks.
-        // Unsupported instructions, breakpoints and cyclic code stay in the interpreter.
+        // Resolve avatar types once per check, but read live values on every
+        // branch. Unsupported instructions and cycles resume in the interpreter.
+        auto* caller = predicates ? dynamic_cast<VMAvatar*>(frame.Caller) : nullptr;
+        auto* target = predicates ? dynamic_cast<VMAvatar*>(frame.StackObject) : nullptr;
         const auto read = [&](Scope scope, int16_t field) -> int32_t {
             if (scope == Scope::Literal) return field;
+            if (caller && scope == Scope::MyPersonData) return caller->GetPersonData(VMPersonDataVariable(field));
+            if (target && scope == Scope::StackObjectPersonData) return target->GetPersonData(VMPersonDataVariable(field));
+            if (caller && scope == Scope::MyMotives) return caller->GetMotiveData(VMMotive(field));
+            if (target && scope == Scope::StackObjectMotives) return target->GetMotiveData(VMMotive(field));
             return Utils::VMMemory::GetVariable(&frame, scope, field);
         };
-        const auto allowed = [](Scope scope, int16_t field) {
+        const auto allowed = [predicates](Scope scope, int16_t field) {
             switch (scope) {
                 case Scope::Literal:
                 case Scope::StackObjectID:
                 case Scope::MyPersonData:
                 case Scope::StackObjectPersonData:
                 case Scope::Tuning: return true;
+                case Scope::MyMotives:
+                case Scope::StackObjectMotives: return predicates;
                 case Scope::MyObject:
                 case Scope::StackObject: return field != int16_t(VMStackObjectVariable::LockoutCount);
                 default: return false;
@@ -1480,8 +1494,11 @@ bool VMThread::TryPortablePersonCheck() {
             const auto& op = static_cast<const Primitives::VMExpressionOperand&>(*instruction.Operand);
             if (!allowed(op.LhsOwner, op.LhsData) || !allowed(op.RhsOwner, op.RhsData)) return false;
             if (op.Operator != Op::Equals && op.Operator != Op::LessThan && op.Operator != Op::IsFlagSet) return false;
+            // TS1 uses Room < 1024 to compare levels. Only a different
+            // literal is known to be a regular signed comparison here.
             if (op.Operator == Op::LessThan && op.LhsOwner == Scope::MyObject &&
-                op.LhsData == int16_t(VMStackObjectVariable::Room)) return false;
+                op.LhsData == int16_t(VMStackObjectVariable::Room) &&
+                (!predicates || op.RhsOwner != Scope::Literal || op.RhsData == 1024)) return false;
             const int32_t lhs = read(op.LhsOwner, op.LhsData);
             const int32_t rhs = read(op.RhsOwner, op.RhsData);
             bool pass = lhs == rhs;

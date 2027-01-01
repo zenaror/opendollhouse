@@ -942,6 +942,9 @@ int Run(Options options) {
     FSO::SimAntics::Engine::VMThread::PortableDirectChecks =
         FSO::SimAntics::Engine::VMThread::PortableChoiceLookup &&
         executionFeature("vita-vm-direct-checks", traceMarkerError);
+    FSO::SimAntics::Engine::VMThread::PortableChoicePredicates =
+        FSO::SimAntics::Engine::VMThread::PortableChoiceLookup &&
+        executionFeature("vita-vm-choice-predicates", traceMarkerError);
 #endif
     FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =
         featureEnabled("vita-native-sprite-texel-axes", traceMarkerError);
