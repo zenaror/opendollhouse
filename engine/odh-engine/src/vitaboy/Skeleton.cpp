@@ -5,6 +5,7 @@
  */
 // FSO.Vitaboy.Skeleton (sims.common/rendering/vitaboy/Skeleton.cs)
 #include "vitaboy/Skeleton.h"
+#include "common/TS1TickPolicy.h"
 #include "vitaboy/BCFReadProxy.h"
 
 namespace FSO { namespace Vitaboy {
@@ -115,7 +116,21 @@ void Skeleton::ComputeBonePositions(Bone* bone, const Matrix& world) {
     auto translateMatrix = Matrix::CreateTranslation(bone->Translation);
     auto rotationMatrix = Matrix::CreateFromQuaternion(bone->Rotation);
 
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // A rotation has no translation and a homogeneous last column. Fold
+    // the local translation into its last row before composing the parent.
+    // Preserve addition of positive zero for negative-zero translations.
+    Matrix myWorld;
+    if (FSO::Common::TS1TickPolicy::NativePoseMath) {
+        rotationMatrix.M41 = 0.f + translateMatrix.M41;
+        rotationMatrix.M42 = 0.f + translateMatrix.M42;
+        rotationMatrix.M43 = 0.f + translateMatrix.M43;
+        myWorld = rotationMatrix * world;
+    } else
+        myWorld = (rotationMatrix * translateMatrix) * world;
+#else
     auto myWorld = (rotationMatrix * translateMatrix) * world;
+#endif
     bone->AbsolutePosition = Transform(Vector3(0, 0, 0), myWorld);
     bone->AbsoluteMatrix = myWorld;
 

@@ -72,6 +72,11 @@ int main() {
             const Quaternion a(value(row[1]),value(row[2]),value(row[3]),value(row[4]));
             const Quaternion b(value(row[5]),value(row[6]),value(row[7]),value(row[8]));
             TS1BlendQuaternion(a,b,value(row[0]),out);
+            Quaternion native=b;
+            TS1BlendQuaternion<true>(a,native,value(row[0]),native);
+            check(bits(out.X)==bits(native.X)&&bits(out.Y)==bits(native.Y)&&
+                  bits(out.Z)==bits(native.Z)&&bits(out.W)==bits(native.W),
+                  "binary32 register blend matches original with aliased input");
             check(bits(out.X)==row[9]&&bits(out.Y)==row[10]&&bits(out.Z)==row[11]&&bits(out.W)==row[12],
                 "literal original x86 quaternion result matches every component bit");
         }

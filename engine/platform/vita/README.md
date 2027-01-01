@@ -183,6 +183,9 @@ Additional private candidates are selected independently:
 - `vita-vm-event-bindings` (private, off by default) indexes resolved motions
   with time properties when binding an animation. Clips above 64 motions use
   the full scan. Playback order, priority checks and cursors stay live.
+- `vita-vm-pose-math` (private, off by default) uses binary32 register
+  rounding barriers in bound quaternion blends on supported GCC builds
+  and folds local translation into bone transforms. No poses are skipped.
 - `vita-vm-rotation-window` (private, off by default) shares the fractional
   rotation weight across bound bones and skips unused second keys.
 - `vita-route-search-storage` (private, off by default) requires

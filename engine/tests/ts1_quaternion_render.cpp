@@ -3,6 +3,7 @@
 #include "vitaboy/Animator.h"
 #include "common/TS1TickPolicy.h"
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 using namespace FSO::Vitaboy;
 namespace {
@@ -128,6 +129,27 @@ int main() {
         Animator::RenderFrameTS1(&avatar,&clip,1,-1,0.25f,false);
         check(near(sampled->Rotation.Z,0.316227766f)&&near(sampled->Rotation.W,0.948683298f),
             "TS1 layer weight belongs to sampled pose rather than existing pose");
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        auto& native = FSO::Common::TS1TickPolicy::NativePoseMath;
+        const bool previous=native;
+        const std::vector<Bone*> bound{sampled};
+        const auto parent=Matrix::CreateRotationY(0.61f)*Matrix::CreateTranslation(-2,4,1);
+        sampled->Translation=Vector3(-0.f,2.f,-3.f);
+        for (float phase : {0.f,0.005f,0.19f,0.5f,0.995f}) {
+            auto sample = [&](bool fast) {
+                native=fast;
+                sampled->Rotation=Quaternion(0,0,-1,0);
+                Animator::RenderFrameTS1Bound(&avatar,&clip,bound,0,phase,0.33f,false,1,1);
+                avatar.Skeleton->ComputeBonePositions(sampled,parent);
+                return sampled->AbsoluteMatrix;
+            };
+            const auto ordinary=sample(false);
+            const auto accelerated=sample(true);
+            check(!std::memcmp(&ordinary,&accelerated,sizeof(Matrix)),
+                  "bound layer and translated bone retain exact world matrix");
+        }
+        native=previous;
+#endif
         clip.Rotations={Quaternion(0,0,0,2),Quaternion(0,0,0,2)};
         Animator::RenderFrameTS1(&avatar,&clip,0,0.5f,1.0f,false);
         check(sampled->Rotation.W==2,"identical authored keys bypass normalization");

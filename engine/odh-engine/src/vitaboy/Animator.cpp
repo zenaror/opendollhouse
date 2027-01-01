@@ -63,7 +63,7 @@ void Animator::Update(int64_t timeMs) {
 }
 
 namespace {
-template<bool Bound = false>
+template<bool Bound = false, bool Native = false>
 AnimationStatus RenderFrameProfile(Avatar*, Animation*, int32_t, float, float, bool, bool,
                                    int32_t, int32_t, const std::vector<Bone*>* = nullptr);
 }
@@ -83,12 +83,17 @@ AnimationStatus Animator::RenderFrameTS1Bound(Avatar* avatar, Animation* animati
         bool loop, int32_t translationMode, int32_t rotationMode) {
     if (!animation || bindings.size() != animation->Motions.size())
         return RenderFrameTS1(avatar, animation, frame, fraction, weight, loop, translationMode, rotationMode);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    if (FSO::Common::TS1TickPolicy::NativePoseMath)
+        return RenderFrameProfile<true, true>(avatar, animation, frame, fraction, weight, loop,
+                                              true, translationMode, rotationMode, &bindings);
+#endif
     return RenderFrameProfile<true>(avatar, animation, frame, fraction, weight, loop,
                                     true, translationMode, rotationMode, &bindings);
 }
 
 namespace {
-template<bool Bound>
+template<bool Bound, bool Native>
 AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t frame,
                                    float fraction, float weight, bool loop, bool originalPose,
                                    int32_t translationMode, int32_t rotationMode,
@@ -159,7 +164,7 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                             const float firstWeight = sharedWindow ? firstKey : TS1QuaternionRound(1.0f - fraction);
                             if (firstWeight > 0.01f && (quat1.X != quat2.X || quat1.Y != quat2.Y
                                 || quat1.Z != quat2.Z || quat1.W != quat2.W))
-                                TS1BlendQuaternion(quat1, quat2, firstWeight, quat);
+                                TS1BlendQuaternion<Native>(quat1, quat2, firstWeight, quat);
                         } else quat = Quaternion::Slerp(quat1, quat2, fraction);
                     } else {
                         quat = R[i1];
@@ -168,7 +173,7 @@ AnimationStatus RenderFrameProfile(Avatar* avatar, Animation* animation, int32_t
                         if (direct || weight >= 1.0f) bone->Rotation = quat;
                         else if (quat.X != bone->Rotation.X || quat.Y != bone->Rotation.Y
                             || quat.Z != bone->Rotation.Z || quat.W != bone->Rotation.W)
-                            TS1BlendQuaternion(quat, bone->Rotation, weight, bone->Rotation);
+                            TS1BlendQuaternion<Native>(quat, bone->Rotation, weight, bone->Rotation);
                     } else if (weight == 1) bone->Rotation = quat;
                     else bone->Rotation = Quaternion::Slerp(bone->Rotation, quat, weight);
                 }
