@@ -637,15 +637,15 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed, bool allo
 #if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
         inlineBatch = bool(_Cfg.CompletedBatch);
         if (inlineBatch) start = Now();
-        const auto initialTick = setupArrival ? s.VM()->Context->Clock->Ticks : 0;
-#endif
-        AdvanceLiveSimulation(s, lot, dtMs,_Cfg.VMBudgetMs);
-#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
-        // Finish arrival placement behind the travel artwork. Credit at most
-        // two ordinary periods before the first draw. Keep every owner pass,
-        // including route checks, on the normal simulation path.
-        if (setupArrival && newLot && _Cfg.PortableFramePacing && _Cfg.PortableSimulationDebt &&
-            _Cfg.PortableOwnerDeadlineReached && _TS1Cadence.RawSpeed() == 760) {
+        // During a fresh trip the loading picture still owns the screen.
+        // Finish the first charged sweep in bounded slices too. Otherwise a
+        // deadline in that sweep skips all placement work until after input.
+        const bool prepareArrival = setupArrival && newLot && _Cfg.PortableFramePacing &&
+            _Cfg.PortableSimulationDebt && _Cfg.PortableOwnerDeadlineReached &&
+            CanContinuePortableSimulation();
+        const auto initialTick = prepareArrival ? s.VM()->Context->Clock->Ticks : 0;
+        AdvanceLiveSimulation(s, lot, dtMs, _Cfg.VMBudgetMs, prepareArrival);
+        if (prepareArrival && _TS1Cadence.RawSpeed() == 760) {
             for (int i = 1; i <= 2 && CanContinuePortableSimulation(); ++i) {
                 if (s.VM()->PortableOwnerSweepPending() ||
                     s.VM()->Context->Clock->Ticks != initialTick + i) break;
@@ -655,6 +655,8 @@ void App::LiveFrame(const AppInput& in, double dtMs, bool* suppressed, bool allo
             }
         }
         if (inlineBatch) advance = Now();
+#else
+        AdvanceLiveSimulation(s, lot, dtMs,_Cfg.VMBudgetMs);
 #endif
         entryMark("vm");
         SaveInitialVacationVisit();
