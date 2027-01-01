@@ -1044,6 +1044,8 @@ int Run(Options options) {
     const bool warmVisitorTextures=privateMeasurement &&
         probeMarker("vita-native-visitor-textures", traceMarkerError);
     // Use the same regular SELF to measure loading with private read-ahead on or off.
+    const bool warmResidentVisitors = warmVisitorTextures &&
+        probeMarker("vita-native-resident-visitors", traceMarkerError);
     const bool readPetEffects=executionFeature("vita-native-pet-effects",traceMarkerError);
     const bool readObjects=warmVisitorTextures || featureEnabled(objectReadAheadMarker, traceMarkerError) ||
         probeMarker(objectReadAheadMarker, traceMarkerError);
@@ -1964,8 +1966,10 @@ int Run(Options options) {
         config.PreparePortableLotResources = [&, remaining = 2u](simapp::LotSession& lot) mutable {
             if (nativeLotSpritePrefetch) odh::vita::PrepareLotSpritePayloads(lot);
             if (nativeObjectReadAhead) {
-                if (readObjects) nativeObjectReadAhead->Bind(lot);
-                else nativeObjectReadAhead->Clear();
+                if (readObjects) {
+                    nativeObjectReadAhead->Bind(lot);
+                    if (warmResidentVisitors) nativeObjectReadAhead->PrepareResidentVisitors(lot);
+                } else nativeObjectReadAhead->Clear();
                 if (readPetEffects) nativeObjectReadAhead->PreparePetEffects(lot);
                 if (readFame) nativeObjectReadAhead->PrepareFameResources(lot,warmFame);
             }

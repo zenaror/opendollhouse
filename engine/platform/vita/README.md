@@ -165,6 +165,12 @@ Additional private candidates are selected independently:
   that search and the interpreter can combine supported checks and object
   scans. It reads live values and keeps the original candidate order and
   instruction counts. Unsupported instructions use the ordinary interpreter.
+- `vita-native-resident-visitors` (private, off by default) supplements the
+  combined Magic Town visitor bank with up to 24 occupied-household character
+  files, excluding the travelling family. It reserves at most 20 KiB per
+  character for IFF windows, 768 KiB for archived suits and meshes and
+  1536 KiB for textures, excluding allocator and container overhead.
+  This does not create, move or choose any Sim.
 - `vita-native-idle-window` (private, off by default) requires combined Magic
   visitor prefetch, textures and ranges. During lot loading, stage up to
   448 KiB of contiguous idle clips in the existing lot cache. Missing,

@@ -15,6 +15,7 @@ public:
                              bool warmVisitorRanges = false, bool warmLoose = false,
                              bool warmIdleWindow = false);
     ~ObjectReadAhead() override;
+    void PrepareResidentVisitors(simapp::LotSession& lot);
     void Bind(simapp::LotSession& lot);
     void PrepareFameResources(simapp::LotSession& lot, bool decodeTextures=false);
     void PreparePetEffects(simapp::LotSession& lot);

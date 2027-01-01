@@ -10,6 +10,7 @@
 #include "vitaboy/Outfit.h"
 #include "files/formats/iff/PIFFRegistry.h"
 #include "files/formats/iff/chunks/OBJD.h"
+#include "files/formats/iff/chunks/FAMI.h"
 #include "files/formats/iff/chunks/STR.h"
 #include "odh/ts1_texture_name.hpp"
 #include "app/LotSession.h"
@@ -207,12 +208,13 @@ struct LooseSkins {
 void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
                                  FSO::Content::TS1::TS1AvatarTextureProvider& textures,
                                  VisitorFiles* windows, size_t& retained,
-                                 std::vector<std::string>& suits, LooseSkins* loose) {
+                                 std::vector<std::string>& suits, LooseSkins* loose, bool households = false) {
     using FSO::Files::Formats::IFF::IffFile;
     using namespace FSO::Files::Formats::IFF::Chunks;
     using FSO::SimAntics::Engine::Utils::VMTS1Travel;
     using FSO::Vitaboy::Outfit;
-    size_t remaining=VisitorTextureBudget, people=0, prepared=0;
+    const size_t budget = households ? 1536u * 1024 : VisitorTextureBudget;
+    size_t remaining=budget, people=0, prepared=0;
     try {
         std::unordered_set<std::string> seen;
         std::vector<uint8_t> bytes;
@@ -248,7 +250,7 @@ void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
                     auto text=body->GetString(index);
                     if (index==1) text.resize(std::min(text.size(),text.find(';')));
                     if (text.find_first_of(";*?")!=std::string::npos) continue;
-                    if (windows && index==1) {
+                    if (windows && (index==1 || (households && index==2))) {
                         const auto comma=text.find(',');
                         const auto equal=text.find('=');
                         if (comma>0 && comma<equal && equal!=std::string::npos)
@@ -272,8 +274,8 @@ void PrepareMagicVisitorTextures(const std::vector<std::string>& files,
     } catch (const std::bad_alloc&) {
         // Prepared textures are ordinary cache entries and remain valid.
     }
-    std::printf("[vita-native-visitor-textures] people=%zu prepared=%zu bytes=%zu\n",
-                people,prepared,VisitorTextureBudget-remaining);
+    std::printf("[vita-native-%s-textures] people=%zu prepared=%zu bytes=%zu\n",
+                households ? "resident" : "visitor",people,prepared,budget-remaining);
 }
 #endif
 
@@ -927,6 +929,66 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
     } catch (const std::bad_alloc&) {
         // An incomplete cache is never published. FilePool handles misses.
     }
+}
+
+// Magic Town can admit ordinary neighbours as well as its generated cohort.
+// Prepare only installed household resources. Never select a visitor or
+// advance either RNG. The household and character tables are already live.
+void ObjectReadAhead::PrepareResidentVisitors(simapp::LotSession& lot) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    using FSO::SimAntics::Engine::Utils::VMTS1Travel;
+    if (!lot.VM() || !VMTS1Travel::IsMagicTownVisitLot(lot.HouseNumber) ||
+        !P->WarmMagicVisitors || !P->WarmVisitorTextures || !P->WarmVisitorRanges) return;
+    auto* content = FSO::Content::Content::Get();
+    auto* avatars = FSO::Content::TS1::TS1AvatarContent::Get();
+    if (!content || !content->WorldObjects || !content->Neighborhood ||
+        !avatars || !avatars->Initialized()) return;
+    const auto& hood = *content->Neighborhood;
+    uint64_t generation;
+    {
+        std::lock_guard<std::mutex> lock(P->Mutex);
+        if (P->Visitors.empty()) return;
+        generation = P->Generation;
+    }
+    try {
+        constexpr size_t maxFiles = 24;
+        std::vector<std::string> paths;
+        // House numbers establish deterministic priority if the budget fills.
+        for (int house = 1; house <= 99 && paths.size() < maxFiles; ++house) {
+            const auto family = hood.FamilyForHouse.find(house);
+            if (family == hood.FamilyForHouse.end() || !family->second ||
+                family->second == hood.GameState.ActiveFamily || house == hood.GameState.ReturnHouse) continue;
+            for (auto guid : family->second->FamilyGUIDs) {
+                const auto it = content->WorldObjects->Entries.find(guid);
+                if (it == content->WorldObjects->Entries.end() || !it->second.Person ||
+                    it->second.Source != FSO::Content::GameObjectSource::Standalone) continue;
+                const auto& path = it->second.FileName;
+                if (std::find(paths.begin(), paths.end(), path) == paths.end()) paths.push_back(path);
+                if (paths.size() == maxFiles) break;
+            }
+        }
+        if (paths.empty()) return;
+        VisitorFiles windows;
+        size_t retained = 0;
+        std::vector<std::string> suits;
+        PrepareMagicVisitorTextures(paths, avatars->AvatarTextures, &windows,
+                                    retained, suits, nullptr, true);
+        std::vector<ReadAheadPart> parts;
+        const auto bytes = PrepareVisitorSuits(suits, avatars->TS1Global, parts);
+        std::lock_guard<std::mutex> lock(P->Mutex);
+        if (P->Generation != generation) return;
+        P->Parts.reserve(P->Parts.size() + parts.size());
+        P->Visitors.merge(windows);
+        for (auto& part : parts) P->Parts.push_back(std::move(part));
+        P->Usage.VisitorFiles = P->Visitors.size();
+        P->Usage.VisitorRawBytes += retained;
+        P->Usage.RawBytes += bytes;
+    } catch (const std::bad_alloc&) {
+        // Existing visitor bank remains available, misses use the source files.
+    }
+#else
+    (void)lot;
+#endif
 }
 
 // Home Fame Decay draws two members of the Studio celebrity cohort at runtime.
