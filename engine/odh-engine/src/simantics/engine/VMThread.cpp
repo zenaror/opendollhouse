@@ -24,6 +24,7 @@
 #include "simantics/engine/VMSimanticsException.h"
 #include "simantics/primitives/VMBreakPoint.h"
 #include "simantics/primitives/VMExpression.h"
+#include "simantics/primitives/VMRelationship.h"
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
 #include "simantics/engine/ChoiceLookup.h"
 #include "simantics/primitives/VMGenericTSOCall.h"
@@ -996,6 +997,9 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                         if (!borrowed) pin = Stack.back();
                         if (PortableDirectChecks && instructionBudget == MAX_LOOP_COUNT) {
                             const auto id = currentFrame->GetCurrentInstruction().Opcode;
+                            if (FSO::Common::TS1TickPolicy::SocialBlock &&
+                                (id == 8230 || id == 8591 || id == 8618 || id == 8473) &&
+                                TrySocialBlock(*currentFrame, id)) continue;
                             if (id == 2 && FSO::Common::TS1TickPolicy::ChoiceWords &&
                                 machine.ActiveChoiceLookup && TryChoiceWords(*currentFrame))
                                 continue;
@@ -1375,7 +1379,7 @@ bool ZoneTest(const VMRoutine* routine) {
 // Social checks often run a sequence of word operations before calling
 // another tree. Only frame-local storage can be written here. Never reuse a
 // decision or skip script calls, random draws, or changes to advertisements.
-bool VMThread::TryChoiceWords(VMStackFrame& frame) {
+bool VMThread::TryChoiceWords(VMStackFrame& frame, uint8_t* branch) {
     if (ThreadBreak != VMThreadBreakMode::Active || TS1SynchronousActive ||
         TS1NamedCheckActive || frame.PrimitiveState || frame.TS1LegacyReach ||
         !Context->Primitives[2]) return false;
@@ -1398,12 +1402,19 @@ bool VMThread::TryChoiceWords(VMStackFrame& frame) {
         else if (scope == Scope::Global && uint16_t(field) < Context->VM->GlobalState.size())
             value = Context->VM->GetGlobalValue(uint16_t(field));
         else if (scope == Scope::MyObject && field == int16_t(VMStackObjectVariable::ObjectId) &&
-                 frame.Caller && FSO::Common::TS1TickPolicy::ChoiceZones)
+                 frame.Caller && (branch || FSO::Common::TS1TickPolicy::ChoiceZones))
             value = frame.Caller->GetValue(VMStackObjectVariable::ObjectId);
         else if (scope == Scope::MyPersonData || scope == Scope::StackObjectPersonData) {
             auto* sim = ScriptPerson(scope == Scope::MyPersonData ? frame.Caller : frame.StackObject);
             if (!sim || uint16_t(field) > 100) return false;
             value = sim->GetPersonData(VMPersonDataVariable(field));
+        } else if (branch && (scope == Scope::Tuning || scope == Scope::MyMotives ||
+                             scope == Scope::StackObjectMotives ||
+                             ((scope == Scope::MyObject || scope == Scope::StackObject) &&
+                              (field == 34 || field == int16_t(VMStackObjectVariable::Room))) ||
+                             (scope == Scope::StackObjectAttributes && field == 0 && frame.StackObject) ||
+                             (scope == Scope::StackObjectSlot && field == 0 && frame.StackObject))) {
+            value = Utils::VMMemory::GetVariable(&frame, scope, field);
         } else if (auto* p = word(scope, field)) value = *p;
         else return false;
         return true;
@@ -1414,6 +1425,9 @@ bool VMThread::TryChoiceWords(VMStackFrame& frame) {
         auto& ins = frame.GetCurrentInstruction();
         if (ins.Opcode != 2 || ins.Breakpoint || !ins.Operand) return false;
         const auto& a = static_cast<const Primitives::VMExpressionOperand&>(*ins.Operand);
+        if (branch && (ins.TruePointer == 253 || (ins.FalsePointer == 253 && a.Operator != Op::Assign))) return false;
+        if (branch && a.LhsOwner == Scope::MyObject && a.LhsData == int16_t(VMStackObjectVariable::Room) &&
+            (a.RhsOwner != Scope::Literal || a.RhsData == 1024)) return false;
         int lhs = 0, rhs;
         if (a.Operator != Op::Assign && !read(a.LhsOwner, a.LhsData, lhs)) return false;
         if (!read(a.RhsOwner, a.RhsData, rhs)) return false;
@@ -1443,7 +1457,8 @@ bool VMThread::TryChoiceWords(VMStackFrame& frame) {
         auto& code = frame.Routine->Instructions;
         if (next >= 253 || next >= code.size() || code[next].Breakpoint ||
             code[next].Opcode != 2 || TicksThisFrame >= MAX_CHECK_LOOP_COUNT) {
-            HandleResult(&frame, &ins, pass ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
+            if (branch) *branch = next;
+            else HandleResult(&frame, &ins, pass ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
             return true;
         }
         frame.InstructionPointer = next;
@@ -1570,7 +1585,122 @@ bool VMThread::TryPersonFlagWalk(VMStackFrame& frame) {
     return true;
 }
 
-bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
+// TS1 social checks often share a predicate but not the inputs. Execute the
+// predicate on fresh scratch frames. On the first general operation move the
+// live continuation to the ordinary stack, never replay a completed branch.
+bool VMThread::TrySocialBlock(VMStackFrame& parent, uint16_t id) {
+    auto* lookup = Context->VM->ActiveChoiceLookup;
+    if (!lookup || !TS1CallWords || !parent.CodeOwner || parent.ActionTree ||
+        ThreadBreak != VMThreadBreakMode::Active || TS1SynchronousActive || TS1NamedCheckActive ||
+        !TS1CheckedInteraction || Stack.size() != 1 || Entity->GetBadObjects() ||
+        !FSO::Common::TS1TickPolicy::ChoiceWords || !FSO::Common::TS1TickPolicy::SocialChecks)
+        return false;
+#if defined(__vita__)
+    if (FSO::Common::VitaLotTrace::Enabled || FSO::Common::VitaVmMetadataTrace::Enabled) return false;
+#endif
+    auto* source = parent.ScopeResource();
+    if (!source || !source->SemiGlobal) return false;
+    auto& frames = lookup->social;
+    size_t offsets[3]{TS1FrameEnd(), 0, 0};
+    int depth = 0;
+    auto enter = [&](VMStackFrame& caller, uint16_t number) {
+        auto& ins = caller.GetCurrentInstruction();
+        if (ins.Breakpoint || !ins.Operand || ins.TruePointer == 253 || ins.FalsePointer == 253) return false;
+        auto* tree = number == 488 ? lookup->Get(parent.Global()->Resource, number)
+                                   : lookup->Get(source->SemiGlobal, number);
+        auto* routine = tree ? lookup->Assemble(tree) : nullptr;
+        if (!routine || routine->ID != number || routine->Arguments || routine->Locals > 5 ||
+            routine->Instructions.empty() || routine->Instructions[0].Breakpoint) return false;
+        auto& child = frames[depth];
+        child.Thread = this;
+        child.Routine = routine;
+        child.InstructionPointer = 0;
+        child.Caller = caller.Caller;
+        child.Callee = caller.Callee;
+        child.StackObject = caller.StackObject;
+        child.StackObjectRawID = caller.StackObjectRawID;
+        child.CodeOwner = caller.CodeOwner;
+        const auto& args = static_cast<Primitives::VMSubRoutineOperand&>(*ins.Operand);
+        child.Args.resize(4);
+        for (unsigned i = 0; i < 4; ++i) {
+            const int16_t value = args.Arguments[i];
+            child.Args[i] = value == -1 && args.UseTemp0() ? TempRegisters[i] : value;
+        }
+        child.Locals.assign(routine->Locals, 0);
+        const auto begin = offsets[depth] + TS1CallHeaderWords;
+        if (routine->Locals && begin < TS1CallWords->size())
+            std::copy_n(TS1CallWords->begin() + begin,
+                        std::min(child.Locals.size(), TS1CallWords->size() - begin), child.Locals.begin());
+        return true;
+    };
+    if (!enter(parent, id)) return false;
+    for (;;) {
+        auto& frame = frames[depth];
+        auto& ins = frame.GetCurrentInstruction();
+        if (TicksThisFrame >= MAX_CHECK_LOOP_COUNT || ins.Breakpoint || !ins.Operand ||
+            ins.TruePointer == 253 || (ins.FalsePointer == 253 && ins.Opcode != 2)) break;
+        const auto op = ins.Opcode;
+        uint8_t next = 0;
+        ++TicksThisFrame;
+        if (op == 2) {
+            if (!TryChoiceWords(frame, &next)) { --TicksThisFrame; break; }
+        } else if (op == 321 || op == 424 || op == 365 || op == 355) {
+            if (!TryPortableChoiceCall(frame, op, &next, offsets[depth] + TS1FrameWords(frame))) {
+                --TicksThisFrame;
+                break;
+            }
+        } else if (op == 26 && Context->Primitives[26]) {
+            // Even a read may create a relationship. Run the handler once,
+            // and only with a frame-local destination and ordinary exits.
+            auto* handler = Context->Primitives[26]->GetHandler();
+            auto* rel = dynamic_cast<Primitives::VMRelationshipOperand*>(ins.Operand.get());
+            if (!handler || typeid(*handler) != typeid(Primitives::VMRelationship) ||
+                !rel || rel->SetMode() != 0 || rel->Mode > 1 ||
+                rel->VarScope != Scopes::VMVariableScope::Local ||
+                uint16_t(rel->VarData) >= frame.Locals.size()) {
+                --TicksThisFrame;
+                break;
+            }
+            auto result = handler->Execute(&frame, rel);
+            next = result == VMPrimitiveExitCode::GOTO_TRUE ? ins.TruePointer : ins.FalsePointer;
+        } else if ((depth == 0 && (op == 8277 || op == 8592 || op == 8617)) ||
+                   (depth == 1 && op == 488 && Context->Globals)) {
+            offsets[depth+1] = offsets[depth] + TS1FrameWords(frame);
+            ++depth;
+            if (enter(frame, op)) continue;
+            --depth;
+            --TicksThisFrame;
+            break;
+        } else {
+            --TicksThisFrame;
+            break;
+        }
+        while (next >= 254) {
+            auto& finished = frames[depth];
+            finished.InstructionPointer = next;
+            RetainTS1Frame(offsets[depth], finished);
+            LastStackExitCode = next == 254 ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE;
+            if (!depth) {
+                MoveToInstruction(&parent, next == 254 ? parent.GetCurrentInstruction().TruePointer
+                                                       : parent.GetCurrentInstruction().FalsePointer, true);
+                return true;
+            }
+            --depth;
+            auto& call = frames[depth].GetCurrentInstruction();
+            next = next == 254 ? call.TruePointer : call.FalsePointer;
+        }
+        frames[depth].InstructionPointer = next;
+    }
+    for (int i = 0; i <= depth; ++i) {
+        auto live = AcquireCallFrame();
+        *live = frames[i];
+        Stack.push_back(std::move(live));
+    }
+    ContinueExecution = true;
+    return true;
+}
+
+bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id, uint8_t* branch, size_t base) {
     auto& machine = *Context->VM;
     auto* lookup = machine.ActiveChoiceLookup;
     if (!lookup || !TS1CallWords || parent.ActionTree || parent.GetCurrentInstruction().Breakpoint ||
@@ -1641,7 +1771,7 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
     }
     // Nested calls leave their words above the parent even after both return.
     // These shapes have no arguments, and the walk always writes its one local.
-    const auto offset = TS1FrameEnd();
+    const auto offset = branch ? base : TS1FrameEnd();
     auto& record = lookup->retained;
     if (scan) {
         record.Routine = scan;
@@ -1659,7 +1789,7 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
     // Social tests often branch directly from the residential check to
     // the downtown check. Keep the first return's local above the second
     // header. The parent may read those words on a later call.
-    if (id == 321 && !passed && FSO::Common::TS1TickPolicy::ChoiceZones &&
+    if (!branch && id == 321 && !passed && FSO::Common::TS1TickPolicy::ChoiceZones &&
         !Entity->GetBadObjects() && TicksThisFrame <= MAX_CHECK_LOOP_COUNT - 18) {
         const auto pc = parent.GetCurrentInstruction().FalsePointer;
         auto& code = parent.Routine->Instructions;
@@ -1682,6 +1812,10 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
     record.Routine = nullptr;
     TicksThisFrame += cost;
     LastStackExitCode = passed ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE;
+    if (branch) {
+        *branch = passed ? parent.GetCurrentInstruction().TruePointer : parent.GetCurrentInstruction().FalsePointer;
+        return true;
+    }
     HandleResult(&parent, &parent.GetCurrentInstruction(),
                  passed ? VMPrimitiveExitCode::GOTO_TRUE : VMPrimitiveExitCode::GOTO_FALSE);
     return true;

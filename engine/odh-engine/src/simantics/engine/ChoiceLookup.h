@@ -51,6 +51,9 @@ class ChoiceLookup {
 public:
     // Scratch for writing retained words only. Never placed on the VM stack.
     VMStackFrame retained;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    std::array<VMStackFrame, 3> social;
+#endif
     ChoiceLookup(VM& owner, bool enabled, bool prepare = false)
         : entries(enabled ? new (std::nothrow) Table{} : nullptr),
           compiled(prepare && entries ? new (std::nothrow) Compiled{} : nullptr),

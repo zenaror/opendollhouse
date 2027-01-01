@@ -624,6 +624,76 @@ static void personFlagWalk() {
     f.vm.EndPortableOwnerBudget();
 }
 
+static void socialBlock() {
+    using Scope = Scopes::VMVariableScope;
+    using Op = Primitives::VMExpressionOperator;
+    auto& enabled = FSO::Common::TS1TickPolicy::SocialBlock;
+    need(!enabled, "social block default");
+    Fixture f;
+    FSO::Content::GameGlobalResource semi(&f.iff,nullptr);
+    f.resource.SemiGlobal = &semi;
+    auto* outer = new BHAV();
+    outer->ChunkID = 8230;
+    outer->ChunkProcessed = true;
+    auto* inner = new BHAV();
+    inner->ChunkID = 8277;
+    inner->ChunkProcessed = true;
+    inner->Locals = 1;
+    BHAVInstruction invoke{};
+    invoke.Opcode = 8277;
+    invoke.TruePointer = 254;
+    invoke.FalsePointer = 255;
+    outer->Instructions.push_back(invoke);
+    auto expr = [&](Op op, Scope left, int l, Scope right, int r, int yes, int no) {
+        BHAVInstruction ins{};
+        ins.Opcode = 2;
+        ins.TruePointer = yes;
+        ins.FalsePointer = no;
+        Primitives::VMExpressionOperand a;
+        a.Operator = op;
+        a.LhsOwner = left;
+        a.LhsData = l;
+        a.RhsOwner = right;
+        a.RhsData = r;
+        a.Write(ins.Operand.data());
+        inner->Instructions.push_back(ins);
+    };
+    expr(Op::Assign, Scope::Local, 0, Scope::MyPersonData, int(VMPersonDataVariable::Gender), 1, 255);
+    expr(Op::Equals, Scope::Local, 0, Scope::Literal, 0, 255, 2);
+    expr(Op::MinusEquals, Scope::Local, 0, Scope::Literal, 1, 3, 255);
+    expr(Op::PlusEquals, Scope::MyObjectAttributes, 11, Scope::Local, 0, 254, 255);
+    f.iff.AddChunk(outer);
+    f.iff.AddChunk(inner);
+    auto& call = f.parent.Instructions.front();
+    call.Opcode = 8230;
+    call.Operand = std::make_unique<Primitives::VMSubRoutineOperand>();
+    call.TruePointer = 254;
+    call.FalsePointer = 255;
+    ChoiceLookup lookup(f.vm,true,true);
+    f.vm.BeginPortableOwnerPass([]{return false;});
+    VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = true;
+    FSO::Common::TS1TickPolicy::SocialChecks = FSO::Common::TS1TickPolicy::ChoiceWords = true;
+    TTABInteraction row;
+    for (bool active : {false,true}) {
+        enabled = active;
+        for (int gender : {0,4,0,5}) {
+            f.actor->SetPersonData(VMPersonDataVariable::Gender,gender);
+            f.actor->SetAttribute(11,7);
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = frame->StackObject = f.actor.get();
+            frame->CodeOwner = &f.person;
+            auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame,nullptr,nullptr,&row);
+            need(result == (gender ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "social block stale answer");
+            need(f.actor->GetAttribute(11) == (gender ? 6+gender : 7), "social block repeated/lost local update");
+        }
+    }
+    enabled = FSO::Common::TS1TickPolicy::SocialChecks = FSO::Common::TS1TickPolicy::ChoiceWords = false;
+    VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = false;
+    f.vm.EndPortableOwnerBudget();
+}
+
 static void choiceWords() {
     using Scope = Scopes::VMVariableScope;
     using Op = Primitives::VMExpressionOperator;
@@ -1026,6 +1096,7 @@ int main() {
         choiceLotBoundaries();
         residentialChoice();
         personFlagWalk();
+        socialBlock();
         choiceWords();
         socialPredicates();
 #endif

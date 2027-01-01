@@ -234,10 +234,11 @@ private:
     void EndCurrentInteraction(); // TS1(sims): FreeSO
     bool TryPortablePersonCheck();
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
-    bool TryChoiceWords(VMStackFrame& frame);
+    bool TrySocialBlock(VMStackFrame& parent, uint16_t id);
+    bool TryChoiceWords(VMStackFrame& frame, uint8_t* branch = nullptr);
     bool TryPersonFlagWalk(VMStackFrame& frame);
     bool TryPersonIdWalk(VMStackFrame& frame);
-    bool TryPortableChoiceCall(VMStackFrame& parent, uint16_t id);
+    bool TryPortableChoiceCall(VMStackFrame& parent, uint16_t id, uint8_t* branch = nullptr, size_t base = 0);
     bool TryPortableObjectTypeWalk(int32_t instructionBudget);
 #endif
     void NextInstruction();
