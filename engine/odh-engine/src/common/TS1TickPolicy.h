@@ -9,6 +9,7 @@ inline bool SocialChecks = false;
 inline bool PersonFlagWalk = false;
 inline bool ChoiceStack = false;
 inline bool ChoiceShapes = false;
+inline bool ChoiceZones = false;
 inline bool PersonIdWalk = false;
 inline bool ChoiceWords = false;
 inline bool NativePoseMath = false;

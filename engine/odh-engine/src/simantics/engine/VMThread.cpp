@@ -1397,6 +1397,9 @@ bool VMThread::TryChoiceWords(VMStackFrame& frame) {
         else if (scope == Scope::StackObjectID) value = frame.StackObjectID();
         else if (scope == Scope::Global && uint16_t(field) < Context->VM->GlobalState.size())
             value = Context->VM->GetGlobalValue(uint16_t(field));
+        else if (scope == Scope::MyObject && field == int16_t(VMStackObjectVariable::ObjectId) &&
+                 frame.Caller && FSO::Common::TS1TickPolicy::ChoiceZones)
+            value = frame.Caller->GetValue(VMStackObjectVariable::ObjectId);
         else if (scope == Scope::MyPersonData || scope == Scope::StackObjectPersonData) {
             auto* sim = ScriptPerson(scope == Scope::MyPersonData ? frame.Caller : frame.StackObject);
             if (!sim || uint16_t(field) > 100) return false;
@@ -1652,6 +1655,29 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
         record.StackObjectRawID = target;
         record.InstructionPointer = passed ? 254 : 255;
         RetainTS1Frame(offset, record);
+    }
+    // Social tests often branch directly from the residential check to
+    // the downtown check. Keep the first return's local above the second
+    // header. The parent may read those words on a later call.
+    if (id == 321 && !passed && FSO::Common::TS1TickPolicy::ChoiceZones &&
+        !Entity->GetBadObjects() && TicksThisFrame <= MAX_CHECK_LOOP_COUNT - 18) {
+        const auto pc = parent.GetCurrentInstruction().FalsePointer;
+        auto& code = parent.Routine->Instructions;
+        if (pc < 253 && pc < code.size() && code[pc].Opcode == 424 &&
+            code[pc].Operand && !code[pc].Breakpoint) {
+            auto* next = resolve(424);
+            if (next && matches(Shape::Zone, next, [&] { return ZoneTest(next); })) {
+                // This is a normal non-terminal MoveToInstruction. Charge
+                // the call and only the comparisons reached by this lot.
+                MoveToInstruction(&parent, pc, true);
+                const auto lot = machine.GetGlobalValue(10);
+                cost += 2 + (lot >= 40);
+                passed = lot >= 40 && lot <= 49;
+                record.Routine = next;
+                record.InstructionPointer = passed ? 254 : 255;
+                RetainTS1Frame(offset, record);
+            }
+        }
     }
     record.Routine = nullptr;
     TicksThisFrame += cost;

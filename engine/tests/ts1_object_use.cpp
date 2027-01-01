@@ -782,6 +782,29 @@ static void choiceFrameLifetime() {
     f.vm.EndPortableOwnerBudget();
 }
 
+static void addDowntownTest(Fixture& f) {
+    auto* tree = new BHAV();
+    tree->ChunkID = 424;
+    tree->ChunkProcessed = true;
+    auto compare = [&](Primitives::VMExpressionOperator op, int value, int yes) {
+        BHAVInstruction ins;
+        ins.Opcode = 2;
+        ins.TruePointer = yes;
+        ins.FalsePointer = 255;
+        Primitives::VMExpressionOperand operand;
+        operand.Operator = op;
+        operand.LhsOwner = Scopes::VMVariableScope::Global;
+        operand.LhsData = 10;
+        operand.RhsOwner = Scopes::VMVariableScope::Literal;
+        operand.RhsData = value;
+        operand.Write(ins.Operand.data());
+        tree->Instructions.push_back(ins);
+    };
+    compare(Primitives::VMExpressionOperator::GreaterThanOrEqualTo,40,1);
+    compare(Primitives::VMExpressionOperator::LessThanOrEqualTo,49,254);
+    f.iff.AddChunk(tree);
+}
+
 static void residentialChoice() {
     using Scope = Scopes::VMVariableScope;
     using Op = Primitives::VMExpressionOperator;
@@ -790,6 +813,7 @@ static void residentialChoice() {
     tree->ChunkID = 321;
     tree->ChunkProcessed = true;
     tree->Locals = 1;
+    addDowntownTest(f);
     auto expression = [&](Op op, Scope lhs, Scope rhs, int field, int yes, int no) {
         BHAVInstruction ins;
         ins.Opcode = 2;
@@ -850,32 +874,51 @@ static void residentialChoice() {
             need(f.thread().TempRegisters[0] == -127, "residential choice changed temp zero");
         }
     }
+    // A non-residential branch can immediately call the downtown check,
+    // then compare the caller ID against a global using the same frame.
+    auto& zones = FSO::Common::TS1TickPolicy::ChoiceZones;
+    need(!zones, "choice zoning default");
+    FSO::Common::TS1TickPolicy::ChoiceWords = true;
+    auto& code = f.parent.Instructions;
+    code.resize(3);
+    code[0].FalsePointer = 1;
+    code[1].Opcode = 424;
+    code[1].Operand = std::make_unique<Primitives::VMSubRoutineOperand>();
+    code[1].TruePointer = 254;
+    code[1].FalsePointer = 2;
+    auto compare = std::make_unique<Primitives::VMExpressionOperand>();
+    compare->Operator = Op::NotEqualTo;
+    compare->LhsOwner = Scope::MyObject;
+    compare->LhsData = int(VMStackObjectVariable::ObjectId);
+    compare->RhsOwner = Scope::Global;
+    compare->RhsData = 3;
+    code[2].Opcode = 2;
+    code[2].Operand = std::move(compare);
+    code[2].TruePointer = 254;
+    code[2].FalsePointer = 255;
+    for (bool enabled : {false,true}) {
+        zones = enabled;
+        for (int lot : {0,39,40,49,50,94}) for (int delta : {0,1}) {
+            f.vm.SetGlobalValue(10,lot);
+            f.vm.SetGlobalValue(3,f.actor->GetValue(VMStackObjectVariable::ObjectId) + delta);
+            auto frame = std::make_shared<VMStackFrame>();
+            frame->Routine = &f.parent;
+            frame->Caller = frame->Callee = f.actor.get();
+            frame->CodeOwner = &f.person;
+            const auto result = VMThread::EvaluateCheck(&f.context,f.actor.get(),frame);
+            const bool expected = lot == 0 || (lot >= 40 && lot <= 49) || delta != 0;
+            need(result == (expected ? VMPrimitiveExitCode::RETURN_TRUE : VMPrimitiveExitCode::RETURN_FALSE),
+                 "chained lot check or caller identity changed");
+        }
+    }
+    zones = FSO::Common::TS1TickPolicy::ChoiceWords = false;
     fast = VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = false;
     f.vm.EndPortableOwnerBudget();
 }
 
 static void choiceLotBoundaries() {
     Fixture f;
-    auto* tree = new BHAV();
-    tree->ChunkID = 424;
-    tree->ChunkProcessed = true;
-    auto compare = [&](Primitives::VMExpressionOperator op, int value, int yes) {
-        BHAVInstruction ins;
-        ins.Opcode = 2;
-        ins.TruePointer = yes;
-        ins.FalsePointer = 255;
-        Primitives::VMExpressionOperand operand;
-        operand.Operator = op;
-        operand.LhsOwner = Scopes::VMVariableScope::Global;
-        operand.LhsData = 10;
-        operand.RhsOwner = Scopes::VMVariableScope::Literal;
-        operand.RhsData = value;
-        operand.Write(ins.Operand.data());
-        tree->Instructions.push_back(ins);
-    };
-    compare(Primitives::VMExpressionOperator::GreaterThanOrEqualTo,40,1);
-    compare(Primitives::VMExpressionOperator::LessThanOrEqualTo,49,254);
-    f.iff.AddChunk(tree);
+    addDowntownTest(f);
     FSO::Content::GameGlobalResource globals(&f.iff,nullptr);
     FSO::Content::GameGlobal global;
     global.Resource = &globals;
