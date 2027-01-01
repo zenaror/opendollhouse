@@ -936,6 +936,10 @@ int Run(Options options) {
         featureEnabled("vita-save-reuse-pictures", traceMarkerError);
     FSO::SimAntics::Engine::VMThread::PortablePersonCheck =
         featureEnabled("vita-vm-person-check", traceMarkerError);
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE)
+    FSO::SimAntics::Engine::VMThread::PortableChoiceLookup =
+        executionFeature("vita-vm-choice-lookup", traceMarkerError);
+#endif
     FSO::LotView::PortableSceneCollector::PrecomputeTexelAxes =
         featureEnabled("vita-native-sprite-texel-axes", traceMarkerError);
     FSO::LotView::PortableSceneFramePool::Enabled =

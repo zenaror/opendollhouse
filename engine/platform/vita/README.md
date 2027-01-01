@@ -165,6 +165,12 @@ Additional private candidates are selected independently:
   that search and the interpreter can combine supported checks and object
   scans. It reads live values and keeps the original candidate order and
   instruction counts. Unsupported instructions use the ordinary interpreter.
+- `vita-vm-choice-lookup` is off by default. With the autonomy workspace and
+  `vita-vm-person-check`, each choice may reuse BHAV definitions from the same
+  resource for that search. Each test still runs in order with live arguments.
+  Nested choices restore their caller's table. If the table cannot be allocated,
+  the interpreter looks up each definition normally. Use a private measurement
+  profile for comparison. The regular gameplay profile omits this marker.
 - `vita-native-adaptive-clocks` uses the Vita's normal and fast clock profiles with load and deadline hysteresis.
 - `vita-trace-lot` contains a lot number when the detailed trace is enabled; its default is 85.
 - `vita-lot-slow-entity` is for a separate diagnostic run. It reports Vita VM entity dispatches taking at least 400 ms with the tick, entry BHAV and instruction pointer, plus the process-wide direct I/O delta. It does not trace every instruction.

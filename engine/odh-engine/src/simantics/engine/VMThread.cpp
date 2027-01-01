@@ -21,6 +21,7 @@
 #include "simantics/primitives/VMBreakPoint.h"
 #include "simantics/primitives/VMExpression.h"
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+#include "simantics/engine/ChoiceLookup.h"
 #include "simantics/primitives/VMGenericTSOCall.h"
 #include "simantics/primitives/VMTestObjectType.h"
 #include "simantics/engine/VMMemory.h"
@@ -1561,6 +1562,14 @@ void VMThread::ExecuteInstruction(VMStackFrame* frame) {
     if (opcode >= 256) {
         BHAV* bhav = nullptr;
         FSO::Content::GameObject* CodeOwner;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+        auto* definitions = IsCheck ? Context->VM->ActiveChoiceLookup : nullptr;
+        if (definitions) {
+            if (opcode >= 8192) bhav = definitions->Get(frame->ScopeResource()->SemiGlobal, opcode);
+            else if (opcode >= 4096) bhav = definitions->Get(frame->ScopeResource(), opcode);
+            else bhav = definitions->Get(frame->Global()->Resource, opcode);
+        } else
+#endif
         if (opcode >= 8192) {
             // Semi-Global sub-routine call
             bhav = (frame->ScopeResource()->SemiGlobal == nullptr) ? nullptr : frame->ScopeResource()->SemiGlobal->Get<BHAV>(opcode);

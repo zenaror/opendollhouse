@@ -2,6 +2,9 @@
 // Original person-use lifecycle through real frame returns and functional calls.
 // Synthetic BHAVs isolate ownership; actual lot/save acceptance is separate.
 #include "simantics/VM.h"
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
+#include "simantics/engine/ChoiceLookup.h"
+#endif
 #include "simantics/VMContext.h"
 #include "simantics/VMArchitecture.h"
 #include "simantics/entities/VMAvatar.h"
@@ -534,8 +537,48 @@ static void namedChildUsesStackObject() {
          "a named child that could not be pushed retained its target");
 }
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
+static void choiceLookupScope() {
+    VMContext context{nullptr};
+    VM vm{&context,nullptr};
+    BHAV local, other, collision;
+    IffFile a, b;
+    FSO::Content::GameGlobalResource first(&a,nullptr), second(&b,nullptr);
+    local.ChunkID = other.ChunkID = 8192;
+    collision.ChunkID = 8704;
+    local.ChunkProcessed = other.ChunkProcessed = collision.ChunkProcessed = true;
+    a.AddChunk(&local);
+    b.AddChunk(&other);
+    need(!VMThread::PortableChoiceLookup && !vm.ActiveChoiceLookup,"choice reuse default");
+    {
+        ChoiceLookup outer(vm,true);
+        need(vm.ActiveChoiceLookup == &outer,"missing choice scope");
+        need(!outer.Get(nullptr,8192),"missing resource");
+        need(outer.Get(&first,8192) == &local,"first source");
+        need(outer.Get(&second,8192) == &other,"wrong source for same number");
+        need(!outer.Get(&first,8704),"wrong result for missing tree");
+        a.AddChunk(&collision);
+        need(outer.Get(&first,8704) == &collision,"cached a missing tree");
+        need(outer.Get(&first,8192) == &local,"table collision");
+        {
+            ChoiceLookup nested(vm,true);
+            need(vm.ActiveChoiceLookup == &nested,"nested choice sharing caller");
+            ChoiceLookup disabled(vm,false);
+            need(!vm.ActiveChoiceLookup,"unexpected outer cache");
+        }
+        need(vm.ActiveChoiceLookup == &outer,"caller scope not restored");
+    }
+    need(!vm.ActiveChoiceLookup,"cache survived a decision");
+}
+#endif
+
 int main() {
-    try {VM::UseWorld(false);duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();
+    try {
+        VM::UseWorld(false);
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && defined(ODH_VITA_R2_PREVIEW)
+        choiceLookupScope();
+#endif
+        duplicateReturns();functionalFlags();occupiedDiningSurfaceCall();retainedContextIcon();genericIconReplacesRemovalReference();isolationAndAbandonment();
         removedTarget();removedPetRestartsMainWithoutReset3();removedIconOnly();removedPendingIcon();
         moveAsideDestinationLifetime();removedLegacyMoveAside();failureUsesStackObject();namedChildUsesStackObject();
         std::printf("TS1 object-use lifecycle: %d checks passed\n",checks);return 0;

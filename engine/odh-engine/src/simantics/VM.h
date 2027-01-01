@@ -32,7 +32,7 @@ class VMContext;
 class VMEntity;
 class VMAvatar;
 class VMPieMenuInteraction;
-namespace Engine { class VMStackFrame; class VMQueuedAction; class VMThread; namespace Utils { class VMTS1InteractionCheckpoint; } }
+namespace Engine { class ChoiceLookup; class VMStackFrame; class VMQueuedAction; class VMThread; namespace Utils { class VMTS1InteractionCheckpoint; } }
 class VMFreeWill;
 namespace Entities { class VMMultitileGroup; }
 namespace Model { class VMSetToNextCache; namespace TSOPlatform { class VMTSOLotState; } }
@@ -342,6 +342,9 @@ public:
         uint64_t PartialSweeps = 0;
         uint64_t CompletedSweeps = 0;
     } PortablePacing;
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    Engine::ChoiceLookup* ActiveChoiceLookup = nullptr;
+#endif
     void BeginPortableOwnerBudget(double remainingMs);
     void BeginPortableOwnerPass(std::function<bool()> shouldYield);
     void EndPortableOwnerBudget();

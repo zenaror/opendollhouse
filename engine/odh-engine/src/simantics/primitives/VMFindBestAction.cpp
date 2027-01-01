@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+#include "simantics/engine/ChoiceLookup.h"
 #include <bitset>
 #endif
 #include <unordered_set>
@@ -160,6 +161,8 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
     auto* machine = context->VM();
     const bool batchChoice = VMThread::CanPrepareChoices(*machine);
+    ChoiceLookup lookup(*machine, batchChoice && VMThread::PortableChoiceLookup);
+    auto* const definitions = machine->ActiveChoiceLookup;
     auto ents = std::vector<VMEntity*>(machine->Entities);
     // Keep each search independent, including nested checks. Sparse IDs
     // outside the bitmap use the original set without changing encounter order.
@@ -302,12 +305,18 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
                 const auto& rows = obj->TreeTable->InteractionByIndex;
                 const auto it = rows.find(id);
                 const auto* row = it == rows.end() ? nullptr : it->second;
-                auto tree = row ? obj->ResolveBHAV(row->ActionFunction, vmContext) : nullptr;
+                auto resolve = [&](uint16_t number) {
+                    if (!definitions) return obj->ResolveBHAV(number, vmContext);
+                    if (number < 4096) return definitions->Get(vmContext->Globals->Resource, number);
+                    if (number < 8192) return definitions->Get(obj->Object->Resource, number);
+                    return definitions->Get(obj->SemiGlobal, number);
+                };
+                auto tree = row ? resolve(row->ActionFunction) : nullptr;
                 if (tree) {
                     prepared.ActionRoutine = machine->Assemble(tree);
                     prepared.CodeOwner = obj->Object;
                     if (row->TestFunction) {
-                        tree = obj->ResolveBHAV(row->TestFunction, vmContext);
+                        tree = resolve(row->TestFunction);
                         if (tree) prepared.CheckRoutine = machine->Assemble(tree);
                     }
                     prepared.Callee = obj;
