@@ -1340,7 +1340,7 @@ bool VMThread::TryPortableChoiceCall(VMStackFrame& parent, uint16_t id) {
 #endif
     auto resolve = [&](uint16_t number) -> VMRoutine* {
         auto* tree = lookup->Get(parent.Global()->Resource, number);
-        return tree && tree->ChunkID == number ? machine.Assemble(tree) : nullptr;
+        return tree && tree->ChunkID == number ? lookup->Assemble(tree) : nullptr;
     };
     auto* routine = resolve(id);
     if (!routine) return false;
@@ -1694,7 +1694,12 @@ void VMThread::ExecuteSubRoutine(VMStackFrame* frame, BHAV* bhav, FSO::Content::
         return;
     }
 
+#if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    auto* definitions = IsCheck ? Context->VM->ActiveChoiceLookup : nullptr;
+    auto routine = definitions ? definitions->Assemble(bhav) : Context->VM->Assemble(bhav);
+#else
     auto routine = Context->VM->Assemble(bhav);
+#endif
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
     // Sleeping scripts can retain every scratch frame across ticks. Only
     // synchronous checks return their storage before the next candidate.

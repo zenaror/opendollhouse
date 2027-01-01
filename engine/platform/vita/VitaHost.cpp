@@ -951,6 +951,9 @@ int Run(Options options) {
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE)
     FSO::SimAntics::Engine::VMThread::PortableChoiceLookup =
         executionFeature("vita-vm-choice-lookup", traceMarkerError);
+    FSO::SimAntics::Engine::VMThread::PortableChoiceDefinitions =
+        FSO::SimAntics::Engine::VMThread::PortableChoiceLookup &&
+        executionFeature("vita-vm-choice-definitions", traceMarkerError);
     FSO::SimAntics::Engine::VMThread::PortableDirectChecks =
         FSO::SimAntics::Engine::VMThread::PortableChoiceLookup &&
         executionFeature("vita-vm-direct-checks", traceMarkerError);

@@ -797,6 +797,24 @@ static void choiceLookupScope() {
         need(vm.ActiveChoiceLookup == &outer,"caller scope not restored");
     }
     need(!vm.ActiveChoiceLookup,"cache survived a decision");
+    need(!VMThread::PortableChoiceDefinitions, "compiled definitions default");
+    {
+        ChoiceLookup cache(vm, true, true);
+        auto* code = cache.Assemble(&local);
+        need(code && cache.Assemble(&local) == code, "assembled routine reuse");
+        need(cache.Assemble(&other) != code, "routine resource collision");
+        need(cache.Assemble(&local) == code, "routine lookup after collision");
+        VM::BHAVChanged(&local);
+        need(cache.Assemble(&local) != code, "stale compiled definition");
+        TTABInteraction one, two;
+        std::unordered_map<uint32_t, TTABInteraction*> left{{1, &one}}, right{{1, &two}};
+        need(ChoiceLookup::LookupRow(left, 1, &cache) == &one, "row lookup");
+        need(ChoiceLookup::LookupRow(right, 1, &cache) == &two, "row table collision");
+        need(!ChoiceLookup::LookupRow(left, 257, &cache), "row miss");
+        left[257] = &two;
+        need(ChoiceLookup::LookupRow(left, 257, &cache) == &two, "late row");
+        need(ChoiceLookup::LookupRow(left, 1, nullptr) == &one, "original row lookup");
+    }
 }
 #endif
 

@@ -221,6 +221,10 @@ Additional private candidates are selected independently:
   Nested choices restore their caller's table. If the table cannot be allocated,
   the interpreter looks up each definition normally. Use a private measurement
   profile for comparison. The regular gameplay profile omits this marker.
+- `vita-vm-choice-definitions` is off by default and requires `vita-vm-choice-lookup`.
+  Within one autonomy decision, reuse assembled routines keyed by BHAV and
+  runtime version, and interaction rows keyed by table and index. Allocation
+  failure keeps the original lookups. All checks run in their original order.
 - `vita-vm-direct-checks` requires `vita-vm-choice-lookup` and fast VM dispatch.
   During an autonomous choice, validated global routines 355, 365 and 424 can
   run directly using the current roster, ages and lot. Unknown scripts, tracing

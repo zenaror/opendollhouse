@@ -161,7 +161,8 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
 #if defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
     auto* machine = context->VM();
     const bool batchChoice = VMThread::CanPrepareChoices(*machine);
-    ChoiceLookup lookup(*machine, batchChoice && VMThread::PortableChoiceLookup);
+    ChoiceLookup lookup(*machine, batchChoice && VMThread::PortableChoiceLookup,
+                        VMThread::PortableChoiceDefinitions);
     auto* const definitions = machine->ActiveChoiceLookup;
     auto ents = std::vector<VMEntity*>(machine->Entities);
     // Keep each search independent, including nested checks. Sparse IDs
@@ -303,8 +304,7 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
             } else {
                 // Keep the same owner, missing-tree rules and assembly order as GetAction.
                 const auto& rows = obj->TreeTable->InteractionByIndex;
-                const auto it = rows.find(id);
-                const auto* row = it == rows.end() ? nullptr : it->second;
+                const auto* row = ChoiceLookup::LookupRow(rows, id, definitions);
                 auto resolve = [&](uint16_t number) {
                     if (!definitions) return obj->ResolveBHAV(number, vmContext);
                     if (number < 4096) return definitions->Get(vmContext->Globals->Resource, number);
@@ -313,11 +313,11 @@ VMPrimitiveExitCode VMFindBestAction::ExecuteTS1(VMStackFrame* context) {
                 };
                 auto tree = row ? resolve(row->ActionFunction) : nullptr;
                 if (tree) {
-                    prepared.ActionRoutine = machine->Assemble(tree);
+                    prepared.ActionRoutine = definitions ? definitions->Assemble(tree) : machine->Assemble(tree);
                     prepared.CodeOwner = obj->Object;
                     if (row->TestFunction) {
                         tree = resolve(row->TestFunction);
-                        if (tree) prepared.CheckRoutine = machine->Assemble(tree);
+                        if (tree) prepared.CheckRoutine = definitions ? definitions->Assemble(tree) : machine->Assemble(tree);
                     }
                     prepared.Callee = obj;
                     prepared.StackObject = obj;
