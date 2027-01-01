@@ -165,6 +165,17 @@ Additional private candidates are selected independently:
   that search and the interpreter can combine supported checks and object
   scans. It reads live values and keeps the original candidate order and
   instruction counts. Unsupported instructions use the ordinary interpreter.
+- `vita-route-session-memo` (private, off by default) requires
+  `vita-route-exhausted-memo`. Retain up to six exhausted route queries on
+  the same worker across ticks and visits. Start, budget, options, ordered
+  goals and every obstacle must match. No disk state or VM pointers.
+  This cannot accelerate the first occurrence of a query.
+- `vita-native-magic-staff-textures` (private, off by default) requires
+  `vita-native-visitor-textures` and `vita-native-magic-arrival`. During
+  loading of lot 94 it prepares fixed paletted textures for three vendors.
+  The additional texture allowance is 256 KiB per bind. Staff definitions
+  are inspected individually and discarded. Missing or unsupported outfits
+  still load on demand. No simulation ticks run during this preparation.
 - `vita-native-resident-visitors` (private, off by default) supplements the
   combined Magic Town visitor bank with up to 24 occupied-household character
   files, excluding the travelling family. It reserves at most 20 KiB per

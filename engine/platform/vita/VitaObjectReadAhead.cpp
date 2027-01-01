@@ -414,7 +414,7 @@ size_t PrepareVisitorSuits(std::vector<std::string>& suits,
 // Only predict exact, fixed outfits. Never install a decoded object in a game cache.
 template<class Read, class PrepareTexture>
 void PrepareOutfits(const std::vector<uint8_t>& bytes, const FSO::Content::TS1::TS1Provider& catalog,
-                    Read&& read, std::vector<FileReadRange>& pending, bool handMeshes, PrepareTexture&& prepareTexture) {
+                    Read&& read, std::vector<FileReadRange>& pending, bool handMeshes, PrepareTexture&& prepareTexture, bool texturesOnly=false) {
     using namespace FSO::Files::Formats::IFF;
     using namespace Chunks;
     using namespace FSO::Vitaboy;
@@ -434,7 +434,7 @@ void PrepareOutfits(const std::vector<uint8_t>& bytes, const FSO::Content::TS1::
         if (comma==std::string::npos || equal==std::string::npos || comma>=equal ||
             text.find_first_of(";*?")!=std::string::npos) continue;
         const auto suit=LowerName(text.substr(0,comma));
-        if (!queueMesh(suit)) continue;
+        if (!texturesOnly && !queueMesh(suit)) continue;
         FileReadRange range;
         const auto bodyTexture=Outfit::ToTex(text);
         const auto tex=LowerName(odh::ts1_bmp_filename(bodyTexture));
@@ -677,7 +677,7 @@ ObjectReadAhead::~ObjectReadAhead() {
     Clear();
 }
 
-void ObjectReadAhead::Bind(simapp::LotSession& lot) {
+void ObjectReadAhead::Bind(simapp::LotSession& lot, bool warmMagicStaff) {
     const auto generation = [&] {
         std::lock_guard<std::mutex> lock(P->Mutex);
         return P->Reset();
@@ -881,6 +881,33 @@ void ObjectReadAhead::Bind(simapp::LotSession& lot) {
                 const auto budget=MagicJanitorBudgetBytes*(P->WarmMagicArrival ? 2 : 1);
                 janitorBytes=PrepareRanges(wants,catalog,janitorParts,ignored,budget,false,
                     P->WarmMagicArrival && catalog ? &avatars->AvatarTextures : nullptr);
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+                // These vendors enter together at the Magic Town market. Inspect
+                // their fixed outfits one file at a time. Never instantiate a Sim,
+                // execute Init or retain another copy of the staff archives.
+                if (warmMagicStaff && P->WarmMagicArrival && catalog && lot.HouseNumber==94) {
+                    try {
+                        wants.clear();
+                        addStaff("npc_vampiress");
+                        addStaff("npc_apothecary");
+                        addStaff("npc_travelingsalesman");
+                        size_t remaining=256u*1024;
+                        const auto noMesh=[](const FileReadRange&) -> const std::vector<uint8_t>* { return nullptr; };
+                        const auto prepare=[&](const std::string& name,const std::string&) {
+                            avatars->AvatarTextures.PrepareArchivedTexture(name,remaining);
+                            return true; // A miss stays on demand. Never stage a raw fallback here.
+                        };
+                        std::vector<FileReadRange> unused;
+                        for (const auto& range:wants) {
+                            std::vector<uint8_t> bytes;
+                            if (ReadRaw(range,bytes))
+                                PrepareOutfits(bytes,*catalog,noMesh,unused,false,prepare,true);
+                        }
+                    } catch (const std::exception&) {
+                        // This optional pass must not evict the existing arrival windows.
+                    }
+                }
+#endif
                 // Only stage the IFF header, object definitions and trailing
                 // directory. Leave the large deferred sprite bank on disk.
                 if (P->WarmMagicArrival) {

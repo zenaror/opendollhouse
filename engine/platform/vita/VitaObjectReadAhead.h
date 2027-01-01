@@ -16,7 +16,7 @@ public:
                              bool warmIdleWindow = false);
     ~ObjectReadAhead() override;
     void PrepareResidentVisitors(simapp::LotSession& lot);
-    void Bind(simapp::LotSession& lot);
+    void Bind(simapp::LotSession& lot, bool warmMagicStaff = false);
     void PrepareFameResources(simapp::LotSession& lot, bool decodeTextures=false);
     void PreparePetEffects(simapp::LotSession& lot);
     bool CopyIfReady(const std::string& path,int64_t offset,void* dst,size_t length) override;

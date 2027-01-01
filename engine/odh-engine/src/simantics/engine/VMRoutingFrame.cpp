@@ -428,7 +428,11 @@ class TS1ExhaustedSearchMemo {
     };
     static constexpr size_t MaxWeights = 2048;
     static constexpr size_t MaxGoals = 64;
-    std::array<std::optional<Entry>,3> History;
+    // A bounded, thread-local history can survive a lot switch. It holds
+    // only ordered geometry and graph options, never VM or object pointers.
+    static constexpr size_t NormalSlots=3, SessionSlots=6;
+    std::array<std::optional<Entry>,SessionSlots> History;
+    bool Session=false;
     const VMContext* Context = nullptr;
     int64_t Tick = -1;
     size_t Next = 0;
@@ -443,10 +447,12 @@ class TS1ExhaustedSearchMemo {
 public:
     void Enter(const VMContext& context) {
         const auto tick = context.Clock->Ticks;
-        if (Context==&context && Tick==tick) return;
+        const bool session = FSO::Common::TS1RoutePolicy::RememberAcrossVisits;
+        if (Session==session && (session || (Context==&context && Tick==tick))) return;
+        Session=session;
         History={};
         Next=0;
-        Context=&context;
+        Context=session ? nullptr : &context;
         Tick=tick;
     }
 
@@ -467,9 +473,11 @@ public:
     }
 
     void Remember(Routing::TS1RouteGraphState& graph, int64_t budget) {
-        if (graph.Weights.capacity()>MaxWeights || graph.Goals.capacity()>MaxGoals) return;
+        // Keep the same aggregate vector capacity ceilings as the tick memo.
+        const size_t scale=Session ? SessionSlots/NormalSlots : 1;
+        if (graph.Weights.capacity()>MaxWeights/scale || graph.Goals.capacity()>MaxGoals/scale) return;
         History[Next]=Entry{graph.Start,graph.Options,budget,std::move(graph.Weights),std::move(graph.Goals)};
-        Next=(Next+1)%History.size();
+        Next=(Next+1)%(Session ? SessionSlots : NormalSlots);
     }
 };
 #endif

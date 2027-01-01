@@ -939,6 +939,9 @@ int Run(Options options) {
         probeMarker("vita-route-shared-borders", traceMarkerError);
     FSO::Common::TS1RoutePolicy::RememberExhaustedSearches=
         privateMeasurement && probeMarker("vita-route-exhausted-memo", traceMarkerError);
+    FSO::Common::TS1RoutePolicy::RememberAcrossVisits=
+        FSO::Common::TS1RoutePolicy::RememberExhaustedSearches &&
+        probeMarker("vita-route-session-memo", traceMarkerError);
     if (FSO::Common::TS1RoutePolicy::RememberExhaustedSearches)
         std::puts("[vita-route-exhausted-memo] enabled");
     simapp::front::PortableReuseLotPictures =
@@ -1063,6 +1066,8 @@ int Run(Options options) {
     // Use the same regular SELF to measure loading with private read-ahead on or off.
     const bool warmResidentVisitors = warmVisitorTextures &&
         probeMarker("vita-native-resident-visitors", traceMarkerError);
+    const bool warmMagicStaff = warmVisitorTextures &&
+        probeMarker("vita-native-magic-staff-textures", traceMarkerError);
     const bool readPetEffects=executionFeature("vita-native-pet-effects",traceMarkerError);
     const bool readObjects=warmVisitorTextures || featureEnabled(objectReadAheadMarker, traceMarkerError) ||
         probeMarker(objectReadAheadMarker, traceMarkerError);
@@ -1984,7 +1989,7 @@ int Run(Options options) {
             if (nativeLotSpritePrefetch) odh::vita::PrepareLotSpritePayloads(lot);
             if (nativeObjectReadAhead) {
                 if (readObjects) {
-                    nativeObjectReadAhead->Bind(lot);
+                    nativeObjectReadAhead->Bind(lot, warmMagicStaff);
                     if (warmResidentVisitors) nativeObjectReadAhead->PrepareResidentVisitors(lot);
                 } else nativeObjectReadAhead->Clear();
                 if (readPetEffects) nativeObjectReadAhead->PreparePetEffects(lot);
