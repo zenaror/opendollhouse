@@ -1002,6 +1002,8 @@ int Run(Options options) {
         privateMeasurement && probeMarker("vita-vm-social-checks", traceMarkerError);
     FSO::Common::TS1TickPolicy::PersonFlagWalk =
         privateMeasurement && probeMarker("vita-vm-person-flag-walk", traceMarkerError);
+    FSO::Common::TS1TickPolicy::ChoiceStack =
+        privateMeasurement && probeMarker("vita-vm-choice-stack", traceMarkerError);
     FSO::Common::TS1TickPolicy::ChoiceWords =
         privateMeasurement && probeMarker("vita-vm-choice-words", traceMarkerError);
     FSO::Common::TS1TickPolicy::NativePoseMath =

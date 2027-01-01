@@ -602,6 +602,8 @@ static void choiceWords() {
     ChoiceLookup lookup(f.vm, true);
     f.vm.BeginPortableOwnerPass([]{return false;});
     auto& fast = FSO::Common::TS1TickPolicy::ChoiceWords;
+    auto& stack = FSO::Common::TS1TickPolicy::ChoiceStack;
+    need(!stack, "choice stack default");
     need(!fast, "choice words default");
     VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = true;
     need(VMThread::CanPrepareChoices(f.vm), "word dispatch disabled");
@@ -626,7 +628,8 @@ static void choiceWords() {
     expr(4,Scope::MyObjectAttributes,11,Op::PlusEquals,Scope::Literal,1,5);
     expr(5,Scope::StackObjectPersonData,int(VMPersonDataVariable::Gender),Op::IsFlagSet,Scope::Literal,3,6);
     expr(6,Scope::Temps,1,Op::GreaterThan,Scope::Literal,0,254);
-    for (bool enabled : {false,true}) {
+    for (bool borrow : {false,true}) for (bool enabled : {false,true}) {
+        stack = borrow;
         fast = enabled;
         for (int gender : {0,4,0}) {
             f.actor->SetPersonData(VMPersonDataVariable::Gender,gender);
@@ -642,6 +645,7 @@ static void choiceWords() {
             need(frame->Locals[0]==32767, "word subtraction did not wrap");
         }
     }
+    stack = false;
     fast = VMThread::PortableDirectChecks = VMThread::PortablePersonCheck = false;
     f.vm.EndPortableOwnerBudget();
 }

@@ -7,6 +7,7 @@ namespace FSO::Common::TS1TickPolicy {
 inline bool PrefetchOwners = false;
 inline bool SocialChecks = false;
 inline bool PersonFlagWalk = false;
+inline bool ChoiceStack = false;
 inline bool ChoiceWords = false;
 inline bool NativePoseMath = false;
 inline bool IndexEventBindings = false;

@@ -126,6 +126,18 @@ void VMThread::DropFrames(size_t keep) {
     if (keep >= Stack.size()) return;
     if (Context && Context->VM && Context->VM->TS1) {
         if (!TS1CallWords) TS1CallWords = std::make_shared<TS1CallStorage>();
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+        // The usual check return drops exactly one frame. Retain its
+        // terminal PC, arguments and locals at the end of the live prefix.
+        if (IsCheck && Context->VM->ActiveChoiceLookup && FSO::Common::TS1TickPolicy::ChoiceStack &&
+            keep + 1 == Stack.size()) {
+            size_t offset = TS1CallBase;
+            for (size_t i = 0; i < keep; ++i) offset += TS1FrameWords(*Stack[i]);
+            RetainTS1Frame(offset, *Stack.back());
+            Stack.pop_back();
+            return;
+        }
+#endif
         size_t offset = TS1FrameEnd();
         for (size_t i = Stack.size(); i > keep;) {
             const auto& frame = *Stack[--i];
@@ -213,7 +225,12 @@ VMPrimitiveExitCode VMThread::EvaluateCheck(VMContext* context, VMEntity* entity
     ActiveCallScope checkCursor(context->VM->TS1 && thread ? &thread->ActiveTS1Call : nullptr, &temp);
     temp.ActionStrings = actionStrings; //generate and place action strings in here
     temp.TS1CheckedInteraction = ts1CheckedInteraction;
-    temp.Push(initFrame);
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    if (reuse && ts1CheckedInteraction && FSO::Common::TS1TickPolicy::ChoiceStack)
+        temp.Push(std::move(initFrame));
+    else
+#endif
+        temp.Push(initFrame);
     if (action != nullptr) {
         temp.Queue.push_back(action); //this check runs an action. We may need its interaction number, etc.
         temp.ActiveQueueBlock = 0; // TS1(sims): FreeSO
@@ -969,7 +986,14 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                     // frames use the same instruction dispatch as NextInstruction.
                     if (IsCheck && machine.TS1 && CanPrepareChoices(machine) && !Stack.empty() &&
                         Stack.back() && !Stack.back()->IsRoutingFrame()) {
-                        auto currentFrame = Stack.back();
+                        // Validated fast instructions finish synchronously and do not
+                        // touch their frame after advancing or popping it. Pin the
+                        // frame before general handlers that can replace the stack.
+                        auto* currentFrame = Stack.back().get();
+                        const bool borrowed = FSO::Common::TS1TickPolicy::ChoiceStack &&
+                            machine.ActiveChoiceLookup && PortableDirectChecks;
+                        std::shared_ptr<VMStackFrame> pin;
+                        if (!borrowed) pin = Stack.back();
                         if (PortableDirectChecks && instructionBudget == MAX_LOOP_COUNT) {
                             const auto id = currentFrame->GetCurrentInstruction().Opcode;
                             if (id == 2 && FSO::Common::TS1TickPolicy::ChoiceWords &&
@@ -983,7 +1007,8 @@ void VMThread::Tick(int32_t instructionBudget, bool resetOnError) {
                                 TryPortableChoiceCall(*currentFrame, id))
                                 continue;
                         }
-                        ExecuteInstruction(currentFrame.get());
+                        if (borrowed) pin = Stack.back();
+                        ExecuteInstruction(pin.get());
                         continue;
                     }
 #endif
@@ -1862,6 +1887,12 @@ void VMThread::ExecuteSubRoutine(VMStackFrame* frame, BHAV* bhav, FSO::Content::
         }
         childFrame->Args[i] = argValue;
     }
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    if (definitions && FSO::Common::TS1TickPolicy::ChoiceStack) {
+        Push(std::move(childFrame));
+        return;
+    }
+#endif
     Push(childFrame);
 }
 
@@ -2175,7 +2206,12 @@ bool VMThread::Push(std::shared_ptr<VMStackFrame> frame) {
     frame->Thread = this;
 
     frame->InstructionPointer = 0;
-    Stack.push_back(frame);
+#if defined(ODH_VITA_FAST_VM_DISPATCH) && defined(ODH_VITA_REUSE_CHOICE_WORKSPACE) && (defined(__vita__) || defined(ODH_VITA_R2_PREVIEW))
+    if (IsCheck && ts1 && Context->VM->ActiveChoiceLookup && FSO::Common::TS1TickPolicy::ChoiceStack)
+        Stack.push_back(std::move(frame));
+    else
+#endif
+        Stack.push_back(frame);
     return true;
 }
 
