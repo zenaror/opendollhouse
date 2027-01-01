@@ -662,7 +662,9 @@ std::unique_ptr<simaudio::AudioStream> Audio::VitaOneShot(uint32_t id, HITResour
     if (!patch || !EndsWithI(patch->Filename, ".xa")) return {};
     auto loc = FindSample(patch->Filename, owner);
     // Large ride sounds should not force a complete PCM decode before playback.
-    constexpr uint32_t maxVoiceBytes = 256 * 1024;
+    // The Magic Town show has mono voices around 400 KiB packed. Keep
+    // them compressed while playing, under the same shared cache budget.
+    const uint32_t maxVoiceBytes = StreamLongMonoXA ? 448u * 1024 : 256u * 1024;
     if (!loc || loc->Size < 8192 || loc->Size > maxVoiceBytes) return {};
     const uint64_t key = (uint64_t(uint32_t(loc->Far)) << 32) | loc->Offset;
     try {

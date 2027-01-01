@@ -89,6 +89,7 @@ public:
     /// </summary>
 #if defined(__vita__) || defined(ODH_VITA_XA_PREVIEW)
     static inline bool StreamMonoXA = false;
+    static inline bool StreamLongMonoXA = false;
     std::unique_ptr<simaudio::AudioStream> VitaOneShot(uint32_t id, FSO::HIT::HITResourceGroup* prefer);
 #endif
     simaudio::SoundBufferPtr GetSFX(uint32_t InstanceID, FSO::HIT::HITResourceGroup* prefer = nullptr);

@@ -28,6 +28,31 @@ int main(int argc, char** argv) {
     // A looping consumer requests PCM for the same archive entry.
     auto pcm = audio->GetSFX(1231);
     if (!pcm || pcm->Channels != 1 || audio->VitaOneShot(1231, nullptr)) return 7;
+    // The two show voices exceed both the regular streaming limit and
+    // this test's cache. Compare independent streams against full PCM.
+    if (Audio::StreamLongMonoXA) return 10;
+    for (const auto id : {113473u, 112484u}) {
+        if (audio->VitaOneShot(id, nullptr)) return 11;
+        // An oversized decoded sample may occupy the sole LRU entry.
+        // A stream larger than the budget must leave that entry untouched.
+        const auto beforeVoice = audio->CacheBytes();
+        Audio::StreamLongMonoXA = true;
+        auto voice = audio->VitaOneShot(id, nullptr);
+        Audio::StreamLongMonoXA = false;
+        if (!voice || audio->CacheBytes() != beforeVoice) return 12;
+        auto full = audio->GetSFX(id);
+        if (!full || full->Channels != 1 || full->Rate != voice->Rate()) return 13;
+        for (const int block : {127, 512}) {
+            if (!voice->Rewind()) return 14;
+            size_t offset = 0;
+            for (int n; (n = voice->Read(x.data(), block)) > 0; offset += n) {
+                if (offset + n > full->Frames() ||
+                    !std::equal(x.begin(), x.begin() + n, full->Samples.begin() + offset)) return 15;
+            }
+            if (offset != full->Frames()) return 16;
+            std::printf("XA %u block %d matched %zu frames\n", id, block, offset);
+        }
+    }
     Audio::Shutdown();
     size_t count = 0;
     for (int n; (n = aquarium->Read(x.data(), 512)) > 0; count += n) {

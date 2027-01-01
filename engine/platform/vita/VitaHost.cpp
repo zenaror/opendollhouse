@@ -1123,6 +1123,8 @@ int Run(Options options) {
     FSO::Common::VitaMemoryTrace::TrimAudio=featureEnabled("vita-audio-trim", traceMarkerError);
     FSO::Content::Audio::StreamMonoXA=featureEnabled("vita-audio-mono-stream", traceMarkerError) ||
         (privateMeasurement && probeMarker("vita-audio-mono-stream", traceMarkerError));
+    FSO::Content::Audio::StreamLongMonoXA = privateMeasurement &&
+        FSO::Content::Audio::StreamMonoXA && probeMarker("vita-audio-long-mono", traceMarkerError);
     FSO::Common::VitaMemoryTrace::Census=localMarkerEnabled("vita-native-memory-census", traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     if (useVitaGL && FSO::Common::VitaMemoryTrace::Census) ConsoleGpuMemoryCensus(NowMs());
