@@ -563,6 +563,31 @@ static void CheckSimulationHandshake() {
     Check(!gate.ReadyBeforeSwap() && !gate.ReadyForInput(),"start reused a ticket from the previous lot");
 }
 
+static void CheckIdleCapture() {
+    VitaLotProducer::Options options;
+    simapp::AppInput input{};
+    input.DesktopPointer=true;
+    options.OwnCameraStick=options.OverlapCameraCapture=true;
+    Check(!options.CanCaptureAhead(2,input),"idle capture enabled by default");
+    input.CircleX=1;
+    Check(options.CanCaptureAhead(1,input),"camera overlap changed");
+    input.CircleX=0;
+    options.OverlapIdleCapture=true;
+    Check(!options.CanCaptureAhead(1,input),"first frame captured ahead");
+    Check(options.CanCaptureAhead(2,input),"stable idle capture not released");
+    input.PointerCancelled=true;
+    Check(!options.CanCaptureAhead(2,input),"cancel allowed idle capture");
+    input.PointerCancelled=false;
+    input.TouchDown=true;
+    Check(!options.CanCaptureAhead(2,input),"tap allowed idle capture");
+    input.TouchDown=false;
+    options.OwnCameraStick=false;
+    Check(!options.CanCaptureAhead(2,input),"ordinary input owner allowed capture");
+    options.OwnCameraStick=true;
+    options.OverlapCameraCapture=false;
+    Check(!options.CanCaptureAhead(2,input),"disabled pipeline allowed capture");
+}
+
 static void CheckOverlappedCameraCapture() {
     using namespace std::chrono_literals;
     VitaSimulationGate gate;
@@ -757,6 +782,7 @@ int main() {
     try {
         CheckSimulationHandshake();
         CheckReleaseOnFinish();
+        CheckIdleCapture();
         CheckOverlappedCameraCapture();
         CheckPreparedDamageBase();
 #if defined(ODH_VITA_TERRAIN_STRIPS)

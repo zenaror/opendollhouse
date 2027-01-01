@@ -42,6 +42,17 @@ public:
         bool SimulateAfterCapture=false;
         bool OwnCameraStick=false;
         bool OverlapCameraCapture=false;
+        bool OverlapIdleCapture=false;
+        // The host already restricts ownership to passive Life input.
+        // The previous draw still gates submission of the successor.
+        bool CanCaptureAhead(uint64_t sequence, const simapp::AppInput& input) const {
+            if (!OwnCameraStick || !OverlapCameraCapture) return false;
+            if (input.CircleX || input.CircleY) return true;
+            return OverlapIdleCapture && sequence>1 && input.DesktopPointer &&
+                !input.Down && !input.Held && !input.Touching && !input.TouchDown &&
+                !input.TouchUp && !input.PointerCancelled && !input.WheelY &&
+                input.DesktopAction==simapp::DesktopCommand::None;
+        }
         std::function<double()> NowMs;
         std::function<void()> EnterOwner;
         // Optional CPU-only scene stage. It keeps the world and HUD from a

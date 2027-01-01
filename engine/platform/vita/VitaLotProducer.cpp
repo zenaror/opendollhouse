@@ -255,8 +255,8 @@ void VitaLotProducer::Run() {
             _Game.CompleteDeferredSimulation();
             if (!published || !keepGoing || !StableLife(_Game) ||
                 !_Game.CanContinuePortableSimulation()) break;
-            const bool overlap=_Options.OverlapCameraCapture && _Options.OwnCameraStick &&
-                (input.CircleX || input.CircleY) && !_Stop.load(std::memory_order_acquire);
+            const bool overlap=_Options.CanCaptureAhead(sequence,input) &&
+                !_Stop.load(std::memory_order_acquire);
             if (!_SimulationGate.FinishBatchAndWait(sequence,overlap)) break;
             if (overlap) awaitDraw=sequence;
             continue;

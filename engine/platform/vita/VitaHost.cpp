@@ -513,6 +513,8 @@ int Run(Options options) {
         executionFeature("vita-native-owner-camera", displayPacingError);
     const bool requestCameraOverlap = requestOwnedCamera && requestPlanDeadline &&
         executionFeature("vita-native-camera-overlap",displayPacingError);
+    const bool requestIdleOverlap = privateMeasurement && requestCameraOverlap &&
+        probeMarker("vita-native-idle-overlap",displayPacingError);
 #endif
 #if defined(ODH_VITA_VITAGL)
     const bool requestResumeOnFinish = requestPreparedRelease &&
@@ -2834,6 +2836,7 @@ int Run(Options options) {
             const bool prepareAhead = simBeforeSwap && requestPreparedRelease;
             ownerConfig.SimulateAfterCapture = simThread;
             ownerConfig.OverlapCameraCapture = requestCameraOverlap && ownerCamera && prepareAhead;
+            ownerConfig.OverlapIdleCapture = ownerConfig.OverlapCameraCapture && requestIdleOverlap;
             if(sceneProducer)ownerConfig.PublishScene=[&](auto publication) {
                 return gpuPresenter->PublishContinuousScene(std::move(publication));
             };
