@@ -604,7 +604,21 @@ void VM::InternalTick() {
             TS1InterruptedSlot = 0;
             size_t index = resume ? size_t(std::lower_bound(Entities.begin(), Entities.end(), resume,
                 [](const VMEntity* candidate, int16_t id) { return candidate->ObjectID < id; }) - Entities.begin()) : 0;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+            const bool prefetch=FSO::Common::TS1TickPolicy::PrefetchOwners &&
+                PortableAtomicOwners && PortableBudgetActive && !restricted;
+#endif
             while (index < Entities.size()) {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+                // Warm the next scheduler records without retaining pointers
+                // across dispatch. A script can replace or remove any owner.
+                if (prefetch && index+4<Entities.size()) {
+                    const auto* ahead=Entities[index+4];
+                    __builtin_prefetch(&ahead->ObjectID,0,0);
+                    __builtin_prefetch(&ahead->TS1SchedulerState,0,0);
+                    __builtin_prefetch(&ahead->SoundThreads,0,0);
+                }
+#endif
                 auto* obj = Entities[index];
                 const auto id = obj->ObjectID;
                 if (id > limit) break;

@@ -8,6 +8,7 @@
 #include "files/formats/iff/IffFile.h"
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/Skeleton.h"
+#include "common/TS1TickPolicy.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace FSO::SimAntics;
@@ -24,6 +25,9 @@ static void motion(Animation& asset,const char* bone,std::vector<TimePropertyLis
  m.TimeProperties.resize(1);m.TimeProperties[0].Items=std::move(events);asset.Motions.push_back(std::move(m));
 }
 int main() {try {
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+ FSO::Common::TS1TickPolicy::IndexEventBindings=true;
+#endif
  VMContext context(nullptr);VM vm(&context,nullptr);vm.TS1=true;
  FSO::Files::Formats::IFF::IffFile iff;
  FSO::Content::GameObjectResource resource(&iff,nullptr,nullptr,"binding-events",true);
@@ -141,5 +145,24 @@ int main() {try {
  check(fifo==std::vector<int32_t>({102}),"a carried item does not suppress a future foreground callback");
  slots.at(0)=nullptr;
  actor.PublishTS1PhysicalSlots(slots);
+ // Sparse clip at the top bit and one motion beyond the index.
+ for (size_t count:{size_t(64),size_t(65)}) {
+  Animation sparse;sparse.Duration=1000;
+  motion(sparse,"a",{event(200,"12")});
+  for (size_t n=1;n+1<count;++n) {
+   motion(sparse,"b",{});
+   sparse.Motions.back().TimeProperties.clear();
+  }
+  motion(sparse,"b",{event(100,"34")});
+  state=start(sparse);
+  actor.DispatchTS1AnimationEvents(state.get(),0,200,false);
+  check(fifo==std::vector<int32_t>({12,34}),"sparse bindings retain first and last events in resource order");
+  check(state->TS1BindingEventCursors.front()==1 && state->TS1BindingEventCursors.back()==1,
+        "last binding advances at and beyond the mask boundary");
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+  if (count==64) check(state->TS1EventBindings==((uint64_t{1}<<63)|1),"empty channels omitted");
+#endif
+  state=start(ordered);
+ }
  std::printf("PASS %d original per-binding animation event contracts\n",checks);return 0;
  } catch(const std::exception& e) {std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}

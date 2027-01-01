@@ -2,7 +2,11 @@
 #pragma once
 
 namespace FSO::Common::TS1TickPolicy {
-// Fixed before starting the simulation owner. Neither option changes tick rate.
+// Fixed before starting the simulation owner. These options preserve tick rate.
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+inline bool PrefetchOwners = false;
+inline bool IndexEventBindings = false;
+#endif
 inline bool SilentCountdown = false;
 inline bool BoundRotationWindow = false;
 }

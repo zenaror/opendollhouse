@@ -188,8 +188,15 @@ static void portablePacingContracts(FSO::Content::GameObject& object) {
 static void portableCountdown(FSO::Content::GameObject& object) {
     auto& fast = FSO::Common::TS1TickPolicy::SilentCountdown;
     const bool previous = fast;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    auto& prefetch = FSO::Common::TS1TickPolicy::PrefetchOwners;
+    const bool priorPrefetch = prefetch;
+#endif
     for (bool enabled : {false, true}) {
         fast = enabled;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        prefetch = enabled;
+#endif
         VMContext context(nullptr);
         VM vm(&context, nullptr);
         vm.TS1 = true;
@@ -228,6 +235,9 @@ static void portableCountdown(FSO::Content::GameObject& object) {
         VM::UseWorld(false);
     }
     fast = previous;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    prefetch = priorPrefetch;
+#endif
 }
 
 static void countdownSoundContracts(VM& vm,VMContext& context,FSO::Content::GameObject& object){

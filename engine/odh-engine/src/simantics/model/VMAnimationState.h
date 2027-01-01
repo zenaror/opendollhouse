@@ -50,6 +50,10 @@ public:
     const FSO::Vitaboy::Animation* TS1BindingAnimation = nullptr;
     std::vector<FSO::Vitaboy::Bone*> TS1BindingBones;
     size_t TS1ResolvedBindings = 0;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // Derived with the bone bindings. No cursor, save or playback state.
+    uint64_t TS1EventBindings = 0;
+#endif
 
     std::vector<FSO::Vitaboy::TimePropertyListItem> TimePropertyLists;
 

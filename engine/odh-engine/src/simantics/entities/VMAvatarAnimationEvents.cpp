@@ -3,6 +3,7 @@
 #include "simantics/model/VMAnimationState.h"
 #include "vitaboy/SimAvatar.h"
 #include "vitaboy/Skeleton.h"
+#include "common/TS1TickPolicy.h"
 #include <cerrno>
 #include <cctype>
 #include <cmath>
@@ -19,10 +20,20 @@ bool VMAvatar::PrepareTS1AnimationBindings(Model::VMAnimationState& state) {
         state.TS1BindingBones.size()!=state.Anim->Motions.size()) {
         state.TS1BindingSkeleton=skeleton;state.TS1BindingAnimation=state.Anim;
         state.TS1BindingBones.resize(state.Anim->Motions.size());state.TS1ResolvedBindings=0;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+        state.TS1EventBindings=0;
+#endif
         for(size_t i=0;i<state.Anim->Motions.size();++i) {
             auto bone=skeleton->GetBone(state.Anim->Motions[i].BoneName);
             state.TS1BindingBones[i]=bone;
             if(bone)++state.TS1ResolvedBindings;
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+            // Time properties belong to the immutable motion, not to its
+            // lazily loaded rotation/translation keys. Keep resource order.
+            if (FSO::Common::TS1TickPolicy::IndexEventBindings && i<64 && bone &&
+                !state.Anim->Motions[i].TimeProperties.empty())
+                state.TS1EventBindings |= uint64_t{1} << i;
+#endif
         }
     }
     return state.TS1ResolvedBindings!=0;
@@ -57,7 +68,17 @@ void VMAvatar::DispatchTS1AnimationEvents(Model::VMAnimationState* state,
     const double duration=std::trunc(double(state->Anim->Duration));
     // 597a90 appends bound motions in resource order, skipping unresolved bones.
     // This is not a globally time-sorted event stream across those bones.
+#if defined(__vita__) || defined(ODH_VITA_R2_PREVIEW)
+    // Oversized clips use the full traversal. Never skip the cursor check
+    // above, and evaluate priority and event times live, even on wrap.
+    const bool indexed=FSO::Common::TS1TickPolicy::IndexEventBindings && motions.size()<=64;
+    uint64_t pending=state->TS1EventBindings;
+    for (size_t next=0;indexed ? pending!=0 : next<motions.size();) {
+        const size_t binding=indexed ? size_t(__builtin_ctzll(pending)) : next++;
+        if (indexed) pending &= pending-1;
+#else
     for (size_t binding=0;binding<motions.size();++binding) {
+#endif
         const auto& motion=motions[binding];
         size_t total=0;
         for (const auto& group:motion.TimeProperties) total+=group.Items.size();

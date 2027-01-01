@@ -976,6 +976,10 @@ int Run(Options options) {
     FSO::SimAntics::VMContext::PortableCastAdmission=
         featureEnabled("vita-native-cast-admission", traceMarkerError);
     std::printf("[vita-native-cast-admission] enabled=%d\n",int(FSO::SimAntics::VMContext::PortableCastAdmission));
+    FSO::Common::TS1TickPolicy::PrefetchOwners =
+        privateMeasurement && probeMarker("vita-vm-owner-prefetch", traceMarkerError);
+    FSO::Common::TS1TickPolicy::IndexEventBindings =
+        privateMeasurement && probeMarker("vita-vm-event-bindings", traceMarkerError);
     FSO::Common::TS1TickPolicy::SilentCountdown =
         privateMeasurement && probeMarker("vita-vm-silent-countdown", traceMarkerError);
     FSO::Common::TS1TickPolicy::BoundRotationWindow =

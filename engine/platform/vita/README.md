@@ -177,6 +177,12 @@ Additional private candidates are selected independently:
   overridden or scattered endpoints fall back to the ordinary provider.
 - `vita-vm-silent-countdown` (private, off by default) takes the direct
   scheduler path for silent, sleeping owners between deadline checks.
+- `vita-vm-owner-prefetch` (private, off by default) hints the next scheduler
+  records during an unrestricted budgeted sweep. Each slot is still read
+  from the live entity list after dispatch.
+- `vita-vm-event-bindings` (private, off by default) indexes resolved motions
+  with time properties when binding an animation. Clips above 64 motions use
+  the full scan. Playback order, priority checks and cursors stay live.
 - `vita-vm-rotation-window` (private, off by default) shares the fractional
   rotation weight across bound bones and skips unused second keys.
 - `vita-route-search-storage` (private, off by default) requires
