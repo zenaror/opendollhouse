@@ -509,6 +509,8 @@ int Run(Options options) {
         return privateMeasurement && probeMarker(name, error);
     };
 #if defined(ODH_VITA_VITAGL)
+    const bool keepOwnerOnZoomRelease = requestContinuousLife && privateMeasurement &&
+        probeMarker("vita-native-zoom-release", displayPacingError);
     const bool ignoreNeutralStickEvents = requestContinuousLife &&
         executionFeature("vita-native-ignore-neutral-stick-events", displayPacingError);
     const bool requestPlanDeadline = readyPacing &&
@@ -2937,6 +2939,9 @@ int Run(Options options) {
             };
             const auto pollOwner=[&] {
                 SDL_PumpEvents();
+                if (keepOwnerOnZoomRelease && !stopping && inputFocused() &&
+                    !inputs.Pending() && !inputs.Discarding() && portable.ControllerId()==ownerController)
+                    portable.ConsumeVitaZoomRelease();
                 if (ownerCamera && !stopping) {
                     // Leave the original queue untouched when a discrete
                     // event must go through the ordinary input owner.

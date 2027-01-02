@@ -57,6 +57,12 @@ gameplay. Saves, startup and final export use the ordinary buffer. Publication
 still requires the original flush, sync, close, size check and rotation. The
 marker is off by default and requires both private roots.
 
+The private `vita-native-zoom-release` marker lets continuous Life clear
+a held D-pad up/down latch at the front of the SDL queue. A preceding
+raw release from that controller stays queued. Presses, mixed input
+before the release and focus changes still go through the host.
+Run the SDL queue contract in `engine/tests/vita_zoom_release.cpp`.
+
 The private `vita-native-pick-bounds` marker lets Live mode reject distant
 objects before decoding their sprite textures during a camera change.
 It uses the encoded dimensions of active layers only when available.

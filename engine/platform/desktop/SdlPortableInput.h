@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include <SDL.h>
+#if defined(ODH_PLATFORM_VITA)
+#include "../vita/VitaZoomRelease.h"
+#endif
 #include "InputSequence.h"
 #include "app/Canvas.h"
 #include "odh/cursor.hpp"
@@ -79,6 +82,9 @@ public:
     }
     ~SdlPortableInput(){if(pad_)SDL_GameControllerClose(pad_);if(Enabled()&&oldCursor_>=0)SDL_ShowCursor(oldCursor_);}
 #if defined(ODH_PLATFORM_VITA)
+    void ConsumeVitaZoomRelease() {
+        if (!padBlocked_) odh::vita::ZoomRelease::Consume(padId_, buttons_);
+    }
     static void DropNeutralVitaStickEvents(SDL_JoystickID controller) {
         if(controller<0 || !SDL_HasEvent(SDL_CONTROLLERAXISMOTION)) return;
         SDL_FilterEvents(KeepVitaControllerEvent,&controller);
