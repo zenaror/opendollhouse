@@ -2824,6 +2824,22 @@ int Run(Options options) {
         if(packet.Quit)app.RequestDesktopQuit();
         const double elapsed = std::clamp(begin - last, 0.0, 250.0);
         last = begin;
+#if defined(ODH_VITA_VITAGL)
+        // While the system keyboard owns a front-end editor, its underlying
+        // canvas is frozen. Keep the dialog swaps and audio pump running.
+        // Cancel, submit, focus changes and queued actions take the normal path.
+        if (passiveFrame && consoleKeyboard.Field() && !consoleKeyboard.Completed() &&
+            !inputs.Pending() && havePresented && !pendingGpu.Ready &&
+            app.CurrentMode()==simapp::App::Mode::Front && app.Front() && app.Front()->InSubScreen()) {
+            const auto field = app.ActiveConsoleTextField();
+            if (field && field->Identity == consoleKeyboard.Field()) {
+                present();
+                if (auto backend=simaudio::GameAudio::Get().Backend()) backend->Pump(0);
+                ++frame;
+                continue;
+            }
+        }
+#endif
         // On a slow frame, show stick motion on the last completed scene before
         // simulation or drawing can block again. Clicks keep their ordered position.
         if(havePresented && canvasUpload.HasUploadedBase()

@@ -11,6 +11,10 @@
 #include <switch.h>
 #elif defined(ODH_PLATFORM_VITA)
 #include <psp2/ime_dialog.h>
+#include <iconv.h>
+#if defined(__vita__) && !defined(_LIBICONV_VERSION)
+#error Vita IME requires the packaged GNU libiconv header
+#endif
 #endif
 
 namespace odh::desktop {
@@ -49,14 +53,11 @@ public:
         const auto maxLength = std::min(field.MaxLength, unsigned(SCE_IME_DIALOG_MAX_TEXT_LENGTH));
         initial_.assign(maxLength + 1, 0);
         output_.assign(maxLength + 1, 0);
-        auto converter = SDL_iconv_open("UTF-16LE", "UTF-8");
-        if (converter != (SDL_iconv_t)-1) {
-            const char* source = field.Value.data();
-            auto available = field.Value.size();
-            auto* target = reinterpret_cast<char*>(initial_.data());
-            size_t room = maxLength * sizeof(SceWChar16);
-            if (available) SDL_iconv(converter, &source, &available, &target, &room);
-            SDL_iconv_close(converter);
+        if (!field.Value.empty() && !Convert("UTF-16LE", "UTF-8", field.Value.data(),
+                field.Value.size(), reinterpret_cast<char*>(initial_.data()),
+                maxLength * sizeof(SceWChar16))) {
+            result_.emplace();
+            return;
         }
         static const SceWChar16 blankTitle[] = {0};
         SceImeDialogParam config{};
@@ -82,10 +83,13 @@ public:
             result.button == SCE_IME_DIALOG_BUTTON_ENTER) {
             output_.back() = 0;
             const auto end = std::find(output_.begin(), output_.end(), SceWChar16{});
-            const auto bytes = (end - output_.begin() + 1) * sizeof(SceWChar16);
-            std::unique_ptr<char, decltype(&SDL_free)> text(SDL_iconv_string(
-                "UTF-8", "UTF-16LE", reinterpret_cast<const char*>(output_.data()), bytes), SDL_free);
-            if (text) *result_ = {true, text.get()};
+            const size_t units = end - output_.begin();
+            std::string text(units * 3 + 1, '\0');
+            if (Convert("UTF-8", "UTF-16LE", reinterpret_cast<const char*>(output_.data()),
+                        units * sizeof(SceWChar16), text.data(), text.size() - 1)) {
+                text.resize(text.find('\0'));
+                *result_ = {true, std::move(text)};
+            }
         }
         sceImeDialogTerm();
         running_ = false;
@@ -111,6 +115,18 @@ private:
     const void* field_ = nullptr;
     std::optional<Result> result_;
 #ifdef ODH_PLATFORM_VITA
+    // Vita SDL forwards iconv to newlib, whose encoding tables may be empty.
+    // Use the same GNU converter as the game's text codec in both directions.
+    static bool Convert(const char* to, const char* from, const char* input,
+                        size_t bytes, char* output, size_t room) {
+        if (!bytes) return true;
+        auto cd = iconv_open(to, from);
+        if (cd == (iconv_t)-1) return false;
+        char* cursor = const_cast<char*>(input);
+        const auto status = iconv(cd, &cursor, &bytes, &output, &room);
+        iconv_close(cd);
+        return status != size_t(-1) && !bytes;
+    }
     bool running_ = false;
     std::vector<SceWChar16> initial_, output_;
 #endif
