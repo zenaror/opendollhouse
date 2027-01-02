@@ -3,6 +3,7 @@
 #include "VitaHost.h"
 #include "files/VitaStageBuffer.h"
 #include "VitaDisplayClock.h"
+#include "VitaEditPanel.h"
 #include "VitaPowerProfile.h"
 #include "world/utils/PortableRasterRows.h"
 #include "VitaLotSpritePrefetch.h"
@@ -2092,7 +2093,9 @@ int Run(Options options) {
 #endif
     if (executionFeature("vita-native-load-catalog",traceMarkerError)) {
         const auto prepare=config.PreparePortableLotResources;
-        config.PreparePortableLotResources=[prepare](simapp::LotSession& lot) {
+        const bool warmEditPanel = privateMeasurement &&
+            probeMarker("vita-native-load-edit-panel", traceMarkerError);
+        config.PreparePortableLotResources=[prepare,warmEditPanel](simapp::LotSession& lot) {
             if (prepare) prepare(lot);
             else FSO::Files::WarmVitaSpritePayloadCache(lot.HouseNumber);
             // Use the existing catalog on the owner during loading. Its loose
@@ -2100,6 +2103,8 @@ int Run(Options options) {
             auto* content=FSO::Content::Content::Get();
             if (content && content->WorldObjects && !simapp::UICatalog::Get().Ready())
                 simapp::UICatalog::Get().Init(content->CacheDir.empty() ? content->SimsCompleteDir : content->CacheDir);
+            if (warmEditPanel && lot.CanEditLot())
+                odh::vita::WarmEditPanel(simapp::UIGraphics::Get());
         };
     }
     if (benchmarkFixture && !benchmarkNaturalCamera &&

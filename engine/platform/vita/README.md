@@ -57,6 +57,11 @@ gameplay. Saves, startup and final export use the ordinary buffer. Publication
 still requires the original flush, sync, close, size check and rotation. The
 marker is off by default and requires both private roots.
 
+With `vita-native-load-catalog`, the private `vita-native-load-edit-panel`
+marker loads the initial Buy and Build buttons in the existing lot loading
+phase on editable lots. It uses the standard UI cache. No object previews,
+fonts, placement operations or changes to the selected tool are involved.
+
 The private `vita-native-zoom-release` marker lets continuous Life clear
 a held D-pad up/down latch at the front of the SDL queue. A preceding
 raw release from that controller stays queued. Presses, mixed input
