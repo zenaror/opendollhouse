@@ -433,6 +433,43 @@ void CheckOwnedObjectGroups() {
     }
     RawSpriteComposer::CompareFramePalette=false;
 
+    Check(!RawSpriteComposer::KeepArchiveWindows,"archive windows must be opt-in");
+    RawSpriteComposer::KeepArchiveWindows=true;
+    {
+        auto archive=path;
+        archive.replace_extension(".far");
+        RemoveFile cleanupArchive{archive};
+        auto writePair=[&](const auto& first,const auto& second) {
+            std::ofstream out(archive,std::ios::binary|std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(first.data()),first.size());
+            out.write(reinterpret_cast<const char*>(second.data()),second.size());
+            Check(bool(out),"write archive window fixture");
+        };
+        writePair(pixelsA,pixelsB);
+        auto left=asset(0,pixelsA.size()),right=asset(pixelsA.size(),pixelsB.size());
+        left->Path=right->Path=archive.string();
+        auto lot1=shared;
+        auto lot2=otherLot;
+        const auto refA=resolve(lot1,a),refB=resolve(lot1,b);
+        const auto first=resolve(lot1,left);
+        Check(first->rgba==refA->rgba && refA->rgba!=refB->rgba,"archive fixture");
+        // Use another generation to close handles. The neighbouring record
+        // ends exactly at EOF and must still work without reopening the file.
+        resolve(lot1,a);
+        Check(std::filesystem::remove(archive),"remove archive fixture");
+        const auto adjacent=resolve(lot1,right);
+        Check(adjacent->rgba==refB->rgba && adjacent->depth==refB->depth,
+              "lost adjacent compressed frame");
+        writePair(pixelsB,pixelsA);
+        Check(resolve(lot2,right)->rgba==refA->rgba,"archive bytes crossed lots");
+        resolve(lot2,a);
+        writePair(pixelsA,pixelsB);
+        across.Reset();
+        Check(resolve(lot2,right)->rgba==refB->rgba,"archive bytes survived reset");
+        across.Reset();
+    }
+    RawSpriteComposer::KeepArchiveWindows=false;
+
     PortableSceneFrame prior,next;
     prior.WarmSpritePayloads=shared;
     next.WarmSpritePayloads=otherLot;

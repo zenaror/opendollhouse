@@ -1134,6 +1134,8 @@ int Run(Options options) {
         executionFeature("vita-native-sprite-runs", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;
     FSO::LotView::Utils::PortableRasterRows=zoomPayloads;
+    odh::vita::RawSpriteComposer::KeepArchiveWindows = privateMeasurement && zoomPayloads &&
+        probeMarker("vita-native-archive-windows", traceMarkerError);
     odh::vita::RawSpriteComposer::CompareFramePalette = privateMeasurement && zoomPayloads &&
         probeMarker("vita-native-frame-palette", traceMarkerError);
     FSO::LotView::Utils::PortableCoverageBlocks = privateMeasurement && zoomPayloads &&

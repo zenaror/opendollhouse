@@ -9,6 +9,8 @@
 #include <cstring>
 #include <cstdio>
 #include <fstream>
+#include <new>
+#include <string_view>
 #include <stdexcept>
 #include <type_traits>
 #if defined(__vita__)
@@ -71,10 +73,57 @@ std::shared_ptr<const PortableSceneImage> Decode(const PortableRawSprite& sprite
 size_t Bytes(const PortableSceneImage& image) {return image.rgba.size()*4+image.depth.size();}
 }
 
+// Keep the first demand windows of installed archives for the lifetime
+// of one sealed lot. Later animations cannot evict the arrival view.
+// No open handles, decoded pixels, placements or mutable IFFs are retained.
+struct RawSpriteComposer::ArchiveWindows {
+    static constexpr size_t Window=16u*1024;
+    struct Range {
+        char Path[256];
+        int64_t Offset;
+        size_t Length;
+        uint8_t Bytes[Window];
+    };
+    std::array<Range,8> Ranges;
+    size_t Count=0;
+
+    static bool Eligible(const Asset& asset) {
+        const std::string_view path(asset.Path);
+        return asset.Offset>=0 && asset.Length && asset.Length<=Window &&
+            path.size()<sizeof(Range::Path) && path.size()>=4 &&
+            path.substr(path.size()-4)==".far" && path.find('\0')==path.npos;
+    }
+    PayloadView Find(const Asset& asset) const {
+        for (size_t i=0;i<Count;++i) {
+            const auto& r=Ranges[i];
+            if (asset.Offset<r.Offset) continue;
+            const auto delta=uint64_t(asset.Offset-r.Offset);
+            if (delta<=r.Length && asset.Length<=r.Length-delta && asset.Path==r.Path)
+                return {r.Bytes+delta,asset.Length};
+        }
+        return {};
+    }
+    void Remember(const Asset& asset,const uint8_t* bytes,size_t length) {
+        if (Count==Ranges.size()) return;
+        auto& r=Ranges[Count++];
+        std::memcpy(r.Path,asset.Path.c_str(),asset.Path.size()+1);
+        r.Offset=asset.Offset;
+        r.Length=length;
+        std::memcpy(r.Bytes,bytes,length);
+    }
+};
+
+size_t RawSpriteComposer::DecodedBudget() const {
+    const size_t extra=_warmPayloads && _warmPayloads->Bytes.size()>FSO::Files::VitaSpritePayloadCache::DefaultBytes ?
+        _warmPayloads->Bytes.size()-FSO::Files::VitaSpritePayloadCache::DefaultBytes : 0;
+    const size_t reserve=KeepArchiveWindows && _reuseZoomPixels && _warmPayloads ? sizeof(ArchiveWindows) : 0;
+    return ImageBudget-std::min(ImageBudget,extra+reserve);
+}
+
 struct RawSpriteComposer::Reader {
     // Sprite requests across IFFs are scattered. Small windows retain
     // neighbouring frames without reading 64 KiB for every cold asset.
-    static constexpr size_t Window=16u*1024;
+    static constexpr size_t Window=ArchiveWindows::Window;
     struct Slot {
         std::string Path;
         int64_t Offset=0;
@@ -111,7 +160,7 @@ struct RawSpriteComposer::Reader {
     }
     // The decoder consumes this view before the next reader operation.
     // A window hit no longer allocates or copies the compressed sprite.
-    PayloadView ReadAsset(const Asset& source){
+    PayloadView ReadAsset(const Asset& source,ArchiveWindows* archive){
         auto slot=std::find_if(Slots.begin(),Slots.end(),[&](const Slot& x){return x.Path==source.Path;});
         if(slot==Slots.end()){
             slot=std::min_element(Slots.begin(),Slots.end(),[](const Slot& a,const Slot& b){return a.Used<b.Used;});
@@ -128,6 +177,7 @@ struct RawSpriteComposer::Reader {
         if(source.Length<=Window){
             slot->Offset=source.Offset;slot->Length=slot->Read(source.Offset,slot->Bytes.data(),Window);ReadBytes+=slot->Length;
             if(slot->Length<source.Length)throw std::runtime_error("native SPR2 read failed");
+            if (archive) archive->Remember(source,slot->Bytes.data(),slot->Length);
             return {slot->Bytes.data(),source.Length};
         }
         LargePayload.resize(source.Length);
@@ -225,6 +275,7 @@ void RawSpriteComposer::ResetGeneration(bool preserveStorage,bool keepSealed) {
             it=_images.erase(it);
         }
     } else {
+        _archive.reset();
         _images.clear();_warmPayloads.reset();_bytes=0;_use=0;
     }
     if (!preserveStorage) _frames.Reset();
@@ -262,6 +313,13 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
         payload={_warmPayloads->Bytes.data()+entry->Start+entry->PathSize,entry->PayloadSize};
         ++_warmHits;
     }
+    ArchiveWindows* archive=nullptr;
+    if (!payload.Data && KeepArchiveWindows && _reuseZoomPixels && _warmPayloads &&
+        ArchiveWindows::Eligible(*s.Asset)) {
+        if (!_archive) _archive.reset(new (std::nothrow) ArchiveWindows);
+        archive=_archive.get();
+        if (archive) payload=archive->Find(*s.Asset);
+    }
     struct ReleasePayload {
         Reader* Source=nullptr;
         ~ReleasePayload() { if (Source) Source->TrimLargePayload(); }
@@ -269,7 +327,7 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
     if (!payload.Data) {
         if (!_reader) _reader=std::make_unique<Reader>();
         release.Source=_reader.get();
-        payload=_reader->ReadAsset(*s.Asset);
+        payload=_reader->ReadAsset(*s.Asset,archive);
     }
     st::Reader reader(payload.Data,payload.Size);
     const int w=reader.u16(),h=reader.u16();const auto encodedFlags=reader.u32();
@@ -281,10 +339,7 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
     if(!image)return {};
     ++_decoded;
     const auto bytes=Bytes(*image);
-    // Borrow from the decoded image budget only when the sealed store grew.
-    const size_t extra=_warmPayloads && _warmPayloads->Bytes.size()>FSO::Files::VitaSpritePayloadCache::DefaultBytes ?
-        _warmPayloads->Bytes.size()-FSO::Files::VitaSpritePayloadCache::DefaultBytes : 0;
-    const size_t budget=ImageBudget-std::min(extra,ImageBudget);
+    const size_t budget=DecodedBudget();
     while(_bytes+bytes>budget) {
         auto victim=_images.end();
         for(auto it=_images.begin();it!=_images.end();++it)
@@ -325,9 +380,7 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
         // Current view first. Warm only sealed data, never evict a demand
         // image or exceed the ordinary LRU limit to serve a prediction.
         const auto start=std::chrono::steady_clock::now();
-        const size_t extra=_warmPayloads->Bytes.size()>FSO::Files::VitaSpritePayloadCache::DefaultBytes ?
-            _warmPayloads->Bytes.size()-FSO::Files::VitaSpritePayloadCache::DefaultBytes : 0;
-        const size_t limit=std::min(ImageBudget-std::min(extra,ImageBudget),_bytes+4u*1024u*1024u);
+        const size_t limit=std::min(DecodedBudget(),_bytes+4u*1024u*1024u);
         for (auto hint:*hints) {
             if (_bytes>=limit || std::chrono::steady_clock::now()-start>std::chrono::milliseconds(900)) break;
             if (!hint.Asset || !hint.Asset->Palettes) continue;

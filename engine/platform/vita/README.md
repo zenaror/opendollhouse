@@ -71,6 +71,12 @@ rule to Cross (SDL A) when Life has resumed. Neither marker consumes the
 press, a modifier release, or a release on another controller.
 Run the SDL queue contract in `engine/tests/vita_zoom_release.cpp`.
 
+With `vita-native-zoom-payloads`, the private `vita-native-archive-windows`
+marker keeps up to eight 16 KiB demand reads from immutable .far archives
+within the same sealed lot. It spends part of the existing decoded cache
+budget and never issues speculative reads. Scene changes still rebuild
+placement, lighting and depth. A different lot or reset releases the bytes.
+
 The private `vita-native-frame-palette` marker requires
 `vita-native-zoom-payloads`. For a sealed SPR2 frame, the Vita scene worker
 checks only the palette selected by its header and default palette rules.

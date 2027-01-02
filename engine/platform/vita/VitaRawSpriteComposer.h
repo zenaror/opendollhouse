@@ -12,6 +12,7 @@ class RawSpriteComposer {
 public:
     // Set before starting workers. Only sealed SPR2 slots qualify.
     static inline bool CompareFramePalette=false;
+    static inline bool KeepArchiveWindows=false;
     using Frame=FSO::LotView::PortableSceneFrame;
     using WarmImages=std::vector<std::weak_ptr<const FSO::LotView::PortableSceneImage>>;
     explicit RawSpriteComposer(bool stableImageEpoch=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false);
@@ -53,6 +54,9 @@ private:
         std::shared_ptr<const Image> Pixels;
         uint64_t Use=0;
     };
+    struct ArchiveWindows;
+    std::unique_ptr<ArchiveWindows> _archive;
+    size_t DecodedBudget() const;
     struct Reader;
     std::unique_ptr<Reader> _reader;
     std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> _warmPayloads;
