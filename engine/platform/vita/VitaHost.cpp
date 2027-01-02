@@ -1102,6 +1102,8 @@ int Run(Options options) {
     const bool nativeLotSpritePrefetch=localMarkerEnabled("vita-native-lot-sprite-prefetch", traceMarkerError);
     const bool zoomPayloads=executionFeature("vita-native-zoom-payloads", traceMarkerError);
     const bool warmLightMasks=executionFeature("vita-native-zoom-light-masks", traceMarkerError);
+    FSO::LotView::PortableSceneCollector::ReuseMediumImages =
+        zoomPayloads && executionFeature("vita-native-zoom-reuse", traceMarkerError);
     FSO::Files::Formats::IFF::Chunks::VitaSpriteRuns =
         executionFeature("vita-native-sprite-runs", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;

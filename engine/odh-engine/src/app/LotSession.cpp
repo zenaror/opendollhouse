@@ -2063,7 +2063,13 @@ void LotSession::Zoom(int dir, std::optional<st::Point> viewportSize) {
     // texture cache and invalidated every object renderer, so no decoded pixels are referenced right now: drop them
     // all; the next frame decodes only what the new zoom shows.
     auto content = FSO::Content::Content::Get();
-    if (content && content->WorldObjects) content->WorldObjects->DropDecodedSprites();
+    if (content && content->WorldObjects) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        content->WorldObjects->DropDecodedSprites(FSO::LotView::PortableSceneCollector::ReuseMediumImages && bool(keep));
+#else
+        content->WorldObjects->DropDecodedSprites();
+#endif
+    }
     // FIX(sims) memory: the wall/floor frames (SPR#, walls.iff/floors.iff/*.wll/*.flr) of the old zoom as well
 #if defined(ODH_VITA_TERRAIN_STRIPS)
     FSO::Files::Formats::IFF::IffFile::DropDecodedFrames(keep.get());

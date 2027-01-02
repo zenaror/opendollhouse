@@ -640,7 +640,14 @@ void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
 #if defined(__vita__)
         image = Common::VitaMemoryTrace::TrackImage(std::move(image), Common::VitaMemoryTrace::ImageKind::World);
 #endif
-        imageIndex = AddImage(std::move(image));
+        std::shared_ptr<const PortableSceneImage> ready = std::move(image);
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        if (ReuseMediumImages && camera.Zoom == WorldZoom::Medium) {
+            if (!_MediumImages) _MediumImages.reset(new (std::nothrow) PortableZoomImages<PortableSceneImage>);
+            if (_MediumImages) ready = _MediumImages->Match(_Images.size(), std::move(ready));
+        }
+#endif
+        imageIndex = AddImage(std::move(ready));
         _SpriteImages.emplace(key, imageIndex);
     }
     const auto tint = ambient && hasDepth && !visual && !grayscale ?
@@ -961,6 +968,7 @@ void PortableSceneCollector::Invalidate() {
 #if defined(ODH_VITA_TERRAIN_STRIPS)
     _LiveGround.reset();
     _GroundHasGrid = false;
+    _MediumImages.reset();
     DropZoomGround();
     _TerrainRoll.reset();
     _TerrainScroll={};

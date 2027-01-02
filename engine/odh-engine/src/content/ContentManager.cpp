@@ -388,10 +388,20 @@ int32_t WorldObjectProvider::AddStandaloneIff(const std::string& path, bool over
 }
 
 // TS1(sims): see ContentManager.h
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+size_t WorldObjectProvider::DropDecodedSprites(bool sourcedSweepFollows) {
+#else
 size_t WorldObjectProvider::DropDecodedSprites() {
+#endif
     size_t bytes = 0;
     for (auto& f : OwnedIffs) {
         if (!f) continue;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        // ReadMappedFile registers every sourced file with LiveSourced.
+        // The following IFF sweep visits its SPR2 list directly. Detached
+        // and in-memory object files still need the ordinary release here.
+        if (sourcedSweepFollows && (!f->SourcePath.empty() || !f->HasChunkType("SPR2"))) continue;
+#endif
         for (auto* c : f->SilentListAll()) {
             if (c->ChunkType != "SPR2" || !c->ChunkProcessed) continue;
             for (auto& fr : static_cast<Chunks::SPR2*>(c)->Frames) if (fr) bytes += fr->DropDecoded();

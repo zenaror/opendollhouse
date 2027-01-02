@@ -232,7 +232,11 @@ public:
     /// TS1(sims): frees the decoded pixels of every object sprite frame (SPR2Frame::DropDecoded; they decode
     /// again on next use). Only when nothing references them: right after a zoom change (World::InvalidateZoom
     /// cleared the texture cache and invalidated the renderers). Returns the bytes freed.
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    size_t DropDecodedSprites(bool sourcedSweepFollows = false);
+#else
     size_t DropDecodedSprites();
+#endif
 
 private:
     std::unordered_map<uint64_t, GameObjectReference> NeighbourhoodShadowedEntries;

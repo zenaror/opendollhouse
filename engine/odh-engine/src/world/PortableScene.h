@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include "core/math.h"
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+#include "world/PortableZoomImages.h"
+#endif
 #include <array>
 #include <cstdint>
 #include <string>
@@ -233,6 +236,9 @@ public:
     static inline bool PrecomputeTexelAxes=false;
     static inline bool ShadeIndexedSurfaces=false;
     static inline bool PatchObjectSlots=false;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    static inline bool ReuseMediumImages=false;
+#endif
     void EnableSpriteGroups(bool enabled);
     void EnableRawObjects(bool enabled,bool instances=false);
     void SetWarmSpritePayloads(std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> payloads,
@@ -327,6 +333,7 @@ private:
 #if defined(ODH_VITA_TERRAIN_STRIPS)
     // One full, immutable image from this lot. Never retain a pan history.
     std::shared_ptr<const PortableSceneImage> _LiveGround;
+    std::unique_ptr<PortableZoomImages<PortableSceneImage>> _MediumImages;
     bool _GroundHasGrid = false;
     struct GroundView {
         st::Vector2 center{};
