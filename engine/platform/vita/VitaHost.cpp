@@ -1763,10 +1763,20 @@ int Run(Options options) {
         if(count>0 && std::size_t(count)<capacity)studioLog.Append(row,std::size_t(count));
         else studioLog.DropRow();
     };
+    // Ordered camera input stops the continuous owner. The transition itself
+    // has publication zero. Match the standalone job to its immediate or
+    // deferred presentation by frame id, without enabling opcode tracing.
+    const auto cameraTransition=[&](double ms) {
+        if (!cameraPhases || !motionStartUs) return false;
+        const double elapsed=ms-double(motionStartUs)/1000.0;
+        return (elapsed>=5900 && elapsed<7900) || (elapsed>=15900 && elapsed<17900);
+    };
     auto pipelinePresent=[&](int frameId,bool overlap,double start,double hudEnd,double drawEnd,
                             double swapEnd,double copyMs,double pixelTransferMs=0,bool swapped=false,
                             unsigned hinted=0,unsigned scanned=0,double hudCaptureMs=0) {
-        if(!pipelineTrace || !studioMetadata::StudioEnabled)return;
+        const bool camera=cameraTransition(swapEnd);
+        const bool studio=pipelineTrace && studioMetadata::StudioEnabled;
+        if(!studio && !camera)return;
         const auto d=gpuPresenter->LastDrawTiming();
         char row[1024];
         const int count=std::snprintf(row,sizeof row,
@@ -1774,7 +1784,11 @@ int Run(Options options) {
             "pose_stage_ms=%.3f scene_worker_ms=%.3f scene_wait_ms=%.3f scene_ms=%.3f atlas_ms=%.3f damage_ms=%.3f world_draw_ms=%.3f world_blit_ms=%.3f hud_blit_ms=%.3f cursor_ms=%.3f full=%d regions=%u display_refreshes=%u display_target=%u world_reused=%d stale_world=%d hud_hinted_cells=%u hud_scanned_cells=%u hud_capture_ms=%.3f native_hud_prepare_ms=%.3f native_hud_draw_ms=%.3f native_hud_sprites=%u native_hud_rects=%u native_hud_fallback=%d\n",
             frameId,int(overlap),start,hudEnd,drawEnd,swapEnd,copyMs,pixelTransferMs,int(swapped),
             d.PoseStage,d.SceneWorker,d.SceneWait,d.Scene,d.Atlas,d.Damage,d.WorldDraw,d.WorldBlit,d.HudBlit,d.Cursor,int(d.Full),d.Regions,displayRefreshes,displayTarget,int(d.Repeat),int(d.Stale),hinted,scanned,hudCaptureMs,d.NativeHudPrepare,d.NativeHudDraw,d.NativeHudSprites,d.NativeHudRects,int(d.NativeHudFallback));
-        pipelineRow(row,count,sizeof row);
+        if (studio) pipelineRow(row,count,sizeof row);
+        if (camera) {
+            if (count>0 && size_t(count)<sizeof row) cameraPhaseLog.Append(row,size_t(count));
+            else cameraPhaseLog.DropRow();
+        }
     };
 #endif
     auto present = [&]() {
@@ -1889,7 +1903,7 @@ int Run(Options options) {
             submittedScene.scene==PresentationScene::Lot && app.Lot()?app.Lot()->EffectiveSpeed():-1);
         const double studioSubmittedAt=(FSO::Common::VitaVmMetadataTrace::StudioEnabled||cadenceEnabled)?NowMs():0;
 #if defined(ODH_VITA_VITAGL)
-        if(gpuPresenter && studioOrdinaryPresent && app.DrawnFrame().house==traceLot)
+        if(gpuPresenter && studioOrdinaryPresent && (app.DrawnFrame().house==traceLot || cameraPhases))
             pipelinePresent(studioFrameId,false,uploadStarted,pipelineHudEnd,uploadDone,studioSubmittedAt,0);
 #endif
         if (cadenceEnabled) {
@@ -1999,7 +2013,7 @@ int Run(Options options) {
         const double drawEnd=NowMs();
         presentDisplay(snapshot.Scene,snapshot.Tick,CadenceSource::Ordinary,snapshot.SimSpeed);
         const double submittedAt=NowMs();
-        if(snapshot.Scene.house==traceLot)
+        if(snapshot.Scene.house==traceLot || cameraPhases)
             pipelinePresent(snapshot.Frame,true,start,hudEnd,drawEnd,submittedAt,snapshot.CopyMs,snapshot.PixelTransferMs,snapshot.Swapped,snapshot.Hinted,snapshot.Scanned,snapshot.HudCaptureMs);
         performance.Presentation(drawEnd-start,submittedAt-drawEnd);
         if(cadenceEnabled) {
@@ -3252,14 +3266,17 @@ int Run(Options options) {
                 sceKernelGetThreadInfo(sceKernelGetThreadId(),&timeline.Main);
                 timeline.Posted=NowMs();
             }
+            const bool cameraJob=cameraTransition(lastSwap) && repeatScene.house==benchmarkHouse;
+            const bool timeJob=traceJob || cameraJob;
             const bool hadPending=pendingGpu.Ready;
             // Resolve the last full packet before delivering an actionable
             // input. A stale visual snapshot must not drive selection.
             if(requestSceneMailbox && !passiveFrame && pendingGpu.Ready &&
                !presentPendingGpu())renderFailed=true;
+            if(cameraJob)timeline.Posted=NowMs();
             frameWorker->Start([&, input=packet.Input, outgoingSeed, elapsed] {
+                if(timeJob)timeline.Entered=NowMs();
                 if(traceJob) {
-                    timeline.Entered=NowMs();
                     timeline.Worker.size=sizeof timeline.Worker;
                     sceKernelGetThreadInfo(sceKernelGetThreadId(),&timeline.Worker);
                 }
@@ -3275,11 +3292,11 @@ int Run(Options options) {
                 auto& stream=FSO::Common::TS1::NaturalPersonCRTStream();
                 stream.State=outgoingSeed;
                 app.Frame(input,elapsed);
-                if(traceJob)timeline.FrameDone=NowMs();
+                if(timeJob)timeline.FrameDone=NowMs();
                 if (requestGpuWorkerPlan)
                     nextPlan=odh::vita::GpuPresenter::BuildScenePlan(app.PortableWorldFrame(),previousPlan);
+                if(timeJob)timeline.PlanDone=NowMs();
                 if(traceJob) {
-                    timeline.PlanDone=NowMs();
                     timeline.WorkerEnd.size=sizeof timeline.WorkerEnd;
                     sceKernelGetThreadInfo(sceKernelGetThreadId(),&timeline.WorkerEnd);
                 }
@@ -3357,15 +3374,26 @@ int Run(Options options) {
                     pipelineRow(row,count,sizeof row);
                 }
             }
-            if(traceJob)timeline.WaitBegin=NowMs();
+            if(timeJob)timeline.WaitBegin=NowMs();
             const bool ownerBusy=!frameWorker->Ready();
             const double ownerWait=ownerBusy?NowMs():0;
             frameWorker->Wait();
             if(ownerBusy && repeatScene.lot_mode==0 && !repeatScene.modal && repeatSpeed>0) {
                 ++waitsMeasured.OwnerBlockingCalls;waitsMeasured.OwnerBlockingMs+=NowMs()-ownerWait;
             }
+            if(timeJob)timeline.WaitEnd=NowMs();
+            if(cameraJob) {
+                // Wait transferred App ownership back to this thread. The app
+                // update includes input handling and is not VM tick time.
+                char row[512];
+                const int count=std::snprintf(row,sizeof row,
+                    "[vita-camera-job] frame=%d posted=%.3f entered=%.3f frame_done=%.3f plan_done=%.3f wait_begin=%.3f wait_end=%.3f repeats=%u update_ms=%.3f world_ms=%.3f ui_ms=%.3f\n",
+                    studioFrameId,timeline.Posted,timeline.Entered,timeline.FrameDone,timeline.PlanDone,
+                    timeline.WaitBegin,timeline.WaitEnd,repeats,app.Stats.Vm,app.Stats.World,app.Stats.Ui);
+                if (count>0 && size_t(count)<sizeof row) cameraPhaseLog.Append(row,size_t(count));
+                else cameraPhaseLog.DropRow();
+            }
             if(traceJob) {
-                timeline.WaitEnd=NowMs();
                 timeline.MainEnd.size=sizeof timeline.MainEnd;
                 sceKernelGetThreadInfo(sceKernelGetThreadId(),&timeline.MainEnd);
                 auto cpuMs=[](const SceKernelThreadInfo& before,const SceKernelThreadInfo& after){
