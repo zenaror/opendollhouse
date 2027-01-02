@@ -18,6 +18,7 @@ std::vector<FSO::Files::SpritePayloadRequest> DiscoverSharedSpritePayloads(
 #if defined(__vita__)
 void PrepareLotSpritePayloads(simapp::LotSession& lot);
 void PrepareRotationSpritePayloads(simapp::LotSession& lot);
-std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePayloads(simapp::LotSession& lot,bool zoomPayloads);
+std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePayloads(
+    simapp::LotSession& lot,bool zoomPayloads,bool keepFloors=false);
 #endif
 }

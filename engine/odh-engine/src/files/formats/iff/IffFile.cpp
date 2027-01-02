@@ -149,7 +149,7 @@ IffFile::~IffFile()
 }
 
 #if defined(ODH_VITA_TERRAIN_STRIPS)
-static constexpr size_t IndexedZoomBytes=2u*1024*1024;
+static constexpr size_t IndexedZoomBytes=VitaSpritePayloadCache::IndexedZoomBytes;
 
 size_t IffFile::WarmIndexedFrames(const VitaSpritePayloadCache& bank) {
     size_t remaining=IndexedZoomBytes;
@@ -192,7 +192,10 @@ size_t IffFile::WarmIndexedFrames(const VitaSpritePayloadCache& bank) {
 size_t IffFile::DropDecodedFrames() { return DropDecodedFrames(nullptr); }
 size_t IffFile::DropDecodedFrames(const VitaSpritePayloadCache* keep)
 {
-    size_t remaining=IndexedZoomBytes;
+    // Reserve only the bytes left after loading the SPR# planes. Release
+    // unselected SPR2 frames in the same pass as a normal zoom change.
+    size_t floorRemaining=keep ? keep->FloorBytes : 0;
+    size_t remaining=IndexedZoomBytes-floorRemaining;
 #else
 size_t IffFile::DropDecodedFrames()
 {
@@ -217,7 +220,14 @@ size_t IffFile::DropDecodedFrames()
         auto spr2 = f->ByChunkType.find("SPR2");
         if (spr2 != f->ByChunkType.end())
             for (auto* c : spr2->second) if (c->ChunkProcessed)
-                for (auto& fr : static_cast<Chunks::SPR2*>(c)->Frames) if (fr) bytes += fr->DropDecoded();
+                for (auto& fr : static_cast<Chunks::SPR2*>(c)->Frames) if (fr) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+                    if (floorRemaining && !c->AddedByPatch && fr->SrcOffset>=0 && fr->HasColor() &&
+                        keep->KeepFloor(f->SourcePath,fr->SrcOffset,fr->SrcSize,fr->DecodedBytes(),floorRemaining))
+                        continue;
+#endif
+                    bytes+=fr->DropDecoded();
+                }
     }
     return bytes;
 }

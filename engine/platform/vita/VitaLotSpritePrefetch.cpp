@@ -377,7 +377,30 @@ void PrepareRotationSpritePayloads(simapp::LotSession& lot) {
         std::fprintf(stderr,"[vita-native-rotation-prefetch] ordinary sprite reads retained: %s\n",error.what());
     }
 }
-std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePayloads(simapp::LotSession& lot,bool zoomPayloads) {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+static void PrepareZoomFloors(FSO::Files::VitaSpritePayloadCache& bank) {
+    const auto used=FSO::Files::Formats::IFF::IffFile::WarmIndexedFrames(bank);
+    auto* content=FSO::Content::Content::Get();
+    if (!content || !content->WorldFloors || used>=bank.IndexedZoomBytes) return;
+    // FloorComponent and World2D::PrepareObjectShadowMasks use frame zero.
+    // Discovery has already visited all three mask sets. Do not open any
+    // more archives or decode new imagery to populate this index.
+    const auto admit=[&](const FSO::Files::Formats::IFF::Chunks::SPR2* tile) {
+        if (!tile || tile->AddedByPatch || !tile->ChunkParent || tile->Frames.empty()) return;
+        const auto& frame=tile->Frames.front();
+        if (frame && frame->SrcOffset>=0 && frame->HasColor())
+            bank.AdmitFloor(tile->ChunkParent->SourcePath,frame->SrcOffset,frame->SrcSize,
+                            frame->DecodedBytes(),bank.IndexedZoomBytes-used);
+    };
+    auto& floors=*content->WorldFloors;
+    if (floors.Globals())
+        for (int id:{256,768+32,784+32}) admit(floors.GetGlobalSPR(uint16_t(id)));
+    for (const auto& item:floors.LoadedPatterns()) admit(item.second.Medium);
+}
+#endif
+
+std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePayloads(
+    simapp::LotSession& lot,bool zoomPayloads,bool keepFloors) {
     if (!FSO::Files::BeginVitaSpriteLot()) return {};
     const auto started=Clock::now();
     FSO::Files::LoadProgress::Step("lot "+std::to_string(lot.HouseNumber)+": scene resources");
@@ -389,8 +412,13 @@ std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> PrepareSharedSpritePay
         std::printf("[vita-native-shared-prefetch] house=%d zoom=%d total=%zu discovery_ms=%.3f\n",
             lot.HouseNumber,int(zoomPayloads),requests.size(),elapsed);
     } catch (const std::exception& error) {
+        keepFloors=false;
         std::fprintf(stderr,"[vita-native-shared-prefetch] ordinary sprite reads retained: %s\n",error.what());
     }
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (zoomPayloads && keepFloors && lot.World() && lot.VM())
+        return FSO::Files::SealVitaSpritePayloadCache(PrepareZoomFloors);
+#endif
     auto sealed=FSO::Files::SealVitaSpritePayloadCache();
 #if defined(ODH_VITA_TERRAIN_STRIPS)
     if (zoomPayloads && sealed)

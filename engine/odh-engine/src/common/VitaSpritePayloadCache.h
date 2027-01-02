@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -33,7 +34,32 @@ struct VitaSpritePayloadCache {
         combine(std::hash<int64_t>{}(offset));combine(std::hash<size_t>{}(length));
         return h;
     }
-    void Reset() {Used=Count=0;Index.fill(0);}
+    // Filled by the lot owner before publication. Indices address immutable
+    // source ranges, never a pointer into a floor provider or a scene.
+    static constexpr size_t IndexedZoomBytes=2u*1024u*1024u;
+    std::bitset<MaxEntries> MediumFloors;
+    size_t FloorBytes=0;
+    void Reset() {
+        Used=Count=FloorBytes=0;
+        MediumFloors.reset();
+        Index.fill(0);
+    }
+    void AdmitFloor(const std::string& path,int64_t offset,size_t length,size_t cost,size_t available) {
+        if (!cost || available>IndexedZoomBytes || FloorBytes>available || cost>available-FloorBytes) return;
+        const auto* found=Find(path,offset,length);
+        if (!found) return;
+        const auto slot=size_t(found-Entries.data());
+        if (MediumFloors[slot]) return;
+        MediumFloors.set(slot);
+        FloorBytes+=cost;
+    }
+    bool KeepFloor(const std::string& path,int64_t offset,size_t length,size_t cost,size_t& remaining) const {
+        if (!cost || cost>remaining) return false;
+        const auto* found=Find(path,offset,length);
+        if (!found || !MediumFloors[size_t(found-Entries.data())]) return false;
+        remaining-=cost;
+        return true;
+    }
     bool Fits(const std::string& path,size_t payloadSize) const {
         const auto available=Bytes.size()-Used;
         return Count<Entries.size() && path.size()<=available && payloadSize<=available-path.size();

@@ -74,6 +74,12 @@ public:
     // (~7 bytes per pixel) and DecodeIfRequired rebuilds them on next use. Returns the bytes freed.
     bool KeepCompressed = false;
     size_t DropDecoded();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    size_t DecodedBytes() const {
+        return PixelData.capacity()*sizeof(Color)+AlphaData.capacity()+
+            ZBufferData.capacity()+PalData.capacity()+ZeroAlphaRunBits.capacity();
+    }
+#endif
 #if defined(__vita__)
     size_t EncodedMemoryBytes() const { return ToDecode.capacity(); }
 #endif

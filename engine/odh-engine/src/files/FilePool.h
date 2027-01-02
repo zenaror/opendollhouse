@@ -106,7 +106,8 @@ bool BeginVitaSpriteLot();
 // The owner seals the preloaded bytes before publishing a native scene.
 // No consumer can mutate the store, and a later lot uses a new store while
 // readers of the old publication still retain it.
-std::shared_ptr<const VitaSpritePayloadCache> SealVitaSpritePayloadCache();
+std::shared_ptr<const VitaSpritePayloadCache> SealVitaSpritePayloadCache(
+    void (*prepare)(VitaSpritePayloadCache&)=nullptr);
 void PrefetchVitaSpritePayloads(const std::vector<SpritePayloadRequest>& requests,double budgetMs);
 void EnableVitaSpritePayloadCache(std::string installRoot,bool zoom=false);
 void ConfigureVitaSpritePrefetch(std::string manifest, std::string recording);

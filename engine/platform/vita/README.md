@@ -57,6 +57,14 @@ gameplay. Saves, startup and final export use the ordinary buffer. Publication
 still requires the original flush, sync, close, size check and rotation. The
 marker is off by default and requires both private roots.
 
+The private `vita-native-zoom-floor-frames` marker requires zoom payloads.
+During loading, it indexes previously decoded medium floor tiles and shadow
+masks by the exact file range in the lot bank. It reserves only the spare
+part of the 2 MiB indexed-frame allowance after SPR# preparation. A miss,
+a changed allocation exceeding the reservation, or a lot change falls back
+to ordinary decoding. This is independent of retaining the terrain layer.
+The marker is off by default and excluded from the gameplay profile.
+
 The private `vita-native-compact-atlas` experiment requires retained zoom
 images and the tested VitaGL allocation semantics. VitaGL's
 `gpu_alloc_texture` clears a new linear RGBA texture when level zero has

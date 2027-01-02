@@ -1104,6 +1104,7 @@ int Run(Options options) {
         featureEnabled("vita-neighbor-catalog-warm", traceMarkerError);
     const bool nativeLotSpritePrefetch=localMarkerEnabled("vita-native-lot-sprite-prefetch", traceMarkerError);
     const bool zoomPayloads=executionFeature("vita-native-zoom-payloads", traceMarkerError);
+    const bool keepZoomFloors=privateMeasurement && zoomPayloads && probeMarker("vita-native-zoom-floor-frames", traceMarkerError);
     const bool warmLightMasks=executionFeature("vita-native-zoom-light-masks", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ReuseMediumImages =
         zoomPayloads && executionFeature("vita-native-zoom-reuse", traceMarkerError);
@@ -2306,7 +2307,7 @@ int Run(Options options) {
                     if (auto* content=FSO::Content::Content::Get())
                         lot.World()->Get2DWorld().WarmLightMasks(content->BasePath);
                 }
-                warmScenePayloads=odh::vita::PrepareSharedSpritePayloads(lot,zoomPayloads);
+                warmScenePayloads=odh::vita::PrepareSharedSpritePayloads(lot,zoomPayloads,keepZoomFloors);
                 std::shared_ptr<const std::vector<FSO::LotView::PortableRawSprite>> warmZoomSprites;
                 if (zoomPayloads && warmScenePayloads) {
                     try { warmZoomSprites=odh::vita::DiscoverZoomSprites(lot,*warmScenePayloads); }

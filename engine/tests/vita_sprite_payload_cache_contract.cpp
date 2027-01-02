@@ -39,6 +39,26 @@ int main() {
         const auto* result=cache->Find("archive",7,3);
         Check(result && cache->Count==1 && cache->Bytes[result->Start+result->PathSize]==1,
               "the first retained payload must remain authoritative");
+        cache->Insert("archive",17,duplicate);
+        cache->AdmitFloor("archive",7,3,12,11);
+        cache->AdmitFloor("other",7,3,12,12);
+        Check(cache->FloorBytes==0,"unbacked or oversized floor admitted");
+        cache->AdmitFloor("archive",7,3,12,12);
+        cache->AdmitFloor("archive",7,3,12,24);
+        cache->AdmitFloor("archive",17,3,12,23);
+        Check(cache->FloorBytes==12,"duplicate or over-budget reservation");
+        auto left=cache->FloorBytes;
+        Check(!cache->KeepFloor("archive",17,3,12,left) &&
+              !cache->KeepFloor("archive",7,2,12,left) &&
+              !cache->KeepFloor("archive",7,3,13,left) && left==12,
+              "different range or larger allocation was retained");
+        Check(cache->KeepFloor("archive",7,3,12,left) && left==0 &&
+              !cache->KeepFloor("archive",7,3,12,left),"floor accounting");
+        cache->Reset();
+        cache->Insert("archive",7,first);
+        left=12;
+        Check(!cache->FloorBytes && !cache->KeepFloor("archive",7,3,12,left),
+              "floor admission leaked across lots");
         std::cout<<"PASS: 1024 indexed entries, all exact bytes, duplicate and reset contracts\n";
         return 0;
     } catch(const std::exception& error) {

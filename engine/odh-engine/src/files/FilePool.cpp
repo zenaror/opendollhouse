@@ -406,9 +406,11 @@ bool BeginVitaSpriteLot() {
     return true;
 }
 
-std::shared_ptr<const VitaSpritePayloadCache> SealVitaSpritePayloadCache() {
+std::shared_ptr<const VitaSpritePayloadCache> SealVitaSpritePayloadCache(
+    void (*prepare)(VitaSpritePayloadCache&)) {
     if (!vitaSpriteLotMode || !vitaSpriteCache) return {};
     vitaSpriteSealed=true;
+    if (prepare) prepare(*vitaSpriteCache);
     return vitaSpriteCache;
 }
 
