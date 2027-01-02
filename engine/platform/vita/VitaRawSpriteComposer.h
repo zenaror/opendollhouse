@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include "world/PortableScene.h"
+#include <array>
 #include <unordered_map>
 
 namespace odh::vita {
@@ -26,6 +27,11 @@ private:
         int Width=0,Height=0;
         bool HasDepth=false;
     };
+    using Palette = decltype(Asset::Palettes);
+    struct PalettePairs {
+        std::array<std::pair<Palette,Palette>,64> Equal{};
+        size_t Count=0;
+    };
     struct Key {
         const Asset* Source=nullptr;
         int Tone=-1;
@@ -33,7 +39,7 @@ private:
         // A slot belongs to one sealed lot cache. A null slot uses the
         // original single-generation identity, including all cache misses.
         const void* Slot=nullptr;
-        bool operator==(const Key& rhs) const;
+        bool Matches(const Key& rhs, PalettePairs& pairs) const;
     };
     struct KeyHash {
         size_t operator()(const Key& key) const;
@@ -48,7 +54,12 @@ private:
     std::shared_ptr<const FSO::Files::VitaSpritePayloadCache> _warmPayloads;
     uint64_t _warmHits=0;
     std::unordered_map<const Asset*,Header> _headers;
-    std::unordered_map<Key,Entry,KeyHash> _images;
+    struct SameImage {
+        PalettePairs* Pairs;
+        bool operator()(const Key& a,const Key& b) const { return a.Matches(b,*Pairs); }
+    };
+    PalettePairs _pairs;
+    std::unordered_map<Key,Entry,KeyHash,SameImage> _images{0,KeyHash{},SameImage{&_pairs}};
     bool _reuseZoomPixels=false;
     void ResetGeneration(bool preserveStorage,bool keepSealed);
     bool _stableImageEpoch=false;

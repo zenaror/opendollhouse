@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
+#include <type_traits>
 #if defined(__vita__)
 #include "common/VitaMemoryTrace.h"
 #include <psp2/io/fcntl.h>
@@ -144,7 +145,7 @@ RawSpriteComposer::RawSpriteComposer(bool stableImageEpoch,bool ownedObjectGroup
 }
 RawSpriteComposer::~RawSpriteComposer(){Reset();}
 
-bool RawSpriteComposer::Key::operator==(const Key& rhs) const {
+bool RawSpriteComposer::Key::Matches(const Key& rhs,PalettePairs& pairs) const {
     if (Tone!=rhs.Tone || Flags!=rhs.Flags || Slot!=rhs.Slot) return false;
     if (Source==rhs.Source) return true;
     if (!Slot || Source->Version!=rhs.Source->Version ||
@@ -155,8 +156,19 @@ bool RawSpriteComposer::Key::operator==(const Key& rhs) const {
     const auto& b=rhs.Source->Palettes;
     if (a==b) return true;
     if (!a || !b || a->size()!=b->size()) return false;
-    for (size_t i=0;i<a->size();++i)
-        if ((*a)[i].ID!=(*b)[i].ID || (*a)[i].Colors!=(*b)[i].Colors) return false;
+    // Many sprites in one IFF share these immutable tables. A hit is
+    // valid only after a complete comparison in this composition.
+    for (size_t i=0;i<pairs.Count;++i) {
+        const auto& [left,right]=pairs.Equal[i];
+        if ((a==left && b==right) || (a==right && b==left)) return true;
+    }
+    static_assert(sizeof(st::Color)==4 && std::has_unique_object_representations_v<st::Color>);
+    for (size_t i=0;i<a->size();++i) {
+        const auto& x=(*a)[i];
+        const auto& y=(*b)[i];
+        if (x.ID!=y.ID || std::memcmp(x.Colors.data(),y.Colors.data(),x.Colors.size()*sizeof(st::Color))) return false;
+    }
+    if (pairs.Count<pairs.Equal.size()) pairs.Equal[pairs.Count++]={a,b};
     return true;
 }
 
@@ -266,6 +278,12 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
         return source;
     }
     if(source==_lastSource)return _lastFrame;
+    // Pin both owners through eviction and release on every exit,
+    // including exceptions. The comparison table is local to this worker.
+    struct ClearPairs {
+        PalettePairs& Pairs;
+        ~ClearPairs() { while (Pairs.Count) Pairs.Equal[--Pairs.Count]={}; }
+    } clearPairs{_pairs};
     if (source->ImageGeneration!=_sourceGeneration ||
         (_reuseZoomPixels && _warmPayloads!=source->WarmSpritePayloads)) {
         ResetGeneration(true,_reuseZoomPixels && _warmPayloads && _warmPayloads==source->WarmSpritePayloads);

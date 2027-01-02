@@ -294,6 +294,9 @@ private:
         st::Point Min, Max;
     };
     std::optional<DesktopCameraLimits> _CameraLimits;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    std::array<std::optional<DesktopCameraLimits>,3> _ZoomLimits{};
+#endif
     std::vector<bool> _RoomCuts;
     st::Rectangle _MouseCutRect;
     std::optional<st::Point> _CutPointer;

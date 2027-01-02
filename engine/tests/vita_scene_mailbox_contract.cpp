@@ -363,6 +363,19 @@ void CheckOwnedObjectGroups() {
     changed->Palettes=different;
     Check(resolve(shared,changed)->rgba!=firstPixels->rgba,"reused stale palette");
     Check(resolve(shared,same)==firstPixels,"old palette was overwritten");
+    auto lastByte=asset(0,pixelsA.size());
+    auto altered=std::make_shared<std::vector<PortableSpritePalette>>(*palettes);
+    altered->back().Colors.back().A^=1;
+    lastByte->Palettes=altered;
+    Check(resolve(shared,lastByte)!=firstPixels,"missed last alpha byte");
+    auto packet=source({raw(same,1,11),raw(same,1,11),raw(changed,1,11)});
+    packet->ImageGeneration=epoch++;
+    packet->WarmSpritePayloads=shared;
+    auto repeated=across.Compose(packet);
+    const auto& groups=repeated->OwnedObjectSprites;
+    Check(groups.size()==3 && groups[0]->at(0).Image==firstPixels &&
+          groups[1]->at(0).Image==firstPixels && groups[2]->at(0).Image!=firstPixels,
+          "palette reuse crossed appearances within a frame");
     auto otherLot=std::make_shared<FSO::Files::VitaSpritePayloadCache>();
     otherLot->Insert(path.string(),0,pixelsA);
     auto secondPixels=resolve(otherLot,same);

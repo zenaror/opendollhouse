@@ -426,6 +426,9 @@ bool LotSession::ActivateOpenedHouse(int viewW, int viewH, int scrollBuffer, std
     _PortableModelHeadTargets.clear();
     _World.reset(new FSO::LotView::World(viewW, viewH));
     _CameraLimits.reset();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    _ZoomLimits = {};
+#endif
     _World->PresentationScale = scale;
     _GrassBrushState.clear();
     Blueprint = nullptr; // The session cutaway binding is ready only after LoadFromIff returns.
@@ -1943,11 +1946,31 @@ void LotSession::ConstrainDesktopCamera(st::Point viewportSize) {
     if (!_CameraLimits || _CameraLimits->TerrainGeneration != generation ||
         _CameraLimits->Viewport != viewportSize || _CameraLimits->Zoom != zoom ||
         _CameraLimits->Rotation != rotation) {
-        const auto heights = Blueprint->Terrain->CopyOriginalHeightQuads(64, Blueprint);
-        const auto plan = FSO::Common::TS1::PlanLotPictures(heights, Blueprint->Width,
-            viewportSize.X, viewportSize.Y, zoom, rotation, 29 << zoom);
-        _CameraLimits = DesktopCameraLimits{generation, viewportSize, zoom, rotation,
-            {(plan.MinX + 1) & ~3, plan.MinY}, {(plan.MaxX + 1) & ~3, plan.MaxY}};
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        // The expensive elevation grid is identical across scales. Derive
+        // the limits together, retaining only the bounds for this view.
+        if (FSO::LotView::PortableSceneCollector::ReuseMediumImages && zoom >= 1 && zoom <= 3) {
+            const auto& selected = _ZoomLimits[size_t(zoom - 1)];
+            if (!selected || selected->TerrainGeneration != generation ||
+                selected->Viewport != viewportSize || selected->Rotation != rotation) {
+                const auto heights = Blueprint->Terrain->CopyOriginalHeightQuads(64, Blueprint);
+                for (int z = 1; z <= 3; ++z) {
+                    const auto plan = FSO::Common::TS1::PlanLotPictures(heights, Blueprint->Width,
+                        viewportSize.X, viewportSize.Y, z, rotation, 29 << z);
+                    _ZoomLimits[size_t(z - 1)] = DesktopCameraLimits{generation, viewportSize, z, rotation,
+                        {(plan.MinX + 1) & ~3, plan.MinY}, {(plan.MaxX + 1) & ~3, plan.MaxY}};
+                }
+            }
+            _CameraLimits = selected;
+        } else
+#endif
+        {
+            const auto heights = Blueprint->Terrain->CopyOriginalHeightQuads(64, Blueprint);
+            const auto plan = FSO::Common::TS1::PlanLotPictures(heights, Blueprint->Width,
+                viewportSize.X, viewportSize.Y, zoom, rotation, 29 << zoom);
+            _CameraLimits = DesktopCameraLimits{generation, viewportSize, zoom, rotation,
+                {(plan.MinX + 1) & ~3, plan.MinY}, {(plan.MaxX + 1) & ~3, plan.MaxY}};
+        }
     }
     _World->DesktopCameraConstrained = true;
     const auto offset = Utils::OriginalRoomCutDetail::CameraGridOffset(state);
