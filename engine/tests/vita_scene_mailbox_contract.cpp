@@ -383,6 +383,56 @@ void CheckOwnedObjectGroups() {
     across.Reset();
     Check(resolve(otherLot,same)!=secondPixels,"explicit reset retained images");
 
+    Check(!RawSpriteComposer::CompareFramePalette,"palette selection must be opt-in");
+    RawSpriteComposer::CompareFramePalette=true;
+    // Two sealed frames address different palettes in the same source.
+    // Matching the first palette must never validate the second.
+    for (int kind=0;kind<4;++kind) {
+        auto bank=std::make_shared<FSO::Files::VitaSpritePayloadCache>();
+        auto bytes=pixelsB;
+        const uint16_t encoded[]={2,0,0xa3a3,1};
+        bytes[8]=uint8_t(encoded[kind]);bytes[9]=uint8_t(encoded[kind]>>8);
+        bank->Insert(path.string(),0,pixelsA);
+        bank->Insert(path.string(),pixelsA.size(),bytes);
+        auto left=std::make_shared<std::vector<PortableSpritePalette>>(*palettes);
+        left->push_back(left->front());
+        left->back().ID=2;
+        auto right=std::make_shared<std::vector<PortableSpritePalette>>(*left);
+        right->back().Colors[3].R^=255;
+        auto make=[&](const auto& table) {
+            auto x=asset(0,pixelsA.size()),y=asset(pixelsA.size(),bytes.size());
+            x->Palettes=y->Palettes=table;
+            y->DefaultPalette=kind==0?1:2;
+            if (kind==3) y->Version=1000;
+            auto input=source({raw(x,1,11),raw(y,2,12)});
+            input->ImageGeneration=epoch++;
+            input->WarmSpritePayloads=bank;
+            return input;
+        };
+        const auto before=across.Compose(make(left));
+        const auto after=across.Compose(make(right));
+        const auto image=[](const auto& f,size_t i) {return f->OwnedObjectSprites.at(i)->at(0).Image;};
+        Check(image(before,0)==image(after,0),"unused palette invalidated sealed pixels");
+        Check(image(before,1)->rgba!=image(after,1)->rgba,"stale selected palette");
+        const auto missing=across.Compose(make(palettes));
+        Check(image(missing,1)!=image(after,1),"missing palette reused selected colors");
+        const auto fallback=across.Compose(make(std::make_shared<std::vector<PortableSpritePalette>>(*palettes)));
+        Check(image(fallback,1)==image(missing,1),"identical fallback not retained");
+        auto alpha=std::make_shared<std::vector<PortableSpritePalette>>(*right);
+        alpha->back().Colors.back().A^=1;
+        const auto edited=across.Compose(make(alpha));
+        Check(image(edited,1)!=image(after,1),"selected palette missed last alpha byte");
+        RawSpriteComposer::CompareFramePalette=false;
+        RawSpriteComposer reference(true,true,true);
+        const auto expected=reference.Compose(make(right));
+        for (size_t i=0;i<2;++i)
+            Check(image(expected,i)->rgba==image(after,i)->rgba && image(expected,i)->depth==image(after,i)->depth,
+                  "palette selection changed pixels or depth");
+        RawSpriteComposer::CompareFramePalette=true;
+        across.Reset();
+    }
+    RawSpriteComposer::CompareFramePalette=false;
+
     PortableSceneFrame prior,next;
     prior.WarmSpritePayloads=shared;
     next.WarmSpritePayloads=otherLot;

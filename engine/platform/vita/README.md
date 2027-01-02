@@ -71,6 +71,14 @@ rule to Cross (SDL A) when Life has resumed. Neither marker consumes the
 press, a modifier release, or a release on another controller.
 Run the SDL queue contract in `engine/tests/vita_zoom_release.cpp`.
 
+The private `vita-native-frame-palette` marker requires
+`vita-native-zoom-payloads`. For a sealed SPR2 frame, the Vita scene worker
+checks only the palette selected by its header and default palette rules.
+It compares every channel, including transparent colors. Equality applies
+only to that palette ID during the current composition. Unsealed frames
+retain descriptor identity. Run `odh-vita-scene-mailbox-contract` for the
+cross-zoom palette, fallback, and slot lifetime checks.
+
 The private `vita-native-coverage-blocks` marker requires
 `vita-native-zoom-payloads`. On dense indexed rows it tests eight coverage
 bytes together for uniform transparent or opaque groups. RGB still comes

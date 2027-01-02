@@ -10,6 +10,8 @@ namespace odh::vita {
 // cache. No mutable IFF, World, or VM pointer crosses this boundary.
 class RawSpriteComposer {
 public:
+    // Set before starting workers. Only sealed SPR2 slots qualify.
+    static inline bool CompareFramePalette=false;
     using Frame=FSO::LotView::PortableSceneFrame;
     using WarmImages=std::vector<std::weak_ptr<const FSO::LotView::PortableSceneImage>>;
     explicit RawSpriteComposer(bool stableImageEpoch=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false);
@@ -30,6 +32,7 @@ private:
     using Palette = decltype(Asset::Palettes);
     struct PalettePairs {
         std::array<std::pair<Palette,Palette>,64> Equal{};
+        std::array<int,64> IDs{};
         size_t Count=0;
     };
     struct Key {
@@ -39,6 +42,7 @@ private:
         // A slot belongs to one sealed lot cache. A null slot uses the
         // original single-generation identity, including all cache misses.
         const void* Slot=nullptr;
+        int PaletteID=-1;
         bool Matches(const Key& rhs, PalettePairs& pairs) const;
     };
     struct KeyHash {

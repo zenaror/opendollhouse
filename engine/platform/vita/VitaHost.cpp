@@ -3,6 +3,7 @@
 #include "VitaHost.h"
 #include "files/VitaStageBuffer.h"
 #include "VitaDisplayClock.h"
+#include "VitaRawSpriteComposer.h"
 #include "VitaEditPanel.h"
 #include "VitaPowerProfile.h"
 #include "world/utils/PortableRasterRows.h"
@@ -1133,6 +1134,8 @@ int Run(Options options) {
         executionFeature("vita-native-sprite-runs", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;
     FSO::LotView::Utils::PortableRasterRows=zoomPayloads;
+    odh::vita::RawSpriteComposer::CompareFramePalette = privateMeasurement && zoomPayloads &&
+        probeMarker("vita-native-frame-palette", traceMarkerError);
     FSO::LotView::Utils::PortableCoverageBlocks = privateMeasurement && zoomPayloads &&
         probeMarker("vita-native-coverage-blocks", traceMarkerError);
     const bool nativeRotationSpritePrefetch=featureEnabled("vita-native-rotation-payload-prefetch", traceMarkerError);

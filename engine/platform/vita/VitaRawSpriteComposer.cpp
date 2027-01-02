@@ -146,7 +146,7 @@ RawSpriteComposer::RawSpriteComposer(bool stableImageEpoch,bool ownedObjectGroup
 RawSpriteComposer::~RawSpriteComposer(){Reset();}
 
 bool RawSpriteComposer::Key::Matches(const Key& rhs,PalettePairs& pairs) const {
-    if (Tone!=rhs.Tone || Flags!=rhs.Flags || Slot!=rhs.Slot) return false;
+    if (Tone!=rhs.Tone || Flags!=rhs.Flags || Slot!=rhs.Slot || PaletteID!=rhs.PaletteID) return false;
     if (Source==rhs.Source) return true;
     if (!Slot || Source->Version!=rhs.Source->Version ||
         Source->DefaultPalette!=rhs.Source->DefaultPalette) return false;
@@ -155,21 +155,40 @@ bool RawSpriteComposer::Key::Matches(const Key& rhs,PalettePairs& pairs) const {
     const auto& a=Source->Palettes;
     const auto& b=rhs.Source->Palettes;
     if (a==b) return true;
-    if (!a || !b || a->size()!=b->size()) return false;
+    if (!a || !b) return false;
     // Many sprites in one IFF share these immutable tables. A hit is
     // valid only after a complete comparison in this composition.
     for (size_t i=0;i<pairs.Count;++i) {
+        if (pairs.IDs[i]!=PaletteID) continue;
         const auto& [left,right]=pairs.Equal[i];
         if ((a==left && b==right) || (a==right && b==left)) return true;
     }
+    const auto remember=[&]() {
+        if (pairs.Count<pairs.Equal.size()) {
+            pairs.IDs[pairs.Count]=PaletteID;
+            pairs.Equal[pairs.Count++]={a,b};
+        }
+        return true;
+    };
+    if (PaletteID>=0) {
+        // An immutable SPR2 slot decodes through exactly one PALT. Compare
+        // all channels there, including transparent entries. Never promote
+        // this result to an equality proof for the entire IFF.
+        const auto selected=[this](const auto& p) {return p.ID==PaletteID;};
+        const auto x=std::find_if(a->begin(),a->end(),selected);
+        const auto y=std::find_if(b->begin(),b->end(),selected);
+        if (x==a->end() || y==b->end()) return x==a->end() && y==b->end();
+        if (std::memcmp(x->Colors.data(),y->Colors.data(),x->Colors.size()*sizeof(st::Color))) return false;
+        return remember();
+    }
+    if (a->size()!=b->size()) return false;
     static_assert(sizeof(st::Color)==4 && std::has_unique_object_representations_v<st::Color>);
     for (size_t i=0;i<a->size();++i) {
         const auto& x=(*a)[i];
         const auto& y=(*b)[i];
         if (x.ID!=y.ID || std::memcmp(x.Colors.data(),y.Colors.data(),x.Colors.size()*sizeof(st::Color))) return false;
     }
-    if (pairs.Count<pairs.Equal.size()) pairs.Equal[pairs.Count++]={a,b};
-    return true;
+    return remember();
 }
 
 size_t RawSpriteComposer::KeyHash::operator()(const Key& k) const {
@@ -217,7 +236,15 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
         (unsigned(s.Rejected)<<3)|(unsigned(s.Fractional)<<4);
     const auto* slot=_reuseZoomPixels && _warmPayloads
         ? _warmPayloads->Find(s.Asset->Path,s.Asset->Offset,s.Asset->Length) : nullptr;
-    const Key key{s.Asset.get(),s.Tone,flags,slot};
+    Key key{s.Asset.get(),s.Tone,flags,slot};
+    if (CompareFramePalette && slot && slot->PayloadSize>=16) {
+        // Same selection as SPR2Frame::ReadDeferred. Nonresident sprites
+        // retain descriptor identity and never consult the filesystem here.
+        const auto* bytes=_warmPayloads->Bytes.data()+slot->Start+slot->PathSize;
+        const uint16_t id=uint16_t(bytes[8]) | (uint16_t(bytes[9])<<8);
+        key.PaletteID=(s.Asset->Version==1000 || id==0 || id==0xa3a3)
+            ? uint16_t(s.Asset->DefaultPalette) : id;
+    }
     auto cached=_images.find(key);
     if(cached!=_images.end()) {
         cached->second.Use=++_use;++_reused;
