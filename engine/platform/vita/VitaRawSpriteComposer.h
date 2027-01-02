@@ -10,9 +10,10 @@ namespace odh::vita {
 class RawSpriteComposer {
 public:
     using Frame=FSO::LotView::PortableSceneFrame;
+    using WarmImages=std::vector<std::weak_ptr<const FSO::LotView::PortableSceneImage>>;
     explicit RawSpriteComposer(bool stableImageEpoch=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false);
     ~RawSpriteComposer();
-    std::shared_ptr<const Frame> Compose(std::shared_ptr<const Frame> source);
+    std::shared_ptr<const Frame> Compose(std::shared_ptr<const Frame> source,WarmImages* warm=nullptr);
     void Reset(bool preserveStorage=false);
 private:
     using Asset=FSO::LotView::PortableRawSpriteAsset;

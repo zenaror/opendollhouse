@@ -260,7 +260,7 @@ std::shared_ptr<const RawSpriteComposer::Image> RawSpriteComposer::Resolve(const
     return image;
 }
 
-std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::shared_ptr<const Frame> source) {
+std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::shared_ptr<const Frame> source,WarmImages* warm) {
     if(!source || source->RawObjectSprites.empty()) {
         if (_ownedObjectGroups && _lastSource) Reset(true);
         return source;
@@ -294,7 +294,12 @@ std::shared_ptr<const RawSpriteComposer::Frame> RawSpriteComposer::Compose(std::
             const int w=header.u16(),h=header.u16();
             if (!w || !h || w>2048 || h>2048 || (header.u32()&3)!=3 || size_t(w)*h>(limit-_bytes)/5) continue;
             hint.BaseLine=float(h);
-            try { Resolve(hint,w,h); }
+            try {
+                auto image=Resolve(hint,w,h);
+                // Keep the decoded cache in charge of eviction. The optional
+                // loading handoff must never pin speculative images in RAM.
+                if (warm && image && warm->size()<512) warm->emplace_back(image);
+            }
             catch (const std::exception&) { break; }
         }
         return result;

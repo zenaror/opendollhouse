@@ -317,9 +317,10 @@ void SceneStage::Start(std::shared_ptr<const Frame> raw,ScenePlan previous) {
                 sceKernelChangeThreadPriority(sceKernelGetThreadId(),MainPriority+1);
 #endif
             const auto began=ts::FastClock::now();
-            auto complete=Composer.Compose(Sprites.Compose(raw));
+            RawSpriteComposer::WarmImages warm;
+            auto complete=Composer.Compose(Sprites.Compose(raw,CollectWarmImages?&warm:nullptr));
             auto plan=BuildNativeScenePlan(complete,previous,GroupedDamage);
-            Completed={std::move(complete),std::move(plan),Since(began),0};
+            Completed={std::move(complete),std::move(plan),Since(began),0,false,std::move(warm)};
         });
     } catch(...) {Queued.reset();throw;}
 }
@@ -408,7 +409,7 @@ SceneStage::Result SceneStage::Resolve(std::shared_ptr<const Frame> raw,bool all
         result.WaitMs=Since(began);
     } else {
         DiscardQueued();
-        result.FrameData=Composer.Compose(Sprites.Compose(raw));
+        result.FrameData=Composer.Compose(Sprites.Compose(raw,CollectWarmImages?&result.Warm:nullptr));
     }
     LastRaw=std::move(raw);LastFrame=result.FrameData;
     return result;

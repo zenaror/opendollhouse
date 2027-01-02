@@ -26,7 +26,7 @@ public:
     void EnableHudLifetimeRing(bool enabled);
     void EnableInvalidSpriteSkip(bool enabled);
     void EnableGroupedDamage(bool enabled);
-    bool EnableDeferredPoses(bool sceneWorker=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool preparedGeometry=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false);
+    bool EnableDeferredPoses(bool sceneWorker=false,bool retainMeshes=false,bool mailbox=false,bool stableImageEpoch=false,bool preparedGeometry=false,bool ownedObjectGroups=false,bool reuseZoomPixels=false,bool warmZoomAtlas=false);
     void QueueNativeScene(std::shared_ptr<const FSO::LotView::PortableSceneFrame> scene);
     bool BeginContinuousScene(bool notifyPresenter=false);
     bool PublishContinuousScene(std::shared_ptr<const VitaLotPublication> publication);

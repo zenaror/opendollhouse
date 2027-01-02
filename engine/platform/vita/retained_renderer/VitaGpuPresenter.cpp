@@ -278,7 +278,8 @@ struct GpuPresenter::Impl {
         Previous.reset();
     }
 
-    bool World(std::shared_ptr<const PortableSceneFrame> frame,bool allowStale=false) {
+    bool World(std::shared_ptr<const PortableSceneFrame> frame,bool allowStale=false,bool loading=false) {
+        RawSpriteComposer::WarmImages warm;
         if (frame && frame->AvatarReadModel) {
             if (!NativePoseStage) return false;
             const auto began=Stamp();
@@ -286,6 +287,7 @@ struct GpuPresenter::Impl {
             try {
                 auto result=NativePoseStage->Resolve(std::move(frame),allowStale);
                 frame=std::move(result.FrameData);
+                if (loading && !result.Stale) warm=std::move(result.Warm);
                 if(result.Plan)Pending=std::move(result.Plan);
                 LastDraw.SceneWorker=result.WorkerMs;
                 LastDraw.SceneWait=result.WaitMs;
@@ -373,6 +375,26 @@ struct GpuPresenter::Impl {
             if (!Renderer.prepare_odh(next->List,separateTerrain)) return false;
         }
         if (atlas!=Renderer.atlas_resets()) full=true;
+        if (!warm.empty()) {
+            // All required images are resident. Only the GL owner may use
+            // the spare shelf space, and only during final lot preparation.
+            const auto start=std::chrono::steady_clock::now();
+            size_t pixels=0,added=0;
+            for (const auto& weak:warm) {
+                if (std::chrono::steady_clock::now()-start>=std::chrono::milliseconds(180)) break;
+                auto image=weak.lock();
+                if (!image || image->rgba.size()>800000-pixels) continue;
+                try {
+                    ImageOwners.TrackWarm(image);
+                    if (Renderer.warm_odh(*image)) {
+                        pixels+=image->rgba.size();
+                        ++added;
+                    }
+                } catch (const std::bad_alloc&) { break; }
+            }
+            std::printf("[vita-zoom-atlas] added=%zu pixels=%zu elapsed_ms=%.3f\n",added,pixels,
+                std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+        }
         const auto damageStart=Stamp();
         const bool planned=prepared && prepared->HasDamageFor(Previous ? Previous->Frame.get() : nullptr);
         auto dirty = full ? std::vector<DrawBounds>{Whole(w,h)} :
@@ -530,13 +552,14 @@ void GpuPresenter::EnableHudLifetimeRing(bool enabled) {
     _Impl->HudSlots=enabled?5:3;
     if (enabled) std::printf("[vita-native-hud] texture lifetime ring=%d\n",_Impl->HudSlots);
 }
-bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool preparedGeometry,bool ownedObjectGroups,bool reuseZoomPixels) {
+bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool preparedGeometry,bool ownedObjectGroups,bool reuseZoomPixels,bool warmZoomAtlas) {
     try {
         auto pool=std::make_shared<PosePool>(preparedGeometry);
         _Impl->NativePoseStage=std::make_unique<SceneStage>(
             [pool](const auto& input,auto& output){pool->Build(input,output);},sceneWorker,_Impl->UseGroupedDamage,retainMeshes,mailbox,stableImageEpoch,ownedObjectGroups,reuseZoomPixels);
         _Impl->UseImageLifetime=stableImageEpoch;
         _Impl->KeepLotAtlas=stableImageEpoch && reuseZoomPixels;
+        _Impl->NativePoseStage->CollectWarmImages=warmZoomAtlas && _Impl->KeepLotAtlas && ownedObjectGroups;
         std::printf("[vita-native-pose-prepared] enabled=%d\n",int(preparedGeometry));
         std::printf("[vita-native-image-lifetime] enabled=%d\n",int(stableImageEpoch));
         std::printf("[vita-native-owned-sprite-groups] enabled=%d\n",int(ownedObjectGroups));
@@ -647,7 +670,7 @@ bool GpuPresenter::Init(std::string& error) {
 bool GpuPresenter::Prepare(std::shared_ptr<const PortableSceneFrame> scene) {
     const bool profile=_Impl->Profile;
     _Impl->Profile=false;
-    const bool prepared=_Impl->World(std::move(scene));
+    const bool prepared=_Impl->World(std::move(scene),false,true);
     _Impl->Profile=profile;
     ts::gl::BindFramebuffer(GL_FRAMEBUFFER,0);
     return prepared;

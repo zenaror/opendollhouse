@@ -515,7 +515,21 @@ static int class_rows(int c)
 // is), else at the shelf's end; a full shelf's end is kept as a place, and a new shelf is opened on the first
 // page with the rows for it. With no room left: a freed place of a taller class, then a new page, then nothing
 // (the caller starts the atlas over).
-bool SpriteRenderer::place(const Image &img, Slot &slot,const uint32_t* pixels)
+bool SpriteRenderer::warm_odh(const Image &img)
+{
+    if (pages_.empty() || atlas_old() || slots_.count(&img) || !sane(img) ||
+        img.depth.size()!=img.rgba.size() ||
+        live_px_+img.rgba.size()>size_t(kPageSize)*kPageSize*pages_.size()/2) return false;
+    Slot slot;
+    if (!place(img,slot,img.rgba.data(),false)) return false;
+    slot.iw=img.width;
+    slot.ih=img.height;
+    slots_.emplace(&img,slot);
+    remember(img);
+    return true;
+}
+
+bool SpriteRenderer::place(const Image &img, Slot &slot,const uint32_t* pixels,bool grow)
 {
     if (!pixels)
         return false;
@@ -586,7 +600,7 @@ bool SpriteRenderer::place(const Image &img, Slot &slot,const uint32_t* pixels)
             if (take_free(c))
                 return true;
         static const int most = TS_ENV("TS_ATLAS_PAGES") ? std::atoi(TS_ENV("TS_ATLAS_PAGES")) : kMaxPages;   // debug
-        if (int(pages_.size()) >= most)
+        if (!grow || int(pages_.size()) >= most)
             return false;
         new_page();
     }

@@ -51,6 +51,9 @@ public:
             if(mesh)for(const auto& image:mesh->Images)add(image);
         return result;
     }
+    void TrackWarm(const std::shared_ptr<const Image>& image) {
+        Owners.try_emplace(image.get(),image);
+    }
     void Clear() { Owners.clear(); Groups.clear(); }
 private:
     std::unordered_map<const Image*,std::weak_ptr<const Image>> Owners;

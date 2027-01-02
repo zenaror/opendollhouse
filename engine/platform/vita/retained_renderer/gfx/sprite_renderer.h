@@ -54,6 +54,8 @@ public:
     // The first list from its draw `first` on (the draws before it prepared already, with neither a forget() nor
     // an atlas reset since: the caller's to know); an atlas found full and started over takes them all.
     bool prepare(const DrawList *const *lists, size_t count, size_t first,const Image* separate=nullptr);
+    // Speculative uploads cannot grow or reset the atlas.
+    bool warm_odh(const Image& image);
     bool prepare_odh(const DrawList& list,const Image* terrain) {
         const auto* draws=&list;
         return prepare(&draws,1,0,terrain);
@@ -224,7 +226,7 @@ private:
     };
     using Vertex = GpuVertex;   // (draw_list.h: z is the clip-space depth, only tested for DepthMode::Own triangles)
 
-    bool place(const Image &img, Slot &slot,const uint32_t* pixels);
+    bool place(const Image &img, Slot &slot,const uint32_t* pixels,bool grow=true);
 #if defined(ODH_VITA_TERRAIN_STRIPS)
     std::vector<uint32_t> terrain_pixels_;
 #endif

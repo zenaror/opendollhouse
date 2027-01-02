@@ -309,7 +309,11 @@ void CheckOwnedObjectGroups() {
             predicted=hints->front().Asset;
             first->WarmZoomSprites=hints;
         }
-        auto actual=warm.Compose(first);
+        RawSpriteComposer::WarmImages uploads;
+        auto actual=warm.Compose(first,&uploads);
+        Check(uploads.size()==1 && !uploads.front().expired(),"missing loading image");
+        ImageLifetime atlas;
+        atlas.TrackWarm(uploads.front().lock());
         Check(!actual->WarmZoomSprites && actual->OwnedObjectSprites.size()==1,
             "prediction leaked into displayed scene");
         first.reset();
@@ -318,10 +322,20 @@ void CheckOwnedObjectGroups() {
         close->WarmSpritePayloads=shared;
         auto next=warm.Compose(close);
         Check(!predicted.expired(),"zoom did not find the predicted image");
+        Check(next->OwnedObjectSprites.at(0)->at(0).Image==uploads.front().lock(),
+            "first zoom did not use the loading image");
+        PortableSceneFrame frame;
+        frame.Images.push_back(uploads.front().lock());
+        Check(atlas.Observe(frame).Added==0,"duplicate admission of a warm image");
+        frame.Images.clear();
         RawSpriteComposer cold(true,true,true);
         checkScenes(Scene(next),Scene(cold.Compose(close)));
         warm.Reset();
         Check(predicted.expired(),"prediction retained after reset");
+        Check(!uploads.front().expired(),"displayed image was released early");
+        next.reset();
+        Check(uploads.front().expired() && atlas.Observe(frame).Retired.size()==1,
+            "prediction pinned a retired image or lost its retirement");
     }
     // Only an identical sealed source and appearance may cross image epochs.
     RawSpriteComposer across(true,true,true);
