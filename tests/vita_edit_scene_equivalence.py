@@ -53,10 +53,10 @@ def run(exe, game, profile, arm):
     (save / "sims_options.txt").write_text(
         "HandheldGraphicsVersion=4\nShadows=1\nLighting=1\nTerrainDetail=2\nCharacterDetail=2\nAntiAlias=0\n")
     out = subprocess.check_output([exe, game, save, cache, arm], cwd=trial)
-    rows = [line for line in out.splitlines() if line.startswith((b"[edit] ", b"[catalog-test] "))]
-    if len(rows) != 37 or not rows[-1].startswith(b"[catalog-test] "):
+    rows = [line for line in out.splitlines() if line.startswith((b"[edit] ", b"[pickup] ", b"[catalog-test] "))]
+    if len(rows) != 38 or not rows[-2].startswith(b"[pickup] ") or not rows[-1].startswith(b"[catalog-test] "):
         raise RuntimeError(f"incomplete {arm} report")
-    print(arm, hashlib.sha256(b"\n".join(rows)).hexdigest(), rows[-1].decode())
+    print(arm, hashlib.sha256(b"\n".join(rows)).hexdigest(), rows[-2].decode(), rows[-1].decode())
     return rows
 
 
@@ -72,7 +72,7 @@ def main():
         for a, b in zip(reference, packet):
             if a != b:
                 raise RuntimeError(f"edit mode mismatch {a!r} vs {b!r}")
-    print("Matched VM and pick IDs across 36 views and the catalog sample.")
+    print("Matched VM and pick IDs across 36 views, camera movement, pickup, cancellation and the catalog sample.")
 
 
 if __name__ == "__main__":
