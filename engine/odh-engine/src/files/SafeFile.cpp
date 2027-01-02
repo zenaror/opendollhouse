@@ -8,6 +8,9 @@
 #define _LARGEFILE_SOURCE 1
 #endif
 #include "files/SafeFile.h"
+#if defined(__vita__) || defined(ODH_TEST_VITA_STAGE_BUFFER)
+#include "files/VitaStageBuffer.h"
+#endif
 #include "files/FilePool.h"
 #include "files/formats/iff/IffFile.h"
 #include "core/io.h"
@@ -138,6 +141,9 @@ FILE* SafeFile::BeginWriteToStage(const std::string& path, const std::string& tm
     FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) { FilePool::CloseAll(); errno = 0; f = std::fopen(tmp.c_str(), "wb"); }
     if (!f) { Fail(path, tmp, "open " + Base(tmp) + ": " + Errno(errno), false, error); return nullptr; }
+#if defined(__vita__) || defined(ODH_TEST_VITA_STAGE_BUFFER)
+    VitaStageBuffer::Configure(f);
+#endif
     return f;
 }
 

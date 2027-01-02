@@ -50,6 +50,13 @@ The standalone regular packaging script and relink kit cover the regular SDL
 build; an experimental VitaGL package also needs its matching dependency sources
 and relink inputs before distribution.
 
+The private `vita-native-buffered-recovery` marker requests a 64 KiB newlib
+buffer per staged stream during synchronous frame recovery. Checkpoint and
+history streams close in sequence. The window ends before control returns to
+gameplay. Saves, startup and final export use the ordinary buffer. Publication
+still requires the original flush, sync, close, size check and rotation. The
+marker is off by default and requires both private roots.
+
 The private `vita-native-compact-atlas` experiment requires retained zoom
 images and the tested VitaGL allocation semantics. VitaGL's
 `gpu_alloc_texture` clears a new linear RGBA texture when level zero has

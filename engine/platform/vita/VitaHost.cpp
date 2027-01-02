@@ -1,6 +1,7 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. See https://mozilla.org/MPL/2.0/. */
 #include "VitaHost.h"
+#include "files/VitaStageBuffer.h"
 #include "VitaDisplayClock.h"
 #include "VitaPowerProfile.h"
 #include "world/utils/PortableRasterRows.h"
@@ -497,6 +498,8 @@ int Run(Options options) {
         return privateMeasurement && fs::is_regular_file(options.saves / name,error);
     };
 #endif
+    const bool bufferRecovery = privateMeasurement && ActiveSessionLog() &&
+        probeMarker("vita-native-buffered-recovery", displayPacingError);
     // Only execution paths can be bundled. Fixture inputs and telemetry
     // continue to require explicit markers under the private tooling roots.
     const auto executionFeature = [&](const char* name, std::error_code& error) {
@@ -3668,7 +3671,15 @@ int Run(Options options) {
         if (!renderFailed && havePresented && !app.QuitRequested && inputFocused()) {
             if (auto* log = ActiveSessionLog()) {
                 const auto start=NowMs();
-                odh::console::RecoverAfterFrame(*log,static_cast<uint64_t>(start));
+                const auto recover = [&] {
+                    odh::console::RecoverAfterFrame(*log,static_cast<uint64_t>(start));
+                };
+                if (bufferRecovery) {
+                    FSO::Files::VitaStageBuffer window;
+                    recover();
+                } else {
+                    recover();
+                }
 #if defined(ODH_VITA_VITAGL)
                 // This includes the storage gate. It is not a disk-only time.
                 if (cameraTransition(start)) {
