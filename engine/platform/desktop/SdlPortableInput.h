@@ -82,8 +82,8 @@ public:
     }
     ~SdlPortableInput(){if(pad_)SDL_GameControllerClose(pad_);if(Enabled()&&oldCursor_>=0)SDL_ShowCursor(oldCursor_);}
 #if defined(ODH_PLATFORM_VITA)
-    void ConsumeVitaZoomRelease() {
-        if (!padBlocked_) odh::vita::ZoomRelease::Consume(padId_, buttons_);
+    void ConsumeVitaCommandRelease(bool zoom, bool live) {
+        if (!padBlocked_) odh::vita::ZoomRelease::Consume(padId_, buttons_, zoom, live);
     }
     static void DropNeutralVitaStickEvents(SDL_JoystickID controller) {
         if(controller<0 || !SDL_HasEvent(SDL_CONTROLLERAXISMOTION)) return;

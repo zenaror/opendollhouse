@@ -16,13 +16,14 @@ int main() {
         e.cbutton.button = b;
         return e;
     };
-    for (auto b : {up, down}) {
-        auto run = [&](std::vector<SDL_Event> queue, int consume, bool held = true) {
+    constexpr auto live = SDL_CONTROLLER_BUTTON_A;
+    for (auto b : {up, down, live}) {
+        auto run = [&](std::vector<SDL_Event> queue, int consume, bool held = true, bool zoomEnabled = true, bool liveEnabled = true) {
             std::array<bool, SDL_CONTROLLER_BUTTON_MAX> buttons{};
             buttons[b] = held;
             buttons[SDL_CONTROLLER_BUTTON_BACK] = true;
             for (auto& e : queue) check(SDL_PushEvent(&e) == 1);
-            odh::vita::ZoomRelease::Consume(4, buttons);
+            odh::vita::ZoomRelease::Consume(4, buttons, zoomEnabled, liveEnabled);
             check(buttons[b] == (held && consume < 0));
             check(buttons[SDL_CONTROLLER_BUTTON_BACK]);
             if (consume >= 0) queue.erase(queue.begin() + consume);
@@ -37,6 +38,12 @@ int main() {
         auto release = button(4,b);
         auto press = button(4,b,SDL_CONTROLLERBUTTONDOWN);
         run({release}, 0);
+        run({release}, -1, true, false, false);
+        run({release}, b == live ? -1 : 0, true, true, false);
+        run({release}, b == live ? 0 : -1, true, false, true);
+        run({button(4,SDL_CONTROLLER_BUTTON_B), release}, -1);
+        run({button(4,SDL_CONTROLLER_BUTTON_X), release}, -1);
+        run({button(4,SDL_CONTROLLER_BUTTON_Y), release}, -1);
         run({button(4,b,SDL_JOYBUTTONUP), release, press}, 1);
         run({release, press, release}, 0);
         run({release}, -1, false);

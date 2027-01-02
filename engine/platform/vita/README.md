@@ -66,6 +66,9 @@ The private `vita-native-zoom-release` marker lets continuous Life clear
 a held D-pad up/down latch at the front of the SDL queue. A preceding
 raw release from that controller stays queued. Presses, mixed input
 before the release and focus changes still go through the host.
+The independent private marker `vita-native-live-release` applies the same
+rule to Cross (SDL A) when Life has resumed. Neither marker consumes the
+press, a modifier release, or a release on another controller.
 Run the SDL queue contract in `engine/tests/vita_zoom_release.cpp`.
 
 The private `vita-native-pick-bounds` marker lets Live mode reject distant
