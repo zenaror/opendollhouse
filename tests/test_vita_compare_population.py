@@ -3,10 +3,32 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vita_compare_population import compare, read_window, residential_start
+from vita_compare_population import compare, motion_admission, read_window, residential_start
 
 
 class PopulationTest(unittest.TestCase):
+    def test_motion_seed_matches_first_display(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "active.json").write_text('{"pid":"0xab"}')
+            (root / "vita-native-residential-motion.csv").write_text("time_us,tick\n1000,725\n")
+            start = ("10.01 [TTYP0 0xab] [odh-residential-motion] start_us=1000 tick=725 "
+                     "seed_tick=725 seed=123456 sim_seed=123456 lead=720")
+            other = start.replace("0xab", "0xcd")
+            path = root / "tty.log"
+            path.write_text(other + "\n" + start + "\n")
+            self.assertTrue(motion_admission(root, 725)["admitted"])
+            with self.assertRaises(ValueError):
+                motion_admission(root, 726)
+            for bad in (other, start + "\n" + start, start.split(" seed_tick")[0],
+                        start.replace("1000", "1001"), start.replace("tick=725", "tick=724", 1),
+                        start.replace("seed_tick=725", "seed_tick=723"),
+                        start.replace("seed=123456", "seed=1", 1),
+                        start.replace("sim_seed=123456", "sim_seed=1"), start.replace("720", "719")):
+                path.write_text(bad)
+                with self.assertRaises(ValueError, msg=bad):
+                    motion_admission(root, 725)
+
     def test_seed_alignment_and_duplicates(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "capture.csv"

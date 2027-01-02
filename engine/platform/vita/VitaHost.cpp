@@ -623,6 +623,8 @@ int Run(Options options) {
     }
     const bool recordCamera=requestMotionCapture && cadenceLedger.Active();
     FSO::LotView::PortableSceneCollector::RecordCamera=recordCamera;
+    // Single publication by the VM owner, read after acquiring motionSeedTick.
+    unsigned long long motionSeed=0, motionSimSeed=0;
     std::atomic<int64_t> motionSeedTick{-1};
     uint64_t motionStartUs=0;
 #if defined(ODH_VITA_VITAGL)
@@ -697,11 +699,18 @@ int Run(Options options) {
             const auto seedTick=motionSeedTick.load(std::memory_order_acquire);
             if (seedTick>=0 && tick>=seedTick &&
                 (!motionStartUs || atUs-motionStartUs>=uint64_t(motionSyncCount)*1000000)) {
-                const char* marker=motionStartUs ? "sync_us" : "start_us";
-                if (!motionStartUs) motionStartUs=atUs;
+                // The rolling session log may lose the seed receipt before exit.
+                // Extend only the existing private first-presentation message.
+                if (!motionStartUs) {
+                    motionStartUs=atUs;
+                    sceClibPrintf("[odh-residential-motion] start_us=%llu tick=%lld seed_tick=%lld seed=%llu sim_seed=%llu lead=%d\n",
+                        static_cast<unsigned long long>(atUs),static_cast<long long>(tick),
+                        static_cast<long long>(seedTick),motionSeed,motionSimSeed,int(benchmarkLeadTicks));
+                } else {
+                    sceClibPrintf("[odh-residential-motion] sync_us=%llu tick=%lld\n",
+                        static_cast<unsigned long long>(atUs),static_cast<long long>(tick));
+                }
                 ++motionSyncCount;
-                sceClibPrintf("[odh-residential-motion] %s=%llu tick=%lld\n",marker,
-                    static_cast<unsigned long long>(atUs),static_cast<long long>(tick));
             }
         }
         cadenceLedger.Record(scene,atUs,tick,source,packet,reused,stale,
@@ -2404,7 +2413,11 @@ int Run(Options options) {
         auto* vm=lot.VM();
         vm->Context->RandomSeed=*benchmarkLotSeed;
         vm->Context->TS1SimulationRandomSeed=*benchmarkLotSeed;
-        if (recordCamera) motionSeedTick.store(vm->Context->Clock->Ticks,std::memory_order_release);
+        if (recordCamera) {
+            motionSeed=vm->Context->RandomSeed;
+            motionSimSeed=vm->Context->TS1SimulationRandomSeed;
+            motionSeedTick.store(vm->Context->Clock->Ticks,std::memory_order_release);
+        }
         if (recordBatches) batchLedger.Begin(lot);
     };
     const auto reportBenchmarkStart = [&](simapp::LotSession& lot) {

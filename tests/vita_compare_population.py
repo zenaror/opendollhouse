@@ -13,6 +13,31 @@ from pathlib import Path
 import re
 
 
+def motion_admission(directory, first_tick):
+    """Read the live Casa 69 receipt from this run's process and camera CSV."""
+    pid = json.loads((directory / "active.json").read_bytes())["pid"]
+    if not re.fullmatch(r"0x[0-9a-fA-F]+", pid):
+        raise ValueError("invalid Vita PID")
+    prefix = f"[TTYP0 {pid}] [odh-residential-motion] start_us="
+    trace = (directory / "tty.log").read_text(encoding="latin1")
+    starts = [line.partition(prefix)[2] for line in trace.splitlines() if prefix in line]
+    if len(starts) != 1:
+        raise ValueError("expected one private start message from this PID")
+    receipt = re.fullmatch(
+        r"(\d+) tick=(\d+) seed_tick=(\d+) seed=123456 sim_seed=123456 lead=720", starts[0])
+    if not receipt:
+        raise ValueError("missing or invalid Casa 69 seed fields")
+    stamp, displayed, seeded = map(int, receipt.groups())
+    with (directory / "vita-native-residential-motion.csv").open(newline="") as stream:
+        camera = next(csv.DictReader(stream), None)
+    if not camera or not (first_tick == displayed == seeded == int(camera["tick"])
+                          and stamp == int(camera["time_us"])):
+        raise ValueError("seed and first presentation do not match")
+    return dict(seed=123456, warmup_ticks=720, marco_ready_tick=None, seed_tick=seeded,
+                first_measured_tick=displayed, ticks_between_reseed_and_first_presentation=0,
+                admitted=True)
+
+
 def residential_start(odh_receipt, marco_receipt, odh_seed, marco_seed):
     """Validate both capture boundaries before excluding Marco's warm-up."""
     for receipt, tick in ((odh_receipt, odh_seed), (marco_receipt, marco_seed)):
@@ -89,13 +114,21 @@ def main():
         parser.add_argument("--" + engine, required=True, nargs=3, metavar=("CSV", "SEED_TICK", "LAST_TICK"))
     parser.add_argument("--residential", action="store_true",
                         help="require Casa 69 seed-admission.json beside each CSV and validate warm-up")
+    parser.add_argument("--odh-motion-receipt", action="store_true",
+                        help="use the PID-bound first presentation instead of ODH seed-admission.json")
     args = parser.parse_args()
+    if args.odh_motion_receipt and not args.residential:
+        parser.error("--odh-motion-receipt requires --residential")
     try:
         start = None
         if args.residential:
-            receipts = [json.loads(Path(params[0]).with_name("seed-admission.json").read_text())
-                        for params in (args.odh, args.marco)]
-            start = residential_start(*receipts, int(args.odh[1]), int(args.marco[1]))
+            def saved(params):
+                return json.loads(Path(params[0]).with_name("seed-admission.json").read_bytes())
+
+            odh_tick = int(args.odh[1])
+            receipt = (motion_admission(Path(args.odh[0]).parent, odh_tick)
+                       if args.odh_motion_receipt else saved(args.odh))
+            start = residential_start(receipt, saved(args.marco), odh_tick, int(args.marco[1]))
 
         def load(engine, params):
             path, seed, last = params

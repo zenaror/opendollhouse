@@ -402,6 +402,14 @@ presentation after 720 warm-up ticks. Marco records from the ready tick, so
 the comparator checks every warm-up row before excluding it from the result.
 ODH begins the ledger at the measurement seed.
 
+For private Casa 69 motion captures with the extended TTYP start message,
+add `--odh-motion-receipt` to `--residential`. Keep `active.json`, `tty.log`
+and `vita-native-residential-motion.csv` beside the ODH batch CSV. The
+comparator checks the runtime seed values, the seed tick and the configured
+lead against the first presentation from the same PID. This replaces the
+ODH JSON receipt only. Keep the Marco receipt. Missing or conflicting fields
+invalidate this check even if the scenario requested the right seed.
+
 Use the same visitor and ghost filters in the reference capture. Exit 0
 confirms identical GUID lists throughout both windows. Exit 1 reports
 differences or unequal coverage. Exit 2 rejects a missing identity column,
