@@ -1101,6 +1101,7 @@ int Run(Options options) {
         featureEnabled("vita-neighbor-catalog-warm", traceMarkerError);
     const bool nativeLotSpritePrefetch=localMarkerEnabled("vita-native-lot-sprite-prefetch", traceMarkerError);
     const bool zoomPayloads=executionFeature("vita-native-zoom-payloads", traceMarkerError);
+    const bool warmLightMasks=executionFeature("vita-native-zoom-light-masks", traceMarkerError);
     FSO::Files::Formats::IFF::Chunks::VitaSpriteRuns =
         executionFeature("vita-native-sprite-runs", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;
@@ -2272,7 +2273,11 @@ int Run(Options options) {
             if(requestHudCells)std::printf("[vita-native-hud] immutable HUD cells enabled\n");
             const bool sharedSpritePayloads=config.PortableRawInstances &&
                 (zoomPayloads || featureEnabled("vita-native-shared-sprite-payloads", pacingError));
-            if (sharedSpritePayloads) config.PreparePortableSceneResources=[&](simapp::LotSession& lot) {
+            if (sharedSpritePayloads) config.PreparePortableSceneResources=[&, warmMasks=warmLightMasks && config.PortableSurfaceLighting](simapp::LotSession& lot) {
+                if (warmMasks) {
+                    if (auto* content=FSO::Content::Content::Get())
+                        lot.World()->Get2DWorld().WarmLightMasks(content->BasePath);
+                }
                 warmScenePayloads=odh::vita::PrepareSharedSpritePayloads(lot,zoomPayloads);
                 std::shared_ptr<const std::vector<FSO::LotView::PortableRawSprite>> warmZoomSprites;
                 if (zoomPayloads && warmScenePayloads) {

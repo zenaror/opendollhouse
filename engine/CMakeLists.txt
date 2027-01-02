@@ -1059,6 +1059,12 @@ if(BUILD_TESTING)
     target_compile_definitions(odh-vita-sprite-runs-contract PRIVATE ODH_VITA_SPRITE_RUN_TEST)
     target_link_libraries(odh-vita-sprite-runs-contract PRIVATE odh_engine)
     add_test(NAME vita-sprite-runs-contract COMMAND odh-vita-sprite-runs-contract)
+    add_executable(odh-vita-zoom-light-masks tests/vita_zoom_light_masks.cpp
+        odh-engine/src/world/utils/TS1LightMap.cpp)
+    target_compile_definitions(odh-vita-zoom-light-masks PRIVATE ODH_VITA_TERRAIN_STRIPS
+        TS1LightMap=PortableLightMapContract)
+    target_link_libraries(odh-vita-zoom-light-masks PRIVATE odh_engine)
+    add_test(NAME vita-zoom-light-masks COMMAND odh-vita-zoom-light-masks)
   endif()
   add_executable(odh-engine-link-contract tests/engine_link_contract.cpp)
   target_link_libraries(odh-engine-link-contract PRIVATE odh_engine)

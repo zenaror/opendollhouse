@@ -75,6 +75,9 @@ public:
         Invalidate();
     }
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    bool WarmLightMasks(const std::string& root) { return SpatialMasks.WarmZooms(root); }
+#endif
     /// Prep work before screen is painted
     void PreDraw(WorldState& state);
     /// Paint to screen. Fills the whole target (composite copy) and draws the dynamic objects.

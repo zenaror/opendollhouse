@@ -46,6 +46,9 @@ bool TS1LightMap::Load(int zoom, size_t fileBytes, const Reader& read, std::stri
             return false;
         }
         // Publish only after every read succeeds. Never expose mixed zooms.
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+        ClearWarm();
+#endif
         Floor.swap(floor); Walls.swap(walls); Zoom = zoom; ++PublishedGeneration;
         return true;
     } catch (const std::bad_alloc&) {
@@ -54,8 +57,64 @@ bool TS1LightMap::Load(int zoom, size_t fileBytes, const Reader& read, std::stri
     }
 }
 
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+void TS1LightMap::ClearWarm() {
+    if (!Warm) return;
+    Stored = {};
+    WarmBase.clear();
+    Warm = false;
+}
+
+size_t TS1LightMap::WarmBytes() const {
+    size_t bytes = 0;
+    for (const auto& slot : Stored)
+        bytes += slot.Floor.size() + slot.Walls[0].size() + slot.Walls[1].size();
+    return bytes;
+}
+
+bool TS1LightMap::WarmZooms(const std::string& basePath) {
+    if (Warm && WarmBase == basePath) return true;
+    if (Attempted && (AttemptedBase != basePath || !Ready())) return false;
+    ClearWarm();
+    // Keep the active mask (and any live views) in place. Build the rest
+    // transactionally. All three zooms together occupy 2,018,688 bytes.
+    try {
+        std::array<StoredMasks, 3> pending;
+        for (int z = 1; z <= 3; ++z) {
+            if (z == Zoom && Attempted && AttemptedBase == basePath && AttemptedZoom == Zoom) continue;
+            TS1LightMap candidate;
+            if (!candidate.Prepare(basePath, z)) return false;
+            pending[z-1].Floor.swap(candidate.Floor);
+            pending[z-1].Walls.swap(candidate.Walls);
+        }
+        WarmBase = basePath;
+        Stored.swap(pending);
+        Warm = true;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+#endif
+
 bool TS1LightMap::Prepare(const std::string& basePath, int zoom) {
     if (Attempted && AttemptedBase == basePath && AttemptedZoom == zoom) return Ready() && Zoom == zoom;
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    if (Warm && WarmBase == basePath && zoom >= 1 && zoom <= 3) {
+        if (Ready() && Attempted && AttemptedBase == basePath && AttemptedZoom == Zoom) {
+            Stored[Zoom-1].Floor.swap(Floor);
+            Stored[Zoom-1].Walls.swap(Walls);
+        }
+        AttemptedBase = basePath;
+        Attempted = true;
+        AttemptedZoom = Zoom = zoom;
+        Stored[zoom-1].Floor.swap(Floor);
+        Stored[zoom-1].Walls.swap(Walls);
+        ++PublishedGeneration;
+        return true;
+    }
+    ClearWarm();
+#endif
     Attempted = true; AttemptedBase = basePath; AttemptedZoom = zoom;
     // The installation is immutable during a session. Resolve only on an
     // explicit root/zoom transition, never once per frame or fragment.
@@ -75,6 +134,9 @@ bool TS1LightMap::Prepare(const std::string& basePath, int zoom) {
 }
 
 void TS1LightMap::Reset() {
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    ClearWarm();
+#endif
     Zoom = AttemptedZoom = 0; Attempted = false; AttemptedBase.clear(); ++PublishedGeneration;
     std::vector<uint8_t>().swap(Floor);
     for (auto& wall : Walls) std::vector<uint8_t>().swap(wall);

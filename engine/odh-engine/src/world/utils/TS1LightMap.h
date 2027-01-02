@@ -28,6 +28,11 @@ public:
     bool Load(int zoom, size_t fileBytes, const Reader& read, std::string& error);
     bool Prepare(const std::string& basePath, int zoom);
     void Reset();
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    // Optional per-lot warmup. A failed warmup leaves normal lazy reads intact.
+    bool WarmZooms(const std::string& basePath);
+    size_t WarmBytes() const;
+#endif
     bool Ready() const { return Zoom >= 1 && Zoom <= 3; }
     int SelectedZoom() const { return Zoom; }
     uint64_t Generation() const { return PublishedGeneration; }
@@ -38,6 +43,16 @@ public:
     bool FloorSample(int dx, int dy, int u, int v, uint8_t& value) const;
 
 private:
+#if defined(ODH_VITA_TERRAIN_STRIPS)
+    struct StoredMasks {
+        std::vector<uint8_t> Floor;
+        std::array<std::vector<uint8_t>, 2> Walls;
+    };
+    std::array<StoredMasks, 3> Stored;
+    std::string WarmBase;
+    bool Warm = false;
+    void ClearWarm();
+#endif
     int Zoom = 0, AttemptedZoom = 0;
     std::string AttemptedBase;
     bool Attempted = false;
