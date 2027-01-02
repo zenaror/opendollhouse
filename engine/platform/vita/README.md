@@ -57,6 +57,11 @@ gameplay. Saves, startup and final export use the ordinary buffer. Publication
 still requires the original flush, sync, close, size check and rotation. The
 marker is off by default and requires both private roots.
 
+The private `vita-native-zoom-block-compare` marker requires zoom reuse.
+On Vita it compares complete 64-byte blocks with NEON and checks every
+remaining byte. Color (including transparent RGB) and depth must still
+match exactly before the atlas owner can be reused. Off by default.
+
 The private `vita-native-zoom-floor-frames` marker requires zoom payloads.
 During loading, it indexes previously decoded medium floor tiles and shadow
 masks by the exact file range in the lot bank. It reserves only the spare

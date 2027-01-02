@@ -37,6 +37,8 @@ int main() {
     change([](Image& i) { i.rgba[0] ^= 1; });
     change([](Image& i) { i.rgba[1] ^= 0xff000000; });
     change([](Image& i) { i.depth[1]++; });
+    change([](Image& i) { i.rgba.pop_back(); });
+    change([](Image& i) { i.depth.clear(); });
     change([](Image& i) { i.from_palette = true; });
     change([](Image& i) { std::swap(i.width, i.height); });
     view.Images.clear();

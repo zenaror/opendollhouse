@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <memory>
 #include <utility>
+#if defined(__vita__) && defined(__ARM_NEON)
+#include "common/VitaZoomEquality.h"
+#endif
 
 namespace FSO::LotView {
 // A slot is only a lookup hint. Texture pointers, palette identities and
@@ -18,6 +21,19 @@ class PortableZoomImages {
     static size_t Bytes(const Image& image) {
         return image.rgba.capacity() * sizeof(image.rgba[0]) + image.depth.capacity();
     }
+    template<class Plane>
+    static bool SamePlane(const Plane& a, const Plane& b) {
+#if defined(__vita__) && defined(__ARM_NEON)
+        if (Common::VitaZoomEquality::Enabled) {
+            if (a.size() != b.size()) return false;
+            if (a.empty()) return true;
+            return Common::VitaZoomEquality::Equal(
+                reinterpret_cast<const uint8_t*>(a.data()),
+                reinterpret_cast<const uint8_t*>(b.data()), a.size() * sizeof(a[0]));
+        }
+#endif
+        return a == b;
+    }
 public:
     static constexpr size_t Budget = 1024u * 1024u;
     size_t RetainedBytes() const { return Used; }
@@ -26,8 +42,8 @@ public:
         if (!image || index >= Slots.size() || image->TerrainDelta) return image;
         auto& slot = Slots[index];
         if (slot && slot->width == image->width && slot->height == image->height &&
-            slot->from_palette == image->from_palette && slot->rgba == image->rgba &&
-            slot->depth == image->depth) return slot;
+            slot->from_palette == image->from_palette && SamePlane(slot->rgba, image->rgba) &&
+            SamePlane(slot->depth, image->depth)) return slot;
 
         if (slot) {
             Used -= Bytes(*slot);

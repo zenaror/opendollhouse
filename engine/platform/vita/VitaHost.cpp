@@ -1108,6 +1108,11 @@ int Run(Options options) {
     const bool warmLightMasks=executionFeature("vita-native-zoom-light-masks", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ReuseMediumImages =
         zoomPayloads && executionFeature("vita-native-zoom-reuse", traceMarkerError);
+#if defined(__vita__) && defined(__ARM_NEON)
+    FSO::Common::VitaZoomEquality::Enabled = privateMeasurement &&
+        FSO::LotView::PortableSceneCollector::ReuseMediumImages &&
+        probeMarker("vita-native-zoom-block-compare", traceMarkerError);
+#endif
     FSO::Files::Formats::IFF::Chunks::VitaSpriteRuns =
         executionFeature("vita-native-sprite-runs", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;
