@@ -570,22 +570,22 @@ bool SpriteRenderer::place(const Image &img, Slot &slot,const uint32_t* pixels,b
             filled(img, slot,pixels);
             return true;
         }
-        // Before a new shelf: the end of an open one that is a little taller (to half as tall again). Each
-        // class with a shelf of its own, the neighbourhood's map (15 MB of pictures, many of them tall and of
-        // different heights) took three pages where the old packing had two (the test Vita, 2026-11-18).
-        {
-            bool shared = false;
-            for (int c = cls + 1; c < kRowClasses && !shared && class_rows(c) <= rows + std::max(rows / 2, 64); c++)
-                if (open_[c].page >= 0 && open_[c].x + img.width <= kPageSize) {
-                    slot = { open_[c].page, open_[c].x, open_[c].y, img.width * img.height, img.from_palette, img.width, c };
-                    open_[c].x += img.width + kPadding;
-                    shared = true;
-                }
-            if (shared) {
-                filled(img, slot,pixels);
+        // The HUD and world use the same pages. Allow more height slack
+        // in compact mode, but retain the actual shelf class when freeing.
+        const int slack = compact_atlas_ ? std::max(3 * rows / 4, 96) : std::max(rows / 2, 64);
+        const auto take_open = [&](int c) {
+            Shelf &other = open_[c];
+            if (other.page < 0 || other.x + img.width > kPageSize)
+                return false;
+            slot = { other.page, other.x, other.y, img.width * img.height, img.from_palette, img.width, c };
+            other.x += img.width + kPadding;
+            filled(img, slot, pixels);
+            return true;
+        };
+        int taller = cls + 1;
+        for (; taller < kRowClasses && class_rows(taller) <= rows + slack; ++taller)
+            if (take_open(taller))
                 return true;
-            }
-        }
         if (shelf.page >= 0 && kPageSize - shelf.x >= 8)   // its end: a place for a narrower picture
             free_[cls].push_back({ shelf.page, shelf.x, shelf.y, kPageSize - shelf.x, 0 });
         shelf.page = -1;
@@ -599,6 +599,12 @@ bool SpriteRenderer::place(const Image &img, Slot &slot,const uint32_t* pixels,b
         for (int c = cls + 1; c < kRowClasses; c++)   // no rows left on any page: a taller class's freed place
             if (take_free(c))
                 return true;
+        // Last resort before allocating a page for a required image.
+        // Only unused tails qualify. Recycled slots still obey kAtlasRest.
+        if (compact_atlas_ && grow)
+            for (; taller < kRowClasses; ++taller)
+                if (take_open(taller))
+                    return true;
         static const int most = TS_ENV("TS_ATLAS_PAGES") ? std::atoi(TS_ENV("TS_ATLAS_PAGES")) : kMaxPages;   // debug
         if (!grow || int(pages_.size()) >= most)
             return false;

@@ -567,13 +567,14 @@ void GpuPresenter::EnableHudLifetimeRing(bool enabled) {
     _Impl->HudSlots=enabled?5:3;
     if (enabled) std::printf("[vita-native-hud] texture lifetime ring=%d\n",_Impl->HudSlots);
 }
-bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool preparedGeometry,bool ownedObjectGroups,bool reuseZoomPixels,bool warmZoomAtlas) {
+bool GpuPresenter::EnableDeferredPoses(bool sceneWorker,bool retainMeshes,bool mailbox,bool stableImageEpoch,bool preparedGeometry,bool ownedObjectGroups,bool reuseZoomPixels,bool warmZoomAtlas,bool compactAtlas) {
     try {
         auto pool=std::make_shared<PosePool>(preparedGeometry);
         _Impl->NativePoseStage=std::make_unique<SceneStage>(
             [pool](const auto& input,auto& output){pool->Build(input,output);},sceneWorker,_Impl->UseGroupedDamage,retainMeshes,mailbox,stableImageEpoch,ownedObjectGroups,reuseZoomPixels);
         _Impl->UseImageLifetime=stableImageEpoch;
         _Impl->KeepLotAtlas=stableImageEpoch && reuseZoomPixels;
+        _Impl->Renderer.set_compact_atlas(compactAtlas && _Impl->KeepLotAtlas);
         _Impl->NativePoseStage->CollectWarmImages=warmZoomAtlas && _Impl->KeepLotAtlas && ownedObjectGroups;
         std::printf("[vita-native-pose-prepared] enabled=%d\n",int(preparedGeometry));
         std::printf("[vita-native-image-lifetime] enabled=%d\n",int(stableImageEpoch));

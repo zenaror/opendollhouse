@@ -2272,7 +2272,8 @@ int Run(Options options) {
             if (featureEnabled("vita-native-deferred-poses", pacingError) &&
                 gpuPresenter->EnableDeferredPoses(featureEnabled("vita-native-scene-worker", pacingError),
                     featureEnabled("vita-native-avatar-mesh-cache", pacingError),requestSceneMailbox,requestImageLifetime,preparedPoseGeometry,ownedObjectGroups,zoomPayloads,
-                    zoomPayloads && executionFeature("vita-native-zoom-atlas",pacingError))) {
+                    zoomPayloads && executionFeature("vita-native-zoom-atlas",pacingError),
+                    zoomPayloads && executionFeature("vita-native-compact-atlas",pacingError))) {
                 config.PortableAvatarReadModel=true;
                 config.PortableRawObjects=rawObjects;
                 config.PortableRawInstances=ownedObjectGroups && featureEnabled("vita-native-instance-templates", pacingError);

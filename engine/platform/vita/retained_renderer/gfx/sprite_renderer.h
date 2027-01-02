@@ -34,6 +34,7 @@ public:
     ~SpriteRenderer();
 
     bool init(std::string &error);
+    void set_compact_atlas(bool enabled) { compact_atlas_ = enabled; }
     void set_skip_invalid_sprites(bool enabled) { skip_invalid_sprites_ = enabled; }
 
     // Puts every sprite of `list` in the atlas (uploading new ones). Call when
@@ -250,6 +251,7 @@ private:
     GLint depth_xform_ = -1, depth_tex_ = -1, depth_ztex_ = -1, depth_params_ = -1;
     std::vector<Page> pages_;
     bool skip_invalid_sprites_ = false;
+    bool compact_atlas_ = false;
     std::unordered_map<const Image *, Slot> slots_;
     int uploads_ = 0;
     double upload_ms_ = 0;
