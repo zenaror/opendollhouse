@@ -71,6 +71,13 @@ rule to Cross (SDL A) when Life has resumed. Neither marker consumes the
 press, a modifier release, or a release on another controller.
 Run the SDL queue contract in `engine/tests/vita_zoom_release.cpp`.
 
+The private `vita-native-coverage-blocks` marker requires
+`vita-native-zoom-payloads`. On dense indexed rows it tests eight coverage
+bytes together for uniform transparent or opaque groups. RGB still comes
+from each palette index. Mixed groups and row tails use the scalar alpha
+threshold. Depth sampling is unchanged. Run `odh-spatial-light-render`
+to compare this path with generic and scalar indexed rendering.
+
 The private `vita-native-pick-bounds` marker lets Live mode reject distant
 objects before decoding their sprite textures during a camera change.
 It uses the encoded dimensions of active layers only when available.

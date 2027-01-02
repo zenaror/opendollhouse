@@ -1133,6 +1133,8 @@ int Run(Options options) {
         executionFeature("vita-native-sprite-runs", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ShadeIndexedSurfaces = zoomPayloads;
     FSO::LotView::Utils::PortableRasterRows=zoomPayloads;
+    FSO::LotView::Utils::PortableCoverageBlocks = privateMeasurement && zoomPayloads &&
+        probeMarker("vita-native-coverage-blocks", traceMarkerError);
     const bool nativeRotationSpritePrefetch=featureEnabled("vita-native-rotation-payload-prefetch", traceMarkerError);
 #if defined(ODH_VITA_VITAGL)
     std::unique_ptr<odh::vita::ObjectReadAhead> nativeObjectReadAhead;

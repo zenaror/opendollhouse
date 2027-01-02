@@ -20,6 +20,7 @@
 #include <algorithm>
 #include "world/utils/PortableRasterRows.h"
 #include <cmath>
+#include <cstring>
 #include <type_traits>
 #include <new>
 #if !defined(__3DS__)
@@ -29,6 +30,30 @@
 namespace FSO::LotView {
 namespace {
 using namespace Utils;
+
+void ExpandCoverageBlocks(uint32_t* out,const uint8_t* in,const uint8_t* coverage,
+                      int width,const uint32_t* shaded) {
+    int x=0;
+    for (;x<=width-8;x+=8) {
+        // Source rectangles can start unaligned. Only coverage is shared:
+        // even fully transparent pixels retain their individual palette RGB.
+        uint64_t block;
+        std::memcpy(&block,coverage+x,sizeof block);
+        if (block==0 || block==UINT64_MAX) {
+            const uint32_t alpha=uint32_t(block)&0xff000000u;
+            for(int i=0;i<8;++i) out[x+i]=shaded[in[x+i]]|alpha;
+        } else {
+            for(int i=0;i<8;++i) {
+                const uint32_t a=coverage[x+i];
+                out[x+i]=shaded[in[x+i]] | (a>2 ? a<<24 : 0u);
+            }
+        }
+    }
+    for(;x<width;++x) {
+        const uint32_t a=coverage[x];
+        out[x]=shaded[in[x]] | (a>2 ? a<<24 : 0u);
+    }
+}
 
 uint32_t Pack(st::Color color) {
     return uint32_t(color.R) | (uint32_t(color.G) << 8) |
@@ -606,6 +631,10 @@ void PortableSceneCollector::Submit(const Utils::_2DSprite& sprite,
                             if (dense) {
                                 const auto* in=indices+origin[0];
                                 const auto* coverage=alpha+origin[channel];
+                                if (Utils::PortableCoverageBlocks) {
+                                    ExpandCoverageBlocks(out,in,coverage,dst.Width,shaded.data());
+                                    continue;
+                                }
                                 for (int x=0;x<dst.Width;++x) {
                                     const uint32_t a=coverage[x];
                                     out[x]=shaded[in[x]] | (a>2 ? a<<24 : 0u);

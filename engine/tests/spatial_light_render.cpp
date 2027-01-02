@@ -221,6 +221,42 @@ static void IndexedSurfaces() {
             expected->rgba==actual->rgba && expected->depth==actual->depth,
             "contiguous surface changed alpha, RGB or depth");
     }
+    // Exercise the dense path (>=4096 pixels), including unaligned starts,
+    // uniform and mixed groups, independent masks and a partial final group.
+    Check(!PortableCoverageBlocks,"coverage blocks must be opt-in");
+    constexpr int stride=83, height=67;
+    std::vector<uint8_t> indices(stride*height), coverage(indices.size()),
+                         wall(indices.size()), depths(indices.size());
+    for (int i=0;i<256;++i) palette[i]=st::Color(i,255-i,(i*13)&255,255);
+    for (int i=0;i<stride*height;++i) {
+        indices[i]=uint8_t(i*17);
+        depths[i]=uint8_t(i*11);
+        const int row=i/stride;
+        coverage[i]=row%3==0 ? 0 : row%3==1 ? 255 : uint8_t(i);
+        wall[i]=row%4==0 ? 255 : row%4==1 ? 0 : uint8_t(255-i);
+    }
+    tex.Width=stride;tex.Height=height;tex.Index=indices.data();tex.Alpha=coverage.data();
+    mask=tex;mask.Alpha=wall.data();
+    depth.Width=stride;depth.Height=height;depth.Alpha8=depths.data();
+    sprite.FlipHorizontally=false;
+    for (int flags=0;flags<16;++flags) {
+        const int width=64+(flags&7);
+        sprite.SrcRect={3,1,width,65};
+        sprite.AbsoluteDestRect={0,0,width,64};
+        sprite.FlipVertically=flags&1;
+        sprite.Mask=(flags&8)?&mask:nullptr;
+        sprite.RenderMode=sprite.Mask?_2DBatchRenderMode::WALL:_2DBatchRenderMode::Z_BUFFER;
+        light.Tones[0]=(flags&2)?16:32;
+        PortableCoverageBlocks=false;
+        const auto generic=capture(false), dense=capture(true);
+        PortableCoverageBlocks=true;
+        const auto blocks=capture(true);
+        Check(blocks->rgba.size()==size_t(width*64) && blocks->depth.size()==blocks->rgba.size() &&
+              blocks->rgba==generic->rgba && blocks->depth==generic->depth &&
+              blocks->rgba==dense->rgba && blocks->depth==dense->depth,
+              "dense coverage changed RGB, transparency or depth");
+    }
+    PortableCoverageBlocks=false;
     PortableRasterRows=false;
     PortableSceneCollector::ShadeIndexedSurfaces=false;
     PortableSceneCollector::PrecomputeTexelAxes=previous;
