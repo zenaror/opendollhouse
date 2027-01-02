@@ -408,6 +408,11 @@ void SpriteRenderer::new_page()
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 #endif
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kPageSize, kPageSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+#if defined(__vita__)
+    // vitaGL 2bdbe895 gpu_alloc_texture zeroes the entire linear page
+    // on a null level-zero upload. GL itself makes no such promise.
+    if (!compact_atlas_)
+#endif
     {
         std::vector<uint32_t> clear(size_t(kPageSize) * kStrip, 0);
         for (int y = 0; y < kPageSize; y += kStrip)
@@ -429,9 +434,19 @@ void SpriteRenderer::new_page()
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, kPageSize, kPageSize, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, nullptr);
-        const std::vector<uint8_t> back(size_t(kPageSize) * kStrip, 204);   // (2048 wide: rows a multiple of 4 bytes)
-        for (int y = 0; y < kPageSize; y += kStrip)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, kPageSize, kStrip, GL_LUMINANCE, GL_UNSIGNED_BYTE, back.data());
+#if defined(__vita__)
+        // This page is new, unreferenced and aligned as in write_page.
+        // Empty depth texels must still have the software background value.
+        void *depth = compact_atlas_ ? vglGetTexDataPointer(GL_TEXTURE_2D) : nullptr;
+        if (depth)
+            std::memset(depth, 204, size_t(kPageSize) * kPageSize);
+        else
+#endif
+        {
+            const std::vector<uint8_t> back(size_t(kPageSize) * kStrip, 204);
+            for (int y = 0; y < kPageSize; y += kStrip)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, kPageSize, kStrip, GL_LUMINANCE, GL_UNSIGNED_BYTE, back.data());
+        }
     }
     pages_.push_back(p);
 }

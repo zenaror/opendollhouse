@@ -50,6 +50,14 @@ The standalone regular packaging script and relink kit cover the regular SDL
 build; an experimental VitaGL package also needs its matching dependency sources
 and relink inputs before distribution.
 
+The private `vita-native-compact-atlas` experiment requires retained zoom
+images and the tested VitaGL allocation semantics. VitaGL's
+`gpu_alloc_texture` clears a new linear RGBA texture when level zero has
+null data. The renderer relies on that clear and fills the linear L8 depth
+page with 204. Leave this marker off with other VitaGL revisions until both
+the clear and the mapped layout are verified. The default path explicitly
+initializes both pages in strips.
+
 For private A/B runs, place empty marker files in the diagnostic save directory
 before launch. `vita-world-gpu` enables the native-resolution retained world;
 `portable-frame-worker-off` runs the same renderer without the worker.
