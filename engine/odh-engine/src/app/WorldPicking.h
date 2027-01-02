@@ -30,6 +30,9 @@ namespace simapp {
 // Configured once by the host, before creating the game owner.
 inline bool PortableEditScene = false;
 #endif
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_PICK_BOUNDS)
+inline bool PortablePickBounds = false;
+#endif
 class Canvas;
 
 struct PickResult {

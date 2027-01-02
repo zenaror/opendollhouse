@@ -1104,6 +1104,8 @@ int Run(Options options) {
         featureEnabled("vita-neighbor-catalog-warm", traceMarkerError);
     const bool nativeLotSpritePrefetch=localMarkerEnabled("vita-native-lot-sprite-prefetch", traceMarkerError);
     const bool zoomPayloads=executionFeature("vita-native-zoom-payloads", traceMarkerError);
+    simapp::PortablePickBounds = privateMeasurement &&
+        probeMarker("vita-native-pick-bounds", traceMarkerError);
     const bool keepZoomFloors=privateMeasurement && zoomPayloads && probeMarker("vita-native-zoom-floor-frames", traceMarkerError);
     const bool warmLightMasks=executionFeature("vita-native-zoom-light-masks", traceMarkerError);
     FSO::LotView::PortableSceneCollector::ReuseMediumImages =

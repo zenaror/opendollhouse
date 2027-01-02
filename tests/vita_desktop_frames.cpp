@@ -9,6 +9,32 @@
 
 #include <iostream>
 
+#if defined(ODH_TEST_PORTABLE_PICK_BOUNDS)
+#include "app/WorldPicking.h"
+#include "world/components/ObjectComponent.h"
+
+// A hot renderer bypasses the header test. Invalidate before each candidate
+// query, then ask the full pixel picker for the same point in the same tick.
+static void CheckPickBounds(FSO::LotView::World& world) {
+    Check(world.State.BuildMode() == 0, "pick test requires Live mode");
+    for (int y = 0; y < 540; y += 27) {
+        for (int x = 0; x < 960; x += 24) {
+            for (int radius : {0, 3}) {
+                for (auto* object : world.GetBlueprint()->Objects)
+                    if (object) object->OnZoomChanged(world.State);
+                simapp::PortablePickBounds = true;
+                auto bounded = simapp::PickObjectAt(world, nullptr, x, y, radius);
+                simapp::PortablePickBounds = false;
+                auto exact = simapp::PickObjectAt(world, nullptr, x, y, radius);
+                Check(bounded.ObjectID == exact.ObjectID && bounded.IsAvatar == exact.IsAvatar &&
+                      bounded.Depth == exact.Depth && bounded.Distance == exact.Distance,
+                      "sprite header rejection changed the selected target");
+            }
+        }
+    }
+}
+#endif
+
 int main(int argc, char** argv) {
     try {
         Check(argc == 4, "expected data, disposable save, disposable cache");
@@ -64,6 +90,9 @@ int main(int argc, char** argv) {
         for (int direction : {0, 1, -1, -1, 1, 1, -1, 2, 2, 2, 2}) {
             if (direction == 2) lot.Rotate(1, st::Point(960, 440));
             else if (direction) lot.Zoom(direction, st::Point(960, 440));
+#if defined(ODH_TEST_PORTABLE_PICK_BOUNDS)
+            CheckPickBounds(world);
+#endif
             for (int i = 0; i < 4; ++i) {
                 lot.Update(1, true);
                 lot.Draw();

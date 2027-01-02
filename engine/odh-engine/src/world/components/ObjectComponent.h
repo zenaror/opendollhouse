@@ -82,6 +82,15 @@ public:
     // Reads the sprite validated for the current view by ValidateSprite.
     bool PreparedSpriteHasPartialAlpha() const { return dgrp.HasPartialAlpha(); }
 
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_PICK_BOUNDS)
+    bool PreparePick(WorldState& world, st::Vector2 origin, float x, float y, int radius) {
+        // Keep animation, position and damage invalidation even on a miss.
+        SyncRenderer();
+        if (!dgrp.MayCoverPick(world, origin, x, y, radius)) return false;
+        dgrp.ValidateSprite(world);
+        return true;
+    }
+#endif
     void ValidateSprite(WorldState& world, const st::Vector3* position = nullptr);
     // World::PreDraw calls Update before the portable snapshot is captured.
     // That update has already resolved container/slot placement for this view.

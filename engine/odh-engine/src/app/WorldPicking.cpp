@@ -157,7 +157,12 @@ PickResult PickObjectAt(World& world, const Framebuffer* lastFrame, int displayX
         auto tilePosition = obj->DrawPosition();
         if (tilePosition.X < -2043 && tilePosition.Y < -2043) continue; // out of world
         auto oPx = state.WorldSpace.GetScreenFromTile(tilePosition);
-        obj->ValidateSprite(state);
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_PICK_BOUNDS)
+        if (PortablePickBounds && !lastFrame && state.BuildMode() == 0 && !state.RenderingThumbnail) {
+            if (!obj->PreparePick(state, oPx, pxOffset.X + x, pxOffset.Y + y, radius)) continue;
+        } else
+#endif
+            obj->ValidateSprite(state);
         auto b = obj->Bounding();
         // quick reject on the sprite bounds (world pixels)
         float wx = pxOffset.X + x, wy = pxOffset.Y + y;

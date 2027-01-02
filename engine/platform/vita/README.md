@@ -57,6 +57,17 @@ gameplay. Saves, startup and final export use the ordinary buffer. Publication
 still requires the original flush, sync, close, size check and rotation. The
 marker is off by default and requires both private roots.
 
+The private `vita-native-pick-bounds` marker lets Live mode reject distant
+objects before decoding their sprite textures during a camera change.
+It uses the encoded dimensions of active layers only when available.
+Possible hits still use the normal sprite, alpha and depth test. The
+marker is off by default and does not affect editing or thumbnails.
+For the host contract, build the comparison tree with
+`-DCMAKE_CXX_FLAGS=-DODH_TEST_PORTABLE_PICK_BOUNDS` and run
+`tests/vita_desktop_frames.py` against a normal desktop build. This also
+checks the selected object, avatar flag, distance and depth over a grid
+after each view change.
+
 The private `vita-native-zoom-block-compare` marker requires zoom reuse.
 On Vita it compares complete 64-byte blocks with NEON and checks every
 remaining byte. Color (including transparent RGB) and depth must still

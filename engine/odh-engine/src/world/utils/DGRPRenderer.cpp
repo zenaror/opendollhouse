@@ -29,6 +29,41 @@ float DGRPRenderer::RadianDirection() const {
     }
 }
 
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_PICK_BOUNDS)
+// Conservative rejection only. Use the same offsets and rotation as
+// ValidateSprite. A possible hit still needs the pixel and depth pass.
+bool DGRPRenderer::MayCoverPick(WorldState& world, st::Vector2 origin, float x, float y, int radius) const {
+    if (!_TextureDirty || !DrawGroup || !DrawGroup->ChunkParent) return true;
+    auto* image = DrawGroup->GetImage(uint32_t(_Direction), uint32_t(world.Zoom()), uint32_t(world.Rotation()));
+    if (!image) return true;
+    const float rad = RadianDirection(), c = std::cos(rad), s = std::sin(rad);
+    auto& space = world.WorldSpace;
+    // Pad for truncation of projected and scrolled sprite coordinates.
+    const float pad = float(radius) + 2.f;
+    for (const auto& sprite : image->Sprites) {
+        if (sprite.SpriteID >= DynamicSpriteBaseID &&
+            sprite.SpriteID < uint32_t(DynamicSpriteBaseID) + NumDynamicSprites) {
+            const auto bit = sprite.SpriteID - DynamicSpriteBaseID;
+            const auto mask = bit < 64 ? DynamicSpriteFlags : DynamicSpriteFlags2;
+            if (!(mask & (uint64_t{1} << (bit & 63)))) continue;
+        }
+        auto* chunk = DrawGroup->ChunkParent->Get<SPR2>(uint16_t(sprite.SpriteID));
+        if (!chunk || chunk->AddedByPatch || sprite.SpriteFrameIndex >= chunk->Frames.size()) return true;
+        const auto* frame = chunk->Frames[sprite.SpriteFrameIndex].get();
+        if (!frame || !frame->HasEncodedHeader || !frame->EncodedWidth || !frame->EncodedHeight) return true;
+        const float dx = sprite.ObjectOffset.X * (1.f / 16.f);
+        const float dy = sprite.ObjectOffset.Y * (1.f / 16.f);
+        const auto offset = space.GetScreenFromTile(st::Vector3(dx*c - dy*s, dx*s + dy*c,
+                                                               sprite.ObjectOffset.Z * (1.f / 5.f)));
+        const float left = origin.X + (space.CadgeWidth / 2.f + sprite.SpriteOffset.X + offset.X);
+        const float top = origin.Y + (space.CadgeBaseLine - frame->EncodedHeight + sprite.SpriteOffset.Y + offset.Y);
+        if (!(x < left - pad || y < top - pad || x > left + frame->EncodedWidth + pad ||
+              y > top + frame->EncodedHeight + pad)) return true;
+    }
+    return false;
+}
+#endif
+
 void DGRPRenderer::ValidateSprite(WorldState& world) {
     if (DrawGroup == nullptr) return;
     if (_Dirty) {

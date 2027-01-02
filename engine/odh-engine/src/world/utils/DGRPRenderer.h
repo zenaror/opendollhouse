@@ -53,6 +53,9 @@ public:
     // rebuilt from them in ValidateSprite, so callers that change them must invalidate.
     void InvalidateTextures() { _TextureDirty = true; _Dirty = true; }
 
+#if defined(__vita__) || defined(ODH_TEST_PORTABLE_PICK_BOUNDS)
+    bool MayCoverPick(WorldState& world, st::Vector2 origin, float x, float y, int radius) const;
+#endif
     void ValidateSprite(WorldState& world);
     void Draw(WorldState& world, bool authoredObject);
     bool CaptureRaw(WorldState& world,bool authoredObject,std::vector<PortableRawSprite>& output);
