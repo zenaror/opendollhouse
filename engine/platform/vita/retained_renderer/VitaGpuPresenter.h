@@ -44,6 +44,11 @@ public:
     void SetNativeHud(std::shared_ptr<const simapp::native_hud::DrawList> frame);
     struct DrawTiming {
         double PoseStage=0,SceneWorker=0,SceneWait=0,Scene=0,Atlas=0,Damage=0,WorldDraw=0,WorldBlit=0,HudBlit=0,Cursor=0;
+        // World atlas only. Upload is nested inside preparation.
+        double ImageOwnersMs=0,AtlasUploadMs=0;
+        int AtlasUploads=0,PagesBefore=0,PagesAfter=0;
+        unsigned AtlasResets=0;
+        size_t AtlasPixels=0;
         double NativeHudPrepare=0,NativeHudDraw=0;
         unsigned NativeHudSprites=0,NativeHudRects=0;
         bool NativeHudFallback=false;

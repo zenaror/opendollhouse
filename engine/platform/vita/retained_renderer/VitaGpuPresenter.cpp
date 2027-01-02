@@ -350,6 +350,13 @@ struct GpuPresenter::Impl {
             if (TerrainWasSeparate!=bool(separateTerrain) || (pan && !separateTerrain)) full=true;
         }
 #endif
+        size_t placedBefore=0,live=0,palette=0;
+        if (Profile) {
+            // Exclude other passes and work done before profiling began.
+            Renderer.take_uploads(LastDraw.AtlasUploads,LastDraw.AtlasUploadMs);
+            LastDraw.PagesBefore=Renderer.atlas_pages();
+            Renderer.atlas_pixels(placedBefore,live,palette);
+        }
         const auto atlasStart=Stamp();
         const auto atlas = Renderer.atlas_resets();
         // A reset requires all of this frame's images to be in the atlas
@@ -358,6 +365,7 @@ struct GpuPresenter::Impl {
             const auto changes=ImageOwners.Observe(*next->Frame);
             if(!changes.Retired.empty())Renderer.forget(changes.Retired);
             if(Profile) {
+                LastDraw.ImageOwnersMs=Stamp()-atlasStart;
                 Timings.imageAdds+=changes.Added;
                 Timings.imageRetires+=changes.Retired.size();
             }
@@ -445,6 +453,13 @@ struct GpuPresenter::Impl {
             CensorActive=false;CensorSamples=0;CensorTime=CensorPeak=0;
         }
         if (Profile) {
+            Renderer.take_uploads(LastDraw.AtlasUploads,LastDraw.AtlasUploadMs);
+            LastDraw.PagesAfter=Renderer.atlas_pages();
+            LastDraw.AtlasResets=Renderer.atlas_resets()-atlas;
+            size_t placedAfter=0;
+            Renderer.atlas_pixels(placedAfter,live,palette);
+            // After a reset only the new page set is counted.
+            LastDraw.AtlasPixels=LastDraw.AtlasResets ? placedAfter : placedAfter-placedBefore;
             LastDraw.Scene=atlasStart-sceneStart;LastDraw.Atlas=damageStart-atlasStart;
             LastDraw.Damage=drawStart-damageStart;LastDraw.WorldDraw=Stamp()-drawStart;
             LastDraw.Full=full;LastDraw.Regions=static_cast<unsigned>(dirty.size());

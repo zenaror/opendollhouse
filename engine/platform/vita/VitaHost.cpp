@@ -1788,6 +1788,13 @@ int Run(Options options) {
         if (camera) {
             if (count>0 && size_t(count)<sizeof row) cameraPhaseLog.Append(row,size_t(count));
             else cameraPhaseLog.DropRow();
+            if (d.Full || d.Atlas>=5) {
+                const int n=std::snprintf(row,sizeof row,
+                    "[vita-camera-atlas] frame=%d owners_ms=%.3f uploads=%d upload_ms=%.3f pages_before=%d pages_after=%d resets=%u placed_px=%zu\n",
+                    frameId,d.ImageOwnersMs,d.AtlasUploads,d.AtlasUploadMs,d.PagesBefore,d.PagesAfter,d.AtlasResets,d.AtlasPixels);
+                if (n>0 && size_t(n)<sizeof row) cameraPhaseLog.Append(row,size_t(n));
+                else cameraPhaseLog.DropRow();
+            }
         }
     };
 #endif
@@ -3657,8 +3664,23 @@ int Run(Options options) {
             lastPresented = drawn;
             havePresented = true;
         }
-        if (!renderFailed && havePresented && !app.QuitRequested && inputFocused())
-            if (auto* log = ActiveSessionLog()) odh::console::RecoverAfterFrame(*log, static_cast<uint64_t>(NowMs()));
+        if (!renderFailed && havePresented && !app.QuitRequested && inputFocused()) {
+            if (auto* log = ActiveSessionLog()) {
+                const auto start=NowMs();
+                odh::console::RecoverAfterFrame(*log,static_cast<uint64_t>(start));
+#if defined(ODH_VITA_VITAGL)
+                // This includes the storage gate. It is not a disk-only time.
+                if (cameraTransition(start)) {
+                    const auto end=NowMs();
+                    char row[160];
+                    const int n=std::snprintf(row,sizeof row,
+                        "[vita-camera-recovery] frame=%d begin=%.3f end=%.3f\n",frame,start,end);
+                    if (n>0 && size_t(n)<sizeof row) cameraPhaseLog.Append(row,size_t(n));
+                    else cameraPhaseLog.DropRow();
+                }
+#endif
+            }
+        }
         if(!renderFailed && inputFocused())studioFlush(false);
         ++frame;
         if (consoleField && consoleField->OpenKeyboard && !consoleKeyboard.Field() && inputFocused() && !app.QuitRequested) {
